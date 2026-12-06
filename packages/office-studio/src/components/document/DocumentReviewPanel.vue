@@ -212,7 +212,7 @@ defineExpose({ invoke })
       <div v-for="item in visibleItems" :key="item.id" role="listitem" class="revision-item"
         :style="{ borderColor: token.colorBorderSecondary }">
         <Space wrap>
-          <Tag :color="item.kind === 'formatting' ? 'purple' : item.scope === 'noteMove' ? 'blue' : item.kind === 'insertion' ? 'green' : 'volcano'">{{ item.kind === 'formatting' ? '段落格式' : item.scope === 'noteMove' ? '移动注释' : item.scope === 'tableRow' ? '插入表格行' : item.scope === 'paragraph' ? (item.kind === 'insertion' ? '插入段落' : '删除段落') : (item.kind === 'insertion' ? '插入' : '删除') }}</Tag>
+          <Tag :color="item.kind === 'formatting' ? 'purple' : item.scope === 'noteMove' ? 'blue' : item.kind === 'insertion' ? 'green' : 'volcano'">{{ item.kind === 'formatting' ? '段落格式' : item.scope === 'noteMove' ? '移动注释' : item.scope === 'tableRow' ? (item.kind === 'insertion' ? '插入表格行' : '删除表格行') : item.scope === 'paragraph' ? (item.kind === 'insertion' ? '插入段落' : '删除段落') : (item.kind === 'insertion' ? '插入' : '删除') }}</Tag>
           <span>{{ item.author || '未署名' }}</span>
           <span v-if="item.date" :style="{ color: token.colorTextSecondary }">{{ item.date }}</span>
         </Space>

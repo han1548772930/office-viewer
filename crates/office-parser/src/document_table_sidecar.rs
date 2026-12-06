@@ -12,6 +12,8 @@ use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 
 #[path = "document_table_positioning.rs"]
 mod table_positioning;
+#[path = "document_table_deleted_rows.rs"]
+mod deleted_rows;
 
 fn scope(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut result = inherited.clone();
@@ -75,17 +77,19 @@ fn source_child<'a>(node: &'a Element, native: &chart_xml::Node, name: &str) -> 
     node.children.iter().zip(&native.children).find(|(_, node)| word(node, name)).map(|(source, _)| source)
 }
 
-fn native_properties(xml: &str) -> Result<Value, String> {
+fn native_properties(xml: &str, source: Option<(&str, &TableNode)>) -> Result<Value, String> {
     let table = parse_xml(xml)?;
     let native = chart_xml::parse(xml)?;
     if !word(&native, "tbl") { return Err("Native table properties require a Word table root".into()); }
     let namespaces = scope(&table, &BTreeMap::new());
     let mut rows = Vec::new();
-    for (row, native_row, row_scope) in crate::document_native_xml::content_children(&table, &native, "tr", &namespaces) {
+    let mut archived = Vec::new();
+    let mut archives = deleted_rows::Index::new(source);
+    let extracted = crate::document_native_xml::content_children(&table, &native, "tr", &namespaces);
+    for (source_index, (row, native_row, row_scope)) in extracted.into_iter().enumerate() {
         let row_properties = word_child(native_row, "trPr");
-        // Duke places native deleted rows in the review records. Their
-        // properties cannot be assigned to the next live row by index.
-        if row_properties.and_then(|properties| word_child(properties, "del")).is_some() { continue; }
+        let deleted = row_properties.and_then(|properties| word_child(properties, "del")).is_some();
+        if deleted && !archives.contains(source_index) { continue; }
         let before = row_properties.and_then(|properties| word_child(properties, "gridBefore")).and_then(|value| word_attribute(value, "val")).unwrap_or("0")
             .parse::<usize>().map_err(|_| "Native table gridBefore is invalid")?;
         let mut column = before;
@@ -105,35 +109,69 @@ fn native_properties(xml: &str) -> Result<Value, String> {
         }
         let raw = source_child(row, native_row, "trPr");
         let mut properties = property(raw, "trPr", xml, &row_scope);
-        let insertion = raw.zip(row_properties).and_then(|(raw, actual)| row_insertion(raw, actual, xml, &mut properties));
-        rows.push(json!({"nativeProperties":properties,"cells":cells,"insertionRevision":insertion}));
+        let marker = raw.zip(row_properties).and_then(|(raw, actual)| {
+            row_marker(raw, actual, xml, &mut properties, if deleted { "del" } else { "ins" })
+        });
+        let row_properties = json!({"nativeProperties":properties,"cells":cells});
+        if deleted {
+            if let Some(marker) = marker {
+                if let Some(value) = archives.read(source_index, rows.len(), row, native_row, xml, &row_scope, row_properties, marker) {
+                    archived.push(value);
+                }
+            }
+        } else {
+            let mut row_properties = row_properties;
+            if let Some(marker) = marker { row_properties["insertionRevision"] = marker; }
+            rows.push(row_properties);
+        }
     }
     let table_properties = word_child(&native, "tblPr");
     let background = table_properties.and_then(|properties| word_child(properties, "shd")).and_then(|shading| word_attribute(shading, "fill"));
     let positioning = table_properties.and_then(table_positioning::read);
-    Ok(json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background,"positioning":positioning}))
+    let mut output = json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background,"positioning":positioning});
+    if !archived.is_empty() { output["deletedRows"] = Value::Array(archived); }
+    Ok(output)
 }
 
-fn row_insertion(raw: &Element, actual: &chart_xml::Node, xml: &str, properties: &mut Value) -> Option<Value> {
+fn row_marker(
+    raw: &Element,
+    actual: &chart_xml::Node,
+    xml: &str,
+    properties: &mut Value,
+    tag: &str,
+) -> Option<Value> {
     // ONLYOFFICE x2t 17bd0351, TableProperty.cpp CTrPr, gives the row
     // insertion its own direct empty element and original author.
-    let mut changes = raw.children.iter().zip(&actual.children)
-        .filter(|(_, child)| ["ins", "del", "trPrChange"].into_iter().any(|name| word(child, name)));
+    let mut changes = raw.children.iter().zip(&actual.children).filter(|(_, child)| {
+        ["ins", "del", "trPrChange"].into_iter().any(|name| word(child, name))
+    });
     let (source, change) = changes.next()?;
-    if !word(change, "ins") || changes.next().is_some() || !change.children.is_empty() || !change.text.trim().is_empty()
-        || change.expanded_attrs.iter().any(|(namespace, attributes)| attributes.keys().any(|name| {
-            !((namespace == office_io_common::document_table_source::WORD_NAMESPACE
-                || namespace == "http://purl.oclc.org/ooxml/wordprocessingml/main")
-                && matches!(name.as_str(), "id" | "author" | "date")
-                || namespace.is_empty() && name == "oouserid")
-        })) { return None; }
+    if !word(change, tag)
+        || changes.next().is_some()
+        || !change.children.is_empty()
+        || !change.text.trim().is_empty()
+        || change.expanded_attrs.iter().any(|(namespace, attributes)| {
+            attributes.keys().any(|name| {
+                !((namespace == office_io_common::document_table_source::WORD_NAMESPACE
+                    || namespace == "http://purl.oclc.org/ooxml/wordprocessingml/main")
+                    && matches!(name.as_str(), "id" | "author" | "date")
+                    || namespace.is_empty() && name == "oouserid")
+            })
+        })
+    {
+        return None;
+    }
     let id = word_attribute(change, "id")?;
     id.parse::<i64>().ok()?;
     let source_author_id = change.attribute_ns("", "oouserid");
     if source_author_id.is_some_and(|id| id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control)) {
         return None;
     }
-    properties["propertiesXml"] = json!(format!("{}{}", &xml[raw.start..source.start], &xml[source.end..raw.end]));
+    properties["propertiesXml"] = json!(format!(
+        "{}{}",
+        &xml[raw.start..source.start],
+        &xml[source.end..raw.end]
+    ));
     Some(json!({"sourceId": id, "author": word_attribute(change, "author"),
         "date": word_attribute(change, "date"), "sourceAuthorId": source_author_id}))
 }
@@ -259,7 +297,7 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
                 if let Some(xml) = &source.source_xml {
                     let xml = complete_namespace(xml, scopes.get(&address.part).unwrap_or(namespaces))?;
                     let identity = native_identity(&xml)?;
-                    let mut properties = native_properties(&xml)?;
+                    let mut properties = native_properties(&xml, Some((&block.id, source)))?;
                     crate::document_table_merges::restore(block, &mut properties)?;
                     details(block).insert("nativeTableProperties".into(), properties);
                     if let Some(entry) = identity.key.as_ref().and_then(|key| entries.get(key)) {
@@ -321,7 +359,7 @@ mod tests {
     #[test]
     fn only_word_properties_supply_grid_geometry_shading_and_synthetic_tails() {
         let xml = format!("<w:tbl xmlns:w=\"{WORD_NAMESPACE}\" xmlns:x=\"urn:future\" xmlns:ov=\"{TABLE_SOURCE_NAMESPACE}\"><x:tblPr><x:shd x:fill=\"bad\"/></x:tblPr><w:tblPr><w:shd x:fill=\"bad\" w:fill=\"112233\"/></w:tblPr><x:tr><x:tc/></x:tr><w:tr><x:trPr><x:gridBefore x:val=\"99\"/></x:trPr><w:trPr><w:gridBefore x:val=\"99\" w:val=\"1\"/></w:trPr><x:tc/><w:tc><x:tcPr/><w:tcPr><w:gridSpan x:val=\"99\" w:val=\"2\"/></w:tcPr><w:p x:tableEnd=\"1\"/></w:tc></w:tr></w:tbl>");
-        let properties = native_properties(&xml).unwrap();
+        let properties = native_properties(&xml, None).unwrap();
         assert_eq!(properties["backgroundColor"], "112233");
         let rows = properties["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);

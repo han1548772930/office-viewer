@@ -3,6 +3,10 @@
 use super::*;
 #[path="sheet_shape_native_merge.rs"]mod native_merge;
 pub fn drawing(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),DRAWING_NS|"http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing")}
+pub fn drawing_identity(node: &Element) -> bool {
+    drawing(node, "cNvPr") || node.is("http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing", "cNvPr")
+        || node.is("http://schemas.microsoft.com/office/drawing/2010/main", "cNvPr")
+}
 pub fn main(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),MAIN_NS|"http://purl.oclc.org/ooxml/drawingml/main")}
 pub fn child<'a>(node: &'a Element,name: &str)->Option<&'a Element>{node.children.iter().find(|n|main(n,name)||drawing(n,name))}
 fn numeric(node: &Element,key: &str,default: f64)->Result<f64,String>{node.attribute_ns("",key).map(|s|s.parse::<f64>().ok().filter(|v|v.is_finite()&&v.abs()<=1e16).ok_or_else(||invalid("invalid native drawing number"))).transpose().map(|v|v.unwrap_or(default))}
@@ -99,11 +103,11 @@ pub struct NativeAnchor {
     #[serde(default,skip_serializing_if="Option::is_none")]pub package:Option<crate::document_drawing_package::Package>,
 }
 pub fn anchor_ids(anchor:&Element)->Result<Vec<u32>,String>{
-    fn collect(node:&Element,ids:&mut Vec<u32>)->Result<(),String>{if drawing(node,"cNvPr"){let id=node.attribute_ns("","id").and_then(|s|s.parse::<u32>().ok()).filter(|v|*v>0).ok_or_else(||invalid("invalid retained drawing ID"))?;if ids.contains(&id){return Err(invalid("duplicate retained drawing ID"));}ids.push(id);}for child in &node.children{collect(child,ids)?;}Ok(())}
+    fn collect(node:&Element,ids:&mut Vec<u32>)->Result<(),String>{if drawing_identity(node){let id=node.attribute_ns("","id").and_then(|s|s.parse::<u32>().ok()).filter(|v|*v>0).ok_or_else(||invalid("invalid retained drawing ID"))?;if ids.contains(&id){return Err(invalid("duplicate retained drawing ID"));}ids.push(id);}for child in &node.children{collect(child,ids)?;}Ok(())}
     let mut ids=Vec::new();collect(anchor,&mut ids)?;if ids.len()>MAX_SHAPES{return Err(limit("too many retained drawing identities"));}Ok(ids)
 }
 pub fn remap_anchor_ids(anchor:&mut Element,declared:&BTreeMap<u32,u32>,linked:&BTreeMap<String,String>,ids:&BTreeMap<String,u32>)->Result<(),String>{
-    if drawing(anchor,"cNvPr"){let old=anchor.attribute_ns("","id").and_then(|v|v.parse::<u32>().ok()).ok_or_else(||invalid("invalid retained shape ID"))?;let id=declared.get(&old).ok_or_else(||invalid("missing retained shape ID mapping"))?;anchor.set_attr("id",id.to_string());}
+    if drawing_identity(anchor){let old=anchor.attribute_ns("","id").and_then(|v|v.parse::<u32>().ok()).ok_or_else(||invalid("invalid retained shape ID"))?;let id=declared.get(&old).ok_or_else(||invalid("missing retained shape ID mapping"))?;anchor.set_attr("id",id.to_string());}
     if main(anchor,"stCxn")||main(anchor,"endCxn"){
         let old=anchor.attribute_ns("","id").ok_or_else(||invalid("missing retained connector target"))?;
         let target=old.parse::<u32>().ok().and_then(|id|declared.get(&id)).copied().or_else(||linked.get(old).and_then(|id|ids.get(id)).copied()).ok_or_else(||invalid("retained connector target no longer exists"))?;anchor.set_attr("id",target.to_string());

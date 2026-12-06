@@ -19,11 +19,15 @@ use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
 use crate::opc_signature_xades;
 use crate::opc_signature_xades::EncapsulatedTimestamp;
-use crate::opc_signature_xades::ValidationValues;
 pub use crate::opc_signature_xades::TimestampKind;
+use crate::opc_signature_xades::ValidationValues;
 pub use crate::opc_signature_xades_references::ValidationReferenceStatus;
 use crate::opc_signature_xml;
 use crate::opc_signature_xml::CanonicalContext;
+
+#[path = "opc_signature_archive.rs"]
+mod archive;
+pub use archive::ArchiveTimestampPreparation;
 
 pub const XMLDSIG_NAMESPACE: &str = "http://www.w3.org/2000/09/xmldsig#";
 pub const OFFICE_SIGNATURE_NAMESPACE: &str = "http://schemas.microsoft.com/office/2006/digsig";
@@ -288,6 +292,8 @@ impl ArchiveReferences<'_> {
         prefixes: &BTreeSet<String>,
         write: &mut dyn FnMut(&[u8]),
     ) -> Result<(), String> {
+        let mut remaining = self.maximum;
+        let mut seen = BTreeSet::new();
         let without_comments = match algorithm {
             opc_signature_xml::C14N_COMMENTS => opc_signature_xml::C14N,
             opc_signature_xml::C14N_11_COMMENTS => opc_signature_xml::C14N_11,
@@ -300,6 +306,9 @@ impl ArchiveReferences<'_> {
             .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference"))
         {
             let uri = opc_signature_parts::required_attribute(reference, "URI")?;
+            if !seen.insert(uri) {
+                return Err("SIGNATURE_INVALID_XML: duplicate archive reference URI".into());
+            }
             let transforms = optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?;
             if let Some(id) = uri
                 .strip_prefix('#')
@@ -314,12 +323,18 @@ impl ArchiveReferences<'_> {
                     context,
                     without_comments,
                     prefixes,
-                    self.maximum,
+                    remaining,
+                )?;
+                remaining = remaining.checked_sub(canonical.len()).ok_or(
+                    "SIGNATURE_TIMESTAMP_BUDGET: archive references exceed hashing budget",
                 )?;
                 write(&canonical);
             } else {
                 let payload =
-                    reference_payload(reference, self.parts, self.content, self.ids, self.maximum)?;
+                    reference_payload(reference, self.parts, self.content, self.ids, remaining)?;
+                remaining = remaining.checked_sub(payload.bytes.len()).ok_or(
+                    "SIGNATURE_TIMESTAMP_BUDGET: archive references exceed hashing budget",
+                )?;
                 write(&payload.bytes);
             }
         }
@@ -701,12 +716,12 @@ fn verification_plan(
     if signature_value.is_empty() {
         return Err("SIGNATURE_INVALID_XML: empty SignatureValue".into());
     }
-    let key_info = one_child(&root, XMLDSIG_NAMESPACE, "KeyInfo")?;
+    let key_info = optional_child(&root, XMLDSIG_NAMESPACE, "KeyInfo")?;
     let mut certificates = Vec::new();
     let mut revocation_lists = Vec::new();
     let mut revocation_problems = Vec::new();
     let mut revocation_bytes = 0_usize;
-    for data in &key_info.children {
+    for data in key_info.into_iter().flat_map(|key_info| &key_info.children) {
         if !data.is(XMLDSIG_NAMESPACE, "X509Data") {
             continue;
         }
@@ -745,22 +760,12 @@ fn verification_plan(
             }
         }
     }
-    if certificates.is_empty() {
-        return Err("SIGNATURE_INVALID_CERTIFICATE: Signature has no X509Certificate".into());
-    }
+    let key_info_count = certificates.len();
     let mut report = blank_report(part);
     report.signature_id = root.attribute_ns("", "Id").unwrap_or("").into();
     report.signature_algorithm = Some(algorithm);
     let authenticated_properties =
         verify_references(&root, parts, content, &ids, &mut report, maximum)?;
-    let mut signer_indexes =
-        opc_signature_xades::signer_indexes(&root, &authenticated_properties, &certificates)?;
-    if signer_indexes.as_ref().is_some_and(Vec::is_empty) {
-        report.errors.push(
-            "SIGNATURE_CERTIFICATE_BINDING: no certificate matches the authenticated XAdES signer"
-                .into(),
-        );
-    }
     let archive = ArchiveReferences {
         parts,
         content,
@@ -777,18 +782,36 @@ fn verification_plan(
         crate::opc_signature_crl::CRL_COUNT_LIMIT.saturating_sub(revocation_lists.len());
     revocation_lists.extend(evidence.values.revocation_lists.into_iter().take(crl_space));
     if !evidence.values.certificates.is_empty() {
-        signer_indexes.get_or_insert_with(|| (0..certificates.len()).collect());
         let mut seen = certificates
             .iter()
             .map(|certificate| certificate.fingerprint_sha256.clone())
             .collect::<BTreeSet<_>>();
         let remaining = 32 - certificates.len();
         certificates.extend(
-            evidence.values
+            evidence
+                .values
                 .certificates
                 .drain(..)
                 .filter(|certificate| seen.insert(certificate.fingerprint_sha256.clone()))
                 .take(remaining),
+        );
+    }
+    let mut signer_indexes =
+        opc_signature_xades::signer_indexes(&root, &authenticated_properties, &certificates)?;
+    if signer_indexes.is_none() {
+        if key_info_count == 0 {
+            return Err(
+                "SIGNATURE_INVALID_CERTIFICATE: no authenticated X509Certificate identity".into(),
+            );
+        }
+        if certificates.len() > key_info_count {
+            signer_indexes = Some((0..key_info_count).collect());
+        }
+    }
+    if signer_indexes.as_ref().is_some_and(Vec::is_empty) {
+        report.errors.push(
+            "SIGNATURE_CERTIFICATE_BINDING: no certificate matches the authenticated XAdES signer"
+                .into(),
         );
     }
     revocation_problems.extend(evidence.values.problems);

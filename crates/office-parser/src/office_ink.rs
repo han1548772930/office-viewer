@@ -1,0 +1,583 @@
+//! Project MS-ODRAWXML Ink Content Parts onto the shared custom shape model.
+//! The native DrawingML package continues to own the original InkML data.
+use std::collections::BTreeMap;
+
+use office_io_common::{
+    conditional_format_xml::{self as xml, Element},
+    document_custom_xml as opc,
+    document_drawing_package::{self as native, Package},
+};
+use serde_json::{Value, json};
+
+use office_io_common::sheet_shape::{self as shapes, Affine, Matrix, Shape};
+
+const NS: &str = "http://www.w3.org/2003/InkML";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const MAX_POINTS: usize = 32_768;
+const MAX_STROKES: usize = 512;
+
+fn attr<'a>(element: &'a Element, key: &str) -> Option<&'a str> {
+    element.attribute_ns("", key)
+}
+
+fn child<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {
+    element.children.iter().find(|node| node.is(NS, name))
+}
+
+pub(crate) fn content_part(element: &Element) -> bool {
+    element.name == "contentPart"
+        && matches!(
+            element.namespace.as_str(),
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingInk"
+                | "http://schemas.microsoft.com/office/drawing/2010/main"
+                | "http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing"
+                | "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+                | "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing"
+        )
+}
+
+pub(crate) fn sheet_content_part(anchor: &Element) -> Option<&Element> {
+    let mut parts = Vec::new();
+    ink_parts(anchor, &mut parts);
+    parts.first().copied()
+}
+
+pub(crate) fn sheet_identity(anchor: &Element) -> Option<u32> {
+    let part = anchor.children.iter().find(|node| content_part(node))?;
+    part.descendants("cNvPr")
+        .iter()
+        .find(|node| shapes::native::drawing_identity(node))
+        .and_then(|node| attr(node, "id")?.parse::<u32>().ok())
+        .filter(|id| *id != 0)
+}
+
+pub(crate) fn project_sheet(
+    anchor: &Element,
+    package: &Package,
+    id: u32,
+    sheet_id: &str,
+    author_id: String,
+    extent: Option<(f64, f64)>,
+) -> Result<Option<Shape>, String> {
+    let Some(part) = sheet_content_part(anchor) else {
+        return Ok(None);
+    };
+    let transform = part.children.iter().find(|node| node.name == "xfrm");
+    let source_extent =
+        transform.and_then(|xfrm| xfrm.children.iter().find(|node| node.name == "ext"));
+    let position = shapes::native::child(anchor, "pos").or_else(|| {
+        transform.and_then(|xfrm| xfrm.children.iter().find(|node| node.name == "off"))
+    });
+    let coordinate = |element: Option<&Element>, field| {
+        element
+            .and_then(|element| attr(element, field))
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && value.abs() <= 9.525e12)
+            .map(|value| value / 9525.0)
+    };
+    let (width, height) = extent
+        .or_else(|| {
+            let ext = shapes::native::child(anchor, "ext").or(source_extent);
+            Some((coordinate(ext, "cx")?, coordinate(ext, "cy")?))
+        })
+        .unwrap_or((80.0, 30.0));
+    let (width, height) = (width.max(0.01), height.max(0.01));
+    let Some((source, shape_data)) = project(anchor, package, width, height)? else {
+        return Ok(None);
+    };
+    let left = coordinate(position, "x").unwrap_or(0.0);
+    let top = coordinate(position, "y").unwrap_or(0.0);
+    let identity = part
+        .descendants("cNvPr")
+        .into_iter()
+        .find(|node| attr(node, "id").is_some_and(|value| value.parse::<u32>().ok() == Some(id)));
+    let geometry = Affine {
+        width,
+        height,
+        matrix: Matrix {
+            a: 1.0,
+            b: 0.0,
+            c: 0.0,
+            d: 1.0,
+            e: left,
+            f: top,
+        },
+    };
+    let marker = |name| -> Result<Value, String> {
+        let node = shapes::native::child(anchor, name).ok_or("Ink drawing has no anchor marker")?;
+        let read = |name| {
+            shapes::native::child(node, name)
+                .and_then(|node| node.text.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        let (row, col) = (read("row"), read("col"));
+        let (row_offset, column_offset) = (read("rowOff"), read("colOff"));
+        if ![row, col, row_offset, column_offset]
+            .into_iter()
+            .all(|value| value.is_finite() && value >= 0.0)
+            || row > 1_048_575.0
+            || col > 16_383.0
+            || row.fract() != 0.0
+            || col.fract() != 0.0
+        {
+            return Err("Invalid InkML worksheet drawing marker".into());
+        }
+        Ok(
+            json!({"row":row as u32,"column":col as u32,"rowOffset":row_offset/9525.0,"columnOffset":column_offset/9525.0}),
+        )
+    };
+    let placement = if shapes::native::drawing(anchor, "twoCellAnchor") {
+        json!({"kind":"both","from":marker("from")?,"to":marker("to")?})
+    } else if shapes::native::drawing(anchor, "oneCellAnchor") {
+        json!({"kind":"position","from":marker("from")?,"width":width,"height":height})
+    } else {
+        json!({"kind":"none","left":left,"top":top,"width":width,"height":height})
+    };
+    let mut shape = Shape {
+        id: author_id,
+        sheet_id: Some(sheet_id.into()),
+        geometry,
+        source,
+        placement: Some(placement),
+        name: identity
+            .as_ref()
+            .and_then(|node| attr(node, "name"))
+            .map(str::to_owned),
+        description: identity
+            .as_ref()
+            .and_then(|node| attr(node, "descr"))
+            .map(str::to_owned),
+        visible: Some(
+            !identity
+                .as_ref()
+                .and_then(|node| attr(node, "hidden"))
+                .is_some_and(|value| matches!(value, "1" | "true")),
+        ),
+        selectable: Some(true),
+        shape_data: Some(shape_data),
+        metadata: None,
+        office_shape_geometry: None,
+        office_shape_transform: None,
+        office_shape_unmapped: Vec::new(),
+        office_smart_art_shapes: Vec::new(),
+    };
+    let baseline = shapes::semantic(&shape)?;
+    shape.metadata = Some(
+        json!({"officeSheetInkSource":{"version":1,"anchorXml":anchor.render(),"nativeId":id,"package":package,"baseline":baseline}}),
+    );
+    shape.validate()?;
+    Ok(Some(shape))
+}
+
+fn ink_parts<'a>(node: &'a Element, output: &mut Vec<&'a Element>) {
+    if content_part(node) {
+        output.push(node);
+    } else {
+        for child in &node.children {
+            ink_parts(child, output);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Difference {
+    Absolute,
+    First,
+    Second,
+}
+
+#[derive(Default)]
+struct Coordinate {
+    position: Option<f64>,
+    velocity: Option<f64>,
+    acceleration: Option<f64>,
+    mode: Option<Difference>,
+}
+
+impl Coordinate {
+    fn advance(&mut self, mode: Option<Difference>, input: Option<f64>) -> Option<f64> {
+        let mode = mode.or(self.mode).unwrap_or(Difference::Absolute);
+        let value = match mode {
+            Difference::Absolute => {
+                let next = input.or(self.position)?;
+                self.velocity = None;
+                self.acceleration = None;
+                next
+            }
+            Difference::First => {
+                let velocity = input.or(self.velocity)?;
+                self.velocity = Some(velocity);
+                self.acceleration = None;
+                self.position? + velocity
+            }
+            Difference::Second => {
+                let acceleration = input.or(self.acceleration)?;
+                let velocity = self.velocity? + acceleration;
+                self.velocity = Some(velocity);
+                self.acceleration = Some(acceleration);
+                self.position? + velocity
+            }
+        };
+        self.mode = Some(mode);
+        self.position = Some(value);
+        (value.is_finite() && value.abs() <= 1e12).then_some(value)
+    }
+}
+
+enum Sample {
+    Value(f64),
+    Previous,
+    Flag,
+}
+
+fn take_space(input: &mut &str) {
+    *input = input.trim_start_matches(|value: char| value.is_ascii_whitespace());
+}
+
+fn sample(input: &mut &str) -> Option<(Option<Difference>, Sample)> {
+    take_space(input);
+    let mut chars = input.chars();
+    let mode = match chars.next()? {
+        '!' => Some(Difference::Absolute),
+        '\'' => Some(Difference::First),
+        '"' => Some(Difference::Second),
+        _ => None,
+    };
+    if mode.is_some() {
+        *input = chars.as_str();
+        take_space(input);
+    }
+    let sign = if let Some(rest) = input.strip_prefix('-') {
+        *input = rest;
+        take_space(input);
+        -1.0
+    } else {
+        1.0
+    };
+    let first = input.as_bytes().first().copied()?;
+    if matches!(first, b'T' | b'F' | b'?' | b'*') {
+        *input = &input[1..];
+        return Some((
+            mode,
+            if first == b'*' {
+                Sample::Previous
+            } else {
+                Sample::Flag
+            },
+        ));
+    }
+    if let Some(rest) = input.strip_prefix('#') {
+        let end = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let value = u64::from_str_radix(&rest[..end], 16).ok()? as f64;
+        *input = &rest[end..];
+        return Some((mode, Sample::Value(sign * value)));
+    }
+    let bytes = input.as_bytes();
+    let mut end = bytes
+        .iter()
+        .take_while(|digit| digit.is_ascii_digit())
+        .count();
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        end += bytes[end..]
+            .iter()
+            .take_while(|digit| digit.is_ascii_digit())
+            .count();
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        end += 1;
+        if matches!(bytes.get(end), Some(b'+' | b'-')) {
+            end += 1;
+        }
+        end += bytes[end..]
+            .iter()
+            .take_while(|digit| digit.is_ascii_digit())
+            .count();
+    }
+    let value = input[..end].parse::<f64>().ok()?;
+    *input = &input[end..];
+    Some((mode, Sample::Value(sign * value)))
+}
+
+fn trace(
+    input: &str,
+    x: usize,
+    y: usize,
+    channels: usize,
+    budget: &mut usize,
+) -> Option<Vec<[f64; 2]>> {
+    let mut points = Vec::new();
+    let mut x_state = Coordinate::default();
+    let mut y_state = Coordinate::default();
+    let mut rows = input.split(',').peekable();
+    while let Some(mut row) = rows.next() {
+        take_space(&mut row);
+        if row.is_empty() && rows.peek().is_none() {
+            break;
+        }
+        *budget = budget.checked_sub(1)?;
+        let mut point = [0.0; 2];
+        for index in 0..channels {
+            let (mode, value) = sample(&mut row)?;
+            let (state, output) = if index == x {
+                (&mut x_state, &mut point[0])
+            } else if index == y {
+                (&mut y_state, &mut point[1])
+            } else {
+                continue;
+            };
+            let value = match value {
+                Sample::Value(value) => Some(value),
+                Sample::Previous => None,
+                Sample::Flag => return None,
+            };
+            *output = state.advance(mode, value)?;
+        }
+        while !row.trim().is_empty() {
+            sample(&mut row)?;
+        }
+        points.push(point);
+    }
+    (!points.is_empty()).then_some(points)
+}
+
+fn key(value: Option<&str>) -> Option<&str> {
+    value?.strip_prefix('#').filter(|value| !value.is_empty())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Brush {
+    color: String,
+    opacity: f64,
+    width: f64,
+    rectangle: bool,
+}
+
+impl Brush {
+    fn from_node(node: Option<&Element>) -> Self {
+        let property = |name| {
+            node.and_then(|node| {
+                node.children
+                    .iter()
+                    .find(|item| item.is(NS, "brushProperty") && attr(item, "name") == Some(name))
+            })
+        };
+        let width = property("width")
+            .and_then(|node| {
+                let value = attr(node, "value")?.parse::<f64>().ok()?;
+                let multiplier = match attr(node, "units").unwrap_or("cm") {
+                    "cm" => 96.0 / 2.54,
+                    "mm" => 96.0 / 25.4,
+                    "in" => 96.0,
+                    "pt" => 96.0 / 72.0,
+                    "px" => 1.0,
+                    _ => return None,
+                };
+                (value.is_finite() && value > 0.0).then_some(value * multiplier)
+            })
+            .unwrap_or(0.053 * 96.0 / 2.54)
+            .clamp(0.01, 1000.0);
+        let color = property("color")
+            .and_then(|node| attr(node, "value"))
+            .filter(|value| {
+                value.strip_prefix('#').is_some_and(|rgb| {
+                    rgb.len() == 6 && rgb.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            })
+            .unwrap_or("#000000")
+            .to_owned();
+        let transparency = property("transparency")
+            .and_then(|node| attr(node, "value"))
+            .and_then(|value| value.parse::<u8>().ok())
+            .unwrap_or(0);
+        let rectangle = property("tip").and_then(|node| attr(node, "value")) == Some("rectangle");
+        Self {
+            width,
+            color,
+            opacity: 1.0 - f64::from(transparency) / 255.0,
+            rectangle,
+        }
+    }
+}
+
+struct Stroke {
+    points: Vec<[f64; 2]>,
+    brush: Brush,
+}
+
+fn collect_strokes(
+    node: &Element,
+    context: Option<&str>,
+    brush: Option<&str>,
+    definitions: &BTreeMap<&str, &Element>,
+    strokes: &mut Vec<Stroke>,
+    budget: &mut usize,
+) -> Option<()> {
+    let context = key(attr(node, "contextRef")).or(context);
+    let brush = key(attr(node, "brushRef")).or(brush);
+    for child_node in &node.children {
+        if child_node.is(NS, "traceGroup") {
+            collect_strokes(child_node, context, brush, definitions, strokes, budget)?;
+        } else if child_node.is(NS, "trace") && attr(child_node, "type") != Some("penUp") {
+            if strokes.len() >= MAX_STROKES {
+                return None;
+            }
+            let context = key(attr(child_node, "contextRef"))
+                .or(context)
+                .and_then(|id| definitions.get(id).copied());
+            let source = context.and_then(|node| child(node, "inkSource"));
+            let chart = source.and_then(|node| child(node, "traceFormat"));
+            let (x, y, channels) = if let Some(chart) = chart {
+                let channels = chart
+                    .children
+                    .iter()
+                    .filter(|node| node.is(NS, "channel"))
+                    .collect::<Vec<_>>();
+                let index = |name| {
+                    channels
+                        .iter()
+                        .position(|node| attr(node, "name") == Some(name))
+                };
+                (index("X")?, index("Y")?, channels.len())
+            } else {
+                (0, 1, 2)
+            };
+            if channels > 64 {
+                return None;
+            }
+            let brush = key(attr(child_node, "brushRef"))
+                .or(brush)
+                .or_else(|| context.and_then(|node| key(attr(node, "brushRef"))))
+                .and_then(|id| definitions.get(id).copied())
+                .filter(|node| node.is(NS, "brush"));
+            strokes.push(Stroke {
+                points: trace(&child_node.text, x, y, channels, budget)?,
+                brush: Brush::from_node(brush),
+            });
+        }
+    }
+    Some(())
+}
+
+pub(crate) fn project(
+    drawing: &Element,
+    package: &Package,
+    width: f64,
+    height: f64,
+) -> Result<Option<(Value, Value)>, String> {
+    let mut parts = Vec::new();
+    ink_parts(drawing, &mut parts);
+    let [part] = parts.as_slice() else {
+        return Ok(None);
+    };
+    let Some(id) = part
+        .attribute_ns(native::REL_NS, "id")
+        .or_else(|| part.attribute_ns(native::STRICT_REL_NS, "id"))
+    else {
+        return Ok(None);
+    };
+    let Some(link) = package
+        .relationships
+        .iter()
+        .find(|link| link.id == id && !link.external && link.kind.ends_with("/customXml"))
+    else {
+        return Ok(None);
+    };
+    let path = opc::resolve_target(package.owner_part.trim_start_matches('/'), &link.target)?;
+    let Some(data) = package.parts.iter().find(|part| {
+        part.content_type == "application/inkml+xml"
+            && part
+                .part_name
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case(&path)
+    }) else {
+        return Ok(None);
+    };
+    let bytes = native::decode(&data.data_base64)?;
+    let (text, _, _) = opc::decode_xml_text(&bytes, native::MAX_PART_BYTES)?;
+    let root = xml::parse(&text)?;
+    if !root.is(NS, "ink") {
+        return Err("Invalid InkML root".into());
+    }
+    let mut definitions = BTreeMap::new();
+    if let Some(section) = child(&root, "definitions") {
+        for node in &section.children {
+            if let Some(id) = node.attribute_ns(XML_NS, "id") {
+                if definitions.insert(id, node).is_some() {
+                    return Err("Duplicate InkML definition".into());
+                }
+            }
+        }
+    }
+    let mut strokes = Vec::new();
+    let mut budget = MAX_POINTS;
+    collect_strokes(&root, None, None, &definitions, &mut strokes, &mut budget)
+        .ok_or("Invalid or oversized InkML trace")?;
+    let Some(first) = strokes.first() else {
+        return Ok(None);
+    };
+    if strokes.iter().any(|stroke| stroke.brush != first.brush) {
+        return Ok(None);
+    }
+    let brush = &first.brush;
+    let mut bounds = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for point in strokes.iter().flat_map(|stroke| &stroke.points) {
+        bounds[0] = bounds[0].min(point[0]);
+        bounds[1] = bounds[1].min(point[1]);
+        bounds[2] = bounds[2].max(point[0]);
+        bounds[3] = bounds[3].max(point[1]);
+    }
+    const VIEWPORT: f64 = 100_000.0;
+    let margin = (brush.width / 2.0 / width.min(height).max(1.0)).clamp(0.0, 0.2) * VIEWPORT;
+    let point = |value, start, end| {
+        if start == end {
+            VIEWPORT / 2.0
+        } else {
+            margin + (value - start) / (end - start) * (VIEWPORT - 2.0 * margin)
+        }
+    };
+    let mut commands = Vec::new();
+    for stroke in &strokes {
+        for (index, [x, y]) in stroke.points.iter().copied().enumerate() {
+            let x = point(x, bounds[0], bounds[2]);
+            let y = point(y, bounds[1], bounds[3]);
+            commands.push(json!({"kind":if index == 0 { "move" } else { "line" }, "values":[x,y]}));
+            if stroke.points.len() == 1 {
+                commands.push(json!({"kind":"line","values":[x + 0.01,y]}));
+            }
+        }
+    }
+    let geometry = json!({"kind":"custom","geometry":{"adjustments":[],"guides":[{"name":"OfficeStudioFreehand","formula":"val 1"}],
+        "handles":[],"connections":[],"textRect":{"left":"l","top":"t","right":"r","bottom":"b"},
+        "paths":[{"width":VIEWPORT,"height":VIEWPORT,"commands":commands,"fill":"none","stroke":true,"extrusion":false}]}});
+    let paint = json!({"version":1,"fill":{"kind":"none"},"stroke":{"width":brush.width,"join":"round",
+        "cap":if brush.rectangle {"square"} else {"round"},
+        "fill":{"kind":"solid","color":brush.color,"opacity":brush.opacity}}});
+    Ok(Some((geometry, paint)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_explicit_and_differential_traces_keep_channel_state() {
+        let mut points = 4;
+        assert_eq!(
+            trace("100 200,'20'-40,\"5\"-4,3 6", 0, 1, 2, &mut points).unwrap(),
+            vec![
+                [100.0, 200.0],
+                [120.0, 160.0],
+                [145.0, 116.0],
+                [173.0, 78.0]
+            ]
+        );
+        assert!(trace("'10'20", 0, 1, 2, &mut 1).is_none());
+        assert!(trace("1 2,3 4", 0, 1, 2, &mut 1).is_none());
+    }
+}

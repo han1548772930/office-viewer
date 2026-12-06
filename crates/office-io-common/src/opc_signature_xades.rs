@@ -9,19 +9,19 @@ use crate::opc_signature_certificate::{self, CertificateInfo, DigestAlgorithm};
 use crate::opc_signature_crl;
 use crate::opc_signature_ocsp;
 use crate::opc_signature_timestamp;
-use crate::opc_signature_xades_references::{self, ValidationReferences};
+use crate::opc_signature_xades_references::{self, ArchiveToken, ValidationReferences};
 use crate::opc_signature_xml::{self, CanonicalContext};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use serde::Serialize;
 
-const XADES_NAMESPACES: &[&str] = &[
+pub(crate) const XADES_NAMESPACES: &[&str] = &[
     "http://uri.etsi.org/01903/v1.1.1#",
     "http://uri.etsi.org/01903/v1.2.2#",
     "http://uri.etsi.org/01903/v1.3.2#",
     "http://uri.etsi.org/01903/v1.4.1#",
 ];
-const XADES: &str = "http://uri.etsi.org/01903/v1.3.2#";
-const XADES_141: &str = "http://uri.etsi.org/01903/v1.4.1#";
+pub(crate) const XADES: &str = "http://uri.etsi.org/01903/v1.3.2#";
+pub(crate) const XADES_141: &str = "http://uri.etsi.org/01903/v1.4.1#";
 const PROPERTIES_ID: &str = "idSignedProperties";
 const OBJECT_ID: &str = "idXAdESObject";
 pub(crate) const PROPERTIES_TYPE: &str = "http://uri.etsi.org/01903#SignedProperties";
@@ -306,7 +306,12 @@ pub(crate) fn read(
                             &mut result,
                         );
                         read_values(signatures, namespace, &mut available, &mut result.values);
-                        read_timestamp_values(signatures, namespace, &mut available, &mut result.tsa_values);
+                        read_timestamp_values(
+                            signatures,
+                            namespace,
+                            &mut available,
+                            &mut result.tsa_values,
+                        );
                         result.validation_references.read(signatures, namespace);
                         let context = CanonicalContext::default()
                             .descend(root)
@@ -404,19 +409,41 @@ fn read_properties(
     }
 }
 
-fn read_timestamp_values(signatures: &Element, namespace: &'static str, available: &mut usize, result: &mut ValidationValues) {
+fn read_timestamp_values(
+    signatures: &Element,
+    namespace: &'static str,
+    available: &mut usize,
+    result: &mut ValidationValues,
+) {
     let is_stamp = |node: &Element| {
-        ["SignatureTimeStamp", "RefsOnlyTimeStamp", "SigAndRefsTimeStamp"].iter().any(|name| node.is(namespace, name))
-            || node.is(XADES_141, "ArchiveTimeStamp") || node.is(XADES_141, "ArchiveTimeStampV2")
+        [
+            "SignatureTimeStamp",
+            "RefsOnlyTimeStamp",
+            "SigAndRefsTimeStamp",
+        ]
+        .iter()
+        .any(|name| node.is(namespace, name))
+            || node.is(XADES_141, "ArchiveTimeStamp")
+            || node.is(XADES_141, "ArchiveTimeStampV2")
     };
     for (index, node) in signatures.children.iter().enumerate() {
-        if !node.is(XADES_141, "TimeStampValidationData") { continue; }
+        if !node.is(XADES_141, "TimeStampValidationData") {
+            continue;
+        }
         let attached = if let Some(uri) = node.attribute_ns("", "URI") {
-            uri.strip_prefix('#').filter(|id| !id.is_empty()).is_some_and(|id| {
-                signatures.children.iter().any(|target| is_stamp(target) && target.attribute_ns("", "Id") == Some(id))
-            })
+            uri.strip_prefix('#')
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| {
+                    signatures
+                        .children
+                        .iter()
+                        .any(|target| is_stamp(target) && target.attribute_ns("", "Id") == Some(id))
+                })
         } else {
-            index.checked_sub(1).and_then(|previous| signatures.children.get(previous)).is_some_and(is_stamp)
+            index
+                .checked_sub(1)
+                .and_then(|previous| signatures.children.get(previous))
+                .is_some_and(is_stamp)
         };
         if attached {
             read_values(node, namespace, available, result);
@@ -577,8 +604,17 @@ fn read_validation_timestamps(
                 Ok(token) if !token.is_empty() => {
                     let measured = if kind == TimestampKind::Archive {
                         archive.ok_or("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: archive references unavailable".into())
-                            .and_then(|archive| opc_signature_xades_references::archive_digest(&token, root, signature_value,
-                                qualifying_object, signatures, context, stamp, archive))
+                            .and_then(|archive| {
+                                opc_signature_xades_references::archive_digest(
+                                    root,
+                                    signature_value,
+                                    qualifying_object,
+                                    signatures,
+                                    context,
+                                    Some(ArchiveToken { property: stamp, der: &token }),
+                                    archive,
+                                )
+                            })
                     } else {
                         Ok(xml.clone())
                     };
@@ -715,7 +751,10 @@ mod tests {
         let evidence = super::read(&root, signature, 1_000_000, None);
         assert_eq!(evidence.values.certificates.len(), 1);
         assert_eq!(evidence.values.ocsp_responses.len(), 1);
-        assert_eq!(evidence.values.ocsp_responses[0].as_slice(), response.as_slice());
+        assert_eq!(
+            evidence.values.ocsp_responses[0].as_slice(),
+            response.as_slice()
+        );
         assert!(
             evidence.values.problems.is_empty(),
             "valid embedded DER should not produce a diagnostic"

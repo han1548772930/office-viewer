@@ -329,6 +329,46 @@ fn write_resources(
     }
     Ok(mapping)
 }
+fn replay_ink(
+    shape: &contract::Shape,
+    native_id: u32,
+    ids: &BTreeMap<String, u32>,
+    sheet: &SheetInput,
+    package: &mut Package,
+    owner: &str,
+) -> Result<Option<contract::NativeShape>, ExportError> {
+    let Some(source) = shape.metadata.as_ref().and_then(|metadata| metadata.get("officeSheetInkSource")) else {
+        return Ok(None);
+    };
+    let grouped = sheet.drawing_state.as_ref().and_then(|state| state["groups"].as_array())
+        .into_iter().flatten().filter_map(|group| group["members"].as_array()).flatten()
+        .any(|item| item["kind"] == "shape" && item["id"].as_str() == Some(shape.id.as_str()));
+    if grouped || source["baseline"] != contract::semantic(shape).map_err(ExportError::invalid)? {
+        return Ok(None);
+    }
+    let invalid = |message| ExportError::invalid(contract::invalid(message));
+    if source["version"].as_u64() != Some(1) {
+        return Err(invalid("invalid native ink source version"));
+    }
+    let xml = source["anchorXml"].as_str().ok_or_else(|| invalid("missing native ink anchor"))?;
+    let mut anchor = xml::parse(xml).map_err(ExportError::invalid)?;
+    let [old_id] = contract::native::anchor_ids(&anchor).map_err(ExportError::invalid)?[..] else {
+        return Err(invalid("native ink has no unique nonvisual owner"));
+    };
+    if source["nativeId"].as_u64() != Some(u64::from(old_id))
+        || !anchor.children.iter().any(|node| node.name == "contentPart")
+    {
+        return Err(invalid("native ink anchor does not match its source"));
+    }
+    let source: office_io_common::document_drawing_package::Package =
+        serde::Deserialize::deserialize(&source["package"]).map_err(|error| ExportError::invalid(error.to_string()))?;
+    contract::native::remap_anchor_ids(&mut anchor, &BTreeMap::from([(old_id, native_id)]), &BTreeMap::new(), ids)
+        .map_err(ExportError::invalid)?;
+    package.materialize_drawing_dependencies(owner, &mut anchor, &source,
+        &format!("xl/nativeObjects/ink/{owner}/{native_id}"), &format!("rIdInk{native_id}"))?;
+    Ok(Some(contract::NativeShape { anchor: anchor.render(), resources: Vec::new(), unmapped: Vec::new() }))
+}
+
 pub(super) fn write_sheet(
     sheet: &SheetInput,
     sheet_index: usize,
@@ -396,7 +436,9 @@ pub(super) fn write_sheet(
             continue;
         }
         let native_id = ids[&shape.id];
-        let mut native = if let Some(presentation) = shape.metadata.as_ref()
+        let mut native = if let Some(ink) = replay_ink(shape, native_id, &ids, sheet, package, path)? {
+            ink
+        } else if let Some(presentation) = shape.metadata.as_ref()
             .and_then(|metadata| metadata.get("nativePresentationImage")) {
             let mut image = presentation.clone();
             image["id"] = serde_json::json!(shape.id);

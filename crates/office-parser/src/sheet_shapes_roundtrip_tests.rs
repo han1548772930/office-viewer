@@ -9,6 +9,44 @@ fn text(bytes:&[u8],path:&str)->String{let mut archive=zip::ZipArchive::new(Curs
 fn rewrite(bytes:&[u8],mut edit:impl FnMut(String,Vec<u8>)->Option<(String,Vec<u8>)>)->Vec<u8>{let mut archive=zip::ZipArchive::new(Cursor::new(bytes)).unwrap();let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);for index in 0..archive.len(){let mut part=archive.by_index(index).unwrap();let name=part.name().unwrap().into_owned();let mut bytes=Vec::new();part.read_to_end(&mut bytes).unwrap();if let Some((name,bytes))=edit(name,bytes){writer.start_file(name,options).unwrap();writer.write_all(&bytes).unwrap();}}writer.finish().unwrap().into_inner()}
 fn edit_text(bytes:&[u8],path:&str,edit:impl Fn(String)->String)->Vec<u8>{rewrite(bytes,|name,bytes|{let bytes=if name==path{edit(String::from_utf8(bytes).unwrap()).into_bytes()}else{bytes};Some((name,bytes))})}
 fn remove_source(bytes:&[u8])->Vec<u8>{let bytes=rewrite(bytes,|name,bytes|(name!=contract::SOURCE_PART).then_some((name,bytes)));edit_text(&bytes,"xl/_rels/workbook.xml.rels",|source|{let mut root=office_io_common::conditional_format_xml::parse(&source).unwrap();root.replace_children(|n|n.attribute_ns("","Id")==Some("rIdOfficeSheetShapes"),Vec::new());root.render()})}
+
+#[test]
+fn sheet_ink_reopens_from_native_opc_and_resizes_as_drawingml() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use office_io_common::{conditional_format_xml::parse, document_drawing_package::{Package, Part, Relationship}};
+
+    let anchor = parse(r#"<xdr:absoluteAnchor xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+        xmlns:xdr14="http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing"
+        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <xdr:pos x="304800" y="457200"/><xdr:ext cx="1143000" cy="762000"/>
+        <xdr:contentPart r:id="rIdInk"><xdr14:nvContentPartPr><xdr14:cNvPr id="67" name="Ink"/></xdr14:nvContentPartPr></xdr:contentPart>
+        <xdr:clientData/></xdr:absoluteAnchor>"#).unwrap();
+    let ink = r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions><brush xml:id="red">
+        <brushProperty name="color" value="#DD0000"/><brushProperty name="width" value=".053" units="cm"/>
+        </brush></definitions><trace brushRef="#red">11 12, '10'15, "1"-3</trace></ink>"##;
+    let package = Package { version: 1, owner_part: "xl/drawings/drawing1.xml".into(),
+        relationships: vec![Relationship { id: "rIdInk".into(), kind: format!("{}/customXml", contract::REL_NS),
+            target: "../ink/ink1.xml".into(), external: false }],
+        parts: vec![Part { part_name: "xl/ink/ink1.xml".into(), content_type: "application/inkml+xml".into(),
+            data_base64: STANDARD.encode(ink), relationships: Vec::new() }] };
+    let shape = crate::office_ink::project_sheet(&anchor, &package, 67, "s", "shape-a".into(), None).unwrap().unwrap();
+    let mut workbook = model();
+    workbook["sheets"][0]["shapes"] = json!([shape]);
+    let encoded = encode(&workbook);
+    let drawing = text(&encoded, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains("contentPart"));
+    let imported = payload(&encoded);
+    let stroke = &imported["sheets"][0]["shapes"][0];
+    assert_eq!(stroke["source"]["geometry"]["guides"][0]["name"], "OfficeStudioFreehand");
+    assert_eq!(stroke["shapeData"]["stroke"]["fill"]["color"], "#DD0000");
+    assert_eq!(stroke["metadata"]["officeSheetInkSource"]["package"]["parts"][0]["dataBase64"], STANDARD.encode(ink));
+    workbook["sheets"][0]["shapes"][0]["geometry"]["width"] = json!(180.0);
+    let edited = encode(&workbook);
+    let drawing = text(&edited, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains("custGeom"));
+    assert!(!drawing.contains("contentPart"));
+    assert_eq!(payload(&edited)["sheets"][0]["shapes"][0]["geometry"]["width"], 180.0);
+}
 fn grouped_model()->Value{let mut model=model();let mut second=model["sheets"][0]["shapes"][0].clone();second["id"]=json!("shape-b");second["geometry"]["matrix"]["e"]=json!(220);model["sheets"][0]["shapes"].as_array_mut().unwrap().push(second);let frame=json!({"width":340,"height":120,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":32,"f":48}});model["sheets"][0]["drawingState"]=json!({"version":1,"revision":4,"rootOrder":[{"kind":"group","id":"outer"}],"groups":[{"id":"inner","members":[{"kind":"shape","id":"shape-a"}],"frame":frame},{"id":"outer","members":[{"kind":"group","id":"inner"},{"kind":"shape","id":"shape-b"}],"frame":frame}]});model}
 fn smart_art_model()->Value{
     let mut model=model();let text_a=json!({"text":"Child A"});let text_b=json!({"text":"Child B"});

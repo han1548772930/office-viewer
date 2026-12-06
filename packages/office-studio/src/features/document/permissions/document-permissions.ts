@@ -16,7 +16,8 @@ import { documentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
 import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId, parseDocumentPermissionObjectId } from './document-permission-object-id'
 import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
-import { documentTableRowRevisionBlocks, documentTableRowRevisionOwner, type DocumentTableRowRevision } from '../model/document-table-row-revisions'
+import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner,
+  type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { documentRevisionState } from '../model/document-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
@@ -273,8 +274,11 @@ export function permissionTargetsForChangedParagraphRevisions(before: DocumentMo
 export function permissionTargetsForTableRowRevision(model: DocumentModel, change: DocumentTableRowRevision): DocumentPermissionTarget[] {
   const owner = documentTableRowRevisionOwner(model, change)
   if (!owner) throw new RangeError('表格行修订的宿主已失效。')
-  return [change.tableId, ...documentTableRowRevisionBlocks(owner.block, owner.row).map(block => block.id)]
+  const row = Math.min(owner.row, owner.table.rows.length - 1)
+  const targets = [change.tableId, ...documentTableRowRevisionBlocks(owner.block, row).map(block => block.id)]
     .flatMap(id => permissionTargetsForBlock(model, id))
+  if (change.kind === 'deletion') for (const block of documentArchivedTableRowBlocks(change)) targets.push({ scope: 'paragraph', id: block.id })
+  return targets
 }
 
 export function permissionTargetsForChangedTableRowRevisions(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {

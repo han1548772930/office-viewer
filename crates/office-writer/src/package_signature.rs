@@ -10,7 +10,7 @@ use std::io::{Cursor, Read, Write};
 use office_io_common::conditional_format_xml;
 use office_io_common::conditional_format_xml::Element;
 use office_io_common::opc_signature;
-use office_io_common::opc_signature::SignatureVerificationPlan;
+use office_io_common::opc_signature::{ArchiveTimestampPreparation, SignatureVerificationPlan, TimestampKind};
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_parts;
 use office_io_common::opc_signature_parts::ContentTypes;
@@ -124,6 +124,23 @@ impl SignaturePackage {
             .saturating_sub(self.retained_bytes())
             .min(office_io_common::opc_signature_xml::SIGNATURE_XML_LIMIT);
         opc_signature::inspect_package(&self.parts, maximum)
+    }
+
+    /// Retain the original parts and a single archive insertion point across the TSA request.
+    pub fn prepare_archive(
+        self,
+        part: String,
+    ) -> Result<PreparedPackageArchiveTimestamp, String> {
+        let maximum = self
+            .maximum_working
+            .saturating_sub(self.retained_bytes())
+            .min(office_io_common::opc_signature_xml::SIGNATURE_XML_LIMIT);
+        let archive = ArchiveTimestampPreparation::prepare(&self.parts, &part, maximum)?;
+        Ok(PreparedPackageArchiveTimestamp {
+            package: self,
+            archive,
+            part,
+        })
     }
 
     /// Allocate the graph slot before constructing Manifest. The new origin and
@@ -480,6 +497,52 @@ impl SignaturePackage {
             return Err("SIGNATURE_MEMORY_LIMIT: signed ZIP exceeds output budget".into());
         }
         Ok(bytes)
+    }
+}
+
+#[derive(Debug)]
+pub struct PreparedPackageArchiveTimestamp {
+    package: SignaturePackage,
+    archive: ArchiveTimestampPreparation,
+    part: String,
+}
+
+impl PreparedPackageArchiveTimestamp {
+    pub fn retained_bytes(&self) -> usize {
+        self.package.retained_bytes()
+    }
+
+    pub fn request(&self, nonce: &[u8; TIMESTAMP_NONCE_BYTES]) -> Result<Vec<u8>, String> {
+        self.archive.request(nonce)
+    }
+
+    /// Append the nonce-bound token and confirm native reference and archive digest checks.
+    pub fn finish(
+        mut self,
+        response: &[u8],
+        nonce: &[u8; TIMESTAMP_NONCE_BYTES],
+    ) -> Result<Vec<u8>, String> {
+        let maximum = self.package.maximum_working
+            .saturating_sub(self.package.retained_bytes())
+            .saturating_sub(response.len().saturating_mul(2));
+        let token = self.archive.checked_token(response, nonce, maximum)?;
+        let xml = self.package.parts.get_mut(&self.part)
+            .ok_or("SIGNATURE_INVALID_OWNER: archive signature part is missing")?;
+        self.archive.append(xml, token, maximum)?;
+        let reports = self.package.inspect()?;
+        let target = reports.iter().find(|entry| entry.report.part_name == self.part)
+            .ok_or("SIGNATURE_INVALID_PACKAGE: archive target disappeared from its origin graph")?;
+        if !target.report.integrity_valid
+            || !target.report.coverage_complete
+            || !target.validation_timestamp_problems.is_empty()
+            || !target.validation_timestamps.last().is_some_and(|last| {
+                last.kind == TimestampKind::Archive && last.token == token
+            })
+        {
+            return Err("SIGNATURE_VERIFICATION_FAILED: appended archive timestamp failed native checks".into());
+        }
+        drop(reports);
+        self.package.finish()
     }
 }
 

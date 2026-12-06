@@ -2,7 +2,7 @@ import { isBoundaryCopyStats, isUnsignedCount, isWasmRecord, matchesWasmTaskCont
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
 import type { OfficeCertificateMaterial, OfficeCertificateVerificationAlgorithm, OfficeRevocationListMaterial, OfficeSignatureAlgorithm, OfficeSignatureByteSpan,
   OfficeSignatureCertificate, OfficeSignatureEvidenceMetadata, OfficeSignatureInspectionMetadata, OfficeSignatureMaterial, OfficeSignaturePreparationMetadata,
-  OfficeOcspResponseMaterial, OfficeSignatureReport, OfficeSignatureVerification, OfficeTimestampMaterial } from './office-signature-types.ts'
+  OfficeOcspResponseMaterial, OfficeSignatureOutcome, OfficeSignatureReport, OfficeSignatureVerification, OfficeTimestampMaterial } from './office-signature-types.ts'
 import { OFFICE_CRL_ALL_REASONS, OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT,
   OFFICE_OCSP_CERT_ID_HASHES, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT,
   OFFICE_TIMESTAMP_BYTE_LIMIT, OFFICE_TIMESTAMP_COUNT_LIMIT, OFFICE_TIMESTAMP_INPUT_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
@@ -23,6 +23,19 @@ const ocspHashLengths = [40, 56, 64, 96, 128]
 const exactHex = (value: unknown, length: number): value is string => hex(value, length) && value.length === length
 const ocspHashes = (value: unknown): boolean => Array.isArray(value) && value.length === OFFICE_OCSP_CERT_ID_HASHES.length
   && value.every((hash, index) => exactHex(hash, ocspHashLengths[index]!))
+
+export function requireTrustedOfficeArchive(
+  outcome: Pick<OfficeSignatureOutcome, 'archivedPartName' | 'signatures'>,
+  partName: string,
+): void {
+  const report = outcome.signatures.find(signature => signature.partName === partName)
+  const stamp = report?.validationTimestamps?.at(-1)
+  if (outcome.archivedPartName !== partName || !report?.integrityValid || !report.coverageComplete
+    || report.cryptographicValid !== true || report.timestampTrust !== 'trusted'
+    || stamp?.kind !== 'archive' || stamp.trust !== 'trusted' || !stamp.time) {
+    throw new OfficeSignatureError('SIGNATURE_VERIFICATION_FAILED', '所选签名的新归档时间戳未通过验证。')
+  }
+}
 function extensions(value: unknown): boolean {
   return isWasmRecord(value) && ['subjectKeyId', 'authorityKeyId', 'authoritySerial'].every(key => value[key] === null
     || typeof value[key] === 'string' && /^[0-9a-f]+$/.test(value[key]) && value[key].length <= 256)

@@ -149,12 +149,19 @@ export interface OfficeSignatureCreation {
   /** Optional RFC 3161 endpoint. The TSP request contains a signature-value digest and nonce. */
   timestampAuthorityUrl?: string
 }
+export interface OfficeSignatureArchiveRequest {
+  /** OPC part name from a verification report. */
+  partName: string
+  /** RFC 3161 endpoint for the new archive timestamp. */
+  timestampAuthorityUrl: string
+}
 export interface OfficeSignatureOutcome {
   context: WasmTaskControl
   signatures: OfficeSignatureVerification[]
   packageSha256: string
   bytes?: Uint8Array
   createdPartName?: string
+  archivedPartName?: string
   metrics: WasmTaskMetrics
   materialAssembly: { copies: number; bytes: number }
 }
@@ -162,6 +169,8 @@ export interface OfficeSignatureClient {
   inspect(bytes: Uint8Array, options: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome>
   sign(bytes: Uint8Array, creation: OfficeSignatureCreation, options: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome>
   remove(bytes: Uint8Array, partNames: readonly string[] | undefined, options: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome>
+  /** Optional for existing replaceable signature backends. */
+  archive?(bytes: Uint8Array, request: OfficeSignatureArchiveRequest, options: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome>
   dispose(): void
 }
 

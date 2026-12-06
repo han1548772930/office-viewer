@@ -62,11 +62,21 @@ struct TimestampRequest<'a> {
 /// Encode a request over the canonical SignatureValue, asking the TSA to embed
 /// its signer certificate. The signature and document are never sent to the TSA.
 pub fn request(signed_xml: &[u8], nonce: &[u8; TIMESTAMP_NONCE_BYTES]) -> Result<Vec<u8>, String> {
-    if nonce.iter().all(|&byte| byte == 0) || signed_xml.is_empty() || signed_xml.len() > 128 * 1024
-    {
+    if signed_xml.is_empty() || signed_xml.len() > 128 * 1024 {
         return Err(invalid());
     }
     let imprint = DigestAlgorithm::Sha256.digest(signed_xml);
+    request_for_imprint(&imprint, nonce)
+}
+
+pub(crate) fn request_for_imprint(
+    imprint: &[u8],
+    nonce: &[u8; TIMESTAMP_NONCE_BYTES],
+) -> Result<Vec<u8>, String> {
+    if imprint.len() != DigestAlgorithm::Sha256.byte_length() || nonce.iter().all(|&byte| byte == 0)
+    {
+        return Err(invalid());
+    }
     TimestampRequest {
         version: 1,
         imprint: MessageImprint {
@@ -74,7 +84,7 @@ pub fn request(signed_xml: &[u8], nonce: &[u8; TIMESTAMP_NONCE_BYTES]) -> Result
                 oid: SHA256,
                 parameters: None,
             },
-            message: OctetStringRef::new(&imprint).map_err(|_| invalid())?,
+            message: OctetStringRef::new(imprint).map_err(|_| invalid())?,
         },
         nonce: UintRef::new(nonce).map_err(|_| invalid())?,
         certificate_requested: true,
@@ -89,6 +99,25 @@ pub fn request(signed_xml: &[u8], nonce: &[u8; TIMESTAMP_NONCE_BYTES]) -> Result
 pub fn checked_response<'data>(
     response: &'data [u8],
     signed_xml: &[u8],
+    nonce: &[u8; TIMESTAMP_NONCE_BYTES],
+    working_budget: usize,
+) -> Result<&'data [u8], String> {
+    if signed_xml.is_empty() || signed_xml.len() > TIMESTAMP_INPUT_LIMIT {
+        return Err(
+            "SIGNATURE_TIMESTAMP_BUDGET: timestamp input exceeds its working budget".into(),
+        );
+    }
+    checked_response_for_imprint(
+        response,
+        &DigestAlgorithm::Sha256.digest(signed_xml),
+        nonce,
+        working_budget,
+    )
+}
+
+pub(crate) fn checked_response_for_imprint<'data>(
+    response: &'data [u8],
+    imprint: &[u8],
     nonce: &[u8; TIMESTAMP_NONCE_BYTES],
     working_budget: usize,
 ) -> Result<&'data [u8], String> {
@@ -110,7 +139,12 @@ pub fn checked_response<'data>(
     let token = packet.tlv_bytes().map_err(|_| invalid())?;
     packet.finish(()).map_err(|_| invalid())?;
     let expected = UintRef::new(nonce).map_err(|_| invalid())?;
-    let material = inspect(token, signed_xml, working_budget)?;
+    let material = inspect_with_certificates(
+        token,
+        TimestampInput::Imprint(imprint),
+        Vec::new(),
+        working_budget,
+    )?;
     if material.nonce.as_deref() != Some(expected.as_bytes()) {
         return Err(
             "SIGNATURE_TIMESTAMP_NONCE: timestamp response does not match this request".into(),
@@ -505,7 +539,12 @@ pub fn inspect(
     signature_xml: &[u8],
     working_budget: usize,
 ) -> Result<TimestampMaterial, String> {
-    inspect_with_certificates(input, TimestampInput::Bytes(signature_xml), Vec::new(), working_budget)
+    inspect_with_certificates(
+        input,
+        TimestampInput::Bytes(signature_xml),
+        Vec::new(),
+        working_budget,
+    )
 }
 
 /// The expected input is reconstructed from the signature or its archived digest.
@@ -522,15 +561,21 @@ pub fn inspect_with_certificates(
     supplemental: Vec<CertificateInfo>,
     working_budget: usize,
 ) -> Result<TimestampMaterial, String> {
-    if matches!(expected, TimestampInput::Bytes(bytes) if bytes.is_empty() || bytes.len() > TIMESTAMP_INPUT_LIMIT) {
-        return Err("SIGNATURE_TIMESTAMP_BUDGET: timestamp input exceeds its working budget".into());
+    if matches!(expected, TimestampInput::Bytes(bytes) if bytes.is_empty() || bytes.len() > TIMESTAMP_INPUT_LIMIT)
+    {
+        return Err(
+            "SIGNATURE_TIMESTAMP_BUDGET: timestamp input exceeds its working budget".into(),
+        );
     }
-    inspect_material(input, supplemental, working_budget, |algorithm, declared| {
-        match expected {
+    inspect_material(
+        input,
+        supplemental,
+        working_budget,
+        |algorithm, declared| match expected {
             TimestampInput::Bytes(bytes) => algorithm.digest(bytes) == declared,
             TimestampInput::Imprint(digest) => digest == declared,
-        }
-    })
+        },
+    )
 }
 
 pub(crate) fn archive_digest(
@@ -622,10 +667,17 @@ fn inspect_material(
         }
     }
     if !supplemental.is_empty() {
-        let mut seen = certificates.iter().map(|certificate| certificate.fingerprint_sha256.clone()).collect::<BTreeSet<_>>();
+        let mut seen = certificates
+            .iter()
+            .map(|certificate| certificate.fingerprint_sha256.clone())
+            .collect::<BTreeSet<_>>();
         for certificate in supplemental {
-            if !seen.insert(certificate.fingerprint_sha256.clone()) { continue; }
-            if certificates.len() >= 64 { return Err(invalid()); }
+            if !seen.insert(certificate.fingerprint_sha256.clone()) {
+                continue;
+            }
+            if certificates.len() >= 64 {
+                return Err(invalid());
+            }
             certificates.push(certificate);
         }
     }
@@ -721,9 +773,14 @@ fn inspect_material(
 
 #[cfg(test)]
 mod tests {
-    use der::Decode;
+    use der::asn1::AnyRef;
+    use der::{Decode, Encode, Reader, Tag, TagNumber};
 
-    use super::{TimestampRequest, checked_response, inspect, request};
+    use super::{
+        TimestampInput, TimestampRequest, archive_digest, checked_response, inspect,
+        inspect_with_certificates, request,
+    };
+    use crate::opc_signature_certificate;
 
     const SIGNATURE: &[u8] =
         br#"<SignatureValue xmlns="http://www.w3.org/2000/09/xmldsig#">YWJj</SignatureValue>"#;
@@ -784,6 +841,95 @@ mod tests {
         assert!(
             generated.certificate_requested,
             "a usable timestamp must include the signer certificate"
+        );
+    }
+
+    #[test]
+    fn timestamp_validation_data_can_supply_the_signer_certificate() {
+        let token = checked_response(OPENSSL_RESPONSE, SIGNATURE, &NONCE, 2_000_000)
+            .expect("public OpenSSL fixture");
+        let envelope = AnyRef::from_der(token).expect("DER content info");
+        let mut fields = super::reader(envelope, Tag::Sequence).expect("content info sequence");
+        let oid = fields.tlv_bytes().expect("CMS content type");
+        let wrapper: AnyRef<'_> = fields.decode().expect("explicit SignedData");
+        let signed_data = AnyRef::from_der(wrapper.value()).expect("inner SignedData");
+        let mut fields = super::reader(signed_data, Tag::Sequence).expect("SignedData sequence");
+        let mut contents = Vec::new();
+        for _ in 0..3 {
+            contents.extend(fields.tlv_bytes().expect("CMS header"));
+        }
+        assert_eq!(
+            fields.peek_tag().expect("next field"),
+            super::context(TagNumber::N0, true)
+        );
+        fields
+            .tlv_bytes()
+            .expect("skip unsigned certificate choices");
+        while !fields.is_finished() {
+            contents.extend(
+                fields
+                    .tlv_bytes()
+                    .expect("retain signed attributes and signature"),
+            );
+        }
+        let data = AnyRef::new(Tag::Sequence, &contents)
+            .and_then(|value| value.to_der())
+            .expect("certificate-free SignedData");
+        let wrapped = AnyRef::new(super::context(TagNumber::N0, true), &data)
+            .and_then(|value| value.to_der())
+            .expect("explicit CMS data");
+        let outer = [oid, wrapped.as_slice()].concat();
+        let detached = AnyRef::new(Tag::Sequence, &outer)
+            .and_then(|value| value.to_der())
+            .expect("certificate-free timestamp token");
+        assert!(
+            inspect(&detached, SIGNATURE, 2_000_000).is_err(),
+            "a CMS token with no candidate cannot select a signer"
+        );
+        let extra = opc_signature_certificate::parse_certificate(include_bytes!(
+            "fixtures/office-signatures/tsa.der"
+        ))
+        .expect("attached certificate");
+        assert!(
+            inspect_with_certificates(
+                &detached,
+                TimestampInput::Bytes(SIGNATURE),
+                vec![extra],
+                2_000_000
+            )
+            .is_ok(),
+            "the attached certificate must satisfy the unchanged CMS and ESS identity"
+        );
+    }
+
+    #[test]
+    fn archive_imprint_matches_independent_timestamp_for_streamed_inputs() {
+        let token = checked_response(OPENSSL_RESPONSE, SIGNATURE, &NONCE, 2_000_000)
+            .expect("public OpenSSL fixture");
+        let expected = archive_digest(token, |write| {
+            for chunk in SIGNATURE.chunks(7) {
+                write(chunk);
+            }
+            Ok(())
+        })
+        .expect("streaming digest matches the independent RFC 3161 imprint");
+        assert!(
+            inspect_with_certificates(
+                token,
+                TimestampInput::Imprint(&expected),
+                Vec::new(),
+                2_000_000
+            )
+            .is_ok(),
+            "the short digest retains all certificate verification material"
+        );
+        assert!(
+            archive_digest(token, |write| {
+                write(b"changed");
+                Ok(())
+            })
+            .is_err(),
+            "modified archive input cannot match the timestamp"
         );
     }
 }

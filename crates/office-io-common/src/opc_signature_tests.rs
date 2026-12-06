@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::conditional_format_xml;
 use crate::opc_signature;
+use crate::opc_signature::{ArchiveReferences, TimestampKind, XMLDSIG_NAMESPACE};
 use crate::opc_signature_certificate::DigestAlgorithm;
 use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
 use crate::opc_signature_xml;
+use base64::prelude::{BASE64_STANDARD, Engine};
 
 fn package() -> BTreeMap<String, Vec<u8>> {
     BTreeMap::from([
@@ -16,6 +19,63 @@ fn package() -> BTreeMap<String, Vec<u8>> {
         ("signatures/sig.xml".into(), b"<not-a-signature/>".to_vec()),
         ("docProps/author.xml".into(), b"<author>retained</author>".to_vec()),
     ])
+}
+
+#[test]
+fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() {
+    const TOKEN: &[u8] = include_bytes!("fixtures/office-signatures/archive.der");
+    let token = BASE64_STANDARD.encode(TOKEN);
+    let xml = format!(
+        r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="s"><SignedInfo><Reference URI="/custom.xml?ContentType=application/xml"/></SignedInfo><SignatureValue>YWJj</SignatureValue><KeyInfo/><Object Id="sealed"><note>archive</note></Object><Object><x:QualifyingProperties xmlns:x="http://uri.etsi.org/01903/v1.3.2#" xmlns:xa="http://uri.etsi.org/01903/v1.4.1#" Target="#s"><x:UnsignedProperties><x:UnsignedSignatureProperties><x:RevocationValues/><xa:ArchiveTimeStamp><x:EncapsulatedTimeStamp>{token}</x:EncapsulatedTimeStamp></xa:ArchiveTimeStamp></x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></Object></Signature>"##
+    );
+    let root = conditional_format_xml::parse(&xml).expect("archive timestamp fixture XML");
+    let ids = super::id_nodes(&root).expect("fixture has distinct XML identifiers");
+    let value = opc_signature::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")
+        .expect("fixture signature value");
+    let content = ContentTypes::parse(&format!(
+        r#"<Types xmlns="{}"><Default Extension="xml" ContentType="application/xml"/></Types>"#,
+        opc_signature_parts::CONTENT_TYPES_NAMESPACE,
+    ))
+    .expect("fixture package content declaration");
+    let mut parts = BTreeMap::from([("custom.xml".into(), b"<doc>archived</doc>".to_vec())]);
+    let archive = ArchiveReferences {
+        parts: &parts,
+        content: &content,
+        ids: &ids,
+        maximum: 1_000_000,
+    };
+    let verified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
+    assert_eq!(
+        verified.validation_timestamps.len(),
+        1,
+        "the OpenSSL token must cover the prescribed archive byte sequence"
+    );
+    assert_eq!(
+        verified.validation_timestamps[0].kind,
+        TimestampKind::Archive
+    );
+    assert_eq!(
+        verified.validation_timestamps[0].signed_xml.len(),
+        32,
+        "only the verified SHA-256 imprint leaves the OPC reader"
+    );
+
+    parts.insert("custom.xml".into(), b"<doc>modified</doc>".to_vec());
+    let archive = ArchiveReferences {
+        parts: &parts,
+        content: &content,
+        ids: &ids,
+        maximum: 1_000_000,
+    };
+    let modified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
+    assert!(
+        modified.validation_timestamps.is_empty(),
+        "the unchanged archive token must reject the replaced OPC payload"
+    );
+    assert!(
+        !modified.validation_timestamp_problems.is_empty(),
+        "imprint mismatch is surfaced"
+    );
 }
 
 #[test]

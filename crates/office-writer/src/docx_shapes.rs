@@ -544,6 +544,11 @@ fn replay(
     let baseline = source
         .get("baseline")
         .ok_or_else(|| invalid("missing current native shape baseline"))?;
+    if source.get("inkMl").and_then(Value::as_bool) == Some(true)
+        && baseline != &contract::semantic(author)
+    {
+        return Ok(None);
+    }
     if author
         .get("shapeData")
         .and_then(|data| data.get("smartArt"))

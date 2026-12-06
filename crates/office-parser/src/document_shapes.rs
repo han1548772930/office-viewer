@@ -1338,10 +1338,27 @@ fn whole_native_author(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("office-native-drawing-{part}-{id}"));
-    let mut author = json!({"id":shape_id,"name":identity.attribute_ns("","name").unwrap_or("Native Word drawing"),"description":identity.attribute_ns("","descr").unwrap_or(""),"geometry":{"width":dimension("cx")?,"height":dimension("cy")?,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},"source":{"kind":"preset","preset":"rect"},"shapeData":{"version":1,"fill":{"kind":"none"}},"placement":current_placement(drawing,part,id)?,"metadata":{"officeNativeDrawing":{"version":1,"kind":"wordDrawing","nativeId":id,"partName":part}}});
+    let (width, height) = (dimension("cx")?, dimension("cy")?);
+    let ink = crate::office_ink::project(drawing, package, width, height);
+    let projected = matches!(&ink, Ok(Some(_)));
+    let unresolved = match &ink {
+        Ok(Some(_)) => Vec::new(),
+        Ok(None) => vec!["DOCUMENT_NATIVE_MEMBER_ADAPTER_REQUIRED"],
+        Err(_) => vec!["DOCUMENT_NATIVE_INKML_PROJECTION_UNAVAILABLE"],
+    };
+    let (source, paint) = ink.ok().flatten().unwrap_or_else(|| {
+        (
+            json!({"kind":"preset","preset":"rect"}),
+            json!({"version":1,"fill":{"kind":"none"}}),
+        )
+    });
+    let mut author = json!({"id":shape_id,"name":identity.attribute_ns("","name").unwrap_or("Native Word drawing"),"description":identity.attribute_ns("","descr").unwrap_or(""),"geometry":{"width":width,"height":height,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":0,"f":0}},"source":source,"shapeData":paint,"placement":current_placement(drawing,part,id)?,"metadata":{"officeNativeDrawing":{"version":1,"kind":"wordDrawing","nativeId":id,"partName":part}}});
     native_identity(drawing, identity, &mut author);
     let baseline = contract::semantic(&author);
-    author["metadata"]["officeDocumentShapeSource"] = json!({"version":1,"partName":part,"nativeId":id,"drawingXml":drawing.render(),"resources":resources,"package":package,"baseline":baseline,"wholeNative":true,"unresolved":["DOCUMENT_NATIVE_MEMBER_ADAPTER_REQUIRED"]});
+    author["metadata"]["officeDocumentShapeSource"] = json!({"version":1,"partName":part,"nativeId":id,"drawingXml":drawing.render(),"resources":resources,"package":package,"baseline":baseline,"wholeNative":true,"unresolved":unresolved});
+    if projected {
+        author["metadata"]["officeDocumentShapeSource"]["inkMl"] = json!(true);
+    }
     if let Some(previous) = previous {
         author["metadata"]["retainedShapeAuthors"] = json!([previous]);
     }

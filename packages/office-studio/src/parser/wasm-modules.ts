@@ -23,6 +23,12 @@ export interface SignatureWasmPreparation extends SignatureWasmInspection {
   create_timestamp_request(value: Uint8Array, nonce: Uint8Array): Uint8Array
   finish_timestamped_signature(response: Uint8Array): WriterWasmResult
 }
+export interface SignatureWasmArchivePreparation {
+  retained_bytes(): number
+  copy_request(): Uint8Array
+  finish_archive_timestamp(response: Uint8Array): WriterWasmResult
+  free(): void
+}
 export interface SignatureWasmPrivateKey {
   copy_key(): Uint8Array
   metadata(): unknown
@@ -57,6 +63,8 @@ export interface WriterWasmModule {
   decode_signature_pkcs12(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPkcs12>
   prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
     options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string; timestamped?: boolean }): Promise<SignatureWasmPreparation>
+  prepare_package_archive_timestamp(bytes: Uint8Array, nonce: Uint8Array, context: WasmTaskControl,
+    options: { partName: string }): Promise<SignatureWasmArchivePreparation>
   remove_package_signatures(bytes: Uint8Array, context: WasmTaskControl, options: { partNames: string[] | null }): Promise<WriterWasmResult>
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
@@ -74,6 +82,7 @@ export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
     && typeof value.inspect_signature_crl === 'function' && typeof value.inspect_signature_timestamp === 'function'
     && typeof value.inspect_signature_ocsp === 'function' && typeof value.create_signature_ocsp_query === 'function'
     && typeof value.prepare_package_signature === 'function' && typeof value.remove_package_signatures === 'function'
+    && typeof value.prepare_package_archive_timestamp === 'function'
     && typeof value.decode_signature_private_key === 'function'
     && typeof value.decode_signature_pkcs12 === 'function'
 }
@@ -84,6 +93,10 @@ export function isSignatureWasmInspection(value: unknown): value is SignatureWas
 export function isSignatureWasmPreparation(value: unknown): value is SignatureWasmPreparation {
   return isSignatureWasmInspection(value) && isWasmRecord(value) && typeof value.finish_signature === 'function'
     && typeof value.create_timestamp_request === 'function' && typeof value.finish_timestamped_signature === 'function'
+}
+export function isSignatureWasmArchivePreparation(value: unknown): value is SignatureWasmArchivePreparation {
+  return isWasmRecord(value) && typeof value.retained_bytes === 'function' && typeof value.copy_request === 'function'
+    && typeof value.finish_archive_timestamp === 'function' && typeof value.free === 'function'
 }
 export function isWriterWasmResult(value: unknown): value is WriterWasmResult {
   return isWasmRecord(value) && typeof value.copy_bytes === 'function'

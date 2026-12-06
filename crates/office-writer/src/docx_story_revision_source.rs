@@ -45,6 +45,7 @@ fn collect_owners<'a>(
 struct Proof<'a> {
     path: String,
     source_row: Option<usize>,
+    cell_texts: Option<&'a Value>,
     revision: &'a Value,
     used: bool,
 }
@@ -86,24 +87,29 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
         let reference = &refs[0];
         let mut node = get(reference, "nodeId").as_str().ok_or_else(invalid)?;
         let table_row = get(revision, "scope").as_str() == Some("table_row");
+        let deleted_row = table_row && get(revision, "kind").as_str() == Some("deletion");
         let source_row = if table_row {
             let row = get(record, "sourceRow")
                 .as_u64()
                 .and_then(|row| usize::try_from(row).ok())
                 .ok_or_else(invalid)?;
-            node = node
-                .strip_suffix(&format!("/row/{row}/cell/0"))
-                .ok_or_else(invalid)?;
-            if !refs.iter().enumerate().all(|(cell, source)| {
-                get(source, "partName") == get(reference, "partName")
-                    && get(source, "story") == get(reference, "story")
-                    && get(source, "offsetEncoding").as_str() == Some("utf-16")
-                    && get(source, "nodeId").as_str()
-                        == Some(format!("{node}/row/{row}/cell/{cell}").as_str())
-                    && get(source, "start").is_null()
-                    && get(source, "end").is_null()
-            }) {
-                return Err(invalid());
+            if deleted_row {
+                if refs.len() != 1 || get(revision, "sourceIndex").as_u64() != Some(row as u64)
+                    || !get(reference, "start").is_null() || !get(reference, "end").is_null()
+                    || get(record, "cellTexts").as_array().is_none_or(Vec::is_empty) {
+                    return Err(invalid());
+                }
+            } else {
+                node = node.strip_suffix(&format!("/row/{row}/cell/0")).ok_or_else(invalid)?;
+                if !refs.iter().enumerate().all(|(cell, source)| {
+                    get(source, "partName") == get(reference, "partName")
+                        && get(source, "story") == get(reference, "story")
+                        && get(source, "offsetEncoding").as_str() == Some("utf-16")
+                        && get(source, "nodeId").as_str() == Some(format!("{node}/row/{row}/cell/{cell}").as_str())
+                        && get(source, "start").is_null() && get(source, "end").is_null()
+                }) {
+                    return Err(invalid());
+                }
             }
             Some(row)
         } else {
@@ -142,11 +148,66 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
         result.push(Proof {
             path: path(part, node).ok_or_else(invalid)?,
             source_row,
+            cell_texts: deleted_row.then(|| get(record, "cellTexts")),
             revision,
             used: false,
         });
     }
     Ok(result)
+}
+
+fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
+    fn allowed_properties(node: &source_xml::Element) -> bool {
+        !node.local.ends_with("Change")
+            && !["ins", "del", "moveTo", "moveFrom", "cellIns", "cellDel", "cellMerge", "sectPr", "numPr"]
+                .iter().any(|tag| node.is_word(tag))
+            && !node.attributes.iter().any(|attribute| attribute.namespace.ends_with("/relationships"))
+            && node.children().all(allowed_properties)
+    }
+    let mut cells = Vec::new();
+    for child in node.children() {
+        if child.is_word("trPr") {
+            if !child.children().all(|prop| prop.is_word("del") || allowed_properties(prop)) { return None; }
+            continue;
+        }
+        if !child.is_word("tc") { return None; }
+        let mut paragraphs = Vec::new();
+        for paragraph in child.children() {
+            if paragraph.is_word("tcPr") && allowed_properties(paragraph) { continue; }
+            if !paragraph.is_word("p") { return None; }
+            let mut captured = String::new();
+            for run in paragraph.children() {
+                if run.is_word("pPr") && allowed_properties(run) { continue; }
+                if !run.is_word("r") || run.children().any(|prop| {
+                    !(prop.is_word("rPr") && allowed_properties(prop)
+                        || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"].iter().any(|tag| prop.is_word(tag))
+                            && prop.children().next().is_none())
+                }) { return None; }
+                captured.push_str(&text(run, false)?);
+            }
+            paragraphs.push(captured);
+        }
+        cells.push(paragraphs);
+    }
+    Some(serde_json::json!(cells))
+}
+
+fn mapped_deleted_table_row(node: &source_xml::Element, marker: &source_xml::Element, path: &str, row: usize, proofs: &mut [Proof<'_>]) -> bool {
+    if !supported_change_attributes(marker) || marker.children().next().is_some() || !marker.text().trim().is_empty()
+        || node.child("trPr").is_none_or(|props| props.children().filter(|child| child.is_word("del")).count() != 1) {
+        return false;
+    }
+    let Some(cells) = archived_row_cells(node) else { return false };
+    let proof = proofs.iter_mut().find(|proof| {
+        let revision = proof.revision;
+        !proof.used && proof.path == path && proof.source_row == Some(row) && proof.cell_texts == Some(&cells)
+            && get(revision, "kind").as_str() == Some("deletion")
+            && get(revision, "sourceId").as_str() == marker.attribute("id")
+            && get(revision, "author").as_str() == marker.attribute("author")
+            && get(revision, "date").as_str() == marker.attribute("date")
+            && get(revision, "sourceAuthorId").as_str() == source_author_id(marker)
+    });
+    if let Some(proof) = proof { proof.used = true; true } else { false }
 }
 
 fn mapped_table_row(
@@ -528,18 +589,23 @@ fn group(
             *index += 1;
         } else if child.is_word("tbl") {
             let mut row = 0;
-            for content in &mut child.content {
-                let source_xml::Content::Element(source_row) = content else {
+            let mut physical = 0;
+            let contents = std::mem::take(&mut child.content);
+            for mut content in contents {
+                let source_xml::Content::Element(source_row) = &mut content else {
+                    child.content.push(content);
                     continue;
                 };
                 if !source_row.is_word("tr") {
+                    child.content.push(content);
                     continue;
                 }
-                if source_row
-                    .child("trPr")
-                    .and_then(|properties| properties.child("del"))
-                    .is_some()
-                {
+                let source_index = physical;
+                physical += 1;
+                if let Some(marker) = source_row.child("trPr").and_then(|properties| properties.child("del")) {
+                    if !mapped_deleted_table_row(source_row, marker, &path, source_index, proofs) {
+                        child.content.push(content);
+                    }
                     continue;
                 }
                 mapped_table_row(source_row, &path, row, proofs);
@@ -561,6 +627,7 @@ fn group(
                     cell += 1;
                 }
                 row += 1;
+                child.content.push(content);
             }
             *index += 1;
         } else if child.is_word("sdt") || child.is_word("sdtContent") {

@@ -26,7 +26,7 @@ import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from './document-block-host'
 import { applyDocumentParagraphFormat, type DocumentParagraphFormatRevision } from '../model/document-paragraph-format-revisions'
 import { assertDocumentTableRowReviewAllowed, documentTableRowReviewLocation,
-  markDocumentTableRowRevision, rejectDocumentTableRowRevision } from './document-review-table-rows'
+  markDocumentTableRowRevisions, rejectDocumentTableRowRevisions } from './document-review-table-rows'
 
 export type DocumentRevisionDecision = 'accept' | 'reject'
 export type DocumentRevisionPreviewMode = 'original' | 'final' | 'markup'
@@ -144,7 +144,7 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     let editable = false
     try { assertDocumentTableRowReviewAllowed(model, change, permission, 'accept'); editable = true } catch { /* Read-only row. */ }
     const { selection, host, blocks } = documentTableRowReviewLocation(model, change)
-    items.push({ id: change.id, kind: 'insertion', scope: 'tableRow', author: change.author, authorId: change.authorId,
+    items.push({ id: change.id, kind: change.kind, scope: 'tableRow', author: change.author, authorId: change.authorId,
       date: change.date, text: blocks.map(block => runText(block.runs)).join('\n'), selection,
       ...(host ? { host: cloneModel(host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
   }
@@ -448,6 +448,10 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
     if (!sameDocumentBlockHost(host, scope.host)) return false
     const row = selection.tableSelection, requested = scope.selection.tableSelection
     if (row && requested?.tableId === row.tableId) return requested.range.startRow <= row.range.startRow && requested.range.endRow >= row.range.endRow
+    if (change.kind === 'deletion') return selectedDocumentRevisions(model, targets, [{
+      id: change.id, author: change.author, kind: 'deletion', runs: [], startOffset: 0, endOffset: 0,
+      blockId: selection.anchor.cellBlockId ?? selection.anchor.blockId,
+    }], scope).length > 0
     const anchors: DocumentTrackedRevision[] = blocks.map(block => {
       const endOffset = runText(block.runs).length, common = { id: change.id, blockId: block.id, author: change.author, startOffset: 0, endOffset }
       return endOffset ? { ...common, kind: 'insertion' } : { ...common, kind: 'deletion', runs: [] }
@@ -558,9 +562,11 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
       else { model.blocks = projected.blocks; refreshDocumentParagraphRevisionWordCount(model) }
       pending.push(...projected.revisions)
     }
-    if (decision === 'reject') for (const change of rows) {
-      for (const id of rejectDocumentTableRowRevision(model, change, permission)) removedParagraphs.add(id)
-    }
+    const tableRows = decision === 'reject' && rowIds.size
+      ? rejectDocumentTableRowRevisions(model, state.tableRows ?? [], rowIds, permission)
+      : { pending: state.tableRows?.filter(change => !rowIds.has(change.id)), removedBlockIds: [] }
+    for (const id of tableRows.removedBlockIds) removedParagraphs.add(id)
+    if (rowIds.size && decision === 'reject') refreshDocumentParagraphRevisionWordCount(model)
     // Rejecting an inserted paragraph also removes its owned inline revisions.
     // Keeping them would leave live review/writer anchors on a deleted block.
     // Accepting the paragraph leaves those independent author decisions intact.
@@ -586,7 +592,7 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
       ownedRevisionIds.push(change.id); return false
     })
     setDocumentRevisionState(model, { ...state, changes, unresolved, paragraphs: pending.length ? pending : undefined, paragraphFormats,
-      tableRows: state.tableRows?.filter(change => !rowIds.has(change.id)),
+      tableRows: tableRows.pending?.length ? tableRows.pending : undefined,
       bodyMarkers: documentRevisionState(model).bodyMarkers, noteDeletions: documentRevisionState(model).noteDeletions,
       noteMoves: documentRevisionState(model).noteMoves })
     if (decision === 'accept' && noteMoveIds.size) resolveDocumentNoteMovements(model, noteMoveIds, decision)
@@ -704,11 +710,14 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     const previewPermission = { documentId: detached.id ?? '', userId: '' }
     const rules = detached.permissionRules
     delete detached.permissionRules
-    for (const change of state.tableRows) rejectDocumentTableRowRevision(detached, change, previewPermission)
+    rejectDocumentTableRowRevisions(detached, state.tableRows, new Set(state.tableRows.map(change => change.id)), previewPermission)
     detached.permissionRules = rules
     refreshDocumentParagraphRevisionWordCount(detached)
   }
-  if (mode === 'markup') for (const change of state.tableRows ?? []) markDocumentTableRowRevision(detached, change)
+  if (mode === 'markup' && state.tableRows?.length) {
+    markDocumentTableRowRevisions(detached, state.tableRows)
+    refreshDocumentParagraphRevisionWordCount(detached)
+  }
   setDocumentRevisionState(detached, { ...state, tracking: false, changes: [], paragraphs: undefined, paragraphFormats: undefined, tableRows: undefined, notes: undefined,
     noteDeletions: undefined, noteMoves: undefined, bodyMarkers: undefined })
   setNativeDocumentReviewProtection(detached, undefined)

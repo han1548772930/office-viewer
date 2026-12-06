@@ -18,7 +18,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::package_signature;
-use crate::package_signature::{PreparedPackageSignature, SignaturePackage};
+use crate::package_signature::{PreparedPackageArchiveTimestamp, PreparedPackageSignature, SignaturePackage};
 use crate::wasm_api::ExportResult;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -303,13 +303,27 @@ pub async fn inspect_package_signatures(
             });
         }
         let values = plan.timestamp_validation_values;
-        let timestamp_validation_values = if values.certificates.is_empty() && values.revocation_lists.is_empty()
-            && values.ocsp_responses.is_empty() && values.problems.is_empty() {
+        let timestamp_validation_values = if values.certificates.is_empty()
+            && values.revocation_lists.is_empty()
+            && values.ocsp_responses.is_empty()
+            && values.problems.is_empty()
+        {
             None
         } else {
-            let mut append = |items: Vec<Vec<u8>>| items.iter().map(|bytes| material.append(bytes, maximum)).collect::<Result<Vec<_>, _>>();
+            let mut append = |items: Vec<Vec<u8>>| {
+                items
+                    .iter()
+                    .map(|bytes| material.append(bytes, maximum))
+                    .collect::<Result<Vec<_>, _>>()
+            };
             Some(TimestampValidationValues {
-                certificates: append(values.certificates.into_iter().map(|certificate| certificate.der).collect())?,
+                certificates: append(
+                    values
+                        .certificates
+                        .into_iter()
+                        .map(|certificate| certificate.der)
+                        .collect(),
+                )?,
                 revocation_lists: append(values.revocation_lists)?,
                 ocsp_responses: append(values.ocsp_responses)?,
                 problems: values.problems,
@@ -605,6 +619,91 @@ pub async fn prepare_package_signature(
         signing_material,
         transfer,
         timestamp_nonce: None,
+    })
+}
+
+#[wasm_bindgen]
+pub struct PackageArchiveTimestampPreparation {
+    context: TaskControl,
+    prepared: Option<PreparedPackageArchiveTimestamp>,
+    nonce: [u8; TIMESTAMP_NONCE_BYTES],
+    request: Vec<u8>,
+    transfer: BoundaryCopyStats,
+}
+
+#[wasm_bindgen]
+impl PackageArchiveTimestampPreparation {
+    /// The retained size lets the Worker bound the network response while this owner lives.
+    pub fn retained_bytes(&self) -> usize {
+        self.prepared.as_ref().map_or(0, |prepared| prepared.retained_bytes())
+    }
+
+    pub fn copy_request(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
+        if self.prepared.is_none() {
+            return Err(failure("SIGNATURE_INVALID_OWNER: archive preparation was consumed"));
+        }
+        office_wasm_bridge::copy_bytes_out(&self.request, &mut self.transfer)
+    }
+
+    /// Consume the package once, including when the TSA returns an invalid response.
+    pub fn finish_archive_timestamp(
+        &mut self,
+        reply: js_sys::Uint8Array,
+    ) -> Result<ExportResult, JsValue> {
+        let prepared = self.prepared.take()
+            .ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: archive preparation was consumed"))?;
+        self.context.budget.check_input(reply.length() as usize)
+            .map_err(office_wasm_bridge::error_to_js)?;
+        self.context.budget.check_working(
+            prepared.retained_bytes().saturating_add(reply.length() as usize),
+        ).map_err(office_wasm_bridge::error_to_js)?;
+        let response = office_wasm_bridge::copy_bytes_in(
+            &reply, TIMESTAMP_RESPONSE_LIMIT as u32, &mut self.transfer,
+        )?;
+        let output = prepared.finish(&response, &self.nonce).map_err(|error| failure(&error))?;
+        Ok(ExportResult::from_parts(
+            output, Vec::new(), self.context.clone(), self.transfer.clone(),
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveOptions {
+    part_name: String,
+}
+
+#[wasm_bindgen]
+pub async fn prepare_package_archive_timestamp(
+    input: js_sys::Uint8Array,
+    nonce: js_sys::Uint8Array,
+    control: JsValue,
+    options: JsValue,
+) -> Result<PackageArchiveTimestampPreparation, JsValue> {
+    let context: TaskControl = office_wasm_bridge::from_control(control)?;
+    let options: ArchiveOptions = office_wasm_bridge::from_control(options)?;
+    let mut transfer = BoundaryCopyStats {
+        control_dto_conversions: 2,
+        ..Default::default()
+    };
+    context.budget
+        .check_input((input.length() as usize).saturating_add(nonce.length() as usize))
+        .map_err(office_wasm_bridge::error_to_js)?;
+    let nonce = office_wasm_bridge::copy_bytes_in(&nonce, TIMESTAMP_NONCE_BYTES as u32, &mut transfer)?;
+    let nonce: [u8; TIMESTAMP_NONCE_BYTES] = nonce.as_slice()
+        .try_into()
+        .map_err(|_| failure("SIGNATURE_INVALID_INPUT: invalid archive timestamp nonce size"))?;
+    let bytes = input_bytes(&input, &context, &mut transfer).await?;
+    let package = SignaturePackage::read(
+        &bytes,
+        context.budget.max_working_bytes as usize,
+        context.budget.max_output_bytes as usize,
+    )
+    .map_err(|error| failure(&error))?;
+    let prepared = package.prepare_archive(options.part_name).map_err(|error| failure(&error))?;
+    let request = prepared.request(&nonce).map_err(|error| failure(&error))?;
+    Ok(PackageArchiveTimestampPreparation {
+        context, prepared: Some(prepared), nonce, request, transfer,
     })
 }
 

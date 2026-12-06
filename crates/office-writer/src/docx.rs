@@ -2552,6 +2552,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     control_writer::prepare_oform(package, &mut model)?;
     let mut revisions = revision_writer::Plan::from_model(&model)?;
     revisions.paragraphs.expand(&mut model)?;
+    revisions.table_rows.expand(&mut model)?;
     section_geometry::migrate_legacy_section_geometry(&mut model)?;
     let geometry = section_geometry::Plan::new(&model)?;
     let prepared = structures::prepare_with_geometry(model, &geometry)?;

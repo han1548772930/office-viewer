@@ -139,7 +139,10 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   }
   const rowOwners = new Set<string>()
   for (const change of state.tableRows ?? []) {
-    if (!change?.id || change.kind !== 'insertion' || !change.tableId || !change.rowId || typeof change.author !== 'string'
+    if (!change?.id || change.kind !== 'insertion' && change.kind !== 'deletion' || !change.tableId || !change.rowId || typeof change.author !== 'string'
+      || change.kind === 'deletion' && (change.row?.id !== change.rowId || !Array.isArray(change.row.cells)
+        || typeof change.header !== 'boolean' || change.beforeRowId !== null && (typeof change.beforeRowId !== 'string' || !change.beforeRowId
+          || change.beforeRowId === change.rowId))
       || otherIds.has(change.id) || formatIds.has(change.id)) throw new TypeError('表格行修订的身份或内容无效。')
     const owner = JSON.stringify([change.tableId, change.rowId])
     if (rowOwners.has(owner)) throw new TypeError('表格行修订的宿主重复。')
@@ -198,6 +201,10 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
   for (const change of state.bodyMarkers ?? []) if (change.kind === 'deletion') {
     units += JSON.stringify(change.source).length
     if (units > removedTextLimit) throw new RangeError('修订保留的删除正文标记来源超出预算。')
+  }
+  for (const change of state.tableRows ?? []) if (change.kind === 'deletion') {
+    units += JSON.stringify(change.row).length + (change.rowStyle ? JSON.stringify(change.rowStyle).length : 0)
+    if (units > removedTextLimit) throw new RangeError('归档表格行超出修订预算。')
   }
   for (const change of state.noteDeletions ?? []) {
     units += JSON.stringify(change.archive).length + JSON.stringify(change.reference).length

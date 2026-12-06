@@ -8,6 +8,7 @@ import SheetNativeEditableRangesDialog from './spreadsheet/SheetNativeEditableRa
 
 import SheetNativeProtectionDialog from './spreadsheet/SheetNativeProtectionDialog.vue'
 import SheetWorkbookWindowsDialog from './spreadsheet/SheetWorkbookWindowsDialog.vue'
+import SheetWorkbookWindowView from './spreadsheet/SheetWorkbookWindowView.vue'
 import { WORKBOOK_WINDOW_COMMANDS } from '../api/workbook-native-protection-commands.ts'
 
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
@@ -311,6 +312,7 @@ export type ExcelSheet = SpreadsheetRenderSheet
 export type ExcelWorkbook = Omit<DomainExcelWorkbookView, 'sheets'> & { sheets: ExcelSheet[]; charts?: ChartModel[] }
 
 const props = withDefaults(defineProps<{ remotePresence?: readonly OfficePresenceMember[]; modelValue?: ExcelWorkbook; model?: ExcelWorkbook; studioWorkbookModel?: WorkbookModel; canUndo?: boolean; canRedo?: boolean; showHeader?: boolean; studio?: OfficeStudio; ribbonVariant?: RibbonVariant;
+  windowView?: boolean;
   hidePasteOptions?: boolean; clipboardPermission?: SheetClipboardPermissionEvaluator; validationDropdownUi?: SheetValidationDropdownUiOptions; watermarkUser?: SheetWatermarkUser;
   clipboardContext?: Pick<SheetClipboardCapabilitiesInput, 'exclusiveRange' | 'shapeTextEditing'> }>(), {
   modelValue: undefined,
@@ -574,6 +576,7 @@ const validationPanelInitialType = ref<'checkbox' | 'list' | 'date' | 'time' | u
 const nativeProtectionOpen = ref(false)
 const nativeProtectionScope = ref<'sheet' | 'workbook'>('sheet')
 const workbookWindowsOpen = ref(false)
+const workbookWindowViewIndex = ref<number>()
 interface NativeRangeEditRequest {
   key: string; unitId: string; sheetId: string; user: string; studio?: OfficeStudio
   initialValue?: string; target: 'cell' | 'formula'; focus: boolean
@@ -607,6 +610,18 @@ const customNumberFormatOpen = ref(false)
 const numberFormatPreview = ref<SheetNumberFormatPreview>()
 const sheetSidebarWidth = ref(384)
 const workbenchActive = ref(true)
+watch(() => [props.studio, workbook.value.id, workbenchActive.value], () => {
+  workbookWindowViewIndex.value = undefined
+})
+function openWorkbookWindowView(index: number): void {
+  if (!props.studio || !workbenchActive.value || props.windowView || !finishEdit()) return
+  workbookWindowsOpen.value = false
+  workbookWindowViewIndex.value = index
+}
+function closeWorkbookWindowView(): void {
+  workbookWindowViewIndex.value = undefined
+  restoreProtectionFocus()
+}
 const standaloneFormulas = new SheetViewFormulaCoordinator(`${detachedFormulaDocumentId}-live`, {
   read: () => ({ view: workbook.value, owner: standaloneFormulaOwner, revision: standaloneInputGeneration,
     userId: userId.value, region: officeRegion.value, active: workbenchActive.value
@@ -5566,7 +5581,10 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <SheetNativeProtectionDialog v-if="activeSheet" v-model:open="nativeProtectionOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :scope="nativeProtectionScope" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetWorkbookWindowsDialog v-if="activeSheet" v-model:open="workbookWindowsOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'"
       :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext"
-      @applied="refreshWorksheetProtection" @closed="restoreProtectionFocus" />
+      :can-open-window="!windowView" @view="openWorkbookWindowView"
+      @applied="refreshWorksheetProtection" @closed="workbookWindowViewIndex === undefined && restoreProtectionFocus()" />
+    <SheetWorkbookWindowView v-if="studio && workbook.id && workbookWindowViewIndex !== undefined" :key="workbookWindowViewIndex"
+      :studio="studio" :unit-id="workbook.id" :index="workbookWindowViewIndex" @closed="closeWorkbookWindowView" />
     <SheetRangeProtectionPanel v-if="protectionPanelOpen && activeSheet" v-model:open="protectionPanelOpen" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :source-range="protectionPanelRange" :source-ranges="protectionPanelRanges" :start-new="protectionStartNew" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" :create-allowed="workbookProtectionPermissions.createProtect" :manage-allowed="workbookProtectionPermissions.manageProtect" @restore-focus="restoreProtectionFocus" />
     <SheetProtectionPanel v-if="worksheetProtectionSheetId" :open="Boolean(worksheetProtectionSheetId)" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="worksheetProtectionSheetId" :rule="workbook.sheets.find(sheet => sheet.id === worksheetProtectionSheetId)?.worksheetProtection ?? undefined" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @update:open="open => { if (!open) worksheetProtectionSheetId = null }" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetOutlineActionDialog v-if="outlineActionRequest" :key="outlineActionRequest.key" :open="outlineActionOpen" :studio="outlineActionRequest.studio" :workbook-id="outlineActionRequest.workbookId" :sheet-id="outlineActionRequest.sheetId" :ranges="outlineActionRequest.ranges" :operation="outlineActionRequest.operation"

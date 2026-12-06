@@ -1037,6 +1037,7 @@ name = "office-writer"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "cfb",
  "js-sys",
  "office-io-common",
  "office-wasm-bridge",

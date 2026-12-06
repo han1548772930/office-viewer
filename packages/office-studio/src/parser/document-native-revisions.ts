@@ -35,7 +35,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   const source = record(input)
   if (source.version !== 1 || typeof source.tracking !== 'boolean' || !Array.isArray(source.revisions)) throw new TypeError('原生文档修订数据无效。')
   const structural = applyImportedDocumentParagraphRevisions(model, source.revisions, normalizeRun)
-  const tableRows = importedDocumentTableRows(model, source.revisions)
+  const tableRows = importedDocumentTableRows(model, source.revisions, normalizeBlock)
   const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
     ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
@@ -252,13 +252,14 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
     proofs.push(proof); storyProofs.set(key, proofs)
   }
-  for (const [native, { change, host, ownerRefs, sourceRow }] of tableRows) {
+  for (const [native, { change, host, ownerRefs, sourceRow, cellTexts }] of tableRows) {
     if (seen.has(change.id)) { unresolved(change.id, record(native), native); continue }
     seen.add(change.id)
     ;(state.tableRows ??= []).push(change)
     if (host?.kind === 'story') {
       const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
-      proofs.push({ blockId: change.tableId, ownerRefs, sourceRow, revision: { ...record(native), sourceAuthorId: change.sourceAuthorId } })
+      proofs.push({ blockId: change.tableId, ownerRefs, sourceRow, ...(cellTexts ? { cellTexts } : {}),
+        revision: { ...record(native), sourceAuthorId: change.sourceAuthorId } })
       storyProofs.set(key, proofs)
     }
   }

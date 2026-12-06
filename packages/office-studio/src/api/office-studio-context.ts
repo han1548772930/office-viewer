@@ -9,6 +9,7 @@ import { bindContentHistoryAuthority } from '../stores/historyStore'
 import { useEditorStore } from '../stores/editorStore'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store'
 import { canViewWorksheetProtection } from '../features/sheet-protection/range-protection'
+import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock'
 import type { OfficeStudio } from './office-studio'
 import type { OfficeCommandHandler } from './office-studio'
 
@@ -102,8 +103,8 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
       const canView = (sheet: WorkbookModel['sheets'][number]) => sheet.visible !== false && canViewWorksheetProtection(sheet, owner.currentUserId)
       const selected = windowSheetId.value ?? source.activeSheetId
       const sheetId = source.sheets.find(sheet => sheet.id === selected && canView(sheet))?.id ?? source.sheets.find(canView)?.id ?? source.activeSheetId
-      if (windowModel?.source !== source || windowModel.sheetId !== sheetId) {
-        windowModel = { source, sheetId, projected: { ...source, activeSheetId: sheetId } }
+      if (!windowModel || windowModel.source !== source || windowModel.sheetId !== sheetId) {
+        windowModel = { source, sheetId, projected: copyWorkbookFormulaClock(source, { ...source, activeSheetId: sheetId }) }
       }
       return windowModel.projected
     })

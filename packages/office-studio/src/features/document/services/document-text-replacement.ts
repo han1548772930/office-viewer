@@ -164,16 +164,17 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     return controlEdit.insertedParagraph ? collapsedSelection(pointForBlock(start, publicParagraphs[0]!, sourceOffset))
       : collapsedSelection(pointForBlock(start, startBlock, paragraphs.at(-1)!.length))
   }
-  const retainedEnd = blockAtPoint(model, end)
-  const sourceIndex = startContainer.indexOf(startBlock), retainedIndex = retainedEnd ? startContainer.indexOf(retainedEnd) : -1
   let entireParagraphs = false
   if (!normalizedText && !controlEdit.cacheUpdate && start.offset === 0 && end.offset === 0 && startContainer === model.blocks
-    && startContainer === endContainer && retainedIndex > sourceIndex && supportedRevisionParagraphSuccessor(retainedEnd)
-    && documentTracksWholeParagraphEdits(model) && documentSupportsParagraphRevisions(model)) {
-    const state = documentRevisionState(model)
-    const independentlyRevised = new Set([...(state.paragraphs ?? []).flatMap(change => change.kind === 'insertion' ? [change.blockId] : []),
-      ...(state.paragraphFormats ?? []).map(change => change.blockId), ...state.unresolved.flatMap(change => change.blockIds)])
-    entireParagraphs = startContainer.slice(sourceIndex, retainedIndex).every(block => supportedRevisionParagraph(block) && !independentlyRevised.has(block.id))
+    && startContainer === endContainer && !sameTarget(start, end) && documentTracksWholeParagraphEdits(model) && documentSupportsParagraphRevisions(model)) {
+    const retainedEnd = blockAtPoint(model, end), sourceIndex = startContainer.indexOf(startBlock)
+    const retainedIndex = retainedEnd ? startContainer.indexOf(retainedEnd) : -1
+    if (retainedIndex > sourceIndex && supportedRevisionParagraphSuccessor(retainedEnd)) {
+      const state = documentRevisionState(model)
+      const independentlyRevised = new Set([...(state.paragraphs ?? []).flatMap(change => change.kind === 'insertion' ? [change.blockId] : []),
+        ...(state.paragraphFormats ?? []).map(change => change.blockId), ...state.unresolved.flatMap(change => change.blockIds)])
+      entireParagraphs = startContainer.slice(sourceIndex, retainedIndex).every(block => supportedRevisionParagraph(block) && !independentlyRevised.has(block.id))
+    }
   }
   if ((controlEdit.preserveEndParagraph || entireParagraphs) && !normalizedText && !sameTarget(start, end) && startContainer === endContainer) {
     const endBlock = blockAtPoint(model, end)!

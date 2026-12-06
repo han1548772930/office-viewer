@@ -1,7 +1,7 @@
 //! XAdES-C validation references and XAdES-X timestamp inputs.
 //! ETSI TS 101 903 sections 7.4 and 7.5 define the retained bytes and order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -177,10 +177,17 @@ impl ValidationReferences {
             return Some(Unresolved);
         };
         let all = |refs: &[Digest], values: &[&[u8]]| {
+            let mut calculated = BTreeMap::<&str, BTreeSet<Vec<u8>>>::new();
             refs.iter().all(|reference| {
-                values
-                    .iter()
-                    .any(|value| reference.algorithm.digest(value) == reference.expected)
+                calculated
+                    .entry(reference.algorithm.name())
+                    .or_insert_with(|| {
+                        values
+                            .iter()
+                            .map(|value| reference.algorithm.digest(value))
+                            .collect()
+                    })
+                    .contains(&reference.expected)
             })
         };
         let certs = certificates
@@ -319,22 +326,32 @@ fn matches_target(reference: &Element, attribute: &str, target: &Element) -> boo
             .is_some_and(|id| !id.is_empty() && target.attribute_ns("", "Id") == Some(id))
 }
 
-/// Reproduce the ordered input from ETSI TS 101 903 section 8.2.1,
-/// feeding each package reference and XML fragment directly to the digest.
+pub(crate) struct ArchiveToken<'data> {
+    pub property: &'data Element,
+    pub der: &'data [u8],
+}
+
+/// Reproduce the ordered input from ETSI TS 101 903 section 8.2.1.
+/// With no token, compute a SHA-256 imprint for a new final archive property.
 pub(crate) fn archive_digest(
-    token: &[u8],
     root: &Element,
     signature_value: &Element,
     qualifying_object: &Element,
     signatures: &Element,
     context: &CanonicalContext,
-    stamp: &Element,
+    existing: Option<ArchiveToken<'_>>,
     archive: &ArchiveReferences<'_>,
 ) -> Result<Vec<u8>, String> {
     let signed_info = opc_signature::one_child(root, XMLDSIG_NAMESPACE, "SignedInfo")?;
     let key_info = opc_signature::optional_child(root, XMLDSIG_NAMESPACE, "KeyInfo")?;
     let root_context = CanonicalContext::default().descend(root)?;
-    let method = opc_signature::optional_child(stamp, XMLDSIG_NAMESPACE, "CanonicalizationMethod")?;
+    let stamp = existing.as_ref().map(|token| token.property);
+    let method = stamp
+        .map(|stamp| {
+            opc_signature::optional_child(stamp, XMLDSIG_NAMESPACE, "CanonicalizationMethod")
+        })
+        .transpose()?
+        .flatten();
     let (algorithm, prefixes) = if let Some(method) = method {
         (
             method
@@ -348,19 +365,16 @@ pub(crate) fn archive_digest(
     let previous = signatures
         .children
         .iter()
-        .take_while(|node| !std::ptr::eq(*node, stamp))
+        .take_while(|node| stamp.is_none_or(|stamp| !std::ptr::eq(*node, stamp)))
         .collect::<Vec<_>>();
     let references = stamp
-        .children
         .iter()
+        .flat_map(|stamp| &stamp.children)
         .filter(|node| {
             node.name == "Include" && node.namespace.starts_with("http://uri.etsi.org/01903/")
         })
         .collect::<Vec<_>>();
-    if stamp
-        .children
-        .iter()
-        .any(|node| node.name == "HashDataInfo")
+    if stamp.is_some_and(|stamp| stamp.children.iter().any(|node| node.name == "HashDataInfo"))
     {
         return Err("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: legacy archive timestamp".into());
     }
@@ -386,7 +400,7 @@ pub(crate) fn archive_digest(
         }
         nodes
     };
-    opc_signature_timestamp::archive_digest(token, |write| {
+    let feed = |write: &mut dyn FnMut(&[u8])| {
         archive.feed(signed_info, algorithm, &prefixes, write)?;
         let mut canonicalize = |node, context, mode| -> Result<(), String> {
             let bytes = opc_signature_xml::canonicalize_element(
@@ -424,5 +438,9 @@ pub(crate) fn archive_digest(
             canonicalize(node, &root_context, algorithm)?;
         }
         Ok(())
-    })
+    };
+    match existing {
+        Some(token) => opc_signature_timestamp::archive_digest(token.der, feed),
+        None => DigestAlgorithm::Sha256.digest_parts(feed),
+    }
 }

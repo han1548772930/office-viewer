@@ -10,8 +10,8 @@ use office_io_common::opc_signature_timestamp;
 use office_wasm_bridge;
 use office_wasm_bridge::{BoundaryCopyStats, TaskControl, TaskKind};
 use serde::Serialize;
-use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::signature_wasm;
 use crate::signature_wasm::{
@@ -203,13 +203,21 @@ pub async fn inspect_signature_timestamp(
     let mut certificate_bytes = 0_usize;
     if let Some(certificate_inputs) = certificate_inputs {
         if certificate_inputs.length() > 32 {
-            return Err(signature_wasm::failure("SIGNATURE_TIMESTAMP_BUDGET: too many timestamp certificates"));
+            return Err(signature_wasm::failure(
+                "SIGNATURE_TIMESTAMP_BUDGET: too many timestamp certificates",
+            ));
         }
         for value in certificate_inputs.iter() {
-            let bytes = value.dyn_into::<js_sys::Uint8Array>().map_err(|_| signature_wasm::failure("SIGNATURE_INVALID_CERTIFICATE: invalid timestamp certificate bytes"))?;
+            let bytes = value.dyn_into::<js_sys::Uint8Array>().map_err(|_| {
+                signature_wasm::failure(
+                    "SIGNATURE_INVALID_CERTIFICATE: invalid timestamp certificate bytes",
+                )
+            })?;
             let length = bytes.length() as usize;
             if length == 0 || length > opc_signature_certificate::CERTIFICATE_BYTE_LIMIT {
-                return Err(signature_wasm::failure("SIGNATURE_TIMESTAMP_BUDGET: timestamp certificate size"));
+                return Err(signature_wasm::failure(
+                    "SIGNATURE_TIMESTAMP_BUDGET: timestamp certificate size",
+                ));
             }
             certificate_bytes = certificate_bytes.saturating_add(length);
             candidates.push(bytes);
@@ -241,19 +249,35 @@ pub async fn inspect_signature_timestamp(
         (context.budget.max_working_bytes as usize).saturating_sub(input_bytes.saturating_mul(2));
     let supplemental_budget = certificate_bytes.saturating_mul(16);
     if supplemental_budget > available {
-        return Ok(SignatureEvidence::invalid(context, transfer, "SIGNATURE_TIMESTAMP_BUDGET: supplemental certificates exceed working memory".into()));
+        return Ok(SignatureEvidence::invalid(
+            context,
+            transfer,
+            "SIGNATURE_TIMESTAMP_BUDGET: supplemental certificates exceed working memory".into(),
+        ));
     }
     let mut certificates = Vec::new();
     for certificate in candidates {
-        let der = office_wasm_bridge::copy_bytes_in(&certificate, opc_signature_certificate::CERTIFICATE_BYTE_LIMIT as u32, &mut transfer)?;
-        certificates.push(opc_signature_certificate::parse_certificate(&der).map_err(|error| signature_wasm::failure(&error))?);
+        let der = office_wasm_bridge::copy_bytes_in(
+            &certificate,
+            opc_signature_certificate::CERTIFICATE_BYTE_LIMIT as u32,
+            &mut transfer,
+        )?;
+        certificates.push(
+            opc_signature_certificate::parse_certificate(&der)
+                .map_err(|error| signature_wasm::failure(&error))?,
+        );
     }
     let expected = if prehashed == Some(true) {
         opc_signature_timestamp::TimestampInput::Imprint(&signed_xml)
     } else {
         opc_signature_timestamp::TimestampInput::Bytes(&signed_xml)
     };
-    let timestamp = opc_signature_timestamp::inspect_with_certificates(&token, expected, certificates, available - supplemental_budget);
+    let timestamp = opc_signature_timestamp::inspect_with_certificates(
+        &token,
+        expected,
+        certificates,
+        available - supplemental_budget,
+    );
     let timestamp = match timestamp {
         Ok(timestamp) => timestamp,
         Err(problem) => return Ok(SignatureEvidence::invalid(context, transfer, problem)),

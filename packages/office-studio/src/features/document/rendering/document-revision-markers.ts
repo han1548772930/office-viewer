@@ -2,7 +2,9 @@ import type { DocumentModel } from '../../../domain/model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { runText } from '../model/document-model'
 import { documentRevisionState, documentRevisionTargets, documentRevisionTargetBlock } from '../model/document-revisions'
-import { permissionTargetsForBlock, permissionTargetsForParagraphRevision, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { documentTableRowRevisionBlocks, documentTableRowRevisionOwner } from '../model/document-table-row-revisions'
+import { permissionTargetsForBlock, permissionTargetsForParagraphRevision, permissionTargetsForTableRowRevision,
+  resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 
 interface Interval { start: number; end: number }
 interface ParagraphMarks { length: number; intervals: Interval[] }
@@ -10,8 +12,8 @@ export type DocumentRevisionMarkerIndex = ReadonlyMap<string, ParagraphMarks>
 
 /** Layout chrome only. The live editable model still contains only the final text. */
 export function documentRevisionMarkers(model: DocumentModel, permission: DocumentPermissionContext): DocumentRevisionMarkerIndex {
-  const marks = new Map<string, ParagraphMarks>(), { changes, paragraphs, paragraphFormats } = documentRevisionState(model)
-  if (!changes.length && !paragraphs?.length && !paragraphFormats?.length) return marks
+  const marks = new Map<string, ParagraphMarks>(), { changes, paragraphs, paragraphFormats, tableRows } = documentRevisionState(model)
+  if (!changes.length && !paragraphs?.length && !paragraphFormats?.length && !tableRows?.length) return marks
   const targets = documentRevisionTargets(model), sources = new Map<string, string | undefined>()
   for (const change of changes) {
     const blockId = change.blockId
@@ -41,6 +43,17 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
     const length = runText(block.runs).length
     const row = marks.get(block.id) ?? { length, intervals: [] }
     row.intervals.push({ start: 0, end: length }); marks.set(block.id, row)
+  }
+  for (const change of tableRows ?? []) {
+    const owner = documentTableRowRevisionOwner(model, change)
+    if (!owner || !resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForTableRowRevision(model, change)).allowed) continue
+    const atEnd = owner.row === owner.table.rows.length
+    const blocks = documentTableRowRevisionBlocks(owner.block, Math.min(owner.row, owner.table.rows.length - 1))
+    for (const block of change.kind === 'deletion' ? blocks.slice(atEnd ? -1 : 0, atEnd ? undefined : 1) : blocks) {
+      const length = runText(block.runs).length, row = marks.get(block.id) ?? { length, intervals: [] }
+      row.intervals.push(change.kind === 'deletion' ? { start: atEnd ? length : 0, end: atEnd ? length : 0 } : { start: 0, end: length })
+      marks.set(block.id, row)
+    }
   }
   for (const row of marks.values()) {
     row.intervals.sort((a, b) => a.start - b.start || a.end - b.end)

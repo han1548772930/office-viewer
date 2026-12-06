@@ -146,13 +146,13 @@ export function projectDocumentParagraphRevisions(rows: readonly DocumentParagra
 
 export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel, after: DocumentModel, revisions: readonly DocumentParagraphRevision[],
   verifyTextEdit?: (before: DocumentBlock, after: DocumentBlock, revision: DocumentParagraphRevision) => void,
-  archived: ReadonlySet<string> = new Set()): void {
+  archived?: ReadonlySet<string>): void {
   if (!revisions.length) return
   const key = (host?: DocumentAuxiliaryBlockHost) => host ? documentBlockHostId(host) : 'body'
   const previous = new Map(documentParagraphRevisionGroups(before, revisions).map(group => [key(group.host), group]))
   for (const group of documentParagraphRevisionGroups(after, revisions)) {
     const original = previous.get(key(group.host))
-    const retained = original?.blocks.filter(block => !archived.has(block.id))
+    const retained = archived?.size ? original?.blocks.filter(block => !archived.has(block.id)) : original?.blocks
     if (!documentSupportsParagraphRevisions(after) || !retained
       || retained.length !== group.blocks.length || retained.some((block, index) => block.id !== group.blocks[index]?.id)) {
       throw new Error('请先处理待定的整段修订，再改变对应内容区结构或添加关联对象。')

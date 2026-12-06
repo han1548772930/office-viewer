@@ -7,6 +7,7 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, createRun, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { documentRevisionState, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
+import { documentRevisionMarkers, documentRevisionOnLine } from '../src/features/document/rendering/document-revision-markers.ts'
 import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
 import { applyImportedDocumentRevisions } from '../src/parser/document-native-revisions.ts'
 
@@ -50,6 +51,7 @@ for (const story of [false, true]) test(`a native inserted row can be independen
   assert.equal(item.text, 'Inserted')
   assert.equal(item.selection.anchor.cellBlockId, 'cell-p-1')
   assert.deepEqual(item.host, story ? host : undefined)
+  assert.equal(documentRevisionOnLine(documentRevisionMarkers(model, actor), 'cell-p-1', 0, 8), true)
   if (story) assert.equal(model.sectionHeaderFooters.first.storyContent.header.metadata.officeStoryRevisionSource.revisions[0].sourceRow, 1)
   const original = createDocumentRevisionPreview(model, 'original'), kept = cloneModel(model)
   assert.deepEqual(tableForBlock(blocksIn(original, story)[0]).rows.map(row => row.id), ['row-0', 'row-2'])
@@ -103,4 +105,47 @@ test('table row decisions check the permissions of its cell paragraphs', () => {
   assert.equal(readDocumentReview(model, actor, true).items[0].editable, false)
   assert.throws(() => resolveDocumentRevisions(model, 'accept', { id: 'native-row' }, actor))
   assert.deepEqual(model, before)
+})
+
+function deletedFixture(story = false) {
+  const { model, native } = fixture(story)
+  const block = blocksIn(model, story)[0], ref = block.metadata.sourceRefs[0]
+  const rows = tableForBlock(block).rows
+  rows.splice(1, 1)
+  const archive = (position, author, text) => {
+    const id = `${ref.nodeId}/removed-row/${position}`, sourceId = String(position + 20)
+    native.revisions.push({ id: `removed-${position}`, sourceId, kind: 'deletion', scope: 'table_row',
+      sourceIndex: position, author, sourceRefs: [ref], content: [{ type: 'table', blockId: id, rows: [{ cells: [{}] }] }] })
+    return { sourceIndex: position, beforeIndex: 1, marker: { sourceId, author, sourceAuthorId: `native-${position}` }, cellTexts: [[text]],
+      table: { id, type: 'table', details: { rowCount: 1, columnCount: 1, rowStyles: [{ heightTwips: 600, heightRule: 'exact' }] },
+        children: [{ type: 'table_cell', id: `${id}/cell/0`, details: { rowIndex: 0, columnIndex: 0 },
+          children: [{ type: 'paragraph', id: `${id}/p`, content: text }] }] } }
+  }
+  native.revisions = []
+  block.metadata.source.details.nativeTableProperties.deletedRows = [archive(1, 'A', 'First retired'), archive(2, 'B', 'Second retired')]
+  return { model, native }
+}
+
+for (const story of [false, true]) test(`deleted rows retain order when decisions are made out of order (story=${story})`, () => {
+  const { model, native } = deletedFixture(story)
+  const normalizeBlock = (value, id) => ({ ...createParagraph(value.content), id })
+  applyImportedDocumentRevisions(model, native, normalize, normalizeBlock)
+  const state = documentRevisionState(model)
+  assert.deepEqual(state.unresolved, [])
+  assert.deepEqual(state.tableRows.map(change => [change.kind, change.author, change.beforeRowId]),
+    [['deletion', 'A', 'row-2'], ['deletion', 'B', 'row-2']])
+  assert.equal(state.tableRows[0].row.height, 40)
+  assert.deepEqual(readDocumentReview(model, actor, true).items.map(item => item.text), ['First retired', 'Second retired'])
+  const text = value => tableForBlock(blocksIn(value, story)[0]).rows.map(row => runText(row.cells[0].blocks[0].runs))
+  assert.deepEqual(text(createDocumentRevisionPreview(model, 'original')), ['Original', 'First retired', 'Second retired', 'Following'])
+  assert.deepEqual(text(createDocumentRevisionPreview(model, 'final')), ['Original', 'Following'])
+  const accepted = cloneModel(model)
+  resolveDocumentRevisions(accepted, 'accept', { id: 'removed-1' }, actor)
+  assert.deepEqual(text(accepted), ['Original', 'Following'])
+  assert.deepEqual(documentRevisionState(accepted).tableRows.map(change => change.id), ['removed-2'])
+  resolveDocumentRevisions(model, 'reject', { id: 'removed-2' }, actor)
+  assert.deepEqual(text(model), ['Original', 'Second retired', 'Following'])
+  assert.equal(documentRevisionState(model).tableRows[0].beforeRowId, state.tableRows[1].rowId)
+  resolveDocumentRevisions(model, 'reject', { id: 'removed-1' }, actor)
+  assert.deepEqual(text(model), ['Original', 'First retired', 'Second retired', 'Following'])
 })

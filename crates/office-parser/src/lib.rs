@@ -35,6 +35,7 @@ mod document_numbering_roundtrip_tests;
 mod document_paragraph_source;
 mod document_sdt_projection;
 mod document_shapes;
+mod office_ink;
 #[cfg(test)]
 mod document_shapes_roundtrip_tests;
 mod document_snapshot;

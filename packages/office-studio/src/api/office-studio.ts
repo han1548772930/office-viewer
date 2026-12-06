@@ -1708,6 +1708,10 @@ export class OfficeStudio {
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
     if (!current) throw new Error(`Workbook not found: ${id}`)
+    if (this.workbookWindowSelection?.(id, this.activeWorksheetIdForView(current))) {
+      this.publishSheetSelection(id, current.activeSheetId)
+      return
+    }
     if (this.editor.state.activeKind === 'document' && this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
     const activeSheetId = this.activeWorksheetIdForView(current)
     const model = current.activeSheetId === activeSheetId ? current : { ...current, activeSheetId }
@@ -3267,6 +3271,11 @@ export class OfficeStudio {
     next.id = id
     next.modified = current.modified
     if (JSON.stringify(current) === JSON.stringify(next)) return false
+    if (next.activeSheetId !== current.activeSheetId && equivalentModelData(current, next, ['activeSheetId'])
+      && this.workbookWindowSelection?.(id, next.activeSheetId)) {
+      this.publishSheetSelection(id, next.activeSheetId)
+      return true
+    }
     this.replaceWorkbookModel(id, next)
     return true
   }

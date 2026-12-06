@@ -135,6 +135,34 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         let picture_groups=workbook.sheets[sheet_index].images.iter().filter_map(|image|image.get("metadata").and_then(|metadata|metadata.get("officeNativeImageId")).and_then(serde_json::Value::as_u64).map(|id|id as u32)).collect::<BTreeSet<_>>();
         if !group_fresh{
         for anchor in &drawing.children{
+            if let Some(native_id) = crate::office_ink::sheet_identity(anchor) {
+                let package = dependencies(&mut archive, &path, anchor, &types)?;
+                let previous = saved.as_ref().and_then(|source| source.projections.iter().find(|entry|
+                    entry.office_sheet_id == part.office_sheet_id && entry.native_id == native_id));
+                let author = previous.map(|entry| entry.author.id.clone()).unwrap_or_else(|| format!("office-ink-{}-{native_id}", part.office_sheet_id));
+                match crate::office_ink::project_sheet(anchor, &package, native_id, &sheet_id, author, None) {
+                    Ok(Some(shape)) => {
+                        let value = serde_json::to_value(&shape).map_err(|error| contract::invalid(&error.to_string()))?;
+                        total = total.saturating_add(serde_json::to_vec(&value).map_err(|error| contract::invalid(&error.to_string()))?.len());
+                        count += 1;
+                        if total > contract::MAX_BYTES || count > contract::MAX_SHAPES {
+                            return Err(contract::limit("imported InkML exceeds worksheet drawing budget"));
+                        }
+                        current_roots.push(json!({"kind":"shape","id":shape.id}));
+                        workbook.sheets[sheet_index].shapes.push(value);
+                    }
+                    Ok(None) | Err(_) => {
+                        let source = contract::native::NativeAnchor { version:1, anchor_xml:anchor.render(), resources:Vec::new(),
+                            native_id_to_shape_id:ids.clone(), theme_xml:None, retained_authors:Vec::new(),
+                            retained_drawing_state:None, package:Some(package) };
+                        total = total.saturating_add(serde_json::to_vec(&source).map_err(|error| contract::invalid(&error.to_string()))?.len());
+                        if total > contract::MAX_BYTES { return Err(contract::limit("retained InkML exceeds worksheet drawing budget")); }
+                        workbook.sheets[sheet_index].native_drawing_anchors.push(source);
+                        warnings.push(format!("SHEET_INKML_PROJECTION_UNAVAILABLE: {} retained InkML package", part.name));
+                    }
+                }
+                continue;
+            }
             if !anchor.children.iter().any(|n|contract::native::drawing(n,"sp")||contract::native::drawing(n,"cxnSp")||contract::native::drawing(n,"grpSp")){
                 if let Some(native_id)=contract::native::anchor_ids(anchor)?.first(){
                     if let Some((_,id))=chart_owners.get(native_id){current_roots.push(json!({"kind":"chart","id":id}));}

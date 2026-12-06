@@ -84,6 +84,7 @@ pub fn native_identity(xml: &str) -> Result<NativeTableIdentity, String> {
     let mut topology_rows = Vec::new();
     for row in crate::document_content_controls::word_children(&root, "tr") {
         let row_properties = child(row, "trPr");
+        if row_properties.and_then(|properties| child(properties, "del")).is_some() { continue; }
         let mut cell_layout = Vec::new();
         let mut cell_topology = Vec::new();
         for cell in crate::document_content_controls::word_children(row, "tc") {

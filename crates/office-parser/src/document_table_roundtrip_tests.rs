@@ -116,6 +116,46 @@ fn native_inserted_rows_are_independent_marks_and_removed_rows_do_not_shift_live
 }
 
 #[test]
+fn pending_deleted_row_is_written_at_its_original_boundary_and_reopens_with_live_ids() {
+    let mut document = model();
+    document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+        {"id":"kept-first","height":24,"heightRule":"exact","cells":[cell("first","First")]},
+        {"id":"kept-last","height":36,"heightRule":"atLeast","cells":[cell("last","Last")]},
+    ]);
+    document["metadata"]["documentRevisions"] = json!({
+        "version":1,"tracking":true,"changes":[],"unresolved":[],
+        "tableRows":[{"id":"row-removed","kind":"deletion","tableId":"stable-table","rowId":"retired",
+            "beforeRowId":"kept-last","header":false,"author":"Previous editor","sourceAuthorId":"native&editor",
+            "row":{"id":"retired","height":42,"heightRule":"exact","cells":[cell("retired-cell","Restorable")]}}]
+    });
+    let bytes = export(&document);
+    let xml = part(&bytes, "word/document.xml");
+    let table = native_table(&xml);
+    let rows: Vec<_> = table.children.iter().filter(|row| row.name == "tr").collect();
+    assert_eq!(rows.len(), 3, "pending deletion retains its physical row");
+    let properties = rows[1].child("trPr").expect("physical row properties");
+    assert_eq!(properties.child("del").and_then(|marker| marker.attribute("oouserid")), Some("native&editor"));
+    assert_eq!(properties.child("trHeight").and_then(|height| height.attribute("val")), Some("630"));
+    assert!(xml.contains(">Restorable</w:t>"), "a row mark owns ordinary cell text");
+
+    let envelope = reopen(&bytes);
+    let blocks = tables(&envelope);
+    let details = &blocks[0]["details"];
+    assert_eq!(details["rowCount"], 2);
+    assert_eq!(details["officeTable"]["nativeMatches"], true);
+    assert_eq!(details["officeTable"]["data"]["rows"][1]["id"], "kept-last");
+    let archive = &details["nativeTableProperties"]["deletedRows"][0];
+    assert_eq!(archive["sourceIndex"], 1);
+    assert_eq!(archive["beforeIndex"], 1);
+    assert_eq!(archive["marker"]["sourceAuthorId"], "native&editor");
+    assert_eq!(archive["cellTexts"], json!([["Restorable"]]));
+    assert_eq!(
+        envelope["payload"]["data"]["documentRevisions"]["revisions"][0]["sourceId"],
+        archive["marker"]["sourceId"]
+    );
+}
+
+#[test]
 fn floating_table_positions_reopen_from_real_word_properties() {
     let mut document = model();
     let style = &mut document["blocks"][0]["metadata"]["table"]["style"];

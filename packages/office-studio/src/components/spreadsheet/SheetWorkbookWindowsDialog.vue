@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Modal, Select, Space } from 'antdv-next'
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { PanelsTopLeft, Plus, Trash2 } from 'lucide-vue-next'
+import { ExternalLink, PanelsTopLeft, Plus, Trash2 } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { NATIVE_WORKBOOK_WINDOW_LIMIT, type NativeWorkbookWindow } from '../../domain/workbook-views.ts'
 import { canEditWorksheetProtection, canViewWorksheetProtection } from '../../features/sheet-protection/range-protection.ts'
@@ -9,8 +9,8 @@ import { workbookWindows } from '../../features/sheet-protection/workbook-window
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext, type SheetProtectionUiHost } from './sheet-protection-ui-host.ts'
 
 const props = defineProps<{ open: boolean; studio?: OfficeStudio; unitId: string; sheetId: string;
-  active: boolean; standalone?: SheetProtectionStandaloneContext }>()
-const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; closed: [] }>()
+  active: boolean; standalone?: SheetProtectionStandaloneContext; canOpenWindow?: boolean }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; applied: []; closed: []; view: [index: number] }>()
 const host = shallowRef<SheetProtectionUiHost>(), windows = ref<NativeWorkbookWindow[]>([])
 const selected = ref(0), error = ref('')
 const current = computed(() => windows.value[selected.value])
@@ -21,6 +21,11 @@ const sheetOptions = computed(() => host.value?.model.sheets.filter(sheet => she
   && ![1, 2, 'hidden', 'veryHidden'].includes(sheet.metadata?.hiddenState as string | number))
   .map(sheet => ({ value: sheet.id, label: sheet.name })) ?? [])
 const windowOptions = computed(() => windows.value.map((_, index) => ({ value: index, label: index === 0 ? '主窗口' : '窗口 ' + (index + 1) })))
+const canViewWindow = computed(() => {
+  if (!props.studio || !props.canOpenWindow || selected.value <= 0 || !host.value?.current()) return false
+  const saved = workbookWindows(host.value.model)[selected.value]
+  return !!saved && (saved.visibility ?? 'visible') === 'visible'
+})
 const visibilityOptions = [{ value: 'visible', label: '可见' }, { value: 'hidden', label: '隐藏' }, { value: 'veryHidden', label: '深度隐藏' }]
 const numberFields = [
   { name: 'xWindow', label: '水平位置（twip）', min: -2147483648, max: 2147483647 },
@@ -88,6 +93,9 @@ function save(): void {
           </Button>
           <Button title="删除窗口" aria-label="删除窗口" :disabled="!editable || selected === 0" @click="removeWindow">
             <template #icon><Trash2 :size="16" /></template>
+          </Button>
+          <Button v-if="canViewWindow" title="打开次窗口" aria-label="打开次窗口" @click="emit('view', selected)">
+            <template #icon><ExternalLink :size="16" /></template>
           </Button>
         </Space.Compact>
       </FormItem>

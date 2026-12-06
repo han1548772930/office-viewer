@@ -26,7 +26,7 @@ struct State {
     #[serde(default)]
     paragraph_formats: Vec<paragraph_format_revisions::Revision>,
     #[serde(default)]
-    table_rows: Vec<table_row_revisions::Insertion>,
+    table_rows: Vec<table_row_revisions::Revision>,
     #[serde(default)]
     notes: Vec<note_revisions::NoteInsertion>,
     #[serde(default)]
@@ -273,8 +273,11 @@ impl Plan {
                     "DOCX_TABLE_ROW_REVISION: duplicate identity",
                 ));
             }
-            plan.table_rows
+            units += plan.table_rows
                 .add(table_row_start + index as u32, change)?;
+            if units > MAX_DELETED_UNITS {
+                return Err(ExportError::invalid("DOCX_TABLE_ROW_REVISION: archived row budget"));
+            }
         }
         Ok(plan)
     }
