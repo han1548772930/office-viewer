@@ -9,6 +9,8 @@
   NODE_VERSION = "24.18.1"
   RUSTUP_TOOLCHAIN = "1.100.1"
   CARGO_BUILD_JOBS = "2"
+  ROLLDOWN_WORKER_THREADS = "2"
+  RAYON_NUM_THREADS = "2"
   PNPM_FLAGS = "--frozen-lockfile"
 
 [[redirects]]
