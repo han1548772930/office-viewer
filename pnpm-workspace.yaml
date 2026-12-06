@@ -4,3 +4,11 @@ packages:
 
 allowBuilds:
   wasm-pack: true
+
+minimumReleaseAgeExclude:
+  - '@antdv-next/cssinjs@1.2.1'
+  - '@v-c/input@1.3.3'
+  - '@v-c/listy@1.2.2'
+  - '@v-c/textarea@1.2.2'
+  - '@v-c/trigger@1.1.8'
+  - antdv-next@1.8.4
