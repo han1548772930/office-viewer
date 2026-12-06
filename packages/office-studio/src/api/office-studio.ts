@@ -23,7 +23,8 @@ import { registerSheetGoalSeekCommands, sheetGoalSeekCommandInput, SHEET_GOAL_SE
 import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
 import { OFFICE_DATA_SOURCE_SERVICES } from './office-data-source-services.ts'
-import { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory, type OfficeWriterFactory } from './office-platform-services.ts'
+import { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory, type OfficeWriterFactory, type OfficeComputeWorkerFactory } from './office-platform-services.ts'
+import { createStudioComputeClient, disposeStudioComputeClients, forgetStudioComputeDocument } from './office-compute-service.ts'
 import { createStudioParserClient, disposeStudioParserClients } from './office-parser-service.ts'
 import type { OfficeParserClient } from '../services/wasmAdapter.ts'
 import { createStudioWriterClient, disposeStudioWriterClients } from './office-writer-service.ts'
@@ -81,7 +82,7 @@ import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshPlan, t
 import { applyDocumentFieldRefreshPlan, bindDocumentPasteHistorySelection, createDocumentSnapshotHistory, documentHistoryBefore, prepareDocumentHistoryCacheRebase, prepareDocumentSnapshotHistoryAmend } from '../features/document/services/document-history-cache.ts'
 import { CHANGE_DOCUMENT_PASTE_MODE, isDocumentClipboardCommand, type DocumentClipboardCommand, type DocumentPasteModeCommandRequest } from './document-paste-command'
 import type { DocumentFieldCacheAdapter, DocumentFieldCacheState } from '../features/document/services/document-field-open-refresh.ts'
-import { clampPoint, createParagraph, runText, runsForTarget, textTargets, type DocumentSelection, type RunPatch } from '../features/document/model/document-model.ts'
+import { clampPoint, createParagraph, runText, runsForTarget, sameTarget, textTargets, type DocumentSelection, type RunPatch } from '../features/document/model/document-model.ts'
 import { documentEffectiveZoomRatio, equivalentDocumentContent, preserveDocumentZoomRatio } from '../features/document/services/document-zoom'
 import { DOCUMENT_ZOOM_COMMANDS, registerDocumentZoomCommands, resolveDocumentZoomCommand, type DocumentZoomOperationParams } from './document-zoom-commands'
 import { DOCUMENT_PAGE_SETUP_COMMAND, registerDocumentPageSetupCommand } from './document-page-setup-commands'
@@ -307,7 +308,7 @@ import { FormulaPublicQueryService } from './formula-public-queries.ts'
 import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
 import { clearFilter, refreshAutoFilter, setAutoFilter, setFilterCriteria, sortRange, type SortRangeOptions } from '../features/sheet-sort-filter/sort-filter-engine'
 import { CONFIGURE_SHEET_FILTER_COMMAND, configureFilterFromPanel, type ConfigureSheetFilterInput } from '../features/sheet-sort-filter/sheet-data-panel-state'
-import { OfficeComputeClient } from '../compute/client.ts'
+import { OfficeComputeClient, type ComputeClientOptions } from '../compute/client.ts'
 import { ComputeError, normalizeComputeError } from '../compute/errors.ts'
 import { NumericIndexService } from '../features/sheet-compute/numeric-index-service.ts'
 import { SparklineSamplesService } from '../features/sparkline/sparkline-samples-service.ts'
@@ -335,6 +336,7 @@ import { disposeDocumentImageEditors, cancelDocumentImageTasksForSource } from '
 import { documentNoteCommandId, DocumentNoteCommandRejectedError, mapDocumentNoteLocation, registerDocumentNoteCommands,
   type DocumentNoteCommandContext, type DocumentNoteCommandParams, type DocumentNoteCommandResult } from './document-note-commands'
 import { prepareDocumentNoteMutation, type DocumentNoteMutationRequest } from '../features/document/notes/document-note-mutations'
+import { documentNoteReferenceRecords } from '../features/document/notes/document-note-references.ts'
 import { documentNoteMutationPermissionTargets, permissionTargetsForChangedNoteRevisions } from '../features/document/permissions/document-note-permissions'
 import { DocumentPermissionError } from '../features/document/permissions/document-permissions'
 import { prepareDocumentCustomXmlCandidate } from '../features/document/services/document-custom-xml-candidate'
@@ -366,7 +368,12 @@ export interface OfficeStudioOptions {
   region?: string
   workbook?: WorkbookInput
   document?: DocumentInput
+  /** Externally owned client; an instance never reconfigures or disposes it. */
   computeClient?: OfficeComputeClient
+  /** Budget/module configuration for the instance-owned shared client. */
+  computeOptions?: ComputeClientOptions
+  /** Instance default Worker transport; plugins may replace it for owned clients. */
+  computeWorkerFactory?: OfficeComputeWorkerFactory
   /** Independently owned parser clients; plugins may replace the registered port. */
   parserFactory?: OfficeParserFactory
   writerFactory?: OfficeWriterFactory
@@ -556,6 +563,7 @@ export class OfficeStudio {
     if (options.sheetLegacyQueryProvider) this.provideService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries, options.sheetLegacyQueryProvider)
     if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
     if (options.writerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.writer, options.writerFactory)
+    if (options.computeWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.computeWorker, options.computeWorkerFactory)
     if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
     this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
     if (options.resolveDocumentFormRoles !== undefined && typeof options.resolveDocumentFormRoles !== 'function') throw new TypeError('Invalid OFORM role resolver')
@@ -598,14 +606,15 @@ export class OfficeStudio {
     this.workbookOutputPermissions.ensure(workbook.id!)
     this.workbookRevisions.set(workbook.id!, 0)
     this.ownsComputeClient = options.computeClient === undefined
-    this.computeClient = options.computeClient ?? new OfficeComputeClient()
+    this.computeClient = options.computeClient ?? this.createComputeClient(options.computeOptions)
     this.numericIndexService = new NumericIndexService(this.computeClient, { minRows: options.numericIndexMinRows })
     this.chartStatisticsService = new ChartStatisticsService(this.computeClient, options.chartStatisticsOptions)
     this.sparklineSamplesService = new SparklineSamplesService(this.computeClient)
     this.slicerMemberQueryService = new SlicerMemberQueryService({ ...options.slicerOptions,
       computeClient: options.slicerOptions?.computeClient ?? this.computeClient })
-    const liveFormulaService = options.formulaServiceFactory?.('live') ?? new FormulaRecalculationService(options.formulaRecalculationOptions)
-    this.formulaCandidateService = options.formulaServiceFactory?.('candidate') ?? new FormulaRecalculationService(options.formulaRecalculationOptions)
+    const createFormulaCompute = (computeOptions: ComputeClientOptions) => this.createComputeClient(computeOptions)
+    const liveFormulaService = options.formulaServiceFactory?.('live') ?? new FormulaRecalculationService(options.formulaRecalculationOptions, createFormulaCompute)
+    this.formulaCandidateService = options.formulaServiceFactory?.('candidate') ?? new FormulaRecalculationService(options.formulaRecalculationOptions, createFormulaCompute)
     this.formulaCoordinator = new WorkbookFormulaCoordinator(liveFormulaService, {
       read: id => this.getWorkbookModel(id), capture: id => this.captureWorkbookFormulaContext(id),
       current: context => this.workbookFormulaContextCurrent(context),
@@ -2662,7 +2671,8 @@ export class OfficeStudio {
       && this._activeDocumentId === activeId && this.editor.state.activeKind === activeKind && this.currentUserId === userId
       && this.getDocumentRevision(unitId) === result.modelRevision && this.editor.history.captureSavepoint(unitId).generation === expectedHistoryGeneration
       && latest?.generation === result.inputGeneration
-      && (!result.selection || latest?.valid === true && sameDocumentInputLocation(latest.location, documentInputLocation(result.selection, undefined, result.host)))
+      && (!result.selection || latest?.valid === true && sameDocumentInputLocation(latest.location,
+        documentInputLocation(result.selection, undefined, result.host, latest.location.kind === 'body' && latest.location.stored === true)))
     return { ...result, selectionCurrent }
   }
 
@@ -2739,12 +2749,23 @@ export class OfficeStudio {
       throw error
     }
     const sourceLocation = session?.valid && session.modelRevision === revision ? session.location : undefined
-    const usesPlanSelection = request.type === 'insert'
+    let usesPlanSelection = request.type === 'insert'
       ? !sourceLocation || sourceLocation.kind === 'body' && !sourceLocation.host && sameDocumentInputLocation(sourceLocation, documentInputLocation(request.selection))
       : request.type === 'delete' && (!sourceLocation || sourceLocation.kind === 'body' && sourceLocation.host?.kind === 'note'
         && sourceLocation.host.noteKind === request.kind && sourceLocation.host.noteId === request.noteId)
+    if (request.type === 'move') {
+      const source = documentNoteReferenceRecords(current).find(entry => entry.kind === request.kind && entry.note.id === request.noteId)
+      const selected = sourceLocation?.kind === 'body' ? sourceLocation.selection : undefined
+      const referenceSelected = !!source?.point && !!selected && !selected.tableSelection && sourceLocation?.kind === 'body'
+        && sameDocumentBlockHost(source.host, sourceLocation.host) && sameTarget(selected.anchor, source.point) && sameTarget(selected.focus, source.point)
+        && [source.offset, source.offset + source.run.text.length].includes(selected.anchor.offset)
+        && [source.offset, source.offset + source.run.text.length].includes(selected.focus.offset)
+      usesPlanSelection = !sourceLocation || sourceLocation.kind === 'body' && (
+        sourceLocation.host?.kind === 'note' && sourceLocation.host.noteKind === request.kind && sourceLocation.host.noteId === request.noteId
+        || referenceSelected)
+    }
     const changed = plan.changed && this.commitDocument(input.unitId, request.type === 'insert' ? '插入注释' : request.type === 'delete' ? '删除注释'
-      : request.type === 'settings' ? '设置注释格式' : '修改注释', model => {
+      : request.type === 'move' ? '移动注释' : request.type === 'settings' ? '设置注释格式' : '修改注释', model => {
         for (const key of Object.keys(model)) if (!Object.hasOwn(plan.model, key)) Reflect.deleteProperty(model, key)
         Object.assign(model, plan.model)
         transferDocumentRevisionTextEdits(plan.model, model)
@@ -2768,7 +2789,8 @@ export class OfficeStudio {
           selection = location.selection; host = location.host
         }
         catch (error) { if (!(error instanceof RangeError)) throw error }
-        if (selection && this.documentInput.completeUnchangedSelection(input.unitId, session, modelRevision, documentInputLocation(selection, undefined, host), true)) {
+        if (selection && this.documentInput.completeUnchangedSelection(input.unitId, session, modelRevision,
+          documentInputLocation(selection, undefined, host, sourceLocation.stored === true), true)) {
           expectedGeneration = (generation ?? 0) + 1
           this.publishDocumentInputState(input.unitId)
         } else { selection = undefined; host = undefined }
@@ -2796,6 +2818,7 @@ export class OfficeStudio {
   getService<T>(key: OfficeServiceKey<T>): T { return officePluginsFor(this).getService(key) }
   createParserClient(): OfficeParserClient { this.assertAlive(); return createStudioParserClient(this) }
   createWriterClient(): OfficeWriterClient { this.assertAlive(); return createStudioWriterClient(this) }
+  createComputeClient(options?: ComputeClientOptions): OfficeComputeClient { this.assertAlive(); return createStudioComputeClient(this, options) }
 
   workbenchUiHost(unitId: string): WorkbenchUiHost {
     return {
@@ -2895,6 +2918,7 @@ export class OfficeStudio {
       this.effectiveProtectionPermissions.delete(id)
       this.protectionPermissionProviders.delete(id)
       this.editor.history.clear(id)
+      forgetStudioComputeDocument(this, id)
       this.events.emit('WorkbookDisposed', { workbookId: id })
       if (id === this._activeWorkbookId) {
         const next = this.createWorkbook({}, false)
@@ -2921,6 +2945,8 @@ export class OfficeStudio {
       this.documentRevisions.delete(id)
       this.documents.delete(id)
       this.editor.history.clear(id)
+      this.computeClient.forgetDocument(id)
+      forgetStudioComputeDocument(this, id)
       this.events.emit('DocDisposed', { unitId: id, documentId: id })
       if (id === this._activeDocumentId) {
         const next = this.createDocument({}, false)
@@ -2932,7 +2958,7 @@ export class OfficeStudio {
   }
 
   private disposeWorkbenchContextEditors(): void {
-    disposeStudioParserClients(this); disposeStudioWriterClients(this)
+    disposeStudioParserClients(this); disposeStudioWriterClients(this); disposeStudioComputeClients(this)
     this.editor.parser.cancel()
     disposeSheetFilterPanelEditors(this); disposeSheetFunctionEditors(this)
     clearSheetShapeEditors(this); clearDocumentShapeEditors(this)
@@ -2954,7 +2980,7 @@ export class OfficeStudio {
     // Retain model reads until editor tasks have cancelled their source owners.
     this.disposing = true
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
-    for (const cleanup of [disposeStudioParserClients, disposeStudioWriterClients, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
+    for (const cleanup of [disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
       disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
       cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))

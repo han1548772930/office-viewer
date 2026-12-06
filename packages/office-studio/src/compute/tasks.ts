@@ -310,7 +310,9 @@ export function cloneTask(task: ComputeTask): ComputeTask {
   if (task.kind === 'formulaBatch') return { kind: 'formulaBatch', snapshot: cloneFormulaSnapshot(task.snapshot),
     positions: task.positions.slice(), formulas: { values: task.formulas.values.slice(), states: task.formulas.states.slice(),
       stringOffsets: task.formulas.stringOffsets.slice(), stringBytes: task.formulas.stringBytes.slice() },
-    params: { ...task.params, ...(task.params.customFunctions ? { customFunctions: task.params.customFunctions.map(entry => ({ ...entry })) } : {}) } }
+    params: { ...task.params, ...(task.params.customFunctions ? { customFunctions: task.params.customFunctions.map(entry => ({ ...entry })) } : {}),
+      ...(task.params.argumentPreview ? { argumentPreview: { ...task.params.argumentPreview,
+        arguments: task.params.argumentPreview.arguments.map(argument => ({ ...argument })) } } : {}) } }
   if (task.kind === 'documentBidi') return { kind: 'documentBidi', text: task.text.slice(), paragraphs: task.paragraphs.slice(),
     directions: task.directions.slice(), params: { ...task.params } }
   if (task.kind === 'documentShaping') return { kind: 'documentShaping', text: task.text.slice(), segments: task.segments.slice(),

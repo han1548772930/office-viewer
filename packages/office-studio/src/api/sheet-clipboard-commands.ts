@@ -244,6 +244,7 @@ function* runClipboard(api: OfficeStudio, id: string, input: SheetClipboardComma
         ? clipboardPivotDependencyReads(current, clipboard.pivotDependencies) : [])]
       assertClipboardSources = () => {
         if (clipboard.source) api.assertCanViewRange(target.unitId, target.sheetId, clipboard.source.range)
+        for (const sheetId of clipboard.objectFormulas?.readSheets ?? []) api.assertCanViewWorksheet(target.unitId, sheetId)
         for (const { sheetId, range } of objectReads) {
           api.assertCanViewWorksheet(target.unitId, sheetId)
           api.assertCanViewRange(target.unitId, sheetId, range)

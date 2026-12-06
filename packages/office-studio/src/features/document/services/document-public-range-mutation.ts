@@ -15,6 +15,9 @@ import { documentNoteReferenceRunMatches } from '../model/document-note-referenc
 import { transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
 import { transformDocumentCommentAnchorsForTextEdit } from '../comments/thread-comments'
 import { transformContentControlsForBlockEdit } from './content-controls'
+import { documentNeedsRevisionBoundaryJournal, noteDocumentRevisionBlockBoundaryEdit, noteDocumentRevisionTextEdit } from '../model/document-revisions'
+import { documentRevisionParagraphBoundaries, documentRevisionParagraphBoundary } from '../model/document-revision-block-boundaries'
+import { documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 
 /** A transient plan captured from the public stream. Every entry addresses the
  * sole domain tree by stable IDs; no public DTO is retained as a second model. */
@@ -64,7 +67,7 @@ function selectionFor(model: DocumentModel, id: string, start: number, end = sta
 function removeBlocks(model: DocumentModel, ids: readonly string[], fallback: DocumentSelection, context: DocumentPermissionContext): DocumentSelection {
   if (!ids.length) return fallback
   if (new Set(ids).size !== ids.length) throw new TypeError('公开范围删除不能重复删除同一个块。')
-  const before = cloneModel(model), entries = ids.map(id => {
+  const before = cloneModel(model), journal = documentNeedsRevisionBoundaryJournal(model), entries = ids.map(id => {
     const block = findDocumentBlock(model, id), container = findDocumentBlockContainer(model, id)
     if (!block || !container) throw new RangeError('公开范围删除的来源块不存在。')
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForBlock(model, id))
@@ -77,7 +80,7 @@ function removeBlocks(model: DocumentModel, ids: readonly string[], fallback: Do
       assertDocumentTextSelectionEditable(model, selection)
     }
     for (const ancestor of documentBlockAncestry(model, id) ?? []) delete ancestor.metadata.html
-    return { block, container }
+    return { block, container, originals: [...container], boundaries: journal ? documentRevisionParagraphBoundaries([block]) : undefined }
   })
   for (const { block, container } of entries) {
     const at = container.indexOf(block)
@@ -90,6 +93,22 @@ function removeBlocks(model: DocumentModel, ids: readonly string[], fallback: Do
   }
   if (!textTargets(model).length) {
     const paragraph = createParagraph('', defaults.text); paragraph.style = { ...defaults.paragraph }; model.blocks.push(paragraph)
+  }
+  if (journal) {
+    const containers = new Map(entries.map(entry => [entry.container, documentRevisionParagraphBoundaries(entry.container)]))
+    for (const { block, container, originals, boundaries } of entries) {
+      if (!boundaries?.length) continue
+      const after = containers.get(container)!, index = originals.indexOf(block)
+      const nextIds = new Set(textTargets({ blocks: originals.slice(index + 1) }).map(target => target.cellBlockId ?? target.blockId))
+      const previousIds = new Set(textTargets({ blocks: originals.slice(0, index) }).map(target => target.cellBlockId ?? target.blockId))
+      const next = after.find(paragraph => nextIds.has(paragraph.id)), previous = after.filter(paragraph => previousIds.has(paragraph.id)).at(-1)
+      const destination = next ?? previous ?? after[0]
+      if (!destination) throw new RangeError('公开范围删除缺少同一容器的修订恢复段落。')
+      noteDocumentRevisionBlockBoundaryEdit(model, { kind: 'remove', before: boundaries, after: [destination],
+        destination: documentRevisionParagraphBoundary(destination, next || !previous ? 0 : destination.text.length,
+          next || !previous ? undefined : destination.noteReferences.length, undefined, !next && !!previous),
+      })
+    }
   }
   const next = collapsedSelection(clampPoint(model, fallback.focus))
   reconcileDocumentTableAnchors(before, model, next)
@@ -132,7 +151,7 @@ export function deleteDocumentPublicRangePlan(model: DocumentModel, plan: Docume
     // A scoped header/note model deliberately has no global note registry.
     // Remove the addressed atom here; the full editor candidate owns note
     // bodies, nested resources, locks, permissions and numbering together.
-    const block = blockAtPoint(model, target)!, run = block.runs.find(run => run.id === note.runId)!
+    const block = blockAtPoint(model, target)!, run = block.runs.find(run => run.id === note.runId)!, sourceMarkers = documentNoteBodyMarkerCollection(block)
     const references = documentNoteReferenceOffsets(block.runs), reference = references.find(reference => reference.runId === run.id)
     if (run.text || !reference || !documentNoteReferenceRunMatches(run, { id: note.noteId, text: '',
       referenceBlockId: block.id, referenceRunId: note.runId }, note.kind)) throw new RangeError('公开范围删除的空注释引用已改变。')
@@ -142,6 +161,12 @@ export function deleteDocumentPublicRangePlan(model: DocumentModel, plan: Docume
     transformContentControlsForBlockEdit(model, block.id, reference.startOffset, reference.endOffset, 0, undefined, false,
       { projectedNoteReferences: projected })
     transformDocumentTextFieldsForBlockEdit(block, reference.startOffset, reference.endOffset, '', undefined, model, projected)
+    const rank = references.findIndex(item => item.runId === run.id)
+    noteDocumentRevisionTextEdit(model, block.id, { start: reference.startOffset, end: reference.endOffset, text: '',
+      beforeRuns: block.runs, trackableInsertion: false, sourceNoteRanks: { start: rank, end: rank + 1 }, afterNoteReferences: projected,
+      ...(sourceMarkers ? { bodyMarkerTotals: { before: sourceMarkers.markers.length,
+        after: documentNoteBodyMarkerCollection(block, runText(futureRuns), projected)?.markers.length ?? 0 } } : {}),
+    })
     block.runs = futureRuns
     transformDocumentCommentAnchorsForTextEdit(model, block.id, reference.startOffset, reference.endOffset, '', Date.now(), references)
     for (const ancestor of documentBlockAncestry(model, block.id) ?? []) delete ancestor.metadata.html

@@ -8,7 +8,7 @@ import type {
   FormulaCellAddress, FormulaDependencyGraph, FormulaEngineDiagnostic, FormulaErrorValue, FormulaNode,
   FormulaEvaluationOptions, FormulaRangeReference, FormulaRecalculationResult, FormulaReference, FormulaValue,
   FormulaResolvedReference, FormulaValueResolver, FormulaArrayResult,
-  FormulaPresentation,
+  FormulaPresentation, FormulaExpressionArgumentPreview, FormulaExpressionArgumentValue,
 } from './formula-types.ts'
 import { FormulaSyntaxError, parseFormula } from './formula-parser.ts'
 import { formatSheetValue, isSheetTextNumberFormat } from '../sheet-workbench/sheet-number-format.ts'
@@ -56,6 +56,13 @@ type FormulaLexicalScope = ReadonlyMap<string, RuntimeValue>
 interface FormulaLambda { parameters: string[]; body: FormulaNode; scope: FormulaLexicalScope; depth: number }
 const lambdaValues = new WeakMap<RangeValue, FormulaLambda>()
 const multiAreaValues = new WeakMap<RangeValue, RangeValue[]>()
+interface FormulaArgumentObservation {
+  arguments: FormulaNode[]
+  indices: Map<FormulaNode, number>
+  values: Map<number, RuntimeValue>
+  bindings: Map<number, string>
+}
+const argumentObservations = new WeakMap<FormulaValueResolver, FormulaArgumentObservation>()
 
 const ERROR_CODES = new Set(['#DIV/0!', '#N/A', '#NAME?', '#NULL!', '#NUM!', '#REF!', '#VALUE!', '#CIRCULAR!', '#SPILL!', '#CALC!', '#GETTING_DATA'])
 
@@ -174,7 +181,8 @@ export interface FormulaRecalculationSession {
   finish(): FormulaRecalculationResult
   /** Evaluates expressions in their real sheet/row/column context without
    * replacing author cells, publishing results or creating history. */
-  evaluateExpression(formula: string, sheetId: string, address: Pick<FormulaCellAddress, 'row' | 'column'>, expressionKey: string, stored?: boolean): FormulaCustomResult | undefined
+  evaluateExpression(formula: string, sheetId: string, address: Pick<FormulaCellAddress, 'row' | 'column'>, expressionKey: string,
+    stored?: boolean, argumentPreview?: FormulaExpressionArgumentPreview): FormulaCustomResult | undefined
   readExpressionReference(formula: string, sheetId: string, visitCell?: FormulaReferenceCellVisitor,
     address?: Pick<FormulaCellAddress, 'row' | 'column'>): FormulaResolvedReference | FormulaErrorValue
   evaluateLambda(lambda: FormulaCustomLambda, args: FormulaCustomArgument[], sheetId: string,
@@ -688,7 +696,11 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       return position === formulas.length
     },
     finishStep, finish,
-    evaluateExpression(formula, sheetId, address, expressionKey, stored = false) {
+    evaluateExpression(formula, sheetId, address, expressionKey, stored = false, argumentPreview) {
+      if (argumentPreview && (!Number.isSafeInteger(argumentPreview.maxSampleCells) || argumentPreview.maxSampleCells < 1
+        || argumentPreview.maxSampleCells > 256 || typeof argumentPreview.onValue !== 'function')) {
+        throw new FormulaEvaluationAborted('COMPUTE_INVALID_INPUT', '函数参数预览采样预算无效')
+      }
       if (iteration.pending && !iteration.step(64)) throw new FormulaIterationPending()
       const sheet = workbook.sheets.find(item => item.id === sheetId)
       if (!sheet || !formulaReadCellAllowed(sheet, address.row, address.column, options)) return formulaError('#REF!')
@@ -696,12 +708,31 @@ function createFormulaSession(workbook: WorkbookModel, previous: WorkbookModel |
       try { node = bindFormulaReferences(parseFormula(formula), workbook, sheet, names, address) }
       catch (error) { if (error instanceof FormulaSyntaxError) return undefined; throw error }
       const result = inExpression(sheet, expressionKey, formula, () => {
-        if (stored && sheet.cells[cellKey(address.row, address.column)]?.formula === formula) {
+        if (stored && !argumentPreview && sheet.cells[cellKey(address.row, address.column)]?.formula === formula) {
           const value = evaluateCell(sheet, address.row, address.column)
           return arrays.get(formulaCellKey({ sheetId, ...address }))?.array ?? value
         }
-        try { return runtimeArrayResult(evaluateNode(node, sheet, evaluateCell, workbook, sheetsByName, address, evaluationTime), evaluateCell) }
-        catch (error) { return toFormulaError(error) }
+        const previousObservation = argumentObservations.get(evaluateCell)
+        const observation: FormulaArgumentObservation | undefined = argumentPreview && node.kind === 'function'
+          ? { arguments: node.arguments, indices: new Map(node.arguments.map((argument, index) => [argument, index])), values: new Map(), bindings: new Map() }
+          : undefined
+        if (observation) argumentObservations.set(evaluateCell, observation)
+        try {
+          const value = runtimeArrayResult(evaluateNode(node, sheet, evaluateCell, workbook, sheetsByName, address, evaluationTime), evaluateCell)
+          if (observation && argumentPreview) {
+            for (const [index, name] of observation.bindings) argumentPreview.onValue(index, { kind: 'binding', value: name })
+            for (const [index, argument] of observation.values) {
+              argumentPreview.onValue(index, exportArgumentPreview(argument, evaluateCell, argumentPreview.maxSampleCells))
+            }
+          }
+          return value
+        } catch (error) { return toFormulaError(error) }
+        finally {
+          if (observation) {
+            if (previousObservation) argumentObservations.set(evaluateCell, previousObservation)
+            else argumentObservations.delete(evaluateCell)
+          }
+        }
       })
       if (iteration.pending) throw new FormulaIterationPending()
       return result
@@ -924,14 +955,21 @@ function evaluateFunction(
   depth = 0,
 ): RuntimeValue {
   if (depth > 256) return formulaError('#NUM!')
+  const observed = argumentObservations.get(resolve)
+  const observation = observed?.arguments === args ? observed : undefined
+  const observeArgument = (argument: FormulaNode, value: RuntimeValue): RuntimeValue => {
+    const index = observation?.indices.get(argument)
+    if (index !== undefined) observation!.values.set(index, value)
+    return value
+  }
   const argumentMemo = new Map<FormulaNode, RuntimeValue>(), arrayMemo = new Map<FormulaNode, RuntimeValue>()
   const evaluateArgument = (argument: FormulaNode): RuntimeValue => {
     if (!argumentMemo.has(argument)) argumentMemo.set(argument, evaluateNode(argument, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, lexical, depth + 1))
-    return argumentMemo.get(argument)!
+    return observeArgument(argument, argumentMemo.get(argument)!)
   }
   const evaluateArrayArgument = (argument: FormulaNode): RuntimeValue => argument.kind === 'reference' || argument.kind === 'range'
     || argument.kind === 'binary' && argument.operator === ':' || argument.kind === 'function' && ['INDEX', 'INDIRECT', 'OFFSET', 'ANCHORARRAY'].includes(argument.name)
-    ? (() => { if (!arrayMemo.has(argument)) arrayMemo.set(argument, evaluateReferenceOperand(argument, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, lexical, depth + 1)); return arrayMemo.get(argument)! })()
+    ? (() => { if (!arrayMemo.has(argument)) arrayMemo.set(argument, evaluateReferenceOperand(argument, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, lexical, depth + 1)); return observeArgument(argument, arrayMemo.get(argument)!) })()
     : evaluateArgument(argument)
   const custom = !lexical.has(name) ? resolve.customFunctions?.find(entry => entry.name === name) : undefined
   if (custom && resolve.customKernel) {
@@ -983,16 +1021,19 @@ function evaluateFunction(
     for (let index = 0; index < args.length - 1; index += 2) {
       const parameter = args[index]!
       if (parameter.kind !== 'name' || parameter.sheetName || !validLambdaParameter(parameter.name)) return formulaError('#NAME?')
-      scope.set(parameter.name.toUpperCase(), evaluateNode(args[index + 1]!, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1))
+      observation?.bindings.set(index, parameter.name)
+      const value = evaluateNode(args[index + 1]!, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1)
+      observeArgument(args[index + 1]!, value); scope.set(parameter.name.toUpperCase(), value)
     }
-    return evaluateNode(args.at(-1)!, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1)
+    return observeArgument(args.at(-1)!, evaluateNode(args.at(-1)!, sheet, resolve, workbook, byName, formulaCell, evaluationTime, aliases, scope, depth + 1))
   }
   if (name === 'LAMBDA') {
     if (args.length < 1 || args.length > 254) return formulaError('#VALUE!')
     const parameters: string[] = []
-    for (const parameter of args.slice(0, -1)) {
+    for (const [index, parameter] of args.slice(0, -1).entries()) {
       if (parameter.kind !== 'name' || parameter.sheetName || !validLambdaParameter(parameter.name) || parameters.includes(parameter.name.toUpperCase())) return formulaError('#VALUE!')
       parameters.push(parameter.name.toUpperCase())
+      observation?.bindings.set(index, parameter.name)
     }
     const lambda = runtimeFunctionResult(formulaArray(1, 1, [null])) as RangeValue
     lambdaValues.set(lambda, { parameters, body: args.at(-1)!, scope: new Map(lexical), depth })
@@ -3631,6 +3672,17 @@ function toFormulaError(error: unknown): FormulaErrorValue {
 }
 function containsCustomLambda(value: FormulaCustomArgument): boolean {
   return value !== null && typeof value === 'object' && value.kind === 'customLambda'
+}
+function exportArgumentPreview(value: RuntimeValue, resolve: FormulaValueResolver, maxSampleCells: number): FormulaExpressionArgumentValue {
+  if (!isRangeValue(value)) return { kind: 'value', value, rows: 1, columns: 1, truncated: false }
+  const lambda = lambdaValues.get(value)
+  if (lambda) return { kind: 'function', value: `LAMBDA(${lambda.parameters.join(',')})` }
+  const matrix = runtimeMatrix(value, resolve), count = matrix.rows * matrix.columns
+  if (!Number.isSafeInteger(count) || count < 1) return { kind: 'value', value: formulaError('#CALC!'), rows: 1, columns: 1, truncated: false }
+  const sampled = Math.min(count, maxSampleCells), values: FormulaValue[] = []
+  for (let index = 0; index < sampled; index++) values.push(matrix.at(Math.floor(index / matrix.columns), index % matrix.columns))
+  return { kind: 'value', value: { kind: 'array', rows: count > sampled ? 1 : matrix.rows,
+    columns: count > sampled ? sampled : matrix.columns, values }, rows: matrix.rows, columns: matrix.columns, truncated: count > sampled }
 }
 function exportCustomArgument(value: RuntimeValue, resolve: FormulaValueResolver, depth = 0): FormulaCustomArgument {
   if (!isRangeValue(value)) return value

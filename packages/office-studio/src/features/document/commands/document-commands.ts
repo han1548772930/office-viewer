@@ -585,7 +585,7 @@ function executeDocumentCommandMutation(
       return applyDocumentInputAutoFormat(model, selection, command.text, command.autoFormat, context, controlEdit, command.marks)
         ?? replaceSelectionText(model, selection, command.text, command.marks, controlEdit)
     }
-    case 'doc.command.delete': return deleteContent(model, selection, command.direction, { activeControlId: command.activeContentControlId })
+    case 'doc.command.delete': return deleteContent(model, selection, command.direction, context, { activeControlId: command.activeContentControlId })
     case 'doc.command.format-text': {
       const patch = documentRunFormatPatch(command.patch, command.clearFields)
       if (command.story) applyDocumentStoryTextFormatting(model, command.story, patch, context)
@@ -1021,7 +1021,7 @@ export function graphemeOffsets(text: string): number[] {
   return offsets
 }
 
-function deleteContent(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1, controlEdit: ContentControlRangeEditOptions = {}): DocumentSelection {
+function deleteContent(model: DocumentModel, selection: DocumentSelection, direction: -1 | 1, context: DocumentPermissionContext, controlEdit: ContentControlRangeEditOptions = {}): DocumentSelection {
   if (!selectionCollapsed(selection)) return replaceSelectionText(model, selection, '', undefined, controlEdit)
   const point = clampPoint(model, selection.focus)
   const text = runText(runsForTarget(model, point))
@@ -1039,8 +1039,7 @@ function deleteContent(model: DocumentModel, selection: DocumentSelection, direc
   const index = container.findIndex((candidate) => candidate.id === block?.id)
   const neighbor = container[index + direction]
   if (neighbor && (readOfficeEmbeddedDocBlock(neighbor.metadata) || ['image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type))) {
-    container.splice(index + direction, 1)
-    return collapsedSelection(point)
+    return deleteDocumentPublicRangePlan(model, { textRanges: [], removeBlockIds: [neighbor.id], merges: [], emptyNotes: [] }, collapsedSelection(point), context)
   }
   if (neighbor && !['table', 'image', 'divider', 'pageBreak', 'columnBreak', 'sectionBreak'].includes(neighbor.type)) {
     const neighborPoint = pointForBlock(point, neighbor, direction === -1 ? runText(neighbor.runs).length : 0)

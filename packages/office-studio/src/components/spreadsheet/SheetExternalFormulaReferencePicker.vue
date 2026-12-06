@@ -45,23 +45,36 @@ watch([() => props.open, source], ([open, next], [wasOpen, previous]) => {
 watch(sourceSheets, sheets => {
   if (!sheets.some(item => item.id === sheetId.value)) sheetId.value = sheets[0]?.id
 })
-watch([() => props.open, () => props.owner, () => source.value?.workbook, sheet, () => props.studio.currentUserId],
-  async ([open, owner, workbook, next, userId], _previous, onCleanup) => {
-  const version = ++request.value, studio = props.studio, selected = source.value
+watch([() => props.open, () => props.owner, source, sheet, () => props.studio.currentUserId],
+  async ([open, owner, selected, next, userId], _previous, onCleanup) => {
+  const version = ++request.value, studio = props.studio, workbook = selected?.workbook
   view.value = undefined; address.value = ''; error.value = ''; submitting.value = false
   loading.value = Boolean(open && workbook && next)
   if (!open || !workbook || !next || !selected) return
+  let sourceRevision: number, sourceGeneration: number, permissionGeneration: number
   let active = true
   onCleanup(() => { active = false })
-  const current = () => {
+  const assertSnapshot = () => {
+    const currentPermissionGeneration = selected.studio.getWorkbookProtectionPermissionGeneration(selected.unitId)
     if (!active || version !== request.value || !props.open || props.owner !== owner || props.studio !== studio || studio.currentUserId !== userId
-      || selected.studio.getWorkbookModel(selected.unitId) !== workbook || sheet.value !== next) throw new Error('源工作表已改变，请重新选取。')
+      || selected.studio.isDisposed || selected.studio.currentUserId !== userId || selected.studio.getWorkbookModel(selected.unitId) !== workbook
+      || selected.studio.getWorkbookRevision(selected.unitId) !== sourceRevision
+      || selected.studio.editor.history.captureSavepoint(selected.unitId).generation !== sourceGeneration
+      || currentPermissionGeneration !== permissionGeneration
+      || sheet.value !== next) throw new Error('源工作表或权限已改变，请重新选取。')
+  }
+  const current = () => {
+    assertSnapshot()
     selected.assertCurrent?.()
     selected.studio.assertContentReadAllowed(selected.unitId)
     selected.studio.assertCanCopyContent(selected.unitId)
     selected.studio.assertCanViewWorksheet(selected.unitId, next.id)
+    assertSnapshot()
   }
   try {
+    sourceRevision = selected.studio.getWorkbookRevision(selected.unitId)
+    sourceGeneration = selected.studio.editor.history.captureSavepoint(selected.unitId).generation
+    permissionGeneration = selected.studio.getWorkbookProtectionPermissionGeneration(selected.unitId)
     const result = await readSheetExternalFormulaPreview(workbook, next, userId, current)
     current()
     view.value = result

@@ -36,7 +36,7 @@ export interface FormulaRecalculationCandidate extends FormulaRecalculationResul
   engineVersion: string
   metrics: ComputeMetrics & { kernelCount: number; envelopeJsonConversions: number; codecEncodedBytes: number; codecDecodedBytes: number }
 }
-interface Preparation { controller: AbortController; job?: ComputeJob; revision: number }
+interface Preparation { controller: AbortController; job?: ComputeJob; revision: number; workerFactoryGeneration: number }
 /** Produces an isolated candidate. The command host checks its control and
  * current history/revision immediately before publishing it atomically. */
 export class FormulaRecalculationService {
@@ -47,10 +47,13 @@ export class FormulaRecalculationService {
   private readonly revisions = new Map<string, number>()
   private readonly latestRequests = new Map<string, string>()
   private disposed = false
-  constructor(options: FormulaRecalculationServiceOptions = {}) {
+  /** A supplied factory transfers one independently disposable compute owner
+   * to this service, while preserving the existing formula/budget protocol. */
+  constructor(options: FormulaRecalculationServiceOptions = {}, createComputeClient?: (options: ComputeClientOptions) => OfficeComputeClient) {
     this.memoryBudget = options.memoryBudgetBytes ?? DEFAULT_WASM_TASK_BUDGET.maxWorkingBytes
     this.maxCalculatedCells = options.maxCalculatedCells
-    this.compute = new OfficeComputeClient({ ...options, memoryBudgetBytes: this.memoryBudget })
+    const computeOptions = { ...options, memoryBudgetBytes: this.memoryBudget }
+    this.compute = createComputeClient ? createComputeClient(computeOptions) : new OfficeComputeClient(computeOptions)
   }
   setRevision(documentId: string, revision: number): void {
     if (typeof documentId !== 'string' || !documentId.trim() || !Number.isSafeInteger(revision) || revision < 0) throw new ComputeError('COMPUTE_INVALID_INPUT', '公式文档标识或版本无效')
@@ -62,6 +65,7 @@ export class FormulaRecalculationService {
   setDocumentRevision(documentId: string, revision: number): void { this.setRevision(documentId, revision) }
   isCurrent(candidate: Pick<FormulaRecalculationCandidate, 'documentId' | 'modelRevision'> & { requestId?: string }): boolean {
     return !this.disposed && this.revisions.get(candidate.documentId) === candidate.modelRevision
+      && this.compute.isCurrent(candidate)
       && (candidate.requestId === undefined || this.latestRequests.get(candidate.documentId) === candidate.requestId)
   }
   cancel(documentId?: string): void {
@@ -79,7 +83,8 @@ export class FormulaRecalculationService {
     const started = performance.now()
     this.setRevision(options.documentId, options.modelRevision)
     this.cancel(options.documentId)
-    const preparation: Preparation = { controller: new AbortController(), revision: options.modelRevision }
+    const preparation: Preparation = { controller: new AbortController(), revision: options.modelRevision,
+      workerFactoryGeneration: this.compute.workerFactoryGeneration }
     this.preparations.set(options.documentId, preparation)
     const abort = () => { preparation.controller.abort(); preparation.job?.cancel() }
     const registration = options.customFunctions?.onInvalidated(abort)
@@ -87,6 +92,7 @@ export class FormulaRecalculationService {
     options.signal?.addEventListener('abort', abort, { once: true })
     const check = () => {
       options.customFunctions?.assertCurrent()
+      if (preparation.workerFactoryGeneration !== this.compute.workerFactoryGeneration) throw new ComputeError('COMPUTE_STALE_RESULT', '公式计算的 Worker 服务已替换或卸载')
       if (!this.isCurrent({ documentId: options.documentId, modelRevision: options.modelRevision })) throw new ComputeError('COMPUTE_STALE_RESULT', '公式候选对应的工作簿版本已失效')
       if (preparation.controller.signal.aborted || this.preparations.get(options.documentId) !== preparation) throw new ComputeError('COMPUTE_CANCELLED', '公式计算已取消')
     }

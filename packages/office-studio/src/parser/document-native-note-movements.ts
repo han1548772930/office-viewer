@@ -1,5 +1,5 @@
 import type { DocumentModel } from '../domain/model'
-import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
+import type { DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import type { DocumentBodyMarkerAnchor } from '../features/document/model/document-body-marker-revisions'
 import type { DocumentNoteMovementRevision, DocumentNoteMoveSource } from '../features/document/model/document-note-movements'
 import type { DocumentNoteReferenceRecord } from '../features/document/notes/document-note-references'
@@ -28,7 +28,9 @@ export function nativeDocumentNoteMoveGroup(revision: Record<string, unknown>): 
     || !Array.isArray(revision.sourceRefs) || revision.sourceRefs.length !== 1) return
   const source = record(revision.sourceRefs[0])
   if (typeof source.partName !== 'string' || typeof source.story !== 'string') return
-  return JSON.stringify([source.partName, source.story, revision.moveName])
+  // w:name pairs the ranges across the package. Reused names produce more
+  // than two candidates below and stay unresolved instead of being guessed.
+  return JSON.stringify([revision.moveName])
 }
 
 /** Pair only pure native reference moves. Source-only and mixed range
@@ -52,7 +54,7 @@ export function pairImportedDocumentNoteMoves(model: DocumentModel, sides: reado
       || from.note.noteKind !== kind || from.note.noteId !== noteId || source.nativeId !== Number(noteId)
       || record(from.note.reference.metadata?.noteReference).customMark !== to.customMark
       || from.author !== to.author || from.date !== to.date
-      || to.reference.linked || !to.reference.point || !sameDocumentBlockHost(from.host, to.reference.host)) {
+      || to.reference.linked || !to.reference.point) {
       unsupported.push(...entries); continue
     }
     for (const entry of entries) seen.add(entry.id)

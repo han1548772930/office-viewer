@@ -456,3 +456,205 @@ fn deleted_note_wrappers_keep_pure_references_and_their_real_native_bodies() {
         );
     }
 }
+
+fn movement_fixture() -> Value {
+    let mut model = fixture();
+    let reference = model["blocks"][0]["runs"]
+        .as_array_mut()
+        .expect("body reference runs")
+        .remove(1);
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    model["sectionHeaderFooters"] = json!({ "first": {
+        "header": "Header 1", "linkToPrevious": false,
+        "storyContent": { "header": { "runs": [], "paragraphs": [], "blocks": [{
+            "id": "header", "type": "paragraph", "runs": [
+                { "id": "header-lead", "text": "Header " }, reference
+            ]
+        }] } }
+    } });
+    model["footnotes"]["foot"]["referenceBlockId"] = json!("header");
+    model["metadata"]["documentRevisions"]["noteMoves"] = json!([{
+        "id": "move-foot", "noteKind": "footnote", "noteId": "foot", "author": "Mira",
+        "reference": model["sectionHeaderFooters"]["first"]["storyContent"]["header"]["blocks"][0]["runs"][1],
+        "from": { "blockId": "body", "offset": 5, "noteReferenceCount": 0, "bodyMarkerCount": 0 },
+        "blockId": "header", "referenceRunId": "foot-ref"
+    }]);
+    model
+}
+
+#[test]
+fn moved_note_ranges_keep_both_native_story_owners_and_one_note_identity_after_external_reopen() {
+    let (bytes, _) = office_writer::export_docx_bytes(&movement_fixture().to_string())
+        .expect("paired note movement across native stories");
+    let main = part(&bytes, "word/document.xml");
+    let header = part(&bytes, "word/header1.xml");
+    assert!(
+        main.contains("<w:moveFrom "),
+        "original reference has a native moveFrom wrapper"
+    );
+    assert!(
+        header.contains("<w:moveTo "),
+        "destination reference has a native moveTo wrapper"
+    );
+    assert!(
+        main.contains("w:footnoteReference w:id=\"7\""),
+        "source retains the native note identity"
+    );
+    assert!(
+        header.contains("w:footnoteReference w:id=\"7\""),
+        "destination retains the same native note identity"
+    );
+    let external = edited_part(
+        &bytes,
+        "word/header1.xml",
+        ">Header </w:t>",
+        ">Edited header </w:t>",
+    );
+    let parsed = crate::parse_office_bytes(&external, "external-note-movement.docx")
+        .expect("reopen native paired reference ranges after an external edit");
+    let envelope = serde_json::to_value(parsed).expect("typed movement DTO");
+    let revisions = envelope["payload"]["data"]["documentRevisions"]["revisions"]
+        .as_array()
+        .expect("native movement revisions");
+    let origin = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "move_from")
+        .expect("original native move range");
+    let destination = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "move_to")
+        .expect("destination native move range");
+    assert_eq!(
+        origin["moveName"], destination["moveName"],
+        "shared name pairs ranges independently of their source part"
+    );
+    assert_eq!(
+        origin["sourceRefs"][0]["partName"], "word/document.xml",
+        "original boundary retains its native story"
+    );
+    assert_eq!(
+        destination["sourceRefs"][0]["partName"], "word/header1.xml",
+        "destination boundary retains its native story"
+    );
+    let boundaries = envelope["payload"]["data"]["documentRevisions"]["boundaries"]
+        .as_array()
+        .expect("native reference movement evidence");
+    for revision in [origin, destination] {
+        let boundary = boundaries
+            .iter()
+            .find(|boundary| boundary["id"] == revision["id"])
+            .expect("move wrapper has a verified reference boundary");
+        assert_eq!(
+            boundary["movedNoteReference"]["noteReference"]["id"], 7,
+            "neither side is replaced by deleted or inserted label text"
+        );
+    }
+}
+
+#[test]
+fn a_missing_destination_cannot_be_exported_as_a_successful_note_move() {
+    let mut model = movement_fixture();
+    model["metadata"]["documentRevisions"]["noteMoves"][0]["referenceRunId"] =
+        json!("missing-reference");
+    assert!(
+        office_writer::export_docx_bytes(&model.to_string()).is_err(),
+        "both sides must be consumed even when their source parts differ"
+    );
+}
+
+#[test]
+fn a_rebased_move_origin_uses_the_surviving_paragraph_after_source_deletion_and_external_typing() {
+    let mut model = movement_fixture();
+    model["blocks"] = json!([{ "id": "survivor", "type": "paragraph", "runs": [
+        { "id": "survivor-text", "text": "🙂Survivor" },
+        { "id": "end-ref", "text": "i", "metadata": { "note": { "type": "endnote", "noteId": "end" } } }
+    ] }]);
+    model["endnotes"]["end"]["referenceBlockId"] = json!("survivor");
+    model["metadata"]["documentRevisions"]["noteMoves"][0]["from"] =
+        json!({ "blockId": "survivor", "offset": 2, "noteReferenceCount": 0, "bodyMarkerCount": 0 });
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+        .expect("write the rebased movement on its actual surviving paragraph");
+    let main = part(&bytes, "word/document.xml");
+    assert!(
+        main.find(">🙂</w:t>").expect("surviving prefix")
+            < main.find("<w:moveFrom ").expect("rebased native origin"),
+        "native origin remains after a complete UTF-16 prefix"
+    );
+    let external = edited_part(
+        &bytes,
+        "word/document.xml",
+        ">🙂</w:t>",
+        ">🙂Later </w:t>",
+    );
+    let parsed = crate::parse_office_bytes(&external, "deleted-source-movement.docx")
+        .expect("native movement reopens independently of the removed source paragraph");
+    let envelope = serde_json::to_value(parsed).expect("typed movement DTO");
+    let state = &envelope["payload"]["data"]["documentRevisions"];
+    let revisions = state["revisions"].as_array().expect("native moves");
+    let origin = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "move_from")
+        .expect("rebased original reference");
+    let destination = revisions
+        .iter()
+        .find(|revision| revision["kind"] == "move_to")
+        .expect("actual destination reference");
+    assert_eq!(
+        origin["moveName"], destination["moveName"],
+        "paragraph deletion does not split the shared native movement group"
+    );
+    let boundary = state["boundaries"]
+        .as_array()
+        .expect("native move proofs")
+        .iter()
+        .find(|boundary| boundary["id"] == origin["id"])
+        .expect("surviving origin proof");
+    assert_eq!(
+        boundary["startOffset"], 8,
+        "external prefix text rebases the exact UTF-16 origin"
+    );
+    assert_eq!(
+        boundary["movedNoteReference"]["noteReference"]["id"], 7,
+        "the moved reference retains its existing note body and native ID"
+    );
+}
+
+#[test]
+fn a_deleted_symbol_on_a_surviving_note_paragraph_reopens_before_its_retained_tied_symbol() {
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    model["footnotes"]["foot"]["text"] = json!("🙂Survivor");
+    model["footnotes"]["foot"]["content"]["blocks"] = json!([{
+        "id": "foot-survivor", "type": "paragraph", "runs": [{ "id": "foot-text", "text": "🙂Survivor" }],
+        "metadata": { "officeNoteBodyMarkers": { "version": 1, "kind": "footnote", "markers": [
+            { "id": "foot-end", "offset": 0, "noteReferenceCount": 0, "source": source("footnote") }
+        ] } }
+    }]);
+    model["metadata"]["documentRevisions"]["bodyMarkers"] = json!([{
+        "id": "deleted-source-symbol", "kind": "deletion", "noteKind": "footnote", "noteId": "foot", "markerId": "foot-middle",
+        "author": "Mira", "anchor": { "blockId": "foot-survivor", "offset": 0, "noteReferenceCount": 0, "bodyMarkerCount": 0 },
+        "source": source("footnote")
+    }]);
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+        .expect("a deleted source symbol writes at the surviving native paragraph");
+    let xml = part(&bytes, "word/footnotes.xml");
+    let deletion_end = xml.find("</w:del>").expect("deleted symbol wrapper");
+    assert!(
+        xml[deletion_end..].contains("<w:footnoteRef"),
+        "the retained tied symbol follows the deletion event"
+    );
+    let parsed = crate::parse_office_bytes(&bytes, "deleted-source-symbol.docx")
+        .expect("native note symbol reopens without an original paragraph");
+    let envelope = serde_json::to_value(parsed).expect("typed native symbol DTO");
+    let boundary = envelope["payload"]["data"]["documentRevisions"]["boundaries"]
+        .as_array()
+        .expect("native symbol proofs")
+        .iter()
+        .find(|boundary| !boundary["deletedBodyMarker"].is_null())
+        .expect("deleted source symbol proof");
+    assert_eq!(boundary["startOffset"], 0, "surviving paragraph boundary");
+    assert_eq!(
+        boundary["startBodyMarkerCount"], 0,
+        "rejection restores the old symbol before its retained tied neighbor"
+    );
+}

@@ -1,6 +1,7 @@
 import type { OfficeServiceKey } from './office-plugins.ts'
 import type { OfficeParserClient } from '../services/wasmAdapter.ts'
 import type { OfficeWriterClient } from '../services/exportService.ts'
+import type { ComputeWorkerPort } from '../compute/client.ts'
 
 /** Each call creates an independently disposable parser owner. The client must
  * honor the existing typed import/control/budget contract, including file and
@@ -9,11 +10,17 @@ export type OfficeParserFactory = () => OfficeParserClient
 /** Creates a writer with independent preparation/Worker ownership. Adapters
  * preserve the protocol 2 control, budgets, warnings and copy metrics. */
 export type OfficeWriterFactory = () => OfficeWriterClient
+/** Creates an independent transport for the existing compute protocol 2.
+ * The factory must preserve cancellation, typed buffers, budgets and metrics;
+ * it does not replace permissions, model publication or the formula engine. */
+export type OfficeComputeWorkerFactory = () => ComputeWorkerPort
 export const OFFICE_PLATFORM_SERVICES = Object.freeze({
   parser: Symbol('office.platform.parser') as OfficeServiceKey<OfficeParserFactory>,
   writer: Symbol('office.platform.writer') as OfficeServiceKey<OfficeWriterFactory>,
+  computeWorker: Symbol('office.platform.compute-worker') as OfficeServiceKey<OfficeComputeWorkerFactory>,
 })
 export function assertOfficePlatformService(key: OfficeServiceKey, value: unknown): void {
   if (key === OFFICE_PLATFORM_SERVICES.parser && typeof value !== 'function') throw new TypeError('办公解析服务必须提供独立解析器工厂。')
   if (key === OFFICE_PLATFORM_SERVICES.writer && typeof value !== 'function') throw new TypeError('办公写出服务必须提供独立写出器工厂。')
+  if (key === OFFICE_PLATFORM_SERVICES.computeWorker && typeof value !== 'function') throw new TypeError('办公计算服务必须提供独立 Worker 工厂。')
 }

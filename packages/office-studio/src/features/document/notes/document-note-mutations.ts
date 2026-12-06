@@ -37,8 +37,9 @@ export function prepareDocumentNoteMutation(before: DocumentModel, request: Docu
     assertDocumentPermission(before.permissionRules ?? [], permission, 'edit', request.type === 'insert'
       ? permissionTargetsForSelection(before, collapsedSelection(orderedSelection(before, request.selection).end)) : request.type === 'move'
         ? [...documentNotePermissionTargets(before, request.kind, request.noteId), ...permissionTargetsForBlock(before, request.destination.blockId)]
-        : request.type === 'delete' || request.type === 'update' || request.type === 'edit-body-marker'
-        ? documentNotePermissionTargets(before, request.kind, request.noteId) : [])
+        : request.type === 'edit-body-marker' ? [...documentNotePermissionTargets(before, request.kind, request.noteId),
+          ...(request.destination ? permissionTargetsForBlock(before, request.destination.blockId) : [])]
+        : request.type === 'delete' || request.type === 'update' ? documentNotePermissionTargets(before, request.kind, request.noteId) : [])
   }
   const candidate = cloneModel(before), plan: DocumentNoteMutationPlan = { model: candidate, changed: false }
   if (request.type === 'insert') {
@@ -61,6 +62,11 @@ export function prepareDocumentNoteMutation(before: DocumentModel, request: Docu
     if (move) {
       stageDocumentNoteMovement(candidate, move)
       if (isDocumentReviewOnly(before)) sealDocumentNoteReviewProof(before, candidate, 'move')
+      const reference = documentNoteReferenceRecords(candidate).find(entry => entry.kind === request.kind && entry.note.id === request.noteId)
+      if (reference?.point) {
+        plan.selection = collapsedSelection({ ...reference.point, offset: reference.offset + reference.run.text.length })
+        if (reference.host) plan.host = { ...reference.host }
+      }
     }
     plan.noteId = request.noteId
   } else if (request.type === 'edit-body-marker') {

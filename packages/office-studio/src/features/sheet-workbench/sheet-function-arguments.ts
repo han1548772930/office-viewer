@@ -60,19 +60,24 @@ export function sheetFunctionGroupsForArguments(entry: SheetFunctionEntry, count
   return Math.min(layout.maximumGroups, Math.max(layout.repeat.some(parameter => parameter.required) ? 1 : 0,
     Math.ceil((count - layout.prefix.length - layout.suffix.length) / layout.repeat.length)))
 }
-export function joinSheetFunctionArguments(entry: SheetFunctionEntry, slots: readonly SheetFunctionArgumentSlot[],
-  values: Readonly<Record<string, string>>, externalReferences?: readonly SheetExternalFormulaLocation[]): string {
+/** Preserve slot identity while using the same omitted-group and trailing-empty
+ * rules as the formula that will be inserted. Partial drafts are allowed here. */
+export function sheetFunctionArgumentValues(slots: readonly SheetFunctionArgumentSlot[],
+  values: Readonly<Record<string, string>>): Array<{ id: string; text: string }> {
   const nonemptyGroups = new Set<number>()
   for (const slot of slots) if (slot.repeatGroup !== undefined && values[slot.id]?.trim()) nonemptyGroups.add(slot.repeatGroup)
-  const args: string[] = []
+  const args: Array<{ id: string; text: string }> = []
   for (const slot of slots) {
-    const value = values[slot.id]?.trim() ?? ''
-    if (slot.parameter.required && !value) throw new Error(`请输入${slot.parameter.name}。`)
     if (slot.repeatGroup !== undefined && !nonemptyGroups.has(slot.repeatGroup)) continue
-    args.push(value)
+    args.push({ id: slot.id, text: values[slot.id]?.trim() ?? '' })
   }
-  while (args.length && !args.at(-1)) args.pop()
-  const text = args.join(',')
+  while (args.length && !args.at(-1)!.text) args.pop()
+  return args
+}
+export function joinSheetFunctionArguments(entry: SheetFunctionEntry, slots: readonly SheetFunctionArgumentSlot[],
+  values: Readonly<Record<string, string>>, externalReferences?: readonly SheetExternalFormulaLocation[]): string {
+  for (const slot of slots) if (slot.parameter.required && !values[slot.id]?.trim()) throw new Error(`请输入${slot.parameter.name}。`)
+  const text = sheetFunctionArgumentValues(slots, values).map(argument => argument.text).join(',')
   buildSheetFunctionFormula(entry.name, text, externalReferences)
   return text
 }

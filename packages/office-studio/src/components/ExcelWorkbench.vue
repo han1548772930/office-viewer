@@ -159,6 +159,8 @@ import SheetCellShiftConfirmationDialog from './spreadsheet/SheetCellShiftConfir
 import { sheetAxisHeaderRange } from '../features/sheet-workbench/sheet-axis-header-gesture.ts'
 import SheetAxisSizeDialog from './spreadsheet/SheetAxisSizeDialog.vue'
 import SheetFunctionDialog from './spreadsheet/SheetFunctionDialog.vue'
+import { useSheetFunctionPreview, type SheetFunctionPanelTarget } from './spreadsheet/use-sheet-function-preview.ts'
+import type { SheetFunctionPreviewRequest } from '../features/sheet-workbench/sheet-function-preview.ts'
 import SheetCalculationOptionsDialog from './spreadsheet/SheetCalculationOptionsDialog.vue'
 import { useSheetCalculationOptions } from './spreadsheet/use-sheet-calculation-options.ts'
 import SheetRangeThemeDialog from './spreadsheet/SheetRangeThemeDialog.vue'
@@ -542,7 +544,8 @@ const functionCategory = ref<string | null>(null)
 const functionName = ref('SUM')
 const functionArguments = ref('')
 const functionError = ref('')
-const functionPanelTarget = shallowRef<{ studio?: OfficeStudio; unitId?: string; sheetId: string; key: string; revision: number; userId: string }>()
+const functionPanelTarget = shallowRef<SheetFunctionPanelTarget>()
+const functionPreviewRequest = shallowRef<SheetFunctionPreviewRequest>()
 const functionReferenceRequest = shallowRef<SheetFunctionReferenceRequest>()
 const functionReferenceResult = shallowRef<SheetFunctionReferenceResult>()
 let functionReferenceSequence = 0
@@ -4508,24 +4511,60 @@ function openFunctionPanel(category?: string): void {
   }
   functionArguments.value = ''
   functionError.value = ''
-  functionPanelTarget.value = { studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, key: selectedKey.value,
-    revision: props.studio && workbook.value.id ? props.studio.getWorkbookRevision(workbook.value.id) : standaloneInputGeneration, userId: userId.value }
+  const studio = props.studio, unitId = workbook.value.id, model = studio && unitId ? studio.getWorkbookModel(unitId) : undefined
+  functionPanelTarget.value = { studio, unitId, sheetId: activeSheetId.value, key: selectedKey.value,
+    revision: model && studio && unitId ? studio.getWorkbookRevision(unitId) : standaloneInputGeneration, userId: userId.value,
+    ...(model && studio && unitId ? { model, historyOwner: studio.editor.history.units[unitId],
+      historyGeneration: studio.editor.history.captureSavepoint(unitId).generation } : { standaloneOwner: standaloneFormulaOwner }) }
+  functionPreviewRequest.value = undefined
   functionReferenceRequest.value = undefined
   functionReferenceResult.value = undefined
   functionExternalFormulaPicks.value = []
   functionReferenceExternalPicks = undefined
   functionPanelOpen.value = true
 }
+function functionPanelOwnerCurrent(target: SheetFunctionPanelTarget): boolean {
+  const studio = props.studio
+  if (functionPanelTarget.value !== target || target.studio !== studio || target.unitId !== workbook.value.id
+    || target.userId !== userId.value || !workbenchActive.value || studio?.isDisposed) return false
+  if (target.model && studio && target.unitId) return studio.activeWorkbookId === target.unitId && studio.editor.state.activeKind === 'workbook'
+    && studio.getWorkbookModel(target.unitId) === target.model && studio.getWorkbookRevision(target.unitId) === target.revision
+    && studio.editor.history.units[target.unitId] === target.historyOwner
+    && studio.editor.history.captureSavepoint(target.unitId).generation === target.historyGeneration
+  return target.standaloneOwner === standaloneFormulaOwner && standaloneInputGeneration === target.revision
+    && (!studio || !target.unitId || !studio.getWorkbookModel(target.unitId))
+}
 function functionPanelCurrent(): boolean {
   const target = functionPanelTarget.value, studio = props.studio
   const sheet = target && workbook.value.sheets.find(sheet => sheet.id === target.sheetId)
   const position = target && parseCellKey(target.key)
-  return functionPanelOpen.value && !!target && !!sheet && !!position && target.studio === studio && target.unitId === workbook.value.id && target.userId === userId.value
-    && workbenchActive.value && !contextReadOnly.value && canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)
-    && canViewProtectedRanges(sheet, [{ startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }], userId.value)
-    && canEditProtectedRanges(sheet, [{ startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }], userId.value)
-    && (studio && target.unitId ? studio.activeWorkbookId === target.unitId && studio.editor.state.activeKind === 'workbook'
-      && studio.getWorkbookRevision(target.unitId) === target.revision : standaloneInputGeneration === target.revision)
+  if (!functionPanelOpen.value || !target || !sheet || sheet.chartSheet || !position || position.row < 0 || position.col < 0
+    || position.row >= sheet.rowCount || position.col >= sheet.columnCount || contextReadOnly.value) return false
+  try {
+    if (!functionPanelOwnerCurrent(target)) return false
+    const range = { startRow: position.row, endRow: position.row, startCol: position.col, endCol: position.col }
+    const permissionGeneration = target.model && studio && target.unitId ? studio.getWorkbookProtectionPermissionGeneration(target.unitId) : undefined
+    if (!canViewWorksheetProtection(sheet, target.userId) || !canEditWorksheetProtection(sheet, target.userId)
+      || !canViewProtectedRanges(sheet, [range], target.userId) || !canEditProtectedRanges(sheet, [range], target.userId)) return false
+    const model = target.model ?? drawingWorkbook.value, modelSheet = model.sheets.find(candidate => candidate.id === target.sheetId)
+    if (target.model && studio && target.unitId) {
+      studio.assertContentReadAllowed(target.unitId); studio.assertContentEditAllowed(target.unitId)
+      studio.assertCanViewWorksheet(target.unitId, target.sheetId); studio.assertCanEditWorksheet(target.unitId, target.sheetId)
+      studio.assertCanViewRange(target.unitId, target.sheetId, range); studio.assertCanEditRange(target.unitId, target.sheetId, range)
+    }
+    if (!modelSheet || !canNativeCellEdit(model, modelSheet, position.row, position.col, nativeRangeAccess())) return false
+    const currentGeneration = target.model && studio && target.unitId ? studio.getWorkbookProtectionPermissionGeneration(target.unitId) : undefined
+    return permissionGeneration === currentGeneration && functionPanelOpen.value && !contextReadOnly.value && functionPanelOwnerCurrent(target)
+  } catch { return false }
+}
+const { state: functionPreviewState } = useSheetFunctionPreview({ studio: () => props.studio, view: () => workbook.value,
+  target: () => functionPanelTarget.value, request: () => functionPreviewRequest.value, references: () => functionExternalFormulaPicks.value,
+  open: () => functionPanelOpen.value, active: () => workbenchActive.value, current: functionPanelCurrent,
+  userId: () => userId.value, region: () => officeRegion.value, epoch: () => sparklineSourceEpoch.value,
+  standaloneOwner: () => standaloneFormulaOwner, standaloneRevision: () => standaloneInputGeneration,
+  standaloneDocumentId: detachedFormulaDocumentId })
+function requestFunctionPreview(request?: SheetFunctionPreviewRequest): void {
+  functionPreviewRequest.value = request && functionPanelCurrent() ? request : undefined
 }
 function requestFunctionReference(request?: SheetFunctionReferenceRequest): void {
   functionReferenceRequest.value = request && functionPanelCurrent() ? request : undefined
@@ -4541,9 +4580,10 @@ watch(functionName, () => { functionExternalFormulaPicks.value = []; functionRef
 watch(functionPanelOpen, open => {
   if (open) return
   const target = functionPanelTarget.value
+  functionPreviewRequest.value = undefined
   functionReferenceRequest.value = undefined; functionReferenceResult.value = undefined
   functionExternalFormulaPicks.value = []; functionReferenceExternalPicks = undefined
-  if (target && props.studio === target.studio && workbook.value.id === target.unitId && workbenchActive.value) switchDisplayedSheet(target.sheetId)
+  if (target && functionPanelOwnerCurrent(target)) switchDisplayedSheet(target.sheetId)
   functionPanelTarget.value = undefined
 })
 watch([() => props.studio, () => workbook.value.id, workbenchActive, userId], () => {
@@ -4558,10 +4598,10 @@ function insertFunction(): void {
     const formula = buildSheetFunctionFormula(functionName.value, functionArguments.value, picks)
     const target = functionPanelTarget.value!
     switchDisplayedSheet(target.sheetId)
-    if (activeSheetId.value !== target.sheetId) return
+    if (activeSheetId.value !== target.sheetId || !functionPanelCurrent()) return
     const prior = editSession.value
     beginEdit(target.key, formula, 'formula')
-    if (!editSession.value || prior === editSession.value || editSession.value.documentId !== target.unitId
+    if (!editSession.value || prior === editSession.value || editSession.value.documentId !== (target.unitId ?? detachedFormulaDocumentId)
       || editSession.value.sheetId !== target.sheetId || editRecorder?.value !== formula) return
     externalFormulaPicks = picks
     functionPanelOpen.value = false
@@ -5338,6 +5378,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     </Modal>
     <SheetFunctionDialog v-model:open="functionPanelOpen" v-model:name="functionName" v-model:category="functionCategory"
       v-model:arguments-text="functionArguments" :disabled="functionPanelOpen && !functionPanelCurrent()" :error="functionError"
+      :preview-state="functionPreviewState" @preview-request="requestFunctionPreview"
       :external-references="functionExternalFormulaPicks"
       :reference-result="functionReferenceResult" :reference-suspended="functionReferenceSuspended" :show-external-reference="Boolean(studio)"
       :external-reference-available="canPickExternalFormula && formulaReferencePick?.kind === 'function'"

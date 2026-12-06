@@ -1,14 +1,15 @@
 import { createFormulaExpressionSession, createFormulaRecalculationSession } from '../features/formula/formula-engine.ts'
 import type { WorkbookModel } from '../domain/model.ts'
 import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
-import type { FormulaValue } from '../features/formula/formula-types.ts'
+import type { FormulaValue, FormulaExpressionArgumentValue } from '../features/formula/formula-types.ts'
+import type { FormulaCustomResult } from '../features/formula/formula-custom-runtime.ts'
 import { ComputeError } from './errors.ts'
 import type { WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 import type { LoadedComputeWasm } from './wasm.worker.ts'
 import { decodeFormulaWorkbook } from './formula-workbook-codec.ts'
 import { decodeFormulaValues, encodeFormulaValues, formulaValueBufferViews } from './formula-value-buffer.ts'
 import { estimateFormulaBatchMemory } from './formula-batch-tasks.ts'
-import type { FormulaBatchTask, FormulaBatchOutput } from './formula-batch-protocol.ts'
+import type { FormulaBatchTask, FormulaBatchOutput, FormulaBatchArgumentPreviewState } from './formula-batch-protocol.ts'
 import { FormulaKernelRunner, type FormulaFunctionInvoker } from './formula-kernel-runner.worker.ts'
 
 export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: FormulaBatchTask, context: WasmTaskControl,
@@ -24,6 +25,11 @@ export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: For
       maxCalculatedCells: task.params.maxCalculatedCells, customFunctions: task.params.customFunctions }
     const session = retained ? createFormulaExpressionSession(workbook, options) : createFormulaRecalculationSession(workbook, undefined, options)
     const positions = new Uint32Array(formulas.length * 5), values: FormulaValue[] = []
+    const preview = task.params.argumentPreview
+    const argumentTargets = new Map(preview?.arguments.map((target, index) => [target.expression, { ...target, index }]))
+    const observedArguments = new Map<number, FormulaExpressionArgumentValue>()
+    const argumentStates: FormulaBatchArgumentPreviewState[] = preview?.arguments.map(() => ({ kind: 'unevaluated' })) ?? []
+    let functionSyntaxValid = false
     for (let index = 0; index < formulas.length; index++) {
       check()
       const formula = formulas[index], sheet = workbook.sheets[task.positions[index * 3]!]
@@ -33,8 +39,22 @@ export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: For
       }
       while (true) {
         try {
-          const result = session.evaluateExpression(formula, sheet.id, { row, column },
-            retained ? `${sheet.id}/${row}/${column}/${formula}` : String(index), retained?.stored)
+          const target = argumentTargets.get(index)
+          let result: FormulaCustomResult | undefined
+          if (target) {
+            const observed = observedArguments.get(target.argument)
+            result = observed?.value
+            argumentStates[target.index] = observed ? { kind: observed.kind,
+              ...(observed.kind === 'value' ? { rows: observed.rows!, columns: observed.columns!, truncated: observed.truncated! } : {}) }
+              : { kind: functionSyntaxValid ? 'unevaluated' : 'invalid' }
+          } else {
+            const capture = preview && index === preview.functionExpression
+            if (capture) observedArguments.clear()
+            result = session.evaluateExpression(formula, sheet.id, { row, column },
+              retained ? `${sheet.id}/${row}/${column}/${formula}` : String(index), retained?.stored,
+              capture ? { maxSampleCells: preview.maxSampleCells, onValue: (argument, value) => { observedArguments.set(argument, value) } } : undefined)
+            if (capture) functionSyntaxValid = result !== undefined
+          }
           if (result !== undefined) {
             const array = result !== null && typeof result === 'object' && result.kind === 'array' ? result : undefined
             const count = array?.values.length ?? 1
@@ -51,7 +71,8 @@ export async function calculateFormulaBatch(loaded: LoadedComputeWasm, task: For
     }
     const data = await encodeFormulaValues(values, context.budget.maxOutputBytes - positions.byteLength, check, runner.yield)
     check()
-    const output: FormulaBatchOutput = { kind: 'formulaBatch', positions, data, kernelCount: runner.kernelCount }
+    const output: FormulaBatchOutput = { kind: 'formulaBatch', positions, data, kernelCount: runner.kernelCount,
+      ...(preview ? { argumentPreview: argumentStates } : {}) }
     return { output, boundary: runner.boundary, formulaFunctions: runner.formulaFunctions,
       buffers: [...formulaValueBufferViews(data), positions].map(view => view.buffer as ArrayBuffer) }
   } finally { runner.dispose() }

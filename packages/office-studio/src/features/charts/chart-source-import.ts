@@ -32,6 +32,8 @@ import { assertChartSourceImportState, chartSourceImportCatalog, type ChartSourc
 import { consumeChartPreparation, consumeChartPreparationSync, type ChartComputePreparationContext } from './chart-compute-lifecycle'
 import { chartSourceDateDelta, pivotFieldUsesDates, remapChartSourceAxisDates, remapChartSourceDateCell,
   remapChartSourceDateFilter, remapChartSourcePivotDates } from './chart-source-import-dates'
+import { chartSourceFixedArrayIntersections, chartSourceFixedArrayOwner, indexChartSourceFixedArrays,
+  type ChartSourceFixedArrays } from './chart-source-array-dependencies.ts'
 
 export const CHART_SOURCE_IMPORT_MAX_BYTES = 64 * 1024 * 1024
 export const CHART_SOURCE_IMPORT_MAX_CELLS = 250_000
@@ -70,7 +72,7 @@ export interface ChartSourceImportOptions extends ChartComputePreparationContext
 
 export interface WorksheetDependencyScope { sheetId: string; range: CellRange }
 export interface WorksheetDependencyImportPlan extends Pick<ChartSourceImportPlan,
-  'sheets' | 'tables' | 'pivotTables' | 'pivotCaches' | 'styles' | 'rangeThemes' | 'sourceRanges' | 'copiedCells'> {
+  'sheets' | 'tables' | 'pivotTables' | 'pivotCaches' | 'styles' | 'rangeThemes' | 'sourceSheetIds' | 'sourceRanges' | 'copiedCells'> {
   sheetIds: ReadonlyMap<string, string>
   tableIds: ReadonlyMap<string, string>
 }
@@ -133,11 +135,13 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
     ? { catalog: chartSourceImportCatalog(source), cells: Object.create(null), images: sourceImages } : undefined
   if (sourceState) { charge(sourceState.catalog, 256); charge(sourceImages, 128) }
   const queue: Array<{ sheetId: string; range: CellRange }> = [], ranges = new Map<string, CellRange[]>(), cells = new Map<string, Record<string, SpreadsheetCell>>()
+  const sourceReads: WorksheetDependencyScope[] = [], readRanges = new Map<string, CellRange[]>()
   const formulas: Array<{ formula: string; owner: string }> = []
   const externalSlots = new Set<number>(), externalSources = new Map<number, WorkbookExternalLink>()
   const selectedTables = new Map<string, SheetTableModel>(), selectedPivots = new Map<string, PivotTableModel>(), selectedNames = new Map<string, SourceName>()
   const diagnostics = new Set<string>(), names = sourceNames(source), dateRanges = new Map<string, CellRange[]>()
   const sheetById = new Map(source.sheets.map(sheet => [sheet.id, sheet]))
+  const fixedArrays = new Map<string, ChartSourceFixedArrays>()
   const namesByIdentity = new Map<string, SourceName>()
   const requireRangeRead = (sheet: SpreadsheetSheet, range?: CellRange) => {
     const scopes = range && (detached ? [range, ...sheet.mergedRanges.filter(merge => sheetRangesIntersect(range, merge))] : [range])
@@ -169,6 +173,16 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
     assertSheetCommandRanges([requested])
     const sheet = sheetById.get(sheetId)
     if (!sheet) throw new Error('图表的公式、名称或透视来源工作表已经丢失。')
+    // A reference can be outside the current axis descriptor and still be a
+    // real worksheet scope. Check it before reducing the sparse read extent.
+    requireRangeRead(sheet, requested)
+    const existingReads = readRanges.get(sheetId) ?? []
+    if (!existingReads.some(range => contains(range, requested))) {
+      if (sourceReads.length >= MAX_RANGES) throw new RangeError('图表数据依赖的读取范围数量超出预算。')
+      const range = { ...requested }
+      existingReads.push(range); readRanges.set(sheetId, existingReads)
+      sourceReads.push({ sheetId, range }); charge(range, 128)
+    }
     const range = { ...requested, endRow: Math.min(requested.endRow, (sheet.rowCount ?? 1_048_576) - 1),
       endCol: Math.min(requested.endCol, (sheet.columnCount ?? 16_384) - 1) }
     if (range.startRow > range.endRow || range.startCol > range.endCol) {
@@ -177,7 +191,6 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
     }
     const previous = ranges.get(sheetId) ?? []
     if (previous.some(item => contains(item, range))) return
-    requireRangeRead(sheet, range)
     if (queue.length >= MAX_RANGES) throw new RangeError('图表数据依赖的范围数量超出预算。')
     addScopeSheet(sheetId)
     previous.push(range); ranges.set(sheetId, previous); queue.push({ sheetId, range }); charge(range, 128)
@@ -350,6 +363,12 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
       continue
     }
     const { sheetId, range } = queue[rangeIndex++]!, sheet = sheetById.get(sheetId)!, selected = cells.get(sheetId)!
+    let arrays = fixedArrays.get(sheetId)
+    if (!arrays) {
+      arrays = yield* indexChartSourceFixedArrays(sheet, range => charge(range, 128))
+      fixedArrays.set(sheetId, arrays)
+    }
+    for (const array of chartSourceFixedArrayIntersections(arrays, range)) addRange(sheetId, array.range)
     for (const table of source.tables ?? []) if (table.sheetId === sheetId && sheetRangesIntersect(range, table.range)) {
       selectTable(table)
     }
@@ -361,8 +380,10 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
       const originalCell = sheet.cells[key]!
       if (!sheetRangeContainsCell(range, originalCell.row, originalCell.col)) continue
       const originalSpill = detached && readFormulaSpillOwner(originalCell)
+      const fixedOwner = detached && chartSourceFixedArrayOwner(arrays, originalCell.row, originalCell.col)
       const cell = detached && (originalCell.formula && nativeFormulaHidden(source, sheet, originalCell.row, originalCell.col)
-        || originalSpill && nativeFormulaHidden(source, sheet, originalSpill.row, originalSpill.column)) ? nativeFormulaValueOnly(originalCell) : originalCell
+        || originalSpill && nativeFormulaHidden(source, sheet, originalSpill.row, originalSpill.column)
+        || fixedOwner && nativeFormulaHidden(source, sheet, fixedOwner.row, fixedOwner.col)) ? nativeFormulaValueOnly(originalCell) : originalCell
       if (++copiedCells > CHART_SOURCE_IMPORT_MAX_CELLS) throw new RangeError('图表源依赖单元格数量超出 250000 格预算。')
       charge(cell, 256)
       if (sourceState) {
@@ -672,7 +693,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
   if (detached) {
     charge(tables); charge(pivotTables); charge(resourceWorkbook.pivotCaches); charge(importedNames)
     return { sheets, tables, pivotTables, pivotCaches: resourceWorkbook.pivotCaches ?? [], styles, rangeThemes,
-      sheetIds, tableIds: new Map([...copiedTableIds].map(([to, from]) => [from, to])), sourceRanges: queue, copiedCells }
+      sheetIds, tableIds: new Map([...copiedTableIds].map(([to, from]) => [from, to])), sourceSheetIds: [...cells.keys()], sourceRanges: sourceReads, copiedCells }
   }
   if (!clipboard || !sourceState) throw new TypeError('图表粘贴缺少来源快照。')
   const chart = cloneModel(clipboard.chart)
@@ -697,7 +718,7 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
   charge(chart, 1024); charge(tables); charge(pivotTables); charge(resourceWorkbook.pivotCaches); charge(importedNames)
   const plan: ChartSourceImportPlan = { version: 1, sourceUnitId: source.id, targetUnitId: target.id, sourceChartId: clipboard.source.chartId, sourceSnapshot: clipboard.source.snapshot, sourceState,
     targetSheetId: options.targetSheetId, chart, sheets, tables, pivotTables, pivotCaches: resourceWorkbook.pivotCaches ?? [], styles, rangeThemes,
-    names: importedNames, images, sourceSheetIds: [...cells.keys()], sourceRanges: queue, diagnostics: [...diagnostics], estimatedBytes, copiedCells,
+    names: importedNames, images, sourceSheetIds: [...cells.keys()], sourceRanges: sourceReads, diagnostics: [...diagnostics], estimatedBytes, copiedCells,
     ...(externalLinksBase === undefined ? {} : { externalLinksBase }), ...(externalLinks ? { externalLinks } : {}) }
   assertChartSourceImportState(source, plan)
   return plan

@@ -167,7 +167,13 @@ at 17bd0351dd86be42e98382086938e18969a4e7ab. The project keeps its own
 portable range payload and pastes authorized backing values, sheet visibility,
 report and filter identities in the target history transaction. The selected
 range retains its existing formula and resource semantics. Outside-range
-backing formulas are represented by their captured values in ordinary copying.
+backing formulas now reuse the sparse chart-source importer: authorized local
+references, defined names, tables, date contexts and array anchors are copied
+to private backing sheets with new target identities. Fixed CSE child ranges
+import their complete anchor/footprint; dynamic children retain their owner.
+Empty and name-only source sheets are included in the final permission receipt.
+An inaccessible transitive source or external directory retains the already
+authorized backing values instead of disclosing its original formula or data.
 Cross-workbook moves keep the existing external formula bridge for shared data.
 New contract drafts and independent Office roundtrips remain unexecuted.
 
@@ -186,3 +192,20 @@ core/OOXML/DocxFormat/Logic/RunContent.cpp and Paragraph.cpp
 at 17bd0351dd86be42e98382086938e18969a4e7ab. The independent implementation
 relates native deletion and custom-marker runs to separate note parts, with
 acceptance, rejection, review protection and history in the existing model.
+Note movement also references core/OOXML/DocxFormat/Logic/Annotations.cpp,
+core/OOXML/DocxFormat/FtnEdn.cpp and HeaderFooter.cpp in that fixed core. The independent model keeps
+the live destination host and original host separately, pairs native moveFrom/
+moveTo by shared w:name, retains both native sources, and restores references
+and note-body ownership on rejection. Same-kind body-marker moves share the
+existing deletion/insertion revisions and permissions at both ends. Moving a
+reference publishes its real destination selection while unrelated input
+sessions retain their own location. Complex structural revisions and external
+Office reopening remain unverified.
+
+Compute Worker ownership references the pending-message cleanup in
+onlyoffice-web-comp src/components/onlyoffice-web-comp/internal/editor/x2t.ts
+at 99dbe255893b82fba46b82b337c571eb7d41f668. This is an independent service
+adaptation over the existing protocol 2 calculation Worker: instance/plugin
+factories, exclusive active Worker ownership, cancellation, bounded tasks and
+copy metrics are preserved. No upstream converter singleton or x2t runtime is
+introduced, and externally injected clients retain their original owner.

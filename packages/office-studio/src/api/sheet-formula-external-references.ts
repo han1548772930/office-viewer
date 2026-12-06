@@ -1,4 +1,6 @@
 import type { OfficeStudio } from './office-studio.ts'
+import { watch } from 'vue'
+import type { Disposable } from './events.ts'
 import { grantedSheetFormulaReferenceSources } from './sheet-formula-reference-source-grants.ts'
 import type { CellRange, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../domain/model.ts'
 import { readOfficeEmbeddedSheetTab } from '../domain/office-embedded-anchor.ts'
@@ -14,7 +16,7 @@ import type { SheetCellInputCommandInput } from '../features/sheet-workbench/she
 import { toExcelWorkbookViewAsync } from '../services/excelViewAdapter.ts'
 import { workbookPreparationSlice } from '../services/workbook-preparation-slice.ts'
 
-type SourceGuard = { studio: OfficeStudio; targetId: string; assertCurrent(range: CellRange): void }
+type SourceGuard = { studio: OfficeStudio; targetId: string; assertCurrent(range: CellRange): void; onInvalidated(callback: () => void): Disposable }
 interface SheetExternalFormulaSource {
   id: string
   studio: OfficeStudio
@@ -22,6 +24,7 @@ interface SheetExternalFormulaSource {
   workbook: WorkbookModel
   filename: string
   assertCurrent?(): void
+  onInvalidated?(callback: () => void): Disposable
 }
 const guards = new WeakMap<SheetExternalFormulaRange, SourceGuard>()
 const commandPicks = new WeakMap<object, readonly SheetExternalFormulaRange[]>()
@@ -102,6 +105,20 @@ export function canSelectSheetExternalFormulaRange(studio: OfficeStudio, workboo
  * range, yield while visiting sparse cells and drop the result on close/reopen. */
 export async function captureSheetExternalFormulaRange(studio: OfficeStudio, targetId: string, sourceId: string, sheetId: string,
   currentRange: CellRange, check: () => void = () => {}): Promise<SheetExternalFormulaRange> {
+  const target = studio.getWorkbookModel(targetId), targetUserId = studio.currentUserId
+  if (studio.isDisposed || !target) throw new Error('目标工作簿已关闭，请重新选取。')
+  const targetRevision = studio.getWorkbookRevision(targetId), targetHistory = studio.editor.history.captureSavepoint(targetId)
+  const targetHistoryOwner = studio.editor.history.units[targetId]
+  const assertTargetCurrent = () => {
+    if (studio.isDisposed || studio.currentUserId !== targetUserId || studio.getWorkbookModel(targetId) !== target
+      || studio.getWorkbookRevision(targetId) !== targetRevision || studio.editor.history.units[targetId] !== targetHistoryOwner
+      || studio.editor.history.captureSavepoint(targetId).generation !== targetHistory.generation) {
+      throw new Error('外部引用的目标工作簿或用户已改变，请重新选取。')
+    }
+  }
+  assertTargetCurrent()
+  studio.assertContentReadAllowed(targetId); studio.assertContentEditAllowed(targetId)
+  assertTargetCurrent()
   const available = sheetExternalFormulaSources(studio, targetId).find(item => item.id === sourceId)
   if (!available) throw new Error('源工作簿不可用、同名或没有查看权限。')
   const { studio: source, workbook, unitId } = available, userId = source.currentUserId
@@ -115,12 +132,15 @@ export async function captureSheetExternalFormulaRange(studio: OfficeStudio, tar
   const permissionGeneration = source.getWorkbookProtectionPermissionGeneration(unitId)
   const checkSnapshot = () => {
     available.assertCurrent?.()
+    const currentPermissionGeneration = source.getWorkbookProtectionPermissionGeneration(unitId)
+    assertTargetCurrent()
     if (studio.isDisposed || source.isDisposed || source.currentUserId !== userId || source.getWorkbookModel(unitId) !== workbook
       || source.getWorkbookRevision(unitId) !== revision || source.editor.history.captureSavepoint(unitId).generation !== history.generation
-      || source.getWorkbookProtectionPermissionGeneration(unitId) !== permissionGeneration) throw new Error('源工作簿或权限已改变，请重新选取。')
+      || currentPermissionGeneration !== permissionGeneration) throw new Error('源工作簿或权限已改变，请重新选取。')
   }
   const assertCurrent = (selected: CellRange) => {
     checkSnapshot()
+    studio.assertContentReadAllowed(targetId); studio.assertContentEditAllowed(targetId)
     assertCanSelectSheetExternalFormulaRange(source, workbook, sheet, selected)
     if (!sheetExternalFormulaSources(studio, targetId).some(item => item.id === sourceId && item.studio === source && item.workbook === workbook)) {
       throw new Error('源工作簿不可用、同名或没有查看权限。')
@@ -157,7 +177,19 @@ export async function captureSheetExternalFormulaRange(studio: OfficeStudio, tar
   }
   slice.check(); assertCurrent(range)
   const receipt = Object.freeze({ filename: available.filename, sheetName: sheet.name, range, cells: Object.freeze(cells), textUnits })
-  guards.set(receipt, { studio, targetId, assertCurrent })
+  guards.set(receipt, { studio, targetId, assertCurrent, onInvalidated: callback => {
+    const listeners: Disposable[] = [
+      { dispose: watch(() => source.currentUserId, callback, { flush: 'sync' }) },
+      source.events.addEvent('ContentChanged', event => { if (event.kind === 'workbook' && event.unitId === unitId) callback() }),
+      source.events.addEvent('ContentReadPermissionChanged', event => { if (event.unitId === unitId) callback() }),
+      source.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === unitId) callback() }),
+      source.events.addEvent('WorkbookOutputPermissionsChanged', event => { if (event.workbookId === unitId) callback() }),
+      source.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') callback() }),
+    ]
+    const shared = available.onInvalidated?.(callback)
+    if (shared) listeners.push(shared)
+    return { dispose: () => { for (const listener of listeners) listener.dispose() } }
+  } })
   return receipt
 }
 
@@ -171,14 +203,17 @@ export function bindSheetExternalFormulaPicks<T extends SheetCellInputCommandInp
 export function prepareSheetExternalFormulaInput(studio: OfficeStudio, raw: unknown, input: SheetCellInputCommandInput, workbook: WorkbookModel) {
   const picks = raw && typeof raw === 'object' ? commandPicks.get(raw) : undefined
   if (!picks) return undefined
-  const checks: Array<() => void> = []
+  const checks: Array<() => void> = [], used = new Set<SourceGuard>()
   const commit = prepareSheetExternalFormula(workbook, input.input, picks, (pick, range) => {
     const guard = guards.get(pick)
     if (guard?.studio !== studio || guard.targetId !== input.unitId || !sheetExternalFormulaRangeContains(pick.range, range)) {
       throw new Error('外部公式引用不属于当前工作台。')
     }
     const current = () => guard.assertCurrent(range)
-    current(); checks.push(current)
+    current(); checks.push(current); used.add(guard)
   })
-  return commit && { ...commit, assertCurrent: () => { for (const check of checks) check() } }
+  return commit && { ...commit, assertCurrent: () => { for (const check of checks) check() }, onInvalidated: (callback: () => void): Disposable => {
+    const listeners = [...used].map(guard => guard.onInvalidated(callback))
+    return { dispose: () => { for (const listener of listeners) listener.dispose() } }
+  } }
 }

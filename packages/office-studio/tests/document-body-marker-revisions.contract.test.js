@@ -127,3 +127,40 @@ test('tracked-only marker deletion is authorized through the real note command t
   const removal = prepareDocumentNoteMutation(inserted, request, other).model
   assert.throws(() => reconcileDocumentRevisionsAfterEdit(inserted, removal, other))
 })
+
+test('moving an automatic body symbol into another footnote keeps independent native ownership and rejects as one edit', () => {
+  const before = fixture(), insertion = { blockId: 'p', offset: 0 }
+  insertDocumentNote(before, { anchor: insertion, focus: insertion }, 'footnote', { noteId: 'other', text: 'Other note' })
+  const destination = before.footnotes.other.content.blocks[0]
+  destination.id = 'other-note'
+  setDocumentRevisionState(before, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const plan = prepareDocumentNoteMutation(before, { type: 'edit-body-marker', kind: 'footnote', noteId: 'n', markerId: 'mark',
+    destination: { blockId: destination.id, offset: 2, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor)
+  reconcileDocumentRevisionsAfterEdit(before, plan.model, actor)
+  const revisions = documentRevisionState(plan.model)
+  assert.deepEqual(revisions.bodyMarkers.map(change => [change.kind, change.noteId]), [['deletion', 'n'], ['insertion', 'other']])
+  assert.equal(revisions.changes.length, 0)
+  assert.deepEqual(block(plan.model).metadata.officeNoteBodyMarkers.markers, [])
+  const marker = plan.model.footnotes.other.content.blocks[0].metadata.officeNoteBodyMarkers.markers[0]
+  assert.equal(marker.offset, 2)
+  assert.notEqual(marker.id, 'mark')
+  assert.deepEqual(marker.source, source, 'font and native source stay independent from the destination note label')
+  resolveDocumentRevisions(plan.model, 'reject', { all: true }, actor)
+  assert.deepEqual(block(plan.model).metadata.officeNoteBodyMarkers.markers.map(item => [item.id, item.offset]), [['mark', 1]])
+  assert.deepEqual(plan.model.footnotes.other.content.blocks[0].metadata.officeNoteBodyMarkers.markers, [])
+})
+
+test('a cross-note body symbol checks the destination ACL and does not silently convert note kinds', () => {
+  const before = fixture(), insertion = { blockId: 'p', offset: 0 }
+  insertDocumentNote(before, { anchor: insertion, focus: insertion }, 'footnote', { noteId: 'other', text: 'Other note' })
+  const destination = before.footnotes.other.content.blocks[0]
+  before.permissionRules = [{ id: 'destination', scope: 'entity', targetId: 'footnote:other', action: 'edit', effect: 'deny', userIds: ['author'] }]
+  const snapshot = cloneModel(before)
+  assert.throws(() => prepareDocumentNoteMutation(before, { type: 'edit-body-marker', kind: 'footnote', noteId: 'n', markerId: 'mark',
+    destination: { blockId: destination.id, offset: 0, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor))
+  assert.deepEqual(before, snapshot)
+  delete before.permissionRules
+  insertDocumentNote(before, { anchor: insertion, focus: insertion }, 'endnote', { noteId: 'end', text: 'Endnote' })
+  assert.throws(() => prepareDocumentNoteMutation(before, { type: 'edit-body-marker', kind: 'footnote', noteId: 'n', markerId: 'mark',
+    destination: { blockId: before.endnotes.end.content.blocks[0].id, offset: 0, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor), /同类注释/)
+})

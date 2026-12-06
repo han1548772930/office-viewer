@@ -92,12 +92,13 @@ export function documentBodyMarkerRevisionAnchor(model: DocumentModel, change: D
 export function reconcileDocumentBodyMarkerRevisions(before: DocumentModel, after: DocumentModel,
   pending: readonly DocumentBodyMarkerRevision[], tracking: boolean,
   actor: { userId: string; author?: string; date?: string; protected?: boolean },
-  map: (point: DocumentBodyMarkerAnchor) => DocumentBodyMarkerAnchor,
+  map: (point: DocumentBodyMarkerAnchor) => { anchor: DocumentBodyMarkerAnchor; structural: boolean },
   ownedBlocks: ReadonlySet<string> = new Set()): DocumentBodyMarkerRevision[] {
   if (!tracking && !pending.length) return []
   const old = documentBodyMarkerRecords(before), current = documentBodyMarkerRecords(after)
   const mapAnchor = (point: DocumentBodyMarkerAnchor): DocumentBodyMarkerAnchor => {
-    const mapped = map(point)
+    const { anchor: mapped, structural } = map(point)
+    if (structural) return mapped
     const prior = new Set([...old].filter(([, marker]) => marker.blockId === point.blockId && marker.bodyMarkerCount < point.bodyMarkerCount).map(([id]) => id))
     let count = 0
     for (const [id, marker] of current) if (marker.blockId === mapped.blockId) {

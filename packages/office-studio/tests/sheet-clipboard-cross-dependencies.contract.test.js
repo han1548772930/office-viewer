@@ -258,6 +258,89 @@ test('portable formula data uses an authorized cache when a referenced range is 
   assert.equal(chartData.cells['1:1'].formula, null)
 })
 
+test('portable formulas keep empty out-of-axis sheets separate from identically named destination data', () => {
+  const f = fixture(), empty = createBlankSheet('Empty'), occupied = createBlankSheet('Empty')
+  empty.rowCount = empty.columnCount = 1
+  f.source.sheets.push(empty); f.target.sheets.push(occupied)
+  occupied.cells['99:25'] = createCell(99, 25, 999)
+  f.data.cells['1:1'] = { ...createCell(1, 1, 0), formula: '=SUM(Empty!Z100)', dataType: 'formula', cachedDataType: 'number' }
+  const snapshot = portable(copy(f.source, f.location))
+  assert.ok(snapshot.objectFormulas.readSheets.includes(empty.id))
+  assert.ok(snapshot.objectFormulas.reads.some(scope => scope.sheetId === empty.id && scope.range.endRow === 99 && scope.range.endCol === 25))
+  paste(f.target, f.destination, snapshot)
+  const backing = f.target.sheets.find(sheet => sheet.id === f.target.charts[0].source.sheetId)
+  const imported = f.target.sheets.find(sheet => sheet.metadata?.chartDependencyImport?.sourceSheetName === 'Empty')
+  assert.ok(imported)
+  assert.notEqual(imported.name, occupied.name)
+  assert.equal(Object.keys(imported.cells).length, 0)
+  const calculated = recalculateWorkbookFormulas(f.target).workbook
+  assert.equal(calculated.sheets.find(sheet => sheet.id === backing.id).cells['1:1'].value, 0)
+  assert.equal(calculated.sheets.find(sheet => sheet.id === occupied.id).cells['99:25'].value, 999)
+})
+
+function arrayBacking(kind) {
+  const f = fixture(), formula = '={10;20;30}'
+  f.chart.source.range = range(2, 3, 0, 1)
+  f.data.cells['1:1'] = { ...createCell(1, 1, 10), formula, dataType: 'formula', cachedDataType: 'number',
+    metadata: kind === 'fixed' ? { nativeFormula: { type: 'array', formula, fixed: { rows: 3, columns: 1 } } }
+      : { formulaSpill: { version: 1, rows: 3, columns: 1 } } }
+  for (const [row, value] of [[2, 20], [3, 30]]) f.data.cells[row + ':1'] = { ...createCell(row, 1, value),
+    ...(kind === 'fixed' ? {} : { metadata: { formulaSpillOwner: { version: 1, sheetId: f.data.id,
+      row: 1, column: 1, rowOffset: row - 1, columnOffset: 0 } } }) }
+  return f
+}
+
+for (const kind of ['fixed', 'dynamic']) test('portable chart data retains a ' + kind + ' array anchor outside its cached child selection', () => {
+  const f = arrayBacking(kind), snapshot = portable(copy(f.source, f.location))
+  assert.ok(snapshot.objectFormulas)
+  paste(f.target, f.destination, snapshot)
+  const backing = f.target.sheets.find(sheet => sheet.id === f.target.charts[0].source.sheetId)
+  assert.equal(backing.cells['1:1'].formula, '={10;20;30}')
+  assert.equal(backing.cells['2:1'].value, 20)
+  const anchor = backing.cells['1:1']
+  anchor.formula = '={5;6;7}'
+  if (kind === 'fixed') {
+    assert.deepEqual(anchor.metadata.nativeFormula.fixed, { rows: 3, columns: 1 })
+    anchor.metadata.nativeFormula.formula = anchor.formula
+  } else assert.equal(backing.cells['2:1'].metadata.formulaSpillOwner.sheetId, backing.id)
+  const calculated = recalculateWorkbookFormulas(f.target).workbook.sheets.find(sheet => sheet.id === backing.id)
+  assert.equal(calculated.cells['2:1'].value, 6)
+  assert.equal(calculated.cells['3:1'].value, 7)
+})
+
+test('a hidden fixed-array anchor cannot disclose its formula through copied visible children', () => {
+  const f = arrayBacking('fixed')
+  f.data.nativeProtection = { version: 1, flags: { sheet: true } }
+  f.data.cells['1:1'].style.protection = { hidden: true, locked: true }
+  const snapshot = portable(copy(f.source, f.location)), encoded = serializePortableSheetClipboard(snapshot)
+  assert.doesNotMatch(encoded, /10;20;30/)
+  paste(f.target, f.destination, snapshot)
+  const backing = f.target.sheets.find(sheet => sheet.id === f.target.charts[0].source.sheetId)
+  assert.equal(backing.cells['1:1'].formula, null)
+  assert.equal(backing.cells['2:1'].value, 20)
+  assert.equal(backing.cells['3:1'].value, 30)
+})
+
+test('copy rechecks a name-only source worksheet after clipboard event reentry', t => {
+  const f = fixture(), constants = createBlankSheet('Constants'), studio = new OfficeStudio()
+  t.onTestFinished(() => studio.dispose())
+  constants.metadata = { localDefinedNames: [{ name: 'Factor', refersTo: '=7', sheetId: constants.id }] }
+  f.source.sheets.push(constants)
+  f.data.cells['1:1'] = { ...createCell(1, 1, 7), formula: '=Constants!Factor', dataType: 'formula', cachedDataType: 'number' }
+  const captured = copy(f.source, f.location)
+  assert.ok(captured.objectFormulas.readSheets.includes(constants.id))
+  assert.ok(!captured.objectFormulas.reads.some(scope => scope.sheetId === constants.id))
+  studio.createWorkbook(f.source, false)
+  studio.events.addEvent('BeforeClipboardChange', () => {
+    studio.getWorkbookModel(f.source.id).sheets.find(sheet => sheet.id === constants.id).worksheetProtection = {
+      id: 'private', permissionId: 'private', unitType: 'worksheet', ownerUserId: 'other',
+      allowedUserIds: [], editState: 'onlyMe', viewState: 'noOneElseCanView' }
+  })
+  assert.throws(() => studio.executeCommandSync('sheet.command.copy', f.location), /权限|查看/)
+  assert.equal(studio.sheetClipboard.getClipboard(), undefined)
+  assert.equal(studio.editor.history.units[f.source.id]?.undo.length ?? 0, 0)
+})
+
 test('copy privileges include the outside data and target structure without disabling values paste', () => {
   const f = fixture()
   const unlocked = copy(f.source, f.location)

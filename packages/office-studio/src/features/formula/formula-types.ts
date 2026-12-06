@@ -1,7 +1,7 @@
 import type { CellRange, CellScalar, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { FormulaNumericExecutor } from './formula-numeric-runtime.ts'
 import type { FormulaRegexExecutor } from './formula-regex-runtime.ts'
-import type { FormulaCustomEvaluationOptions, FormulaCustomEvaluationState } from './formula-custom-runtime.ts'
+import type { FormulaCustomEvaluationOptions, FormulaCustomEvaluationState, FormulaCustomResult } from './formula-custom-runtime.ts'
 
 export interface FormulaReference {
   kind: 'cell'
@@ -102,6 +102,20 @@ export type FormulaPresentation =
   | { version: 1; kind: 'image'; source: string; alternateText: string; sizing: 0 | 1 | 2 | 3; width?: number; height?: number }
 /** Calculated values only. These objects never become author cell values. */
 export interface FormulaArrayResult { kind: 'array'; rows: number; columns: number; values: FormulaValue[]; presentations?: Record<number, FormulaPresentation> }
+
+/** Read-only wizard observation of arguments the root function actually used.
+ * Large ranges keep their real shape and a bounded row-major value sample. */
+export interface FormulaExpressionArgumentValue {
+  kind: 'value' | 'binding' | 'function'
+  value: FormulaCustomResult
+  rows?: number
+  columns?: number
+  truncated?: boolean
+}
+export interface FormulaExpressionArgumentPreview {
+  maxSampleCells: number
+  onValue(index: number, value: FormulaExpressionArgumentValue): void
+}
 
 export function formulaCellKey(address: FormulaCellAddress): string {
   return `${address.sheetId}!${address.row}:${address.column}`

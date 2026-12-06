@@ -7,7 +7,8 @@ import { blockAtPoint, collapsedSelection, createParagraph, createRun, documentI
   type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget } from '../model/document-model'
 import { documentRunStyleAt, splitDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
 import { clearBlockNumbering, copyBlockNumbering } from '../model/document-numbering'
-import { canTrackDocumentInlineRuns, noteDocumentRevisionTextEdit } from '../model/document-revisions'
+import { canTrackDocumentInlineRuns, documentNeedsRevisionBoundaryJournal, noteDocumentRevisionBlockBoundaryEdit, noteDocumentRevisionTextEdit } from '../model/document-revisions'
+import { documentRevisionParagraphBoundaries, documentRevisionParagraphBoundary } from '../model/document-revision-block-boundaries'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
@@ -125,6 +126,17 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     return collapsedSelection(start)
   }
   const paragraphs = normalizedText.split('\n')
+  const revisionSource = documentNeedsRevisionBoundaryJournal(model) && startContainer === endContainer && (!sameTarget(start, end) || paragraphs.length > 1)
+    ? documentRevisionParagraphBoundaries(startContainer.slice(startContainer.indexOf(startBlock), startContainer.indexOf(blockAtPoint(model, end)!) + 1)) : undefined
+  const publishRevisionBoundaries = (outputs: readonly DocumentBlock[]) => {
+    if (!revisionSource?.length) return
+    const first = revisionSource.find(paragraph => paragraph.id === startTargetId)!, last = revisionSource.find(paragraph => paragraph.id === endTargetId)!
+    noteDocumentRevisionBlockBoundaryEdit(model, { kind: 'range', before: revisionSource, after: documentRevisionParagraphBoundaries(outputs),
+      start: documentRevisionParagraphBoundary(first, start.offset, documentNoteReferenceOffsets(before).length, sourceBodyMarkerCounts?.start, true),
+      end: documentRevisionParagraphBoundary(last, end.offset, documentNoteReferenceOffsets(endRuns).length - documentNoteReferenceOffsets(after).length,
+        sourceBodyMarkerCounts?.end, startTargetId === endTargetId && start.offset === end.offset),
+    })
+  }
   const publicParagraphs = controlEdit.insertedParagraphs ?? (controlEdit.insertedParagraph ? [controlEdit.insertedParagraph] : undefined)
   if (publicParagraphs && (publicParagraphs.length !== paragraphs.length - 1 || !sameTarget(start, end) || start.offset !== end.offset)) throw new TypeError('公开段落标记插入需要匹配换行数的折叠范围。')
   if (controlEdit.preserveEndParagraph && publicParagraphs?.length) {
@@ -143,6 +155,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
       sourceStart.absoluteStart + sourceOffset, normalizedText.length, false, { ...controlEdit, sourceModel })
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
       sourceStart.absoluteStart + sourceOffset, sourceStart.absoluteStart + sourceOffset, normalizedText)
+    publishRevisionBoundaries([...publicParagraphs, startBlock])
     return controlEdit.insertedParagraph ? collapsedSelection(pointForBlock(start, publicParagraphs[0]!, sourceOffset))
       : collapsedSelection(pointForBlock(start, startBlock, paragraphs.at(-1)!.length))
   }
@@ -157,6 +170,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, 0, false, controlEdit)
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, '')
+    publishRevisionBoundaries([endBlock])
     return collapsedSelection({ ...end, offset: start.offset })
   }
   const additions = paragraphs.slice(1).map((part, index) => {
@@ -184,6 +198,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     const targets = targetsForSelection(model, selection, true)
     targets.forEach((target, index) => {
       const block = blockAtPoint(model, target)
+      const sourceRuns = block?.runs, sourceBodyMarkers = block && documentNoteBodyMarkerCollection(block)
       if (block) {
         const future = index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : []
         const references = replacementRuns ? documentNoteReferenceOffsets(future) : undefined
@@ -195,7 +210,23 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
         else transformDocumentTextFieldsForBlockEdit(block, 0, runText(block.runs).length, '', controlEdit.preserveFieldId, model, references)
       }
       const previousParagraphs = documentTextFieldParagraphs(model)
-      setEditingRuns(model, target, index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : [], inherited)
+      const futureRuns = index === 0 ? [...before, ...(replacementRuns ?? [createRun(normalizedText, inherited)])] : index === targets.length - 1 ? after : []
+      if (sourceRuns && block) {
+        const from = index === 0 ? start.offset : 0, to = index === targets.length - 1 ? end.offset : runText(sourceRuns).length
+        const futureReferences = documentNoteReferenceOffsets(futureRuns), references = documentNoteReferenceOffsets(sourceRuns)
+        const startRank = index === 0 ? documentNoteReferenceOffsets(before).length : 0
+        const endRank = index === targets.length - 1 ? references.length - documentNoteReferenceOffsets(after).length : references.length
+        noteDocumentRevisionTextEdit(model, block.id, { start: from, end: to, text: index === 0 ? normalizedText : '',
+          beforeRuns: sourceRuns, trackableInsertion: index === 0 && canTrackDocumentInlineRuns(replacementRuns ?? [createRun(normalizedText, inherited)]),
+          sourceNoteRanks: { start: startRank, end: endRank }, afterNoteReferences: futureReferences,
+          ...(sourceBodyMarkers ? { sourceBodyMarkerCounts: {
+            start: documentNoteBodyMarkerBoundaryCount(sourceBodyMarkers.markers, from, startRank, undefined, true),
+            end: documentNoteBodyMarkerBoundaryCount(sourceBodyMarkers.markers, to, endRank, undefined, from === to),
+          }, bodyMarkerTotals: { before: sourceBodyMarkers.markers.length,
+            after: documentNoteBodyMarkerCollection(block, runText(futureRuns), futureReferences)?.markers.length ?? 0 } } : {}),
+        })
+      }
+      setEditingRuns(model, target, futureRuns, inherited)
       const paragraph = previousParagraphs.find(paragraph => paragraph.block.id === (target.cellBlockId ?? target.blockId))
       if (paragraph) transformDocumentCommentAnchorsForBodyRangeEdit(model, previousParagraphs, documentTextFieldParagraphs(model),
         paragraph.absoluteStart + (index === 0 ? start.offset : 0),
@@ -229,6 +260,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, controlEdit.cacheUpdate === true, controlEdit)
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText)
+    publishRevisionBoundaries([startBlock])
     return collapsedSelection({ ...start, offset: start.offset + normalizedText.length })
   }
   setEditingRuns(model, start, [...before, createRun(paragraphs[0], inherited)], inherited)
@@ -237,6 +269,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText.length, controlEdit.cacheUpdate === true, controlEdit)
   transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
     sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, normalizedText)
+  publishRevisionBoundaries([startBlock, ...additions])
   const last = additions.at(-1)!
   return collapsedSelection(pointForBlock(start, last, paragraphs.at(-1)!.length))
 }

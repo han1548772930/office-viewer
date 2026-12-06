@@ -8,6 +8,18 @@ import { createServer } from 'vite'
 const fixturePath = '/__sheet-formula-reference-test__'
 const fixture = readFileSync(new URL('./fixtures/sheet-selection-input.html', import.meta.url), 'utf8')
   .replace("['First', 'Second']", '["First", "O\'Neil Data"]')
+  .replace('window.selectionInputFixture = {', `
+let referenceReadGuard
+window.formulaReferenceAuthorityFixture = {
+  setSourceReadable: readable => {
+    referenceReadGuard?.dispose(); referenceReadGuard = undefined
+    const owner = foreignSource, unitId = owner?.activeWorkbookId
+    if (!owner || !unitId) throw new Error('Open an independent reference source first')
+    if (!readable) referenceReadGuard = owner.registerContentReadGuard(unitId, () => { throw new Error('Reference source read denied') })
+    owner.notifyContentReadPermissionChanged(unitId)
+  },
+}
+window.selectionInputFixture = {`)
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-formula-reference',
@@ -203,3 +215,80 @@ test('the function wizard keeps shared-source picks with the parameter draft and
   await grid().press('Control+z'); assert.equal((await snapshot()).externalLinks, undefined)
   await grid().press('Control+y'); assert.equal((await snapshot()).externalLinks.links.length, 1)
 }, 40_000)
+
+test('source read permission changes clear a shared preview and require a fresh selection after access returns', async () => {
+  await page.evaluate(() => window.selectionInputFixture.openReferenceSource(true))
+  await select('C4'); await grid().press('F2'); await formula().fill('=SUM()')
+  await formula().evaluate(input => { input.setSelectionRange(5, 5); input.dispatchEvent(new Event('select', { bubbles: true })) })
+  const depth = await history(), picker = page.getByRole('dialog', { name: '选择外部工作簿引用', exact: true })
+  await page.getByRole('button', { name: '选择外部工作簿引用', exact: true }).click()
+  await expect(picker.getByRole('grid')).toBeVisible()
+  const address = picker.getByRole('textbox', { name: '引用区域', exact: true })
+  await address.fill('A1:A2')
+  await expect(picker.getByRole('button', { name: '插入引用', exact: true })).toBeEnabled()
+  await page.evaluate(() => window.formulaReferenceAuthorityFixture.setSourceReadable(false))
+  await expect(picker.getByRole('grid')).toHaveCount(0)
+  await expect(picker.getByRole('button', { name: '插入引用', exact: true })).toBeDisabled()
+  assert.deepEqual(await history(), depth)
+  await page.evaluate(() => window.formulaReferenceAuthorityFixture.setSourceReadable(true))
+  await expect(picker.getByRole('grid')).toBeVisible()
+  await expect(address).toHaveValue('')
+  await expect(picker.getByRole('button', { name: '插入引用', exact: true })).toBeDisabled()
+  await picker.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(formula()).toHaveValue('=SUM()'); await expect(formula()).toBeFocused()
+  assert.equal((await snapshot()).externalLinks, undefined)
+  assert.deepEqual(await history(), depth)
+})
+
+test('IME confirmation in the main function parameters cannot submit or discard an unfinished argument', async () => {
+  await select('E7'); await page.getByRole('tab', { name: '公式', exact: true }).click()
+  await page.getByRole('button', { name: '常用与统计', exact: true }).click()
+  await page.getByRole('menuitem', { name: '插入函数', exact: true }).click()
+  const wizard = page.getByRole('dialog', { name: '插入函数', exact: true })
+  const parameter = wizard.getByRole('textbox', { name: /^函数参数 1 / })
+  await parameter.fill('4')
+  const before = await snapshot(), depth = await history()
+  await parameter.evaluate(input => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '四' }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true, keyCode: 229 }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true, keyCode: 229 }))
+  })
+  await expect(wizard).toBeVisible()
+  await expect(wizard.getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
+  await expect(wizard.getByRole('button', { name: '选择参数 1 区域', exact: true })).toBeDisabled()
+  assert.deepEqual((await snapshot()).sheets.map(sheet => sheet.cells), before.sheets.map(sheet => sheet.cells))
+  assert.deepEqual(await history(), depth)
+  await parameter.evaluate(input => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '4' })))
+  await parameter.fill('4')
+  await wizard.getByRole('button', { name: '插入到公式栏', exact: true }).click()
+  await expect(formula()).toHaveValue('=SUM(4)')
+  await formula().press('Enter')
+  await expect.poll(async () => (await snapshot()).sheets[0].cells['6:4']?.formula).toBe('=SUM(4)')
+  assert.equal((await history()).undo, depth.undo + 1)
+})
+
+test('Escape from an IME range draft leaves composition to the input bridge before ordinary cancel restores the parameter', async () => {
+  await select('E7'); await page.getByRole('tab', { name: '公式', exact: true }).click()
+  await page.getByRole('button', { name: '常用与统计', exact: true }).click()
+  await page.getByRole('menuitem', { name: '插入函数', exact: true }).click()
+  const wizard = page.getByRole('dialog', { name: '插入函数', exact: true })
+  const parameter = wizard.getByRole('textbox', { name: /^函数参数 1 / })
+  await parameter.fill('5')
+  await wizard.getByRole('button', { name: '选择参数 1 区域', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: '选择函数参数区域', exact: true })
+  const reference = picker.getByRole('textbox', { name: '函数区域引用', exact: true })
+  const depth = await history()
+  const imeEscape = await reference.evaluate(input => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '范围' }))
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true, keyCode: 229 })
+    input.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+  assert.equal(imeEscape, false)
+  await expect(picker).toBeVisible()
+  await expect(picker.getByRole('button', { name: '完成区域选择', exact: true })).toBeDisabled()
+  await reference.evaluate(input => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '5' })))
+  await reference.press('Escape')
+  await expect(wizard).toBeVisible(); await expect(parameter).toHaveValue('5')
+  assert.deepEqual(await history(), depth)
+})

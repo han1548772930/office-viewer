@@ -135,6 +135,20 @@ window.sheetClipboardFixture = {
       categoryField: 0, valueFields: [1], position: { x: 140, y: 70 }, size: { width: 220, height: 125 } }, 'native-range-chart')]
     replace(model)
   },
+  addForeignArrayChartData: kind => {
+    const model = copy(current()), [sheet, data] = model.sheets, formula = '={10;20;30}'
+    data.cells = { '2:0': createCell(2, 0, 'Array child'), '3:0': createCell(3, 0, 'Last child'),
+      '1:1': { ...createCell(1, 1, 10), formula, dataType: 'formula', cachedDataType: 'number',
+        metadata: kind === 'fixed' ? { nativeFormula: { type: 'array', formula, fixed: { rows: 3, columns: 1 } } }
+          : { formulaSpill: { version: 1, rows: 3, columns: 1 } } } }
+    for (const [row, value] of [[2, 20], [3, 30]]) data.cells[row + ':1'] = { ...createCell(row, 1, value),
+      ...(kind === 'fixed' ? {} : { metadata: { formulaSpillOwner: { version: 1, sheetId: data.id,
+        row: 1, column: 1, rowOffset: row - 1, columnOffset: 0 } } }) }
+    model.charts = [createChartDefinition(model, sheet.id, { type: 'line',
+      source: { sheetId: data.id, range: { startRow: 2, endRow: 3, startCol: 0, endCol: 1 }, orientation: 'columns' },
+      categoryField: 0, valueFields: [1], position: { x: 140, y: 70 }, size: { width: 220, height: 125 } }, 'native-array-chart')]
+    prepareFixtureStyles(model); replace(model)
+  },
   nativeRoundtrip: async () => {
     const studio = owner.value
     const { bytes } = await studio.executeCommand('office.command.export-model', { model: current(), options: { format: 'xlsx' } })

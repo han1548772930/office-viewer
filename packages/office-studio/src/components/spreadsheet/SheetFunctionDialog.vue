@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { Alert, Button, Form, FormItem, Input, Modal, Select, Tabs, Tooltip, theme } from 'antdv-next'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { Alert, Button, Form, FormItem, Input, Modal, Select, Spin, Tabs, Tooltip, theme } from 'antdv-next'
 import type { FormInstance } from 'antdv-next'
 import { Link2 } from 'lucide-vue-next'
 import { buildSheetFunctionFormula, SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../../features/sheet-workbench/sheet-function-catalog.ts'
-import { joinSheetFunctionArguments, sheetFunctionArgumentLayout, sheetFunctionArgumentSlots,
+import { joinSheetFunctionArguments, sheetFunctionArgumentLayout, sheetFunctionArgumentSlots, sheetFunctionArgumentValues,
   sheetFunctionGroupsForArguments, splitSheetFunctionArguments } from '../../features/sheet-workbench/sheet-function-arguments.ts'
+import { sheetFunctionPreviewText, type SheetFunctionPreviewRequest, type SheetFunctionPreviewState } from '../../features/sheet-workbench/sheet-function-preview.ts'
 import { sheetFunctionReferenceSlot, type SheetFunctionReferenceRequest, type SheetFunctionReferenceResult } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import type { SheetExternalFormulaLocation } from '../../features/sheet-workbench/sheet-formula-external-reference.ts'
 
 const props = defineProps<{ open: boolean; name: string; category: string | null; argumentsText: string; disabled?: boolean; error?: string
   referenceResult?: SheetFunctionReferenceResult; showExternalReference?: boolean; externalReferenceAvailable?: boolean; referenceSuspended?: boolean
-  externalReferences?: readonly SheetExternalFormulaLocation[] }>()
+  externalReferences?: readonly SheetExternalFormulaLocation[]; previewState?: SheetFunctionPreviewState }>()
 const emit = defineEmits<{
   (event: 'update:open', value: boolean): void
   (event: 'update:name', value: string): void
@@ -21,9 +22,11 @@ const emit = defineEmits<{
   (event: 'reference-request', request?: SheetFunctionReferenceRequest): void
   (event: 'reference-finish', id: number, accepted: boolean): void
   (event: 'pick-external-reference'): void
+  (event: 'preview-request', request?: SheetFunctionPreviewRequest): void
 }>()
 const { token } = theme.useToken(), TextArea = Input.TextArea
 const form = ref<FormInstance>(), mode = ref('fields'), groupCount = ref(0), localError = ref('')
+const mainComposing = ref(false)
 const draft = reactive<{ values: Record<string, string>; text: string }>({ values: {}, text: '' })
 const referenceTarget = ref<{ id: number; slotId?: string; label: string }>()
 const referenceValue = ref(''), referenceComposing = ref(false), referenceRoot = ref<HTMLElement>()
@@ -40,7 +43,7 @@ function publishReference(selection = referenceSelection()): void {
   emit('reference-request', { id: referenceTarget.value.id, text: referenceValue.value, ...selection, composing: referenceComposing.value })
 }
 function beginReference(slotId?: string, label = '参数表达式'): void {
-  if (props.disabled || referenceComposing.value) return
+  if (props.disabled || mainComposing.value || referenceComposing.value) return
   referenceTarget.value = { id: ++referenceSequence, slotId, label }
   referenceValue.value = slotId === undefined ? draft.text : draft.values[slotId] ?? ''
   const selection = { start: 0, end: referenceValue.value.length }
@@ -62,9 +65,9 @@ function captureReference(event: Event): void {
 function referenceComposition(event: CompositionEvent, composing: boolean): void {
   referenceComposing.value = composing; captureReference(event)
 }
-function finishReference(accept: boolean): void {
+function finishReference(accept: boolean, event?: KeyboardEvent): void {
   const target = referenceTarget.value
-  if (!target || referenceComposing.value || props.referenceSuspended) return
+  if (!target || referenceComposing.value || event?.isComposing || event?.keyCode === 229 || props.referenceSuspended) return
   if (accept && !props.disabled) {
     if (target.slotId === undefined) draft.text = referenceValue.value
     else draft.values[target.slotId] = referenceValue.value
@@ -73,10 +76,14 @@ function finishReference(accept: boolean): void {
   referenceTarget.value = undefined; emit('reference-request')
   void nextTick(() => { if (props.open) form.value?.focusField(target.slotId === undefined ? 'text' : ['values', target.slotId]) })
 }
+function referenceKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || referenceComposing.value) return
+  event.preventDefault(); event.stopPropagation(); finishReference(false)
+}
 function changeMainOpen(open: boolean): void {
   // The main modal can still emit a closing-mask click during its exit
   // transition. The range picker already owns that gesture and its draft.
-  if (!referenceTarget.value) emit('update:open', open)
+  if (!referenceTarget.value && !mainComposing.value) emit('update:open', open)
 }
 watch(() => props.referenceResult, result => {
   if (!result || result.id !== referenceTarget.value?.id || !props.open || props.disabled || referenceComposing.value) return
@@ -88,7 +95,7 @@ function afterReferenceOpen(open: boolean): void {
   if (open) focusReference(publishedSelection)
 }
 watch(() => [props.open, props.name] as const, () => {
-  referenceTarget.value = undefined; referenceComposing.value = false; emit('reference-request')
+  referenceTarget.value = undefined; mainComposing.value = false; referenceComposing.value = false; emit('reference-request')
 })
 const entry = computed(() => SHEET_FUNCTION_CATALOG.find(value => value.name === props.name))
 const layout = computed(() => entry.value ? sheetFunctionArgumentLayout(entry.value) : undefined)
@@ -111,11 +118,12 @@ const categoryOptions = [{ value: '', label: '全部' }, { value: '常用与统�
   ...['财务', '日期与时间', '数学', '统计', '查找与引用', '数据库', '文本', '逻辑', '信息', '工程', '兼容', 'Web', '数组', '运算符']
     .filter(category => SHEET_FUNCTION_CATALOG.some(value => value.category === category)).map(value => ({ value, label: value }))]
 const selectedCategory = computed({ get: () => props.category ?? '', set: value => {
+  if (mainComposing.value) return
   emit('update:category', value || null)
   const options = value === '常用与统计' ? SHEET_COMMON_FUNCTION_CATALOG : SHEET_FUNCTION_CATALOG.filter(candidate => !value || candidate.category === value)
   if (!options.some(candidate => candidate.name === props.name) && options[0]) emit('update:name', options[0].name)
 } })
-const selectedName = computed({ get: () => props.name, set: value => emit('update:name', value) })
+const selectedName = computed({ get: () => props.name, set: value => { if (!mainComposing.value) emit('update:name', value) } })
 const formModel = computed(() => ({ ...draft, name: selectedName.value, category: selectedCategory.value }))
 const preview = computed(() => {
   if (!entry.value) return ''
@@ -125,6 +133,28 @@ const preview = computed(() => {
   }
   catch { return `=${entry.value.name}(…)` }
 })
+const calculationRequest = computed<SheetFunctionPreviewRequest | undefined>(() => {
+  const selected = entry.value
+  if (!props.open || props.disabled || !selected || mainComposing.value || referenceComposing.value
+    || referenceTarget.value || props.referenceSuspended) return undefined
+  let args: SheetFunctionPreviewRequest['arguments'] = [], functionFormula: string | undefined
+  if (mode.value === 'fields') {
+    args = sheetFunctionArgumentValues(slots.value, draft.values)
+    try { functionFormula = buildSheetFunctionFormula(selected.name,
+      joinSheetFunctionArguments(selected, slots.value, draft.values, props.externalReferences), props.externalReferences) } catch { /* Partial fields still preview their own expressions. */ }
+  } else {
+    try { args = splitSheetFunctionArguments(draft.text, props.externalReferences).map((text, index) => ({ id: `text:${index}`, text })) } catch { /* An unfinished text expression has no reliable argument boundaries. */ }
+    try { functionFormula = buildSheetFunctionFormula(selected.name, draft.text.trim(), props.externalReferences) } catch { /* Keep an incomplete formula out of the owner evaluation. */ }
+  }
+  return { name: selected.name, arguments: args, ...(functionFormula ? { functionFormula, formula: functionFormula } : {}) }
+})
+const calculationState = computed(() => props.previewState?.request === calculationRequest.value ? props.previewState : undefined)
+function argumentResult(id: string): string {
+  if (!calculationRequest.value?.arguments.some(argument => argument.id === id && argument.text.trim())) return '—'
+  return sheetFunctionPreviewText(calculationState.value?.status === 'ready' ? calculationState.value.result?.arguments[id] : undefined)
+}
+const stopPreview = watch(calculationRequest, request => emit('preview-request', request), { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { stopPreview(); emit('preview-request'); emit('reference-request') })
 function hydrate(text: string): void {
   draft.text = text; draft.values = {}; localError.value = ''
   if (!entry.value) return
@@ -136,6 +166,7 @@ function hydrate(text: string): void {
 }
 watch(() => [props.open, props.name] as const, () => { if (props.open) { mode.value = 'fields'; hydrate(props.argumentsText) } }, { immediate: true })
 function changeMode(value: string | number): void {
+  if (mainComposing.value) return
   if (value === 'text' && entry.value) {
     try { draft.text = joinSheetFunctionArguments(entry.value, slots.value, draft.values, props.externalReferences) }
     catch { draft.text = slots.value.map(slot => draft.values[slot.id] ?? '').join(',').replace(/,+$/, '') }
@@ -144,20 +175,21 @@ function changeMode(value: string | number): void {
 }
 function changeGroups(delta: number): void {
   const next = effectiveGroupCount.value + delta
-  if (!layout.value || next < minimumGroups.value || next > layout.value.maximumGroups || props.disabled) return
+  if (!layout.value || next < minimumGroups.value || next > layout.value.maximumGroups || props.disabled || mainComposing.value) return
   groupCount.value = next; localError.value = ''
   const remaining = new Set(slots.value.map(slot => slot.id))
   for (const id of Object.keys(draft.values)) if (!remaining.has(id)) delete draft.values[id]
   for (const slot of slots.value) if (draft.values[slot.id] === undefined) draft.values[slot.id] = ''
 }
-function useExample(): void { if (entry.value && !props.disabled) hydrate(entry.value.example) }
-async function confirm(): Promise<void> {
+function useExample(): void { if (entry.value && !props.disabled && !mainComposing.value) hydrate(entry.value.example) }
+async function confirm(event?: Event): Promise<void> {
   const selected = entry.value
-  if (!props.open || props.disabled || !selected || referenceTarget.value || props.referenceSuspended) return
+  if (!props.open || props.disabled || !selected || mainComposing.value || referenceTarget.value || props.referenceSuspended
+    || event && 'isComposing' in event && (event.isComposing || 'keyCode' in event && event.keyCode === 229)) return
   localError.value = ''
   try {
     if (mode.value === 'fields') await form.value?.validateFields()
-    if (!props.open || props.disabled || entry.value !== selected || referenceTarget.value || props.referenceSuspended) return
+    if (!props.open || props.disabled || mainComposing.value || entry.value !== selected || referenceTarget.value || props.referenceSuspended) return
     const text = mode.value === 'text' ? draft.text.trim() : joinSheetFunctionArguments(selected, slots.value, draft.values, props.externalReferences)
     buildSheetFunctionFormula(selected.name, text, props.externalReferences)
     emit('update:argumentsText', text); emit('confirm')
@@ -166,11 +198,13 @@ async function confirm(): Promise<void> {
 </script>
 
 <template>
-  <Modal :open="open && !referenceTarget" :mask="!referenceTarget" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消" :ok-button-props="{ disabled }"
+  <Modal :open="open && !referenceTarget" :mask="!referenceTarget" title="插入函数" :width="760" ok-text="插入到公式栏" cancel-text="取消"
+    :keyboard="!mainComposing" :ok-button-props="{ disabled: disabled || mainComposing }" :cancel-button-props="{ disabled: mainComposing }"
     :focusable="{ trap: !referenceTarget, focusTriggerAfterClose: false }"
     :styles="referenceTarget ? { wrapper: { pointerEvents: 'none' }, container: { pointerEvents: 'none' } } : undefined"
     @update:open="changeMainOpen" @ok="confirm">
-    <Form ref="form" :model="formModel" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent>
+    <Form ref="form" :model="formModel" layout="vertical" :disabled="disabled" class="function-form" @submit.prevent
+      @compositionstart.capture="mainComposing = true" @compositionend.capture="mainComposing = false">
       <div class="function-selectors">
         <FormItem name="category" label="函数类别"><Select v-model:value="selectedCategory" :options="categoryOptions" aria-label="函数类别" /></FormItem>
         <FormItem name="name" label="函数名称"><Select v-model:value="selectedName" :options="nameOptions" aria-label="函数名称" :show-search="{ optionFilterProp: 'label', filterSort: sortFunctionOptions }" /></FormItem>
@@ -182,18 +216,28 @@ async function confirm(): Promise<void> {
           :required="slot.parameter.required" :rules="slot.parameter.required ? [{ required: true, whitespace: true, message: `请输入${slot.parameter.name}。` }] : []"
           :tooltip="slot.parameter.detail">
           <div class="function-argument-input"><Input v-model:value="draft.values[slot.id]" :placeholder="slot.parameter.example" :aria-label="`函数参数 ${index + 1} ${slot.parameter.name}`" @press-enter="confirm" />
-            <Button :disabled="disabled" :aria-label="`选择参数 ${index + 1} 区域`" @click="beginReference(slot.id, slot.parameter.name)">选择区域</Button></div>
+            <Button :disabled="disabled || mainComposing" :aria-label="`选择参数 ${index + 1} 区域`" @click="beginReference(slot.id, slot.parameter.name)">选择区域</Button></div>
+          <p class="function-argument-result" :data-function-argument-result="slot.id" :style="{ color: token.colorTextSecondary }">参数值：{{ argumentResult(slot.id) }}</p>
         </FormItem>
         <p v-if="!slots.length" :style="{ color: token.colorTextSecondary }">此函数不需要参数。</p>
       </div>
       <FormItem v-else label="参数或区域" name="text"><TextArea v-model:value="draft.text" :auto-size="{ minRows: 3, maxRows: 8 }" :placeholder="entry?.example" aria-label="函数参数表达式" />
-        <Button :disabled="disabled" @click="beginReference()">选择表达式区域</Button></FormItem>
+        <Button :disabled="disabled || mainComposing" @click="beginReference()">选择表达式区域</Button>
+        <p v-for="(argument, index) in calculationRequest?.arguments" :key="argument.id" class="function-argument-result"
+          :data-function-argument-result="argument.id" :style="{ color: token.colorTextSecondary }">参数 {{ index + 1 }}：{{ argumentResult(argument.id) }}</p></FormItem>
       <div class="function-actions">
-        <Button v-if="layout?.repeat.length" :disabled="disabled || groupCount >= layout.maximumGroups" @click="changeGroups(1)">添加参数组</Button>
-        <Button v-if="layout?.repeat.length" :disabled="disabled || groupCount <= minimumGroups" @click="changeGroups(-1)">移除末组</Button>
-        <Button :disabled="disabled || !entry" @click="useExample">使用示例</Button>
+        <Button v-if="layout?.repeat.length" :disabled="disabled || mainComposing || groupCount >= layout.maximumGroups" @click="changeGroups(1)">添加参数组</Button>
+        <Button v-if="layout?.repeat.length" :disabled="disabled || mainComposing || groupCount <= minimumGroups" @click="changeGroups(-1)">移除末组</Button>
+        <Button :disabled="disabled || mainComposing || !entry" @click="useExample">使用示例</Button>
       </div>
       <p class="function-preview" :style="{ color: token.colorText, background: token.colorFillTertiary }">{{ preview }}</p>
+      <div class="function-calculation" :style="{ borderColor: token.colorBorderSecondary, color: token.colorText }" aria-live="polite" aria-atomic="true">
+        <div v-if="calculationState?.status === 'pending'" class="function-calculation-status" data-function-preview-status="pending" role="status">
+          <Spin size="small" /><span>正在计算参数与结果…</span></div>
+        <p data-function-result>函数结果：{{ sheetFunctionPreviewText(calculationState?.status === 'ready' ? calculationState.result?.functionResult : undefined) }}</p>
+        <p data-formula-result>公式结果：{{ sheetFunctionPreviewText(calculationState?.status === 'ready' ? calculationState.result?.formulaResult : undefined) }}</p>
+        <Alert v-if="calculationState?.status === 'error'" type="warning" :message="calculationState.error" show-icon data-function-preview-status="error" />
+      </div>
       <Alert v-if="localError || error" type="error" :message="localError || error" show-icon />
     </Form>
   </Modal>
@@ -204,9 +248,9 @@ async function confirm(): Promise<void> {
     <div v-if="referenceTarget" ref="referenceRoot"
     @input.capture="captureReference" @select.capture="captureReference" @keyup.capture="captureReference" @click.capture="captureReference"
     @compositionstart.capture="referenceComposition($event, true)" @compositionend.capture="referenceComposition($event, false)"
-    @keydown.esc.stop.prevent="finishReference(false)">
+    @keydown="referenceKeydown">
     <Form :model="{ referenceValue }" layout="vertical" :disabled="disabled" @submit.prevent>
-      <FormItem name="referenceValue" :label="referenceTarget.label"><Input v-model:value="referenceValue" aria-label="函数区域引用" @press-enter="finishReference(true)" /></FormItem>
+      <FormItem name="referenceValue" :label="referenceTarget.label"><Input v-model:value="referenceValue" aria-label="函数区域引用" @press-enter="finishReference(true, $event)" /></FormItem>
       <div class="function-actions"><Button type="primary" :disabled="disabled || referenceComposing" @click="finishReference(true)">完成区域选择</Button>
         <Button :disabled="referenceComposing" @click="finishReference(false)">取消区域选择</Button>
         <Tooltip v-if="showExternalReference" title="选择外部工作簿引用">
@@ -227,5 +271,9 @@ async function confirm(): Promise<void> {
 .function-parameters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; max-height: min(420px, 50vh); overflow: auto; padding: 2px; }
 .function-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .function-preview { padding: 10px 12px; border-radius: 6px; font-family: monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.function-argument-result { margin: 6px 0 0; font-family: monospace; overflow-wrap: anywhere; white-space: pre-wrap; }
+.function-calculation { border: 1px solid; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; overflow-wrap: anywhere; }
+.function-calculation p { margin: 4px 0; font-family: monospace; white-space: pre-wrap; }
+.function-calculation-status { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 @media (max-width: 560px) { .function-selectors, .function-parameters { grid-template-columns: minmax(0, 1fr); } }
 </style>

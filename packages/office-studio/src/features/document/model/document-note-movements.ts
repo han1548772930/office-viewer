@@ -1,5 +1,5 @@
 import type { DocumentModel } from '../../../domain/model'
-import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from './document-block-host'
+import type { DocumentAuxiliaryBlockHost } from './document-block-host'
 import { type DocumentBodyMarkerAnchor } from './document-body-marker-revisions'
 import { documentRunHasNoteReference } from './document-note-reference'
 import type { DocumentRun } from './document-model'
@@ -19,6 +19,7 @@ export interface DocumentNoteMoveSource {
   noteId: string
   from: DocumentBodyMarkerAnchor
   reference: DocumentRun
+  /** Original reference host; the destination is addressed by its live block/run. */
   host?: DocumentAuxiliaryBlockHost
 }
 
@@ -54,8 +55,7 @@ export function documentNoteMovementReference(model: DocumentModel, move: Docume
     || move.date !== undefined && (typeof move.date !== 'string' || move.date.length > 64 || /[\u0000-\u001f\u007f]/u.test(move.date))
     || !move.reference || !documentRunHasNoteReference(move.reference)) throw new TypeError('注释移动修订的身份或作者无效。')
   const reference = references.find(entry => entry.kind === move.noteKind && entry.note.id === move.noteId)
-  if (!reference?.point || reference.linked || !sameDocumentBlockHost(reference.host, move.host)
-    || reference.block.id !== move.blockId || reference.run.id !== move.referenceRunId) {
+  if (!reference?.point || reference.linked || reference.block.id !== move.blockId || reference.run.id !== move.referenceRunId) {
     throw new RangeError('注释移动修订失去了唯一的目标引用。')
   }
   return reference

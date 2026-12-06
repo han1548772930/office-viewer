@@ -38,6 +38,7 @@ export interface DocumentRevisionInfo {
   selection: DocumentSelection
   host?: DocumentAuxiliaryBlockHost
   moveOrigin?: DocumentSelection
+  moveOriginHost?: DocumentAuxiliaryBlockHost
   editable: boolean
 }
 export interface DocumentReviewState {
@@ -143,9 +144,11 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets); editable = true } catch { /* Protected move endpoint. */ }
     const origin = range(targets, documentNoteMoveOrigin(model, move)), destination = range(targets, documentNoteMoveDestination(model, move))
     if (!origin || !destination) continue
+    const reference = documentNoteMovementReference(model, move)
     items.push({ id: move.id, kind: 'insertion', scope: 'noteMove', author: move.author, authorId: move.authorId, date: move.date,
-      text: documentNoteMovementReference(model, move).note.text, selection: destination, moveOrigin: origin,
-      ...(move.host ? { host: cloneModel(move.host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+      text: reference.note.text, selection: destination, moveOrigin: origin,
+      ...(reference.host ? { host: cloneModel(reference.host) } : {}), ...(move.host ? { moveOriginHost: cloneModel(move.host) } : {}),
+      editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
   }
   for (const change of state.bodyMarkers ?? []) {
     const anchor = documentBodyMarkerRevisionAsAnchor(model, change), selection = range(targets, anchor), target = targets.get(anchor.blockId)
@@ -348,9 +351,11 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
     const blockTargets = documentNoteMovementPermissionTargets(model, move)
     assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets)
     assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets)
-    const scoped = move.host ? documentModelForStoredBlockHost(model, move.host) : model
-    assertDocumentTextSelectionEditable(scoped, range(targets, documentNoteMoveOrigin(model, move))!)
-    assertDocumentTextSelectionEditable(scoped, range(targets, documentNoteMoveDestination(model, move))!)
+    const source = move.host ? documentModelForStoredBlockHost(model, move.host) : model
+    const destinationHost = documentNoteMovementReference(model, move).host
+    const destination = destinationHost ? documentModelForStoredBlockHost(model, destinationHost) : model
+    assertDocumentTextSelectionEditable(source, range(targets, documentNoteMoveOrigin(model, move))!)
+    assertDocumentTextSelectionEditable(destination, range(targets, documentNoteMoveDestination(model, move))!)
   }
   const paragraphIds = new Set(paragraphs.map(change => change.id))
   for (const change of paragraphs) {

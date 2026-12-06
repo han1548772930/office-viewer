@@ -19,6 +19,7 @@ import { compareDocumentBodyMarkerAnchors, reconcileDocumentBodyMarkerRevisions,
 import { captureDocumentNoteDeletions, type DocumentNoteDeletionRevision } from './document-note-deletions'
 import { documentNoteMovementReference, takeDocumentNoteMovement, transferDocumentNoteMovement, type DocumentNoteMovementRevision } from './document-note-movements'
 import { documentNoteReferenceRecords } from '../notes/document-note-references'
+import { mapDocumentRevisionBlockBoundary, type DocumentRevisionBlockBoundaryEdit } from './document-revision-block-boundaries'
 
 interface DocumentRevisionAnchor {
   id: string
@@ -93,6 +94,9 @@ interface DocumentRevisionTextEditHint {
 const changeLimit = 20_000
 const removedTextLimit = 2_000_000
 const trackedEditHints = new WeakMap<DocumentModel, Map<string, DocumentRevisionTextEditHint[]>>()
+type BoundaryEdit = { kind: 'text'; blockId: string; edit: DocumentRevisionTextEditHint }
+  | { kind: 'blocks'; edit: DocumentRevisionBlockBoundaryEdit }
+const trackedBoundaryEdits = new WeakMap<DocumentModel, BoundaryEdit[]>()
 const decidedCandidates = new WeakSet<DocumentModel>()
 const fieldCacheBases = new WeakMap<DocumentModel, DocumentModel>()
 const locallyTrackedCandidates = new WeakSet<DocumentModel>()
@@ -186,7 +190,22 @@ export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: stri
   const edits = hints.get(blockId) ?? []
   // Later generated label updates can mutate the same run objects. A hint
   // describes the actual source at its own edit boundary, not the final run.
-  edits.push({ ...edit, ...(edit.beforeRuns ? { beforeRuns: cloneModel(edit.beforeRuns) } : {}) }); hints.set(blockId, edits)
+  const hint = { ...edit, ...(edit.beforeRuns ? { beforeRuns: cloneModel(edit.beforeRuns) } : {}) }
+  edits.push(hint); hints.set(blockId, edits)
+  const boundaries = trackedBoundaryEdits.get(model) ?? []
+  boundaries.push({ kind: 'text', blockId, edit: hint }); trackedBoundaryEdits.set(model, boundaries)
+}
+
+/** Structural mutations publish their concrete CR ownership beside the text
+ * journal, so later edits in the same transaction keep their source order. */
+export function noteDocumentRevisionBlockBoundaryEdit(model: DocumentModel, edit: DocumentRevisionBlockBoundaryEdit): void {
+  if (!documentNeedsRevisionBoundaryJournal(model)) return
+  const boundaries = trackedBoundaryEdits.get(model) ?? []
+  boundaries.push({ kind: 'blocks', edit }); trackedBoundaryEdits.set(model, boundaries)
+}
+
+export function documentNeedsRevisionBoundaryJournal(model: DocumentModel): boolean {
+  return model.metadata?.documentRevisions !== undefined || locallyTrackedCandidates.has(model)
 }
 
 /** Atomic note planners publish into an existing candidate object. Their
@@ -194,6 +213,11 @@ export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: stri
 export function transferDocumentRevisionTextEdits(source: DocumentModel, destination: DocumentModel): void {
   transferDocumentNoteReviewProof(source, destination)
   transferDocumentNoteMovement(source, destination)
+  const sourceBoundaries = trackedBoundaryEdits.get(source)
+  if (sourceBoundaries && source !== destination) {
+    trackedBoundaryEdits.set(destination, [...trackedBoundaryEdits.get(destination) ?? [], ...sourceBoundaries])
+    trackedBoundaryEdits.delete(source)
+  }
   const sourceHints = trackedEditHints.get(source)
   if (!sourceHints || source === destination) return
   const target = trackedEditHints.get(destination) ?? new Map<string, DocumentRevisionTextEditHint[]>()
@@ -460,6 +484,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (cacheBase) { before = cacheBase; fieldCacheBases.delete(after) }
   const hints = trackedEditHints.get(after)
   trackedEditHints.delete(after)
+  const boundaryEdits = trackedBoundaryEdits.get(after) ?? []
+  trackedBoundaryEdits.delete(after)
   locallyTrackedCandidates.delete(after)
   // Form fills have sealed their content and have already checked existing
   // revision anchors. Authoring preferences cannot add a new tracked edit.
@@ -633,11 +659,42 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     for (const id of documentNoteRevisionDescendants(after, change).blocks) ownedMarkerBlocks.add(id)
   }
   const mapAnchor = (point: import('./document-body-marker-revisions').DocumentBodyMarkerAnchor) => {
+    let mapped = { ...point }, structural = false
+    for (const entry of boundaryEdits) {
+      if (entry.kind === 'blocks') {
+        const next = mapDocumentRevisionBlockBoundary(mapped, entry.edit)
+        if (next) { mapped = next; structural = true }
+        continue
+      }
+      if (entry.blockId !== mapped.blockId) continue
+      const hint = entry.edit, references = hint.beforeRuns ? documentNoteReferenceOffsets(hint.beforeRuns) : undefined
+      const startRank = references ? assertDocumentNoteReferenceBoundaryRank(references, hint.start, hint.sourceNoteRanks?.start)
+        : hint.sourceNoteRanks?.start
+      const endRank = references ? assertDocumentNoteReferenceBoundaryRank(references, hint.end, hint.sourceNoteRanks?.end)
+        : hint.sourceNoteRanks?.end
+      const sourceCount = references?.length ?? hint.afterNoteReferences?.length
+      const edit: TextEdit = { beforeStart: hint.start, beforeEnd: hint.end, afterStart: hint.start, afterEnd: hint.start + hint.text.length,
+        startNoteReferenceCount: startRank, endNoteReferenceCount: endRank,
+        ...(hint.afterNoteReferences && sourceCount !== undefined && endRank !== undefined
+          ? { afterEndNoteReferenceCount: hint.afterNoteReferences.length - (sourceCount - endRank) } : {}),
+        startBodyMarkerCount: hint.sourceBodyMarkerCounts?.start, endBodyMarkerCount: hint.sourceBodyMarkerCounts?.end,
+        ...(hint.bodyMarkerTotals && hint.sourceBodyMarkerCounts
+          ? { afterEndBodyMarkerCount: hint.bodyMarkerTotals.after - (hint.bodyMarkerTotals.before - hint.sourceBodyMarkerCounts.end) } : {}),
+      }
+      const anchor: DocumentTrackedRevision = { id: '', kind: 'deletion', author: '', runs: [], blockId: mapped.blockId,
+        startOffset: mapped.offset, endOffset: mapped.offset, startNoteReferenceCount: mapped.noteReferenceCount, endNoteReferenceCount: mapped.noteReferenceCount,
+        startBodyMarkerCount: mapped.bodyMarkerCount, endBodyMarkerCount: mapped.bodyMarkerCount }
+      const next = rebaseDocumentRevisionsForEdit([anchor], edit)[0]!
+      mapped = { blockId: mapped.blockId, offset: next.startOffset, noteReferenceCount: next.startNoteReferenceCount ?? 0,
+        bodyMarkerCount: next.startBodyMarkerCount ?? 0 }
+    }
+    if (structural) return { anchor: mapped, structural }
     let anchor: DocumentTrackedRevision = { id: '', kind: 'deletion', author: '', runs: [], blockId: point.blockId,
       startOffset: point.offset, endOffset: point.offset, startNoteReferenceCount: point.noteReferenceCount, endNoteReferenceCount: point.noteReferenceCount,
       startBodyMarkerCount: point.bodyMarkerCount, endBodyMarkerCount: point.bodyMarkerCount }
     for (const edit of markerEdits.get(point.blockId) ?? []) anchor = rebaseDocumentRevisionsForEdit([anchor], edit)[0]!
-    return { blockId: point.blockId, offset: anchor.startOffset, noteReferenceCount: anchor.startNoteReferenceCount ?? 0, bodyMarkerCount: anchor.startBodyMarkerCount ?? 0 }
+    return { anchor: { blockId: point.blockId, offset: anchor.startOffset, noteReferenceCount: anchor.startNoteReferenceCount ?? 0,
+      bodyMarkerCount: anchor.startBodyMarkerCount ?? 0 }, structural: false }
   }
   const bodyMarkers = reconcileDocumentBodyMarkerRevisions(before, after, oldState.bodyMarkers ?? [], tracking, { ...actor, protected: reviewOnly }, mapAnchor, ownedMarkerBlocks)
   const deletionsByBlock = new Map<string, DocumentNoteDeletionRevision[]>()
@@ -647,7 +704,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   }
   const noteDeletions = [...deletionsByBlock.values()].flatMap(items => items
     .sort((a, b) => compareDocumentBodyMarkerAnchors(a.anchor, b.anchor))).map(change => {
-    const anchor = mapAnchor(change.anchor), target = newTargets.get(anchor.blockId), block = target && documentRevisionTargetBlock(after, target)
+    const { anchor } = mapAnchor(change.anchor), target = newTargets.get(anchor.blockId), block = target && documentRevisionTargetBlock(after, target)
     if (!block || !sameDocumentBlockHost(target?.host, change.host) || !isDocumentTextBoundary(runText(block.runs), anchor.offset)) {
       throw new RangeError('注释删除修订的恢复宿主不能丢失或换到其他内容区。')
     }
@@ -660,15 +717,21 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     const previousRefs = documentNoteReferenceRecords(before), currentRefs = documentNoteReferenceRecords(after)
     const consume = (move: DocumentNoteMovementRevision) => {
       const reference = currentRefs.find(entry => entry.kind === move.noteKind && entry.note.id === move.noteId)
-      if (!reference?.point || reference.linked || !sameDocumentBlockHost(move.host, reference.host)) {
+      if (!reference?.point || reference.linked) {
         throw new RangeError('请先处理待审阅的注释移动，再移除其任一内容区或引用。')
       }
-      const from = mapAnchor(move.from), target = newTargets.get(from.blockId), block = target && documentRevisionTargetBlock(after, target)
+      const { anchor: from } = mapAnchor(move.from), target = newTargets.get(from.blockId), block = target && documentRevisionTargetBlock(after, target)
       if (!block || !sameDocumentBlockHost(target?.host, move.host) || !isDocumentTextBoundary(runText(block.runs), from.offset)) {
         throw new RangeError('注释移动的原位置不能丢失或切换内容区。')
       }
       assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(block.runs), from.offset, from.noteReferenceCount)
       documentNoteBodyMarkerBoundaryCount(documentNoteBodyMarkerCollection(block)?.markers ?? [], from.offset, from.noteReferenceCount, from.bodyMarkerCount, false)
+      if (noteMovement?.noteKind === move.noteKind && noteMovement.noteId === move.noteId
+        && from.blockId === reference.block.id && from.offset === reference.offset && sameDocumentBlockHost(move.host, reference.host)) {
+        const references = documentNoteReferenceOffsets(reference.block.runs), rank = references.findIndex(entry => entry.runId === reference.run.id)
+        const body = documentNoteBodyMarkerBoundaryCount(documentNoteBodyMarkerCollection(reference.block)?.markers ?? [], reference.offset, rank, undefined, true)
+        if (from.noteReferenceCount === rank && from.bodyMarkerCount === body) return
+      }
       const next = { ...move, from, blockId: reference.block.id, referenceRunId: reference.run.id }
       documentNoteMovementReference(after, next, currentRefs)
       noteMoves.push(next)

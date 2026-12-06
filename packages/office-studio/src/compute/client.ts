@@ -11,6 +11,8 @@ import { customResultViews } from './formula-custom-codec.ts'
 import { readFormulaValueBuffer } from './formula-value-buffer.ts'
 
 export type ComputeWorkerPort = Pick<Worker, 'postMessage' | 'terminate' | 'onmessage' | 'onerror'> & Partial<Pick<Worker, 'onmessageerror'>>
+// A factory must not give two clients the same live Worker/event owner.
+const activeWorkerOwners = new WeakSet<object>()
 export interface ComputeClientOptions {
   workerFactory?: () => ComputeWorkerPort
   wasmModuleUrl?: string
@@ -56,33 +58,57 @@ function validDuration(value: number): boolean { return Number.isFinite(value) &
  * document revision immediately before applying a result as one mutation. */
 export class OfficeComputeClient {
   get memoryBudgetBytes(): number { return this.memoryBudget }
+  /** Captured by host-side encoding/decoding that precedes or follows a job. */
+  get workerFactoryGeneration(): number { return this.factoryGeneration }
   private readonly options: ComputeClientOptions
   private readonly memoryBudget: number
   private readonly maxPending: number
   private worker: ComputeWorkerPort | null = null
+  private workerFactory: ComputeClientOptions['workerFactory']
+  private workerEpoch = 0
+  private factoryGeneration = 0
+  private startingWorker = false
+  private invalidatedThroughRequest = 0
   private ready = false
   private disposed = false
   private sequence = 0
   private queue: PendingJob[] = []
   private active: PendingJob | null = null
   private revisions = new Map<string, number>()
+  private documentInvalidatedThroughRequest = new Map<string, number>()
+  private forgettingDocuments = new Set<string>()
   private initTimer?: ReturnType<typeof setTimeout>
   private cancellationTimer?: ReturnType<typeof setTimeout>
 
   constructor(options: ComputeClientOptions = {}) {
     this.options = { ...options }
+    this.workerFactory = options.workerFactory
     this.memoryBudget = options.memoryBudgetBytes ?? COMPUTE_LIMITS.defaultMemoryBudget
     this.maxPending = options.maxPendingTasks ?? COMPUTE_LIMITS.maxPendingTasks
     if (!Number.isSafeInteger(this.memoryBudget) || this.memoryBudget <= 0 || this.memoryBudget > 0xffff_ffff
       || !Number.isSafeInteger(this.maxPending) || this.maxPending <= 0
+      || options.workerFactory !== undefined && typeof options.workerFactory !== 'function'
       || !validDuration(options.initializationTimeoutMs ?? 15_000) || !validDuration(options.cancellationGraceMs ?? 250)) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '计算服务内存、队列及超时配置不合法')
     }
   }
 
+  /** Revoke the previous Worker owner without replacing this client's revision,
+   * budget or queue contract. Future submissions use the new factory; even a
+   * previously fulfilled result must pass isCurrent with its requestId again. */
+  replaceWorkerFactory(factory?: ComputeClientOptions['workerFactory']): void {
+    if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '计算服务已释放')
+    if (factory !== undefined && typeof factory !== 'function') throw new ComputeError('COMPUTE_INVALID_INPUT', '计算 Worker 工厂必须是函数')
+    this.workerFactory = factory
+    this.factoryGeneration++
+    this.invalidatedThroughRequest = this.sequence
+    this.failWorker(new ComputeError('COMPUTE_STALE_RESULT', '计算 Worker 服务已替换或卸载'))
+  }
+
   setDocumentRevision(documentId: string, modelRevision: number): void {
     this.validateContext(documentId, modelRevision)
     if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '计算服务已释放')
+    if (this.forgettingDocuments.has(documentId)) throw new ComputeError('COMPUTE_STALE_RESULT', '文档计算正在关闭')
     const previous = this.revisions.get(documentId)
     if (previous !== undefined && modelRevision < previous) throw new ComputeError('COMPUTE_INVALID_INPUT', '文档版本不能倒退')
     this.revisions.set(documentId, modelRevision)
@@ -93,15 +119,26 @@ export class OfficeComputeClient {
     }
   }
 
-  isCurrent(context: Pick<ComputeContext, 'documentId' | 'modelRevision'>): boolean {
-    return !this.disposed && this.revisions.get(context.documentId) === context.modelRevision
+  isCurrent(context: Pick<ComputeContext, 'documentId' | 'modelRevision'> & { requestId?: string }): boolean {
+    if (this.disposed || this.forgettingDocuments.has(context.documentId) || this.revisions.get(context.documentId) !== context.modelRevision) return false
+    if (context.requestId === undefined) return true
+    const match = /^compute-(\d+)$/u.exec(context.requestId), sequence = match && Number(match[1])
+    const invalidatedThrough = Math.max(this.invalidatedThroughRequest, this.documentInvalidatedThroughRequest.get(context.documentId) ?? 0)
+    return typeof sequence === 'number' && Number.isSafeInteger(sequence) && sequence > invalidatedThrough && sequence <= this.sequence
   }
 
   forgetDocument(documentId: string): void {
-    for (const job of [...this.queue, ...(this.active ? [this.active] : [])]) {
-      if (job.documentId === documentId) this.cancelJob(job.requestId, new ComputeError('COMPUTE_STALE_RESULT', '文档已关闭'))
-    }
+    if (this.disposed || this.forgettingDocuments.has(documentId)) return
+    // Close the gate before cancellation callbacks can submit the same unit.
+    // Keep its request floor when the same ID/revision is opened again.
+    this.forgettingDocuments.add(documentId)
+    this.documentInvalidatedThroughRequest.set(documentId, this.sequence)
     this.revisions.delete(documentId)
+    try {
+      for (const job of [...this.queue, ...(this.active ? [this.active] : [])]) {
+        if (job.documentId === documentId) this.cancelJob(job.requestId, new ComputeError('COMPUTE_STALE_RESULT', '文档已关闭'))
+      }
+    } finally { this.forgettingDocuments.delete(documentId) }
   }
 
   submit(task: ComputeTask, options: SubmitComputeOptions): ComputeJob {
@@ -115,6 +152,7 @@ export class OfficeComputeClient {
       if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '计算服务已释放')
       if (!options) throw new ComputeError('COMPUTE_INVALID_INPUT', '必须提供计算上下文')
       this.validateContext(options.documentId, options.modelRevision)
+      if (this.forgettingDocuments.has(options.documentId)) throw new ComputeError('COMPUTE_STALE_RESULT', '文档计算正在关闭')
       if (options.ownership !== 'copy' && options.ownership !== 'transfer') throw new ComputeError('COMPUTE_INVALID_INPUT', '必须明确缓冲区所有权')
       if (options.priority !== undefined && options.priority !== 'interactive' && options.priority !== 'background') throw new ComputeError('COMPUTE_INVALID_INPUT', '计算优先级不合法')
       if (options.signal && (typeof options.signal.aborted !== 'boolean' || typeof options.signal.addEventListener !== 'function' || typeof options.signal.removeEventListener !== 'function')) {
@@ -155,6 +193,10 @@ export class OfficeComputeClient {
         signal.addEventListener('abort', abort, { once: true })
         job.removeAbort = () => signal.removeEventListener('abort', abort)
       }
+      if (!this.isCurrent(job) || options.signal?.aborted) {
+        this.rejectJob(job, new ComputeError(options.signal?.aborted ? 'COMPUTE_CANCELLED' : 'COMPUTE_STALE_RESULT', '计算提交上下文已变化'))
+        return handle
+      }
       const background = job.options.priority === 'background'
       const firstBackground = this.queue.findIndex((queued) => queued.options.priority === 'background')
       if (!background && firstBackground >= 0) this.queue.splice(firstBackground, 0, job)
@@ -191,6 +233,7 @@ export class OfficeComputeClient {
     this.disposed = true
     this.failWorker(new ComputeError('COMPUTE_DISPOSED', '计算服务已释放'))
     this.revisions.clear()
+    this.documentInvalidatedThroughRequest.clear(); this.forgettingDocuments.clear()
   }
 
   private validateContext(documentId: string, revision: number): void {
@@ -198,19 +241,31 @@ export class OfficeComputeClient {
   }
 
   private ensureWorker(): void {
-    if (this.worker || this.disposed || this.queue.length === 0) return
+    if (this.worker || this.startingWorker || this.disposed || this.queue.length === 0) return
+    const epoch = this.workerEpoch
+    this.startingWorker = true
     try {
-      const worker = this.options.workerFactory?.() ?? new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module', name: 'office-compute' })
+      const worker = this.workerFactory ? this.workerFactory() : new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module', name: 'office-compute' })
+      if (!worker || typeof worker !== 'object') throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '计算工厂没有返回独立可释放的 Worker')
+      if (activeWorkerOwners.has(worker)) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '计算工厂不能在多个客户端间共享同一活动 Worker')
+      activeWorkerOwners.add(worker)
+      if (epoch !== this.workerEpoch || this.disposed) { this.releaseWorker(worker); return }
       this.worker = worker
+      if (typeof worker.postMessage !== 'function' || typeof worker.terminate !== 'function') throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '计算工厂没有返回独立可释放的 Worker')
       worker.onmessage = (event: MessageEvent<unknown>) => { if (this.worker === worker) this.onMessage(event.data) }
       worker.onerror = (event: ErrorEvent) => { if (this.worker === worker) this.failWorker(new ComputeError('COMPUTE_WORKER_FAILED', '计算 Worker 运行失败', event.message)) }
       worker.onmessageerror = () => { if (this.worker === worker) this.failWorker(new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '计算 Worker 消息无法传输')) }
+      if (epoch !== this.workerEpoch || this.worker !== worker || this.disposed) return
       const moduleUrl = this.options.wasmModuleUrl ?? new URL(`${import.meta.env?.BASE_URL ?? '/'}compute/office_compute.js`, location.href).href
       this.initTimer = setTimeout(() => {
         if (this.worker === worker) this.failWorker(new ComputeError('COMPUTE_WASM_LOAD_FAILED', '计算模块初始化超时'))
       }, this.options.initializationTimeoutMs ?? 15_000)
       worker.postMessage({ type: 'init', protocolVersion: COMPUTE_PROTOCOL_VERSION, moduleUrl })
-    } catch (error) { this.failWorker(normalizeComputeError(error, 'COMPUTE_WORKER_FAILED')) }
+    } catch (error) { if (epoch === this.workerEpoch) this.failWorker(normalizeComputeError(error, 'COMPUTE_WORKER_FAILED')) }
+    finally {
+      this.startingWorker = false
+      if (epoch !== this.workerEpoch && !this.worker && !this.disposed && this.queue.length) this.ensureWorker()
+    }
   }
 
   private dispatch(): void {
@@ -273,12 +328,12 @@ export class OfficeComputeClient {
       }
       return
     }
-    if (data.type === 'cancelled') { this.rejectJob(job, new ComputeError('COMPUTE_CANCELLED', '计算已取消')); this.finishActive(); return }
+    if (data.type === 'cancelled') { this.rejectJob(job, new ComputeError('COMPUTE_CANCELLED', '计算已取消')); this.finishActive(job); return }
     if (data.type === 'error') {
       if (!isErrorData(data.error)) { protocolFailure(); return }
       const error = normalizeComputeError(data.error)
       if (error.code === 'COMPUTE_WASM_TRAP') this.failWorker(error)
-      else { this.rejectJob(job, error); this.finishActive() }
+      else { this.rejectJob(job, error); this.finishActive(job) }
       return
     }
     if (data.type !== 'result') { protocolFailure(); return }
@@ -291,9 +346,14 @@ export class OfficeComputeClient {
       result.metrics.preparedInputCopies = job.options.ownership === 'copy' ? taskViews(job.task).length : 0
       result.metrics.preparedInputBytes = job.options.ownership === 'copy' ? job.memory.inputBytes : 0
       result.metrics.ownershipTransfers = job.options.ownership === 'transfer' ? taskViews(job.task).length : 0
-      job.settled = true; this.cleanupJob(job); job.resolve(result)
+      job.settled = true
+      try {
+        this.cleanupJob(job)
+        if (this.isCurrent(job)) job.resolve(result)
+        else job.reject(new ComputeError('COMPUTE_STALE_RESULT', '计算服务或模型在结果发布前已变化'))
+      } catch (error) { job.reject(normalizeComputeError(error)) }
     }
-    this.finishActive()
+    this.finishActive(job)
   }
 
   private cancelJob(requestId: string, error = new ComputeError('COMPUTE_CANCELLED', '计算已取消')): void {
@@ -302,32 +362,55 @@ export class OfficeComputeClient {
     const job = this.active
     if (!job || job.requestId !== requestId || job.settled) return
     this.rejectJob(job, error)
+    if (this.active !== job) return
+    const worker = this.worker
     const reset = () => {
       if (this.active !== job) return
-      this.stopWorker(); this.active = null
+      this.active = null; this.stopWorker()
       this.ensureWorker(); this.dispatch()
     }
     this.cancellationTimer = setTimeout(reset, this.options.cancellationGraceMs ?? 250)
-    try { this.worker?.postMessage({ type: 'cancel', context: job.control }) }
+    try { worker?.postMessage({ type: 'cancel', context: job.control }) }
     catch { reset() }
   }
 
-  private finishActive(): void {
+  private finishActive(job: PendingJob): void {
+    if (this.active !== job) return
     clearTimeout(this.cancellationTimer); this.active = null; this.dispatch()
   }
   private cleanupJob(job: PendingJob): void { clearTimeout(job.deadline); job.removeAbort?.(); job.functionController.abort(); job.functionCalls.clear() }
   private rejectJob(job: PendingJob, error: ComputeError): void {
-    if (!job.settled) { job.settled = true; this.cleanupJob(job); job.reject(error) }
+    if (!job.settled) {
+      job.settled = true
+      try { this.cleanupJob(job) }
+      catch (failure) { error = new ComputeError(error.code, error.message, JSON.stringify({ task: error.toJSON(), cleanup: normalizeComputeError(failure).toJSON() })) }
+      job.reject(error)
+    }
   }
-  private stopWorker(): void {
+  private releaseWorker(worker: ComputeWorkerPort): ComputeError | undefined {
+    let failure: ComputeError | undefined
+    // Clear all handlers and attempt termination even if an adapter's setter
+    // throws. The identity guard also rejects any retained late callback.
+    for (const clear of [() => { worker.onmessage = null }, () => { worker.onerror = null }, () => { worker.onmessageerror = null },
+      () => { if (typeof worker.terminate === 'function') worker.terminate() }]) {
+      try { clear() } catch (error) { failure ??= normalizeComputeError(error, 'COMPUTE_WORKER_FAILED') }
+    }
+    activeWorkerOwners.delete(worker)
+    return failure
+  }
+  private stopWorker(): ComputeError | undefined {
     clearTimeout(this.initTimer); clearTimeout(this.cancellationTimer)
     const worker = this.worker
-    this.worker = null; this.ready = false
-    if (worker) { worker.onmessage = null; worker.onerror = null; worker.onmessageerror = null; worker.terminate() }
+    this.worker = null; this.ready = false; this.workerEpoch++
+    if (worker) return this.releaseWorker(worker)
   }
   private failWorker(error: ComputeError): void {
-    if (this.active) this.rejectJob(this.active, error)
-    for (const job of this.queue) this.rejectJob(job, error)
-    this.queue = []; this.active = null; this.stopWorker()
+    const jobs = [...(this.active ? [this.active] : []), ...this.queue]
+    this.queue = []; this.active = null
+    const disposal = this.stopWorker()
+    if (disposal) error = new ComputeError(error.code, error.message, JSON.stringify({ task: error.toJSON(), workerDisposal: disposal.toJSON() }))
+    // Detach before abort callbacks run: a callback may submit work with the
+    // replacement factory, which must never be erased by the old owner.
+    for (const job of jobs) this.rejectJob(job, error)
   }
 }

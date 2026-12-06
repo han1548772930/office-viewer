@@ -1,4 +1,4 @@
-import { ref, shallowReactive } from 'vue'
+import { ref, shallowReactive, watch } from 'vue'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import { officePluginsFor, type OfficeServiceKey } from './office-plugins.ts'
@@ -10,6 +10,7 @@ interface SheetFormulaReferenceSourceGrant {
   readonly unitId: string
   readonly destinationId: string
   assertCurrent(): void
+  onInvalidated(callback: () => void): Disposable
 }
 interface GrantedFormulaSources {
   grants: Map<string, SheetFormulaReferenceSourceGrant>
@@ -50,7 +51,8 @@ export function shareSheetFormulaReferenceSource(source: OfficeStudio, sourceUni
   if ([...grants.values()].some(grant => grant.studio === source && grant.unitId === sourceUnitId && grant.destinationId === destinationUnitId)) {
     throw new Error('此工作簿已经共享给当前目标。')
   }
-  const id = randomId('shared-workbook'), epoch = ref(0)
+  const id = randomId('shared-workbook'), epoch = ref(0), observers = new Set<() => void>()
+  const notify = () => { for (const observer of [...observers]) observer() }
   const grant: SheetFormulaReferenceSourceGrant = {
     id, studio: source, unitId: sourceUnitId, destinationId: destinationUnitId,
     assertCurrent: () => {
@@ -59,15 +61,19 @@ export function shareSheetFormulaReferenceSource(source: OfficeStudio, sourceUni
       assertPermissions()
       if (grants.get(id) !== grant) throw new Error('共享的工作簿引用授权已撤回。')
     },
+    onInvalidated: callback => { observers.add(callback); return { dispose: () => observers.delete(callback) } },
   }
   const listeners: Disposable[] = []
   const dispose = () => {
     if (!grants.delete(id)) return
     for (const listener of listeners) listener.dispose()
     if (!grants.size) state.registration?.dispose()
+    try { notify() } finally { observers.clear() }
   }
   const watchOwner = (studio: OfficeStudio, unitId: string) => {
-    const changed = () => { epoch.value++ }
+    const changed = () => { epoch.value++; notify() }
+    const stopPrincipal = watch(() => studio.currentUserId, () => dispose(), { flush: 'sync' })
+    listeners.push({ dispose: stopPrincipal })
     listeners.push(studio.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === unitId) dispose() }),
       studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') dispose() }),
       studio.events.addEvent('ContentChanged', event => { if (event.kind === 'workbook' && event.unitId === unitId) changed() }),

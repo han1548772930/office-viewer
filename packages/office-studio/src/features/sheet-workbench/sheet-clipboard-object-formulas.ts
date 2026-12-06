@@ -1,7 +1,8 @@
 import { createBlankWorkbook, type CellRange, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
-import { cloneModel } from '../../domain/serialization.ts'
 import { readFormulaDefinedNames } from '../formula/formula-defined-names.ts'
+import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import { DetachedWorksheetDependencyError, importWorksheetDependencies, type WorksheetDependencyScope } from '../charts/chart-source-import.ts'
+import { chartSourceFixedArrayIntersections, indexChartSourceFixedArrays, type ChartSourceFixedArrays } from '../charts/chart-source-array-dependencies.ts'
 import { assertSheetCommandRanges, sheetRangesEqual } from './sheet-range-command.ts'
 import { assertSheetClipboardWorkbookResources } from './sheet-clipboard-resource-validation.ts'
 import { clipboardDependencyKey, crossCutDateRanges, type ClipboardDependencySource } from './sheet-clipboard-cross-dependencies.ts'
@@ -17,6 +18,8 @@ export interface SheetClipboardObjectFormulas {
   roots: ObjectFormulaRoot[]
   /** Scope receipt from the actual source for the copy command's last permission check. */
   reads: WorksheetDependencyScope[]
+  /** Includes sheets whose names or empty references were read without cells. */
+  readSheets?: string[]
   dates: WorksheetDependencyScope[]
   tables: [sourceId: string, backingId: string][]
 }
@@ -31,14 +34,30 @@ export function* captureClipboardObjectFormulas(workbook: WorkbookModel, snapsho
   const roots = snapshot.objectData
   if (!roots?.length) return undefined
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
+  const fixedArrays = new Map<string, ChartSourceFixedArrays>()
   let hasFormula = false, processed = 0
   for (const { sheetId, range } of roots) {
     const sheet = sheets.get(sheetId)!
     for (let row = range.startRow; row <= range.endRow && !hasFormula; row++) {
       for (let col = range.startCol; col <= range.endCol; col++) {
-        if (sheet.cells[`${row}:${col}`]?.formula) { hasFormula = true; break }
+        const cell = sheet.cells[`${row}:${col}`]
+        if (cell?.formula || readFormulaSpillOwner(cell)) { hasFormula = true; break }
         if (++processed % 512 === 0) yield 0
       }
+    }
+    if (!hasFormula) {
+      let arrays = fixedArrays.get(sheetId)
+      if (!arrays) {
+        const indexer = indexChartSourceFixedArrays(sheet)
+        try {
+          for (;;) {
+            const step = indexer.next()
+            if (step.done) { arrays = step.value; fixedArrays.set(sheetId, arrays); break }
+            yield 0
+          }
+        } finally { indexer.return?.(undefined as never) }
+      }
+      hasFormula = !chartSourceFixedArrayIntersections(arrays, range).next().done
     }
     if (hasFormula) break
   }
@@ -65,6 +84,7 @@ export function* captureClipboardObjectFormulas(workbook: WorkbookModel, snapsho
         tables: plan.tables, pivotTables: plan.pivotTables, pivotCaches: plan.pivotCaches, styles: plan.styles, rangeThemes: plan.rangeThemes },
         roots: roots.map(({ sheetId, range }) => ({ sheetId, range: { ...range }, backingSheetId: plan.sheetIds.get(sheetId)! })),
         reads: plan.sourceRanges.map(({ sheetId, range }) => ({ sheetId, range: { ...range } })),
+        readSheets: [...plan.sourceSheetIds],
         dates,
         tables: (snapshot.slicerTables?.tables ?? []).flatMap(table => {
           const backingId = plan.tableIds.get(table.id)
@@ -91,6 +111,8 @@ export function assertClipboardObjectFormulas(snapshot: SheetClipboardSnapshot):
     || graph.model.date1904 !== snapshot.source?.date1904 || graph.model.id === snapshot.source?.unitId
     || !Array.isArray(graph.roots) || graph.roots.length !== snapshot.objectData.length
     || !Array.isArray(graph.reads) || graph.reads.length > MAX_SCOPES
+    || graph.readSheets !== undefined && (!Array.isArray(graph.readSheets) || graph.readSheets.length > MAX_SHEETS
+      || graph.readSheets.some(sheetId => !identifier(sheetId)) || new Set(graph.readSheets).size !== graph.readSheets.length)
     || !Array.isArray(graph.dates) || graph.dates.length > MAX_SCOPES || !Array.isArray(graph.tables)) throw invalid()
   const ids = new Set<string>(), names = new Set<string>()
   let count = 0
@@ -117,6 +139,8 @@ export function assertClipboardObjectFormulas(snapshot: SheetClipboardSnapshot):
     const original = snapshot.objectData[index]!
     if (!scope || scope.sheetId !== original.sheetId || !ids.has(scope.backingSheetId) || !scope.range || !sheetRangesEqual(scope.range, original.range)) throw invalid()
   }
+  if (graph.readSheets && (graph.roots.some(scope => !graph.readSheets!.includes(scope.sheetId))
+    || graph.reads.some(scope => !graph.readSheets!.includes(scope?.sheetId)))) throw invalid()
   if (count !== graph.cellCount) throw invalid()
   for (const scope of graph.reads) {
     if (!scope || !identifier(scope.sheetId) || !scope.range) throw invalid()

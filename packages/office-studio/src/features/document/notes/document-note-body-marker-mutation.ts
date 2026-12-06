@@ -3,7 +3,7 @@ import { documentBodyMarkerRecords, type DocumentBodyMarkerAnchor } from '../mod
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers } from '../model/document-note-body-marker'
 import { documentNoteReferenceOffsets, assertDocumentNoteReferenceBoundaryRank } from '../model/document-note-boundary'
 import { documentRevisionTargets, documentRevisionTargetBlock, noteDocumentRevisionTextEdit } from '../model/document-revisions'
-import { sameDocumentBlockHost } from '../model/document-block-host'
+import { documentBlockHostId } from '../model/document-block-host'
 import { runText } from '../model/document-model'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from '../services/document-block-host'
@@ -18,18 +18,21 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
   const record = documentBodyMarkerRecords(model).get(request.markerId)
   if (!record || record.noteKind !== request.kind || record.noteId !== request.noteId) throw new RangeError('正文标记已失效。')
   const host = { kind: 'note' as const, noteKind: request.kind, noteId: request.noteId }
-  const targets = documentRevisionTargets(model), scoped = documentModelForStoredBlockHost(model, host)
+  const targets = documentRevisionTargets(model)
   const location = (anchor: DocumentBodyMarkerAnchor) => {
     const target = targets.get(anchor.blockId), block = target && documentRevisionTargetBlock(model, target)
-    if (!target || !block || !sameDocumentBlockHost(target.host, host) || !isDocumentTextBoundary(runText(block.runs), anchor.offset)) {
-      throw new RangeError('正文标记需要位于原注释的有效文字边界。')
+    if (!target || !block || target.host?.kind !== 'note' || target.host.noteKind !== request.kind
+      || !isDocumentTextBoundary(runText(block.runs), anchor.offset)) {
+      throw new RangeError('正文标记需要位于同类注释正文中的有效文字边界。')
     }
     const { host: _host, ...point } = target
     const caret = { ...point, offset: anchor.offset }
+    const scoped = documentModelForStoredBlockHost(model, target.host)
     assertDocumentTextSelectionEditable(scoped, { anchor: caret, focus: caret })
     const references = documentNoteReferenceOffsets(block.runs)
     assertDocumentNoteReferenceBoundaryRank(references, anchor.offset, anchor.noteReferenceCount)
-    return { block, references, collection: documentNoteBodyMarkerCollection(block) ?? { version: 1 as const, kind: request.kind, markers: [] } }
+    return { block, references, host: target.host,
+      collection: documentNoteBodyMarkerCollection(block) ?? { version: 1 as const, kind: request.kind, markers: [] } }
   }
   const source = location(record), destination = request.destination && location(request.destination)
   const anchor = request.destination
@@ -54,5 +57,8 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
     const bodyMarkerCount = anchor.bodyMarkerCount - Number(source.block === destination.block && record.bodyMarkerCount < anchor.bodyMarkerCount)
     change(source.block === destination.block ? location({ ...anchor, bodyMarkerCount }) : destination, { ...anchor, bodyMarkerCount }, false)
   }
-  applyDocumentBlockHostModel(model, host, documentModelForStoredBlockHost(model, host), { stored: true })
+  const hosts = new Map([[documentBlockHostId(host), host], ...(destination ? [[documentBlockHostId(destination.host), destination.host] as const] : [])])
+  for (const changedHost of hosts.values()) {
+    applyDocumentBlockHostModel(model, changedHost, documentModelForStoredBlockHost(model, changedHost), { stored: true })
+  }
 }

@@ -27,3 +27,13 @@ apps/spreadsheeteditor/main/resources/help/en/UsageInstructions/AddExternalLinks
 The adapter uses explicit host File receipts, original workbook-local reference
 slots and the existing clipboard/command/history path; upstream controller and GUI
 are not embedded. Clipboard system HTML does not carry the instance's link cache.
+
+2026-12-06: formula-bar and function-argument source selection also follow
+apps/spreadsheeteditor/main/app/view/FormulaWizard.js and the help chapters
+UsageInstructions/InsertFunction.htm and AddExternalLinks.htm in the fixed
+web-apps tree. The independent adaptation binds source grants to both users,
+target model/history ownership and revisions, rechecks ACLs after callbacks,
+and revokes listeners when identities change. Cross-instance sources and local
+file receipts reuse the same numbered external-link caches and content history.
+Vue / antdv-next manage the argument/range dialogs and IME ownership; no SDK
+dialog or upstream private state is embedded. New contracts remain unexecuted.
