@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::conditional_format_xml;
 use crate::opc_signature;
-use crate::opc_signature::{ArchiveReferences, TimestampKind, XMLDSIG_NAMESPACE};
+use crate::opc_signature::{
+    ArchiveReferences, ExternalReferences, TimestampKind, XMLDSIG_NAMESPACE,
+};
 use crate::opc_signature_certificate::DigestAlgorithm;
 use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
@@ -19,6 +21,166 @@ fn package() -> BTreeMap<String, Vec<u8>> {
         ("signatures/sig.xml".into(), b"<not-a-signature/>".to_vec()),
         ("docProps/author.xml".into(), b"<author>retained</author>".to_vec()),
     ])
+}
+
+fn reference(uri: &str, transforms: &[&str], expected: &[u8]) -> String {
+    let transforms = if transforms.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<Transforms>{}</Transforms>",
+            transforms
+                .iter()
+                .map(|algorithm| format!(r#"<Transform Algorithm="{algorithm}"/>"#))
+                .collect::<String>()
+        )
+    };
+    let digest = BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(expected));
+    format!(
+        r#"<Reference URI="{uri}">{transforms}<DigestMethod Algorithm="{}"/><DigestValue>{digest}</DigestValue></Reference>"#,
+        opc_signature::SHA256_URI
+    )
+}
+
+#[test]
+fn xpointer_comments_and_enveloped_document_processing_instructions() {
+    const COMMENTS: &[&str] = &[opc_signature_xml::C14N_COMMENTS];
+    const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
+    let without_comments =
+        format!(r#"<Object xmlns="{XMLDSIG_NAMESPACE}" Id="payload"><data></data></Object>"#);
+    let with_comments = format!(
+        r#"<Object xmlns="{XMLDSIG_NAMESPACE}" Id="payload"><!--kept--><data></data></Object>"#
+    );
+    let references = [
+        reference("#payload", COMMENTS, without_comments.as_bytes()),
+        reference(
+            "#xpointer(id('payload'))",
+            COMMENTS,
+            with_comments.as_bytes(),
+        ),
+        reference("", &[ENVELOPED], b"<?before hold?>\n\n<?after hold?>"),
+        reference(
+            "#xpointer(/)",
+            &[ENVELOPED, opc_signature_xml::C14N_COMMENTS],
+            b"<!--before-->\n<?before hold?>\n\n<?after hold?>\n<!--after-->",
+        ),
+    ]
+    .concat();
+    let xml = format!(
+        r#"<!--before--><?before hold?><Signature xmlns="{XMLDSIG_NAMESPACE}"><SignedInfo>{references}</SignedInfo><Object Id="payload"><!--kept--><data/></Object></Signature><?after hold?><!--after-->"#
+    );
+    let parts = package();
+    let content = ContentTypes::parse(
+        opc_signature_parts::part_xml(&parts, "[Content_Types].xml").expect("fixture types"),
+    )
+    .expect("valid content types");
+    for (source, expected) in [
+        (xml.clone(), true),
+        (xml.replace("<!--kept-->", "<!--changed-->"), false),
+    ] {
+        let root = conditional_format_xml::parse(&source).expect("whole-document fixture XML");
+        let ids = super::id_nodes(&root).expect("unique Ids");
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 4096,
+            signature_part: "signatures/sig.xml",
+            document: (&root, &source),
+            external: &ExternalReferences::default(),
+            distributed: None,
+        };
+        let mut report = super::blank_report(archive.signature_part());
+        super::verify_references(&root, &archive, &mut report).expect("references inspected");
+        assert_eq!(
+            report.integrity_valid, expected,
+            "only the scheme-based ID reference retains its target's comment"
+        );
+        assert_eq!(
+            report
+                .references
+                .iter()
+                .filter(|reference| !reference.digest_valid)
+                .map(|reference| reference.uri.as_str())
+                .collect::<Vec<_>>(),
+            if expected {
+                Vec::new()
+            } else {
+                vec!["#xpointer(id('payload'))"]
+            },
+            "enveloped selections must remove the signature but retain permitted document nodes"
+        );
+    }
+}
+
+#[test]
+fn external_reference_uses_explicit_bytes_and_ordered_transforms_without_package_coverage() {
+    const URI: &str = "https://assets.example.invalid/proof.xml.b64";
+    const BASE64: &str = "http://www.w3.org/2000/09/xmldsig#base64";
+    let canonical = br#"<proof a="1" z="2"></proof>"#;
+    let favorable = BASE64_STANDARD.encode(br#"<proof z="2" a="1"/>"#);
+    let unexpected = BASE64_STANDARD.encode(br#"<proof z="3" a="1"/>"#);
+    let payload = reference(URI, &[BASE64, opc_signature_xml::C14N], canonical);
+    let xml = format!(
+        r#"<Signature xmlns="{XMLDSIG_NAMESPACE}"><SignedInfo>{payload}</SignedInfo></Signature>"#
+    );
+    let root = conditional_format_xml::parse(&xml).expect("external digest fixture parses");
+    let ids = super::id_nodes(&root).expect("unique fixture Ids");
+    let parts = package();
+    let content = ContentTypes::parse(
+        opc_signature_parts::part_xml(&parts, "[Content_Types].xml").expect("fixture types"),
+    )
+    .expect("valid content types");
+    let inspect = |external: &ExternalReferences<'_>| {
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 4096,
+            signature_part: "signatures/sig.xml",
+            document: (&root, &xml),
+            external,
+            distributed: None,
+        };
+        let mut report = super::blank_report(archive.signature_part());
+        super::verify_references(&root, &archive, &mut report).expect("references inspected");
+        report
+    };
+    let absent = inspect(&ExternalReferences::default());
+    assert!(
+        absent.references[0]
+            .error
+            .as_ref()
+            .is_some_and(|error| error.starts_with("SIGNATURE_EXTERNAL_REFERENCE:")),
+        "the caller must explicitly supply bytes for the authored URI"
+    );
+    let supplied =
+        ExternalReferences::new([(URI, favorable.as_bytes())]).expect("explicit binding");
+    let report = inspect(&supplied);
+    assert!(
+        report.integrity_valid,
+        "base64 bytes must decode before XML canonicalization"
+    );
+    assert!(
+        !report.coverage_complete && report.unsigned_parts == ["docProps/author.xml"],
+        "supplemental detached references never count as signed OPC parts"
+    );
+    let modified =
+        ExternalReferences::new([(URI, unexpected.as_bytes())]).expect("explicit binding");
+    let report = inspect(&modified);
+    assert!(
+        !report.integrity_valid
+            && report.references[0]
+                .error
+                .as_ref()
+                .is_some_and(|error| error.starts_with("SIGNATURE_DIGEST_MISMATCH:")),
+        "tampering with detached bytes is detected independently of OPC bytes"
+    );
+    assert!(
+        ExternalReferences::new([(URI, favorable.as_bytes()), (URI, unexpected.as_bytes())])
+            .is_err(),
+        "ambiguous URI bindings must fail before signature evaluation"
+    );
 }
 
 #[test]
@@ -44,6 +206,8 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
         ids: &ids,
         maximum: 1_000_000,
         signature_part: "signatures/sig.xml",
+        document: (&root, &xml),
+        external: &ExternalReferences::default(),
         distributed: None,
     };
     let verified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
@@ -69,6 +233,8 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
         ids: &ids,
         maximum: 1_000_000,
         signature_part: "signatures/sig.xml",
+        document: (&root, &xml),
+        external: &ExternalReferences::default(),
         distributed: None,
     };
     let modified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
@@ -107,6 +273,8 @@ fn legacy_archive_omits_referenced_objects_and_only_covers_the_defined_unsigned_
             ids: &ids,
             maximum: 1_000_000,
             signature_part: "signatures/sig.xml",
+            document: (&root, source),
+            external: &ExternalReferences::default(),
             distributed: None,
         };
         crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive))
@@ -174,6 +342,8 @@ fn hash_data_info_archive_matches_opc_payload_and_signed_info_transforms() {
             ids: &ids,
             maximum: 1_000_000,
             signature_part: "_xmlsignatures/fixture.xml",
+            document: (&root, source),
+            external: &ExternalReferences::default(),
             distributed: None,
         };
         crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive))

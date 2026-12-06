@@ -100,9 +100,9 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const writer = { default: async () => ({ memory: memory() }), writer_protocol_version: () => 2,
     writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx', 'pdf'], write_office_utf8: async () => ({}),
     create_pdf_writer_utf8() { throw new Error('Unused PDF fixture entry') },
-    inspect_package_signatures() {}, inspect_signature_certificates() {}, inspect_signature_crl() {}, inspect_signature_ocsp() {},
+    inspect_package_signatures_with_references() {}, inspect_signature_certificates() {}, inspect_signature_crl() {}, inspect_signature_ocsp() {},
     create_signature_ocsp_query() {}, inspect_signature_timestamp() {},
-    prepare_package_signature() {}, prepare_package_archive_timestamp() {}, remove_package_signatures() {},
+    prepare_package_signature() {}, prepare_package_archive_timestamp_with_references() {}, remove_package_signatures() {},
     decode_signature_private_key() {}, decode_signature_pkcs12() {} }
   assert.equal((await initializeWriterWasm(writer)).module, writer)
   const { decode_signature_private_key: _key, ...missingKey } = writer
@@ -115,8 +115,10 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   await assert.rejects(() => initializeWriterWasm(missingOcspQuery), error => error.code === 'WASM_API_MISSING')
   const { inspect_signature_timestamp: _timestamp, ...missingTimestamp } = writer
   await assert.rejects(() => initializeWriterWasm(missingTimestamp), error => error.code === 'WASM_API_MISSING')
-  const { prepare_package_archive_timestamp: _archive, ...missingArchive } = writer
+  const { prepare_package_archive_timestamp_with_references: _archive, ...missingArchive } = writer
   await assert.rejects(() => initializeWriterWasm(missingArchive), error => error.code === 'WASM_API_MISSING')
+  const { inspect_package_signatures_with_references: _references, ...staleSignatureReader } = writer
+  await assert.rejects(() => initializeWriterWasm({ ...staleSignatureReader, inspect_package_signatures() {} }), error => error.code === 'WASM_API_MISSING')
   const { write_office_utf8: _utf8, ...oldStringWriter } = writer
   await assert.rejects(() => initializeWriterWasm({ ...oldStringWriter, write_office: async () => ({}) }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ ...writer, writer_protocol_version: () => 1 }), error => error.code === 'WASM_PROTOCOL_MISMATCH')

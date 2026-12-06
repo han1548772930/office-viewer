@@ -21,7 +21,7 @@ use crate::opc_signature_xades::{self, XADES, XADES_141, XADES_NAMESPACES};
 use crate::opc_signature_xades_references::{self, ArchiveToken};
 use crate::opc_signature_xml::{C14N, SIGNATURE_XML_LIMIT};
 
-use super::{ArchiveReferences, XMLDSIG_NAMESPACE};
+use super::{ArchiveReferences, ExternalReferences, XMLDSIG_NAMESPACE};
 #[path = "opc_signature_archive_evidence.rs"]
 mod evidence;
 pub use evidence::{ArchiveEvidence, ArchiveEvidenceKind};
@@ -52,6 +52,21 @@ impl ArchiveTimestampPreparation {
         signature_part: &str,
         maximum: usize,
     ) -> Result<Self, String> {
+        Self::prepare_with_external_references(
+            parts,
+            signature_part,
+            &ExternalReferences::default(),
+            maximum,
+        )
+    }
+
+    /// Prepare the archive imprint with the caller's detached URI bindings.
+    pub fn prepare_with_external_references(
+        parts: &BTreeMap<String, Vec<u8>>,
+        signature_part: &str,
+        external: &ExternalReferences<'_>,
+        maximum: usize,
+    ) -> Result<Self, String> {
         let content =
             ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
         let (names, problems) = opc_signature_parts::signature_parts(parts, &content)?;
@@ -64,7 +79,9 @@ impl ArchiveTimestampPreparation {
         }
         let root = conditional_format_xml::parse(source)?;
         let target = ArchiveTarget::find(&root)?;
-        let ArchiveTarget { signatures, path, .. } = target;
+        let ArchiveTarget {
+            signatures, path, ..
+        } = target;
         let ids = super::id_nodes(&root)?;
         let signature_value = super::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?;
         let archive = ArchiveReferences {
@@ -73,19 +90,29 @@ impl ArchiveTimestampPreparation {
             ids: &ids,
             maximum,
             signature_part,
+            document: (&root, source),
+            external,
             distributed: None,
         };
         let distributed = DistributedProperties::read(&root, Some(&archive));
-        let archive = ArchiveReferences { distributed: Some(&distributed), ..archive };
+        let archive = ArchiveReferences {
+            distributed: Some(&distributed),
+            ..archive
+        };
         let mut report = super::blank_report(signature_part);
         let authenticated = super::verify_references(&root, &archive, &mut report)?;
         if !report.integrity_valid || !report.coverage_complete {
             return Err("SIGNATURE_VERIFICATION_FAILED: archive target failed OPC checks".into());
         }
-        if authenticated.len() != 1 || !distributed.signed_properties(&root)?.is_some_and(|node| {
-            authenticated.contains(&std::ptr::from_ref(node))
-        }) {
-            return Err("SIGNATURE_ARCHIVE_PREREQUISITE: XAdES signed properties are unauthenticated".into());
+        if authenticated.len() != 1
+            || !distributed
+                .signed_properties(&root)?
+                .is_some_and(|node| authenticated.contains(&std::ptr::from_ref(node)))
+        {
+            return Err(
+                "SIGNATURE_ARCHIVE_PREREQUISITE: XAdES signed properties are unauthenticated"
+                    .into(),
+            );
         }
         let groups = distributed.groups(&root, signature_part)?;
         if let Some(problem) = distributed.problems.first() {

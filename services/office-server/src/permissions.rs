@@ -312,6 +312,13 @@ pub fn authorize_mutations(
     changes: &[Mutation],
 ) -> Result<()> {
     let sheet_comments = action == Action::Edit && before["kind"] == "workbook";
+    if sheet_comments
+        && before["nativeProtection"]["flags"]["revisions"] == true
+        && before["metadata"]["nativeWorkbookRevisions"]
+            != after["metadata"]["nativeWorkbookRevisions"]
+    {
+        return Err(ApiError::forbidden());
+    }
     let comment_grants = if sheet_comments
         && changes
             .iter()

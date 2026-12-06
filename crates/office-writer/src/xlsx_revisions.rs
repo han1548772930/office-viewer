@@ -116,5 +116,26 @@ pub(super) fn write(source: WorkbookRevisions, package: &mut Package) -> Result<
             false,
         )?;
     }
+    if let Some(strings) = source.shared_strings_xml {
+        let root = office_io_common::conditional_format_xml::parse(&strings)
+            .map_err(ExportError::invalid_snapshot)?;
+        if !root.is_main("sst") {
+            return Err(ExportError::invalid_snapshot(
+                "Invalid XLSX revision shared strings",
+            ));
+        }
+        package.add_xml(
+            "xl/sharedStrings.xml",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml",
+            strings,
+        )?;
+        package.add_relationship(
+            Some(WORKBOOK_PART),
+            "rIdRevisionSharedStrings",
+            &format!("{REL_NS}/sharedStrings"),
+            "sharedStrings.xml",
+            false,
+        )?;
+    }
     Ok(())
 }

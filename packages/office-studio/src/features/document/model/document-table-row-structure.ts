@@ -1,4 +1,4 @@
-import { type DocumentCell, type DocumentTable } from './document-model'
+import { createParagraph, type DocumentCell, type DocumentTable } from './document-model'
 import { documentTableGrid, type DocumentTableGrid } from './document-table-grid'
 import { rebindDocumentTableContinuations } from './document-table-continuations'
 
@@ -20,9 +20,21 @@ export function rebuildDocumentTableRows(table: DocumentTable, cells: DocumentTa
 /** Remove physical rows and shorten/re-anchor surviving vertical merges using the same algorithm as table commands. */
 export function deleteDocumentTableRows(table: DocumentTable, grid: DocumentTableGrid, start: number, end: number): void {
   const amount = end - start + 1
+  const promoted: DocumentCell[] = []
   const cells = grid.anchors.flatMap(owner => {
     const overlap = Math.max(0, Math.min(owner.row + owner.rowSpan, end + 1) - Math.max(owner.row, start))
     if (overlap === owner.rowSpan) return []
+    if (owner.row >= start && owner.row <= end) {
+      // ONLYOFFICE word SDK 99dbe255, Table.$D: promote the first surviving physical continuation.
+      const offset = end + 1 - owner.row, { cell } = owner
+      const native = (cell.style.nativeContinuations as Record<number, Record<string, unknown>> | undefined)?.[offset]
+      promoted.push(cell)
+      cell.blocks = []
+      if (native) {
+        const { ownerCellId: _owner, rowId: _row, colSpan: _span, ...properties } = native
+        cell.style.nativeProperties = properties
+      } else delete cell.style.nativeProperties
+    }
     return [{ cell: owner.cell, row: owner.row < start ? owner.row : owner.row > end ? owner.row - amount : start,
       column: owner.column, rowSpan: owner.rowSpan - overlap, colSpan: owner.colSpan }]
   })
@@ -32,6 +44,7 @@ export function deleteDocumentTableRows(table: DocumentTable, grid: DocumentTabl
   if (table.rowStyles) table.rowStyles.splice(start, amount)
   const rows = [...table.rows]; rows.splice(start, amount)
   rebuildDocumentTableRows(table, cells, rows)
+  for (const cell of promoted) if (!cell.blocks.length) cell.blocks.push(createParagraph())
 }
 
 /** A copied row rectangle is independent; a merge crossing its boundary must be resolved before copying. */

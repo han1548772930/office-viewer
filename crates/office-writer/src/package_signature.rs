@@ -11,7 +11,8 @@ use office_io_common::conditional_format_xml;
 use office_io_common::conditional_format_xml::Element;
 use office_io_common::opc_signature;
 use office_io_common::opc_signature::{
-    ArchiveEvidence, ArchiveTimestampPreparation, SignatureVerificationPlan, TimestampKind,
+    ArchiveEvidence, ArchiveTimestampPreparation, ExternalReferences, SignatureVerificationPlan,
+    TimestampKind,
 };
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_parts;
@@ -121,11 +122,19 @@ impl SignaturePackage {
     }
 
     pub fn inspect(&self) -> Result<Vec<SignatureVerificationPlan>, String> {
+        self.inspect_with_external_references(&ExternalReferences::default())
+    }
+
+    pub fn inspect_with_external_references(
+        &self,
+        external: &ExternalReferences<'_>,
+    ) -> Result<Vec<SignatureVerificationPlan>, String> {
         let maximum = self
             .maximum_working
             .saturating_sub(self.retained_bytes())
+            .saturating_sub(external.retained_bytes())
             .min(office_io_common::opc_signature_xml::SIGNATURE_XML_LIMIT);
-        opc_signature::inspect_package(&self.parts, maximum)
+        opc_signature::inspect_package_with_external_references(&self.parts, external, maximum)
     }
 
     /// Retain the original parts and a single archive insertion point across the TSA request.
@@ -135,16 +144,32 @@ impl SignaturePackage {
 
     /// Retain a copy of the package with the selected public validation values.
     pub fn prepare_archive_with_evidence(
+        self,
+        part: String,
+        values: &[ArchiveEvidence<'_>],
+        evidence_bytes: usize,
+    ) -> Result<PreparedPackageArchiveTimestamp, String> {
+        self.prepare_archive_with_inputs(
+            part,
+            values,
+            evidence_bytes,
+            &ExternalReferences::default(),
+        )
+    }
+
+    pub fn prepare_archive_with_inputs(
         mut self,
         part: String,
         values: &[ArchiveEvidence<'_>],
         evidence_bytes: usize,
+        external: &ExternalReferences<'_>,
     ) -> Result<PreparedPackageArchiveTimestamp, String> {
         if !values.is_empty() {
             let maximum = self
                 .maximum_working
                 .saturating_sub(self.retained_bytes())
-                .saturating_sub(evidence_bytes);
+                .saturating_sub(evidence_bytes)
+                .saturating_sub(external.retained_bytes());
             let part_xml = self
                 .parts
                 .get_mut(&part)
@@ -159,8 +184,14 @@ impl SignaturePackage {
             .maximum_working
             .saturating_sub(self.retained_bytes())
             .saturating_sub(evidence_bytes)
+            .saturating_sub(external.retained_bytes())
             .min(office_io_common::opc_signature_xml::SIGNATURE_XML_LIMIT);
-        let archive = ArchiveTimestampPreparation::prepare(&self.parts, &part, maximum)?;
+        let archive = ArchiveTimestampPreparation::prepare_with_external_references(
+            &self.parts,
+            &part,
+            external,
+            maximum,
+        )?;
         Ok(PreparedPackageArchiveTimestamp {
             package: self,
             archive,
@@ -543,15 +574,25 @@ impl PreparedPackageArchiveTimestamp {
 
     /// Append the nonce-bound token and confirm native reference and archive digest checks.
     pub fn finish(
+        self,
+        response: &[u8],
+        nonce: &[u8; TIMESTAMP_NONCE_BYTES],
+    ) -> Result<Vec<u8>, String> {
+        self.finish_with_external_references(response, nonce, &ExternalReferences::default())
+    }
+
+    pub fn finish_with_external_references(
         mut self,
         response: &[u8],
         nonce: &[u8; TIMESTAMP_NONCE_BYTES],
+        external: &ExternalReferences<'_>,
     ) -> Result<Vec<u8>, String> {
         let maximum = self
             .package
             .maximum_working
             .saturating_sub(self.package.retained_bytes())
-            .saturating_sub(response.len().saturating_mul(2));
+            .saturating_sub(response.len().saturating_mul(2))
+            .saturating_sub(external.retained_bytes());
         let token = self.archive.checked_token(response, nonce, maximum)?;
         let xml = self
             .package
@@ -559,7 +600,7 @@ impl PreparedPackageArchiveTimestamp {
             .get_mut(&self.part)
             .ok_or("SIGNATURE_INVALID_OWNER: archive signature part is missing")?;
         self.archive.append(xml, token, maximum)?;
-        let reports = self.package.inspect()?;
+        let reports = self.package.inspect_with_external_references(external)?;
         let target = reports
             .iter()
             .find(|entry| entry.report.part_name == self.part)

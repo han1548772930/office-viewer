@@ -125,6 +125,81 @@ test('tracking a regular inserted row preserves stable layout and uses one revie
   } finally { studio.dispose() }
 })
 
+test('rejecting a tracked insertion of a fully covered row shortens just that vertical merge', () => {
+  const { model } = fixture()
+  const table = tableForBlock(model.blocks[0])
+  table.rows[0].cells[0].rowSpan = 2
+  table.rows[1].cells = []
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  const selection = { anchor: point, focus: point }
+  const live = () => tableForBlock(api.getModel().blocks[0])
+  try {
+    assert.equal(api.executeCommand({ id: 'doc.command.table-insert-row', row: 0, position: 'after' }, selection).changed, true)
+    const change = documentRevisionState(api.getModel()).tableRows[0]
+    assert.equal(live().rows[1].id, change.rowId)
+    assert.equal(live().rows[1].cells.length, 0)
+    assert.equal(live().rows[0].cells[0].rowSpan, 3)
+    assert.equal(api.executeCommand({ id: 'doc.command.insert-text', text: 'Later ' }, selection).changed, true)
+    assert.equal(live().rows.length, 4)
+    studio.executeCommandSync('doc.command.resolve-revisions', { unitId: model.id, decision: 'reject', scope: { id: change.id } })
+    assert.deepEqual(live().rows.map(row => row.id), ['row-0', 'row-1', 'row-2'])
+    assert.equal(live().rows[0].cells[0].rowSpan, 2)
+    assert.equal(runText(live().rows[0].cells[0].blocks[0].runs), 'Later Original')
+    studio.undo('document', model.id)
+    assert.equal(live().rows[1].id, change.rowId)
+    assert.equal(live().rows[0].cells[0].rowSpan, 3)
+  } finally { studio.dispose() }
+})
+
+test('deleting one merge continuation archives its own blocks and restores the stable row order', () => {
+  const { model } = fixture()
+  const table = tableForBlock(model.blocks[0]), anchor = table.rows[0].cells[0]
+  anchor.rowSpan = 3
+  table.rows[1].cells = []
+  table.rows[2].cells = []
+  const archivedBlock = { ...createParagraph('Continuation to restore'), id: 'continuation-archived' }
+  const retainedBlock = { ...createParagraph('Current continuation'), id: 'continuation-live' }
+  anchor.style.nativeContinuationContent = {
+    1: { version: 1, rowId: 'row-1', ownerCellId: anchor.id, colSpan: 1, blocks: [archivedBlock] },
+    2: { version: 1, rowId: 'row-2', ownerCellId: anchor.id, colSpan: 1, blocks: [retainedBlock] },
+  }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  const selection = { anchor: point, focus: point }
+  const live = () => tableForBlock(api.getModel().blocks[0])
+  try {
+    assert.equal(api.executeCommand({ id: 'doc.command.table-delete-rows', tableId: 'table',
+      range: { startRow: 1, endRow: 1, startColumn: 0, endColumn: 0 } }, selection).changed, true)
+    const change = documentRevisionState(api.getModel()).tableRows[0]
+    assert.equal(change.kind, 'deletion')
+    assert.equal(change.beforeRowId, 'row-2')
+    assert.equal(change.row.cells.length, 0)
+    assert.equal(change.continuations[0].content.blocks[0].id, 'continuation-archived')
+    assert.equal(live().rows[0].cells[0].rowSpan, 2)
+    const liveContinuation = live().rows[0].cells[0].style.nativeContinuationContent
+    assert.equal(liveContinuation[1].blocks[0].id, retainedBlock.id)
+    const preview = createDocumentRevisionPreview(api.getModel(), 'original')
+    assert.equal(tableForBlock(preview.blocks[0]).rows.length, 3)
+    assert.equal(live().rows.length, 2)
+    studio.executeCommandSync('doc.command.resolve-revisions', { unitId: model.id, decision: 'reject', scope: { id: change.id } })
+    const restored = live().rows[0].cells[0]
+    assert.deepEqual(live().rows.map(row => row.id), ['row-0', 'row-1', 'row-2'])
+    assert.equal(restored.rowSpan, 3)
+    assert.equal(restored.style.nativeContinuationContent[1].blocks[0].id, archivedBlock.id)
+    assert.equal(restored.style.nativeContinuationContent[2].blocks[0].id, retainedBlock.id)
+    studio.undo('document', model.id)
+    assert.equal(live().rows.length, 2)
+    assert.equal(live().rows[0].cells[0].style.nativeContinuationContent[1].rowId, 'row-2')
+  } finally { studio.dispose() }
+})
+
 test('table row decisions check the permissions of its cell paragraphs', () => {
   const { model, native } = fixture(true)
   applyImportedDocumentRevisions(model, native, normalize)
@@ -133,6 +208,44 @@ test('table row decisions check the permissions of its cell paragraphs', () => {
   assert.equal(readDocumentReview(model, actor, true).items[0].editable, false)
   assert.throws(() => resolveDocumentRevisions(model, 'accept', { id: 'native-row' }, actor))
   assert.deepEqual(model, before)
+})
+
+test('tracked deletion promotes the next physical merge cell and rejecting restores independent bodies', () => {
+  const { model } = fixture()
+  const table = tableForBlock(model.blocks[0]), first = table.rows[0].cells[0]
+  const second = table.rows[1].cells.pop().blocks[0], third = table.rows[2].cells.pop().blocks[0]
+  first.rowSpan = 3
+  first.style.nativeContinuationContent = {
+    1: { version: 1, ownerCellId: first.id, rowId: 'row-1', colSpan: 1, blocks: [second] },
+    2: { version: 1, ownerCellId: first.id, rowId: 'row-2', colSpan: 1, blocks: [third] },
+  }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  const live = () => tableForBlock(api.getModel().blocks[0])
+  try {
+    assert.equal(api.executeCommand({ id: 'doc.command.table-delete-rows' }, { anchor: point, focus: point }).changed, true)
+    const change = documentRevisionState(api.getModel()).tableRows[0]
+    assert.deepEqual(change.mergeRestarts, [first.id])
+    assert.equal(change.row.cells[0].blocks[0].id, 'cell-p-0')
+    assert.equal(live().rows[0].cells[0].blocks[0].id, 'cell-p-1')
+    assert.equal(live().rows[0].cells[0].style.nativeContinuationContent[1].blocks[0].id, 'cell-p-2')
+    const accepted = cloneModel(api.getModel())
+    resolveDocumentRevisions(accepted, 'accept', { id: change.id }, actor)
+    assert.equal(tableForBlock(accepted.blocks[0]).rows[0].cells[0].blocks[0].id, 'cell-p-1')
+    assert.equal(documentRevisionState(accepted).tableRows, undefined)
+    studio.executeCommandSync('doc.command.resolve-revisions', { unitId: model.id, decision: 'reject', scope: { id: change.id } })
+    const restored = live().rows[0].cells[0]
+    assert.equal(restored.rowSpan, 3)
+    assert.equal(restored.blocks[0].id, 'cell-p-0')
+    assert.equal(restored.style.nativeContinuationContent[1].blocks[0].id, 'cell-p-1')
+    assert.equal(restored.style.nativeContinuationContent[2].blocks[0].id, 'cell-p-2')
+    studio.undo('document', model.id)
+    assert.deepEqual(live().rows.map(row => row.id), ['row-1', 'row-2'])
+    assert.equal(live().rows[0].cells[0].blocks[0].id, 'cell-p-1')
+  } finally { studio.dispose() }
 })
 
 test('ordinary tracked row deletions retain their original order and one history entry per edit', () => {
@@ -159,6 +272,89 @@ test('ordinary tracked row deletions retain their original order and one history
     action({ all: true })
     assert.deepEqual(tableForBlock(api.getModel().blocks[0]).rows.map(row => row.id), ['row-0', 'row-1', 'row-2'])
   } finally { studio.dispose() }
+})
+
+test('independently tracked grid, row and cell properties preserve later content and undo to their previous values', () => {
+  const { model } = fixture()
+  const initial = tableForBlock(model.blocks[0])
+  initial.columnWidths = [120]
+  initial.style = { ...initial.style, width: 120, layout: 'fixed' }
+  initial.rows[0].height = 30
+  initial.rows[0].heightRule = 'atLeast'
+  initial.rows[0].cells[0].style.fill = '#ffffff'
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  const selection = { anchor: point, focus: point }
+  const table = () => tableForBlock(api.getModel().blocks[0])
+  try {
+    for (const command of [
+      { id: 'doc.command.table-resize-row', height: 48, heightRule: 'exact', allowSplit: false },
+      { id: 'doc.command.table-resize-column', width: 168 },
+      { id: 'doc.command.table-set-background', color: '#ffff00', scope: 'selection' },
+    ]) assert.equal(api.executeCommand(command, selection).changed, true)
+    const changes = new Map(documentRevisionState(api.getModel()).tableFormats.map(change => [change.scope, change]))
+    assert.deepEqual([...changes.keys()], ['row', 'grid', 'cell'])
+    assert.equal(changes.get('row').rowId, 'row-0')
+    assert.equal(changes.get('row').before.height, 30)
+    assert.deepEqual(changes.get('grid').before.columnWidths, [120])
+    assert.equal(changes.get('cell').before.fill, '#ffffff')
+    assert.equal(studio.editor.history.units[model.id].undo.length, 3)
+    studio.undo('document', model.id)
+    assert.equal(table().rows[0].cells[0].style.fill, '#ffffff')
+    studio.redo('document', model.id)
+    assert.equal(table().rows[0].cells[0].style.fill, '#ffff00')
+    assert.equal(api.executeCommand({ id: 'doc.command.insert-text', text: 'Later ' }, selection).changed, true)
+    const reject = scope => studio.executeCommandSync('doc.command.resolve-revisions', { unitId: model.id, decision: 'reject', scope })
+    reject({ id: changes.get('cell').id })
+    assert.equal(table().rows[0].cells[0].style.fill, '#ffffff')
+    assert.equal(runText(table().rows[0].cells[0].blocks[0].runs), 'Later Original')
+    assert.equal(table().rows[0].height, 48)
+    assert.deepEqual(table().columnWidths, [168])
+    reject({ id: changes.get('row').id })
+    reject({ id: changes.get('grid').id })
+    assert.equal(table().rows[0].height, 30)
+    assert.deepEqual(table().columnWidths, [120])
+    assert.equal(table().style.width, 120)
+  } finally { studio.dispose() }
+})
+
+for (const story of [false, true]) test('native table property scopes require actual owner references, preserve authors and restore independently (story=' + story + ')', () => {
+  const { model, native } = fixture(story)
+  const block = blocksIn(model, story)[0], ref = block.metadata.sourceRefs[0], table = tableForBlock(block)
+  const source = block.metadata.source.details.nativeTableProperties
+  table.columnWidths = [160]
+  table.rows[0].height = 60
+  table.rows[0].heightRule = 'exact'
+  table.rows[0].cells[0].style.fill = '#abcdef'
+  const wrapped = (id, before, after, prior) => ({
+    version: 1, sourceId: id, author: 'Table reviewer', sourceAuthorId: 'native-table',
+    prior, properties: { before, after },
+  })
+  const grid = wrapped('11', [{ name: 'w:gridCol' }], [{ name: 'w:gridCol' }], { columnWidthsTwips: [1800] })
+  const row = wrapped('12', [{ name: 'w:trHeight' }], [{ name: 'w:trHeight' }], { style: { heightTwips: 675, heightRule: 'atLeast' } })
+  const cell = wrapped('13', [{ name: 'w:shd' }], [{ name: 'w:shd' }], { style: { backgroundColor: '#ffff00' } })
+  source.gridFormatRevision = grid
+  source.rows[0] = { formatRevision: row, cells: [{ columnIndex: 0, sourceCell: 0, formatRevision: cell }] }
+  const nativeRecord = (scope, proof, nodeId) => ({ id: scope, kind: 'formatting', scope, sourceId: proof.sourceId,
+    author: proof.author, properties: proof.properties, sourceRefs: [{ ...ref, nodeId }] })
+  native.revisions = [nativeRecord('table_grid', grid, ref.nodeId), nativeRecord('table_row', row, ref.nodeId + '/row/0/cell/0'),
+    nativeRecord('table_cell', cell, ref.nodeId + '/row/0/cell/0')]
+  applyImportedDocumentRevisions(model, native, normalize)
+  assert.deepEqual(documentRevisionState(model).unresolved, [])
+  assert.deepEqual(documentRevisionState(model).tableFormats.map(change => [change.scope, change.sourceAuthorId]),
+    [['grid', 'native-table'], ['row', 'native-table'], ['cell', 'native-table']])
+  assert.deepEqual(readDocumentReview(model, actor, true).items.map(item => item.text), ['表格列宽', '表格行属性', '单元格属性'])
+  resolveDocumentRevisions(model, 'reject', { id: 'table_cell' }, actor)
+  const current = () => tableForBlock(blocksIn(model, story)[0])
+  assert.equal(current().rows[0].cells[0].style.fill, '#ffff00')
+  assert.equal(current().rows[0].height, 60)
+  resolveDocumentRevisions(model, 'reject', { id: 'table_row' }, actor)
+  resolveDocumentRevisions(model, 'reject', { id: 'table_grid' }, actor)
+  assert.equal(current().rows[0].height, 45)
+  assert.deepEqual(current().columnWidths, [120])
 })
 
 function deletedFixture(story = false) {

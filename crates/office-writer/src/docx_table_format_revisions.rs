@@ -70,7 +70,9 @@ impl Plan {
         let (owner, fields) = match (change.scope.as_deref(), &change.row_id, &change.cell_id) {
             (None | Some("table"), None, None) => (Owner::Table, TABLE_FIELDS),
             (Some("grid"), None, None) => (Owner::Grid, GRID_FIELDS),
-            (Some("row"), Some(row), None) if !row.is_empty() => (Owner::Row(row.clone()), ROW_FIELDS),
+            (Some("row"), Some(row), None) if !row.is_empty() => {
+                (Owner::Row(row.clone()), ROW_FIELDS)
+            }
             (Some("cell"), Some(row), Some(cell)) if !row.is_empty() && !cell.is_empty() => {
                 (Owner::Cell(row.clone(), cell.clone()), CELL_FIELDS)
             }
@@ -118,7 +120,12 @@ impl Plan {
         self.take_owner(table, Owner::Row(row.into()))
     }
 
-    pub(super) fn take_cell(&mut self, table: &str, row: &str, cell: &str) -> Option<(u32, Revision)> {
+    pub(super) fn take_cell(
+        &mut self,
+        table: &str,
+        row: &str,
+        cell: &str,
+    ) -> Option<(u32, Revision)> {
         self.take_owner(table, Owner::Cell(row.into(), cell.into()))
     }
 
@@ -209,6 +216,7 @@ impl Revision {
         }
         change.content.push(source_xml::Content::Element(previous));
         current.content.push(source_xml::Content::Element(change));
+        current.empty = false;
         Ok(current.render(None))
     }
 }

@@ -183,6 +183,20 @@ fn edited_title_keeps_foreign_gradient_extensions_and_dependency_bytes() {
         xml.contains("keep-root"),
         "retain unknown native root attributes"
     );
+    assert_eq!(
+        edited.package.parts.len(),
+        original.parts.len(),
+        "a title change does not add a replacement workbook"
+    );
+    let root_before =
+        super::chart_index(&original, &edited.graphic).expect("native chart before edit");
+    let root_after =
+        super::chart_index(&edited.package, &edited.graphic).expect("native chart after edit");
+    assert_eq!(
+        edited.package.parts[root_after].relationships.len(),
+        original.parts[root_before].relationships.len(),
+        "chart keeps the active workbook relation"
+    );
     for part in original
         .parts
         .iter()

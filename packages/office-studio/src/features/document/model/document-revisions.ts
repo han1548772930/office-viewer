@@ -23,7 +23,7 @@ import { mapDocumentRevisionBlockBoundary, type DocumentRevisionBlockBoundaryEdi
 import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchiveOwners } from './document-note-revision-archives'
 import { replayDocumentRevisionBoundaryJournal } from './document-revision-journal'
 import { captureTrackedDocumentParagraphRemovals } from './document-tracked-paragraph-removals'
-import { documentTableRowRevisionOwner, supportsDocumentTableRowRevision, validateDocumentArchivedTableRow,
+import { documentTableRowRevisionOwner, supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow, validateDocumentArchivedTableText,
   type DocumentTableRowRevision } from './document-table-row-revisions'
 import { reconcileTrackedDocumentTableRows, type DocumentTableRowEdit } from './document-tracked-table-rows'
 import { documentTableFormatKey, reconcileTrackedDocumentTableFormats, validateDocumentTableFormatRevision, type DocumentTableFormatRevision } from './document-table-format-revisions'
@@ -147,6 +147,9 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   for (const change of state.tableRows ?? []) {
     if (!change?.id || change.kind !== 'insertion' && change.kind !== 'deletion' || !change.tableId || !change.rowId || typeof change.author !== 'string'
       || change.kind === 'deletion' && (change.row?.id !== change.rowId || !Array.isArray(change.row.cells)
+        || change.continuations !== undefined && (!Array.isArray(change.continuations) || change.continuations.length > 512)
+        || change.mergeRestarts !== undefined && (!Array.isArray(change.mergeRestarts) || change.mergeRestarts.length > 512
+          || change.mergeRestarts.some(id => typeof id !== 'string' || !id))
         || typeof change.header !== 'boolean' || change.beforeRowId !== null && (typeof change.beforeRowId !== 'string' || !change.beforeRowId
           || change.beforeRowId === change.rowId))
       || otherIds.has(change.id) || formatIds.has(change.id)) throw new TypeError('表格行修订的身份或内容无效。')
@@ -165,11 +168,12 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
 }
 
 function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState): void {
-  if (!state.paragraphs?.some(change => change.kind === 'deletion' && change.children !== undefined)) return
+  const hasChildren = (change: DocumentParagraphRevision | DocumentTableRowRevision) => change.kind === 'deletion' && change.children !== undefined
+  if (!state.paragraphs?.some(hasChildren) && !state.tableRows?.some(hasChildren)) return
   const ids = new Set([state.changes, state.paragraphs, state.paragraphFormats, state.tableRows, state.tableFormats, state.notes, state.noteDeletions,
     state.noteMoves, state.bodyMarkers, state.unresolved].flatMap(items => items?.map(change => change.id) ?? []))
   const liveOwners = new Set(state.changes.map(change => change.blockId))
-  for (const paragraph of state.paragraphs) if (paragraph.kind === 'deletion' && paragraph.children !== undefined) {
+  for (const paragraph of state.paragraphs ?? []) if (paragraph.kind === 'deletion' && paragraph.children !== undefined) {
     validateDeletedParagraphRevisionChildren(paragraph)
     if (liveOwners.has(paragraph.block.id)) throw new TypeError('归档段落不能拥有活动文字修订。')
     for (const child of paragraph.children) {
@@ -177,6 +181,7 @@ function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState)
       ids.add(child.id)
     }
   }
+  for (const row of state.tableRows ?? []) if (row.kind === 'deletion') validateDocumentArchivedTableText(row, ids, liveOwners)
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
@@ -184,7 +189,8 @@ export function documentPendingRevisionCount(state: DocumentRevisionState): numb
     value.changes.length + (value.paragraphs?.length ?? 0) + (value.notes?.length ?? 0) + (value.noteDeletions?.length ?? 0)
       + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0) + (value.paragraphFormats?.length ?? 0)
       + (value.paragraphs?.reduce((count, change) => count + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
-      + (value.tableRows?.length ?? 0) + (value.tableFormats?.length ?? 0)
+      + (value.tableRows?.reduce((count, change) => count + 1 + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
+      + (value.tableFormats?.length ?? 0)
   return ownCount(state) + documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .reduce((count, owner) => count + ownCount(owner.deletion.archive.revisions), 0)
 }
@@ -217,6 +223,8 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
   }
   for (const change of state.tableRows ?? []) if (change.kind === 'deletion') {
     units += JSON.stringify(change.row).length + (change.rowStyle ? JSON.stringify(change.rowStyle).length : 0)
+      + (change.continuations ? JSON.stringify(change.continuations).length : 0)
+    for (const child of change.children ?? []) if (child.kind === 'deletion') for (const run of child.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('归档表格行超出修订预算。')
   }
   for (const change of state.tableFormats ?? []) {
@@ -715,13 +723,15 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     const owner = documentTableRowRevisionOwner(after, change)
     if (!owner) throw new Error('请先处理表格行修订，再移除对应行。')
     if (change.kind === 'deletion') validateDocumentArchivedTableRow(owner.table, owner.row, change)
-    else if (!supportsDocumentTableRowRevision(owner.block, owner.row)) throw new Error('请先处理插入行修订，再改变其独立行结构。')
+    else if (!supportsDocumentTableRowInsertionRevision(owner.block, owner.row)) throw new Error('请先处理插入行修订，再改变这行的内容结构。')
   }
   const removals = tracking && !reviewOnly
     ? captureTrackedDocumentParagraphRemovals(before, after, oldState, recordedBoundaries, actor, date) : undefined
   const paragraphs = removals?.paragraphs ?? oldState.paragraphs ?? []
   const boundaryEdits = removals?.boundaryEdits ?? recordedBoundaries
-  const liveChanges = removals?.archived.size ? oldState.changes.filter(change => !removals.archived.has(change.blockId)) : oldState.changes
+  const archivedRowChanges = new Set(tableRows.flatMap(change => change.kind === 'deletion' ? change.children?.map(child => child.id) ?? [] : []))
+  const liveChanges = removals?.archived.size || archivedRowChanges.size
+    ? oldState.changes.filter(change => !removals?.archived.has(change.blockId) && !archivedRowChanges.has(change.id)) : oldState.changes
   assertPendingParagraphRevisionsSurviveEdit(before, after, paragraphs, tracking ? (source, destination, parent) => {
     const edits = editRanges(runText(source.runs), runText(destination.runs))
     if (reviewOnly && (parent.authorId ?? parent.author) !== actor.userId && edits.some(edit => edit.beforeStart < edit.beforeEnd)) {

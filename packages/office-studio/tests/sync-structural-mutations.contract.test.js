@@ -71,6 +71,44 @@ test('stable author order diff applies without replacing fields and converges fo
   }
 })
 
+test('first review marks from independently edited paragraphs converge and retain both authors', () => {
+  const base = { ...document(['a', 'b'].map(id => ({ id, runs: [{ id: id + '-run', text: id }] }))),
+    metadata: { documentRevisions: { version: 1, tracking: true, changes: [], unresolved: [] } } }
+  const review = [k('metadata'), k('documentRevisions'), k('paragraphFormats')]
+  const author = (id, text) => [
+    { kind: 'set', path: [k('blocks'), { kind: 'id', value: id }, k('style')], value: { textAlign: text } },
+    { kind: 'set', path: review, value: [{ id: 'review-' + id, blockId: id, kind: 'formatting', author: id, before: {} }] },
+  ]
+  const merged = converge(base, author('a', 'left'), author('b', 'right'))
+  assert.deepEqual(merged.blocks.map(block => block.style.textAlign), ['left', 'right'])
+  assert.deepEqual(merged.metadata.documentRevisions.paragraphFormats.map(change => change.id), ['review-a', 'review-b'])
+})
+
+test('tracked run changes in one paragraph and competing archive boundaries enter recovery', () => {
+  const review = [k('metadata'), k('documentRevisions')]
+  const sameParagraph = run => ({
+    kind: 'text', path: [k('blocks'), id('p'), k('runs'), id(run), k('text')],
+    offset: 0, delete: 0, insert: '😀',
+  })
+  const local = [sameParagraph('right'), {
+    kind: 'insert', path: [...review, k('changes')],
+    value: { id: 'right-revision', kind: 'insertion', blockId: 'p', startOffset: 5, endOffset: 7 },
+  }]
+  const remote = [sameParagraph('left')]
+  const conflict = (a, b) => assert.throws(() => sync.rebaseSyncMutations(a, b, identity('a'), identity('b')), error => error.code === 'REVISION_CONFLICT')
+  conflict(local, remote)
+  conflict(remote, local)
+
+  const rows = [k('blocks'), id('table'), k('metadata'), k('table'), k('rows')]
+  const deleteRow = (row, next) => [
+    { kind: 'remove', path: [...rows, id(row)], nextId: next },
+    { kind: 'set', path: [...review, k('tableRows')], value: [{ id: 'archive-' + row, kind: 'deletion',
+      tableId: 'table', rowId: row, beforeRowId: next }] },
+  ]
+  conflict(deleteRow('first', 'second'), deleteRow('second', 'third'))
+  conflict(deleteRow('second', 'third'), deleteRow('first', 'second'))
+})
+
 test('reorder preserves concurrent text and formatting edits of the moved author', () => {
   const base = document([{ id: 'a', text: 'AB', style: { bold: false } }, { id: 'b', text: 'B' }])
   const result = converge(base, [{ kind: 'move', path: [k('blocks')], id: 'a', beforeId: null }], [

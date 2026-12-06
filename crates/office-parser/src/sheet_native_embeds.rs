@@ -122,19 +122,6 @@ fn legacy_object(archive: &mut ZipArchive<Cursor<&[u8]>>, names: &PackageNames, 
     Ok(Some((selected, package)))
 }
 
-fn legacy_placement(source: &Element) -> Option<(Value, Value)> {
-    // ECMA-376 VML x:Anchor offsets are pixels (Open XML SDK Anchor remarks).
-    // BIFF's 1024/256 cell fractions must not be applied to this XML value.
-    let anchor = source.descendants("Anchor").into_iter().find(|node| node.is(EXCEL_VML_NS, "Anchor"))?;
-    let values = anchor.text.split(',').map(|value| value.trim().parse::<f64>()).collect::<Result<Vec<_>, _>>().ok()?;
-    if values.len() != 8 || !values.iter().all(|value| value.is_finite())
-        || [0, 4].iter().any(|index| values[*index] < 0.0 || values[*index] > 16383.0 || values[*index].fract() != 0.0)
-        || [2, 6].iter().any(|index| values[*index] < 0.0 || values[*index] > 1048575.0 || values[*index].fract() != 0.0) { return None; }
-    let marker = |start: usize| json!({"column":values[start] as u32,"columnOffset":values[start+1],
-        "row":values[start+2] as u32,"rowOffset":values[start+3]});
-    Some((marker(0), marker(4)))
-}
-
 fn legacy_dimension(root: &Element, name: &str) -> Option<f64> {
     let shape = root.descendants("shape").into_iter().find(|node| node.is(VML_NS, "shape"))?;
     let style = shape.attribute_ns("", "style")?;
@@ -219,7 +206,7 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload, budget: &mut
             });
             let program = object.attribute_ns("", "progId").unwrap_or("Office Object");
             let legacy = legacy_object(&mut archive, &names, &types, &owner, &selected.fragments, &links, native_id)?;
-            let legacy_markers = legacy.as_ref().and_then(|(root, _)| legacy_placement(root));
+            let legacy_markers = legacy.as_ref().and_then(|(root, _)| crate::office_vml::sheet_anchor(root));
             let from = marker(object, "from")?.or_else(|| legacy_markers.as_ref().map(|markers| markers.0.clone()));
             let to = marker(object, "to")?.or_else(|| legacy_markers.as_ref().map(|markers| markers.1.clone()));
             let has_anchor = from.is_some();

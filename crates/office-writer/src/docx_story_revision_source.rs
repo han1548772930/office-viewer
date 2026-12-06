@@ -46,6 +46,7 @@ struct Proof<'a> {
     path: String,
     source_row: Option<usize>,
     cell_texts: Option<&'a Value>,
+    cell_revisions: Option<&'a Value>,
     revision: &'a Value,
     used: bool,
 }
@@ -86,8 +87,11 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
             .ok_or_else(invalid)?;
         let reference = &refs[0];
         let mut node = get(reference, "nodeId").as_str().ok_or_else(invalid)?;
-        let table_row = get(revision, "scope").as_str() == Some("table_row");
+        let target = get(revision, "scope").as_str();
+        let table_row = target == Some("table_row");
+        let table_cell = target == Some("table_cell");
         let deleted_row = table_row && get(revision, "kind").as_str() == Some("deletion");
+        let mut property_suffix = String::new();
         let source_row = if table_row {
             let row = get(record, "sourceRow")
                 .as_u64()
@@ -119,8 +123,24 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
                 }) {
                     return Err(invalid());
                 }
+                if get(revision, "kind").as_str() == Some("formatting") {
+                    property_suffix = format!("/row/{row}");
+                }
             }
             Some(row)
+        } else if table_cell {
+            let row = get(record, "sourceRow").as_u64().ok_or_else(invalid)?;
+            let cell = get(record, "sourceCell").as_u64().ok_or_else(invalid)?;
+            if refs.len() != 1
+                || !get(reference, "start").is_null()
+                || !get(reference, "end").is_null()
+                || get(revision, "kind").as_str() != Some("formatting")
+            {
+                return Err(invalid());
+            }
+            property_suffix = format!("/row/{row}/cell/{cell}");
+            node = node.strip_suffix(&property_suffix).ok_or_else(invalid)?;
+            None
         } else {
             if refs.len() != 1 {
                 return Err(invalid());
@@ -132,7 +152,15 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
             || get(reference, "offsetEncoding").as_str() != Some("utf-16")
             || !matches!(
                 get(revision, "scope").as_str(),
-                Some("text" | "paragraph_mark" | "paragraph" | "table_row" | "table")
+                Some(
+                    "text"
+                        | "paragraph_mark"
+                        | "paragraph"
+                        | "table_row"
+                        | "table"
+                        | "table_grid"
+                        | "table_cell"
+                )
             )
         {
             return Err(invalid());
@@ -155,9 +183,10 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
             return Err(invalid());
         }
         result.push(Proof {
-            path: path(part, node).ok_or_else(invalid)?,
+            path: path(part, node).ok_or_else(invalid)? + &property_suffix,
             source_row,
             cell_texts: deleted_row.then(|| get(record, "cellTexts")),
+            cell_revisions: record.get("cellRevisions"),
             revision,
             used: false,
         });
@@ -165,7 +194,7 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
     Ok(result)
 }
 
-fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
+fn archived_row_cells(node: &source_xml::Element) -> Option<(Value, Value, bool)> {
     fn allowed_properties(node: &source_xml::Element) -> bool {
         !node.local.ends_with("Change")
             && ![
@@ -187,7 +216,20 @@ fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
                 .any(|attribute| attribute.namespace.ends_with("/relationships"))
             && node.children().all(allowed_properties)
     }
+    fn ordinary_run(node: &source_xml::Element, deleted: bool) -> bool {
+        let visible = if deleted { "delText" } else { "t" };
+        node.is_word("r")
+            && node.children().all(|prop| {
+                prop.is_word("rPr") && allowed_properties(prop)
+                    || [visible, "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
+                        .iter()
+                        .any(|tag| prop.is_word(tag))
+                        && prop.children().next().is_none()
+            })
+    }
     let mut cells = Vec::new();
+    let mut revisions_by_cell = Vec::new();
+    let mut has_revisions = false;
     for child in node.children() {
         if child.is_word("trPr") {
             if !child
@@ -202,6 +244,7 @@ fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
             return None;
         }
         let mut paragraphs = Vec::new();
+        let mut revisions_by_paragraph = Vec::new();
         for paragraph in child.children() {
             if paragraph.is_word("tcPr") && allowed_properties(paragraph) {
                 continue;
@@ -210,28 +253,57 @@ fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
                 return None;
             }
             let mut captured = String::new();
+            let mut revisions = Vec::new();
             for run in paragraph.children() {
                 if run.is_word("pPr") && allowed_properties(run) {
                     continue;
                 }
-                if !run.is_word("r")
-                    || run.children().any(|prop| {
-                        !(prop.is_word("rPr") && allowed_properties(prop)
-                            || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
-                                .iter()
-                                .any(|tag| prop.is_word(tag))
-                                && prop.children().next().is_none())
-                    })
+                if ordinary_run(run, false) {
+                    captured.push_str(&text(run, false)?.replace("\r\n", " ").replace('\r', " "));
+                    continue;
+                }
+                let deleted = run.is_word("del");
+                if !deleted && !run.is_word("ins")
+                    || !supported_change_attributes(run)
+                    || !run.text().trim().is_empty()
+                    || run.children().next().is_none()
+                    || !run.children().all(|child| ordinary_run(child, deleted))
                 {
                     return None;
                 }
-                captured.push_str(&text(run, false)?);
+                let marker_text = text(run, deleted)?;
+                let source_id = run.attribute("id")?;
+                if marker_text.is_empty() || source_id.parse::<i64>().is_err() {
+                    return None;
+                }
+                let start = captured.encode_utf16().count();
+                if !deleted {
+                    captured.push_str(&marker_text);
+                }
+                let end = start
+                    + if deleted {
+                        0
+                    } else {
+                        marker_text.encode_utf16().count()
+                    };
+                revisions.push(serde_json::json!({
+                    "kind": if deleted { "deletion" } else { "insertion" },
+                    "sourceId": source_id, "author": run.attribute("author"), "date": run.attribute("date"),
+                    "sourceAuthorId": source_author_id(run), "startOffset": start, "endOffset": end, "text": marker_text
+                }));
+                has_revisions = true;
             }
             paragraphs.push(captured);
+            revisions_by_paragraph.push(revisions);
         }
         cells.push(paragraphs);
+        revisions_by_cell.push(revisions_by_paragraph);
     }
-    Some(serde_json::json!(cells))
+    Some((
+        serde_json::json!(cells),
+        serde_json::json!(revisions_by_cell),
+        has_revisions,
+    ))
 }
 
 fn mapped_deleted_table_row(
@@ -254,7 +326,7 @@ fn mapped_deleted_table_row(
     {
         return false;
     }
-    let Some(cells) = archived_row_cells(node) else {
+    let Some((cells, nested, has_revisions)) = archived_row_cells(node) else {
         return false;
     };
     let proof = proofs.iter_mut().find(|proof| {
@@ -263,6 +335,7 @@ fn mapped_deleted_table_row(
             && proof.path == path
             && proof.source_row == Some(row)
             && proof.cell_texts == Some(&cells)
+            && (!has_revisions || proof.cell_revisions == Some(&nested))
             && get(revision, "kind").as_str() == Some("deletion")
             && get(revision, "sourceId").as_str() == marker.attribute("id")
             && get(revision, "author").as_str() == marker.attribute("author")
@@ -503,6 +576,23 @@ fn format_properties(node: &source_xml::Element, tag: &str) -> Value {
     }).collect())
 }
 
+fn normalized_proof_properties(value: &Value) -> Option<Value> {
+    value
+        .as_array()?
+        .iter()
+        .map(|property| {
+            let empty = Value::Array(Vec::new());
+            let children = normalized_proof_properties(property.get("children").unwrap_or(&empty))?;
+            Some(serde_json::json!({
+                "name": get(property, "name").as_str()?,
+                "attributes": property.get("attributes").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "children": children
+            }))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Value::Array)
+}
+
 fn check_format(
     properties: &source_xml::Element,
     path: &str,
@@ -547,14 +637,30 @@ fn check_format(
             && get(revision, "author").as_str() == change.attribute("author")
             && get(revision, "date").as_str() == change.attribute("date")
             && get(revision, "sourceAuthorId").as_str() == source_author_id(change)
-            && get(get(revision, "properties"), "before") == &before
-            && get(get(revision, "properties"), "after") == &after
+            && normalized_proof_properties(get(get(revision, "properties"), "before")).as_ref()
+                == Some(&before)
+            && normalized_proof_properties(get(get(revision, "properties"), "after")).as_ref()
+                == Some(&after)
     });
     if let Some(proof) = matched {
         proof.used = true;
         true
     } else {
         false
+    }
+}
+
+fn strip_proven_format(
+    properties: &mut source_xml::Element,
+    path: &str,
+    proofs: &mut [Proof<'_>],
+    scope: &str,
+    tag: &str,
+) {
+    if check_format(properties, path, proofs, scope, tag) {
+        properties.content.retain(
+            |content| !matches!(content, source_xml::Content::Element(change) if change.is_word(tag)),
+        );
     }
 }
 
@@ -658,10 +764,16 @@ fn group(
         } else if child.is_word("tbl") {
             for content in &mut child.content {
                 if let source_xml::Content::Element(properties) = content {
-                    if properties.is_word("tblPr")
-                        && check_format(properties, &path, proofs, "table", "tblPrChange")
-                    {
-                        properties.content.retain(|content| !matches!(content, source_xml::Content::Element(change) if change.is_word("tblPrChange")));
+                    if properties.is_word("tblPr") {
+                        strip_proven_format(properties, &path, proofs, "table", "tblPrChange");
+                    } else if properties.is_word("tblGrid") {
+                        strip_proven_format(
+                            properties,
+                            &path,
+                            proofs,
+                            "table_grid",
+                            "tblGridChange",
+                        );
                     }
                 }
             }
@@ -689,21 +801,39 @@ fn group(
                     continue;
                 }
                 mapped_table_row(source_row, &path, row, proofs);
+                let row_path = format!("{path}/row/{row}");
                 let mut cell = 0;
                 for content in &mut source_row.content {
                     let source_xml::Content::Element(source_cell) = content else {
                         continue;
                     };
+                    if source_cell.is_word("trPr") {
+                        strip_proven_format(
+                            source_cell,
+                            &row_path,
+                            proofs,
+                            "table_row",
+                            "trPrChange",
+                        );
+                    }
                     if !source_cell.is_word("tc") {
                         continue;
                     }
-                    group(
-                        source_cell,
-                        &format!("{path}/row/{row}/cell/{cell}"),
-                        &mut 0,
-                        proofs,
-                        depth + 1,
-                    )?;
+                    let cell_path = format!("{row_path}/cell/{cell}");
+                    for content in &mut source_cell.content {
+                        if let source_xml::Content::Element(properties) = content
+                            && properties.is_word("tcPr")
+                        {
+                            strip_proven_format(
+                                properties,
+                                &cell_path,
+                                proofs,
+                                "table_cell",
+                                "tcPrChange",
+                            );
+                        }
+                    }
+                    group(source_cell, &cell_path, &mut 0, proofs, depth + 1)?;
                     cell += 1;
                 }
                 row += 1;

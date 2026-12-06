@@ -1,4 +1,4 @@
-use js_sys::{Reflect, Uint8Array};
+use js_sys::{Array, Reflect, Uint8Array};
 use office_wasm_bridge;
 use office_wasm_bridge::{TaskBudget, TaskControl, TaskKind};
 use wasm_bindgen::JsValue;
@@ -73,9 +73,11 @@ async fn signature_input_rejects_wrong_domain_and_small_budget() {
     let bytes = Uint8Array::from([1, 2, 3].as_slice());
     let mut control = context();
     control.kind = TaskKind::Export;
-    let result = super::inspect_package_signatures(
+    let result = super::inspect_package_signatures_with_references(
         bytes.clone(),
         office_wasm_bridge::to_control(&control).expect("control DTO"),
+        None,
+        None,
     )
     .await;
     assert!(
@@ -84,9 +86,11 @@ async fn signature_input_rejects_wrong_domain_and_small_budget() {
     );
     control.kind = TaskKind::OfficeSignature;
     control.budget.max_input_bytes = 2;
-    let result = super::inspect_package_signatures(
+    let result = super::inspect_package_signatures_with_references(
         bytes.clone(),
         office_wasm_bridge::to_control(&control).expect("control DTO"),
+        None,
+        None,
     )
     .await;
     assert!(
@@ -97,6 +101,60 @@ async fn signature_input_rejects_wrong_domain_and_small_budget() {
         bytes.to_vec(),
         [1, 2, 3],
         "failed binding must not detach or mutate caller bytes"
+    );
+}
+
+#[wasm_bindgen_test(async)]
+async fn external_signature_sources_are_checked_and_counted_at_wasm_ingress() {
+    let package = tests::archive_input();
+    let input = Uint8Array::from(package.as_slice());
+    let mut control = context();
+    control.budget = TaskBudget {
+        max_input_bytes: 100_000,
+        max_output_bytes: 100_000,
+        max_working_bytes: 4_000_000,
+    };
+    let uris = Array::new();
+    uris.push(&JsValue::from_str(
+        "https://files.example.invalid/report.xml",
+    ));
+    let sources = Array::new();
+    let bytes = Uint8Array::from([65, 66, 67].as_slice());
+    sources.push(bytes.as_ref());
+    let mut owner = super::inspect_package_signatures_with_references(
+        input.clone(),
+        office_wasm_bridge::to_control(&control).expect("inspection DTO"),
+        Some(uris.clone()),
+        Some(sources.clone()),
+    )
+    .await
+    .expect("a supplied file remains independent of the package input");
+    let metadata = owner.metadata().expect("inspection metadata");
+    let transfer = Reflect::get(&metadata, &JsValue::from_str("transfer")).expect("copy stats");
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("inputBytes"))
+            .expect("ingress bytes")
+            .as_f64(),
+        Some((package.len() + 3) as f64),
+        "each supplied file is included in ingress accounting"
+    );
+    drop(owner);
+    assert_eq!(
+        bytes.to_vec(),
+        b"ABC",
+        "inspection leaves the caller's reference buffer intact"
+    );
+    control.budget.max_input_bytes = package.len() as u32;
+    let overflow = super::inspect_package_signatures_with_references(
+        input,
+        office_wasm_bridge::to_control(&control).expect("bounded inspection DTO"),
+        Some(uris),
+        Some(sources),
+    )
+    .await;
+    assert!(
+        overflow.is_err(),
+        "package and detached sources share the input budget"
     );
 }
 
@@ -113,11 +171,13 @@ async fn archive_owner_consumes_the_package_and_counts_tsp_copies() {
     };
     let mut options = serde_json::json!({ "partName": ARCHIVE_PART });
     let dto = office_wasm_bridge::to_control(&control).expect("signature task DTO");
-    let mut owner = super::prepare_package_archive_timestamp(
+    let mut owner = super::prepare_package_archive_timestamp_with_references(
         bytes.clone(),
         nonce,
         dto,
         office_wasm_bridge::to_control(&options).expect("archive DTO"),
+        None,
+        None,
         None,
     )
     .await
@@ -171,11 +231,13 @@ async fn archive_owner_consumes_the_package_and_counts_tsp_copies() {
         "all package, nonce and response ingress bytes are counted",
     );
     options["partName"] = serde_json::json!("docProps/ordinary.xml");
-    let failure = super::prepare_package_archive_timestamp(
+    let failure = super::prepare_package_archive_timestamp_with_references(
         bytes,
         Uint8Array::from([1; 16].as_slice()),
         office_wasm_bridge::to_control(&control).expect("signature task DTO"),
         office_wasm_bridge::to_control(&options).expect("ordinary part DTO"),
+        None,
+        None,
         None,
     )
     .await;

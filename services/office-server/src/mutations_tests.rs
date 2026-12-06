@@ -97,3 +97,46 @@ fn property_winners_use_unicode_scalar_order() {
     let changes=mutations::rebase(vec![local],&[changeset(vec![remote],"\u{e000}")],("\u{10000}","transaction")).unwrap();
     for change in &changes { mutations::apply(&mut base,change).unwrap(); }assert_eq!(base["blocks"][0]["flag"],true);
 }
+
+#[test]
+fn independent_first_review_marks_keep_each_author_after_bidirectional_replay() {
+    let base = json!({"id":"doc","kind":"document","page":{},"blocks":[{"id":"a"},{"id":"b"}],
+        "metadata":{"documentRevisions":{"version":1,"tracking":true,"changes":[],"unresolved":[]}}});
+    let edits = |author: &str, align: &str| [
+        Mutation::Set { path: vec![key("blocks"), id(author), key("style")], value: json!({"textAlign":align}) },
+        Mutation::Set { path: vec![key("metadata"), key("documentRevisions"), key("paragraphFormats")],
+            value: json!([{"id":format!("review-{author}"),"kind":"formatting","blockId":author,"author":author,"before":{}}]) },
+    ];
+    let result = converge(&base, &edits("a", "left"), &edits("b", "right"));
+    assert_eq!(result["blocks"][0]["style"]["textAlign"], "left");
+    assert_eq!(result["blocks"][1]["style"]["textAlign"], "right");
+    let reviews = &result["metadata"]["documentRevisions"]["paragraphFormats"];
+    assert_eq!(reviews[0]["id"], "review-a");
+    assert_eq!(reviews[1]["id"], "review-b");
+}
+
+#[test]
+fn tracked_run_offsets_and_archived_boundaries_are_protected_in_both_replay_directions() {
+    let run = |run_id: &str| Mutation::Text {
+        path: vec![key("blocks"), id("p"), key("runs"), id(run_id), key("text")],
+        offset: 0, delete: 0, insert: "😀".into(),
+    };
+    let local = vec![run("right"), Mutation::Insert {
+        path: vec![key("metadata"), key("documentRevisions"), key("changes")], before_id: None,
+        value: json!({"id":"tracked","blockId":"p","kind":"insertion","startOffset":5,"endOffset":7}),
+    }];
+    let remote = vec![run("left")];
+    let conflict = |left: Vec<Mutation>, right: Vec<Mutation>| {
+        assert!(mutations::rebase(left, &[changeset(right, "z")], ("a", "transaction")).is_err(),
+            "both peers retain their unconfirmed review data");
+    };
+    conflict(local.clone(), remote.clone());
+    conflict(remote, local);
+    let archive = |row: &str, next: &str| vec![
+        Mutation::Remove { path:vec![key("blocks"), id("table"), key("metadata"), key("table"), key("rows"), id(row)], next_id:Some(next.into()) },
+        Mutation::Set { path:vec![key("metadata"), key("documentRevisions"), key("tableRows")],
+            value:json!([{"id":format!("archive-{row}"),"kind":"deletion","tableId":"table","rowId":row,"beforeRowId":next}]) },
+    ];
+    conflict(archive("first", "second"), archive("second", "third"));
+    conflict(archive("second", "third"), archive("first", "second"));
+}

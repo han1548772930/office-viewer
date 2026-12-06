@@ -10,8 +10,8 @@ import SheetNativeProtectionDialog from './spreadsheet/SheetNativeProtectionDial
 import SheetWorkbookWindowsDialog from './spreadsheet/SheetWorkbookWindowsDialog.vue'
 import SheetWorkbookWindowView from './spreadsheet/SheetWorkbookWindowView.vue'
 import { WORKBOOK_WINDOW_COMMANDS } from '../api/workbook-native-protection-commands.ts'
-import { applyWorkbookRevision, WORKBOOK_REVISION_COMMANDS } from '../api/workbook-revision-commands.ts'
-import { hasWorkbookReview, workbookRevisionTarget, workbookReviewRows, type WorkbookRevisionAction, type WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
+import { applyWorkbookRevision, listWorkbookRevisionRows, WORKBOOK_REVISION_COMMANDS } from '../api/workbook-revision-commands.ts'
+import { hasWorkbookReview, workbookReviewRows, type WorkbookRevisionAction, type WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
 import WorkbookRevisionDialog from './spreadsheet/WorkbookRevisionDialog.vue'
 
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
@@ -581,6 +581,7 @@ const nativeProtectionScope = ref<'sheet' | 'workbook'>('sheet')
 const workbookWindowsOpen = ref(false)
 const workbookReviewOpen = ref(false)
 const workbookReviewError = ref('')
+const workbookReviewPermissionGeneration = ref(0)
 const workbookWindowViewIndex = ref<number>()
 interface NativeRangeEditRequest {
   key: string; unitId: string; sheetId: string; user: string; studio?: OfficeStudio
@@ -1672,10 +1673,11 @@ const standaloneProtectionContext: SheetProtectionStandaloneContext = {
   },
 }
 const workbookRevisions = computed<WorkbookRevisionRow[]>(() => {
+  workbookReviewPermissionGeneration.value
   if (!workbookReviewOpen.value || !workbenchActive.value) return []
   const studio = props.studio, unitId = workbook.value.id
   if (studio && unitId) {
-    try { return studio.executeCommandSync(WORKBOOK_REVISION_COMMANDS.list, { unitId }) } catch { return [] }
+    try { return listWorkbookRevisionRows(studio, unitId) } catch { return [] }
   }
   const model = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
   const broad = { startRow: 0, startCol: 0, endRow: 1_048_575, endCol: 16_383 }
@@ -1688,12 +1690,25 @@ watch(() => [props.studio, workbook.value.id, userId.value, workbenchActive.valu
   workbookReviewOpen.value = false
   workbookReviewError.value = ''
 })
+watch(() => props.studio, (studio, _previous, onCleanup) => {
+  if (!studio) return
+  const listener = studio.events.addEvent('CommandExecuted', event => {
+    if (event.id !== WORKBOOK_REVISION_COMMANDS.open || !event.unitId || event.unitId !== workbook.value.id
+      || !workbenchActive.value || studio.activeWorkbookId !== event.unitId || editComposing.value || !finishEdit()) return
+    try { workbookReviewOpen.value = listWorkbookRevisionRows(studio, event.unitId).length > 0 }
+    catch { workbookReviewOpen.value = false }
+  })
+  const permission = studio.events.addEvent('ContentReadPermissionChanged', ({ unitId }) => {
+    if (unitId === workbook.value.id) workbookReviewPermissionGeneration.value++
+  })
+  onCleanup(() => { listener.dispose(); permission.dispose() })
+}, { immediate: true, flush: 'sync' })
 function locateWorkbookRevision(row: WorkbookRevisionRow) {
   const current = workbookRevisions.value.find(entry => entry.logId === row.logId && entry.revisionId === row.revisionId)
-  if (!current?.canLocate || !current.sheetId || !current.address) return
+  if (!current?.canLocate || !current.sheetId || !current.liveRange) return
   activateSheet(current.sheetId)
   if (activeSheetId.value === current.sheetId) {
-    selectCell(current.address, false, true)
+    selectCell(`${columnName(current.liveRange.startCol)}${current.liveRange.startRow + 1}`, false, true)
     workbookReviewOpen.value = false
   }
 }
@@ -1716,8 +1731,13 @@ function reviewWorkbookRevision(row: WorkbookRevisionRow, action: WorkbookRevisi
     applyWorkbookRevision(candidate, model, entry, action, actor, officeRegion.value)
     assertNativeWorkbookChanges(model, candidate, false, nativeRangeAccess())
     const sameTarget = () => !props.studio && workbookReviewOpen.value && workbenchActive.value && userId.value === actor
-    standaloneProtectionContext.commit(candidate, { current: () => sameTarget() && workbook.value === original, sameTarget })
-    if (action === 'reject' && workbookRevisionTarget(entry)) standaloneFormulas.schedule()
+    const committed = standaloneProtectionContext.commit(candidate, { current: () => sameTarget() && workbook.value === original, sameTarget })
+    if (committed && action === 'reject' && workbook.value.calculationMode !== 'manual') {
+      standaloneFormulas.invalidate(standaloneInputGeneration)
+      void nextTick().then(() => standaloneFormulas.request()).catch(error => {
+        if (sameTarget()) workbookReviewError.value = error instanceof Error ? error.message : '公式计算未能完成。'
+      })
+    }
   } catch (error) { workbookReviewError.value = error instanceof Error ? error.message : '修订裁决失败。' }
 }
 const canCreateRangeProtection = computed(() => {
@@ -4947,7 +4967,10 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (commandId === WORKBOOK_REVISION_COMMANDS.open) {
     if (!workbenchActive.value || editComposing.value || !finishEdit()) return
     const studio = props.studio, unitId = workbook.value.id
-    if (studio && unitId) studio.executeCommandSync(commandId, { unitId })
+    if (studio && unitId) {
+      try { studio.executeCommandSync(commandId, { unitId }) }
+      catch (error) { emit('notify', { type: 'error', message: error instanceof Error ? error.message : '无法打开工作簿修订。' }) }
+    }
     else workbookReviewOpen.value = hasWorkbookReview(workbook.value)
     return
   }

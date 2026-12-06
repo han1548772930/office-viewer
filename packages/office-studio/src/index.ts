@@ -13,7 +13,7 @@ export type { OfficeSignatureCommandInput, OfficeSignatureCommandOptions, Office
 export type { OfficeSignatureArchiveRequest, OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureRevocation, OfficeSignatureTimestampTrust,
   OfficeSignatureValidationReferences, OfficeSignatureValidationTimestamp, OfficeSignatureValidationTimestampKind,
   OfficeSignatureCertificate, OfficeCertificateExtensions, OfficeCertificateCrlDistributionPoint, OfficeSignatureProgress,
-  OfficeSignatureClient, OfficeSignatureRuntimeOptions, OfficeSignatureOutcome } from './features/signatures/office-signature-types.ts'
+  OfficeSignatureClient, OfficeSignatureExternalReference, OfficeSignatureRuntimeOptions, OfficeSignatureOutcome } from './features/signatures/office-signature-types.ts'
 export { OfficeSignatureError } from './features/signatures/office-signature-types.ts'
 export type { OfficeSignedPackageSource, OfficeNativeSignatureInfo } from './features/signatures/office-signature-source.ts'
 export { OfficeComputeClient, type ComputeClientOptions, type ComputeWorkerPort, type ComputeJob, type SubmitComputeOptions } from './compute/client.ts'

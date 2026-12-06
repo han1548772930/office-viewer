@@ -72,6 +72,7 @@ export interface OfficeSignatureReport {
   unsignedParts: string[]
   unsignedRelationships: string[]
   errors: string[]
+  missingExternalReferences?: string[]
   validationReferences?: OfficeSignatureValidationReferences | null
 }
 export type OfficeSignatureRevocation = 'notChecked' | 'good' | 'revoked' | 'unknown'
@@ -107,6 +108,11 @@ export interface OfficeSignatureProgress {
   completed?: number
   total?: number
 }
+export interface OfficeSignatureExternalReference {
+  /** Exact URI written in the signature, matched to bytes supplied by the caller. */
+  uri: string
+  bytes: Uint8Array
+}
 export interface OfficeSignatureRuntimeOptions {
   unitId: string
   baseRevision: number
@@ -120,6 +126,8 @@ export interface OfficeSignatureRuntimeOptions {
   revocationLists?: readonly Uint8Array[]
   /** DER BasicOCSPResponse or OCSPResponse values captured for offline verification. */
   ocspResponses?: readonly Uint8Array[]
+  /** Detached reference payloads for local verification and archive renewal. */
+  externalReferences?: readonly OfficeSignatureExternalReference[]
   /** Explicit RFC 6960 HTTP endpoint for filling missing revocation evidence. */
   ocspResponderUrl?: string
   /** Additional issuer certificates for delegated CRLs. Trust comes from the existing path anchor. */

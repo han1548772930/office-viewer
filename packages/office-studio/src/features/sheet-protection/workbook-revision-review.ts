@@ -2,6 +2,10 @@ import type { CellRange, CellScalar, SpreadsheetSheet, WorkbookModel } from '../
 import { normalizeSheetCellValueType } from '../../domain/sheet-cell-value.ts'
 import { parseCellKey } from '../../services/excelViewAdapter.ts'
 import { nativeFormulaHidden } from './sheet-native-capabilities.ts'
+import { validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
+import { sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
+import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-structure-command.ts'
+import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
 
 export type WorkbookRevisionAction = 'accept' | 'reject'
 export interface WorkbookRevisionCell {
@@ -9,16 +13,26 @@ export interface WorkbookRevisionCell {
   formula?: string
   dataType: string
 }
+export interface WorkbookRevisionAxis {
+  action: 'insertRow' | 'deleteRow' | 'insertCol' | 'deleteCol'
+  start: number
+  end: number
+  currentInterval?: { start: number; end: number } | null
+  removedCells?: Array<{ row: number; column: number; cell: WorkbookRevisionCell }>
+}
 export interface WorkbookRevisionEntry {
   logId: string
   revisionId: number
   nativeSheetId?: number
   address?: string
+  currentAddress?: string | null
   kind: string
   author: string
   dateTime: string
   before?: WorkbookRevisionCell
   after?: WorkbookRevisionCell
+  sheetRename?: { previousName: string; currentName: string }
+  rowColumn?: WorkbookRevisionAxis
   reviewed?: WorkbookRevisionAction
   canReject: boolean
 }
@@ -41,6 +55,7 @@ export interface WorkbookRevisionRow extends WorkbookRevisionEntry {
   sheetName?: string
   canAccept: boolean
   canLocate: boolean
+  liveRange?: CellRange
 }
 export interface WorkbookReviewAccess {
   canView(sheet: SpreadsheetSheet, range?: CellRange): boolean
@@ -56,10 +71,52 @@ export function hasWorkbookReview(workbook: Pick<WorkbookModel, 'metadata'>): bo
 }
 
 export function workbookRevisionTarget(entry: WorkbookRevisionEntry) {
-  const position = entry.kind === 'rcc' && entry.address && /^[A-Z]{1,3}[1-9]\d{0,6}$/i.test(entry.address) ? parseCellKey(entry.address) : undefined
+  const address = entry.currentAddress === undefined ? entry.address : entry.currentAddress
+  const position = entry.kind === 'rcc' && address && /^[A-Z]{1,3}[1-9]\d{0,6}$/i.test(address) ? parseCellKey(address) : undefined
   if (!position || position.row >= 1_048_576 || position.col >= 16_384) return undefined
   const { row, col } = position
   return { row, col, range: { startRow: row, endRow: row, startCol: col, endCol: col } }
+}
+
+export function workbookRevisionAxisEdit(entry: WorkbookRevisionEntry): Extract<SheetAxisEdit, { kind: 'insert' | 'delete' }> | undefined {
+  const change = entry.rowColumn
+  if (entry.kind !== 'rrc' || !change || !['insertRow', 'deleteRow', 'insertCol', 'deleteCol'].includes(change.action)) return undefined
+  const axis = change.action.endsWith('Row') ? 'row' : 'column'
+  if (!Number.isSafeInteger(change.start) || !Number.isSafeInteger(change.end) || change.start < 0 || change.end < change.start || change.end >= sheetAxisMaximum(axis)) return undefined
+  return { axis, kind: change.action.startsWith('insert') ? 'delete' : 'insert', start: change.start, count: change.end - change.start + 1 }
+}
+
+function currentCellRange(sheet: SpreadsheetSheet, range: CellRange): CellRange | undefined {
+  const rows = currentSheetAxisInterval(sheet, 'row', { start: range.startRow, end: range.endRow })
+  const columns = currentSheetAxisInterval(sheet, 'column', { start: range.startCol, end: range.endCol })
+  if (!rows || !columns) return undefined
+  return { startRow: rows.start, endRow: rows.end, startCol: columns.start, endCol: columns.end }
+}
+
+function axisRange(sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>,
+  current: WorkbookRevisionAxis['currentInterval'], location: boolean): CellRange | undefined {
+  const rows = sheet.rowCount ?? sheetAxisMaximum('row'), columns = sheet.columnCount ?? sheetAxisMaximum('column')
+  const limit = edit.axis === 'row' ? rows : columns
+  if (current === null) return undefined
+  const range = currentSheetAxisInterval(sheet, edit.axis, current ?? { start: edit.start, end: edit.start + edit.count - 1 })
+  if (!range || location && range.start >= limit) return undefined
+  const end = location ? Math.min(edit.kind === 'insert' ? range.start : range.end, limit - 1) : Math.max(range.end, range.start + edit.count - 1)
+  return edit.axis === 'row' ? { startRow: range.start, endRow: end, startCol: 0, endCol: columns - 1 }
+    : { startRow: 0, endRow: rows - 1, startCol: range.start, endCol: end }
+}
+
+function canRestoreAxis(entry: WorkbookRevisionEntry, sheet: SpreadsheetSheet, edit: NonNullable<ReturnType<typeof workbookRevisionAxisEdit>>, access: WorkbookReviewAccess): boolean {
+  if (!entry.canReject || sheet.metadata?.officeAxisIdentity || !access.canEdit(sheet, sheetAxisStructureAffectedRange(sheet, edit))) return false
+  const limit = (edit.axis === 'row' ? sheet.rowCount : sheet.columnCount) ?? sheetAxisMaximum(edit.axis)
+  if (edit.kind === 'insert') return edit.start <= limit && edit.start + edit.count <= sheetAxisMaximum(edit.axis)
+  if (edit.count >= limit || edit.start + edit.count > limit) return false
+  const inside = (row: number, col: number) => {
+    const index = edit.axis === 'row' ? row : col
+    return index >= edit.start && index < edit.start + edit.count
+  }
+  return !Object.values(sheet.cells).some(cell => inside(cell.row, cell.col)
+    && (cell.value !== null && cell.value !== undefined || cell.formula || cell.image || cell.richText?.length))
+    && !sheet.cellNotes?.some(note => inside(note.row, note.col)) && !sheet.cellThreads?.some(thread => inside(thread.row, thread.col))
 }
 
 function canRestoreCell(entry: WorkbookRevisionEntry, sheet: SpreadsheetSheet, target: ReturnType<typeof workbookRevisionTarget>): boolean {
@@ -83,17 +140,28 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   for (const entry of source.entries) {
     const sheet = entry.nativeSheetId === undefined ? undefined : sheets.get(bindings.get(entry.nativeSheetId) ?? '')
     const target = workbookRevisionTarget(entry)
-    if (sheet ? !access.canView(sheet, target?.range) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
-    const hideFormula = sheet && target && nativeFormulaHidden(workbook, sheet, target.row, target.col)
+    const axis = workbookRevisionAxisEdit(entry)
+    const cellRange = sheet && target ? currentCellRange(sheet, target.range) : undefined
+    const scope = cellRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, false) : undefined)
+    const liveRange = cellRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, true) : undefined)
+    if (sheet ? !access.canView(sheet, scope) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
+    const hideFormula = sheet && (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol) : !!entry.before?.formula || !!entry.after?.formula)
     const redact = (cell?: WorkbookRevisionCell) => cell && hideFormula && cell.formula
-      ? { value: cell.value, dataType: cell.dataType } : cell
+      ? { value: cell.value, dataType: cell.dataType } : cell && { ...cell }
     const decision = decisions.get(entry.revisionId)
     const reviewed = (decision?.logId === entry.logId ? decision.action : undefined) ?? entry.reviewed
-    const canAccept = !locked && !reviewed && !!sheet && access.canEdit(sheet, target?.range)
+    const canAccept = !locked && !reviewed && !!sheet && access.canEdit(sheet, scope)
+    const rename = entry.sheetRename
+    const canRestoreName = entry.canReject && !!sheet && !!rename && sheet.name === rename.currentName
+      && workbook.nativeProtection?.flags.structure !== true && validateSheetName(rename.previousName, workbook.sheets, sheet.id).valid
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
-      sheetId: sheet?.id, sheetName: sheet?.name, reviewed, canAccept,
-      canLocate: !!sheet && sheet.visible !== false && !!target,
-      canReject: canAccept && !hideFormula && !!sheet && canRestoreCell(entry, sheet, target) })
+      sheetRename: rename && { ...rename },
+      rowColumn: entry.rowColumn && { ...entry.rowColumn,
+        currentInterval: entry.rowColumn.currentInterval && { ...entry.rowColumn.currentInterval },
+        removedCells: entry.rowColumn.removedCells?.map(value => ({ ...value, cell: { ...value.cell } })) },
+      sheetId: sheet?.id, sheetName: sheet?.name, reviewed, canAccept, liveRange,
+      canLocate: !!sheet && sheet.visible !== false && !!liveRange,
+      canReject: canAccept && !!sheet && (canRestoreName || (axis ? canRestoreAxis(entry, sheet, axis, access) : !hideFormula && canRestoreCell(entry, sheet, target))) })
   }
   return rows.reverse()
 }

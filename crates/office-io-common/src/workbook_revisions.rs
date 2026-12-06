@@ -8,7 +8,12 @@ use crate::conditional_format_xml::{self as xml, Element};
 
 #[path = "workbook_revision_review.rs"]
 mod review;
-pub use review::{Decision, DecisionAction, RevisionCell, RevisionEntry};
+pub use review::{
+    Decision, DecisionAction, RevisionAxisAction, RevisionAxisChange, RevisionAxisInterval,
+    RevisionCell, RevisionEntry, RevisionRestoredCell, SheetRename,
+};
+#[path = "workbook_revision_resources.rs"]
+mod resources;
 
 // The ONLYOFFICE cell SDK package registry identifies the workbook's implicit
 // revisionHeaders and usernames relationships and the header's revisionLog.
@@ -77,6 +82,12 @@ pub struct WorkbookRevisions {
     pub entries: Vec<RevisionEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub styles_xml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_strings_xml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_xml: Option<String>,
 }
 
 impl WorkbookRevisions {
@@ -94,6 +105,9 @@ impl WorkbookRevisions {
             users,
             entries: Vec::new(),
             decisions: Vec::new(),
+            styles_xml: None,
+            shared_strings_xml: None,
+            theme_xml: None,
         }
     }
 
@@ -118,6 +132,13 @@ impl WorkbookRevisions {
             }
         }
         let mut keys = BTreeSet::new();
+        if [&self.styles_xml, &self.shared_strings_xml, &self.theme_xml]
+            .into_iter()
+            .flatten()
+            .any(|part| part.len() > MAX_PART_BYTES)
+        {
+            return Err("XLSX revision resource part exceeds the package budget".into());
+        }
         let mut ids = BTreeSet::new();
         for binding in &self.sheets {
             if binding.sheet_key.trim().is_empty()
@@ -174,7 +195,9 @@ impl WorkbookRevisions {
 }
 
 fn log_reference(header: &Element) -> Option<&str> {
-    header.attribute_ns(REL_NS, "id").or_else(|| header.attribute_ns(STRICT_REL_NS, "id"))
+    header
+        .attribute_ns(REL_NS, "id")
+        .or_else(|| header.attribute_ns(STRICT_REL_NS, "id"))
 }
 
 fn sheet_node(node: &Element, name: &str) -> bool {

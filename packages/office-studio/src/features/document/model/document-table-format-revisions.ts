@@ -4,7 +4,7 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import { documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost } from './document-block-host'
 import { documentId, findDocumentBlock, tableForBlock, type DocumentTableCellStyle, type DocumentTableRow, type DocumentTableStyle } from './document-model'
 import { documentTableGrid, documentTableWholeRange, type DocumentTableCellRange } from './document-table-grid'
-import { documentTableRowProperties } from './document-table-row-structure'
+import { documentTableRowProperties } from './document-table-style'
 import type { DocumentRevisionActor } from './document-revisions'
 
 export type DocumentTableFormatTarget = { tableId: string } & (
@@ -24,12 +24,12 @@ interface DocumentTableFormatIdentity {
   sourceAuthorId?: string
   date?: string
 }
-export type DocumentTableFormatRevision = DocumentTableFormatIdentity & { tableId: string } & (
+export type DocumentTableFormatSnapshot =
   | { scope?: 'table'; before: DocumentTableStyle }
   | { scope: 'grid'; before: DocumentTableGridFormat }
   | { scope: 'row'; rowId: string; before: DocumentTableRowFormat }
   | { scope: 'cell'; rowId: string; cellId: string; before: DocumentTableCellStyle }
-)
+export type DocumentTableFormatRevision = DocumentTableFormatIdentity & { tableId: string } & DocumentTableFormatSnapshot
 
 function tableOwner(model: DocumentModel, tableId: string) {
   for (const { host, blocks } of [{ host: documentEditingBlockHost(model), blocks: model.blocks }, ...documentStoredBlockHosts(model)]) {
@@ -105,7 +105,11 @@ export function documentTableFormatSnapshot(style: DocumentTableStyle | undefine
 }
 
 export function documentTableCellFormatSnapshot(style: DocumentTableCellStyle): DocumentTableCellStyle {
-  return cloneModel(Object.fromEntries(cellFields.flatMap(key => style[key] === undefined ? [] : [[key, style[key]]])))
+  return cloneModel(cellFormat(style))
+}
+
+function cellFormat(style: DocumentTableCellStyle): DocumentTableCellStyle {
+  return Object.fromEntries(cellFields.flatMap(key => style[key] === undefined ? [] : [[key, style[key]]]))
 }
 
 export function documentTableRowFormatSnapshot(table: NonNullable<ReturnType<typeof tableOwner>>['table'], index: number): DocumentTableRowFormat {
@@ -175,7 +179,7 @@ export function reconcileTrackedDocumentTableFormats(before: DocumentModel, afte
     }
     record({ ...identity, before: format(prior.table.style) }, format(current.table.style))
     const gridFormat = (table: typeof prior.table): DocumentTableGridFormat => ({
-      ...(table.columnWidths ? { columnWidths: table.columnWidths } : {}),
+      ...(table.columnWidths?.length ? { columnWidths: table.columnWidths } : {}),
       ...(table.style?.width === undefined ? {} : { width: table.style.width }),
     })
     if (documentTableGrid(prior.table).columnCount === documentTableGrid(current.table).columnCount) {
@@ -190,8 +194,7 @@ export function reconcileTrackedDocumentTableFormats(before: DocumentModel, afte
       const previousCells = new Map(previous.row.cells.map(cell => [cell.id, cell]))
       for (const cell of row.cells) {
         const old = previousCells.get(cell.id)
-        if (old) record({ ...identity, scope: 'cell', rowId: row.id, cellId: cell.id, before: documentTableCellFormatSnapshot(old.style) },
-          documentTableCellFormatSnapshot(cell.style))
+        if (old) record({ ...identity, scope: 'cell', rowId: row.id, cellId: cell.id, before: cellFormat(old.style) }, cellFormat(cell.style))
       }
     }
   }

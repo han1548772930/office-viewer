@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Write};
 
-use office_io_common::opc_signature::{ArchiveEvidence, ArchiveEvidenceKind, TimestampKind};
+use office_io_common::conditional_format_xml;
+use office_io_common::opc_signature::{
+    ArchiveEvidence, ArchiveEvidenceKind, ExternalReferences, TimestampKind, XMLDSIG_NAMESPACE,
+};
 use office_io_common::opc_signature_parts;
 use office_io_common::opc_signature_signing::SignatureCreationOptions;
 use zip::ZipWriter;
@@ -441,6 +444,209 @@ fn distributed_archive_verifies_and_renews_without_modifying_the_detached_part()
     assert!(
         !target.report.integrity_valid && target.validation_timestamps.is_empty(),
         "sidecar cannot be rebound to the other signature"
+    );
+}
+
+#[test]
+fn v122_archive_recreates_explicit_includes_and_authenticates_detached_signed_properties() {
+    const FIXTURE: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/archive-v122.xml");
+    const VALIDATION: &[u8] = include_bytes!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-v122-properties.xml"
+    );
+    const SIGNED: &[u8] = include_bytes!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-v122-signed.xml"
+    );
+    const VALIDATION_PART: &str = "_xmlsignatures/legacy.xml";
+    const SIGNED_PART: &str = "_xmlsignatures/signed.xml";
+    let input = archive_input();
+    let open = || {
+        let mut package =
+            SignaturePackage::read(&input, 4_000_000, 1_000_000).expect("OPC fixture");
+        package.parts.insert(ARCHIVE_PART.into(), FIXTURE.to_vec());
+        package
+            .parts
+            .insert(VALIDATION_PART.into(), VALIDATION.to_vec());
+        package.parts.insert(SIGNED_PART.into(), SIGNED.to_vec());
+        package
+    };
+    let plan = |package: &SignaturePackage| {
+        package
+            .inspect()
+            .expect("signature plans")
+            .into_iter()
+            .find(|plan| plan.report.part_name == ARCHIVE_PART)
+            .expect("target signature in the graph")
+    };
+    let original = open();
+    let verified = plan(&original);
+    assert!(
+        verified.report.integrity_valid,
+        "both the detached subtree and fully signed source bytes match SignedInfo"
+    );
+    assert_eq!(
+        verified.signer_indexes.as_deref(),
+        Some([1].as_slice()),
+        "the detached SigningCertificate selects the actual signer"
+    );
+    let main = std::str::from_utf8(FIXTURE).expect("UTF-8 signature fixture");
+    for (version, expected) in [("v1.2.2", true), ("v1.1.1", false)] {
+        let mut variant = open();
+        let xml = main.replace(
+            "http://uri.etsi.org/01903#SignedProperties",
+            &format!("http://uri.etsi.org/01903/{version}#SignedProperties"),
+        );
+        variant.parts.insert(ARCHIVE_PART.into(), xml.into_bytes());
+        let variant = plan(&variant);
+        assert_eq!(
+            variant.report.integrity_valid, expected,
+            "the typed reference validates against its own namespace"
+        );
+        assert!(
+            variant.validation_timestamps.is_empty(),
+            "modifying SignedInfo changes the archived imprint"
+        );
+    }
+    assert_eq!(
+        verified.report.unsigned_parts,
+        [VALIDATION_PART],
+        "archive evidence does not masquerade as signed author content"
+    );
+    assert_eq!(
+        verified.validation_timestamps.len(),
+        1,
+        "the independent v1.2.2 archive imprint validates"
+    );
+    assert!(
+        verified.validation_timestamp_problems.is_empty(),
+        "the Includes resolve to the original signature and detached properties"
+    );
+    let timestamp = &verified.validation_timestamps[0];
+    assert!(
+        office_io_common::opc_signature_timestamp::inspect_with_certificates(
+            &timestamp.token,
+            office_io_common::opc_signature_timestamp::TimestampInput::Imprint(
+                &timestamp.signed_xml
+            ),
+            Vec::new(),
+            1_000_000,
+        )
+        .is_ok(),
+        "the matching RFC 3161 token has parseable CMS and certificate binding"
+    );
+
+    let source = std::str::from_utf8(VALIDATION).expect("UTF-8 validation fixture");
+    for invalid in [
+        source.replace(r#"referencedData="true""#, r#"referencedData="false""#),
+        source.replace("selected.xml#document-ref", "selected.xml#xades-ref"),
+        source.replace("selected.xml#auxiliary", "unrelated.xml#auxiliary"),
+        source.replace(r##"<x:Include URI="#revocation"/>"##, ""),
+    ] {
+        let mut changed = open();
+        changed
+            .parts
+            .insert(VALIDATION_PART.into(), invalid.into_bytes());
+        let changed = plan(&changed);
+        assert!(
+            changed.report.integrity_valid,
+            "only unsigned timestamp instructions changed"
+        );
+        assert!(
+            changed.validation_timestamps.is_empty()
+                && !changed.validation_timestamp_problems.is_empty(),
+            "an incomplete or redirected Include profile cannot validate"
+        );
+    }
+
+    let mut changed = open();
+    let altered = std::str::from_utf8(SIGNED)
+        .expect("UTF-8 SignedProperties fixture")
+        .replace("selected.xml#v122-fixture", "other.xml#v122-fixture");
+    changed
+        .parts
+        .insert(SIGNED_PART.into(), altered.into_bytes());
+    let changed = plan(&changed);
+    assert!(
+        !changed.report.integrity_valid && changed.validation_timestamps.is_empty(),
+        "a sidecar bound to another signature fails even with unchanged SignedProperties content"
+    );
+}
+
+#[test]
+fn detached_xades_signed_properties_require_the_explicit_file_and_correct_signature_target() {
+    const URI: &str = "https://files.example.invalid/signed-properties.xml";
+    const SIGNATURE: &str =
+        include_str!("../../office-io-common/src/fixtures/office-signatures/archive-v122.xml");
+    const PROPERTIES: &str = include_str!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-v122-signed.xml"
+    );
+    let source = SIGNATURE
+        .replace(
+            "/_xmlsignatures/signed.xml?ContentType=application/xml",
+            URI,
+        )
+        .replace("signed.xml#qualification", &format!("{URI}#qualification"));
+    let mut signature = conditional_format_xml::parse(&source).expect("signature source");
+    let signed_info = signature
+        .children
+        .iter_mut()
+        .find(|child| child.is(XMLDSIG_NAMESPACE, "SignedInfo"))
+        .expect("SignedInfo is present");
+    signed_info.replace_children(
+        |child| {
+            child.is(XMLDSIG_NAMESPACE, "Reference") && child.attribute_ns("", "URI") == Some(URI)
+        },
+        Vec::new(),
+    );
+    let mut package =
+        SignaturePackage::read(&archive_input(), 4_000_000, 1_000_000).expect("OPC fixture");
+    package
+        .parts
+        .insert(ARCHIVE_PART.into(), signature.render().into_bytes());
+    let plan = |external: &ExternalReferences<'_>| {
+        package
+            .inspect_with_external_references(external)
+            .expect("signature inspection remains available")
+            .into_iter()
+            .find(|plan| plan.report.part_name == ARCHIVE_PART)
+            .expect("target signature")
+    };
+    let absent = plan(&ExternalReferences::default());
+    assert!(
+        !absent.report.integrity_valid
+            && absent
+                .report
+                .missing_external_references
+                .contains(&URI.into()),
+        "the hint names the external file independently of its SignedProperties fragment"
+    );
+
+    let bound = PROPERTIES.replace(
+        "selected.xml#v122-fixture",
+        "/_xmlsignatures/selected.xml#v122-fixture",
+    );
+    let supplied =
+        ExternalReferences::new([(URI, bound.as_bytes())]).expect("explicit URI binding");
+    let verified = plan(&supplied);
+    assert!(
+        verified.report.integrity_valid && verified.report.coverage_complete,
+        "the package content and detached SignedProperties digests pass independently"
+    );
+    assert_eq!(
+        verified.signer_indexes.as_deref(),
+        Some([1].as_slice()),
+        "only authenticated detached properties select the actual signer"
+    );
+
+    let redirected = bound.replace(
+        "/_xmlsignatures/selected.xml#",
+        "/_xmlsignatures/other.xml#",
+    );
+    let supplied =
+        ExternalReferences::new([(URI, redirected.as_bytes())]).expect("explicit URI binding");
+    assert!(
+        !plan(&supplied).report.integrity_valid,
+        "the qualifying properties cannot select the signer of another package signature"
     );
 }
 

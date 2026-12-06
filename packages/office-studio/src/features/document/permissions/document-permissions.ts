@@ -276,7 +276,11 @@ export function permissionTargetsForTableRowRevision(model: DocumentModel, chang
   const owner = documentTableRowRevisionOwner(model, change)
   if (!owner) throw new RangeError('表格行修订的宿主已失效。')
   const row = Math.min(owner.row, owner.table.rows.length - 1)
-  const targets = [change.tableId, ...documentTableRowRevisionBlocks(owner.block, row).map(block => block.id)]
+  const grid = documentTableGrid(owner.table)
+  const affected = change.kind === 'insertion' ? grid.rows[row]!.flatMap(entry => entry.cell.blocks)
+    : grid.anchors.filter(entry => change.mergeRestarts?.includes(entry.cell.id)
+      || change.continuations?.some(source => source.ownerCellId === entry.cell.id)).flatMap(entry => documentTableCellBlocks(entry.cell))
+  const targets = [change.tableId, ...new Set([...documentTableRowRevisionBlocks(owner.block, row), ...affected].map(block => block.id))]
     .flatMap(id => permissionTargetsForBlock(model, id))
   if (change.kind === 'deletion') for (const block of documentArchivedTableRowBlocks(change)) targets.push({ scope: 'paragraph', id: block.id })
   return targets

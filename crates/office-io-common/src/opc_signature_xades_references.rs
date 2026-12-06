@@ -396,8 +396,16 @@ pub(crate) fn archive_digest(
     if let Some(token) = &existing {
         if token.property.is(XADES_122, "ArchiveTimeStamp") {
             return include_archive_v122(
-                root, signed_info, signature_value, key_info, group, groups, token, archive,
-                algorithm, &prefixes,
+                root,
+                signed_info,
+                signature_value,
+                key_info,
+                group,
+                groups,
+                token,
+                archive,
+                algorithm,
+                &prefixes,
             );
         }
     }
@@ -533,6 +541,9 @@ fn distributed_targets<'tree>(
     for reference in references {
         if !reference.children.is_empty()
             || !reference.text.trim().is_empty()
+            || reference
+                .attribute_ns(opc_signature_xml::XML_NAMESPACE, "base")
+                .is_some()
             || !matches!(
                 reference.attribute_ns("", "referencedData"),
                 None | Some("false" | "0")
@@ -544,21 +555,12 @@ fn distributed_targets<'tree>(
             .attribute_ns("", "URI")
             .ok_or_else(bad_reference)?;
         let (path, id) = distributed::bare_pointer(uri)?;
-        let target_part = if path.is_empty() {
-            None
-        } else {
-            let resolved = distributed::opc_part(owner.part, path)?;
-            if resolved == owner.part {
-                return Err(bad_reference());
-            }
-            Some(resolved)
-        };
         let mut matching = None;
         for group in groups
             .iter()
             .filter(|group| std::ptr::eq(owner.object, group.object))
         {
-            if target_part.as_deref().unwrap_or(owner.part) != group.part {
+            if !owner.document.resolves(path, group.document) {
                 continue;
             }
             if !path.is_empty() {
@@ -612,27 +614,49 @@ fn include_archive_v122(
     algorithm: &str,
     prefixes: &BTreeSet<String>,
 ) -> Result<ArchiveDigest, String> {
-    let entries = token.property.children.iter()
-        .take_while(|node| node.is(XADES_122, "Include")).collect::<Vec<_>>();
+    let entries = token
+        .property
+        .children
+        .iter()
+        .take_while(|node| node.is(XADES_122, "Include"))
+        .collect::<Vec<_>>();
     if entries.len() > 1024 {
         return Err("SIGNATURE_TIMESTAMP_BUDGET: too many v1.2.2 archive targets".into());
     }
-    if entries.is_empty() || token.property.children[entries.len()..].iter().any(|node| {
-        !node.is(XMLDSIG_NAMESPACE, "CanonicalizationMethod") && !node.is(XADES_122, "EncapsulatedTimeStamp")
-    }) {
+    if entries.is_empty()
+        || token.property.children[entries.len()..].iter().any(|node| {
+            !node.is(XMLDSIG_NAMESPACE, "CanonicalizationMethod")
+                && !node.is(XADES_122, "EncapsulatedTimeStamp")
+        })
+    {
         return Err(bad_reference());
     }
-    let signed_references = signed_info.children.iter()
-        .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference")).collect::<Vec<_>>();
+    let signed_references = signed_info
+        .children
+        .iter()
+        .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference"))
+        .collect::<Vec<_>>();
     let signature_nodes = [Some(signed_info), Some(signature_value), key_info]
-        .into_iter().flatten().collect::<Vec<_>>();
-    let objects = root.children.iter().filter(|node| node.is(XMLDSIG_NAMESPACE, "Object")
-        && !archive.directly_references(signed_info, node)).collect::<Vec<_>>();
-    if group.reference_path.is_none() && objects.iter().any(|node| std::ptr::eq(*node, group.object)) {
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let objects = root
+        .children
+        .iter()
+        .filter(|node| {
+            node.is(XMLDSIG_NAMESPACE, "Object") && !archive.directly_references(signed_info, node)
+        })
+        .collect::<Vec<_>>();
+    if group.reference_path.is_none()
+        && objects.iter().any(|node| std::ptr::eq(*node, group.object))
+    {
         return Err("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: an untransformed archive cannot cover its own XML object".into());
     }
     let unsigned_start = signed_references.len() + signature_nodes.len();
-    let unsigned_end = entries.len().checked_sub(objects.len()).filter(|&end| end >= unsigned_start)
+    let unsigned_end = entries
+        .len()
+        .checked_sub(objects.len())
+        .filter(|&end| end >= unsigned_start)
         .ok_or_else(bad_reference)?;
     if signed_references.is_empty() {
         return Err(bad_reference());
@@ -640,16 +664,33 @@ fn include_archive_v122(
     let eligible = |node: &Element| {
         node.namespace == XADES_122 && v122_unsigned_position(&node.name).is_some()
     };
-    let local = group.signatures.children.iter().take_while(|node| !std::ptr::eq(*node, token.property))
-        .filter(|node| eligible(node)).collect::<Vec<_>>();
+    let local = group
+        .signatures
+        .children
+        .iter()
+        .take_while(|node| !std::ptr::eq(*node, token.property))
+        .filter(|node| eligible(node))
+        .collect::<Vec<_>>();
     let properties = distributed_targets(
-        &entries[unsigned_start..unsigned_end], group, groups, &local, eligible, Some(token.property),
+        &entries[unsigned_start..unsigned_end],
+        group,
+        groups,
+        &local,
+        eligible,
+        Some(token.property),
     )?;
     if !properties.windows(2).all(|pair| {
         v122_unsigned_position(&pair[0].0.name) <= v122_unsigned_position(&pair[1].0.name)
-    }) || !["CertificateValues", "RevocationValues"].iter().all(|name| {
-        properties.iter().filter(|(node, _)| node.is(XADES_122, name)).count() == 1
-    }) {
+    }) || !["CertificateValues", "RevocationValues"]
+        .iter()
+        .all(|name| {
+            properties
+                .iter()
+                .filter(|(node, _)| node.is(XADES_122, name))
+                .count()
+                == 1
+        })
+    {
         return Err(bad_reference());
     }
     let preceding_stamps = stamp_locations(groups, properties.iter().map(|(node, _)| *node));
@@ -662,34 +703,51 @@ fn include_archive_v122(
             if distributed::element_id(reference) != Some(id) {
                 return Err(bad_reference());
             }
-            let data = archive.archive_reference_bytes(reference, algorithm, prefixes, remaining)?;
-            remaining = remaining.checked_sub(data.len()).ok_or_else(bad_reference)?;
+            let data =
+                archive.archive_reference_bytes(reference, algorithm, prefixes, remaining)?;
+            remaining = remaining
+                .checked_sub(data.len())
+                .ok_or_else(bad_reference)?;
             write(&data);
         }
-        for (node, entry) in signature_nodes.iter().zip(&entries[signed_references.len()..unsigned_start])
-            .chain(objects.iter().zip(&entries[unsigned_end..]))
+        for (node, entry) in signature_nodes
+            .iter()
+            .zip(&entries[signed_references.len()..unsigned_start])
         {
             let id = include_signature_fragment(entry, group, archive, false)?;
             let bytes = archive.canonical_target(id, node, node_algorithm, prefixes)?;
-            remaining = remaining.checked_sub(bytes.len()).ok_or_else(bad_reference)?;
-            // ds:Object inputs follow the explicit unsigned inputs.
-            if !node.is(XMLDSIG_NAMESPACE, "Object") {
-                write(&bytes);
-            }
+            remaining = remaining
+                .checked_sub(bytes.len())
+                .ok_or_else(bad_reference)?;
+            write(&bytes);
         }
         for (node, context) in properties {
-            let bytes = opc_signature_xml::canonicalize_element(node, context, node_algorithm, prefixes, remaining)?;
-            remaining = remaining.checked_sub(bytes.len()).ok_or_else(bad_reference)?;
+            let bytes = opc_signature_xml::canonicalize_element(
+                node,
+                context,
+                node_algorithm,
+                prefixes,
+                remaining,
+            )?;
+            remaining = remaining
+                .checked_sub(bytes.len())
+                .ok_or_else(bad_reference)?;
             write(&bytes);
         }
         for (node, entry) in objects.iter().zip(&entries[unsigned_end..]) {
             let id = include_signature_fragment(entry, group, archive, false)?;
             let bytes = archive.canonical_target(id, node, node_algorithm, prefixes)?;
+            remaining = remaining
+                .checked_sub(bytes.len())
+                .ok_or_else(bad_reference)?;
             write(&bytes);
         }
         Ok(())
     })?;
-    Ok(ArchiveDigest { bytes, preceding_stamps })
+    Ok(ArchiveDigest {
+        bytes,
+        preceding_stamps,
+    })
 }
 
 fn include_signature_fragment<'data>(
@@ -698,25 +756,35 @@ fn include_signature_fragment<'data>(
     archive: &ArchiveReferences<'_>,
     referenced_data: bool,
 ) -> Result<&'data str, String> {
-    if !entry.children.is_empty() || !entry.text.trim().is_empty()
+    if !entry.children.is_empty()
+        || !entry.text.trim().is_empty()
+        || entry
+            .attribute_ns(opc_signature_xml::XML_NAMESPACE, "base")
+            .is_some()
         || if referenced_data {
             !matches!(entry.attribute_ns("", "referencedData"), Some("true" | "1"))
         } else {
-            !matches!(entry.attribute_ns("", "referencedData"), None | Some("false" | "0"))
+            !matches!(
+                entry.attribute_ns("", "referencedData"),
+                None | Some("false" | "0")
+            )
         }
     {
         return Err(bad_reference());
     }
     let uri = entry.attribute_ns("", "URI").ok_or_else(bad_reference)?;
     let (path, id) = distributed::bare_pointer(uri)?;
-    if group.part == archive.signature_part() {
+    let signature_document = distributed::PropertyDocument::Package(archive.signature_part());
+    if group.document == signature_document {
         if !path.is_empty() {
             return Err(bad_reference());
         }
     } else {
-        let declared = group.properties.attribute_ns("", "Target")
+        let declared = group
+            .properties
+            .attribute_ns("", "Target")
             .and_then(|target| target.split_once('#').map(|(path, _)| path));
-        if declared != Some(path) || distributed::opc_part(group.part, path)? != archive.signature_part() {
+        if declared != Some(path) || !group.document.resolves(path, signature_document) {
             return Err(bad_reference());
         }
     }
@@ -725,10 +793,20 @@ fn include_signature_fragment<'data>(
 
 fn v122_unsigned_position(name: &str) -> Option<usize> {
     [
-        "SignatureTimeStamp", "CounterSignature", "CompleteCertificateRefs", "CompleteRevocationRefs",
-        "AttributeCertificateRefs", "AttributeRevocationRefs", "CertificateValues", "RevocationValues",
-        "SigAndRefsTimeStamp", "RefsOnlyTimeStamp", "ArchiveTimeStamp",
-    ].iter().position(|entry| *entry == name)
+        "SignatureTimeStamp",
+        "CounterSignature",
+        "CompleteCertificateRefs",
+        "CompleteRevocationRefs",
+        "AttributeCertificateRefs",
+        "AttributeRevocationRefs",
+        "CertificateValues",
+        "RevocationValues",
+        "SigAndRefsTimeStamp",
+        "RefsOnlyTimeStamp",
+        "ArchiveTimeStamp",
+    ]
+    .iter()
+    .position(|entry| *entry == name)
 }
 
 /// Reconstruct ETSI TS 101 903 v1.1.1 section 7.7 HashDataInfo in wire order.

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { bindImportedWorkbookRevisions } from '../src/parser/workbook-revisions-source.ts'
+import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
+import { applyWorkbookRevision } from '../src/api/workbook-revision-commands.ts'
+import { workbookReviewRows } from '../src/features/sheet-protection/workbook-revision-review.ts'
+import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
 
 test('native revision bindings use model sheet identity, independent of tab order', () => {
   const source = {
@@ -22,4 +27,92 @@ test('native revision bindings use model sheet identity, independent of tab orde
   ])
   assert.deepEqual(bound.logs, source.logs)
   assert.equal(source.sheets[0].sheetKey, 'First')
+})
+
+test('a rejection restores typed content and records the decision on the same detached candidate', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  sheet.cells['0:0'] = createCell(0, 0, 13)
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }],
+    entries: [{ logId: 'session', revisionId: 1, nativeSheetId: 4, address: 'A1', kind: 'rcc',
+      before: { value: '=literal', dataType: 'string' }, after: { value: 13, dataType: 'number' },
+      author: 'Other', dateTime: '2025-02-01T11:30:00Z', canReject: true }],
+  } }
+  const read = { canView: () => true, canEdit: () => true }
+  const [entry] = workbookReviewRows(workbook, read)
+  assert.equal(entry.canReject, true)
+  assert.deepEqual(workbookReviewRows(workbook, { ...read, canView: () => false }), [])
+  const candidate = cloneModel(workbook)
+  applyWorkbookRevision(candidate, workbook, entry, 'reject', 'Reviewer', 'zh-CN')
+  assert.equal(candidate.sheets[0].cells['0:0'].value, '=literal')
+  assert.equal(candidate.sheets[0].cells['0:0'].formula, null)
+  assert.equal(workbook.sheets[0].cells['0:0'].value, 13)
+  assert.equal(workbookReviewRows(candidate, read)[0].reviewed, 'reject')
+  workbook.nativeProtection = { version: 1, flags: { revisions: true } }
+  assert.equal(workbookReviewRows(workbook, read)[0].canAccept, false)
+  assert.equal(workbookReviewRows(workbook, read)[0].canReject, false)
+  delete workbook.nativeProtection
+  sheet.cells['0:0'].value = 14
+  assert.equal(workbookReviewRows(workbook, read)[0].canReject, false)
+})
+
+test('rejecting a sheet rename restores the earlier name and rebases dependent formulas', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  sheet.name = 'Renamed'
+  const consumer = { ...cloneModel(sheet), id: 'consumer', name: 'Consumer' }
+  consumer.cells['0:0'] = { ...createCell(0, 0, null), formula: '=Renamed!A1' }
+  workbook.sheets.push(consumer)
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 37 }],
+    entries: [{ logId: 'session', revisionId: 7, nativeSheetId: 37, kind: 'rsnm',
+      sheetRename: { previousName: 'Before', currentName: 'Renamed' }, author: 'Other',
+      dateTime: '2025-02-01T11:30:00Z', canReject: true }],
+  } }
+  const access = { canView: () => true, canEdit: () => true }
+  const [entry] = workbookReviewRows(workbook, access)
+  assert.equal(entry.canReject, true)
+  const candidate = cloneModel(workbook)
+  applyWorkbookRevision(candidate, workbook, entry, 'reject', 'Reviewer', 'zh-CN')
+  assert.equal(candidate.sheets[0].name, 'Before')
+  assert.match(candidate.sheets[1].cells['0:0'].formula, /^='?Before'?!A1$/)
+  assert.equal(workbookReviewRows(candidate, access)[0].reviewed, 'reject')
+  workbook.nativeProtection = { version: 1, flags: { structure: true } }
+  assert.equal(workbookReviewRows(workbook, access)[0].canReject, false)
+})
+
+test('structural review restores deleted rows and relocates older cell references', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  sheet.cells['2:2'] = createCell(2, 2, 9)
+  const row = revision => ({ logId: 'latest', nativeSheetId: 4, author: 'Other', dateTime: '', canReject: true, ...revision })
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }], entries: [
+    row({ revisionId: 1, kind: 'rcc', address: 'C4', currentAddress: 'C3', before: { value: 3, dataType: 'number' }, after: { value: 9, dataType: 'number' } }),
+    row({ revisionId: 2, kind: 'rrc', address: 'A2:XFD2', rowColumn: { action: 'deleteRow', start: 1, end: 1,
+      currentInterval: { start: 1, end: 1 }, removedCells: [{ row: 1, column: 0, cell: { value: 'old row', dataType: 'string' } }] } }),
+  ] } }
+  const read = { canView: () => true, canEdit: () => true }
+  const [deletion, cell] = workbookReviewRows(workbook, read)
+  assert.equal(cell.liveRange.startRow, 2)
+  assert.equal(deletion.canReject, true)
+  const shifted = planWorkbookAxisStructureCommand(workbook, sheet.id, [{ axis: 'row', kind: 'insert', start: 0, count: 1 }]).workbook
+  assert.equal(workbookReviewRows(shifted, read)[1].liveRange.startRow, 3)
+  const candidate = cloneModel(workbook)
+  applyWorkbookRevision(candidate, workbook, deletion, 'reject', 'Reviewer', 'zh-CN')
+  assert.equal(candidate.sheets[0].cells['1:0'].value, 'old row')
+  assert.equal(candidate.sheets[0].cells['3:2'].value, 9)
+  assert.equal(workbookReviewRows(candidate, read)[0].reviewed, 'reject')
+  assert.equal(workbook.sheets[0].cells['2:2'].value, 9)
+})
+
+test('rejection refuses to remove later content or change a protected range', () => {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }], entries: [
+    { logId: 'latest', revisionId: 2, kind: 'rrc', nativeSheetId: 4, address: 'B1:B1048576', author: 'Other', dateTime: '',
+      rowColumn: { action: 'insertCol', start: 1, end: 1 }, canReject: true },
+  ] } }
+  const read = { canView: () => true, canEdit: () => true }
+  assert.equal(workbookReviewRows(workbook, read)[0].canReject, true)
+  sheet.cells['12:1'] = createCell(12, 1, 'later edit')
+  assert.equal(workbookReviewRows(workbook, read)[0].canReject, false)
+  delete sheet.cells['12:1']
+  const [entry] = workbookReviewRows(workbook, { ...read, canEdit: (_sheet, range) => range.endCol === 1 })
+  assert.equal(entry.canAccept, true)
+  assert.equal(entry.canReject, false)
 })

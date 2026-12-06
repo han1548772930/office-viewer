@@ -2790,7 +2790,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let renamed_sheets = sheet_names_projection::prepare(&mut snapshot)?;
     let mut workbook: WorkbookInput = serde_json::from_value(snapshot)
         .map_err(|error| ExportError::invalid(format!("workbook JSON is invalid: {error}")))?;
-    let native_revisions = revisions::take_source(&mut workbook)?;
+    let mut native_revisions = revisions::take_source(&mut workbook)?;
     validate_rich_font_scripts(&workbook)?;
     cell_notes::validate(&workbook)?;
     for sheet in &mut workbook.sheets {
@@ -2891,7 +2891,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 conditional_source::theme_for_workbook(&workbook)?,
             )?,
         )?,
-    )?;
+    )?.or_else(|| native_revisions.as_ref().and_then(|source| source.theme_xml.clone()));
     let mut warnings = Vec::new();
     if renamed_sheets {
         warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names"));
@@ -2947,6 +2947,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
     let native_sheet_ids = native_revisions.as_ref()
         .map(|source| revisions::sheet_ids(source, &workbook)).transpose()?.unwrap_or_default();
+    if let Some(source) = &mut native_revisions {
+        source.apply_review_decisions(&native_sheet_ids).map_err(ExportError::invalid_snapshot)?;
+    }
     let sheet_ids = workbook
         .sheets
         .iter()
@@ -3489,13 +3492,16 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         sparkline::selected_indexed_colors(&workbook)?,
         &mut warnings,
     )?;
+    let styles = table_theme::append_catalog(&workbook, sparkline::append_indexed_colors(styles, palette)?)?;
+    let styles = if let Some(source) = &mut native_revisions {
+        source.project_resources(styles).map_err(ExportError::invalid_snapshot)?
+    } else {
+        styles
+    };
     package.add_xml(
         "xl/styles.xml",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml",
-        table_theme::append_catalog(
-            &workbook,
-            sparkline::append_indexed_colors(styles, palette)?,
-        )?,
+        styles,
     )?;
     cell_threads::write_people(cell_threads::collect_people(&workbook)?, package)?;
     if let Some(links) = &workbook.external_links {
@@ -3574,8 +3580,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
         workbook_xml(&workbook, &native_sheet_ids)?,
     )?;
-    if let Some(mut source) = native_revisions {
-        source.apply_review_decisions(&native_sheet_ids).map_err(ExportError::invalid_snapshot)?;
+    if let Some(source) = native_revisions {
         revisions::write(source, package)?;
     }
     package.add_xml(

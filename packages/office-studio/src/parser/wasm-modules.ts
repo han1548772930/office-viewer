@@ -56,7 +56,8 @@ export interface WriterWasmModule {
   writer_formats(): unknown
   write_office_utf8(kind: string, data: Uint8Array, context: WasmTaskControl, options: OfficeWriterOptions): Promise<WriterWasmResult>
   create_pdf_writer_utf8(context: WasmTaskControl, title: Uint8Array): PdfWriterWasmOwner
-  inspect_package_signatures(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  inspect_package_signatures_with_references(bytes: Uint8Array, context: WasmTaskControl,
+    referenceUris?: readonly string[], referenceBytes?: readonly Uint8Array[]): Promise<SignatureWasmInspection>
   inspect_signature_certificates(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
   inspect_signature_crl(bytes: Uint8Array, context: WasmTaskControl, serials: readonly string[]): Promise<SignatureWasmInspection>
   inspect_signature_ocsp(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
@@ -67,9 +68,9 @@ export interface WriterWasmModule {
   decode_signature_pkcs12(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPkcs12>
   prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
     options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string; timestamped?: boolean }): Promise<SignatureWasmPreparation>
-  prepare_package_archive_timestamp(bytes: Uint8Array, nonce: Uint8Array, context: WasmTaskControl,
+  prepare_package_archive_timestamp_with_references(bytes: Uint8Array, nonce: Uint8Array, context: WasmTaskControl,
     options: { partName: string; evidence?: readonly SignatureWasmArchiveEvidence[] },
-    sources?: readonly Uint8Array[]): Promise<SignatureWasmArchivePreparation>
+    sources?: readonly Uint8Array[], referenceUris?: readonly string[], referenceBytes?: readonly Uint8Array[]): Promise<SignatureWasmArchivePreparation>
   remove_package_signatures(bytes: Uint8Array, context: WasmTaskControl, options: { partNames: string[] | null }): Promise<WriterWasmResult>
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
@@ -83,11 +84,11 @@ export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
   return isWasmRecord(value) && typeof value.default === 'function'
     && typeof value.writer_protocol_version === 'function' && typeof value.writer_formats === 'function' && typeof value.write_office_utf8 === 'function'
     && typeof value.create_pdf_writer_utf8 === 'function'
-    && typeof value.inspect_package_signatures === 'function' && typeof value.inspect_signature_certificates === 'function'
+    && typeof value.inspect_package_signatures_with_references === 'function' && typeof value.inspect_signature_certificates === 'function'
     && typeof value.inspect_signature_crl === 'function' && typeof value.inspect_signature_timestamp === 'function'
     && typeof value.inspect_signature_ocsp === 'function' && typeof value.create_signature_ocsp_query === 'function'
     && typeof value.prepare_package_signature === 'function' && typeof value.remove_package_signatures === 'function'
-    && typeof value.prepare_package_archive_timestamp === 'function'
+    && typeof value.prepare_package_archive_timestamp_with_references === 'function'
     && typeof value.decode_signature_private_key === 'function'
     && typeof value.decode_signature_pkcs12 === 'function'
 }

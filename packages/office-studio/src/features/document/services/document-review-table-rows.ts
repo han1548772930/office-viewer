@@ -1,10 +1,10 @@
 import type { DocumentModel } from '../../../domain/model'
 import { executeDocumentTableCommand } from '../commands/table-commands'
-import { runText } from '../model/document-model'
+import { findDocumentBlock, runText } from '../model/document-model'
 import { documentTableGrid } from '../model/document-table-grid'
 import { createDocumentTableViewSelection } from '../model/document-table-selection'
 import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner, restoreDocumentArchivedTableRow,
-  supportsDocumentTableRowRevision, validateDocumentArchivedTableRow,
+  supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow,
   type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { assertDocumentPermission, permissionTargetsForTableRowRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from './document-block-host'
@@ -31,7 +31,7 @@ export function assertDocumentTableRowReviewAllowed(model: DocumentModel, change
   if (decision === 'reject') {
     const location = documentTableRowReviewLocation(model, change)
     if (change.kind === 'deletion') validateDocumentArchivedTableRow(location.table, location.row, change)
-    else if (!supportsDocumentTableRowRevision(location.block, location.row)) throw new RangeError('此修订行含有当前无法完整移除的内容或跨行合并。')
+    else if (!supportsDocumentTableRowInsertionRevision(location.block, location.row)) throw new RangeError('此修订行缺少可完整处理的内容。')
     assertDocumentTextSelectionEditable(location.scoped, location.selection)
   }
 }
@@ -60,11 +60,13 @@ export function rejectDocumentTableRowRevisions(model: DocumentModel, rows: read
   for (const change of rows) {
     if (change.kind !== 'insertion' || !ids.has(change.id)) continue
     const { scoped, selection, blocks, host, block, table, row } = documentTableRowReviewLocation(model, change)
-    if (!supportsDocumentTableRowRevision(block, row)) throw new RangeError('表格行修订缺少可保留的相邻网格。')
+    if (!supportsDocumentTableRowInsertionRevision(block, row)) throw new RangeError('表格行修订缺少可保留的相邻网格。')
     const nextId = table.rows[row + 1]?.id ?? null
-    executeDocumentTableCommand(scoped, selection, { id: 'doc.command.table-delete-rows' }, permission)
+    const grid = documentTableGrid(table)
+    executeDocumentTableCommand(scoped, selection, { id: 'doc.command.table-delete-rows', tableId: change.tableId,
+      range: { startRow: row, endRow: row, startColumn: 0, endColumn: grid.columnCount - 1 } }, permission)
     if (host) applyDocumentBlockHostModel(model, host, scoped, { stored: true })
-    for (const block of blocks) removedBlockIds.push(block.id)
+    for (const block of blocks) if (!findDocumentBlock(scoped, block.id)) removedBlockIds.push(block.id)
     pending = pending.filter(other => other.id !== change.id).map(other =>
       other.kind === 'deletion' && other.tableId === change.tableId && other.beforeRowId === change.rowId
         ? { ...other, beforeRowId: nextId } : other)
@@ -79,7 +81,10 @@ export function markDocumentTableRowRevisions(model: DocumentModel, rows: readon
     if (change.kind === 'deletion') {
       const { scoped, table, row, host, blocks } = documentTableRowReviewLocation(model, change)
       restoreDocumentArchivedTableRow(table, row, change)
-      for (const block of blocks) block.runs = block.runs.map(run => ({ ...run, strike: true }))
+      for (const { id } of blocks) {
+        const block = findDocumentBlock(scoped, id)
+        if (block) block.runs = block.runs.map(run => ({ ...run, strike: true }))
+      }
       if (host) applyDocumentBlockHostModel(model, host, scoped, { stored: true })
       continue
     }

@@ -165,8 +165,49 @@ pub(super) fn merge(author: &Value, value: &Value) -> Result<Projection, ExportE
     let current_root = chart_index(&current.package, &current.graphic)?;
     let old_xml = chart_xml(&original.parts[root])?;
     let before_xml = chart_xml(&before.package.parts[before_root])?;
-    let mut generated = xml::parse(&chart_xml(&current.package.parts[current_root])?)
+    let current_xml = chart_xml(&current.package.parts[current_root])?;
+    let mut generated = xml::parse(&current_xml).map_err(ExportError::invalid)?;
+    let data_equivalent = |left: &Element, right: &Element| {
+        let references = |root: &Element| {
+            root.descendants("errBars")
+                .into_iter()
+                .flat_map(|error| error.children.into_iter())
+                .filter(|node| {
+                    ["plus", "minus"]
+                        .iter()
+                        .any(|name| node.is(super::CHART_NS, name))
+                })
+                .map(|node| node.fingerprint())
+                .collect::<Vec<_>>()
+        };
+        references(left) == references(right)
+    };
+    if baseline.get("data") == author.get("data")
+        && chart_native_merge::data_equivalent(&before_xml, &current_xml)
+            .map_err(ExportError::invalid)?
+        && data_equivalent(
+            &xml::parse(&before_xml).map_err(ExportError::invalid)?,
+            &generated,
+        )
+    {
+        let merged = chart_native_merge::merge(
+            &old_xml,
+            &before_xml,
+            &current_xml,
+            chart_native_merge::MergeOptions {
+                refresh_data: false,
+                replace_external_data: false,
+            },
+        )
         .map_err(ExportError::invalid)?;
+        if merged.changed {
+            original.parts[root].data_base64 =
+                document_custom_xml::encode_resource(merged.xml.as_bytes());
+        }
+        current.graphic = source.graphic;
+        current.package = original;
+        return Ok(current);
+    }
 
     let mut relationship_id = "rIdOfficeEditedChartData".to_owned();
     let mut suffix = 0usize;

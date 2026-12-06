@@ -31,7 +31,7 @@ async function fixture(t) {
   const candidate = await source(candidateBytes)
   baseline.nativeSignature = original
   let canonicalModel
-  const state = { allowManage: true, archiveCalls: 0, beforeReply: async () => {}, trustArchive: true, useOriginal: false }
+  const state = { allowManage: true, archiveCalls: 0, beforeReply: async () => {}, trustArchive: true, useOriginal: false, externalReferences: undefined }
   const report = (part, archived) => ({ partName: part, signatureId: part, signingTime: null, purpose: null, signatureAlgorithm: null,
     status: 'valid', cryptographicValid: true, certificateValid: true, trust: 'trusted', timestampTrust: 'trusted',
     trustedTimestamp: initialTime, timestampAuthority: 'Fixture TSA', validationTimestamps: archived ? [
@@ -47,6 +47,7 @@ async function fixture(t) {
         assert.deepEqual(input, request)
         const context = createWasmTaskControl('officeSignature', 'archive', options.unitId, options.baseRevision, options.budget)
         await state.beforeReply()
+        state.externalReferences = options.externalReferences
         return { context, bytes: state.useOriginal ? originalBytes : candidateBytes,
           packageSha256: state.useOriginal ? original.packageSha256 : candidate.packageSha256,
           signatures: [report(partName, true), report(otherPart, false)], archivedPartName: partName,
@@ -124,4 +125,20 @@ test('an untrusted token or unchanged source from a replaceable service cannot a
   await assert.rejects(() => workbook.archiveSignature(request, trust), error => error.code === 'SIGNATURE_VERIFICATION_FAILED')
   assert.deepEqual(current().nativeSignature, original)
   assert.equal(history(), start)
+})
+
+test('archive captures the detached reference bytes outside public command data', async t => {
+  const { workbook, state, current, candidate, history } = await fixture(t)
+  const uri = 'https://files.example.invalid/report.xml'
+  const original = Uint8Array.of(2, 4, 6)
+  const externalReferences = [{ uri, bytes: original }]
+  const start = history()
+  state.beforeReply = async () => { original.fill(0); externalReferences[0].uri = 'changed.xml' }
+  await workbook.archiveSignature(request, { ...trust, externalReferences })
+  assert.deepEqual(state.externalReferences, [{ uri, bytes: Uint8Array.of(2, 4, 6) }])
+  assert.deepEqual(current().nativeSignature, candidate)
+  assert.equal(history(), start + 1)
+  await assert.rejects(() => workbook.archiveSignature(request, { ...trust,
+    externalReferences: [{ uri, bytes: original }, { uri, bytes: original }] }), error => error.code === 'SIGNATURE_INVALID_INPUT')
+  assert.equal(state.archiveCalls, 1)
 })

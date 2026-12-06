@@ -6,6 +6,7 @@ import type { OfficeCertificateMaterial, OfficeCertificateVerificationAlgorithm,
 import { OFFICE_CRL_ALL_REASONS, OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT,
   OFFICE_OCSP_CERT_ID_HASHES, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT,
   OFFICE_TIMESTAMP_BYTE_LIMIT, OFFICE_TIMESTAMP_COUNT_LIMIT, OFFICE_TIMESTAMP_INPUT_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
+import { OFFICE_EXTERNAL_REFERENCE_COUNT_LIMIT } from './office-signature-external-references.ts'
 
 const names = ['RSASSA-PKCS1-v1_5', 'RSA-PSS', 'ECDSA'], hashes = ['SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512']
 const strings = (value: unknown, count = 65536): value is string[] => Array.isArray(value) && value.length <= count
@@ -76,6 +77,7 @@ export const isOfficeSignatureReport = (value: unknown): value is OfficeSignatur
   && typeof value.integrityValid === 'boolean' && typeof value.coverageComplete === 'boolean'
   && (value.validationReferences == null || ['matched', 'unresolved', 'invalid', 'unsupported'].includes(String(value.validationReferences)))
   && strings(value.unsignedParts) && strings(value.unsignedRelationships) && strings(value.errors)
+  && (value.missingExternalReferences === undefined || strings(value.missingExternalReferences, OFFICE_EXTERNAL_REFERENCE_COUNT_LIMIT))
   && Array.isArray(value.references) && value.references.length <= 65536 && value.references.every(reference => isWasmRecord(reference)
     && typeof reference.uri === 'string' && reference.uri.length <= 8192 && ['signedInfo', 'manifest'].includes(String(reference.scope))
     && typeof reference.digestValid === 'boolean' && nullableString(reference.error))

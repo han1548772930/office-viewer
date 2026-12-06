@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Alert, Button, Checkbox, Descriptions, DescriptionsItem, Divider, Empty, Form, FormItem, Input, InputNumber, Select, Space, Spin, Tag, Upload } from 'antdv-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { officeSignatureStore } from './office-signature-store.ts'
 import { officeSignaturePrivateKeyBytes } from './office-signature-key-input.ts'
 import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT } from './office-signature-types.ts'
+import { OFFICE_EXTERNAL_REFERENCE_BYTE_LIMIT, OFFICE_EXTERNAL_REFERENCE_COUNT_LIMIT } from './office-signature-external-references.ts'
 
 const props = defineProps<{ studio: OfficeStudio; unitId: string }>()
 const store = officeSignatureStore(props.studio.pinia)
@@ -16,6 +17,7 @@ const certificate = shallowRef<File>(), privateKey = shallowRef<File>()
 const trustedCertificate = shallowRef<File>(), trustedTimestampCertificate = shallowRef<File>(), revocationFiles = shallowRef<File[]>([])
 const revocationIssuerCertificate = shallowRef<File>()
 const ocspFiles = shallowRef<File[]>([])
+const externalReferenceFiles = shallowRef(new Map<string, File>())
 const requireRevocation = ref(false)
 const ocspResponderUrl = ref('')
 const timestampAuthorityUrl = ref('')
@@ -32,6 +34,14 @@ const permissions = computed(() => {
 })
 const reports = computed(() => currentReport.value ? state.value?.signatures ?? [] : [])
 const report = computed(() => reports.value.find(item => item.partName === selected.value) ?? reports.value[0])
+const externalReferenceUris = computed(() => [...new Set([
+  ...(report.value?.missingExternalReferences ?? []),
+  ...externalReferenceFiles.value.keys(),
+])])
+watch(() => props.unitId, () => {
+  controller?.abort()
+  externalReferenceFiles.value = new Map()
+}, { flush: 'sync' })
 const labels = { valid: '有效且受信任', invalid: '无效', untrusted: '签名完整，证书未受信任', unsupported: '算法或证书条件暂未支持' }
 const revocationLabels = { notChecked: '未检查', good: '没有发现吊销', revoked: '已吊销', unknown: '无法确认' }
 const timestampLabels = { notVerified: '未验证', trusted: '已验证', untrusted: '颁发者未受信任', invalid: '无效', unsupported: '格式或算法暂未支持' }
@@ -63,7 +73,21 @@ function choose(file: File, kind: 'certificate' | 'key' | 'trusted' | 'tsa' | 'c
   else privateKey.value = file
   error.value = ''; return Upload.LIST_IGNORE
 }
+function setExternalReference(uri: string, file?: File) {
+  const files = new Map(externalReferenceFiles.value)
+  if (file) files.set(uri, file)
+  else files.delete(uri)
+  const size = [...files.values()].reduce((total, value) => total + value.size, 0)
+  if (files.size > OFFICE_EXTERNAL_REFERENCE_COUNT_LIMIT || size > OFFICE_EXTERNAL_REFERENCE_BYTE_LIMIT) {
+    error.value = `包外引用最多可选 ${OFFICE_EXTERNAL_REFERENCE_COUNT_LIMIT} 份文件，总大小不超过 ${OFFICE_EXTERNAL_REFERENCE_BYTE_LIMIT / 1024 / 1024} MiB。`
+  } else {
+    externalReferenceFiles.value = files
+    error.value = ''
+  }
+  return Upload.LIST_IGNORE
+}
 async function readVerificationSources(signal: AbortSignal) {
+  const selectedReferences = [...externalReferenceFiles.value]
   const trustedCertificates = trustedCertificate.value ? [new Uint8Array(await trustedCertificate.value.arrayBuffer())] : undefined
   signal.throwIfAborted()
   const trustedTimestampCertificates = trustedTimestampCertificate.value ? [new Uint8Array(await trustedTimestampCertificate.value.arrayBuffer())] : undefined
@@ -79,7 +103,9 @@ async function readVerificationSources(signal: AbortSignal) {
     return results
   }
   const revocationLists = await readFiles(revocationFiles.value), ocspResponses = await readFiles(ocspFiles.value)
-  return { trustedCertificates, trustedTimestampCertificates, revocationIssuerCertificates, revocationLists, ocspResponses,
+  const externalBytes = await readFiles(selectedReferences.map(([, file]) => file))
+  const externalReferences = selectedReferences.map(([uri], index) => ({ uri, bytes: externalBytes[index]! }))
+  return { trustedCertificates, trustedTimestampCertificates, revocationIssuerCertificates, revocationLists, ocspResponses, externalReferences,
     ocspResponderUrl: ocspResponderUrl.value.trim() || undefined, requireRevocation: requireRevocation.value }
 }
 async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all' | 'archive') {
@@ -131,6 +157,7 @@ onBeforeUnmount(() => {
   disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined; password.value = ''
   trustedCertificate.value = undefined; trustedTimestampCertificate.value = undefined; revocationIssuerCertificate.value = undefined; revocationFiles.value = []
   ocspFiles.value = []
+  externalReferenceFiles.value = new Map()
 })
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 </script>
@@ -176,6 +203,15 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
         {{ revocationIssuerCertificate?.name }}
       </FormItem>
       <FormItem name="requireRevocation"><Checkbox v-model:checked="requireRevocation">要求证书链通过吊销检查</Checkbox></FormItem>
+      <FormItem v-for="uri in externalReferenceUris" :key="uri" label="包外签名引用" :extra="uri">
+        <Space wrap>
+          <Upload :file-list="[]" :before-upload="file => setExternalReference(uri, file)" :disabled="busy">
+            <Button :disabled="busy">{{ externalReferenceFiles.has(uri) ? '更换文件' : '选择文件' }}</Button>
+          </Upload>
+          <Button v-if="externalReferenceFiles.has(uri)" type="link" @click="setExternalReference(uri)">清除</Button>
+          <span>{{ externalReferenceFiles.get(uri)?.name }}</span>
+        </Space>
+      </FormItem>
     </Form>
     <Space wrap>
       <Button :disabled="busy" @click="run('verify')">验证签名</Button>

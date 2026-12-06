@@ -197,6 +197,24 @@ pub fn canonicalize_element(
     inclusive_prefixes: &BTreeSet<String>,
     maximum: usize,
 ) -> Result<Vec<u8>, String> {
+    canonicalize_selection(
+        node,
+        inherited,
+        algorithm,
+        inclusive_prefixes,
+        maximum,
+        None,
+    )
+}
+
+pub(crate) fn canonicalize_selection(
+    node: &Element,
+    inherited: &CanonicalContext,
+    algorithm: &str,
+    inclusive_prefixes: &BTreeSet<String>,
+    maximum: usize,
+    excluded: Option<&Element>,
+) -> Result<Vec<u8>, String> {
     let mode = Canonicalization::from_algorithm(algorithm)?;
     let mut output = Output {
         text: String::new(),
@@ -209,6 +227,7 @@ pub fn canonicalize_element(
         mode,
         inclusive_prefixes,
         true,
+        excluded,
         &mut output,
     )?;
     Ok(output.text.into_bytes())
@@ -221,8 +240,12 @@ fn write_element(
     mode: Canonicalization,
     inclusive_prefixes: &BTreeSet<String>,
     root: bool,
+    excluded: Option<&Element>,
     output: &mut Output,
 ) -> Result<(), String> {
+    if excluded.is_some_and(|excluded| std::ptr::eq(node, excluded)) {
+        return Ok(());
+    }
     let context = inherited.descend(node)?;
     let mut scope = context.namespaces.clone();
     let element_prefix = node
@@ -353,6 +376,7 @@ fn write_element(
                     mode,
                     inclusive_prefixes,
                     false,
+                    excluded,
                     output,
                 )?;
             }
@@ -383,15 +407,22 @@ pub fn canonicalize_xml(
     inclusive_prefixes: &BTreeSet<String>,
     maximum: usize,
 ) -> Result<Vec<u8>, String> {
+    if source.len() > maximum.min(SIGNATURE_XML_LIMIT) {
+        return Err("SIGNATURE_MEMORY_LIMIT: XML input exceeds its byte budget".into());
+    }
     let root = conditional_format_xml::parse(source)?;
+    canonicalize_document(source, &root, algorithm, inclusive_prefixes, maximum, None)
+}
+
+pub(crate) fn canonicalize_document(
+    source: &str,
+    root: &Element,
+    algorithm: &str,
+    inclusive_prefixes: &BTreeSet<String>,
+    maximum: usize,
+    excluded: Option<&Element>,
+) -> Result<Vec<u8>, String> {
     let mode = Canonicalization::from_algorithm(algorithm)?;
-    let bytes = canonicalize_element(
-        &root,
-        &CanonicalContext::default(),
-        algorithm,
-        inclusive_prefixes,
-        maximum,
-    )?;
     let mut output = Output {
         text: String::new(),
         maximum: maximum.min(SIGNATURE_XML_LIMIT),
@@ -405,16 +436,23 @@ pub fn canonicalize_xml(
             .map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
         let outside = depth == 0;
         match event {
-            Event::Start(_) => {
+            Event::Start(_) | Event::Empty(_) => {
                 if outside {
-                    output.push(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)?;
+                    write_element(
+                        root,
+                        &CanonicalContext::default(),
+                        &BTreeMap::new(),
+                        mode,
+                        inclusive_prefixes,
+                        true,
+                        excluded,
+                        &mut output,
+                    )?;
                     seen_root = true;
                 }
-                depth += 1;
-            }
-            Event::Empty(_) if outside => {
-                output.push(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)?;
-                seen_root = true;
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
             }
             Event::End(_) => depth = depth.saturating_sub(1),
             Event::Comment(value) if outside && mode.comments() => {

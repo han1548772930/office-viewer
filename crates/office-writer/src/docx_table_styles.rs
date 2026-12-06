@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::super::{WriteContext, get, source_xml};
 use super::super::table_format_revisions;
+use super::super::{WriteContext, get, source_xml};
 use crate::ExportError;
 
 #[path = "docx_table_positioning.rs"]
@@ -532,7 +532,12 @@ pub(super) fn row(
     let Some((numeric, revision)) = revision else {
         return Ok(current);
     };
-    let previous = row_properties(context, &revision.previous_row(row), &Value::Null, is_header)?;
+    let previous = row_properties(
+        context,
+        &revision.previous_row(row),
+        &Value::Null,
+        is_header,
+    )?;
     revision.properties(numeric, &current, &previous, "trPr")
 }
 
@@ -617,8 +622,16 @@ pub(super) fn cell(
     row_index: usize,
     revision: Option<(u32, table_format_revisions::Revision)>,
 ) -> Result<String, ExportError> {
-    let current =
-        cell_properties(context, table, cell, width, span, row_span, continuation, row_index)?;
+    let current = cell_properties(
+        context,
+        table,
+        cell,
+        width,
+        span,
+        row_span,
+        continuation,
+        row_index,
+    )?;
     let Some((numeric, revision)) = revision else {
         return Ok(current);
     };

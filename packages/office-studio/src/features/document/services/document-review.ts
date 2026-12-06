@@ -28,6 +28,7 @@ import { applyDocumentParagraphFormat, type DocumentParagraphFormatRevision } fr
 import { assertDocumentTableRowReviewAllowed, documentTableRowReviewLocation,
   markDocumentTableRowRevisions, rejectDocumentTableRowRevisions } from './document-review-table-rows'
 import { documentTableFormatMatchesSelection, documentTableFormatReviewLocation, restoreDocumentTableFormats } from './document-review-table-formats'
+import { documentArchivedTableRowBlocks, type DocumentDeletedTableRowRevision } from '../model/document-table-row-revisions'
 
 export type DocumentRevisionDecision = 'accept' | 'reject'
 export type DocumentRevisionPreviewMode = 'original' | 'final' | 'markup'
@@ -145,9 +146,17 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     let editable = false
     try { assertDocumentTableRowReviewAllowed(model, change, permission, 'accept'); editable = true } catch { /* Read-only row. */ }
     const { selection, host, blocks } = documentTableRowReviewLocation(model, change)
+    const location = { selection, ...(host ? { host: cloneModel(host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable }
     items.push({ id: change.id, kind: change.kind, scope: 'tableRow', author: change.author, authorId: change.authorId,
-      date: change.date, text: blocks.map(block => runText(block.runs)).join('\n'), selection,
-      ...(host ? { host: cloneModel(host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+      date: change.date, text: blocks.map(block => runText(block.runs)).join('\n'), ...location })
+    if (change.kind === 'deletion' && change.children?.length) {
+      const retained = new Map(blocks.map(block => [block.id, block]))
+      for (const child of change.children) {
+        const { id, kind, author, authorId, date } = child
+        const block = retained.get(child.blockId)
+        if (block) items.push({ id, kind, author, authorId, date, text: revisionText(child, block.runs), ...location })
+      }
+    }
   }
   for (const change of state.tableFormats ?? []) {
     const targets = permissionTargetsForTableFormatRevision(model, change)
@@ -371,6 +380,17 @@ function rejectArchivedParagraphText(model: DocumentModel, owner: DocumentDelete
   return { ...retained, block: isolated.blocks[0]!, ...(children.length ? { children } : {}) }
 }
 
+function rejectArchivedTableRowText(model: DocumentModel, owner: DocumentDeletedTableRowRevision, selected: ReadonlySet<string>,
+  projection?: 'original' | 'markup'): DocumentDeletedTableRowRevision {
+  const retained = cloneModel(owner)
+  const isolated: DocumentModel = { kind: 'document', name: model.name, page: model.page, modified: false, wordCount: 0,
+    defaultStyle: model.defaultStyle, blocks: documentArchivedTableRowBlocks(retained) }
+  const children = rejectSelected(isolated, retained.children ?? [], selected, projection)
+  if (children.length) retained.children = children
+  else delete retained.children
+  return retained
+}
+
 /** Apply decisions only to an isolated transaction candidate. */
 export function resolveDocumentRevisions(model: DocumentModel, decision: DocumentRevisionDecision, scope: DocumentRevisionScope,
   permission: DocumentPermissionContext): DocumentRevisionDecisionResult {
@@ -417,6 +437,18 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
   if ('all' in scope && (state.unresolved.length || documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .some(owner => owner.deletion.archive.revisions.unresolved.length))) throw new Error('此文档含有尚不支持处理的原生修订，无法一次处理全部修订。')
   if ('id' in scope) {
+    const row = state.tableRows?.find((change): change is DocumentDeletedTableRowRevision =>
+      change.kind === 'deletion' && Boolean(change.children?.some(child => child.id === scope.id)))
+    if (row) {
+      assertDocumentTableRowReviewAllowed(model, row, permission, decision)
+      const { scoped, selection } = documentTableRowReviewLocation(model, row)
+      assertDocumentTextSelectionEditable(scoped, selection)
+      const updated = decision === 'reject' ? rejectArchivedTableRowText(scoped, row, new Set([scope.id])) : { ...row,
+        children: row.children!.filter(child => child.id !== scope.id) }
+      if (!updated.children?.length) delete updated.children
+      setDocumentRevisionState(model, { ...state, tableRows: state.tableRows!.map(change => change === row ? updated : change) })
+      return { resolved: [scope.id] }
+    }
     const owner = state.paragraphs?.find((change): change is DocumentDeletedParagraphRevision =>
       change.kind === 'deletion' && Boolean(change.children?.some(child => child.id === scope.id)))
     if (owner) {
@@ -608,6 +640,10 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
       if (decision === 'reject') changes.push(...paragraph.children)
       else for (const child of paragraph.children) ownedRevisionIds.push(child.id)
     }
+    for (const row of rows) if (row.kind === 'deletion' && row.children?.length) {
+      if (decision === 'reject') changes.push(...row.children)
+      else for (const child of row.children) ownedRevisionIds.push(child.id)
+    }
     const unresolved = state.unresolved.flatMap(change => {
       if (!change.blockIds.some(id => removedParagraphs.has(id))) return [change]
       const blockIds = change.blockIds.filter(id => !removedParagraphs.has(id))
@@ -742,12 +778,16 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     const previewPermission = { documentId: detached.id ?? '', userId: '' }
     const rules = detached.permissionRules
     delete detached.permissionRules
-    rejectDocumentTableRowRevisions(detached, state.tableRows, new Set(state.tableRows.map(change => change.id)), previewPermission)
+    const projected = state.tableRows.map(change => change.kind === 'deletion' && change.children?.length
+      ? rejectArchivedTableRowText(detached, change, new Set(change.children.map(child => child.id)), 'original') : change)
+    rejectDocumentTableRowRevisions(detached, projected, new Set(projected.map(change => change.id)), previewPermission)
     detached.permissionRules = rules
     refreshDocumentParagraphRevisionWordCount(detached)
   }
   if (mode === 'markup' && state.tableRows?.length) {
-    markDocumentTableRowRevisions(detached, state.tableRows)
+    const projected = state.tableRows.map(change => change.kind === 'deletion' && change.children?.length
+      ? rejectArchivedTableRowText(detached, change, new Set(change.children.filter(child => child.kind === 'deletion').map(child => child.id)), 'markup') : change)
+    markDocumentTableRowRevisions(detached, projected)
     refreshDocumentParagraphRevisionWordCount(detached)
   }
   setDocumentRevisionState(detached, { ...state, tracking: false, changes: [], paragraphs: undefined, paragraphFormats: undefined, tableFormats: undefined, tableRows: undefined, notes: undefined,

@@ -1,8 +1,10 @@
-import type { DocumentBlock, DocumentModel } from '../domain/model'
+import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
-import { tableForBlock } from '../features/document/model/document-model'
-import { documentRevisionTableBlocks, supportsDocumentTableRowRevision, validateDocumentArchivedTableRow,
-  type DocumentTableRowRevision } from '../features/document/model/document-table-row-revisions'
+import { runText, tableForBlock } from '../features/document/model/document-model'
+import { documentRevisionInlineText, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
+import { documentTableGrid } from '../features/document/model/document-table-grid'
+import { documentRevisionTableBlocks, supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow,
+  type DocumentTableArchivedContinuation, type DocumentTableRowRevision } from '../features/document/model/document-table-row-revisions'
 import { normalizeDocumentTable } from './documentTables'
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -11,10 +13,11 @@ const string = (value: unknown): string | undefined => typeof value === 'string'
 const key = (part: unknown, story: unknown, path: unknown) => JSON.stringify([part, story, path])
 
 export function importedDocumentTableRows(model: DocumentModel, revisions: readonly unknown[],
-  normalizeBlock?: (block: unknown, id: string) => DocumentBlock) {
+  normalizeRun: (run: unknown, id: string) => InlineRun, normalizeBlock?: (block: unknown, id: string) => DocumentBlock) {
   const owners = new Map<string, { block: DocumentBlock; host?: DocumentAuxiliaryBlockHost; ownerRefs: unknown[] }>()
   const sources = new Set<string>()
-  const result = new Map<unknown, { change: DocumentTableRowRevision; host?: DocumentAuxiliaryBlockHost; ownerRefs: unknown[]; sourceRow: number; cellTexts?: unknown[] }>()
+  const result = new Map<unknown, { change: DocumentTableRowRevision; host?: DocumentAuxiliaryBlockHost; ownerRefs: unknown[];
+    sourceRow: number; cellTexts?: unknown[]; cellRevisions?: unknown[] }>()
   const scopes = [{ blocks: model.blocks, host: undefined }, ...documentStoredBlockHosts(model).filter(entry => entry.host.kind === 'story')]
   for (const { blocks, host } of scopes) for (const block of documentRevisionTableBlocks(blocks)) {
     const ownerRefs = list(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs)
@@ -42,11 +45,11 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
     if (!owner || !table) continue
     const details = record(record(owner.block.metadata.source).details), nativeTable = record(details.nativeTableProperties)
     const common = { id, tableId: owner.block.id, author: string(revision.author) ?? '', date: string(revision.date) }
-    let change: DocumentTableRowRevision, sourceRow: number, cellTexts: unknown[] | undefined
+    let change: DocumentTableRowRevision, sourceRow: number, cellTexts: unknown[] | undefined, cellRevisions: unknown[] | undefined
     if (kind === 'insertion') {
       sourceRow = Number(match?.[2])
       const row = table.rows[sourceRow], rowSource = record(list(nativeTable.rows)[sourceRow]), proof = record(rowSource.insertionRevision)
-      if (!row || !Number.isSafeInteger(sourceRow) || !supportsDocumentTableRowRevision(owner.block, sourceRow)
+      if (!row || !Number.isSafeInteger(sourceRow) || !supportsDocumentTableRowInsertionRevision(owner.block, sourceRow)
         || !matchesMarker(proof, revision) || refs.length !== list(rowSource.cells).length
         || !refs.every((ref, i) => ref.partName === first.partName && ref.story === first.story
           && ref.nodeId === `${tablePath}/row/${sourceRow}/cell/${i}` && ref.offsetEncoding === 'utf-16' && ref.start == null && ref.end == null)) continue
@@ -71,8 +74,53 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
         const restored = normalizeDocumentTable(rawTable, `${owner.block.id}-deleted-${sourceRow}`, normalizeBlock)
         const row = restored.rows[0]
         if (!row || restored.rows.length !== 1) continue
+        const archiveProps = record(record(rawTable.details).nativeTableProperties)
+        const sourceCells = list(record(list(archiveProps.rows)[0]).cells).map(record)
+        const mergeSources = sourceCells.filter(source => source.verticalMerge === 'continue' || source.verticalMerge === 'restart')
+        const continuations: DocumentTableArchivedContinuation[] = []
+        const mergeRestarts: string[] = []
+        if (mergeSources.length) {
+          const grid = documentTableGrid(table), detached = documentTableGrid(restored), removed = new Set<string>()
+          const previousRow = list(record(list(nativeTable.rows)[at - 1]).cells).map(record)
+          const liveRow = list(record(list(nativeTable.rows)[at]).cells).map(record)
+          for (const source of mergeSources) {
+            if (typeof source.columnIndex !== 'number') throw new RangeError('删除行续格缺少当前合并坐标。')
+            const column = source.columnIndex, previous = detached.cellAt(0, column)
+            const promoted = liveRow.find(cell => cell.columnIndex === column && cell.columnSpan === source.columnSpan)
+            const promotion = promoted?.promotedFromDeletedRow
+            if (source.verticalMerge === 'restart') {
+              if (promotion !== sourceRow) continue
+              const active = grid.cellAt(at, column)
+              if (!active || active.row !== at || !previous || active.column !== column || active.colSpan !== previous.colSpan) {
+                throw new RangeError('删除行的纵向合并起点缺少匹配的存活续格。')
+              }
+              previous.cell.id = active.cell.id
+              mergeRestarts.push(active.cell.id)
+              continue
+            }
+            const leading = typeof promotion === 'number' && promotion < sourceRow
+            const active = grid.cellAt(leading ? at : at - 1, column)
+            if (!active || !previous || active.column !== column || previous.column !== column || active.colSpan !== previous.colSpan
+              || !(leading ? active.row === at : previousRow.some(cell => cell.columnIndex === column && cell.columnSpan === active.colSpan
+                && (cell.verticalMerge === 'restart' || cell.verticalMerge === 'continue')))
+              || source.columnSpan !== active.colSpan || removed.has(previous.cell.id)) throw new RangeError('删除行续格和仍存的合并单元格不一致。')
+            const nativeProperties = record(previous.cell.style.nativeProperties), blocks = source.syntheticTail === true ? [] : previous.cell.blocks
+            continuations.push({ ownerCellId: active.cell.id, column, colSpan: active.colSpan,
+              ...(blocks.length ? { content: { version: 1, ownerCellId: active.cell.id, rowId: row.id, colSpan: active.colSpan, blocks } } : {}),
+              ...(Object.keys(nativeProperties).length ? { nativeProperties } : {}) })
+            removed.add(previous.cell.id)
+          }
+          row.cells = row.cells.filter(cell => !removed.has(cell.id))
+        }
         change = { ...common, kind, rowId: row.id, row, sourceAuthorId: string(proof.sourceAuthorId),
-          beforeRowId: table.rows[at]?.id ?? null, header: (restored.headerRowCount ?? 0) === 1, rowStyle: restored.rowStyles?.[0] }
+          beforeRowId: table.rows[at]?.id ?? null, header: (restored.headerRowCount ?? 0) === 1, rowStyle: restored.rowStyles?.[0],
+          ...(continuations.length ? { continuations } : {}), ...(mergeRestarts.length ? { mergeRestarts } : {}) }
+        const children = importedArchivedRowText(restored, continuations, change.id, normalizeRun)
+        if (children.length) {
+          if (!Array.isArray(archive.cellRevisions) || archive.cellRevisions.length !== cellTexts.length) continue
+          change.children = children
+          cellRevisions = archive.cellRevisions
+        }
         validateDocumentArchivedTableRow(table, at, change)
       } catch (error) {
         if (!(error instanceof TypeError || error instanceof RangeError)) throw error
@@ -81,12 +129,43 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
     }
     const rowKey = JSON.stringify([change.tableId, change.rowId]), matches = pending.get(rowKey) ?? []
     matches.push(native); pending.set(rowKey, matches)
-    result.set(native, { change, host: owner.host, ownerRefs: owner.ownerRefs, sourceRow, cellTexts })
+    result.set(native, { change, host: owner.host, ownerRefs: owner.ownerRefs, sourceRow, cellTexts, cellRevisions })
   }
   for (const matches of pending.values()) if (matches.length !== 1) for (const native of matches) result.delete(native)
   for (const [native, { change }] of result) {
     // A group that refers to every live row needs whole-table ownership.
     if (change.kind === 'insertion' && tableRows.get(change.tableId)?.size === rowCounts.get(change.tableId)) result.delete(native)
+  }
+  return result
+}
+
+function importedArchivedRowText(table: ReturnType<typeof normalizeDocumentTable>, continuations: readonly DocumentTableArchivedContinuation[],
+  id: string, normalizeRun: (run: unknown, id: string) => InlineRun): DocumentTrackedRevision[] {
+  const blocks = [...table.rows[0]!.cells.flatMap(cell => cell.blocks), ...continuations.flatMap(entry => entry.content?.blocks ?? [])]
+  const result: DocumentTrackedRevision[] = []
+  for (const block of blocks) {
+    const source = record(record(block.metadata.source).details).tableRowTextRevisions
+    if (source === undefined) continue
+    if (!Array.isArray(source)) throw new TypeError('归档行文字修订的原生数据无效。')
+    for (const entry of source.map(record)) {
+      const startOffset = entry.startOffset, endOffset = entry.endOffset, text = string(entry.text)
+      const childId = id + '-text-' + result.length
+      if (!text || typeof startOffset !== 'number' || typeof endOffset !== 'number' || !string(entry.sourceId)) {
+        throw new TypeError('归档行文字修订缺少原文或偏移。')
+      }
+      const anchor = { id: childId, blockId: block.id, author: string(entry.author) ?? '',
+        sourceAuthorId: string(entry.sourceAuthorId), date: string(entry.date), startOffset, endOffset }
+      if (entry.kind === 'insertion' && runText(block.runs).slice(startOffset, endOffset) === documentRevisionInlineText(text)) {
+        result.push({ ...anchor, kind: 'insertion' })
+      } else if (entry.kind === 'deletion' && Array.isArray(entry.runs)) {
+        const runs = entry.runs.map((run, index) => {
+          const item = normalizeRun(run, childId + '-run-' + index)
+          return { ...item, text: documentRevisionInlineText(item.text) }
+        })
+        if (runText(runs) !== documentRevisionInlineText(text)) throw new RangeError('归档行删除文字与原生记录不一致。')
+        result.push({ ...anchor, kind: 'deletion', runs })
+      } else throw new RangeError('归档行文字与原生记录不一致。')
+    }
   }
   return result
 }

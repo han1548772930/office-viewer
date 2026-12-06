@@ -6,6 +6,9 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+#[path = "document_revision_replay.rs"]
+mod document_revision_replay;
+
 pub fn prefix(left: &Path, right: &Path) -> bool {
     left.len() <= right.len() && left.iter().zip(right).all(|(left, right)| left == right)
 }
@@ -412,6 +415,7 @@ pub fn rebase(
     identity: (&str, &str),
 ) -> Result<Vec<Mutation>> {
     for changeset in remote {
+        document_revision_replay::assert_replay(&incoming, &changeset.mutations)?;
         let local_later = identity
             > (
                 changeset.client_id.as_str(),
@@ -546,6 +550,10 @@ pub fn rebase(
             }
             let mut next = Vec::new();
             for mut mutation in incoming {
+                if let Some(changes) = document_revision_replay::merge_created_collection(&mutation, other, local_later)? {
+                    next.extend(changes);
+                    continue;
+                }
                 if let Some(structure) =
                     crate::structural_mutations::transform(mutation.clone(), other, local_later)?
                 {

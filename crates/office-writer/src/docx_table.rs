@@ -594,7 +594,8 @@ pub(super) fn write(
         let mut grid_xml = grid_properties(&widths);
         if let Some((numeric, revision)) = context.revisions.table_formats.take_grid(&id) {
             let previous = self::widths(&revision.previous_grid(), grid.column_count, available)?;
-            grid_xml = revision.properties(numeric, &grid_xml, &grid_properties(&previous), "tblGrid")?;
+            grid_xml =
+                revision.properties(numeric, &grid_xml, &grid_properties(&previous), "tblGrid")?;
         }
         let mut row_contents = Vec::with_capacity(grid.rows.len());
         for (row_index, cells) in grid.rows.iter().enumerate() {
@@ -605,7 +606,14 @@ pub(super) fn write(
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{id}-row-{row_index}"));
             let row_revision = context.revisions.table_formats.take_row(&id, &row_id);
-            let properties = styles::row(context, table, &rows[row_index], row_index, header_rows, row_revision)?;
+            let properties = styles::row(
+                context,
+                table,
+                &rows[row_index],
+                row_index,
+                header_rows,
+                row_revision,
+            )?;
             contents.push_str(
                 &context
                     .revisions
@@ -622,7 +630,12 @@ pub(super) fn write(
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{id}-cell-{}", anchor.cell_index));
                 let cell_revision = (!continuation)
-                    .then(|| context.revisions.table_formats.take_cell(&id, &row_id, &cell_id))
+                    .then(|| {
+                        context
+                            .revisions
+                            .table_formats
+                            .take_cell(&id, &row_id, &cell_id)
+                    })
                     .flatten();
                 let properties = styles::cell(
                     context,

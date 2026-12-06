@@ -2,6 +2,7 @@ import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type
   type SyncPathSegment, type SyncRecord, type SyncValue } from './office-server-protocol'
 import { transformSyncTextMutations } from './sync-text-delta'
 import { rebaseLiteralSheetCells } from './sync-sheet-cells'
+import { assertDocumentRevisionReplay, mergeCreatedDocumentRevisionCollection } from './sync-document-revisions'
 import { originalSyncPath, readSyncValue, relocateSyncPath, syncAuthorId, syncMoveSource, syncPathPrefix, transformSyncMoveSequence, transformSyncStructure } from './sync-structural-mutations'
 
 const key = (value: string): SyncPathSegment => ({ kind: 'key', value })
@@ -236,6 +237,7 @@ const later = (a: SyncIdentity, b: SyncIdentity): boolean => compareIdentity(a.c
  * intersections stop publication and retain the original durable request. */
 export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: readonly SyncMutation[], localIdentity: SyncIdentity, remoteIdentity: SyncIdentity): SyncMutation[] {
   let transformed = incoming.map(decodeSyncMutation)
+  assertDocumentRevisionReplay(transformed, remote, syncEquivalent)
   // Reorders retain their source successor, allowing an exact inverse without
   // replacing author objects. Replay concurrent reorder transactions in one
   // identity order, including when several moves constrain the same neighbour.
@@ -283,6 +285,8 @@ export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: r
     if (other.kind === 'move') continue
     const next: SyncMutation[] = []
     for (const mutation of transformed) {
+      const createdReviews = mergeCreatedDocumentRevisionCollection(mutation, other, later(localIdentity, remoteIdentity), syncEquivalent)
+      if (createdReviews) { next.push(...createdReviews); continue }
       const structure = transformSyncStructure(mutation, other, later(localIdentity, remoteIdentity))
       if (structure) { next.push(...structure); continue }
       const a = mutation.path, b = other.path

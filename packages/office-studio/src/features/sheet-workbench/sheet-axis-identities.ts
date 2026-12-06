@@ -1,9 +1,31 @@
 import type { SpreadsheetSheet } from '../../domain/model'
-import { sheetAxisEditSegments, sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure'
+import { sheetAxisEditSegments, sheetAxisMaximum, type SheetAxisEdit, type SheetAxisInterval } from '../../domain/sheet-axis-structure'
 
 interface AxisIdentityRun { origin: string; first: number; length: number }
 interface SheetAxisIdentityState { version: 1; row?: AxisIdentityRun[]; column?: AxisIdentityRun[] }
 const metadataKey = 'officeAxisIdentity'
+
+/** Follow a contiguous imported range without expanding the sparse axis runs. */
+export function currentSheetAxisInterval(sheet: SpreadsheetSheet, axis: SheetAxisEdit['axis'], interval: SheetAxisInterval): SheetAxisInterval | undefined {
+  const state = sheet.metadata?.[metadataKey] as SheetAxisIdentityState | undefined
+  const runs = state?.version === 1 ? state[axis] : undefined
+  if (!runs) return interval
+  let start: number | undefined, cursor = 0, next = interval.start
+  for (const run of runs) {
+    if (run.origin === 'original') {
+      const first = Math.max(interval.start, run.first), last = Math.min(interval.end, run.first + run.length - 1)
+      if (first <= last) {
+        const at = cursor + first - run.first
+        if (first !== next || start !== undefined && at !== start + first - interval.start) return undefined
+        start ??= at
+        next = last + 1
+        if (next > interval.end) return { start, end: start + interval.end - interval.start }
+      }
+    }
+    cursor += run.length
+  }
+  return undefined
+}
 
 /** Project the original indices into the current bounded axis. Inserted and
  * copied positions have independent identities. */

@@ -1,13 +1,17 @@
 import type { OfficeStudio } from './office-studio.ts'
 import { applyCellValue } from './model-utils.ts'
 import {
-  appendWorkbookRevisionDecision, workbookRevisionTarget, workbookReviewRows,
+  appendWorkbookRevisionDecision, workbookRevisionAxisEdit, workbookRevisionTarget, workbookReviewRows,
   type WorkbookRevisionAction, type WorkbookRevisionRow, type WorkbookReviewAccess,
 } from '../features/sheet-protection/workbook-revision-review.ts'
 import type { WorkbookModel } from '../domain/model.ts'
 import { assertFormulaSpillContentEdit } from '../features/sheet-workbench/sheet-formula-spill-protection.ts'
 import { validateSheetDataValidationChanges } from '../features/sheet-validation/validation-engine.ts'
 import { sheetValidationSourceReader } from '../features/sheet-validation/validation-value-read.ts'
+import { planWorksheetRename } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
+import { planWorkbookAxisStructureCommand, sheetAxisStructureAffectedRange } from '../features/sheet-workbench/sheet-axis-structure-command.ts'
+import { authorizeNativeAxisPlan, nativeCellLocked } from '../features/sheet-protection/sheet-native-capabilities.ts'
+import { assertSheetRangesEditable } from '../features/sheet-workbench/sheet-range-command.ts'
 
 export const WORKBOOK_REVISION_COMMANDS = {
   open: 'sheet.operation.open-workbook-revisions',
@@ -26,10 +30,44 @@ export interface WorkbookRevisionInput {
 export function applyWorkbookRevision(candidate: WorkbookModel, current: WorkbookModel, entry: WorkbookRevisionRow,
   action: WorkbookRevisionAction, userId: string, region: string): void {
   if (action === 'reject') {
+    if (!entry.canReject) throw new Error('当前状态无法恢复修订前的内容。')
+    if (entry.sheetRename && entry.sheetId) {
+      const plan = planWorksheetRename(current, entry.sheetId, entry.sheetRename.previousName, userId)
+      if (!plan.changed) throw new Error('工作表名称已变化，无法恢复更名前的名称。')
+      Object.assign(candidate, plan.workbook)
+      appendWorkbookRevisionDecision(candidate, entry, action, userId)
+      return
+    }
+    const axis = workbookRevisionAxisEdit(entry)
+    if (axis && entry.sheetId) {
+      const plan = planWorkbookAxisStructureCommand(current, entry.sheetId, [axis], userId)
+      const sheet = plan.workbook.sheets.find(value => value.id === entry.sheetId)
+      if (!sheet) throw new Error('找不到修订所属工作表。')
+      const cells = entry.rowColumn?.removedCells ?? []
+      if (axis.kind === 'insert' && cells.length) {
+        for (const { row, column, cell } of cells) {
+          const index = axis.axis === 'row' ? row : column
+          if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || row < 0 || row >= (sheet.rowCount ?? 1_048_576)
+            || column < 0 || column >= (sheet.columnCount ?? 16_384) || index < axis.start || index >= axis.start + axis.count
+            || cell.formula || sheet.nativeProtection?.flags.sheet && nativeCellLocked(plan.workbook, sheet, row, column)) {
+            throw new Error('修订中包含无法恢复的单元格。')
+          }
+          assertSheetRangesEditable(sheet, [{ startRow: row, endRow: row, startCol: column, endCol: column }], userId)
+          const key = `${row}:${column}`
+          sheet.cells[key] = applyCellValue(sheet.cells[key], row, column, { v: cell.value, t: cell.dataType }, plan.workbook, sheet)
+        }
+        const validation = validateSheetDataValidationChanges(plan.workbook, sheet.id, cells, sheetValidationSourceReader(userId), region)
+        if (validation.blocked) throw new Error(validation.issues[0]?.message ?? '修订前的值未通过数据验证。')
+      }
+      Object.assign(candidate, plan.workbook)
+      appendWorkbookRevisionDecision(candidate, entry, action, userId)
+      authorizeNativeAxisPlan(current, candidate)
+      return
+    }
     const target = workbookRevisionTarget(entry)
     const sheet = candidate.sheets.find(sheet => sheet.id === entry.sheetId)
     const source = current.sheets.find(sheet => sheet.id === entry.sheetId)
-    if (!entry.canReject || !target || !sheet || !source || !entry.before) throw new Error('单元格已变化，无法恢复修订前的内容。')
+    if (!target || !sheet || !source || !entry.before) throw new Error('单元格已变化，无法恢复修订前的内容。')
     assertFormulaSpillContentEdit(sheet, [target.range])
     const key = `${target.row}:${target.col}`
     sheet.cells[key] = applyCellValue(sheet.cells[key], target.row, target.col,
@@ -43,10 +81,12 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
   appendWorkbookRevisionDecision(candidate, entry, action, userId)
 }
 
-export function registerWorkbookRevisionCommands(api: OfficeStudio) {
+export function listWorkbookRevisionRows(api: OfficeStudio, unitId: string): WorkbookRevisionRow[] {
+  const workbook = api.getWorkbookModel(unitId)
+  if (!workbook) return []
+  api.assertContentReadAllowed(unitId)
   const readable = (action: () => void) => { try { action(); return true } catch { return false } }
-  function access(unitId: string, workbook: WorkbookModel): WorkbookReviewAccess {
-    return {
+  const access: WorkbookReviewAccess = {
       canView: (sheet, range) => readable(() => {
         api.assertCanViewWorksheet(unitId, sheet.id)
         api.assertCanViewRange(unitId, sheet.id, range ?? { startRow: 0, startCol: 0,
@@ -57,16 +97,15 @@ export function registerWorkbookRevisionCommands(api: OfficeStudio) {
         if (range) api.assertCanEditRange(unitId, sheet.id, range)
         if (workbook.nativeProtection?.flags.revisions) throw new Error('工作簿修订受保护。')
       }),
-    }
   }
-  function list(unitId: string): WorkbookRevisionRow[] {
-    const workbook = api.getWorkbookModel(unitId)
-    if (workbook) api.assertContentReadAllowed(unitId)
-    return workbook ? workbookReviewRows(workbook, access(unitId, workbook)) : []
-  }
+  return workbookReviewRows(workbook, access)
+}
+
+export function registerWorkbookRevisionCommands(api: OfficeStudio) {
+  const list = (unitId: string): WorkbookRevisionRow[] => listWorkbookRevisionRows(api, unitId)
   const registrations = [
-    api.registerCommand<{ unitId: string }, WorkbookRevisionRow[]>(WORKBOOK_REVISION_COMMANDS.list, input => list(input.unitId)),
-    api.registerCommand<{ unitId: string }, boolean>(WORKBOOK_REVISION_COMMANDS.open, input => list(input.unitId).length > 0),
+    api.registerCommand<{ unitId: string }, WorkbookRevisionRow[]>(WORKBOOK_REVISION_COMMANDS.list, input => input?.unitId ? list(input.unitId) : []),
+    api.registerCommand<{ unitId: string }, boolean>(WORKBOOK_REVISION_COMMANDS.open, input => !!input?.unitId && list(input.unitId).length > 0),
     api.registerCommand<WorkbookRevisionInput, boolean>(WORKBOOK_REVISION_COMMANDS.decide, input => {
       if (!input || !['accept', 'reject'].includes(input.action) || typeof input.logId !== 'string'
         || !Number.isSafeInteger(input.revisionId)) throw new TypeError('修订裁决参数无效。')
@@ -83,9 +122,28 @@ export function registerWorkbookRevisionCommands(api: OfficeStudio) {
         if (!(input.action === 'reject' ? current?.canReject : current?.canAccept)) throw new Error('当前用户无法裁决此修订。')
       }
       assertCurrent()
-      return api.commitWorkbook(input.unitId, input.action === 'accept' ? '接受修订' : '拒绝修订', candidate =>
+      const rename = input.action === 'reject' && entry.sheetRename && entry.sheetId ? {
+        workbookId: input.unitId, sheetId: entry.sheetId, oldName: entry.sheetRename.currentName, newName: entry.sheetRename.previousName,
+      } : undefined
+      const axis = input.action === 'reject' ? workbookRevisionAxisEdit(entry) : undefined
+      const sheet = axis && workbook.sheets.find(sheet => sheet.id === entry.sheetId)
+      if (rename) {
+        const event = { ...rename, cancel: false }
+        api.events.emit('BeforeSheetNameChange', event)
+        if (event.cancel) return false
+        assertCurrent()
+      }
+      const changed = api.commitWorkbook(input.unitId, input.action === 'accept' ? '接受修订' : '拒绝修订', candidate =>
         applyWorkbookRevision(candidate, workbook, entry, input.action, actor, api.regionalSettings.region.value),
-      { expectedRevision: revision, expectedHistoryGeneration: generation, assertCurrent, recalculate: input.action === 'reject' })
+      { expectedRevision: revision, expectedHistoryGeneration: generation, assertCurrent, recalculate: input.action === 'reject', preserveStyleInheritance: !!axis })
+      if (changed && rename) api.events.emit('SheetNameChanged', rename)
+      if (changed && axis && sheet) {
+        const range = sheetAxisStructureAffectedRange(sheet, axis)
+        api.publishObserverEvent('SheetStructureChanged', () => ({ workbookId: input.unitId, sheetId: sheet.id, edits: [axis] }))
+        api.publishObserverEvent('SheetValueChanged', () => ({ workbookId: input.unitId, sheetId: sheet.id, ranges: [{ unitId: input.unitId,
+          sheetId: sheet.id, startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }] }))
+      }
+      return changed
     }),
   ]
   return { dispose() { for (const registration of registrations) registration.dispose() } }

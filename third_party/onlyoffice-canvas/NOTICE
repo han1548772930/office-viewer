@@ -32,6 +32,20 @@ apps/spreadsheeteditor/main/app/view/WBProtection.js (lines 124-205):
 apps/common/main/lib/controller/ExternalLinks.js and view/ExternalLinksDlg.js:
   authorized source resolution, update mode and link-refresh lifecycle.
 
+Legacy VML geometry reference: E:\rust_test\onlyoffice-x2t-wasm
+Revision: 17bd0351dd86be42e98382086938e18969a4e7ab
+core/MsBinaryFile/Common/Vml/VmlPath.cpp and GraphicsPath.cpp: compact path
+commands, per-path painting, relative coordinates and arc directions.
+core/MsBinaryFile/Common/Vml/PPTShape/PptFormula.cpp and Common.h: geometry
+guide operators, adjustment references and fixed-point angles.
+core/OOXML/DocxFormat/Logic/Vml.cpp: VML shape, template and attribute reading.
+(c) Copyright Ascensio System SIA 2010-2023. See the accompanying AGPL-3.0
+license and the original sources for the section 7 terms and legal notices.
+The Rust port uses this project's bounded XML and shape contracts. Guides
+resolve in document order, values and commands are budgeted, and the result
+uses editable DrawingML-compatible geometry for both Canvas backends and
+Office output. No C++ runtime or upstream UI assets are bundled.
+
 Adaptation on 2026-12-05: independent TypeScript implementations using the
 project's existing model, permission filters, ordered scene, input sessions,
 Vue state and antdv-next input bridge. Rule statistics are prepared per source/permission revision, identical ranges

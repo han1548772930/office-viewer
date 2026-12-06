@@ -850,7 +850,9 @@ fn current_group(
         placement["anchor"]["runId"] = json!(format!("office-shape-run-{part}-{native_id}"));
         shape.placement = Some(placement);
         let baseline = shapes::semantic(shape)?;
-        if let Some(source) = shape.metadata.as_mut()
+        if let Some(source) = shape
+            .metadata
+            .as_mut()
             .and_then(|metadata| metadata.get_mut("officeGroupedInkSource"))
         {
             source["baseline"] = baseline.clone();
@@ -1272,11 +1274,18 @@ fn drawing_host(node: &Element) -> bool {
         })
 }
 
-fn vml_ink_host(node: &Element) -> Option<&Element> {
-    let [polyline] = node.children.as_slice() else {
+fn vml_shape_host(node: &Element) -> Option<&Element> {
+    if !word(node, "pict") {
         return None;
-    };
-    (word(node, "pict") && crate::office_ink::vml_polyline(polyline)).then_some(polyline)
+    }
+    let mut content = node
+        .children
+        .iter()
+        .filter(|child| !child.is(crate::office_vml_geometry::NS, "shapetype"));
+    let shape = content.next()?;
+    (content.next().is_none()
+        && (crate::office_vml::candidate(shape) || crate::office_vml::is_group(shape)))
+    .then_some(shape)
 }
 fn native_identity(node: &Element, identity: &Element, author: &mut Value) {
     if let Some(name) = identity.attribute_ns("", "name") {
@@ -1527,7 +1536,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             },
         )?;
         if !selected.fragments.iter().any(|node| {
-            drawing_host(node) || vml_ink_host(node).is_some() || document_math::is_equation(node)
+            drawing_host(node) || vml_shape_host(node).is_some() || document_math::is_equation(node)
         }) {
             continue;
         }
@@ -1564,9 +1573,53 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             if document_math::is_equation(node) {
                 return project_equation_marker(node, part, &scope, in_word_run, output);
             }
-            if let Some(polyline) = vml_ink_host(node)
-                && let Some((mut geometry, source, paint, floating)) =
-                    crate::office_ink::project_vml(polyline)
+            if let Some(group) =
+                vml_shape_host(node).filter(|shape| crate::office_vml::is_group(shape))
+                && let Some((mut frame, floating)) = crate::office_vml::group_frame(group)
+            {
+                let sequence = output.markers.len();
+                let carrier_id = format!("{part}/vml-{sequence}");
+                let placement =
+                    crate::office_vml::document_placement(group, &mut frame, sequence, floating);
+                let mut original = node.clone();
+                for (key, value) in &scope {
+                    if !original.attrs.contains_key(key) {
+                        original.set_attr(key, value);
+                    }
+                }
+                let prefix = format!("office-vml-{part}-{sequence}");
+                if let Some(group) = crate::office_vml::project_group(
+                    group,
+                    &crate::office_vml::templates(node),
+                    &prefix,
+                    frame,
+                    original.render(),
+                ) {
+                    output.current_roots.push(group.root);
+                    output.current_groups.extend(group.groups);
+                    let mut tokens = Vec::with_capacity(group.shapes.len());
+                    for mut shape in group.shapes {
+                        shape.placement = Some(placement.clone());
+                        let author = serde_json::to_value(shape)
+                            .map_err(|error| invalid(&error.to_string()))?;
+                        tokens.push(add_marker(output, author, &carrier_id)?);
+                    }
+                    let mut atom = Element::prefixed(contract::WORD_NS, "w", "t");
+                    atom.set_attr_ns(
+                        contract::SOURCE_NS,
+                        "osDocShape:shapeRefs",
+                        serde_json::to_string(&tokens)
+                            .map_err(|error| invalid(&error.to_string()))?,
+                    );
+                    atom.set_attr("xmlns:osDocShape", contract::SOURCE_NS);
+                    atom.set_text("\u{fffc}".repeat(tokens.len()));
+                    *node = document_math::placeholder(atom, in_word_run);
+                    return Ok(true);
+                }
+            }
+            if let Some(shape) = vml_shape_host(node)
+                && let Some(projected) =
+                    crate::office_vml::project(shape, &crate::office_vml::templates(node))
             {
                 let sequence = output.markers.len();
                 let carrier_id = format!("{part}/vml-{sequence}");
@@ -1576,19 +1629,27 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                         original.set_attr(key, value);
                     }
                 }
-                let mut placement = json!({"anchor":{"paragraphId":"native-vml","runId":format!("native-vml-{sequence}")},"wrappingStyle":"inline"});
-                if floating {
-                    placement["wrappingStyle"] = json!("inFrontOfText");
-                    placement["positionH"] =
-                        json!({"relativeFrom":1,"posOffset":geometry.matrix.e});
-                    placement["positionV"] =
-                        json!({"relativeFrom":1,"posOffset":geometry.matrix.f});
-                    geometry.matrix.e = 0.0;
-                    geometry.matrix.f = 0.0;
-                }
-                let author = json!({"id":format!("office-vml-ink-{part}-{sequence}"),"name":polyline.attribute_ns("", "id"),
-                    "geometry":geometry,"source":source,"shapeData":paint,"placement":placement,
-                    "metadata":{"officeVmlInkSource":{"version":1,"xml":original.render()}}});
+                let mut geometry = projected.frame;
+                let placement = crate::office_vml::document_placement(
+                    shape,
+                    &mut geometry,
+                    sequence,
+                    projected.floating,
+                );
+                let prefix = if shape.name == "polyline" {
+                    "office-vml-ink"
+                } else {
+                    "office-vml-shape"
+                };
+                let legacy = json!({"version":1,"xml":original.render()});
+                let metadata = if shape.name == "polyline" {
+                    json!({"officeVmlInkSource":legacy})
+                } else {
+                    json!({"officeVmlShapeSource":legacy})
+                };
+                let author = json!({"id":format!("{prefix}-{part}-{sequence}"),"name":shape.attribute_ns("", "id"),
+                    "geometry":geometry,"source":projected.source,"shapeData":projected.paint,"placement":placement,
+                    "visible":projected.visible,"metadata":metadata});
                 output
                     .current_roots
                     .push(json!({"kind":"shape","id":author["id"]}));

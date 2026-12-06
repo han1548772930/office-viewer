@@ -26,11 +26,12 @@ fn properties(node: &Node) -> Vec<Value> {
         .map(|node| {
             let mut value = json!({"name": format!("w:{}", node.name)});
             if !node.attrs.is_empty() {
-                value["attributes"] = json!(node
-                    .attrs
-                    .iter()
-                    .map(|(name, value)| (format!("w:{name}"), value))
-                    .collect::<BTreeMap<_, _>>());
+                value["attributes"] = json!(
+                    node.attrs
+                        .iter()
+                        .map(|(name, value)| (format!("w:{name}"), value))
+                        .collect::<BTreeMap<_, _>>()
+                );
             }
             let children = properties(node);
             if !children.is_empty() {
@@ -66,7 +67,8 @@ pub(super) fn read(
         .children
         .iter()
         .filter(|child| word(child, &change_tag));
-    let (Some(change), Some(source)) = (changes.next(), source_child(raw, actual, &change_tag)) else {
+    let (Some(change), Some(source)) = (changes.next(), source_child(raw, actual, &change_tag))
+    else {
         return Ok(None);
     };
     let Some((prior, prior_source)) =
@@ -91,23 +93,32 @@ pub(super) fn read(
         || source_author.is_some_and(|id| {
             id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control)
         })
-        || !prior
+        || !prior.children.iter().all(source_only)
+        || raw
             .children
             .iter()
-            .all(source_only)
-        || raw.children.iter().zip(&actual.children).any(|(offset, node)| {
-            offset.start != source.start
-                && row_marker.is_none_or(|marker| marker.start != offset.start)
-                && !source_only(node)
-        })
+            .zip(&actual.children)
+            .any(|(offset, node)| {
+                offset.start != source.start
+                    && row_marker.is_none_or(|marker| marker.start != offset.start)
+                    && !source_only(node)
+            })
     {
         return Ok(None);
     }
     let before = properties(prior);
     let after = properties(actual);
     let managed: &[&str] = match tag {
-        "tblPr" => &["w:jc", "w:tblInd", "w:tblLayout", "w:tblCellMar", "w:tblBorders", "w:shd",
-            "w:tblpPr", "w:tblOverlap"],
+        "tblPr" => &[
+            "w:jc",
+            "w:tblInd",
+            "w:tblLayout",
+            "w:tblCellMar",
+            "w:tblBorders",
+            "w:shd",
+            "w:tblpPr",
+            "w:tblOverlap",
+        ],
         "trPr" => &["w:trHeight", "w:cantSplit"],
         "tcPr" => &["w:tcBorders", "w:shd", "w:tcMar", "w:vAlign"],
         "tblGrid" => &["w:gridCol"],
@@ -116,7 +127,11 @@ pub(super) fn read(
     let independent = |entries: &[Value]| {
         entries
             .iter()
-            .filter(|value| value["name"].as_str().is_none_or(|name| !managed.contains(&name)))
+            .filter(|value| {
+                value["name"]
+                    .as_str()
+                    .is_none_or(|name| !managed.contains(&name))
+            })
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -127,18 +142,35 @@ pub(super) fn read(
     let prior_scope = scope(source, &properties_scope);
     let prior = if tag == "tblGrid" {
         let widths = |grid: &Node| -> Option<Vec<u32>> {
-            grid.children.iter().filter(|node| word(node, "gridCol")).map(|col| {
-                word_attribute(col, "w")?.parse::<u32>().ok().filter(|width| *width > 0 && *width <= i32::MAX as u32)
-            }).collect()
+            grid.children
+                .iter()
+                .filter(|node| word(node, "gridCol"))
+                .map(|col| {
+                    word_attribute(col, "w")?
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|width| *width > 0 && *width <= i32::MAX as u32)
+                })
+                .collect()
         };
-        let Some((old, new)) = widths(prior).zip(widths(actual)) else { return Ok(None); };
+        let Some((old, new)) = widths(prior).zip(widths(actual)) else {
+            return Ok(None);
+        };
         if old.is_empty() || old.len() > 512 || old.len() != new.len() {
             return Ok(None);
         }
         json!({"columnWidthsTwips":old})
     } else {
         let prior_xml = document_native_xml::complete_fragment(xml, prior_source, &prior_scope)?;
-        previous_properties(tag, prior, prior_source, xml, &prior_scope, &prior_xml, styles)
+        previous_properties(
+            tag,
+            prior,
+            prior_source,
+            xml,
+            &prior_scope,
+            &prior_xml,
+            styles,
+        )
     };
     let mut excluded = vec![source];
     excluded.extend(row_marker);
@@ -191,7 +223,11 @@ fn previous_properties(
         "tblPr" => json!({ "nativeProperties": native,
             "style": previous.style, "backgroundColor": word_child(prior, "shd").and_then(|node| word_attribute(node, "fill")),
             "positioning": table_positioning::read(prior) }),
-        "trPr" => json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.style.as_ref())}),
-        _ => json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.cells.first()).and_then(|cell| cell.style.as_ref())}),
+        "trPr" => {
+            json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.style.as_ref())})
+        }
+        _ => {
+            json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.cells.first()).and_then(|cell| cell.style.as_ref())})
+        }
     }
 }

@@ -2,11 +2,16 @@
 //! These have been written but have not been run or independently opened in Office.
 use std::io::{Cursor, Read, Write};
 
-use office_io_common::document_table_source::{TABLE_SOURCE_NAMESPACE, TABLE_SOURCE_PART, WORD_NAMESPACE};
+use office_io_common::document_table_source::{
+    TABLE_SOURCE_NAMESPACE, TABLE_SOURCE_PART, WORD_NAMESPACE,
+};
 use serde_json::{Value, json};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use crate::{document_format_sidecar::{Element, parse_xml}, parser::parse_office_bytes};
+use crate::{
+    document_format_sidecar::{Element, parse_xml},
+    parser::parse_office_bytes,
+};
 
 fn cell(id: &str, text: &str) -> Value {
     json!({"id":id,"columnIndex":0,"rowSpan":1,"colSpan":1,"style":{},"blocks":[
@@ -40,7 +45,11 @@ fn reopen(bytes: &[u8]) -> Value {
 fn part(bytes: &[u8], path: &str) -> String {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
-    archive.by_name(path).unwrap().read_to_string(&mut xml).unwrap();
+    archive
+        .by_name(path)
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
     xml
 }
 
@@ -51,22 +60,41 @@ fn rewrite_part(bytes: &[u8], path: &str, xml: &str) -> Vec<u8> {
     for index in 0..archive.len() {
         let mut source = archive.by_index(index).unwrap();
         let name = source.name().unwrap().into_owned();
-        writer.start_file(&name, SimpleFileOptions::default()).unwrap();
-        if name == path { found = true; writer.write_all(xml.as_bytes()).unwrap(); }
-        else { std::io::copy(&mut source, &mut writer).unwrap(); }
+        writer
+            .start_file(&name, SimpleFileOptions::default())
+            .unwrap();
+        if name == path {
+            found = true;
+            writer.write_all(xml.as_bytes()).unwrap();
+        } else {
+            std::io::copy(&mut source, &mut writer).unwrap();
+        }
     }
     assert!(found);
     writer.finish().unwrap().into_inner()
 }
 
 fn tables(envelope: &Value) -> Vec<&Value> {
-    envelope["payload"]["data"]["blocks"].as_array().unwrap().iter().filter(|block| block["type"] == "table").collect()
+    envelope["payload"]["data"]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["type"] == "table")
+        .collect()
 }
 
 fn native_table(xml: &str) -> Element {
     let mut root = parse_xml(xml).unwrap();
-    let body = root.children.iter_mut().find(|node| node.name == "body").unwrap();
-    let index = body.children.iter().position(|node| node.name == "tbl").unwrap();
+    let body = root
+        .children
+        .iter_mut()
+        .find(|node| node.name == "body")
+        .unwrap();
+    let index = body
+        .children
+        .iter()
+        .position(|node| node.name == "tbl")
+        .unwrap();
     body.children.remove(index)
 }
 
@@ -86,8 +114,15 @@ fn native_inserted_rows_are_independent_marks_and_removed_rows_do_not_shift_live
     let bytes = export(&document);
     let xml = part(&bytes, "word/document.xml");
     let table = native_table(&xml);
-    let rows: Vec<_> = table.children.iter().filter(|row| row.name == "tr").collect();
-    let marker = rows[1].child("trPr").and_then(|properties| properties.child("ins")).expect("actual row marker");
+    let rows: Vec<_> = table
+        .children
+        .iter()
+        .filter(|row| row.name == "tr")
+        .collect();
+    let marker = rows[1]
+        .child("trPr")
+        .and_then(|properties| properties.child("ins"))
+        .expect("actual row marker");
     assert_eq!(marker.attribute("author"), Some("Row author"));
     assert_eq!(marker.attribute("oouserid"), Some("native&author"));
     let envelope = reopen(&bytes);
@@ -95,24 +130,59 @@ fn native_inserted_rows_are_independent_marks_and_removed_rows_do_not_shift_live
     let details = &parsed[0]["details"]["nativeTableProperties"]["rows"];
     let proof = &details[1]["insertionRevision"];
     assert_eq!(proof["sourceAuthorId"], "native&author");
-    let records = envelope["payload"]["data"]["documentRevisions"]["revisions"].as_array().expect("native revision records");
+    let records = envelope["payload"]["data"]["documentRevisions"]["revisions"]
+        .as_array()
+        .expect("native revision records");
     assert_eq!(records.len(), 1, "a row revision has its own native scope");
     assert_eq!(records[0]["scope"], "table_row");
     assert_eq!(records[0]["sourceId"], proof["sourceId"]);
-    assert!(records[0]["sourceRefs"][0]["nodeId"].as_str().is_some_and(|id| id.ends_with("/row/1/cell/0")));
-    assert!(details[1]["nativeProperties"]["propertiesXml"].as_str().is_some_and(|xml| !xml.contains("<w:ins")));
+    assert!(
+        records[0]["sourceRefs"][0]["nodeId"]
+            .as_str()
+            .is_some_and(|id| id.ends_with("/row/1/cell/0"))
+    );
+    assert!(
+        details[1]["nativeProperties"]["propertiesXml"]
+            .as_str()
+            .is_some_and(|xml| !xml.contains("<w:ins"))
+    );
 
-    let edited = xml.replacen("</w:trPr>", r#"<w:del w:id="80" w:author="Previous author"/></w:trPr>"#, 1);
+    let edited = xml.replacen(
+        "</w:trPr>",
+        r#"<w:del w:id="80" w:author="Previous author"/></w:trPr>"#,
+        1,
+    );
     let reopened = reopen(&rewrite_part(&bytes, "word/document.xml", &edited));
     let parsed = tables(&reopened);
     let details = &parsed[0]["details"];
-    assert_eq!(details["rowCount"], 2, "the active row count excludes the archived first row");
-    assert_eq!(details["nativeTableProperties"]["rows"].as_array().expect("live row sources").len(), 2);
-    assert_eq!(details["nativeTableProperties"]["rows"][0]["insertionRevision"]["sourceAuthorId"], "native&author");
-    assert_eq!(details["officeTable"]["topologyMatches"], false, "pre-deletion authored indices are stale");
-    let records = reopened["payload"]["data"]["documentRevisions"]["revisions"].as_array().expect("pending native rows");
-    assert!(records.iter().any(|record| record["kind"] == "deletion" && record["sourceIndex"] == 0 && record["content"].is_array()),
-        "the deleted row's native content remains in the review record");
+    assert_eq!(
+        details["rowCount"], 2,
+        "the active row count excludes the archived first row"
+    );
+    assert_eq!(
+        details["nativeTableProperties"]["rows"]
+            .as_array()
+            .expect("live row sources")
+            .len(),
+        2
+    );
+    assert_eq!(
+        details["nativeTableProperties"]["rows"][0]["insertionRevision"]["sourceAuthorId"],
+        "native&author"
+    );
+    assert_eq!(
+        details["officeTable"]["topologyMatches"], false,
+        "pre-deletion authored indices are stale"
+    );
+    let records = reopened["payload"]["data"]["documentRevisions"]["revisions"]
+        .as_array()
+        .expect("pending native rows");
+    assert!(
+        records.iter().any(|record| record["kind"] == "deletion"
+            && record["sourceIndex"] == 0
+            && record["content"].is_array()),
+        "the deleted row's native content remains in the review record"
+    );
 }
 
 #[test]
@@ -131,12 +201,29 @@ fn pending_deleted_row_is_written_at_its_original_boundary_and_reopens_with_live
     let bytes = export(&document);
     let xml = part(&bytes, "word/document.xml");
     let table = native_table(&xml);
-    let rows: Vec<_> = table.children.iter().filter(|row| row.name == "tr").collect();
+    let rows: Vec<_> = table
+        .children
+        .iter()
+        .filter(|row| row.name == "tr")
+        .collect();
     assert_eq!(rows.len(), 3, "pending deletion retains its physical row");
     let properties = rows[1].child("trPr").expect("physical row properties");
-    assert_eq!(properties.child("del").and_then(|marker| marker.attribute("oouserid")), Some("native&editor"));
-    assert_eq!(properties.child("trHeight").and_then(|height| height.attribute("val")), Some("630"));
-    assert!(xml.contains(">Restorable</w:t>"), "a row mark owns ordinary cell text");
+    assert_eq!(
+        properties
+            .child("del")
+            .and_then(|marker| marker.attribute("oouserid")),
+        Some("native&editor")
+    );
+    assert_eq!(
+        properties
+            .child("trHeight")
+            .and_then(|height| height.attribute("val")),
+        Some("630")
+    );
+    assert!(
+        xml.contains(">Restorable</w:t>"),
+        "a row mark owns ordinary cell text"
+    );
 
     let envelope = reopen(&bytes);
     let blocks = tables(&envelope);
@@ -166,13 +253,26 @@ fn table_format_revision_preserves_the_prior_direct_properties_as_native_xml() {
     let xml = part(&bytes, "word/document.xml");
     let table = native_table(&xml);
     let properties = table.child("tblPr").expect("current table properties");
-    let marker = properties.child("tblPrChange").expect("an actual native table property revision");
+    let marker = properties
+        .child("tblPrChange")
+        .expect("an actual native table property revision");
     assert_eq!(marker.attribute("author"), Some("Format editor"));
     assert_eq!(marker.attribute("oouserid"), Some("native&format"));
     let old = marker.child("tblPr").expect("native old table properties");
-    assert_eq!(old.child("jc").and_then(|value| value.attribute("val")), Some("right"));
-    assert_eq!(old.child("shd").and_then(|value| value.attribute("fill")), Some("FFEECC"));
-    assert_eq!(properties.child("jc").and_then(|value| value.attribute("val")), Some("center"));
+    assert_eq!(
+        old.child("jc").and_then(|value| value.attribute("val")),
+        Some("right")
+    );
+    assert_eq!(
+        old.child("shd").and_then(|value| value.attribute("fill")),
+        Some("FFEECC")
+    );
+    assert_eq!(
+        properties
+            .child("jc")
+            .and_then(|value| value.attribute("val")),
+        Some("center")
+    );
     let envelope = reopen(&bytes);
     let records = &envelope["payload"]["data"]["documentRevisions"]["revisions"];
     let proof = &tables(&envelope)[0]["details"]["nativeTableProperties"]["formatRevision"];
@@ -201,21 +301,37 @@ fn floating_table_positions_reopen_from_real_word_properties() {
     assert_eq!(anchor.attribute("tblpXSpec"), Some("inside"));
     assert_eq!(anchor.attribute("tblpY"), Some("0"));
     assert_eq!(anchor.attribute("leftFromText"), Some("240"));
-    assert_eq!(properties.child("tblOverlap").and_then(|node| node.attribute("val")), Some("never"));
+    assert_eq!(
+        properties
+            .child("tblOverlap")
+            .and_then(|node| node.attribute("val")),
+        Some("never")
+    );
     let envelope = reopen(&bytes);
-    assert_eq!(tables(&envelope)[0]["details"]["nativeTableProperties"]["positioning"], positioning);
+    assert_eq!(
+        tables(&envelope)[0]["details"]["nativeTableProperties"]["positioning"],
+        positioning
+    );
 }
 
 fn without_bookmarks(xml: &str) -> String {
     let tree = parse_xml(xml).unwrap();
     fn collect(node: &Element, ranges: &mut Vec<(usize, usize)>) {
-        if matches!(node.name.as_str(), "bookmarkStart" | "bookmarkEnd") { ranges.push((node.start, node.end)); }
-        else { for child in &node.children { collect(child, ranges); } }
+        if matches!(node.name.as_str(), "bookmarkStart" | "bookmarkEnd") {
+            ranges.push((node.start, node.end));
+        } else {
+            for child in &node.children {
+                collect(child, ranges);
+            }
+        }
     }
-    let mut ranges = Vec::new(); collect(&tree, &mut ranges);
+    let mut ranges = Vec::new();
+    collect(&tree, &mut ranges);
     ranges.sort_unstable_by(|left, right| right.0.cmp(&left.0));
     let mut result = xml.to_owned();
-    for (start, end) in ranges { result.replace_range(start..end, ""); }
+    for (start, end) in ranges {
+        result.replace_range(start..end, "");
+    }
     result
 }
 
@@ -230,16 +346,32 @@ fn native_cell_sdt_stays_around_the_physical_cell_and_restores_its_editable_bloc
         "startOffset":0,"endOffset":9,"alias":"Editable cell","metadata":{"nativeTableCellControl":true}
     }]);
     let bytes = export(&document);
-    let body = parse_xml(&part(&bytes, "word/document.xml")).expect("written native story must be valid XML");
-    let row = body.child("body").and_then(|body| body.child("tbl")).and_then(|table| table.child("tr"))
+    let body = parse_xml(&part(&bytes, "word/document.xml"))
+        .expect("written native story must be valid XML");
+    let row = body
+        .child("body")
+        .and_then(|body| body.child("tbl"))
+        .and_then(|table| table.child("tr"))
         .expect("ordinary table row must remain present");
-    assert!(row.child("tc").is_none(), "the real tc must be owned by the SDT");
-    let control = row.child("sdt").and_then(|sdt| sdt.child("sdtContent")).and_then(|content| content.child("tc"))
+    assert!(
+        row.child("tc").is_none(),
+        "the real tc must be owned by the SDT"
+    );
+    let control = row
+        .child("sdt")
+        .and_then(|sdt| sdt.child("sdtContent"))
+        .and_then(|content| content.child("tc"))
         .expect("real cell-level SDT must enclose one native tc");
-    assert!(control.child("p").is_some(), "the real cell text must remain editable");
+    assert!(
+        control.child("p").is_some(),
+        "the real cell text must remain editable"
+    );
     let reopened = reopen(&bytes);
     let result = &reopened["payload"]["data"]["nativeContentControls"][0];
-    assert_eq!(result["properties"]["metadata"]["nativeTableCellControl"], true);
+    assert_eq!(
+        result["properties"]["metadata"]["nativeTableCellControl"],
+        true
+    );
     assert_eq!(result["blockIds"].as_array().map(Vec::len), Some(1));
 }
 
@@ -258,19 +390,37 @@ fn blank_physical_continuation_under_an_sdt_retains_a_real_edit_anchor() {
     }]);
     let bytes = export(&document);
     let table = native_table(&part(&bytes, "word/document.xml"));
-    let continued = table.children.iter().filter(|child| child.name == "tr").nth(1)
-        .and_then(|row| row.child("sdt")).and_then(|sdt| sdt.child("sdtContent"))
-        .and_then(|sdt| sdt.child("tc")).expect("the second physical tc is still wrapped");
-    assert!(continued.child("tcPr").and_then(|properties| properties.child("vMerge")).is_some(),
-        "the second physical tc must retain the vertical merge");
+    let continued = table
+        .children
+        .iter()
+        .filter(|child| child.name == "tr")
+        .nth(1)
+        .and_then(|row| row.child("sdt"))
+        .and_then(|sdt| sdt.child("sdtContent"))
+        .and_then(|sdt| sdt.child("tc"))
+        .expect("the second physical tc is still wrapped");
+    assert!(
+        continued
+            .child("tcPr")
+            .and_then(|properties| properties.child("vMerge"))
+            .is_some(),
+        "the second physical tc must retain the vertical merge"
+    );
     let reopened = reopen(&bytes);
     let raw = &reopened["payload"]["data"];
     let control = &raw["nativeContentControls"][0];
     assert_eq!(control["id"], "continuation-sdt");
-    let block_id = control["blockIds"][0].as_str().expect("the SDT must identify its actual blank paragraph");
-    let paragraph = tables(&reopened)[0]["children"].as_array().expect("reopened table cells")
-        .iter().filter_map(|cell| cell["children"].as_array()).flatten()
-        .find(|paragraph| paragraph["id"] == block_id).expect("editable continuation survives parser extraction");
+    let block_id = control["blockIds"][0]
+        .as_str()
+        .expect("the SDT must identify its actual blank paragraph");
+    let paragraph = tables(&reopened)[0]["children"]
+        .as_array()
+        .expect("reopened table cells")
+        .iter()
+        .filter_map(|cell| cell["children"].as_array())
+        .flatten()
+        .find(|paragraph| paragraph["id"] == block_id)
+        .expect("editable continuation survives parser extraction");
     assert_eq!(paragraph["content"], "");
     assert_eq!(paragraph["details"]["nativeContentControlAnchor"], true);
 }
@@ -279,8 +429,10 @@ fn blank_physical_continuation_under_an_sdt_retains_a_real_edit_anchor() {
 fn native_covered_rows_keep_authored_ids_column_types_and_precise_geometry() {
     let bytes = export(&model());
     assert!(part(&bytes, TABLE_SOURCE_PART).contains(TABLE_SOURCE_NAMESPACE));
-    let envelope = reopen(&bytes); let table = tables(&envelope)[0];
-    let details = &table["details"]; let source = &details["officeTable"];
+    let envelope = reopen(&bytes);
+    let table = tables(&envelope)[0];
+    let details = &table["details"];
+    let source = &details["officeTable"];
     assert_eq!(details["rowCount"], 2);
     assert_eq!(source["tableId"], "stable-table");
     assert_eq!(source["nativeMatches"], true);
@@ -288,37 +440,67 @@ fn native_covered_rows_keep_authored_ids_column_types_and_precise_geometry() {
     assert_eq!(source["data"]["columnWidths"], json!([60.25]));
     assert_eq!(source["data"]["rows"][1]["id"], "stable-covered");
     assert_eq!(source["data"]["rows"][1]["cells"], json!([]));
-    assert_eq!(source["data"]["columnTypes"]["0"]["dropdownOptions"][0]["id"], "chosen");
-    assert_eq!(details["nativeTableProperties"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        source["data"]["columnTypes"]["0"]["dropdownOptions"][0]["id"],
+        "chosen"
+    );
+    assert_eq!(
+        details["nativeTableProperties"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     let cells = table["children"].as_array().unwrap();
     assert_eq!(cells[0]["details"]["rowSpan"], 2);
     assert_eq!(cells[1]["details"]["style"]["vMergeContinuation"], true);
-    assert_eq!(details["nativeTableProperties"]["rows"][0]["cells"][0]["nativeProperties"]["version"], 1);
+    assert_eq!(
+        details["nativeTableProperties"]["rows"][0]["cells"][0]["nativeProperties"]["version"],
+        1
+    );
 }
 
 #[test]
 fn legacy_horizontal_members_and_vertical_continuations_form_one_real_logical_anchor() {
     let mut input = model();
     let table = &mut input["blocks"][0]["metadata"]["table"];
-    let mut left = cell("left", "Left"); left["rowSpan"] = json!(2);
-    let mut right = cell("right", "Right😀"); right["rowSpan"] = json!(2); right["columnIndex"] = json!(1);
-    table["columnWidths"] = json!([60,80]); table["columnTypes"] = json!({});
-    table["rows"][0]["cells"] = json!([left,right]);
+    let mut left = cell("left", "Left");
+    left["rowSpan"] = json!(2);
+    let mut right = cell("right", "Right😀");
+    right["rowSpan"] = json!(2);
+    right["columnIndex"] = json!(1);
+    table["columnWidths"] = json!([60, 80]);
+    table["columnTypes"] = json!({});
+    table["rows"][0]["cells"] = json!([left, right]);
     let bytes = export(&input);
     let xml = part(&bytes, "word/document.xml");
     let native = native_table(&xml);
     let mut insertions = Vec::new();
     for row in native.children.iter().filter(|node| node.name == "tr") {
-        for (column, cell) in row.children.iter().filter(|node| node.name == "tc").enumerate() {
+        for (column, cell) in row
+            .children
+            .iter()
+            .filter(|node| node.name == "tc")
+            .enumerate()
+        {
             let properties = cell.child("tcPr").unwrap();
             let position = properties.child("vMerge").unwrap().start;
-            insertions.push((position, if column == 0 { "<w:hMerge w:val=\"restart\"/>" } else { "<w:hMerge/>" }));
+            insertions.push((
+                position,
+                if column == 0 {
+                    "<w:hMerge w:val=\"restart\"/>"
+                } else {
+                    "<w:hMerge/>"
+                },
+            ));
         }
     }
     assert_eq!(insertions.len(), 4);
     insertions.sort_unstable_by(|left, right| right.0.cmp(&left.0));
     let mut legacy = xml;
-    for (position, tag) in insertions { legacy.insert_str(position, tag); }
+    for (position, tag) in insertions {
+        legacy.insert_str(position, tag);
+    }
     let parsed = reopen(&rewrite_part(&bytes, "word/document.xml", &legacy));
     let table = tables(&parsed)[0];
     assert_eq!(table["details"]["officeTable"]["topologyMatches"], false);
@@ -329,10 +511,22 @@ fn legacy_horizontal_members_and_vertical_continuations_form_one_real_logical_an
     assert_eq!(cells[0]["content"], "Left\nRight😀");
     assert_eq!(cells[1]["details"]["style"]["vMergeContinuation"], true);
     assert_eq!(cells[1]["details"]["columnSpan"], 2);
-    let source = &table["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["nativeProperties"];
-    assert_eq!(source["rewriteProperties"], json!(["tcW","tcBorders"]));
-    assert_eq!(source["sourceHorizontalMerge"]["members"].as_array().unwrap().len(), 2);
-    assert!(source["sourceHorizontalMerge"]["members"][1]["nativeProperties"]["propertiesXml"].as_str().unwrap().contains("hMerge"));
+    let source =
+        &table["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["nativeProperties"];
+    assert_eq!(source["rewriteProperties"], json!(["tcW", "tcBorders"]));
+    assert_eq!(
+        source["sourceHorizontalMerge"]["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        source["sourceHorizontalMerge"]["members"][1]["nativeProperties"]["propertiesXml"]
+            .as_str()
+            .unwrap()
+            .contains("hMerge")
+    );
 }
 
 #[test]
@@ -340,11 +534,24 @@ fn an_external_text_edit_keeps_the_authored_settings_current() {
     let bytes = export(&model());
     let xml = part(&bytes, "word/document.xml");
     assert!(xml.contains(">Anchor</w:t>"));
-    let edited = rewrite_part(&bytes, "word/document.xml", &xml.replace(">Anchor</w:t>", ">External 文本😀</w:t>"));
-    let envelope = reopen(&edited); let table = tables(&envelope)[0];
-    assert!(table["content"].as_str().unwrap().contains("External 文本😀"));
+    let edited = rewrite_part(
+        &bytes,
+        "word/document.xml",
+        &xml.replace(">Anchor</w:t>", ">External 文本😀</w:t>"),
+    );
+    let envelope = reopen(&edited);
+    let table = tables(&envelope)[0];
+    assert!(
+        table["content"]
+            .as_str()
+            .unwrap()
+            .contains("External 文本😀")
+    );
     assert_eq!(table["details"]["officeTable"]["nativeMatches"], true);
-    assert_eq!(table["details"]["officeTable"]["data"]["rows"][0]["cells"][0]["style"]["selectedDropdownOptionId"], "chosen");
+    assert_eq!(
+        table["details"]["officeTable"]["data"]["rows"][0]["cells"][0]["style"]["selectedDropdownOptionId"],
+        "chosen"
+    );
 }
 
 #[test]
@@ -352,14 +559,21 @@ fn external_native_width_and_row_height_changes_invalidate_only_the_native_basel
     let bytes = export(&model());
     let xml = part(&bytes, "word/document.xml");
     assert!(xml.contains("<w:gridCol w:w=\"904\"/>"));
-    let changed = xml.replace("<w:gridCol w:w=\"904\"/>", "<w:gridCol w:w=\"1200\"/>")
+    let changed = xml
+        .replace("<w:gridCol w:w=\"904\"/>", "<w:gridCol w:w=\"1200\"/>")
         .replace("w:val=\"469\"", "w:val=\"600\"");
     let envelope = reopen(&rewrite_part(&bytes, "word/document.xml", &changed));
     let table = tables(&envelope)[0];
     assert_eq!(table["details"]["officeTable"]["nativeMatches"], false);
     assert_eq!(table["details"]["officeTable"]["topologyMatches"], true);
-    assert_eq!(table["details"]["style"]["columnWidthsTwips"], json!([1200]));
-    assert_eq!(table["details"]["officeTable"]["data"]["style"]["authorTableSetting"], "retained");
+    assert_eq!(
+        table["details"]["style"]["columnWidthsTwips"],
+        json!([1200])
+    );
+    assert_eq!(
+        table["details"]["officeTable"]["data"]["style"]["authorTableSetting"],
+        "retained"
+    );
 }
 
 #[test]
@@ -367,14 +581,25 @@ fn removing_a_physical_row_retains_old_cell_metadata_only_as_stale_source() {
     let bytes = export(&model());
     let mut xml = part(&bytes, "word/document.xml");
     let table = native_table(&xml);
-    let last = table.children.iter().filter(|node| node.name == "tr").last().unwrap();
+    let last = table
+        .children
+        .iter()
+        .filter(|node| node.name == "tr")
+        .last()
+        .unwrap();
     xml.replace_range(last.start..last.end, "");
     let envelope = reopen(&rewrite_part(&bytes, "word/document.xml", &xml));
     let table = tables(&envelope)[0];
     assert_eq!(table["details"]["rowCount"], 1);
     assert_eq!(table["details"]["officeTable"]["nativeMatches"], false);
     assert_eq!(table["details"]["officeTable"]["topologyMatches"], false);
-    assert_eq!(table["details"]["officeTable"]["data"]["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        table["details"]["officeTable"]["data"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -383,11 +608,15 @@ fn a_copied_native_source_key_does_not_duplicate_the_authored_table_identity() {
     let xml = part(&bytes, "word/document.xml");
     let table = native_table(&xml);
     let duplicate = without_bookmarks(&xml[table.start..table.end]);
-    let mut edited = xml.clone(); edited.insert_str(table.end, &duplicate);
+    let mut edited = xml.clone();
+    edited.insert_str(table.end, &duplicate);
     let envelope = reopen(&rewrite_part(&bytes, "word/document.xml", &edited));
     let tables = tables(&envelope);
     assert_eq!(tables.len(), 2);
-    assert_eq!(tables[0]["details"]["officeTable"]["tableId"], "stable-table");
+    assert_eq!(
+        tables[0]["details"]["officeTable"]["tableId"],
+        "stable-table"
+    );
     assert!(tables[1]["details"].get("officeTable").is_none());
     assert_ne!(tables[0]["id"], tables[1]["id"]);
     assert!(envelope.to_string().contains("duplicate source key"));
@@ -405,23 +634,47 @@ fn nested_table_sources_and_synthetic_terminal_paragraphs_remain_distinct() {
     let envelope = reopen(&export(&model));
     let outer = tables(&envelope)[0];
     let children = outer["children"][0]["children"].as_array().unwrap();
-    let nested = children.iter().find(|child| child["type"] == "table").unwrap();
+    let nested = children
+        .iter()
+        .find(|child| child["type"] == "table")
+        .unwrap();
     assert_eq!(outer["details"]["officeTable"]["tableId"], "outer-table");
     assert_eq!(nested["details"]["officeTable"]["tableId"], "nested-table");
-    assert_eq!(outer["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["syntheticTail"], true);
-    assert_eq!(nested["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["syntheticTail"], false);
+    assert_eq!(
+        outer["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["syntheticTail"],
+        true
+    );
+    assert_eq!(
+        nested["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["syntheticTail"],
+        false
+    );
 }
 
 #[test]
 fn external_table_xml_without_an_author_extension_still_retains_native_properties() {
-    let xml = format!("<w:document xmlns:w=\"{WORD_NAMESPACE}\" xmlns:future=\"urn:test:future\"><w:body><w:tbl><w:tblPr><w:jc w:val=\"right\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1500\"/></w:tblGrid><w:tr><w:trPr/><w:tc><w:tcPr><future:setting future:val=\"kept\"/></w:tcPr><w:p><w:r><w:t>Native</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>");
+    let xml = format!(
+        "<w:document xmlns:w=\"{WORD_NAMESPACE}\" xmlns:future=\"urn:test:future\"><w:body><w:tbl><w:tblPr><w:jc w:val=\"right\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1500\"/></w:tblGrid><w:tr><w:trPr/><w:tc><w:tcPr><future:setting future:val=\"kept\"/></w:tcPr><w:p><w:r><w:t>Native</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:sectPr/></w:body></w:document>"
+    );
     let package = duke_pages::create_minimal_docx_package(Some(&xml));
     let bytes = duke_pages::package_to_bytes(&package).unwrap();
-    let envelope = reopen(&bytes); let table = tables(&envelope)[0];
+    let envelope = reopen(&bytes);
+    let table = tables(&envelope)[0];
     assert!(table["details"].get("officeTable").is_none());
-    let source = &table["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["nativeProperties"];
-    assert!(source["propertiesXml"].as_str().unwrap().contains("setting"));
-    assert!(source["namespaces"].as_object().unwrap().values().any(|value| value == "urn:test:future"));
+    let source =
+        &table["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["nativeProperties"];
+    assert!(
+        source["propertiesXml"]
+            .as_str()
+            .unwrap()
+            .contains("setting")
+    );
+    assert!(
+        source["namespaces"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|value| value == "urn:test:future")
+    );
 }
 
 #[test]
@@ -436,16 +689,31 @@ fn native_continuation_field_results_reopen_as_current_continuation_paragraphs()
     }});
     let envelope = reopen(&export(&document));
     let table = tables(&envelope)[0];
-    let continuation = table["children"].as_array().unwrap().iter().find(|cell| cell["details"]["style"]["vMergeContinuation"] == true).unwrap();
+    let continuation = table["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["details"]["style"]["vMergeContinuation"] == true)
+        .unwrap();
     assert!(continuation["content"].as_str().unwrap().contains("2026"));
-    let paragraph = continuation["children"].as_array().unwrap().iter().find(|block|
-        block["details"]["documentTextFields"]["fields"][0]["id"] == "continued-native-date").unwrap();
+    let paragraph = continuation["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| {
+            block["details"]["documentTextFields"]["fields"][0]["id"] == "continued-native-date"
+        })
+        .unwrap();
     let field = &paragraph["details"]["documentTextFields"]["fields"][0];
     assert_eq!(field["id"], "continued-native-date");
     assert_eq!(field["cachedResult"], "2026");
     assert_eq!(field["locked"], true);
     assert_eq!(table["details"]["officeTable"]["nativeMatches"], true);
-    assert!(table["details"]["officeTable"]["data"]["rows"][0]["cells"][0]["style"].get("nativeContinuationContent").is_none());
+    assert!(
+        table["details"]["officeTable"]["data"]["rows"][0]["cells"][0]["style"]
+            .get("nativeContinuationContent")
+            .is_none()
+    );
 }
 
 // Batch 13 auxiliary-table interoperability drafts. They use the real DOCX
@@ -474,15 +742,26 @@ fn auxiliary_table_model() -> Value {
     ],"sectionHeaderFooters":{"first":{"differentFirstPage":true,"differentOddEven":true,"linkToPrevious":false}},
         "footnotes":{},"endnotes":{},"noteSettings":{"footnote":{},"endnote":{}}});
     let mut content = serde_json::Map::new();
-    for story in ["header","footer","firstPageHeader","firstPageFooter","evenPageHeader","evenPageFooter"] {
+    for story in [
+        "header",
+        "footer",
+        "firstPageHeader",
+        "firstPageFooter",
+        "evenPageHeader",
+        "evenPageFooter",
+    ] {
         content.insert(story.into(), json!({"blocks":[host_table(story)]}));
     }
     model["sectionHeaderFooters"]["first"]["storyContent"] = Value::Object(content);
-    for (kind, collection, reference) in [("footnote","footnotes","fn-reference"),("endnote","endnotes","en-reference")] {
+    for (kind, collection, reference) in [
+        ("footnote", "footnotes", "fn-reference"),
+        ("endnote", "endnotes", "en-reference"),
+    ] {
         model[collection][format!("{kind}-note")] = json!({"id":format!("{kind}-note"),"referenceBlockId":"body","referenceRunId":reference,
             "content":{"blocks":[host_table(kind)]}});
-        for decoration in ["separator","continuationSeparator","continuationNotice"] {
-            model["noteSettings"][kind][decoration] = json!({"blocks":[host_table(&format!("{kind}-{decoration}"))]});
+        for decoration in ["separator", "continuationSeparator", "continuationNotice"] {
+            model["noteSettings"][kind][decoration] =
+                json!({"blocks":[host_table(&format!("{kind}-{decoration}"))]});
         }
     }
     model
@@ -493,11 +772,20 @@ fn auxiliary_tables(envelope: &Value) -> std::collections::BTreeMap<String, &Val
         match node {
             Value::Object(object) => {
                 if let Some(id) = node["details"]["officeTable"]["tableId"].as_str() {
-                    assert!(tables.insert(id.to_owned(), node).is_none(), "one table source cannot acquire two owners: {id}");
+                    assert!(
+                        tables.insert(id.to_owned(), node).is_none(),
+                        "one table source cannot acquire two owners: {id}"
+                    );
                 }
-                for value in object.values() { visit(value, tables); }
+                for value in object.values() {
+                    visit(value, tables);
+                }
             }
-            Value::Array(values) => for value in values { visit(value, tables); },
+            Value::Array(values) => {
+                for value in values {
+                    visit(value, tables);
+                }
+            }
             _ => {}
         }
     }
@@ -517,14 +805,30 @@ fn all_fourteen_auxiliary_table_hosts_keep_stable_native_tables_and_bulk_result_
         assert_eq!(source["nativeMatches"], true, "{id}");
         assert_eq!(source["topologyMatches"], true, "{id}");
         assert_eq!(source["data"]["rows"].as_array().unwrap().len(), 3, "{id}");
-        assert_eq!(source["data"]["columnWidths"], json!([80.25,110.5]));
+        assert_eq!(source["data"]["columnWidths"], json!([80.25, 110.5]));
         assert_eq!(source["data"]["rows"][2]["id"], format!("{id}-row-2"));
-        assert_eq!(source["data"]["rows"][2]["cells"][1]["id"], format!("{id}-cell-2-1"));
+        assert_eq!(
+            source["data"]["rows"][2]["cells"][1]["id"],
+            format!("{id}-cell-2-1")
+        );
         assert_eq!(source["data"]["headerRowCount"], 1);
-        assert!(table["content"].as_str().unwrap().contains(&format!("{id} value 2,1")));
+        assert!(
+            table["content"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{id} value 2,1"))
+        );
     }
-    for path in ["word/header1.xml","word/footer2.xml","word/footnotes.xml","word/endnotes.xml"] {
-        assert!(part(&bytes, path).contains("<w:tbl"), "tables must be real Word tables in {path}");
+    for path in [
+        "word/header1.xml",
+        "word/footer2.xml",
+        "word/footnotes.xml",
+        "word/endnotes.xml",
+    ] {
+        assert!(
+            part(&bytes, path).contains("<w:tbl"),
+            "tables must be real Word tables in {path}"
+        );
     }
     assert!(part(&bytes, "word/document.xml").contains("Body untouched"));
 }
@@ -534,14 +838,41 @@ fn an_external_header_cell_edit_stays_current_without_changing_other_story_sourc
     let bytes = export(&auxiliary_table_model());
     let xml = part(&bytes, "word/header1.xml");
     assert!(xml.contains("header value 1,1"));
-    let changed = rewrite_part(&bytes, "word/header1.xml", &xml.replace("header value 1,1", "External header😀"));
+    let changed = rewrite_part(
+        &bytes,
+        "word/header1.xml",
+        &xml.replace("header value 1,1", "External header😀"),
+    );
     let envelope = reopen(&changed);
     let tables = auxiliary_tables(&envelope);
-    assert!(tables["header"]["content"].as_str().unwrap().contains("External header😀"));
-    assert_eq!(tables["header"]["details"]["officeTable"]["nativeMatches"], true);
-    assert!(tables["footer"]["content"].as_str().unwrap().contains("footer value 1,1"));
-    assert!(tables["footnote"]["content"].as_str().unwrap().contains("footnote value 1,1"));
-    assert!(tables["endnote-separator"]["content"].as_str().unwrap().contains("endnote-separator value 1,1"));
+    assert!(
+        tables["header"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("External header😀")
+    );
+    assert_eq!(
+        tables["header"]["details"]["officeTable"]["nativeMatches"],
+        true
+    );
+    assert!(
+        tables["footer"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("footer value 1,1")
+    );
+    assert!(
+        tables["footnote"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("footnote value 1,1")
+    );
+    assert!(
+        tables["endnote-separator"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("endnote-separator value 1,1")
+    );
 }
 
 #[test]
@@ -549,13 +880,218 @@ fn an_external_header_grid_change_invalidates_only_that_hosts_authored_native_ba
     let bytes = export(&auxiliary_table_model());
     let xml = part(&bytes, "word/header1.xml");
     let changed_xml = xml.replacen("w:w=\"1204\"", "w:w=\"2400\"", 1);
-    assert_ne!(changed_xml, xml, "fixture must modify the actual 80.25px native grid width");
+    assert_ne!(
+        changed_xml, xml,
+        "fixture must modify the actual 80.25px native grid width"
+    );
     let changed = rewrite_part(&bytes, "word/header1.xml", &changed_xml);
     let envelope = reopen(&changed);
     let tables = auxiliary_tables(&envelope);
-    assert_eq!(tables["header"]["details"]["officeTable"]["topologyMatches"], true);
-    assert_eq!(tables["header"]["details"]["officeTable"]["nativeMatches"], false);
+    assert_eq!(
+        tables["header"]["details"]["officeTable"]["topologyMatches"],
+        true
+    );
+    assert_eq!(
+        tables["header"]["details"]["officeTable"]["nativeMatches"],
+        false
+    );
     for (id, table) in tables {
-        if id != "header" { assert_eq!(table["details"]["officeTable"]["nativeMatches"], true, "{id}"); }
+        if id != "header" {
+            assert_eq!(
+                table["details"]["officeTable"]["nativeMatches"], true,
+                "{id}"
+            );
+        }
     }
+}
+
+#[test]
+fn native_scoped_table_formats_round_trip_with_the_same_body_or_story_owner() {
+    for story in [false, true] {
+        let table = host_table("revision-table");
+        let state = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],"tableFormats":[
+            {"id":"grid-format","kind":"formatting","scope":"grid","tableId":"revision-table",
+             "author":"Grid author","sourceAuthorId":"source-grid","before":{"columnWidths":[60,90],"width":150}},
+            {"id":"row-format","kind":"formatting","scope":"row","tableId":"revision-table","rowId":"revision-table-row-0",
+             "author":"Row author","sourceAuthorId":"source-row","before":{"height":24,"heightRule":"exact","allowSplit":true}},
+            {"id":"cell-format","kind":"formatting","scope":"cell","tableId":"revision-table","rowId":"revision-table-row-0",
+             "cellId":"revision-table-cell-0-1","author":"Cell author","sourceAuthorId":"source-cell",
+             "before":{"verticalAlign":"bottom","fill":"#ffee55"}}
+        ]});
+        let body = json!({"id":"body","type":"paragraph","runs":[{"id":"body-run","text":"Body"}]});
+        let mut model = json!({"kind":"document","name":"Scoped table formats","blocks":[body],
+            "metadata":{"documentRevisions":state}});
+        let path = if story {
+            model["sectionHeaderFooters"] =
+                json!({"first":{"storyContent":{"header":{"blocks":[table]}}}});
+            "word/header1.xml"
+        } else {
+            model["blocks"] = json!([table]);
+            "word/document.xml"
+        };
+        let bytes = export(&model);
+        let xml = part(&bytes, path);
+        for tag in ["tblGridChange", "trPrChange", "tcPrChange"] {
+            assert_eq!(
+                xml.matches(&format!("<w:{tag} ")).count(),
+                1,
+                "one native owner for {tag} in {path}"
+            );
+        }
+        assert!(
+            xml.contains("oouserid=\"source-cell\""),
+            "cell author remains native provenance"
+        );
+        let envelope = reopen(&bytes);
+        let tables = auxiliary_tables(&envelope);
+        let proof = &tables["revision-table"]["details"]["nativeTableProperties"];
+        assert_eq!(
+            proof["gridFormatRevision"]["prior"]["columnWidthsTwips"],
+            json!([900, 1350])
+        );
+        assert_eq!(
+            proof["rows"][0]["formatRevision"]["prior"]["style"]["heightTwips"],
+            360
+        );
+        assert_eq!(
+            proof["rows"][0]["formatRevision"]["sourceAuthorId"],
+            "source-row"
+        );
+        assert_eq!(
+            proof["rows"][0]["cells"][1]["formatRevision"]["sourceAuthorId"],
+            "source-cell"
+        );
+        assert_eq!(
+            proof["rows"][0]["cells"][1]["formatRevision"]["prior"]["style"]["verticalAlign"],
+            "bottom"
+        );
+        let records = envelope["payload"]["data"]["documentRevisions"]["revisions"]
+            .as_array()
+            .expect("root change list");
+        for scope in ["table_grid", "table_row", "table_cell"] {
+            let change = records
+                .iter()
+                .find(|record| record["scope"] == scope)
+                .expect("live format revision");
+            assert_eq!(change["sourceRefs"][0]["partName"], path);
+        }
+    }
+}
+
+#[test]
+fn deleted_merge_continuation_reopens_its_physical_row_without_duplicating_live_content() {
+    let mut model = model();
+    model["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0]["style"]["nativeContinuationContent"] = json!({
+        "1":{"version":1,"ownerCellId":"stable-merged-cell","rowId":"stable-covered","colSpan":1,
+             "blocks":[{"id":"live-continuation","type":"paragraph","runs":[{"text":"Live continuation"}]}]}
+    });
+    model["metadata"]["documentRevisions"] = json!({
+        "version":1, "tracking":true, "changes":[], "unresolved":[], "tableRows":[{
+            "id":"archived-continuation","kind":"deletion","tableId":"stable-table","rowId":"deleted-covered",
+            "beforeRowId":"stable-covered","header":false,"author":"Row reviewer","sourceAuthorId":"native-row-reviewer",
+            "row":{"id":"deleted-covered","cells":[]},
+            "continuations":[{"ownerCellId":"stable-merged-cell","column":0,"colSpan":1,
+                "content":{"version":1,"ownerCellId":"stable-merged-cell","rowId":"deleted-covered","colSpan":1,
+                    "blocks":[{"id":"removed-continuation","type":"paragraph","runs":[{"text":"Archived continuation"}]}]}}]
+        }]
+    });
+    let bytes = export(&model);
+    let xml = part(&bytes, "word/document.xml");
+    assert_eq!(
+        xml.matches("Archived continuation").count(),
+        1,
+        "only the marked physical row writes the archive"
+    );
+    assert_eq!(
+        xml.matches("Live continuation").count(),
+        1,
+        "the other continuation keeps its physical row"
+    );
+    assert!(xml.contains("oouserid=\"native-row-reviewer\""));
+    let envelope = reopen(&bytes);
+    let source = &tables(&envelope)[0]["details"]["nativeTableProperties"];
+    assert_eq!(source["rows"].as_array().expect("live rows").len(), 2);
+    assert_eq!(source["deletedRows"][0]["beforeIndex"], 1);
+    assert_eq!(
+        source["deletedRows"][0]["cellTexts"],
+        json!([["Archived continuation"]])
+    );
+    assert_eq!(
+        source["deletedRows"][0]["table"]["details"]["nativeTableProperties"]["rows"][0]["cells"]
+            [0]["verticalMerge"],
+        "continue",
+    );
+}
+
+#[test]
+fn deleted_merge_start_reopens_with_promoted_live_cell_and_nested_text_revisions() {
+    let mut document = model();
+    let mut active = cell("stable-merged-cell", "Promoted content");
+    active["rowSpan"] = json!(2);
+    active["style"]["nativeContinuationContent"] = json!({
+        "1":{"version":1,"ownerCellId":"stable-merged-cell","rowId":"stable-covered","colSpan":1,
+             "blocks":[{"id":"tail","type":"paragraph","runs":[{"text":"Tail content"}]}]}
+    });
+    document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+        {"id":"promoted","cells":[active]}, {"id":"stable-covered","cells":[]},
+    ]);
+    document["metadata"]["documentRevisions"] = json!({
+        "version":1, "tracking":true, "changes":[], "unresolved":[], "tableRows":[{
+            "id":"archive","kind":"deletion","tableId":"stable-table","rowId":"old-start",
+            "beforeRowId":"promoted","header":false,"author":"Row reviewer",
+            "row":{"id":"old-start","cells":[cell("stable-merged-cell", "😀Original")]},
+            "mergeRestarts":["stable-merged-cell"],
+            "children":[
+                {"id":"nested-delete","kind":"deletion","blockId":"stable-merged-cell-paragraph",
+                 "author":"Text author","sourceAuthorId":"remote-text","startOffset":2,"endOffset":2,
+                 "runs":[{"id":"deleted","text":"retired"}]},
+                {"id":"nested-insert","kind":"insertion","blockId":"stable-merged-cell-paragraph",
+                 "author":"Another author","startOffset":2,"endOffset":10}
+            ]
+        }]
+    });
+    document["blocks"][0]["metadata"]["table"]["rows"][0]["cells"][0]["blocks"][0]["id"] =
+        json!("promoted-paragraph");
+    let bytes = export(&document);
+    let xml = part(&bytes, "word/document.xml");
+    let table = native_table(&xml);
+    let rows: Vec<_> = table
+        .children
+        .iter()
+        .filter(|row| row.name == "tr")
+        .collect();
+    assert_eq!(
+        rows.len(),
+        3,
+        "the archived anchor has its own physical row"
+    );
+    assert_eq!(
+        rows[0]
+            .child("trPr")
+            .and_then(|props| props.child("del"))
+            .and_then(|change| change.attribute("author")),
+        Some("Row reviewer")
+    );
+    assert_eq!(
+        rows[0]
+            .child("tc")
+            .and_then(|cell| cell.child("tcPr"))
+            .and_then(|props| props.child("vMerge"))
+            .and_then(|merge| merge.attribute("val")),
+        Some("restart")
+    );
+    assert_eq!(xml.matches("Promoted content").count(), 1);
+    let reopened = reopen(&bytes);
+    let table = tables(&reopened)[0];
+    let native = &table["details"]["nativeTableProperties"];
+    assert_eq!(native["rows"][0]["cells"][0]["promotedFromDeletedRow"], 0);
+    assert_eq!(table["children"][0]["details"]["rowSpan"], 2);
+    let archive = &native["deletedRows"][0];
+    assert_eq!(archive["cellTexts"], json!([["😀Original"]]));
+    assert_eq!(
+        archive["cellRevisions"][0][0][0]["sourceAuthorId"],
+        "remote-text"
+    );
+    assert_eq!(archive["cellRevisions"][0][0][0]["startOffset"], 2);
+    assert_eq!(archive["cellRevisions"][0][0][1]["endOffset"], 10);
 }

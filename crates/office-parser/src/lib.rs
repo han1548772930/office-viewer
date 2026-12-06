@@ -36,6 +36,10 @@ mod document_paragraph_source;
 mod document_sdt_projection;
 mod document_shapes;
 mod office_ink;
+mod office_vml;
+mod office_vml_geometry;
+#[cfg(test)]
+mod office_vml_roundtrip_tests;
 #[cfg(test)]
 mod document_shapes_roundtrip_tests;
 mod document_snapshot;

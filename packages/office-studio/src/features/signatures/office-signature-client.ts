@@ -6,6 +6,7 @@ import type { OfficeSignatureArchiveRequest, OfficeSignatureClient, OfficeSignat
 import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
 import { normalizeOfficeArchiveRequest, officeTimestampAuthorityUrl } from './office-signature-tsa-request.ts'
 import { officeOcspResponderUrl } from './office-signature-online-ocsp.ts'
+import { OFFICE_EXTERNAL_REFERENCE_BYTE_LIMIT, officeExternalReferenceBytes } from './office-signature-external-references.ts'
 
 interface Pending {
   context: WasmTaskControl
@@ -24,8 +25,8 @@ const failure = (error: unknown) => {
   const data = serializeWasmError(error, { code: 'SIGNATURE_FAILED', message: 'Office 证书签名操作失败。' })
   return new OfficeSignatureError(data.code, data.message, data.details ?? undefined)
 }
-function copyInput(input: Uint8Array, maximum: number): Uint8Array<ArrayBuffer> {
-  if (!(input instanceof Uint8Array) || !(input.buffer instanceof ArrayBuffer) || input.byteLength <= 0 || input.byteLength > maximum) {
+function copyInput(input: Uint8Array, maximum: number, allowEmpty = false): Uint8Array<ArrayBuffer> {
+  if (!(input instanceof Uint8Array) || !(input.buffer instanceof ArrayBuffer) || !allowEmpty && !input.byteLength || input.byteLength > maximum) {
     throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '签名输入缓冲区为空、失效或超过预算。')
   }
   try { return new Uint8Array(input.buffer, input.byteOffset, input.byteLength).slice() }
@@ -121,12 +122,14 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
   const execute = async (action: Pending['action'], bytes: Uint8Array, creation: OfficeSignatureCreation | undefined,
     partNames: readonly string[] | undefined, raw: OfficeSignatureRuntimeOptions, archive?: OfficeSignatureArchiveRequest): Promise<OfficeSignatureOutcome> => {
     if (disposed) throw new OfficeSignatureError('SIGNATURE_DISPOSED', '签名服务所有者已释放。')
+    officeExternalReferenceBytes(raw.externalReferences, 'view')
     const reservation = ++generation
     const options = { ...raw, budget: raw.budget && { ...raw.budget },
       trustedCertificates: raw.trustedCertificates && [...raw.trustedCertificates],
       trustedTimestampCertificates: raw.trustedTimestampCertificates && [...raw.trustedTimestampCertificates],
       revocationIssuerCertificates: raw.revocationIssuerCertificates && [...raw.revocationIssuerCertificates],
-      revocationLists: raw.revocationLists && [...raw.revocationLists], ocspResponses: raw.ocspResponses && [...raw.ocspResponses] }
+      revocationLists: raw.revocationLists && [...raw.revocationLists], ocspResponses: raw.ocspResponses && [...raw.ocspResponses],
+      externalReferences: raw.externalReferences?.map(({ uri, bytes }) => ({ uri, bytes })) }
     if (options.signal?.aborted) throw new OfficeSignatureError('SIGNATURE_CANCELLED', '签名任务已取消。')
     const timeout = options.timeoutMs ?? 120000
     if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2147483647) throw new OfficeSignatureError('SIGNATURE_INVALID_TIMEOUT', '签名超时时间无效。')
@@ -171,6 +174,9 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
     const revocationIssuers = (options.revocationIssuerCertificates ?? []).map(certificate => copyInput(certificate, 256 * 1024))
     const revocationLists = (options.revocationLists ?? []).map(list => copyInput(list, OFFICE_CRL_FILE_LIMIT))
     const ocspResponses = (options.ocspResponses ?? []).map(response => copyInput(response, OFFICE_OCSP_RESPONSE_LIMIT))
+    const externalReferences = (options.externalReferences ?? []).map(({ uri, bytes }) => ({
+      uri, bytes: copyInput(bytes, OFFICE_EXTERNAL_REFERENCE_BYTE_LIMIT, true).buffer,
+    }))
     let privateKey: CryptoKey | Uint8Array<ArrayBuffer> | undefined
     let password: Uint8Array<ArrayBuffer> | undefined
     try {
@@ -189,6 +195,7 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
         + revocationIssuers.reduce((total, certificate) => total + certificate.byteLength, 0)
         + revocationLists.reduce((total, list) => total + list.byteLength, 0)
         + ocspResponses.reduce((total, response) => total + response.byteLength, 0)
+        + externalReferences.reduce((total, reference) => total + reference.bytes.byteLength, 0)
         + (privateKey instanceof Uint8Array ? privateKey.byteLength : 0) + (password?.byteLength ?? 0)
       if (inputBytes > context.budget.maxInputBytes || inputBytes * 2 > context.budget.maxWorkingBytes) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '签名文件和证书超过内存预算。')
       check()
@@ -198,7 +205,8 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
         const buffers = [copied.buffer, ...roots.map(root => root.buffer), ...timestampRoots.map(root => root.buffer),
           ...revocationIssuers.map(certificate => certificate.buffer), ...(certificates ? [certificates.buffer] : []),
           ...(privateKey instanceof Uint8Array ? [privateKey.buffer] : []), ...(password ? [password.buffer] : []),
-          ...revocationLists.map(list => list.buffer), ...ocspResponses.map(response => response.buffer)]
+          ...revocationLists.map(list => list.buffer), ...ocspResponses.map(response => response.buffer),
+          ...externalReferences.map(reference => reference.bytes)]
         const abort = () => reject(new OfficeSignatureError('SIGNATURE_CANCELLED', '签名任务已取消。'), task)
         const timer = setTimeout(() => reject(new OfficeSignatureError('SIGNATURE_TIMEOUT', '签名操作超时。'), task), Math.max(1, timeout - (performance.now() - started)))
         const task: Pending = { context, options, action, archivePartName: archive?.partName, started, inputBytes, inputTransfers: buffers.length, resolve, reject: rejectPromise,
@@ -211,7 +219,7 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
             trustedTimestampCertificates: timestampRoots.map(root => root.buffer),
             revocationIssuerCertificates: revocationIssuers.map(certificate => certificate.buffer),
             revocationLists: revocationLists.map(list => list.buffer), ocspResponses: ocspResponses.map(response => response.buffer), requireRevocation: options.requireRevocation,
-            ocspResponderUrl,
+            ocspResponderUrl, externalReferences,
             verificationTime: options.verificationTime, certificates: certificates?.buffer,
             privateKey: privateKey instanceof Uint8Array ? privateKey.buffer : privateKey, purpose: creation?.purpose, setupId: creation?.setupId,
             privateKeyPassword: password?.buffer,

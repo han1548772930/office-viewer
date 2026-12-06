@@ -205,6 +205,29 @@ export function normalizePreviousTableProperties(value: unknown, current: Docume
   return style
 }
 
+export function normalizePreviousTableRowProperties(value: unknown, isHeader: boolean) {
+  const raw = record(value), style = record(raw.style)
+  const twipHeight = optionalNumber(style.heightTwips, '原生行高')
+  const height = optionalNumber(style.height ?? style.heightPx, '行高', true) ?? (twipHeight && twipHeight > 0 ? twipHeight / 15 : undefined)
+  const heightRule = style.heightRule ?? (height === undefined ? 'auto' : 'atLeast')
+  if (heightRule !== 'auto' && heightRule !== 'atLeast' && heightRule !== 'exact' || heightRule !== 'auto' && height === undefined) {
+    throw new TypeError('修订的文档表格行高规则无效')
+  }
+  const allowSplit = style.cantSplit !== true
+  const nativeProperties = propertySource(raw.nativeProperties, { trHeight: [height ?? null, heightRule], cantSplit: allowSplit, tblHeader: isHeader })
+  return { ...(height === undefined ? {} : { height }), heightRule, allowSplit, ...(nativeProperties ? { nativeProperties } : {}) }
+}
+
+export function normalizePreviousTableCellProperties(value: unknown, table: DocumentTable, owner: ReturnType<typeof documentTableGrid>['anchors'][number]): DocumentTableCellStyle {
+  const raw = record(value), style = cellStyle(raw.style)
+  const widths = documentTableColumnWidths(table, documentTableGrid(table).columnCount, table.style?.width ?? 600)
+  const width = widths.slice(owner.column, owner.column + owner.colSpan).reduce((total, entry) => total + twips(entry), 0)
+  const nativeProperties = propertySource(raw.nativeProperties, cellBaseline(table, { ...owner.cell, style }, width))
+  if (nativeProperties) style.nativeProperties = nativeProperties
+  validateStyle(style, false)
+  return style
+}
+
 function borderBaseline(border: DocumentTableBorder): Record<string, unknown> {
   return { width: border.width, color: border.color, style: border.style }
 }

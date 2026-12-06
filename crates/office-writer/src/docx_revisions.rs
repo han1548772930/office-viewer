@@ -103,6 +103,7 @@ impl Plan {
                     .sum::<usize>()
                 + state.paragraph_formats.len()
                 + state.table_rows.len()
+                + state.table_rows.iter().map(|change| change.children.len()).sum::<usize>()
                 + state.table_formats.len()
                 + state.notes.len()
                 + state.note_deletions.len()
@@ -127,6 +128,9 @@ impl Plan {
             live_inline.extend(state.changes.iter().map(|change| change.block_id.clone()));
         }
         for change in &mut state.paragraphs {
+            state.changes.extend(change.take_children()?);
+        }
+        for change in &mut state.table_rows {
             state.changes.extend(change.take_children()?);
         }
         let inline_count = state.changes.len() as u32;

@@ -20,35 +20,58 @@ struct CellPlan {
 }
 
 fn integer(value: &Value, name: &str) -> Result<usize, String> {
-    value.get(name).and_then(Value::as_u64).and_then(|value| usize::try_from(value).ok())
+    value
+        .get(name)
+        .and_then(Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
         .ok_or_else(|| format!("DOCX_TABLE_HMERGE_INVALID: {name} must be a nonnegative integer"))
 }
 
 fn merge(value: &Value, name: &str) -> Result<Option<String>, String> {
     match value.get(name).filter(|value| !value.is_null()) {
         None => Ok(None),
-        Some(Value::String(value)) if matches!(value.as_str(), "restart" | "continue") => Ok(Some(value.clone())),
-        _ => Err(format!("DOCX_TABLE_HMERGE_INVALID: {name} must be restart or continue")),
+        Some(Value::String(value)) if matches!(value.as_str(), "restart" | "continue") => {
+            Ok(Some(value.clone()))
+        }
+        _ => Err(format!(
+            "DOCX_TABLE_HMERGE_INVALID: {name} must be restart or continue"
+        )),
     }
 }
 
 fn plan(native: &Value) -> Result<Vec<Vec<CellPlan>>, String> {
-    let rows = native.get("rows").and_then(Value::as_array).filter(|rows| !rows.is_empty() && rows.len() <= MAX_ROWS)
+    let rows = native
+        .get("rows")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= MAX_ROWS)
         .ok_or("DOCX_TABLE_RESOURCE_LIMIT: legacy merged tables require 1–10,000 physical rows")?;
     let mut output = Vec::<Vec<CellPlan>>::with_capacity(rows.len());
     let mut columns = 0usize;
     let mut active = BTreeMap::<(usize, usize), (usize, usize)>::new();
     for (row_index, row) in rows.iter().enumerate() {
-        let cells = row.get("cells").and_then(Value::as_array).ok_or("DOCX_TABLE_HMERGE_INVALID: native row cells are missing")?;
+        let cells = row
+            .get("cells")
+            .and_then(Value::as_array)
+            .ok_or("DOCX_TABLE_HMERGE_INVALID: native row cells are missing")?;
         let mut planned = Vec::<CellPlan>::new();
         for cell in cells {
             let column = integer(cell, "columnIndex")?;
             let span = integer(cell, "columnSpan")?;
-            let end = column.checked_add(span).filter(|end| span > 0 && *end <= MAX_COLUMNS)
-                .ok_or("DOCX_TABLE_RESOURCE_LIMIT: legacy merged cell exceeds 512 logical columns")?;
+            let end = column
+                .checked_add(span)
+                .filter(|end| span > 0 && *end <= MAX_COLUMNS)
+                .ok_or(
+                    "DOCX_TABLE_RESOURCE_LIMIT: legacy merged cell exceeds 512 logical columns",
+                )?;
             columns = columns.max(end);
-            if rows.len().checked_mul(columns).is_none_or(|slots| slots > MAX_GRID_SLOTS) {
-                return Err("DOCX_TABLE_RESOURCE_LIMIT: legacy merged grid exceeds 1,000,000 slots".into());
+            if rows
+                .len()
+                .checked_mul(columns)
+                .is_none_or(|slots| slots > MAX_GRID_SLOTS)
+            {
+                return Err(
+                    "DOCX_TABLE_RESOURCE_LIMIT: legacy merged grid exceeds 1,000,000 slots".into(),
+                );
             }
             let horizontal = merge(cell, "horizontalMerge")?;
             let vertical = merge(cell, "verticalMerge")?;
@@ -61,23 +84,34 @@ fn plan(native: &Value) -> Result<Vec<Vec<CellPlan>>, String> {
                 preceding.span += span;
                 preceding.members.push(cell.clone());
             } else {
-                if planned.last().is_some_and(|preceding| preceding.column + preceding.span > column) {
+                if planned
+                    .last()
+                    .is_some_and(|preceding| preceding.column + preceding.span > column)
+                {
                     return Err("DOCX_TABLE_HMERGE_INVALID: native cells overlap".into());
                 }
-                planned.push(CellPlan { column, span, members: vec![cell.clone()], vertical, row_span: 1 });
+                planned.push(CellPlan {
+                    column,
+                    span,
+                    members: vec![cell.clone()],
+                    vertical,
+                    row_span: 1,
+                });
             }
         }
         let mut next_active = BTreeMap::new();
         for (cell_index, cell) in planned.iter().enumerate() {
             let key = (cell.column, cell.span);
             match cell.vertical.as_deref() {
-                Some("restart") => { next_active.insert(key, (row_index, cell_index)); }
+                Some("restart") => {
+                    next_active.insert(key, (row_index, cell_index));
+                }
                 Some("continue") => {
                     let owner = *active.get(&key).ok_or("DOCX_TABLE_VMERGE_INVALID: vertical continuation has no matching logical interval in the preceding row")?;
                     output[owner.0][owner.1].row_span += 1;
                     next_active.insert(key, owner);
                 }
-                _ => {},
+                _ => {}
             }
         }
         active = next_active;
@@ -96,30 +130,61 @@ fn details(block: &mut DocumentBlock) -> &mut Map<String, Value> {
     }
 }
 
-fn insert_cell(cells: &mut BTreeMap<(usize, usize), DocumentBlock>, cell: DocumentBlock) -> Result<(), String> {
-    if cell.r#type != BlockType::TableCell { return Err("DOCX_TABLE_HMERGE_INVALID: a table row contains a non-cell block".into()); }
+fn insert_cell(
+    cells: &mut BTreeMap<(usize, usize), DocumentBlock>,
+    cell: DocumentBlock,
+) -> Result<(), String> {
+    if cell.r#type != BlockType::TableCell {
+        return Err("DOCX_TABLE_HMERGE_INVALID: a table row contains a non-cell block".into());
+    }
     let detail = cell.details.to_json_value();
-    let key = (integer(&detail, "rowIndex")?, integer(&detail, "columnIndex")?);
-    if cells.insert(key, cell).is_some() { return Err("DOCX_TABLE_HMERGE_INVALID: extracted cells have duplicate coordinates".into()); }
+    let key = (
+        integer(&detail, "rowIndex")?,
+        integer(&detail, "columnIndex")?,
+    );
+    if cells.insert(key, cell).is_some() {
+        return Err("DOCX_TABLE_HMERGE_INVALID: extracted cells have duplicate coordinates".into());
+    }
     Ok(())
 }
 
-/// Only legacy horizontal tables need this overlay. Other source grids and
-/// their current provenance are left to the existing native adapters.
+/// Rebuild the extracted topology for legacy horizontal merges and promoted
+/// continuations of deleted starts.
 pub(crate) fn restore(table: &mut DocumentBlock, native: &mut Value) -> Result<(), String> {
-    let horizontal = native.get("rows").and_then(Value::as_array).into_iter().flatten()
-        .flat_map(|row| row.get("cells").and_then(Value::as_array).into_iter().flatten())
-        .any(|cell| cell.get("horizontalMerge").is_some_and(|value| !value.is_null()));
-    if !horizontal { return Ok(()); }
+    let needs_topology = native
+        .get("rows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|row| {
+            row.get("cells")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .any(|cell| {
+            cell.get("horizontalMerge")
+                .is_some_and(|value| !value.is_null())
+                || cell.get("promotedFromDeletedRow").is_some()
+        });
+    if !needs_topology {
+        return Ok(());
+    }
     let planned = plan(native)?;
     let mut cells = BTreeMap::new();
     let mut heads = BTreeMap::new();
     for mut child in std::mem::take(&mut table.children) {
         if child.r#type == BlockType::TableHead {
             let row = integer(&child.details.to_json_value(), "rowIndex")?;
-            for cell in std::mem::take(&mut child.children) { insert_cell(&mut cells, cell)?; }
-            if heads.insert(row, child).is_some() { return Err("DOCX_TABLE_HMERGE_INVALID: duplicate header rows".into()); }
-        } else { insert_cell(&mut cells, child)?; }
+            for cell in std::mem::take(&mut child.children) {
+                insert_cell(&mut cells, cell)?;
+            }
+            if heads.insert(row, child).is_some() {
+                return Err("DOCX_TABLE_HMERGE_INVALID: duplicate header rows".into());
+            }
+        } else {
+            insert_cell(&mut cells, child)?;
+        }
     }
     let mut row_texts = Vec::with_capacity(planned.len());
     for (row_index, row) in planned.into_iter().enumerate() {
@@ -137,28 +202,48 @@ pub(crate) fn restore(table: &mut DocumentBlock, native: &mut Value) -> Result<(
                 if integer(&original, "columnSpan")? != integer(member, "columnSpan")? {
                     return Err("DOCX_TABLE_HMERGE_INVALID: extracted and native horizontal member spans differ".into());
                 }
-                if member["syntheticTail"] == true && cell.children.last().is_some_and(|last|
-                    last.content.is_empty() && last.children.is_empty() && matches!(&last.details, BlockDetails::Paragraph(_))) {
+                if member["syntheticTail"] == true
+                    && cell.children.last().is_some_and(|last| {
+                        last.content.is_empty()
+                            && last.children.is_empty()
+                            && matches!(&last.details, BlockDetails::Paragraph(_))
+                    })
+                {
                     cell.children.pop();
                 }
-                members.push(json!({"cellId":cell.id,"columnIndex":column,"columnSpan":member["columnSpan"],
+                members.push(
+                    json!({"cellId":cell.id,"columnIndex":column,"columnSpan":member["columnSpan"],
                     "blockIds":cell.children.iter().map(|block| &block.id).collect::<Vec<_>>(),
-                    "details":original,"nativeProperties":member["nativeProperties"]}));
-                right_border = original.get("style").and_then(|style| style.get("borders")).and_then(|borders| borders.get("right")).cloned();
+                    "details":original,"nativeProperties":member["nativeProperties"]}),
+                );
+                right_border = original
+                    .get("style")
+                    .and_then(|style| style.get("borders"))
+                    .and_then(|borders| borders.get("right"))
+                    .cloned();
                 if let Some(anchor) = &mut anchor {
-                    for block in &mut cell.children { block.parent_block_id = Some(anchor.id.clone()); }
+                    for block in &mut cell.children {
+                        block.parent_block_id = Some(anchor.id.clone());
+                    }
                     anchor.children.append(&mut cell.children);
                     for source in cell.source_refs {
-                        if !anchor.source_refs.contains(&source) { anchor.source_refs.push(source); }
+                        if !anchor.source_refs.contains(&source) {
+                            anchor.source_refs.push(source);
+                        }
                     }
-                } else { anchor = Some(cell); }
+                } else {
+                    anchor = Some(cell);
+                }
             }
-            let mut anchor = anchor.ok_or("DOCX_TABLE_HMERGE_INVALID: a logical cell has no physical members")?;
+            let mut anchor = anchor
+                .ok_or("DOCX_TABLE_HMERGE_INVALID: a logical cell has no physical members")?;
             let current = details(&mut anchor);
             current.insert("columnSpan".into(), json!(group.span));
             current.insert("rowSpan".into(), json!(group.row_span));
             let style = current.entry("style").or_insert_with(|| json!({}));
-            if !style.is_object() { *style = json!({}); }
+            if !style.is_object() {
+                *style = json!({});
+            }
             style["gridSpan"] = json!(group.span);
             style["rowSpan"] = json!(group.row_span);
             style["vMergeContinuation"] = json!(group.vertical.as_deref() == Some("continue"));
@@ -166,27 +251,45 @@ pub(crate) fn restore(table: &mut DocumentBlock, native: &mut Value) -> Result<(
             source["columnSpan"] = json!(group.span);
             if group.members.len() > 1 {
                 if let Some(border) = right_border {
-                    if !style["borders"].is_object() { style["borders"] = json!({}); }
+                    if !style["borders"].is_object() {
+                        style["borders"] = json!({});
+                    }
                     style["borders"]["right"] = border;
                 }
-                source["nativeProperties"]["sourceHorizontalMerge"] = json!({"version":1,"members":members});
-                source["nativeProperties"]["rewriteProperties"] = json!(["tcW","tcBorders"]);
+                source["nativeProperties"]["sourceHorizontalMerge"] =
+                    json!({"version":1,"members":members});
+                source["nativeProperties"]["rewriteProperties"] = json!(["tcW", "tcBorders"]);
             }
             // Every format-required member tail was handled above. Any final
             // paragraph here is authored and must survive normalization.
             source["syntheticTail"] = json!(false);
-            anchor.content = anchor.children.iter().map(|block| block.content.as_str()).collect::<Vec<_>>().join("\n");
+            anchor.content = anchor
+                .children
+                .iter()
+                .map(|block| block.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             native_cells.push(source);
             row_cells.push(anchor);
         }
-        let text = row_cells.iter().map(|cell| cell.content.as_str()).collect::<Vec<_>>().join("\t");
+        let text = row_cells
+            .iter()
+            .map(|cell| cell.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\t");
         row_texts.push(text.clone());
         native["rows"][row_index]["cells"] = json!(native_cells);
         if let Some(mut head) = heads.remove(&row_index) {
-            head.content = text; head.children = row_cells; table.children.push(head);
-        } else { table.children.extend(row_cells); }
+            head.content = text;
+            head.children = row_cells;
+            table.children.push(head);
+        } else {
+            table.children.extend(row_cells);
+        }
     }
-    if !cells.is_empty() || !heads.is_empty() { return Err("DOCX_TABLE_HMERGE_INVALID: extracted table members remain unmapped".into()); }
+    if !cells.is_empty() || !heads.is_empty() {
+        return Err("DOCX_TABLE_HMERGE_INVALID: extracted table members remain unmapped".into());
+    }
     table.content = row_texts.join("\n");
     Ok(())
 }
@@ -227,9 +330,17 @@ mod tests {
             {"cells":[cell(0, 1, Some("restart"), Some("restart")),cell(1, 1, Some("continue"), Some("restart"))]},
             {"cells":[cell(0, 1, None, Some("continue")),cell(1, 1, None, Some("continue"))]}
         ]});
-        assert!(plan(&vertical).unwrap_err().contains("no matching logical interval"));
+        assert!(
+            plan(&vertical)
+                .unwrap_err()
+                .contains("no matching logical interval")
+        );
         let oversized = json!({"rows":[{"cells":[cell(511, 2, Some("restart"), None)]}]});
-        assert!(plan(&oversized).unwrap_err().contains("512 logical columns"));
+        assert!(
+            plan(&oversized)
+                .unwrap_err()
+                .contains("512 logical columns")
+        );
     }
 
     #[test]
@@ -251,12 +362,28 @@ mod tests {
         assert_eq!(head.children.len(), 1);
         let owner = &head.children[0];
         assert_eq!(owner.details.to_json_value()["columnSpan"], 2);
-        assert_eq!(owner.children.iter().map(|block| block.id.as_str()).collect::<Vec<_>>(), ["first","second"]);
+        assert_eq!(
+            owner
+                .children
+                .iter()
+                .map(|block| block.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
         assert_eq!(owner.content, "A\nB😀");
-        assert!(owner.children.iter().all(|block| block.parent_block_id.as_deref() == Some(owner.id.as_str())));
-        let provenance = &native["rows"][0]["cells"][0]["nativeProperties"]["sourceHorizontalMerge"];
+        assert!(
+            owner
+                .children
+                .iter()
+                .all(|block| block.parent_block_id.as_deref() == Some(owner.id.as_str()))
+        );
+        let provenance =
+            &native["rows"][0]["cells"][0]["nativeProperties"]["sourceHorizontalMerge"];
         assert_eq!(provenance["version"], 1);
         assert_eq!(provenance["members"][1]["blockIds"], json!(["second"]));
-        assert_eq!(native["rows"][0]["cells"][0]["nativeProperties"]["rewriteProperties"], json!(["tcW","tcBorders"]));
+        assert_eq!(
+            native["rows"][0]["cells"][0]["nativeProperties"]["rewriteProperties"],
+            json!(["tcW", "tcBorders"])
+        );
     }
 }

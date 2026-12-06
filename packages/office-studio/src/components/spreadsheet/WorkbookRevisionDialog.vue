@@ -19,8 +19,10 @@ const descriptions: Readonly<Record<string, string>> = {
   rcc: '单元格', rrc: '行列变更', rm: '移动单元格', rcv: '视图', rsnm: '工作表更名', ris: '插入工作表',
   rfmt: '格式', raf: '自动格式', rdn: '定义名称', rcmt: '批注', rqt: '查询字段',
 }
+const axisDescriptions = { insertRow: '插入行', deleteRow: '删除行', insertCol: '插入列', deleteCol: '删除列' } as const
 function cellText(cell?: WorkbookRevisionCell): string {
-  return cell?.formula ?? (cell && cell.value !== null ? String(cell.value) : '空白')
+  if (!cell) return '无法显示'
+  return cell.formula ?? (cell.value !== null ? String(cell.value) : '空白')
 }
 </script>
 
@@ -32,11 +34,12 @@ function cellText(cell?: WorkbookRevisionCell): string {
     <ul v-else class="revision-list" :style="{ '--office-revision-border': token.colorBorderSecondary, '--office-revision-secondary': token.colorTextSecondary }">
       <li v-for="row in visibleRows" :key="`${row.logId}:${row.revisionId}`" class="revision-row">
         <Flex align="baseline" wrap="wrap" gap="small">
-          <strong>{{ row.sheetName ?? descriptions[row.kind] ?? row.kind }} {{ row.address }}</strong>
+          <strong>{{ [row.sheetName, row.rowColumn ? axisDescriptions[row.rowColumn.action] : descriptions[row.kind] ?? row.kind, row.address].filter(Boolean).join(' · ') }}</strong>
           <span class="revision-details">{{ [row.author, row.dateTime].filter(Boolean).join(' · ') }}</span>
         </Flex>
-        <Flex v-if="row.before || row.after" class="revision-values" align="center" gap="small">
-          <span>{{ cellText(row.before) }}</span><ArrowRight :size="14" aria-hidden="true" /><span>{{ cellText(row.after) }}</span>
+        <Flex v-if="row.before || row.after || row.sheetRename" class="revision-values" align="center" gap="small">
+          <span>{{ row.sheetRename?.previousName ?? cellText(row.before) }}</span>
+          <ArrowRight :size="14" aria-hidden="true" /><span>{{ row.sheetRename?.currentName ?? cellText(row.after) }}</span>
         </Flex>
         <Flex wrap="wrap" gap="small" align="center">
           <Button v-if="row.canLocate" size="small" @click="emit('locate', row)">

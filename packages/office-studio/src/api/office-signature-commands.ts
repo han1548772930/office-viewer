@@ -11,6 +11,7 @@ import { officePluginsFor } from './office-plugins.ts'
 import { OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
 import { openOfficeSignaturePanel } from '../features/signatures/office-signature-ui.ts'
 import { normalizeOfficeArchiveRequest } from '../features/signatures/office-signature-tsa-request.ts'
+import { officeExternalReferenceBytes } from '../features/signatures/office-signature-external-references.ts'
 
 export const OFFICE_SIGNATURE_COMMANDS = Object.freeze({
   inspect: 'office.command.verify-signatures', add: 'office.command.add-signature', remove: 'office.command.remove-signatures',
@@ -42,6 +43,7 @@ export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, 
   let privateKey: OfficeSignatureCreation['privateKey'] | undefined
   let password: Uint8Array | undefined
   try {
+    officeExternalReferenceBytes(options.externalReferences, 'view')
     if (options.revocationLists && (options.revocationLists.length > OFFICE_CRL_COUNT_LIMIT
       || options.revocationLists.some(list => !(list instanceof Uint8Array) || !list.byteLength || list.byteLength > OFFICE_CRL_FILE_LIMIT))) {
       throw new OfficeSignatureError('SIGNATURE_CRL_BUDGET', '证书吊销列表的大小或数量无效。')
@@ -59,7 +61,8 @@ export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, 
       trustedTimestampCertificates: options.trustedTimestampCertificates?.map(certificate => certificate.slice()),
       revocationIssuerCertificates: options.revocationIssuerCertificates?.map(certificate => certificate.slice()),
       revocationLists: options.revocationLists?.map(list => list.slice()),
-      ocspResponses: options.ocspResponses?.map(response => response.slice()) } })
+      ocspResponses: options.ocspResponses?.map(response => response.slice()),
+      externalReferences: options.externalReferences?.map(({ uri, bytes }) => ({ uri, bytes: bytes.slice() })) } })
     return result
   } catch (error) { if (privateKey instanceof Uint8Array) privateKey.fill(0); password?.fill(0); throw error }
 }

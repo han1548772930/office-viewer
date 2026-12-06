@@ -6,8 +6,9 @@
 
 use std::collections::BTreeSet;
 
+use office_io_common::opc_signature;
 use office_io_common::opc_signature::{
-    ArchiveEvidence, ArchiveEvidenceKind, SignatureReport, TimestampKind,
+    ArchiveEvidence, ArchiveEvidenceKind, ExternalReferences, SignatureReport, TimestampKind,
 };
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_certificate::{CertificateInfo, CertificateMetadata};
@@ -201,6 +202,93 @@ pub(crate) async fn input_bytes(
     )
 }
 
+struct ExternalReferenceInputs {
+    sources: Vec<(String, js_sys::Uint8Array)>,
+    bytes: usize,
+}
+
+struct RetainedExternalReference {
+    uri: String,
+    bytes: RetainedBuffer<u8>,
+}
+
+impl ExternalReferenceInputs {
+    fn read(uris: Option<js_sys::Array>, sources: Option<js_sys::Array>) -> Result<Self, JsValue> {
+        let uris = uris.unwrap_or_default();
+        let sources = sources.unwrap_or_default();
+        if uris.length() != sources.length()
+            || uris.length() as usize > opc_signature::EXTERNAL_REFERENCE_COUNT_LIMIT
+        {
+            return Err(failure(
+                "SIGNATURE_INVALID_INPUT: external reference descriptors do not match",
+            ));
+        }
+        let mut input = Self {
+            sources: Vec::with_capacity(uris.length() as usize),
+            bytes: 0,
+        };
+        let mut seen = BTreeSet::new();
+        for (uri, source) in uris.iter().zip(sources.iter()) {
+            let uri: js_sys::JsString = uri.dyn_into().map_err(|_| {
+                failure("SIGNATURE_INVALID_INPUT: external reference URI must be a string")
+            })?;
+            if uri.length() as usize > opc_signature::EXTERNAL_REFERENCE_URI_LIMIT {
+                return Err(failure(
+                    "SIGNATURE_INVALID_INPUT: external reference URI exceeds its budget",
+                ));
+            }
+            let uri = String::from(uri);
+            if !opc_signature::valid_external_reference_uri(&uri) || !seen.insert(uri.clone()) {
+                return Err(failure(
+                    "SIGNATURE_INVALID_INPUT: invalid or duplicate external reference URI",
+                ));
+            }
+            let source: js_sys::Uint8Array = source.dyn_into().map_err(|_| {
+                failure("SIGNATURE_INVALID_INPUT: external reference must contain a byte array")
+            })?;
+            input.bytes = input.bytes.saturating_add(source.length() as usize);
+            if input.bytes > opc_signature::EXTERNAL_REFERENCE_BYTE_LIMIT {
+                return Err(failure(
+                    "SIGNATURE_MEMORY_LIMIT: external references exceed their byte budget",
+                ));
+            }
+            input.sources.push((uri, source));
+        }
+        Ok(input)
+    }
+
+    fn copy(
+        self,
+        transfer: &mut BoundaryCopyStats,
+    ) -> Result<Vec<RetainedExternalReference>, JsValue> {
+        if !self.sources.is_empty() {
+            transfer.control_dto_conversions += 1;
+        }
+        self.sources
+            .into_iter()
+            .map(|(uri, source)| {
+                let bytes = office_wasm_bridge::copy_bytes_in(
+                    &source,
+                    opc_signature::EXTERNAL_REFERENCE_BYTE_LIMIT as u32,
+                    transfer,
+                )?;
+                Ok(RetainedExternalReference { uri, bytes })
+            })
+            .collect()
+    }
+}
+
+fn external_bindings(
+    values: &[RetainedExternalReference],
+) -> Result<ExternalReferences<'_>, JsValue> {
+    ExternalReferences::new(
+        values
+            .iter()
+            .map(|value| (value.uri.as_str(), value.bytes.as_slice())),
+    )
+    .map_err(|error| failure(&error))
+}
+
 #[wasm_bindgen]
 pub struct SignatureInspection {
     context: TaskControl,
@@ -258,25 +346,42 @@ impl SignatureInspection {
 }
 
 #[wasm_bindgen]
-pub async fn inspect_package_signatures(
+pub async fn inspect_package_signatures_with_references(
     input: js_sys::Uint8Array,
     control: JsValue,
+    reference_uris: Option<js_sys::Array>,
+    reference_sources: Option<js_sys::Array>,
 ) -> Result<SignatureInspection, JsValue> {
     let context: TaskControl = office_wasm_bridge::from_control(control)?;
     let mut transfer = BoundaryCopyStats {
         control_dto_conversions: 1,
         ..Default::default()
     };
+    let references = ExternalReferenceInputs::read(reference_uris, reference_sources)?;
+    let total_input = (input.length() as usize).saturating_add(references.bytes);
+    context
+        .budget
+        .check_input(total_input)
+        .map_err(office_wasm_bridge::error_to_js)?;
+    context
+        .budget
+        .check_working(total_input.saturating_mul(2))
+        .map_err(office_wasm_bridge::error_to_js)?;
     let bytes = input_bytes(&input, &context, &mut transfer).await?;
-    let package = SignaturePackage::read(
-        &bytes,
-        context.budget.max_working_bytes as usize,
-        context.budget.max_output_bytes as usize,
-    )
-    .map_err(|error| failure(&error))?;
-    let plans = package.inspect().map_err(|error| failure(&error))?;
-    let maximum =
-        (context.budget.max_working_bytes as usize).saturating_sub(package.retained_bytes()) / 2;
+    let working = (context.budget.max_working_bytes as usize).saturating_sub(references.bytes);
+    let package = SignaturePackage::read(&bytes, working, context.budget.max_output_bytes as usize)
+        .map_err(|error| failure(&error))?;
+    let external = references.copy(&mut transfer)?;
+    let bindings = external_bindings(&external)?;
+    let plans = package
+        .inspect_with_external_references(&bindings)
+        .map_err(|error| failure(&error))?;
+    let maximum = working
+        .saturating_sub(package.retained_bytes())
+        .saturating_sub(bindings.retained_bytes())
+        / 2;
+    drop(bindings);
+    drop(external);
     let mut material = MaterialBuffer::default();
     let mut reports = Vec::new();
     let mut signatures = Vec::new();
@@ -643,15 +748,20 @@ pub struct PackageArchiveTimestampPreparation {
     nonce: [u8; TIMESTAMP_NONCE_BYTES],
     request: Vec<u8>,
     transfer: BoundaryCopyStats,
+    external: Vec<RetainedExternalReference>,
 }
 
 #[wasm_bindgen]
 impl PackageArchiveTimestampPreparation {
     /// The retained size lets the Worker bound the network response while this owner lives.
     pub fn retained_bytes(&self) -> usize {
-        self.prepared
-            .as_ref()
-            .map_or(0, |prepared| prepared.retained_bytes())
+        self.prepared.as_ref().map_or(0, |prepared| {
+            self.external
+                .iter()
+                .fold(prepared.retained_bytes(), |bytes, reference| {
+                    bytes.saturating_add(reference.bytes.len())
+                })
+        })
     }
 
     pub fn copy_request(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
@@ -668,21 +778,19 @@ impl PackageArchiveTimestampPreparation {
         &mut self,
         reply: js_sys::Uint8Array,
     ) -> Result<ExportResult, JsValue> {
+        let retained = self.retained_bytes();
         let prepared = self
             .prepared
             .take()
             .ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: archive preparation was consumed"))?;
+        let external = std::mem::take(&mut self.external);
         self.context
             .budget
             .check_input(reply.length() as usize)
             .map_err(office_wasm_bridge::error_to_js)?;
         self.context
             .budget
-            .check_working(
-                prepared
-                    .retained_bytes()
-                    .saturating_add(reply.length() as usize),
-            )
+            .check_working(retained.saturating_add(reply.length() as usize))
             .map_err(office_wasm_bridge::error_to_js)?;
         let response = office_wasm_bridge::copy_bytes_in(
             &reply,
@@ -690,7 +798,7 @@ impl PackageArchiveTimestampPreparation {
             &mut self.transfer,
         )?;
         let output = prepared
-            .finish(&response, &self.nonce)
+            .finish_with_external_references(&response, &self.nonce, &external_bindings(&external)?)
             .map_err(|error| failure(&error))?;
         Ok(ExportResult::from_parts(
             output,
@@ -717,12 +825,14 @@ struct ArchiveEvidenceDescriptor {
 }
 
 #[wasm_bindgen]
-pub async fn prepare_package_archive_timestamp(
+pub async fn prepare_package_archive_timestamp_with_references(
     input: js_sys::Uint8Array,
     nonce: js_sys::Uint8Array,
     control: JsValue,
     options: JsValue,
     sources: Option<js_sys::Array>,
+    reference_uris: Option<js_sys::Array>,
+    reference_sources: Option<js_sys::Array>,
 ) -> Result<PackageArchiveTimestampPreparation, JsValue> {
     let context: TaskControl = office_wasm_bridge::from_control(control)?;
     let options: ArchiveOptions = office_wasm_bridge::from_control(options)?;
@@ -752,9 +862,11 @@ pub async fn prepare_package_archive_timestamp(
         evidence_bytes = evidence_bytes.saturating_add(source.length() as usize);
         inputs.push(source);
     }
+    let references = ExternalReferenceInputs::read(reference_uris, reference_sources)?;
     let total_input = (input.length() as usize)
         .saturating_add(nonce.length() as usize)
-        .saturating_add(evidence_bytes);
+        .saturating_add(evidence_bytes)
+        .saturating_add(references.bytes);
     context
         .budget
         .check_input(total_input)
@@ -781,7 +893,8 @@ pub async fn prepare_package_archive_timestamp(
         .check_working(
             package
                 .retained_bytes()
-                .saturating_add(evidence_bytes.saturating_mul(2)),
+                .saturating_add(evidence_bytes.saturating_mul(2))
+                .saturating_add(references.bytes),
         )
         .map_err(office_wasm_bridge::error_to_js)?;
     let raw = inputs
@@ -796,8 +909,14 @@ pub async fn prepare_package_archive_timestamp(
         .zip(&options.evidence)
         .map(|(bytes, entry)| ArchiveEvidence::new(entry.timestamp_index, entry.kind, bytes))
         .collect::<Vec<_>>();
+    let external = references.copy(&mut transfer)?;
     let prepared = package
-        .prepare_archive_with_evidence(options.part_name, &evidence, evidence_bytes)
+        .prepare_archive_with_inputs(
+            options.part_name,
+            &evidence,
+            evidence_bytes,
+            &external_bindings(&external)?,
+        )
         .map_err(|error| failure(&error))?;
     let request = prepared.request(&nonce).map_err(|error| failure(&error))?;
     Ok(PackageArchiveTimestampPreparation {
@@ -806,6 +925,7 @@ pub async fn prepare_package_archive_timestamp(
         nonce,
         request,
         transfer,
+        external,
     })
 }
 

@@ -1,4 +1,4 @@
-//! Package-local XAdES qualifying properties and bare-name XPointer targets.
+//! XAdES qualifying properties and bare-name XPointer targets.
 //!
 //! ETSI TS 101 903 v1.3.2 and v1.4.2 sections 6.3 and 7.1.4.3.1.
 
@@ -13,13 +13,44 @@ use super::XADES_NAMESPACES;
 
 const QUALIFYING_REFERENCE_LIMIT: usize = 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PropertyDocument<'data> {
+    Package(&'data str),
+    External(&'data str),
+}
+
+impl PropertyDocument<'_> {
+    fn targets_package(self, path: &str, target: &str) -> bool {
+        match self {
+            Self::Package(source) => opc_part(source, path).is_ok_and(|part| part == target),
+            Self::External(_) => {
+                path.starts_with('/')
+                    && opc_signature_parts::decode_part_uri(path).is_ok_and(|part| part == target)
+            }
+        }
+    }
+
+    pub(crate) fn resolves(self, path: &str, target: PropertyDocument<'_>) -> bool {
+        if path.is_empty() {
+            return self == target;
+        }
+        if self == target {
+            return false;
+        }
+        match target {
+            Self::Package(part) => self.targets_package(path, part),
+            Self::External(uri) => path == uri,
+        }
+    }
+}
+
 pub(crate) struct PropertyGroup<'data> {
     pub object: &'data Element,
     pub properties: &'data Element,
     pub signatures: &'data Element,
     pub namespace: &'static str,
     pub context: CanonicalContext,
-    pub part: &'data str,
+    pub document: PropertyDocument<'data>,
     pub reference_path: Option<&'data str>,
 }
 
@@ -28,13 +59,25 @@ struct LinkedProperties<'data> {
     properties: Element,
     context: CanonicalContext,
     part: String,
+    external: bool,
     reference_path: &'data str,
+}
+
+impl LinkedProperties<'_> {
+    fn document(&self) -> PropertyDocument<'_> {
+        if self.external {
+            PropertyDocument::External(&self.part)
+        } else {
+            PropertyDocument::Package(&self.part)
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct DistributedProperties<'data> {
     linked: Vec<LinkedProperties<'data>>,
     pub problems: Vec<String>,
+    pub missing_external: BTreeSet<&'data str>,
 }
 
 impl<'data> DistributedProperties<'data> {
@@ -48,8 +91,15 @@ impl<'data> DistributedProperties<'data> {
             return found;
         };
         let mut remaining = archive.working_budget();
+        let has_xml_base = |node: &Element| node.attribute_ns(XML_NAMESPACE, "base").is_some();
+        let signature_base = has_xml_base(signature)
+            || signature
+                .children
+                .iter()
+                .any(|node| node.is(XMLDSIG_NAMESPACE, "SignedInfo") && has_xml_base(node));
         let mut seen = BTreeSet::new();
         let mut owner = None;
+        let mut reference_count = 0;
         for object in signature
             .children
             .iter()
@@ -73,7 +123,8 @@ impl<'data> DistributedProperties<'data> {
                 if node.name != "QualifyingPropertiesReference" {
                     continue;
                 }
-                if seen.len() >= QUALIFYING_REFERENCE_LIMIT {
+                reference_count += 1;
+                if reference_count > QUALIFYING_REFERENCE_LIMIT {
                     found.problems.push(
                         "SIGNATURE_TIMESTAMP_BUDGET: too many qualifying properties references"
                             .into(),
@@ -83,7 +134,9 @@ impl<'data> DistributedProperties<'data> {
                 let result = (|| {
                     if !node.children.is_empty()
                         || !node.text.trim().is_empty()
-                        || node.attribute_ns(XML_NAMESPACE, "base").is_some()
+                        || signature_base
+                        || has_xml_base(object)
+                        || has_xml_base(node)
                     {
                         return Err(unsupported(
                             "qualifying properties reference transforms or XML base",
@@ -93,16 +146,26 @@ impl<'data> DistributedProperties<'data> {
                         bare_pointer(opc_signature_parts::required_attribute(node, "URI")?)?;
                     if path.is_empty() {
                         return Err(invalid(
-                            "qualifying properties reference is missing its package part",
+                            "qualifying properties reference is missing its document URI",
                         ));
                     }
-                    let part = opc_part(signature_part, path)?;
-                    if part == signature_part || !seen.insert((part.clone(), id)) {
+                    let (part, source, external) = match archive.qualifying_properties_source(path)
+                    {
+                        Ok(source) => source,
+                        Err(error) => {
+                            if error.starts_with("SIGNATURE_EXTERNAL_REFERENCE:") {
+                                found.missing_external.insert(path);
+                            }
+                            return Err(error);
+                        }
+                    };
+                    if !external && part == signature_part
+                        || !seen.insert((external, part.clone(), id))
+                    {
                         return Err(invalid(
                             "duplicate or self-referencing qualifying properties",
                         ));
                     }
-                    let source = archive.xml_part(&part)?;
                     remaining = remaining.checked_sub(source.len())
                         .ok_or("SIGNATURE_TIMESTAMP_BUDGET: distributed properties exceed the parsing budget")?;
                     let root = conditional_format_xml::parse(source)?;
@@ -110,13 +173,21 @@ impl<'data> DistributedProperties<'data> {
                     let (properties, context) = ids
                         .get(id)
                         .ok_or_else(|| invalid("qualifying properties identifier is missing"))?;
+                    if context.base_uri.is_some() || has_xml_base(properties) {
+                        return Err(unsupported("detached qualifying properties XML base"));
+                    }
                     let target = opc_signature_parts::required_attribute(properties, "Target")?;
                     let (target_path, target_id) = bare_pointer(target)?;
+                    let document = if external {
+                        PropertyDocument::External(&part)
+                    } else {
+                        PropertyDocument::Package(&part)
+                    };
                     if properties.name != "QualifyingProperties"
                         || !XADES_NAMESPACES.contains(&properties.namespace.as_str())
                         || target_path.is_empty()
                         || target_id != signature_id
-                        || opc_part(&part, target_path)? != signature_part
+                        || !document.targets_package(target_path, signature_part)
                     {
                         return Err(invalid("distributed properties target another signature"));
                     }
@@ -125,6 +196,7 @@ impl<'data> DistributedProperties<'data> {
                         properties: (*properties).clone(),
                         context: context.clone(),
                         part,
+                        external,
                         reference_path: path,
                     })
                 })();
@@ -145,16 +217,24 @@ impl<'data> DistributedProperties<'data> {
             return Ok(None);
         };
         let target = format!("#{id}");
-        let direct = signature.children.iter()
+        let direct = signature
+            .children
+            .iter()
             .filter(|object| object.is(XMLDSIG_NAMESPACE, "Object"))
             .flat_map(|object| &object.children)
-            .filter(|properties| properties.name == "QualifyingProperties"
-                && XADES_NAMESPACES.contains(&properties.namespace.as_str())
-                && properties.attribute_ns("", "Target") == Some(target.as_str()));
+            .filter(|properties| {
+                properties.name == "QualifyingProperties"
+                    && XADES_NAMESPACES.contains(&properties.namespace.as_str())
+                    && properties.attribute_ns("", "Target") == Some(target.as_str())
+            });
         let linked = self.linked.iter().map(|link| &link.properties);
         let mut result = None;
         for properties in direct.chain(linked) {
-            if let Some(signed) = opc_signature::optional_child(properties, &properties.namespace, "SignedProperties")? {
+            if let Some(signed) = opc_signature::optional_child(
+                properties,
+                &properties.namespace,
+                "SignedProperties",
+            )? {
                 if result.replace(signed).is_some() {
                     return Err(invalid("multiple XAdES SignedProperties owners"));
                 }
@@ -169,11 +249,18 @@ impl<'data> DistributedProperties<'data> {
         uri: &str,
     ) -> Result<(&Element, CanonicalContext), String> {
         let (location, fragment) = bare_pointer(uri)?;
-        let part = opc_part(signature_part, location)?;
+        let part = opc_part(signature_part, location).ok();
         let mut match_node = None;
-        for link in self.linked.iter().filter(|link| link.part == part) {
+        for link in self.linked.iter().filter(|link| match link.document() {
+            PropertyDocument::Package(linked) => part.as_deref() == Some(linked),
+            PropertyDocument::External(linked) => location == linked,
+        }) {
             let properties = &link.properties;
-            if let Some(node) = opc_signature::optional_child(properties, &properties.namespace, "SignedProperties")? {
+            if let Some(node) = opc_signature::optional_child(
+                properties,
+                &properties.namespace,
+                "SignedProperties",
+            )? {
                 if element_id(node) == Some(fragment) {
                     let context = link.context.descend(properties)?;
                     if match_node.replace((node, context)).is_some() {
@@ -211,7 +298,7 @@ impl<'data> DistributedProperties<'data> {
                     object,
                     properties,
                     &context,
-                    signature_part,
+                    PropertyDocument::Package(signature_part),
                     None,
                 )?;
             }
@@ -222,7 +309,7 @@ impl<'data> DistributedProperties<'data> {
                 linked.object,
                 &linked.properties,
                 &linked.context,
-                &linked.part,
+                linked.document(),
                 Some(linked.reference_path),
             )?;
         }
@@ -235,7 +322,7 @@ fn append_groups<'data>(
     object: &'data Element,
     properties: &'data Element,
     inherited: &CanonicalContext,
-    part: &'data str,
+    document: PropertyDocument<'data>,
     reference_path: Option<&'data str>,
 ) -> Result<(), String> {
     let Some(&namespace) = XADES_NAMESPACES
@@ -261,7 +348,7 @@ fn append_groups<'data>(
         signatures,
         namespace,
         context: context.descend(unsigned)?.descend(signatures)?,
-        part,
+        document,
         reference_path,
     });
     Ok(())

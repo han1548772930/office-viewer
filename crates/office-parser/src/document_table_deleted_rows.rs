@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::document_format_sidecar::Element;
 use crate::document_text_fields;
 
-use super::{property, scope, source_child, word, word_child};
+use super::{property, scope, source_child, word, word_attribute, word_child};
 
 const ARCHIVED_XML_LIMIT: usize = 2_000_000;
 
@@ -65,12 +65,21 @@ impl<'a> Index<'a> {
             "paragraphStyles": []
         }))
         .ok()?;
+        let mut physical_row = review.row.clone();
+        for cell in &mut physical_row.cells {
+            if let Some(style) = cell.style.as_mut() {
+                // The isolated row has no live merge anchor. Its physical
+                // continuation evidence remains alongside the projected cells.
+                style.v_merge_continuation = None;
+                style.row_span = None;
+            }
+        }
         let archive = DocModel {
             metadata,
             nodes: vec![DocNode::Table(TableNode {
                 block_id: Some(id),
                 r#type: TableNodeType::Table,
-                rows: vec![review.row.clone()],
+                rows: vec![physical_row],
                 style: table.style.clone(),
                 review_rows: None,
                 source_xml: None,
@@ -118,6 +127,32 @@ impl<'a> Index<'a> {
             })
             .collect::<Vec<_>>();
         let cell_texts = json!(cell_texts);
+        let cell_revisions = cells
+            .iter()
+            .map(|cell| {
+                cell.children
+                    .iter()
+                    .map(|block| {
+                        let details = block.details.to_json_value();
+                        details["tableRowTextRevisions"]
+                            .as_array()
+                            .map(|revisions| {
+                                revisions
+                                    .iter()
+                                    .map(|revision| {
+                                        let mut summary = revision.clone();
+                                        if let Some(summary) = summary.as_object_mut() {
+                                            summary.remove("runs");
+                                        }
+                                        summary
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
         let mut details = projected.details.to_json_value();
         details["rowCount"] = json!(1);
         details["nativeTableProperties"] = json!({"version": 1, "rows": [properties]});
@@ -125,7 +160,7 @@ impl<'a> Index<'a> {
         self.units += source.len();
         Some(json!({
             "sourceIndex": index, "beforeIndex": before_index, "marker": marker,
-            "cellTexts": cell_texts, "table": projected
+            "cellTexts": cell_texts, "cellRevisions": cell_revisions, "table": projected
         }))
     }
 }
@@ -142,6 +177,7 @@ fn paragraph_source(
     }
     let namespaces = scope(raw, namespaces);
     let mut details = block.details.to_json_value();
+    restore_inline_revisions(block, &mut details, native)?;
     let props = source_child(raw, native, "pPr");
     details["sourceFormat"] = property(props, "pPr", xml, &namespaces);
     if let Some((raw_props, props)) = props.zip(word_child(native, "pPr")) {
@@ -161,6 +197,168 @@ fn paragraph_source(
     )
     .ok()?;
     block.details = BlockDetails::Raw(details);
+    Some(())
+}
+
+fn ordinary_run(node: &Node, deleted: bool) -> bool {
+    word(node, "r")
+        && node.children.iter().all(|child| {
+            word(child, "rPr") && ordinary_property(child)
+                || ([
+                    if deleted { "delText" } else { "t" },
+                    "tab",
+                    "br",
+                    "cr",
+                    "noBreakHyphen",
+                    "softHyphen",
+                ]
+                .iter()
+                .any(|tag| word(child, tag))
+                    && child.children.is_empty()
+                    && (!word(child, "br")
+                        || word_attribute(child, "type").is_none_or(|kind| kind == "textWrapping")))
+        })
+}
+
+fn review_wrapper(node: &Node) -> Option<&str> {
+    let (kind, deleted) = if word(node, "ins") {
+        ("insertion", false)
+    } else if word(node, "del") {
+        ("deletion", true)
+    } else {
+        return None;
+    };
+    let source_id = word_attribute(node, "id")?;
+    if source_id.parse::<i64>().is_err()
+        || !node.text.trim().is_empty()
+        || node.children.is_empty()
+        || !node.children.iter().all(|run| ordinary_run(run, deleted))
+        || node.expanded_attrs.iter().any(|(namespace, attributes)| {
+            attributes.keys().any(|name| {
+                !(namespace.is_empty() && name == "oouserid"
+                    || Some(namespace.as_str()) == node.namespace.as_deref()
+                        && matches!(name.as_str(), "author" | "date" | "id"))
+            })
+        })
+        || node.attribute_ns("", "oouserid").is_some_and(|id| {
+            id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control)
+        })
+    {
+        return None;
+    }
+    Some(kind)
+}
+
+fn append_run_text(run: &Node, text: &mut String) {
+    for child in &run.children {
+        if word(child, "t") || word(child, "delText") {
+            text.push_str(&child.text.replace("\r\n", " ").replace(['\r', '\n'], " "));
+        } else if word(child, "tab") {
+            text.push('\t');
+        } else if word(child, "br") || word(child, "cr") {
+            text.push('\n');
+        } else if word(child, "noBreakHyphen") {
+            text.push('\u{2011}');
+        } else if word(child, "softHyphen") {
+            text.push('\u{ad}');
+        }
+    }
+}
+
+fn restore_inline_revisions(
+    block: &mut DocumentBlock,
+    details: &mut Value,
+    native: &Node,
+) -> Option<()> {
+    if !native
+        .children
+        .iter()
+        .any(|node| word(node, "ins") || word(node, "del"))
+    {
+        return Some(());
+    }
+    let source = details["inlines"].as_array()?;
+    let mut inline_start = 0;
+    let mut source_text = String::new();
+    let mut source_runs = Vec::with_capacity(source.len());
+    for run in source {
+        let text = run["text"].as_str()?;
+        let end = inline_start + text.len();
+        source_runs.push((inline_start, end, run, text));
+        source_text.push_str(text);
+        inline_start = end;
+    }
+    if source_text != block.content {
+        return None;
+    }
+    let mut current = String::new();
+    let mut previous = String::new();
+    let (mut offset, mut index) = (0, 0);
+    let mut output = Vec::new();
+    let mut revisions = Vec::new();
+    for child in &native.children {
+        if word(child, "pPr") {
+            continue;
+        }
+        let kind = review_wrapper(child);
+        let mut text = String::new();
+        if kind.is_some() {
+            for run in &child.children {
+                append_run_text(run, &mut text);
+            }
+            if text.is_empty() {
+                return None;
+            }
+        } else {
+            append_run_text(child, &mut text);
+        }
+        let source_start = previous.len();
+        previous.push_str(&text);
+        let source_end = previous.len();
+        let start = offset;
+        let mut run_offset = if kind == Some("deletion") { 0 } else { start };
+        let mut runs = Vec::new();
+        while let Some(&(left, right, run, text)) = source_runs.get(index) {
+            if left >= source_end {
+                break;
+            }
+            if right > source_start {
+                let from = source_start.max(left) - left;
+                let to = source_end.min(right) - left;
+                let mut run = run.clone();
+                let text = text.get(from..to)?;
+                run["text"] = json!(text);
+                run["start"] = json!(run_offset);
+                run_offset += text.encode_utf16().count();
+                run["end"] = json!(run_offset);
+                runs.push(run);
+            }
+            if right > source_end {
+                break;
+            }
+            index += 1;
+        }
+        if kind != Some("deletion") {
+            offset += text.encode_utf16().count();
+            current.push_str(&text);
+            output.append(&mut runs);
+        }
+        if let Some(kind) = kind {
+            let mut revision = json!({"kind":kind,"sourceId":word_attribute(child, "id")?,
+                "author":word_attribute(child, "author"),"date":word_attribute(child, "date"),
+                "sourceAuthorId":child.attribute_ns("", "oouserid"),"startOffset":start,"endOffset":offset,"text":text});
+            if kind == "deletion" {
+                revision["runs"] = json!(runs);
+            }
+            revisions.push(revision);
+        }
+    }
+    if previous != source_text {
+        return None;
+    }
+    block.content = current;
+    details["inlines"] = json!(output);
+    details["tableRowTextRevisions"] = json!(revisions);
     Some(())
 }
 
@@ -202,20 +400,19 @@ fn ordinary_row(node: &Node) -> bool {
                 if word(item, "tcPr") {
                     return item.children.iter().all(|prop| {
                         ordinary_property(prop)
-                            && !["vMerge", "hMerge"].iter().any(|tag| word(prop, tag))
+                            && !word(prop, "hMerge")
+                            && (!word(prop, "vMerge")
+                                || matches!(
+                                    word_attribute(prop, "val").unwrap_or("continue"),
+                                    "continue" | "restart"
+                                ))
                     });
                 }
                 word(item, "p")
                     && item.children.iter().all(|content| {
                         word(content, "pPr") && ordinary_property(content)
-                            || word(content, "r")
-                                && content.children.iter().all(|run| {
-                                    word(run, "rPr") && ordinary_property(run)
-                                        || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
-                                            .iter()
-                                            .any(|tag| word(run, tag))
-                                            && run.children.is_empty()
-                                })
+                            || ordinary_run(content, false)
+                            || review_wrapper(content).is_some()
                     })
             })
     })

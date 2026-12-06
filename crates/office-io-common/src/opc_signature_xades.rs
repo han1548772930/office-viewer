@@ -237,66 +237,71 @@ pub(crate) fn is_signed_properties(element: &Element) -> bool {
         .any(|namespace| element.is(namespace, "SignedProperties"))
 }
 
+pub(crate) fn signed_properties_reference(reference: &Element) -> bool {
+    matches!(
+        reference.attribute_ns("", "Type"),
+        Some(
+            PROPERTIES_TYPE
+                | "http://uri.etsi.org/01903/v1.1.1#SignedProperties"
+                | "http://uri.etsi.org/01903/v1.2.2#SignedProperties"
+        )
+    )
+}
+
+pub(crate) fn matches_signed_properties(reference: &Element, target: &Element) -> bool {
+    match reference.attribute_ns("", "Type") {
+        Some(PROPERTIES_TYPE) => is_signed_properties(target),
+        Some("http://uri.etsi.org/01903/v1.1.1#SignedProperties") => {
+            target.is(XADES_111, "SignedProperties")
+        }
+        Some("http://uri.etsi.org/01903/v1.2.2#SignedProperties") => {
+            target.is(XADES_122, "SignedProperties")
+        }
+        _ => false,
+    }
+}
+
 /// Binding a document signature to one certificate also prevents a different
 /// certificate carrying the same public key from replacing the signed identity.
 pub(crate) fn signer_indexes(
-    root: &Element,
-    authenticated_properties: &BTreeSet<*const Element>,
+    authenticated: Option<&Element>,
     certificates: &[CertificateInfo],
 ) -> Result<Option<Vec<usize>>, String> {
-    let Some(signature_id) = root.attribute_ns("", "Id") else {
+    let Some(signed) = authenticated else {
         return Ok(None);
     };
-    let target = format!("#{signature_id}");
+    let namespace = XADES_NAMESPACES
+        .iter()
+        .copied()
+        .find(|&namespace| signed.is(namespace, "SignedProperties"))
+        .ok_or("SIGNATURE_INVALID_XADES_REFERENCE: unknown SignedProperties namespace")?;
+    let section = opc_signature::one_child(signed, namespace, "SignedSignatureProperties")?;
+    let v1 = opc_signature::optional_child(section, namespace, "SigningCertificate")?;
+    let v2 = opc_signature::optional_child(section, namespace, "SigningCertificateV2")?;
     let mut indexes: Option<Vec<usize>> = None;
-    for object in children(root, XMLDSIG_NAMESPACE, "Object") {
-        for &namespace in XADES_NAMESPACES {
-            for properties in children(object, namespace, "QualifyingProperties") {
-                if properties.attribute_ns("", "Target") != Some(target.as_str()) {
-                    continue;
-                }
-                for signed_properties in children(properties, namespace, "SignedProperties") {
-                    if !authenticated_properties.contains(&std::ptr::from_ref(signed_properties)) {
-                        continue;
-                    }
-                    let section = opc_signature::one_child(
-                        signed_properties,
-                        namespace,
-                        "SignedSignatureProperties",
-                    )?;
-                    let v1 =
-                        opc_signature::optional_child(section, namespace, "SigningCertificate")?;
-                    let v2 =
-                        opc_signature::optional_child(section, namespace, "SigningCertificateV2")?;
-                    for signing in [v1, v2].into_iter().flatten() {
-                        let certificate = children(signing, namespace, "Cert").next().ok_or(
-                            "SIGNATURE_INVALID_CERTIFICATE: XAdES signer certificate is missing",
-                        )?;
-                        let digest =
-                            opc_signature::one_child(certificate, namespace, "CertDigest")?;
-                        let method =
-                            opc_signature::one_child(digest, XMLDSIG_NAMESPACE, "DigestMethod")?;
-                        let algorithm = DigestAlgorithm::from_uri(method.attribute_ns("", "Algorithm")
-                            .ok_or("SIGNATURE_INVALID_CERTIFICATE: XAdES signer digest algorithm is missing")?)?;
-                        let value =
-                            opc_signature::one_child(digest, XMLDSIG_NAMESPACE, "DigestValue")?;
-                        let expected = opc_signature::decode_base64(&value.text, 64)?;
-                        let matching =
-                            |cert: &CertificateInfo| algorithm.digest(&cert.der) == expected;
-                        if let Some(existing) = &mut indexes {
-                            existing.retain(|&index| matching(&certificates[index]));
-                        } else {
-                            indexes = Some(
-                                certificates
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(index, cert)| matching(cert).then_some(index))
-                                    .collect(),
-                            );
-                        }
-                    }
-                }
-            }
+    for signing in [v1, v2].into_iter().flatten() {
+        let certificate = children(signing, namespace, "Cert")
+            .next()
+            .ok_or("SIGNATURE_INVALID_CERTIFICATE: XAdES signer certificate is missing")?;
+        let digest = opc_signature::one_child(certificate, namespace, "CertDigest")?;
+        let method = opc_signature::one_child(digest, XMLDSIG_NAMESPACE, "DigestMethod")?;
+        let algorithm =
+            DigestAlgorithm::from_uri(method.attribute_ns("", "Algorithm").ok_or(
+                "SIGNATURE_INVALID_CERTIFICATE: XAdES signer digest algorithm is missing",
+            )?)?;
+        let value = opc_signature::one_child(digest, XMLDSIG_NAMESPACE, "DigestValue")?;
+        let expected = opc_signature::decode_base64(&value.text, 64)?;
+        let matching = |cert: &CertificateInfo| algorithm.digest(&cert.der) == expected;
+        if let Some(existing) = &mut indexes {
+            existing.retain(|&index| matching(&certificates[index]));
+        } else {
+            indexes = Some(
+                certificates
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, cert)| matching(cert).then_some(index))
+                    .collect(),
+            );
         }
     }
     Ok(indexes)
@@ -312,7 +317,13 @@ pub(crate) fn read(
     if root.attribute_ns("", "Id").is_none_or(str::is_empty) {
         return result;
     }
-    let distributed = DistributedProperties::read(root, archive);
+    let discovered;
+    let distributed = if let Some(linked) = archive.and_then(ArchiveReferences::distributed) {
+        linked
+    } else {
+        discovered = DistributedProperties::read(root, archive);
+        &discovered
+    };
     result
         .validation_timestamp_problems
         .extend(distributed.problems.iter().cloned());
