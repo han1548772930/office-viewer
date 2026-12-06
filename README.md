@@ -20,7 +20,7 @@ PowerShell 若禁止执行 `pnpm.ps1`，使用 `pnpm.cmd` 执行相同命令。�
 
 仓库根目录的 [netlify.toml](netlify.toml) 已配置展示 `examples/workbench`。在 Netlify 导入此仓库并保留根目录作为 Base directory，即可使用文件中的构建命令和发布目录 `examples/workbench/dist`。
 
-Netlify 按根 `packageManager` 使用 pnpm 12.4.1，并安装 Rust 1.100.1 的 wasm32 target，依次生成四个 WASM 包后构建示例。Vite 直接引用本项目库源码，并将 `public/` 的 WASM 资源复制到发布目录。该站点运行浏览器中的工作台；协作服务仍通过工作台的服务连接配置使用。
+Netlify 按根 `packageManager` 使用 pnpm 12.4.1，并安装 Rust 1.100.1 的 wasm32 target。`build:wasm:all` 并行生成四个 WASM 包，全部成功后再构建工作台。Vite 直接引用本项目库源码，并将 `public/` 的 WASM 资源复制到发布目录。该站点运行浏览器中的工作台；协作服务仍通过工作台的服务连接配置使用。
 
 已有站点若仍显示 `commandOrigin: ui`、Base 为 `packages/office-studio`，说明本次部署没有加载根配置。在 **Project configuration → Build settings** 核对部署仓库和分支，重新部署包含根 `netlify.toml` 的提交，并将旧设置改为：
 
