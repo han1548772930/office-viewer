@@ -15,7 +15,8 @@ const relative = computed(() => tableConditionDraftIsRelative(props.draft))
 const noOperand = computed(() => props.draft.type === 'number' && ['above', 'below'].includes(props.draft.compare)
   || props.draft.type === 'date' && (relative.value || /^[qm]\d+$/.test(props.draft.compare)))
 const labels: Record<string, string> = {
-  equal: '等于', notEqual: '不等于', contains: '包含', notContains: '不包含', startsWith: '开头是', endsWith: '结尾是',
+  equal: '等于', notEqual: '不等于', contains: '包含', notContains: '不包含',
+  startsWith: '开头是', notStartsWith: '开头不是', endsWith: '结尾是', notEndsWith: '结尾不是',
   greaterThan: '大于', greaterThanOrEqual: '大于或等于', lessThan: '小于', lessThanOrEqual: '小于或等于', between: '介于', notBetween: '不介于',
   above: '高于平均值', below: '低于平均值', topN: '前 N 项（包含并列）', after: '晚于', afterOrEqual: '晚于或等于', before: '早于', beforeOrEqual: '早于或等于',
   bottomN: '后 N 项（包含并列）', topPercent: '前 N%（包含并列）', bottomPercent: '后 N%（包含并列）',

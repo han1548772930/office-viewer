@@ -23,6 +23,7 @@ export function balanceDocumentSection(layout: DocumentLayout, flow: DocumentSec
   if (ceiling <= EPSILON) return false
   const selection: { best?: DocumentLayout; flow?: DocumentSectionFlow; height: number } = { height: section.usedHeight }
   const imageOwners = new Set(before.images.map(image => image.blockId))
+  for (const table of before.tableFragments ?? []) imageOwners.add(table.tableId)
   let firstFeasible = Number.POSITIVE_INFINITY
   const trialAt = (height: number): boolean => {
     const trial = flow.columnBalanceTrial(height, imageOwners)
@@ -54,7 +55,7 @@ export function balanceDocumentSection(layout: DocumentLayout, flow: DocumentSec
   const candidate = selection.best, candidateSection = candidate.pages[0]!.sections[0]!
   const location = { sectionId: section.sectionId, sectionFragment: section.fragment }
   const replacedHeadings = new Set(before.lines.filter(line => line.start === 0).map(line => line.target.cellBlockId ?? line.target.blockId))
-  flow.commitColumnBalance(candidateSection, selection.flow)
+  flow.commitColumnBalance(candidateSection, selection.flow, imageOwners)
   layout.lines = [...layout.lines.filter(line => !belongs(line)), ...candidate.lines.map(line => ({ ...line, ...location }))]
   layout.cells = [...layout.cells.filter(cell => !belongs(cell)), ...candidate.cells.map(cell => ({ ...cell, ...location }))]
   layout.images = [...layout.images.filter(image => !belongs(image)), ...candidate.images.map(image => ({ ...image, ...location }))]

@@ -20,6 +20,7 @@ import {
   assertDocumentTableBorderPatch, assertDocumentTableMarginPatch, documentTableBorderWithPatch,
 } from '../model/document-table-style'
 import { documentBlockReferenceWidth } from '../services/document-content-geometry'
+import { assertDocumentTablePositioning, copyDocumentTablePositioning, moveDocumentTablePositioning } from '../model/document-table-positioning'
 import { planDocumentTableFieldAnchors, reconcileDocumentTableAnchors } from '../services/document-table-anchors'
 import { documentPointAtClampedBodyOffset, insertDocumentBlocksAtPoint } from '../services/document-block-insertion'
 import { assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
@@ -322,6 +323,7 @@ export function assertDocumentTableStylePatch(patch: DocumentTableStylePatch): v
   if (patch.align !== undefined && !['left', 'center', 'right'].includes(patch.align)) throw new TypeError('整表对齐无效')
   if (patch.layout !== undefined && !['auto', 'fixed'].includes(patch.layout)) throw new TypeError('表格布局规则无效')
   for (const value of [patch.indent, patch.offsetY]) if (value !== undefined && !Number.isFinite(value)) throw new RangeError('表格位置必须为有限 CSS px')
+  if (patch.positioning !== undefined && patch.positioning !== null) assertDocumentTablePositioning(patch.positioning)
   if (patch.width !== undefined) dimension(patch.width)
   if (patch.columnWidths !== undefined && (!Array.isArray(patch.columnWidths) || patch.columnWidths.length < 1 || patch.columnWidths.length > 512
     || patch.columnWidths.some(width => !Number.isFinite(width) || width <= 0))) throw new RangeError('表格列宽必须包含有效的正 CSS px')
@@ -374,6 +376,16 @@ export function applyDocumentTableStylePatch(table: DocumentTable, grid: Documen
   }
   for (const property of ['align', 'indent', 'offsetY', 'layout'] as const) if (patch[property] !== undefined) {
     Object.assign(table.style, { [property]: patch[property] })
+  }
+  if (patch.positioning !== undefined) {
+    delete table.style.floating
+    delete table.style.offsetY
+    if (patch.positioning === null) delete table.style.positioning
+    else table.style.positioning = copyDocumentTablePositioning(patch.positioning)
+  } else if (patch.offsetY !== undefined && table.style.positioning) {
+    table.style.positioning = { ...table.style.positioning,
+      vertical: { anchor: table.style.positioning.vertical.anchor, offset: patch.offsetY } }
+    assertDocumentTablePositioning(table.style.positioning)
   }
   if (patch.cellMargin !== undefined) {
     if (patch.cellMargin === null) delete table.style.cellMargin
@@ -667,6 +679,11 @@ export function assertDocumentTableMutation(model: DocumentModel, _selection: Do
         transformContentControlsForBlockEdit(controls, destinationId!, destination.offset, destination.offset, 0, { blockId: tail.id, firstBreakOffset: destination.offset, lastParagraphOffset: destination.offset })
       }
       for (const value of [command.deltaX, command.deltaY]) if (value !== undefined && !Number.isFinite(value)) throw new RangeError('表格移动距离必须是有限 CSS px')
+      if (command.pagePosition !== undefined && (!command.pagePosition || !Number.isFinite(command.pagePosition.x)
+        || !Number.isFinite(command.pagePosition.y))) throw new RangeError('表格移动的分页位置无效')
+      if (table.style?.positioning && (command.deltaX || command.deltaY)) {
+        moveDocumentTablePositioning(table.style.positioning, command.deltaX ?? 0, command.deltaY ?? 0, command.pagePosition)
+      }
       break
     }
     case 'doc.command.table-resize-row': {
@@ -800,9 +817,12 @@ function applyMutation(model: DocumentModel, selection: DocumentSelection, comma
         destination.splice(destination.findIndex(child => child.id === command.targetBlockId) + (command.position === 'after' ? 1 : 0), 0, block)
         if (!documentTextFieldParagraphs({ blocks: source }).length) source.push(createParagraph())
       }
-      for (const [parameter, property] of [['deltaX', 'indent'], ['deltaY', 'offsetY']] as const) if (command[parameter] !== undefined) {
-        if (!Number.isFinite(command[parameter])) throw new RangeError('表格移动距离必须是有限 CSS px')
-        if (command[parameter] !== 0) table.style = { ...table.style, [property]: (table.style?.[property] ?? 0) + command[parameter]! }
+      if (table.style?.positioning && (command.deltaX || command.deltaY)) {
+        table.style.positioning = moveDocumentTablePositioning(table.style.positioning,
+          command.deltaX ?? 0, command.deltaY ?? 0, command.pagePosition)
+      } else for (const [parameter, property] of [['deltaX', 'indent'], ['deltaY', 'offsetY']] as const) {
+        const delta = command[parameter]
+        if (delta) table.style = { ...table.style, [property]: (table.style?.[property] ?? 0) + delta }
       }
       structural = true; break
     }

@@ -41,6 +41,7 @@ import { createDocumentNoteRibbon, type DocumentNoteRibbonContext } from './docu
 import { createDocumentStructureRibbon, type DocumentStructureRibbonContext } from './document-structure-ribbon'
 import { createDocumentLatexRibbon, type DocumentLatexRibbonContext } from './document-latex-ribbon'
 import { createDocumentShapeRibbon, documentShapeInsertRibbonItem, documentShapeObjectRibbonItem, type DocumentShapeRibbonState } from './document-shape-ribbon'
+import { createFreehandRibbon, type FreehandRibbonState } from '../../platform/ribbon/freehand-ribbon'
 import type { DocumentHyperlinkSelectionState } from '../../features/document/services/document-hyperlinks'
 import { documentZoomOptions } from '../../features/document/services/document-zoom'
 import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/controllers/document-header-footer-editor'
@@ -49,6 +50,7 @@ import { assertDocumentTextCaseRequest, isDocumentTextCaseMode } from '../../fea
 export interface DocumentTocContextActionStates { update: DocumentTocActionState; delete: DocumentTocActionState }
 
 export interface DocumentRibbonContext {
+  freehand?: FreehandRibbonState
   fontsDisabled?: boolean
   shapes?: DocumentShapeRibbonState
   watermarkDisabled?: boolean
@@ -566,6 +568,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   if (noteTab) tabs.push(noteTab)
   if (context.structuredBlock) tabs.push(createDocumentStructureRibbon(context.structuredBlock))
   if (context.shapes) tabs.push(createDocumentShapeRibbon(context.shapes))
+  if (context.freehand) tabs.push(createFreehandRibbon('doc', context.freehand, 1.5))
   return translate ? localizeRibbon(tabs, 'doc', translate) : tabs
 }
 

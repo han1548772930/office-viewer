@@ -10,7 +10,31 @@ import {drawingAffineBounds,drawingAffinePoint} from '../src/domain/drawing-affi
 import {captureDocumentShapeCanvasTarget,documentShapeCanvasTargetCurrent,documentShapeCanvasCommandMatchesTarget,documentShapeGestureGeometry,documentShapeGestureCommand,documentShapeCanvasHandles} from '../src/features/document/controllers/document-shape-canvas.ts'
 import {layoutSheetSmartArt} from '../src/features/sheet-shapes/sheet-smart-art.ts'
 import {shapeFixture,insertShape,measurer} from './document-shape-fixture.js'
+import {documentFreehandStrokeCommand,documentFreehandTouches} from '../src/features/document/controllers/document-freehand.ts'
+import {documentDrawingAtPoint,documentDrawingCanvasObjects} from '../src/features/document/controllers/document-drawing-canvas.ts'
+import {isFreehandGeometry} from '../src/features/drawing-groups/freehand-stroke.ts'
 const wraps=['inline','wrapSquare','wrapTopAndBottom','behindText','inFrontOfText']
+
+test('freehand uses the actual page and source anchor and only selects the ink path', () => {
+  const model = shapeFixture(), selection = collapsedSelection({ blockId: 'body', offset: 2 })
+  const page = layoutDocument(model, measurer).pages[0]
+  const points = [{ x: page.x + 50, y: page.y + 120 }, { x: page.x + 130, y: page.y + 160 }]
+  const command = documentFreehandStrokeCommand(points, { tool: 'highlighter', color: '#facc15', width: 8 }, page, selection.focus)
+  executeDocumentCommand(model, selection, command)
+  const [shape] = model.shapes
+  assert.ok(isFreehandGeometry(shape.source))
+  assert.equal(shape.shapeData.stroke.fill.opacity, 0.38)
+  assert.equal(shape.placement.positionV.relativeFrom, 0)
+  const layout = layoutDocument(model, measurer), [drawing] = documentLayoutShapes(layout)
+  assert.equal(drawing.x, points[0].x - 4)
+  assert.equal(drawing.y, points[0].y - 4)
+  assert.equal(documentFreehandTouches(drawing, { x: page.x + 90, y: page.y + 100 }, { x: page.x + 90, y: page.y + 170 }, 2), true)
+  assert.equal(documentFreehandTouches(drawing, { x: page.x + 60, y: page.y + 150 }, { x: page.x + 60, y: page.y + 150 }, 2), false)
+  assert.equal(documentDrawingAtPoint(documentDrawingCanvasObjects(model, layout), points[0].x, points[0].y).ref.id, shape.id)
+  executeDocumentCommand(model, selection, { id: 'doc.command.remove-shapes', shapeIds: [shape.id] })
+  assert.equal(model.shapes.length, 0)
+  assert.ok(!model.blocks[0].runs.some(run => run.text === '\uFFFC'))
+})
 test('inline shape reserves its actual rotated extent and baseline without becoming an image',()=>{const model=shapeFixture();insertShape(model,{width:80,height:40,rotation:90});const layout=layoutDocument(model,measurer),shape=documentLayoutShapes(layout)[0],glyph=shape.glyph;assert.ok(Math.abs(glyph.width-40)<1e-6);assert.ok(Math.abs(glyph.height-80)<1e-6);assert.ok(shape.line.height>=80);assert.equal(layout.images.length,0);assert.equal(glyph.imageAtom,undefined);assert.ok(shape.line.glyphs.filter(glyph=>!glyph.shapeAtom).every(other=>other.x>=shape.x+shape.width-1e-6))})
 test('oversized inline drawing fits its host while retaining the original author geometry',()=>{const model=shapeFixture(),shape=insertShape(model,{width:1000,height:200});const original=cloneModel(shape.geometry),layout=layoutDocument(model,measurer),placed=documentLayoutShapes(layout)[0];assert.ok(placed.width<=440+1e-6);assert.deepEqual(model.shapes[0].geometry,original);assert.equal(placed.glyph.shapeAtom.box.scale,.44)})
 test.each(wraps)('each %s source keeps its real source offset and host in final geometry',wrappingStyle=>{const model=shapeFixture();insertShape(model,{wrappingStyle,...(wrappingStyle==='inline'?{}:{position:{horizontalOffset:30,verticalOffset:20}})});const layout=layoutDocument(model,measurer),shape=documentLayoutShapes(layout)[0];assert.equal(shape.glyph.offset,0);assert.equal(shape.glyph.end,1);assert.equal(shape.shape.id,'shape');assert.equal(shape.page,0);if(wrappingStyle!=='inline'){assert.equal(shape.x,layout.pages[0].x+30);assert.ok(shape.placementOrigin);assert.equal(shape.y,shape.placementOrigin.y+20)}})

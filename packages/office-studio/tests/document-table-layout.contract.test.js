@@ -43,6 +43,73 @@ test('fixed column widths, table alignment and cell margins affect one shared la
   assert.deepEqual(model, original)
 })
 
+test('floating tables use physical anchors and wrap subsequent text outside their margins', () => {
+  const block = tableBlock('table', 1, 1), table = tableForBlock(block)
+  table.style.positioning = { horizontal: { anchor: 'margin', align: 'right' }, vertical: { anchor: 'page', offset: 20 },
+    distances: { top: 0, right: 0, bottom: 0, left: 12 }, allowOverlap: false }
+  const text = paragraph('after', 'Wrapped text')
+  const document = documentWith([block, text]), original = copy(document), layout = layoutDocument(document, measurer)
+  const first = layout.tableFragments.find(fragment => fragment.tableId === 'table')
+  const page = layout.pages[0], line = layout.lines.find(line => line.target.blockId === 'after')
+  assert.equal(first.x + first.width, page.content.x + page.content.width)
+  assert.equal(first.y, page.y + 20)
+  assert.equal(line.y, first.y)
+  assert.ok(line.x + line.width <= first.x - 12)
+  const cell = hitTestDocumentTable(layout, first.x + 5, first.y + 5)
+  assert.equal(cell.fragment.tableId, 'table')
+  assert.deepEqual(document, original)
+})
+
+test('nonoverlapping tables advance past the first table while continuing rows keep their anchors', () => {
+  const first = tableBlock('first', 1, 1), later = tableBlock('later', 8, 1)
+  const positioning = { horizontal: { anchor: 'page', offset: 35 }, vertical: { anchor: 'margin', align: 'top' },
+    distances: { top: 1, right: 3, bottom: 2, left: 4 }, allowOverlap: false }
+  tableForBlock(first).style.positioning = positioning
+  const table = tableForBlock(later); table.style.positioning = copy(positioning); table.headerRowCount = 1
+  table.rows.forEach(row => { row.height = 28; row.heightRule = 'exact'; row.allowSplit = false })
+  const layout = layoutDocument(documentWith([first, later]), measurer)
+  const initial = layout.tableFragments.find(fragment => fragment.tableId === 'first')
+  const fragments = layout.tableFragments.filter(fragment => fragment.tableId === 'later')
+  assert.equal(fragments[0].page, initial.page)
+  assert.ok(fragments[0].y >= initial.y + initial.height + 3)
+  assert.ok(fragments.some(fragment => fragment.page > 0 && fragment.repeatedHeader))
+  assert.ok(fragments.every(fragment => fragment.x === layout.pages[fragment.page].x + 35))
+  assert.equal(rendered(layout.lines.filter(line => line.target.blockId === 'later' && !line.repeatedHeader)),
+    table.rows.map(row => runText(row.cells[0].blocks[0].runs)).join(''))
+})
+
+test('cross-page floats reflow earlier text and allow later text beside unfinished table fragments', () => {
+  const block = tableBlock('table', 12, 1), table = tableForBlock(block)
+  table.style.positioning = { horizontal: { anchor: 'margin', align: 'right' }, vertical: { anchor: 'page', offset: 20 },
+    distances: { top: 0, right: 0, bottom: 0, left: 10 }, allowOverlap: true }
+  table.headerRowCount = 1
+  table.rows.forEach(row => { row.height = 28; row.heightRule = 'exact'; row.allowSplit = false })
+  const before = paragraph('before-float', 'Earlier prose stays in reading order')
+  const after = paragraph('after-float', 'text alongside the rows '.repeat(9))
+  const final = paragraph('new-section', 'Next section')
+  const boundary = { ...paragraph('new-section-boundary', ''), type: 'sectionBreak', runs: [],
+    sectionBreak: { type: 'nextPage', setup: { marginLeft: 55 } } }
+  const model = documentWith([before, block, after, boundary, final]), original = copy(model)
+  const layout = layoutDocument(model, measurer)
+  const fragments = layout.tableFragments.filter(fragment => fragment.tableId === 'table')
+  const previous = layout.lines.filter(line => line.target.blockId === before.id)
+  const following = layout.lines.filter(line => line.target.blockId === after.id)
+  assert.equal(previous[0].page, 0)
+  assert.ok(previous.some(line => line.y < fragments[0].y + fragments[0].height
+    && line.x + line.width <= fragments[0].x - 10))
+  assert.equal(following[0].page, 0)
+  assert.ok(following.some(line => line.page > 0 && fragments.some(fragment => fragment.page === line.page
+    && line.y < fragment.y + fragment.height && line.x + line.width <= fragment.x - 10)))
+  const lastTablePage = Math.max(...fragments.map(fragment => fragment.page))
+  const finalLine = layout.lines.find(line => line.target.blockId === final.id)
+  assert.ok(finalLine.page > lastTablePage)
+  assert.equal(finalLine.x, layout.pages[finalLine.page].x + 55)
+  assert.equal(rendered(previous), runText(before.runs))
+  assert.equal(rendered(following), runText(after.runs))
+  assert.equal(layout.diagnostics?.some(item => item.code === 'DOCUMENT_FLOATING_TABLE_WRAP_NOT_CONVERGED') ?? false, false)
+  assert.deepEqual(model, original)
+})
+
 test('exact rows retain physical height and clip overflow while preserving all source text', () => {
   const block = tableBlock('table', 1, 1), table = tableForBlock(block), paragraph = table.rows[0].cells[0].blocks[0]
   paragraph.runs[0].text = 'LONG'.repeat(25)

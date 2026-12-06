@@ -84,6 +84,8 @@ export function executeDocumentShapeCommand(model: DocumentModel, selection: Doc
     assertDocumentPermission(candidate.permissionRules ?? [], context, 'view', targets)
     assertDocumentPermission(candidate.permissionRules ?? [], context, 'edit', targets)
     if (!floating && command.placement.position !== undefined) throw new RangeError('行内形状不能指定浮动位置。')
+    const verticalReference = command.placement.position?.verticalRelativeFrom
+    if (verticalReference !== undefined && verticalReference !== 0 && verticalReference !== 1) throw new RangeError('文档形状垂直定位基准无效。')
     const type = command.shapeType ?? (command.source?.kind === 'preset' ? command.source.preset : 'rect')
     const entry = SHEET_SHAPE_CATALOG.flatMap(group => group.entries).find(entry => entry.preset === type)
     const shapeData: SheetShapeData = command.shapeData ?? (entry ? sheetShapeDefaultData(entry) : { version: 1 })
@@ -99,7 +101,8 @@ export function executeDocumentShapeCommand(model: DocumentModel, selection: Doc
       geometry: drawingAffineFromFrame({ left: 0, top: 0, width, height }, command.transform?.rotation ?? 0),
       name: command.name, description: command.description, visible: command.visible, selectable: command.selectable, metadata: command.metadata,
       placement: { anchor: { paragraphId: paragraph.id, runId: run.id }, ...(host ? { host } : {}), wrappingStyle: command.placement.wrappingStyle,
-        ...(floating ? { positionH: { relativeFrom: 0, posOffset: command.placement.position?.horizontalOffset ?? 0 }, positionV: { relativeFrom: 1, posOffset: command.placement.position?.verticalOffset ?? 0 } } : {}) } })))
+        ...(floating ? { positionH: { relativeFrom: 0, posOffset: command.placement.position?.horizontalOffset ?? 0 },
+          positionV: { relativeFrom: verticalReference ?? 1, posOffset: command.placement.position?.verticalOffset ?? 0 } } : {}) } })))
     candidate.shapes = [...(candidate.shapes ?? []), shape]
   } else if (command.id === 'doc.command.convert-smart-art') {
     const parent = assertDocumentShapeEditable(candidate, command.shapeId, context)

@@ -17,6 +17,8 @@ use crate::opc_signature_certificate;
 use crate::opc_signature_certificate::{CertificateInfo, DigestAlgorithm};
 use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
+use crate::opc_signature_xades;
+use crate::opc_signature_xades::EncapsulatedTimestamp;
 use crate::opc_signature_xml;
 use crate::opc_signature_xml::CanonicalContext;
 
@@ -112,6 +114,12 @@ pub struct SignatureVerificationPlan {
     pub signed_info: Vec<u8>,
     pub signature_value: Vec<u8>,
     pub certificates: Vec<CertificateInfo>,
+    pub signer_indexes: Option<Vec<usize>>,
+    pub revocation_lists: Vec<Vec<u8>>,
+    pub ocsp_responses: Vec<Vec<u8>>,
+    pub revocation_problems: Vec<String>,
+    pub timestamps: Vec<EncapsulatedTimestamp>,
+    pub timestamp_problems: Vec<String>,
 }
 
 fn blank_report(part: &str) -> SignatureReport {
@@ -236,7 +244,7 @@ fn id_nodes<'a>(
     Ok(result)
 }
 
-fn inclusive_prefixes(transform: &Element) -> Result<BTreeSet<String>, String> {
+pub(crate) fn inclusive_prefixes(transform: &Element) -> Result<BTreeSet<String>, String> {
     let mut prefixes = BTreeSet::new();
     for child in &transform.children {
         if !child.is(opc_signature_xml::EXCLUSIVE_C14N, "InclusiveNamespaces") {
@@ -460,7 +468,7 @@ fn verify_references<'a>(
     ids: &BTreeMap<String, (&'a Element, CanonicalContext)>,
     report: &mut SignatureReport,
     maximum: usize,
-) -> Result<(), String> {
+) -> Result<BTreeSet<*const Element>, String> {
     let signed_info = one_child(root, XMLDSIG_NAMESPACE, "SignedInfo")?;
     let mut pending: Vec<(&Element, &str)> = signed_info
         .children
@@ -475,6 +483,7 @@ fn verify_references<'a>(
     let mut covered_relationships = BTreeMap::<String, BTreeSet<String>>::new();
     let mut seen_manifests = BTreeSet::new();
     let mut seen_references = BTreeSet::new();
+    let mut authenticated_properties = BTreeSet::new();
     while let Some((reference, scope)) = pending.pop() {
         if report.references.len() >= opc_signature_parts::MAXIMUM_REFERENCES {
             return Err("SIGNATURE_MEMORY_LIMIT: reference count exceeds its budget".into());
@@ -523,6 +532,9 @@ fn verify_references<'a>(
                     covered.insert(part);
                 }
                 if let Some(node) = payload.authenticated_node {
+                    if opc_signature_xades::is_signed_properties(node) {
+                        authenticated_properties.insert(std::ptr::from_ref(node));
+                    }
                     let mut manifests = Vec::new();
                     collect_manifests(node, &mut manifests);
                     for manifest in manifests {
@@ -589,7 +601,7 @@ fn verify_references<'a>(
         .all(|reference| reference.digest_valid);
     report.coverage_complete =
         report.unsigned_parts.is_empty() && report.unsigned_relationships.is_empty();
-    Ok(())
+    Ok(authenticated_properties)
 }
 
 fn verification_plan(
@@ -622,15 +634,16 @@ fn verification_plan(
             "SIGNATURE_UNSUPPORTED_ALGORITHM: unexpected SignatureMethod parameters".into(),
         );
     }
-    let signature_value = decode_base64(
-        &one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?.text,
-        16 * 1024,
-    )?;
+    let signature_node = one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?;
+    let signature_value = decode_base64(&signature_node.text, 16 * 1024)?;
     if signature_value.is_empty() {
         return Err("SIGNATURE_INVALID_XML: empty SignatureValue".into());
     }
     let key_info = one_child(&root, XMLDSIG_NAMESPACE, "KeyInfo")?;
     let mut certificates = Vec::new();
+    let mut revocation_lists = Vec::new();
+    let mut revocation_problems = Vec::new();
+    let mut revocation_bytes = 0_usize;
     for data in &key_info.children {
         if !data.is(XMLDSIG_NAMESPACE, "X509Data") {
             continue;
@@ -648,6 +661,25 @@ fn verification_plan(
                         "SIGNATURE_MEMORY_LIMIT: certificate chain count exceeds its budget".into(),
                     );
                 }
+            } else if node.is(XMLDSIG_NAMESPACE, "X509CRL") {
+                if revocation_lists
+                    .len()
+                    .saturating_add(revocation_problems.len())
+                    >= crate::opc_signature_crl::CRL_COUNT_LIMIT
+                {
+                    continue;
+                }
+                let available = maximum
+                    .saturating_sub(revocation_bytes)
+                    .min(crate::opc_signature_crl::CRL_BYTE_LIMIT);
+                match decode_base64(&node.text, available) {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        revocation_bytes += bytes.len();
+                        revocation_lists.push(bytes);
+                    }
+                    _ => revocation_problems
+                        .push("SIGNATURE_INVALID_CRL: malformed X509CRL value".into()),
+                }
             }
         }
     }
@@ -657,12 +689,44 @@ fn verification_plan(
     let mut report = blank_report(part);
     report.signature_id = root.attribute_ns("", "Id").unwrap_or("").into();
     report.signature_algorithm = Some(algorithm);
-    verify_references(&root, parts, content, &ids, &mut report, maximum)?;
+    let authenticated_properties =
+        verify_references(&root, parts, content, &ids, &mut report, maximum)?;
+    let mut signer_indexes =
+        opc_signature_xades::signer_indexes(&root, &authenticated_properties, &certificates)?;
+    if signer_indexes.as_ref().is_some_and(Vec::is_empty) {
+        report.errors.push(
+            "SIGNATURE_CERTIFICATE_BINDING: no certificate matches the authenticated XAdES signer"
+                .into(),
+        );
+    }
+    let mut evidence = opc_signature_xades::read(
+        &root,
+        signature_node,
+        maximum.saturating_sub(revocation_bytes),
+    );
+    let crl_space =
+        crate::opc_signature_crl::CRL_COUNT_LIMIT.saturating_sub(revocation_lists.len());
+    revocation_lists.extend(evidence.revocation_lists.into_iter().take(crl_space));
+    if !evidence.certificates.is_empty() {
+        signer_indexes.get_or_insert_with(|| (0..certificates.len()).collect());
+        let mut seen = certificates.iter().map(|certificate| certificate.fingerprint_sha256.clone()).collect::<BTreeSet<_>>();
+        let remaining = 32 - certificates.len();
+        certificates.extend(evidence.certificates.drain(..)
+            .filter(|certificate| seen.insert(certificate.fingerprint_sha256.clone()))
+            .take(remaining));
+    }
+    revocation_problems.extend(evidence.revocation_problems);
     Ok(SignatureVerificationPlan {
         report,
         signed_info: signed_info_bytes,
         signature_value,
         certificates,
+        signer_indexes,
+        revocation_lists,
+        ocsp_responses: evidence.ocsp_responses,
+        revocation_problems,
+        timestamps: evidence.timestamps,
+        timestamp_problems: evidence.timestamp_problems,
     })
 }
 
@@ -688,6 +752,12 @@ pub fn inspect_package(
                     signed_info: Vec::new(),
                     signature_value: Vec::new(),
                     certificates: Vec::new(),
+                    signer_indexes: None,
+                    revocation_lists: Vec::new(),
+                    ocsp_responses: Vec::new(),
+                    revocation_problems: Vec::new(),
+                    timestamps: Vec::new(),
+                    timestamp_problems: Vec::new(),
                 }
             }
         };

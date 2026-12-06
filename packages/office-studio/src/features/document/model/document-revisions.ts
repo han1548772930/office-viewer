@@ -4,7 +4,7 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import { compareOfficeHistoryText } from '../../history/office-history-text'
 import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from './document-block-host'
 import { blockAtPoint, documentId, findDocumentBlock, runText, sliceRuns, textTargets, type DocumentRun, type TextTarget } from './document-model'
-import { assertPendingParagraphRevisionsSurviveEdit, type DocumentParagraphRevision } from './document-paragraph-revisions'
+import { assertPendingParagraphRevisionsSurviveEdit, validateDeletedParagraphRevisionChildren, type DocumentParagraphRevision } from './document-paragraph-revisions'
 import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
   noteDocumentReviewProtectionReconciled, restrictedDocumentMutationKind, nativeDocumentReviewProtection } from './document-review-protection'
@@ -22,13 +22,15 @@ import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import { mapDocumentRevisionBlockBoundary, type DocumentRevisionBlockBoundaryEdit } from './document-revision-block-boundaries'
 import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchiveOwners } from './document-note-revision-archives'
 import { replayDocumentRevisionBoundaryJournal } from './document-revision-journal'
-import { documentParagraphFormat, supportsDocumentParagraphFormatRevision, reconcileDocumentParagraphFormats, validateDocumentParagraphFormat, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
+import { documentParagraphFormat, supportsDocumentParagraphFormatRevision, reconcileDocumentParagraphFormats, validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 
 interface DocumentRevisionAnchor {
   id: string
   blockId: string
   author: string
   authorId?: string
+  /** Original ONLYOFFICE author provenance, separate from the application identity. */
+  sourceAuthorId?: string
   date?: string
   /** UTF-16 offsets in the current text. Deleted text has a zero-width anchor. */
   startOffset: number
@@ -56,7 +58,7 @@ export interface DocumentRevisionState {
   version: 1
   tracking: boolean
   changes: DocumentTrackedRevision[]
-  /** Whole body paragraphs are structural; never feed them through inline offsets. */
+  /** Whole paragraphs are structural. Archived child offsets belong to the retained block. */
   paragraphs?: DocumentParagraphRevision[]
   paragraphFormats?: DocumentParagraphFormatRevision[]
   notes?: DocumentNoteInsertionRevision[]
@@ -118,24 +120,53 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
     || state.noteDeletions !== undefined && !Array.isArray(state.noteDeletions) || state.noteMoves !== undefined && !Array.isArray(state.noteMoves)) {
     throw new TypeError('文档修订状态无效。')
   }
+  validateDocumentParagraphRevisionArchives(state)
+  const formatIds = new Set<string>(), formatBlocks = new Set<string>()
+  const otherIds = new Set([state.changes, state.paragraphs, state.notes, state.noteDeletions, state.noteMoves, state.bodyMarkers, state.unresolved]
+    .flatMap(items => items?.map(change => change.id) ?? []))
+  for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') {
+    for (const child of change.children ?? []) otherIds.add(child.id)
+  }
+  for (const change of state.paragraphFormats ?? []) {
+    validateDocumentParagraphFormatRevision(change)
+    if (formatIds.has(change.id) || formatBlocks.has(change.blockId) || otherIds.has(change.id)) throw new TypeError('段落格式修订身份或宿主重复。')
+    formatIds.add(change.id); formatBlocks.add(change.blockId)
+  }
   return state
+}
+
+function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState): void {
+  if (!state.paragraphs?.some(change => change.kind === 'deletion' && change.children !== undefined)) return
+  const ids = new Set([state.changes, state.paragraphs, state.paragraphFormats, state.notes, state.noteDeletions,
+    state.noteMoves, state.bodyMarkers, state.unresolved].flatMap(items => items?.map(change => change.id) ?? []))
+  const liveOwners = new Set(state.changes.map(change => change.blockId))
+  for (const paragraph of state.paragraphs) if (paragraph.kind === 'deletion' && paragraph.children !== undefined) {
+    validateDeletedParagraphRevisionChildren(paragraph)
+    if (liveOwners.has(paragraph.block.id)) throw new TypeError('归档段落不能拥有活动文字修订。')
+    for (const child of paragraph.children) {
+      if (ids.has(child.id)) throw new TypeError('归档段落的文字修订身份重复。')
+      ids.add(child.id)
+    }
+  }
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
   const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
     value.changes.length + (value.paragraphs?.length ?? 0) + (value.notes?.length ?? 0) + (value.noteDeletions?.length ?? 0)
       + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0) + (value.paragraphFormats?.length ?? 0)
+      + (value.paragraphs?.reduce((count, change) => count + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
   return ownCount(state) + documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .reduce((count, owner) => count + ownCount(owner.deletion.archive.revisions), 0)
 }
 
 export function setDocumentRevisionState(model: DocumentModel, state: DocumentRevisionState): void {
+  validateDocumentParagraphRevisionArchives(state)
   const unresolved = state.unresolved.length + documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .reduce((count, owner) => count + owner.deletion.archive.revisions.unresolved.length, 0)
   if (documentPendingRevisionCount(state) + unresolved > changeLimit) throw new RangeError('文档修订数量超出预算。')
   let units = 0
   for (const change of state.paragraphFormats ?? []) {
-    validateDocumentParagraphFormat(change.before)
+    validateDocumentParagraphFormatRevision(change)
     units += JSON.stringify(change.before).length
     if (units > removedTextLimit) throw new RangeError('修订保留的原段落属性超出预算。')
   }
@@ -145,6 +176,9 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
   }
   for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') {
     for (const run of change.block.runs) units += run.text.length
+    for (const child of change.children ?? []) if (child.kind === 'deletion') {
+      for (const run of child.runs) units += run.text.length
+    }
     if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
   }
   for (const change of state.bodyMarkers ?? []) if (change.kind === 'deletion') {

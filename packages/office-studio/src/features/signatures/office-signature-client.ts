@@ -3,7 +3,8 @@ import { createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
 import { isOfficeSignatureVerification } from './office-signature-material.ts'
 import type { OfficeSignatureClient, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from './office-signature-types.ts'
-import { OfficeSignatureError } from './office-signature-types.ts'
+import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
+import { officeTimestampAuthorityUrl } from './office-signature-tsa-request.ts'
 
 interface Pending {
   context: WasmTaskControl
@@ -111,7 +112,11 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
     partNames: readonly string[] | undefined, raw: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome> => {
     if (disposed) throw new OfficeSignatureError('SIGNATURE_DISPOSED', '签名服务所有者已释放。')
     const reservation = ++generation
-    const options = { ...raw, budget: raw.budget && { ...raw.budget }, trustedCertificates: raw.trustedCertificates && [...raw.trustedCertificates] }
+    const options = { ...raw, budget: raw.budget && { ...raw.budget },
+      trustedCertificates: raw.trustedCertificates && [...raw.trustedCertificates],
+      trustedTimestampCertificates: raw.trustedTimestampCertificates && [...raw.trustedTimestampCertificates],
+      revocationIssuerCertificates: raw.revocationIssuerCertificates && [...raw.revocationIssuerCertificates],
+      revocationLists: raw.revocationLists && [...raw.revocationLists] }
     if (options.signal?.aborted) throw new OfficeSignatureError('SIGNATURE_CANCELLED', '签名任务已取消。')
     const timeout = options.timeoutMs ?? 120000
     if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2147483647) throw new OfficeSignatureError('SIGNATURE_INVALID_TIMEOUT', '签名超时时间无效。')
@@ -128,8 +133,17 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
       if (valid === false) throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '签名文档、权限或身份已改变。')
     }
     check()
-    if ((options.trustedCertificates?.length ?? 0) > 32 || partNames && (partNames.length > 32 || !partNames.length || !partNames.every(name => typeof name === 'string' && name.length <= 4096))) {
+    if ((options.trustedCertificates?.length ?? 0) > 32 || (options.trustedTimestampCertificates?.length ?? 0) > 32
+      || (options.revocationIssuerCertificates?.length ?? 0) > 32
+      || partNames && (partNames.length > 32 || !partNames.length || !partNames.every(name => typeof name === 'string' && name.length <= 4096))) {
       throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书或待移除签名数量无效。')
+    }
+    if ((options.revocationLists?.length ?? 0) > OFFICE_CRL_COUNT_LIMIT || options.requireRevocation !== undefined && typeof options.requireRevocation !== 'boolean') {
+      throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书吊销检查选项无效。')
+    }
+    const timestampAuthorityUrl = creation?.timestampAuthorityUrl === undefined ? undefined : officeTimestampAuthorityUrl(creation.timestampAuthorityUrl)
+    if (timestampAuthorityUrl && !options.trustedTimestampCertificates?.length) {
+      throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_TRUST', '使用时间戳签署时需要提供颁发者信任锚。')
     }
     const started = performance.now(), copied = copyInput(bytes, context.budget.maxInputBytes)
     if (creation && (creation.keyFormat !== undefined && !['pkcs8', 'pkcs12'].includes(creation.keyFormat)
@@ -140,6 +154,9 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
     }
     const certificates = creation?.certificates && copyInput(creation.certificates, 256 * 1024)
     const roots = (options.trustedCertificates ?? []).map(root => copyInput(root, 256 * 1024))
+    const timestampRoots = (options.trustedTimestampCertificates ?? []).map(root => copyInput(root, 256 * 1024))
+    const revocationIssuers = (options.revocationIssuerCertificates ?? []).map(certificate => copyInput(certificate, 256 * 1024))
+    const revocationLists = (options.revocationLists ?? []).map(list => copyInput(list, OFFICE_CRL_FILE_LIMIT))
     let privateKey: CryptoKey | Uint8Array<ArrayBuffer> | undefined
     let password: Uint8Array<ArrayBuffer> | undefined
     try {
@@ -154,14 +171,18 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
         }
       }
       const inputBytes = copied.byteLength + (certificates?.byteLength ?? 0) + roots.reduce((total, root) => total + root.byteLength, 0)
+        + timestampRoots.reduce((total, root) => total + root.byteLength, 0)
+        + revocationIssuers.reduce((total, certificate) => total + certificate.byteLength, 0)
+        + revocationLists.reduce((total, list) => total + list.byteLength, 0)
         + (privateKey instanceof Uint8Array ? privateKey.byteLength : 0) + (password?.byteLength ?? 0)
       if (inputBytes > context.budget.maxInputBytes || inputBytes * 2 > context.budget.maxWorkingBytes) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '签名文件和证书超过内存预算。')
       check()
       reject(new OfficeSignatureError('SIGNATURE_SUPERSEDED', '签名任务已被新的请求替代。'))
       check()
       return await new Promise<OfficeSignatureOutcome>((resolve, rejectPromise) => {
-        const buffers = [copied.buffer, ...roots.map(root => root.buffer), ...(certificates ? [certificates.buffer] : []),
-          ...(privateKey instanceof Uint8Array ? [privateKey.buffer] : []), ...(password ? [password.buffer] : [])]
+        const buffers = [copied.buffer, ...roots.map(root => root.buffer), ...timestampRoots.map(root => root.buffer),
+          ...revocationIssuers.map(certificate => certificate.buffer), ...(certificates ? [certificates.buffer] : []),
+          ...(privateKey instanceof Uint8Array ? [privateKey.buffer] : []), ...(password ? [password.buffer] : []), ...revocationLists.map(list => list.buffer)]
         const abort = () => reject(new OfficeSignatureError('SIGNATURE_CANCELLED', '签名任务已取消。'), task)
         const timer = setTimeout(() => reject(new OfficeSignatureError('SIGNATURE_TIMEOUT', '签名操作超时。'), task), Math.max(1, timeout - (performance.now() - started)))
         const task: Pending = { context, options, action, started, inputBytes, inputTransfers: buffers.length, resolve, reject: rejectPromise,
@@ -171,11 +192,14 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
           current(task)
           const target = ensureWorker(); current(task)
           target.postMessage({ type: 'office-signature', action, context, bytes: copied.buffer, trustedCertificates: roots.map(root => root.buffer),
+            trustedTimestampCertificates: timestampRoots.map(root => root.buffer),
+            revocationIssuerCertificates: revocationIssuers.map(certificate => certificate.buffer),
+            revocationLists: revocationLists.map(list => list.buffer), requireRevocation: options.requireRevocation,
             verificationTime: options.verificationTime, certificates: certificates?.buffer,
             privateKey: privateKey instanceof Uint8Array ? privateKey.buffer : privateKey, purpose: creation?.purpose, setupId: creation?.setupId,
             privateKeyPassword: password?.buffer,
             keyFormat: creation?.keyFormat, pkcs12KeyIndex: creation?.pkcs12KeyIndex,
-            signatureAlgorithm: creation?.signatureAlgorithm, partNames: partNames && [...partNames],
+            signatureAlgorithm: creation?.signatureAlgorithm, timestampAuthorityUrl, partNames: partNames && [...partNames],
             moduleUrl: new URL(import.meta.env.BASE_URL + 'wasm-writer/office_writer.js', window.location.href).href }, buffers)
         } catch (error) { reject(error, task) }
       })

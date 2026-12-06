@@ -207,7 +207,9 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     if (block && !block.metadata.nativeComplexInlineBreak && text !== undefined && revision.scope === 'text' && refs.length === 1 && matchesOwner
       && ref.offsetEncoding === 'utf-16' && typeof start === 'number' && typeof end === 'number' && start <= end
       && isDocumentTextBoundary(text, start) && isDocumentTextBoundary(text, end) && captured?.length) {
-      const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date), ...mapped!, startOffset: start, endOffset: end }
+      const sourceAuthorId = structural.sourceAuthors.get(native) ?? string(boundaries.get(id)?.sourceAuthorId)
+      const anchor = { id, blockId: block.id, author: string(revision.author) ?? '', date: string(revision.date),
+        ...(sourceAuthorId === undefined ? {} : { sourceAuthorId }), ...mapped!, startOffset: start, endOffset: end }
       let visibleRuns: readonly InlineRun[] | undefined
       try { visibleRuns = documentNoteBodyRunsWithoutSourceMarker(target?.host?.kind === 'note' ? target.host.noteKind : undefined, block.runs) }
       catch (error) { if (!(error instanceof RangeError)) throw error }
@@ -234,7 +236,8 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const items = pending.get(supported.blockId) ?? []
     items.push({ revision: supported, native }); pending.set(supported.blockId, items)
   }
-  const seen = new Set(structural.paragraphs.map(change => change.id)), storyProofs = new Map<string, unknown[]>()
+  const seen = new Set(structural.paragraphs.flatMap(change => [change.id, ...(change.kind === 'deletion' ? change.children?.map(child => child.id) ?? [] : [])]))
+  const storyProofs = new Map<string, unknown[]>()
   const addStoryProof = (blockId: string, native: unknown) => {
     const host = targets.get(blockId)?.host
     if (host?.kind !== 'story' || !hasSource.has(blockId)) return
@@ -252,7 +255,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     if (seen.has(value.revision.id) || formatOwners.get(block.id) !== 1) { unresolved(value.revision.id, record(native), native); continue }
     seen.add(value.revision.id); (state.paragraphFormats ??= []).push(value.revision)
     block.metadata.source = value.source
-    addStoryProof(block.id, native)
+    addStoryProof(block.id, { ...record(native), sourceAuthorId: value.revision.sourceAuthorId })
   }
   const insertedOwners = new Map<string, number>()
   const markerOwners = new Map<string, number>()
@@ -292,7 +295,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       if (conflicts.has(change) || seen.has(change.id)) unresolved(change.id, record(native.get(change)), native.get(change))
       else {
         seen.add(change.id); state.changes.push(change)
-        addStoryProof(blockId, native.get(change))
+        addStoryProof(blockId, change.sourceAuthorId === undefined ? native.get(change) : { ...record(native.get(change)), sourceAuthorId: change.sourceAuthorId })
       }
     }
   }

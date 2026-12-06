@@ -120,7 +120,8 @@ function pasteSource(api: OfficeStudio, input: SheetClipboardCommandInput, inWor
     if (cached) return cached
   }
   if (inWorker && !input.html && input.text) return input.text
-  return input.html ? parseSheetClipboardHtml(input.html, input.clipboardId) ?? parseSheetClipboardText(input.text ?? '') : parseSheetClipboardText(input.text ?? '')
+  return input.html ? parseSheetClipboardHtml(input.html, input.clipboardId, api.regionalSettings.region.value) ?? parseSheetClipboardText(input.text ?? '')
+    : parseSheetClipboardText(input.text ?? '')
 }
 
 function workbookResources(workbook: WorkbookModel): SheetClipboardWorkbookResources {

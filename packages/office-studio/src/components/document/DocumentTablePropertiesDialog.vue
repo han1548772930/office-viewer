@@ -4,7 +4,10 @@ import { Button, Checkbox, ColorPicker, Form, FormItem, Input, InputNumber, Moda
 import { Plus, Trash2 } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
 import { documentId, findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableCellMargin,
-  type DocumentTableColumnTypeConfig, type DocumentTableBorder } from '../../features/document/model/document-model'
+  type DocumentTableColumnTypeConfig, type DocumentTableBorder, type DocumentTablePositioning } from '../../features/document/model/document-model'
+import { assertDocumentTablePositioning, copyDocumentTablePositioning, defaultDocumentTablePositioning } from '../../features/document/model/document-table-positioning'
+import { equivalentModelData } from '../../platform/commands/model-equivalence'
+import DocumentTablePositionFields from './DocumentTablePositionFields.vue'
 import { documentTableCellsInRange, documentTableGrid, expandDocumentTableRange, type DocumentTableCellRange } from '../../features/document/model/document-table-grid'
 import { DOCUMENT_TABLE_BORDER_SIDES, documentTableCellFill, documentTableCellMargin, documentTableColumnWidths,
   documentTableCommonValue, documentTableRowProperties } from '../../features/document/model/document-table-style'
@@ -15,6 +18,7 @@ import { documentTableCommandState } from '../../features/document/commands/tabl
 import type { DocumentTableCommand, DocumentTableStylePatch } from '../../features/document/commands/table-command-types'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
+import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 
 export type DocumentTablePropertiesKind = 'table' | 'row' | 'column' | 'cell' | 'header' | 'type' | 'move' | 'background' | 'border'
 const props = defineProps<{
@@ -34,17 +38,24 @@ const source = computed(() => { const block = findDocumentBlock(props.model, pro
 const columnOptions = computed(() => source.value ? Array.from({ length: documentTableGrid(source.value).columnCount }, (_, column) => ({ value: column, label: `第 ${column + 1} 列` })) : [])
 type PropertyNumber = number | undefined | null
 interface TablePropertiesForm {
-  width: PropertyNumber; height: PropertyNumber; align: 'left' | 'center' | 'right'; indent: number; offsetY: number; layout: 'auto' | 'fixed'
+  width: PropertyNumber; height: PropertyNumber; align: 'left' | 'center' | 'right'; indent: number; layout: 'auto' | 'fixed'
+  positioning?: DocumentTablePositioning
   heightRule: 'auto' | 'atLeast' | 'exact' | undefined; allowSplit: boolean | undefined; inheritMargin: boolean | undefined; margin: Record<keyof DocumentTableCellMargin, PropertyNumber>
   changeBackground: boolean; background: string | undefined; clearBackground: boolean; changeBorder: boolean; borderColor: string | undefined; borderWidth: PropertyNumber; borderStyle: 'solid' | 'dot' | 'dash' | undefined; borderPreset: DocumentTableBorderPreset
   headerCount: number; type: DocumentTableColumnTypeConfig['type']; column: number; options: Array<{ id: string; label: string; color?: string }>
   moveKind: 'physical' | 'offset' | 'row' | 'column'; deltaX: number; deltaY: number; targetOffset: number; targetIndex: number; position: 'before' | 'after'
 }
-const form = reactive<TablePropertiesForm>({ width: 300, height: undefined, align: 'left', indent: 0, offsetY: 0, layout: 'fixed', heightRule: 'auto', allowSplit: true,
+const form = reactive<TablePropertiesForm>({ width: 300, height: undefined, align: 'left', indent: 0, layout: 'fixed', heightRule: 'auto', allowSplit: true,
   inheritMargin: true, margin: { top: 8, right: 8, bottom: 8, left: 8 }, changeBackground: false, background: '#ffffff', clearBackground: false,
   changeBorder: false, borderColor: '#aab3bf', borderWidth: 0.75, borderStyle: 'solid', borderPreset: 'all', headerCount: 0, type: 'text', column: 0, options: [],
   moveKind: 'physical', deltaX: 0, deltaY: 0, targetOffset: 0, targetIndex: 1, position: 'before' })
 const requestForm = shallowRef<TablePropertiesForm>()
+const wrapping = computed(() => form.positioning ? 'around' : 'inline')
+const wrappingOptions = [{ value: 'inline', label: '嵌入正文' }, { value: 'around', label: '文字环绕' }]
+function setWrapping(mode: unknown) {
+  if (mode === 'around') form.positioning ??= defaultDocumentTablePositioning(source.value?.style)
+  if (mode === 'inline') delete form.positioning
+}
 const mixed = reactive({ width: false, height: false, heightRule: false, allowSplit: false, inheritMargin: false, background: false,
   borderColor: false, borderWidth: false, borderStyle: false, margin: { top: false, right: false, bottom: false, left: false } })
 const changed = <K extends keyof TablePropertiesForm>(key: K) => !!requestForm.value && !Object.is(form[key], requestForm.value[key])
@@ -67,7 +78,9 @@ watch(() => [props.open, props.tableId, props.kind, props.range.startRow, props.
   const height = documentTableCommonValue(rows.map(row => row.height)), rule = documentTableCommonValue(rows.map(row => row.heightRule)), split = documentTableCommonValue(rows.map(row => row.allowSplit))
   form.height = height.value; form.heightRule = rule.value; form.allowSplit = split.value
   mixed.height = height.mixed; mixed.heightRule = rule.mixed; mixed.allowSplit = split.mixed
-  form.align = table.style?.align ?? 'left'; form.indent = table.style?.indent ?? 0; form.offsetY = table.style?.offsetY ?? 0; form.layout = table.style?.layout ?? 'fixed'
+  form.align = table.style?.align ?? 'left'; form.indent = table.style?.indent ?? 0; form.layout = table.style?.layout ?? 'fixed'
+  form.positioning = table.style?.positioning ? copyDocumentTablePositioning(table.style.positioning)
+    : table.style?.offsetY ? defaultDocumentTablePositioning(table.style) : undefined
   const inherited = documentTableCommonValue(props.kind === 'cell' ? owners.map(owner => !owner.cell.style.margin) : [!table.style?.cellMargin])
   form.inheritMargin = inherited.value; mixed.inheritMargin = inherited.mixed
   const margins = props.kind === 'cell' ? owners.map(owner => documentTableCellMargin(table, owner.cell)) : [documentTableCellMargin(table)]
@@ -118,6 +131,9 @@ function selectedMarginPatch(): Partial<DocumentTableCellMargin> {
 const inputIssue = computed(() => {
   if (changed('width') && typeof form.width !== 'number') return '请输入要应用的宽度'
   if (changed('height') && typeof form.height !== 'number') return '请输入要应用的行高'
+  if (form.positioning) {
+    try { assertDocumentTablePositioning(form.positioning) } catch { return '请输入有效的表格位置和文字间距' }
+  }
   if (DOCUMENT_TABLE_BORDER_SIDES.some(side => marginChanged(side) && typeof form.margin[side] !== 'number')) return '请输入要应用的单元格边距'
   if ((props.kind === 'background' || form.changeBackground) && changed('background') && !form.clearBackground && !form.background) return '请选择要应用的背景色'
   if ((props.kind === 'border' || form.changeBorder) && (changed('borderColor') && !form.borderColor || changed('borderWidth') && typeof form.borderWidth !== 'number' || changed('borderStyle') && !form.borderStyle)) return '请输入要应用的边框属性'
@@ -134,7 +150,10 @@ const command = computed<DocumentTableCommand | undefined>(() => {
     case 'table': {
       const patch: DocumentTableStylePatch = {}
       if (changed('width') && typeof form.width === 'number') patch.width = form.width
-      for (const property of ['indent', 'offsetY', 'layout'] as const) if (changed(property)) Object.assign(patch, { [property]: form[property] })
+      for (const property of ['indent', 'layout'] as const) if (changed(property)) Object.assign(patch, { [property]: form[property] })
+      if (!equivalentModelData(form.positioning, requestForm.value?.positioning)) {
+        patch.positioning = form.positioning ? copyDocumentTablePositioning(form.positioning) : null
+      }
       if (changed('align') && !modern.value) patch.align = form.align
       if (source.value?.style?.layout === 'auto' && (patch.width !== undefined || patch.layout === 'fixed') && hasMeasuredWidths.value) patch.columnWidths = [...requestWidths.value!]
       if (changed('inheritMargin') && form.inheritMargin === true) patch.cellMargin = null
@@ -168,7 +187,8 @@ const command = computed<DocumentTableCommand | undefined>(() => {
       if (form.moveKind === 'offset') return { id: 'doc.command.table-move', ...target, targetOffset: form.targetOffset }
       if (form.moveKind === 'row') return { id: 'doc.command.table-move-rows', ...target, fromRow: range.startRow, count: range.endRow - range.startRow + 1, toRow: form.targetIndex - 1, position: form.position }
       if (form.moveKind === 'column') return { id: 'doc.command.table-move-columns', ...target, fromColumn: range.startColumn, count: range.endColumn - range.startColumn + 1, toColumn: form.targetIndex - 1, position: form.position }
-      return { id: 'doc.command.table-move', ...target, deltaX: form.deltaX, deltaY: form.deltaY }
+      return { id: 'doc.command.table-move', ...target, deltaX: form.deltaX, deltaY: form.deltaY,
+        pagePosition: source.value?.style?.positioning ? documentFloatingTablePagePosition(props.layout, props.tableId) : undefined }
   }
 })
 const state = computed(() => props.composing ? { available: false, reason: '请先完成当前输入法输入' }
@@ -186,11 +206,12 @@ function addOption() { form.options.push({ id: documentId('table-option'), label
       <template v-if="kind === 'table'">
         <div class="table-property-grid">
           <FormItem name="width" label="表格宽度（px）"><InputNumber v-model:value="form.width" :min="1" /></FormItem>
-          <FormItem v-if="!modern" name="align" label="整表对齐"><Select v-model:value="form.align" :options="[{ value: 'left', label: '靠左' }, { value: 'center', label: '居中' }, { value: 'right', label: '靠右' }]" /></FormItem>
-          <FormItem name="indent" label="水平偏移（px）"><InputNumber v-model:value="form.indent" /></FormItem>
-          <FormItem name="offsetY" label="垂直偏移（px）"><InputNumber v-model:value="form.offsetY" /></FormItem>
+          <FormItem label="文字环绕"><Select :value="wrapping" :options="wrappingOptions" @update:value="setWrapping" /></FormItem>
+          <FormItem v-if="!modern && !form.positioning" name="align" label="整表对齐"><Select v-model:value="form.align" :options="[{ value: 'left', label: '靠左' }, { value: 'center', label: '居中' }, { value: 'right', label: '靠右' }]" /></FormItem>
+          <FormItem v-if="!form.positioning" name="indent" label="左缩进（px）"><InputNumber v-model:value="form.indent" /></FormItem>
           <FormItem name="layout" label="列宽布局"><Select v-model:value="form.layout" :options="[{ value: 'fixed', label: '固定列宽' }, { value: 'auto', label: '按内容布局' }]" /></FormItem>
         </div>
+        <DocumentTablePositionFields v-if="form.positioning" v-model:value="form.positioning" />
         <FormItem name="changeBackground" label="更改表格背景"><Switch v-model:checked="form.changeBackground" /></FormItem>
         <div v-if="form.changeBackground" class="table-property-grid">
           <FormItem name="background" label="背景色"><ColorPicker v-model:value="form.background" value-format="hex" :disabled-alpha="true" :disabled="composing || form.clearBackground" /></FormItem>

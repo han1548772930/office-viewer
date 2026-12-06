@@ -5,7 +5,8 @@ import { normalizeSheetTableConditionInfo } from '../features/sheet-tables/sheet
 
 const operators = new Set<SheetFilterConditionOperator>([
   'equals', 'doesNotEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual',
-  'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'endsWith', 'isBlank', 'isNotBlank', 'isError',
+  'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'doesNotBeginWith', 'endsWith', 'doesNotEndWith',
+  'isBlank', 'isNotBlank', 'isError',
 ])
 
 function object(value: unknown, label: string): Record<string, unknown> {

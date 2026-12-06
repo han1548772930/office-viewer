@@ -6,6 +6,7 @@ export interface FormulaMatrix {
   rows: number
   columns: number
   referenced: boolean
+  calculatedArray?: boolean
   at(row: number, column: number): FormulaValue
   presentationAt?(row: number, column: number): FormulaPresentation | undefined
 }
@@ -59,7 +60,7 @@ export function broadcastFormulaMatrices(matrices: readonly FormulaMatrix[], cal
   return rows === 1 && columns === 1 ? values[0]! : formulaArray(rows, columns, values)
 }
 export function formulaMatrixFromArray(array: FormulaArrayResult): FormulaMatrix {
-  return { rows: array.rows, columns: array.columns, referenced: false, at: (row, column) => array.values[row * array.columns + column]!,
+  return { rows: array.rows, columns: array.columns, referenced: false, calculatedArray: true, at: (row, column) => array.values[row * array.columns + column]!,
     presentationAt: (row, column) => array.presentations?.[row * array.columns + column] }
 }
 /** Value-preserving transforms keep hyperlinks and in-cell image results with their original source cell. */

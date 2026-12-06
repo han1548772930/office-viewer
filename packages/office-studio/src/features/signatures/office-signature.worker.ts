@@ -3,12 +3,21 @@ import type { LoadedWasmModule, SignatureWasmInspection, WriterWasmModule, Write
 import { isWasmRecord, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult, requireWasmTaskControl,
   serializeWasmError } from '../../platform/wasm/task-protocol.ts'
 import type { BoundaryCopyStats, WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
-import { signatureInspectionMetadata, signaturePreparationMetadata } from './office-signature-material.ts'
+import { signatureInspectionMetadata, signatureMaterialBytes, signaturePreparationMetadata } from './office-signature-material.ts'
 import { signOfficeSignatureMaterial, verifyOfficeSignatureReport } from './office-signature-crypto.ts'
 import type { LocatedOfficeCertificate } from './office-signature-crypto.ts'
-import type { OfficeSignatureOutcome, OfficeSignatureProgress } from './office-signature-types.ts'
-import { OfficeSignatureError } from './office-signature-types.ts'
+import type { OfficeCertificateMaterial, OfficeSignatureEvidenceMetadata, OfficeSignatureMaterial, OfficeSignatureOutcome, OfficeSignatureProgress } from './office-signature-types.ts'
+import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
 import { decodePkcs12SigningIdentity } from './office-signature-pkcs12.ts'
+import { readOcspEvidence, readRevocationEvidence, readTimestampEvidence } from './office-signature-evidence.ts'
+import type { EvidenceWorkBudget } from './office-signature-evidence.ts'
+import { createOfficeRevocationCheck, officeCertificateSerialKey } from './office-signature-revocation.ts'
+import type { LocatedRevocationList } from './office-signature-revocation.ts'
+import { createOfficeOcspCheck } from './office-signature-ocsp.ts'
+import type { LocatedOcspResponse } from './office-signature-ocsp.ts'
+import { preferredOfficeTimestamp, verifyOfficeTimestamp } from './office-signature-timestamp.ts'
+import type { OfficeTimestampResult } from './office-signature-timestamp.ts'
+import { officeTimestampAuthorityUrl, requestOfficeTimestamp } from './office-signature-tsa-request.ts'
 
 const scope = self as unknown as { onmessage: ((event: MessageEvent<unknown>) => void) | null; postMessage(message: unknown, transfer?: Transferable[]): void }
 interface Request {
@@ -18,6 +27,11 @@ interface Request {
   moduleUrl: string
   bytes: ArrayBuffer
   trustedCertificates: ArrayBuffer[]
+  trustedTimestampCertificates: ArrayBuffer[]
+  revocationIssuerCertificates: ArrayBuffer[]
+  revocationLists: ArrayBuffer[]
+  ocspResponses: ArrayBuffer[]
+  requireRevocation?: boolean
   verificationTime?: string
   certificates?: ArrayBuffer
   privateKey?: CryptoKey | ArrayBuffer
@@ -27,6 +41,7 @@ interface Request {
   purpose?: string
   setupId?: string
   signatureAlgorithm?: string
+  timestampAuthorityUrl?: string
   partNames?: string[]
 }
 let loading: ReturnType<typeof loadWriterWasm> | undefined, moduleUrl: string | undefined, active: WasmTaskControl | undefined
@@ -51,6 +66,47 @@ function exportedBytes(owner: WriterWasmResult, writer: LoadedWasmModule<WriterW
   return { bytes, boundary: readBoundaryCopyStats(metadata.transfer) }
 }
 const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+const totalBytes = (buffers: readonly ArrayBuffer[]): number => buffers.reduce((total, buffer) => total + buffer.byteLength, 0)
+const selectedSerials = (certificates: readonly OfficeCertificateMaterial[]): string[] =>
+  [...new Set(certificates.map(certificate => officeCertificateSerialKey(certificate.info.serialNumber)))]
+    .filter(serial => /^(?:[0-9a-f]{2}){1,20}$/.test(serial))
+
+function certificateRevocationCheck(subtle: SubtleCrypto, lists: LocatedRevocationList[], responses: LocatedOcspResponse[],
+  problems: string[], checkedAt: number, certificates: LocatedOfficeCertificate[], required: boolean) {
+  if (!lists.length && !responses.length && !problems.length && !required) return undefined
+  const ocsp = responses.length ? createOfficeOcspCheck(subtle, responses, certificates, checkedAt,
+    createOfficeRevocationCheck(subtle, lists.filter(list => !list.material.info.indirect), [], checkedAt)) : undefined
+  return createOfficeRevocationCheck(subtle, lists, problems, checkedAt, certificates, ocsp)
+}
+
+async function checkTimestampEvidence(writer: LoadedWasmModule<WriterWasmModule>, subtle: SubtleCrypto, signature: OfficeSignatureMaterial,
+  bytes: Uint8Array, context: WasmTaskControl, retained: number, verifiedAt: string, roots: LocatedOfficeCertificate[],
+  externalLists: readonly Uint8Array[], externalOcsp: LocatedOcspResponse[], revocationIssuers: LocatedOfficeCertificate[],
+  requireRevocation: boolean, workBudget: EvidenceWorkBudget,
+  account: (value: OfficeSignatureEvidenceMetadata) => void): Promise<OfficeTimestampResult> {
+  let result: OfficeTimestampResult = { trust: 'notVerified', errors: [] }
+  const includeProblem = (error: string) => {
+    const trust = error.startsWith('SIGNATURE_UNSUPPORTED_') || error.startsWith('SIGNATURE_TIMESTAMP_BUDGET') ? 'unsupported' : 'invalid'
+    result = preferredOfficeTimestamp(result, { trust, errors: [error] })
+  }
+  for (const problem of signature.timestampProblems ?? []) includeProblem(problem)
+  for (const ranges of signature.timestamps ?? []) {
+    const token = await readTimestampEvidence(writer, signatureMaterialBytes(bytes, ranges.token), signatureMaterialBytes(bytes, ranges.signedXml),
+      context, retained, account, workBudget)
+    if (typeof token === 'string') { includeProblem(token); continue }
+    const embedded = token.material.revocationLists.map(range => signatureMaterialBytes(token.bytes, range))
+    const revocationLists = [...externalLists, ...embedded]
+    const supportingCertificates = [...revocationIssuers, ...token.material.certificates.map(material => ({ material, bytes: token.bytes }))]
+    const revocation = await readRevocationEvidence(writer, revocationLists, context, selectedSerials(supportingCertificates.map(item => item.material)),
+      retained + token.bytes.byteLength, account, workBudget)
+    const tokenResponses = token.material.ocspResponses.map(range => signatureMaterialBytes(token.bytes, range))
+    const ocsp = await readOcspEvidence(writer, tokenResponses, context, retained + token.bytes.byteLength + revocation.retainedBytes, account, workBudget)
+    const checkRevocation = certificateRevocationCheck(subtle, revocation.lists, [...externalOcsp, ...ocsp.responses],
+      [...revocation.problems, ...ocsp.problems], Date.parse(verifiedAt) / 1000, supportingCertificates, requireRevocation)
+    result = preferredOfficeTimestamp(result, await verifyOfficeTimestamp(subtle, token, roots, Date.parse(verifiedAt), checkRevocation, requireRevocation))
+  }
+  return result
+}
 
 async function run(request: Request): Promise<void> {
   const context = request.context
@@ -76,25 +132,32 @@ async function run(request: Request): Promise<void> {
     moduleUrl = request.moduleUrl
     loading ??= loadWriterWasm(moduleUrl).catch(error => { loading = undefined; throw error })
     const writer = await loading
-    const roots: LocatedOfficeCertificate[] = []
-    progress({ stage: 'certificates', message: '正在读取配置的信任证书', completed: 0, total: request.trustedCertificates.length })
-    for (let index = 0; index < request.trustedCertificates.length; index++) {
-      const owner = await writer.module.inspect_signature_certificates(new Uint8Array(request.trustedCertificates[index]!), context)
+    const roots: LocatedOfficeCertificate[] = [], timestampRoots: LocatedOfficeCertificate[] = [], revocationIssuers: LocatedOfficeCertificate[] = []
+    const rootInput = [
+      ...request.trustedCertificates.map(bytes => ({ bytes, target: roots })),
+      ...request.trustedTimestampCertificates.map(bytes => ({ bytes, target: timestampRoots })),
+      ...request.revocationIssuerCertificates.map(bytes => ({ bytes, target: revocationIssuers })),
+    ]
+    const certificateBuffers = rootInput.map(item => item.bytes)
+    progress({ stage: 'certificates', message: '正在读取配置的证书', completed: 0, total: rootInput.length })
+    for (let index = 0; index < rootInput.length; index++) {
+      const { bytes, target } = rootInput[index]!
+      const owner = await writer.module.inspect_signature_certificates(new Uint8Array(bytes), context)
       if (!isSignatureWasmInspection(owner)) throw new OfficeSignatureError('WASM_API_MISSING', '证书结果缺少所有权接口。')
       try {
         const material = independentMaterial(owner, writer, context), metadata = signatureInspectionMetadata(material.metadata, context, material.bytes)
         account(metadata)
-        roots.push(...metadata.certificates.map(certificate => ({ material: certificate, bytes: material.bytes })))
-        if (roots.length > 32) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '信任证书数量超过预算。')
+        target.push(...metadata.certificates.map(certificate => ({ material: certificate, bytes: material.bytes })))
+        if (target.length > 32) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '信任证书数量超过预算。')
       } finally { owner.free() }
-      progress({ stage: 'certificates', message: '正在读取配置的信任证书', completed: index + 1, total: request.trustedCertificates.length })
+      progress({ stage: 'certificates', message: '正在读取配置的证书', completed: index + 1, total: rootInput.length })
     }
     let bytes = new Uint8Array(request.bytes), createdPartName: string | undefined
     if (request.action === 'sign') {
       if (!request.privateKey || request.keyFormat !== 'pkcs12' && !request.certificates) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '缺少证书或签名私钥。')
       let certificates = request.certificates ? new Uint8Array(request.certificates) : undefined
-      const retainedBytes = bytes.byteLength + request.trustedCertificates.reduce((total, value) => total + value.byteLength, 0)
-        + roots.reduce((total, value) => total + value.bytes.byteLength, 0) + (certificates?.byteLength ?? 0)
+      const retainedBytes = bytes.byteLength + totalBytes(certificateBuffers) + totalBytes(request.revocationLists) + totalBytes(request.ocspResponses)
+        + totalBytes([...new Set([...roots, ...timestampRoots, ...revocationIssuers].map(value => value.bytes.buffer as ArrayBuffer))]) + (certificates?.byteLength ?? 0)
       const keyContext = { ...context, budget: { ...context.budget, maxWorkingBytes: context.budget.maxWorkingBytes - retainedBytes } }
       if (keyContext.budget.maxWorkingBytes <= 0) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '签名密钥没有可用的工作内存预算。')
       if (privateBytes && request.keyFormat === 'pkcs12') {
@@ -116,7 +179,8 @@ async function run(request: Request): Promise<void> {
       }
       progress({ stage: 'references', message: '正在计算 Office 内容和关系摘要' })
       const owner = await writer.module.prepare_package_signature(bytes, certificates!, context,
-        { signingTime: new Date().toISOString(), purpose: request.purpose ?? '', setupId: request.setupId ?? '', signatureAlgorithm: request.signatureAlgorithm })
+        { signingTime: new Date().toISOString(), purpose: request.purpose ?? '', setupId: request.setupId ?? '',
+          signatureAlgorithm: request.signatureAlgorithm, timestamped: !!request.timestampAuthorityUrl })
       if (!isSignatureWasmPreparation(owner)) throw new OfficeSignatureError('WASM_API_MISSING', '签名准备结果缺少所有权接口。')
       try {
         const material = independentMaterial(owner, writer, context), metadata = signaturePreparationMetadata(material.metadata, context, material.bytes)
@@ -125,10 +189,24 @@ async function run(request: Request): Promise<void> {
         progress({ stage: 'signing', message: '正在使用所选证书私钥签署' })
         const value = await signOfficeSignatureMaterial(subtle, decodedKey ?? request.privateKey as CryptoKey,
           metadata.signatureAlgorithm, metadata.signingMaterial, material.bytes)
-        progress({ stage: 'writing', message: '正在写入 Office 原生签名关系' })
-        const result = owner.finish_signature(value)
-        try { const output = exportedBytes(result, writer, context); aggregateBoundary(boundary, output.boundary); bytes = output.bytes }
-        finally { result.free(); value.fill(0) }
+        try {
+          let response: Uint8Array | undefined
+          if (request.timestampAuthorityUrl) {
+            progress({ stage: 'signing', message: '正在请求可信时间戳' })
+            const nonce = crypto.getRandomValues(new Uint8Array(16))
+            const query = owner.create_timestamp_request(value, nonce)
+            requireIndependentOutput(query, writer.memory)
+            if (!query.byteLength || query.byteLength > 1024) throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '时间戳请求大小无效。')
+            const budget = Math.min(context.budget.maxInputBytes, Math.floor((context.budget.maxWorkingBytes - retainedBytes - material.bytes.byteLength) / 4))
+            if (budget <= 0) throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_BUDGET', '时间戳回执没有可用的内存预算。')
+            const reply = await requestOfficeTimestamp(request.timestampAuthorityUrl, query, budget)
+            response = reply.bytes; assembly.copies += reply.copies; assembly.bytes += response.byteLength
+          }
+          progress({ stage: 'writing', message: '正在写入 Office 原生签名关系' })
+          const result = response ? owner.finish_timestamped_signature(response) : owner.finish_signature(value)
+          try { const output = exportedBytes(result, writer, context); aggregateBoundary(boundary, output.boundary); bytes = output.bytes }
+          finally { result.free() }
+        } finally { value.fill(0) }
       } finally { owner.free() }
     } else if (request.action === 'remove') {
       progress({ stage: 'writing', message: '正在移除所选 Office 原生签名' })
@@ -145,22 +223,52 @@ async function run(request: Request): Promise<void> {
       metadata = signatureInspectionMetadata(publicMaterial.metadata, context, publicMaterial.bytes)
       account(metadata)
     } finally { owner.free() }
-    const verifiedAt = request.verificationTime ?? new Date().toISOString()
+    const verifiedAt = request.action === 'sign' ? new Date().toISOString() : request.verificationTime ?? new Date().toISOString()
     const signatures: OfficeSignatureOutcome['signatures'] = []
+    const serials = selectedSerials([...metadata.signatures.flatMap(signature => signature.certificates), ...revocationIssuers.map(issuer => issuer.material)])
+    const retained = totalBytes([...new Set([
+      request.bytes, bytes.buffer as ArrayBuffer, ...certificateBuffers, ...request.revocationLists, ...request.ocspResponses,
+      publicMaterial.bytes.buffer as ArrayBuffer, ...[...roots, ...timestampRoots, ...revocationIssuers].map(root => root.bytes.buffer as ArrayBuffer),
+      ...(request.certificates ? [request.certificates] : []), ...(privateBytes ? [privateBytes.buffer as ArrayBuffer] : []),
+      ...(decodedKey ? [decodedKey.buffer as ArrayBuffer] : []), ...(request.privateKeyPassword ? [request.privateKeyPassword] : []),
+    ])])
+    const workBudget: EvidenceWorkBudget = { remainingBytes: context.budget.maxWorkingBytes }
+    const externalLists = request.revocationLists.map(buffer => new Uint8Array(buffer))
+    const supplied = await readRevocationEvidence(writer, externalLists, context, serials, retained, account, workBudget)
+    const suppliedOcsp = await readOcspEvidence(writer, request.ocspResponses.map(buffer => new Uint8Array(buffer)),
+      context, retained + supplied.retainedBytes, account, workBudget)
+    const retainedInputs = retained + supplied.retainedBytes + suppliedOcsp.retainedBytes
     progress({ stage: 'verifying', message: '正在校验证书公钥、签名值及证书链', completed: 0, total: metadata.reports.length })
     for (let index = 0; index < metadata.reports.length; index++) {
-      signatures.push(await verifyOfficeSignatureReport(subtle, metadata.reports[index]!, metadata.signatures[index]!, publicMaterial.bytes, roots, verifiedAt))
+      const signature = metadata.signatures[index]!
+      const embedded = (signature.revocationLists ?? []).map(range => signatureMaterialBytes(publicMaterial.bytes, range))
+      const evidence = await readRevocationEvidence(writer, embedded, context, serials, retainedInputs, account, workBudget)
+      const embeddedOcsp = (signature.ocspResponses ?? []).map(range => signatureMaterialBytes(publicMaterial.bytes, range))
+      const ocsp = await readOcspEvidence(writer, embeddedOcsp, context, retainedInputs + evidence.retainedBytes, account, workBudget)
+      const allResponses = [...suppliedOcsp.responses, ...ocsp.responses]
+      const supportingCertificates = [...revocationIssuers, ...signature.certificates.map(material => ({ material, bytes: publicMaterial.bytes }))]
+      const evidenceProblems = [...(signature.revocationProblems ?? []), ...supplied.problems, ...evidence.problems, ...suppliedOcsp.problems, ...ocsp.problems]
+      const checkRevocation = certificateRevocationCheck(subtle, [...supplied.lists, ...evidence.lists], allResponses,
+        evidenceProblems, Date.parse(verifiedAt) / 1000, supportingCertificates, !!request.requireRevocation)
+      const timestamp = await checkTimestampEvidence(writer, subtle, signature, publicMaterial.bytes, context,
+        retainedInputs + evidence.retainedBytes + ocsp.retainedBytes, verifiedAt, timestampRoots,
+        [...externalLists, ...embedded], allResponses, supportingCertificates, !!request.requireRevocation, workBudget, account)
+      signatures.push(await verifyOfficeSignatureReport(subtle, metadata.reports[index]!, signature, publicMaterial.bytes, roots, verifiedAt,
+        checkRevocation, request.requireRevocation, timestamp))
       progress({ stage: 'verifying', message: '正在校验证书公钥、签名值及证书链', completed: index + 1, total: metadata.reports.length })
     }
     if (createdPartName) {
       const created = signatures.find(signature => signature.partName === createdPartName)
-      if (!created || !created.integrityValid || !created.coverageComplete || created.cryptographicValid !== true) {
+      if (!created || !created.integrityValid || !created.coverageComplete || created.cryptographicValid !== true
+        || created.revocation === 'revoked' || request.requireRevocation && created.revocation !== 'good'
+        || request.timestampAuthorityUrl && created.timestampTrust !== 'trusted') {
         throw new OfficeSignatureError('SIGNATURE_VERIFICATION_FAILED', '新签名没有通过原生引用和公钥校验。')
       }
     }
     const packageSha256 = hex(new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset, bytes.byteLength))))
-    const inputTransfers = 1 + request.trustedCertificates.length + Number(!!request.certificates) + Number(!!privateBytes) + Number(!!request.privateKeyPassword)
-    const inputBytes = request.bytes.byteLength + request.trustedCertificates.reduce((total, certificate) => total + certificate.byteLength, 0)
+    const inputTransfers = 1 + rootInput.length + request.revocationLists.length + request.ocspResponses.length
+      + Number(!!request.certificates) + Number(!!privateBytes) + Number(!!request.privateKeyPassword)
+    const inputBytes = request.bytes.byteLength + totalBytes(certificateBuffers) + totalBytes(request.revocationLists) + totalBytes(request.ocspResponses)
       + (request.certificates?.byteLength ?? 0) + (privateBytes?.byteLength ?? 0) + password.byteLength
     const output = request.action === 'inspect' ? undefined : bytes
     const outcome: OfficeSignatureOutcome = { context, signatures, packageSha256, bytes: output, createdPartName,
@@ -181,6 +289,17 @@ scope.onmessage = ({ data }) => {
       || !data.bytes.byteLength || typeof data.moduleUrl !== 'string' || !data.moduleUrl.trim()
       || !Array.isArray(data.trustedCertificates) || data.trustedCertificates.length > 32
       || !data.trustedCertificates.every(certificate => certificate instanceof ArrayBuffer && certificate.byteLength > 0 && certificate.byteLength <= 256 * 1024)
+      || !Array.isArray(data.trustedTimestampCertificates) || data.trustedTimestampCertificates.length > 32
+      || !data.trustedTimestampCertificates.every(certificate => certificate instanceof ArrayBuffer && certificate.byteLength > 0 && certificate.byteLength <= 256 * 1024)
+      || !Array.isArray(data.revocationIssuerCertificates) || data.revocationIssuerCertificates.length > 32
+      || !data.revocationIssuerCertificates.every(certificate => certificate instanceof ArrayBuffer && certificate.byteLength > 0 && certificate.byteLength <= 256 * 1024)
+      || !Array.isArray(data.revocationLists) || data.revocationLists.length > OFFICE_CRL_COUNT_LIMIT
+      || !data.revocationLists.every(list => list instanceof ArrayBuffer && list.byteLength > 0 && list.byteLength <= OFFICE_CRL_FILE_LIMIT)
+      || !Array.isArray(data.ocspResponses) || data.ocspResponses.length > OFFICE_OCSP_COUNT_LIMIT
+      || !data.ocspResponses.every(response => response instanceof ArrayBuffer && response.byteLength > 0 && response.byteLength <= OFFICE_OCSP_RESPONSE_LIMIT)
+      || data.requireRevocation !== undefined && typeof data.requireRevocation !== 'boolean'
+      || data.timestampAuthorityUrl !== undefined && (data.action !== 'sign' || typeof data.timestampAuthorityUrl !== 'string'
+        || data.trustedTimestampCertificates.length === 0 || officeTimestampAuthorityUrl(data.timestampAuthorityUrl) !== data.timestampAuthorityUrl)
       || data.verificationTime !== undefined && (typeof data.verificationTime !== 'string' || !Number.isFinite(Date.parse(data.verificationTime)))
       || data.privateKeyPassword !== undefined && (!(data.privateKeyPassword instanceof ArrayBuffer) || data.privateKeyPassword.byteLength > 4096)
       || data.keyFormat !== undefined && !['pkcs8', 'pkcs12'].includes(String(data.keyFormat))
@@ -195,6 +314,10 @@ scope.onmessage = ({ data }) => {
       throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '签名请求的文件、证书、私钥或选项无效。')
     }
     const inputBytes = data.bytes.byteLength + data.trustedCertificates.reduce((total: number, certificate: ArrayBuffer) => total + certificate.byteLength, 0)
+      + data.trustedTimestampCertificates.reduce((total: number, certificate: ArrayBuffer) => total + certificate.byteLength, 0)
+      + data.revocationIssuerCertificates.reduce((total: number, certificate: ArrayBuffer) => total + certificate.byteLength, 0)
+      + data.revocationLists.reduce((total: number, list: ArrayBuffer) => total + list.byteLength, 0)
+      + data.ocspResponses.reduce((total: number, response: ArrayBuffer) => total + response.byteLength, 0)
       + (data.certificates instanceof ArrayBuffer ? data.certificates.byteLength : 0) + (data.privateKey instanceof ArrayBuffer ? data.privateKey.byteLength : 0)
       + (data.privateKeyPassword instanceof ArrayBuffer ? data.privateKeyPassword.byteLength : 0)
     if (inputBytes > context.budget.maxInputBytes || inputBytes * 2 > context.budget.maxWorkingBytes) {

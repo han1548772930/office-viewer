@@ -15,6 +15,108 @@ pub struct WorkbookViews {
     pub version: u32,
     pub source_xml: String,
     pub sheet_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows: Option<Vec<WorkbookWindow>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkbookWindow {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_sheet_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_sheet_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_window: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_window: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab_ratio: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visibility: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_sheet_tabs: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_horizontal_scroll: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_vertical_scroll: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auto_filter_date_grouping: Option<bool>,
+}
+
+impl WorkbookWindow {
+    fn from_node(node: &Element, index: usize, sheets: &[String]) -> Self {
+        let attribute = |name| node.attribute_ns("", name);
+        let sheet = |name| {
+            let index = attribute(name)
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            sheets.get(index).cloned()
+        };
+        let flag = |name| attribute(name).map(|value| matches!(value, "1" | "true"));
+        let unsigned = |name| attribute(name).and_then(|value| value.parse().ok());
+        let signed = |name| attribute(name).and_then(|value| value.parse().ok());
+        Self {
+            source_index: Some(index),
+            active_sheet_id: sheet("activeTab"),
+            first_sheet_id: sheet("firstSheet"),
+            x_window: signed("xWindow"),
+            y_window: signed("yWindow"),
+            window_width: unsigned("windowWidth"),
+            window_height: unsigned("windowHeight"),
+            tab_ratio: unsigned("tabRatio"),
+            visibility: attribute("visibility").map(str::to_owned),
+            minimized: flag("minimized"),
+            show_sheet_tabs: flag("showSheetTabs"),
+            show_horizontal_scroll: flag("showHorizontalScroll"),
+            show_vertical_scroll: flag("showVerticalScroll"),
+            auto_filter_date_grouping: flag("autoFilterDateGrouping"),
+        }
+    }
+
+    fn apply(&self, view: &mut Element) {
+        let numbers = [
+            ("xWindow", self.x_window.map(i64::from)),
+            ("yWindow", self.y_window.map(i64::from)),
+            ("windowWidth", self.window_width.map(i64::from)),
+            ("windowHeight", self.window_height.map(i64::from)),
+            ("tabRatio", self.tab_ratio.map(i64::from)),
+        ];
+        let flags = [
+            ("minimized", self.minimized),
+            ("showSheetTabs", self.show_sheet_tabs),
+            ("showHorizontalScroll", self.show_horizontal_scroll),
+            ("showVerticalScroll", self.show_vertical_scroll),
+            ("autoFilterDateGrouping", self.auto_filter_date_grouping),
+        ];
+        for (name, value) in numbers {
+            if let Some(value) = value {
+                view.set_attr(name, value.to_string());
+            } else {
+                view.remove_attr(name);
+            }
+        }
+        for (name, value) in flags {
+            if let Some(value) = value {
+                view.set_attr(name, if value { "1" } else { "0" });
+            } else {
+                view.remove_attr(name);
+            }
+        }
+        if let Some(visibility) = &self.visibility {
+            view.set_attr("visibility", visibility);
+        } else {
+            view.remove_attr("visibility");
+        }
+    }
 }
 
 fn invalid() -> String {
@@ -106,12 +208,22 @@ fn normalize_namespace(node: &mut Element) {
 impl WorkbookViews {
     /// Validate a bounded native fragment and retain its original sheet identities.
     pub fn from_xml(text: String, sheet_ids: Vec<String>) -> Result<Self, String> {
-        let result = Self {
+        let mut result = Self {
             version: 1,
             source_xml: text,
             sheet_ids,
+            windows: None,
         };
-        result.validate()?;
+        let source = result.validate()?;
+        result.windows = Some(
+            source
+                .children
+                .iter()
+                .filter(|node| node.is_main("workbookView"))
+                .enumerate()
+                .map(|(index, node)| WorkbookWindow::from_node(node, index, &result.sheet_ids))
+                .collect(),
+        );
         Ok(result)
     }
 
@@ -128,7 +240,33 @@ impl WorkbookViews {
                 return Err(invalid());
             }
         }
-        source(&self.source_xml)
+        let node = source(&self.source_xml)?;
+        if let Some(windows) = &self.windows {
+            let count = node
+                .children
+                .iter()
+                .filter(|node| node.is_main("workbookView"))
+                .count();
+            let mut indices = BTreeSet::new();
+            if windows.is_empty()
+                || windows.len() > 256
+                || windows.iter().any(|window| {
+                    window
+                        .source_index
+                        .is_some_and(|index| index >= count || !indices.insert(index))
+                        || window.visibility.as_deref().is_some_and(|value| {
+                            !matches!(value, "visible" | "hidden" | "veryHidden")
+                        })
+                        || [&window.active_sheet_id, &window.first_sheet_id]
+                            .into_iter()
+                            .flatten()
+                            .any(|id| id.is_empty() || id.len() > 4096)
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(node)
     }
 
     /// Remap window sheet indexes after reorder/removal while retaining authored
@@ -160,6 +298,52 @@ impl WorkbookViews {
                 .filter(|index| visible(*index))
                 .unwrap_or(fallback)
         };
+        let find_sheet = |id: &str| {
+            sheets
+                .iter()
+                .position(|(current, _)| *current == id)
+                .filter(|index| visible(*index))
+                .unwrap_or(fallback)
+        };
+        if let Some(windows) = &self.windows {
+            let originals: Vec<_> = node
+                .children
+                .iter()
+                .filter(|child| child.is_main("workbookView"))
+                .collect();
+            let replacements = windows
+                .iter()
+                .enumerate()
+                .map(|(index, window)| {
+                    let mut view = window
+                        .source_index
+                        .and_then(|source| originals.get(source).copied())
+                        .cloned()
+                        .unwrap_or_else(|| Element::new(xml::MAIN_NAMESPACE, "workbookView"));
+                    let active = if index == 0 {
+                        fallback
+                    } else {
+                        window
+                            .active_sheet_id
+                            .as_deref()
+                            .map_or_else(|| remap(&view, "activeTab"), find_sheet)
+                    };
+                    let first = window
+                        .first_sheet_id
+                        .as_deref()
+                        .map_or_else(|| remap(&view, "firstSheet"), find_sheet);
+                    window.apply(&mut view);
+                    view.set_attr("activeTab", active.to_string());
+                    if first != 0 || view.attribute_ns("", "firstSheet").is_some() {
+                        view.set_attr("firstSheet", first.to_string());
+                    }
+                    view
+                })
+                .collect();
+            node.replace_children(|child| child.is_main("workbookView"), replacements);
+            normalize_namespace(&mut node);
+            return Ok(node.render());
+        }
         let mut index = 0;
         for view in &mut node.children {
             if !view.is_main("workbookView") {
@@ -181,6 +365,63 @@ impl WorkbookViews {
         normalize_namespace(&mut node);
         Ok(node.render())
     }
+
+    /// Map each surviving window to its index in the retained native source.
+    pub fn sheet_window_sources(&self) -> Result<Vec<Option<usize>>, String> {
+        let workbook = self.validate()?;
+        Ok(match &self.windows {
+            Some(windows) => windows.iter().map(|view| view.source_index).collect(),
+            None => {
+                let count = workbook
+                    .children
+                    .iter()
+                    .filter(|child| child.is_main("workbookView"))
+                    .count();
+                (0..count).map(Some).collect()
+            }
+        })
+    }
+}
+
+/// Preserve secondary worksheet or chart-sheet views, remap retained windows,
+/// and create an independent default view for each new window.
+pub fn secondary_sheet_views(
+    sources: &[Option<usize>],
+    source_xml: Option<&str>,
+    kind: &str,
+) -> Result<Vec<Element>, String> {
+    if sources.len() <= 1 {
+        return Ok(Vec::new());
+    }
+    let source = source_xml.map(xml::parse).transpose()?;
+    if source
+        .as_ref()
+        .is_some_and(|node| !node.is_main("sheetViews"))
+    {
+        return Err(invalid());
+    }
+    let mut output = Vec::new();
+    for (index, source_index) in sources.iter().enumerate().skip(1) {
+        let retained = source.as_ref().and_then(|parent| {
+            let source_index = (*source_index)?;
+            parent
+                .children
+                .iter()
+                .find(|node| {
+                    node.is_main(kind)
+                        && node
+                            .attribute_ns("", "workbookViewId")
+                            .and_then(|id| id.parse().ok())
+                            == Some(source_index)
+                })
+                .map(|view| parent.detached_child(view))
+        });
+        let mut view = retained.unwrap_or_else(|| Element::new(xml::MAIN_NAMESPACE, kind));
+        view.set_attr("workbookViewId", index.to_string());
+        normalize_namespace(&mut view);
+        output.push(view);
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

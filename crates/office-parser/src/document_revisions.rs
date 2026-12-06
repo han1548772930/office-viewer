@@ -667,4 +667,58 @@ mod tests {
         );
         assert!(tracking_setting(&settings("<o:trackRevisions/><o:trackRevisions/>")).is_err());
     }
+
+    #[test]
+    fn paragraph_format_revision_roundtrips_current_and_previous_properties_in_body_and_header() {
+        for story in [false, true] {
+            let blocks = json!([{ "id": "p", "type": "paragraph", "level": 0,
+                "style": { "align": "right", "keepNext": true }, "runs": [{ "text": "Current 🙂" }] }]);
+            let mut model = json!({ "kind": "document", "name": "paragraph-format", "blocks": blocks,
+                "metadata": { "documentRevisions": { "version": 1, "tracking": true, "changes": [], "unresolved": [],
+                    "paragraphFormats": [{ "id": "format", "kind": "formatting", "blockId": "p", "author": "Mira", "sourceAuthorId": "source&id", "date": "2026-12-06T00:00:00Z",
+                        "before": { "type": "paragraph", "level": 0, "style": { "align": "center", "keepNext": false }, "metadata": {},
+                            "sourceFormat": { "version": 1, "propertiesXml": "<w:pPr><w:kinsoku w:val=\"0\"/></w:pPr>",
+                                "namespaces": { "w": WORD } } } }] } } });
+            if story {
+                model["sectionHeaderFooters"] = json!({ "first": { "header": "Current 🙂", "storyContent": { "header": {
+                    "blocks": model["blocks"], "runs": [], "paragraphs": [] } } } });
+                model["blocks"] =
+                    json!([{ "id": "body", "type": "paragraph", "runs": [{ "text": "Body" }] }]);
+            }
+            let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+                .expect("native paragraph properties");
+            let parsed = super::super::parse_office_bytes(&bytes, "paragraph-format.docx")
+                .expect("production parser");
+            let envelope = serde_json::to_value(parsed).expect("parser DTO");
+            let data = &envelope["payload"]["data"];
+            let revisions = data["documentRevisions"]["revisions"]
+                .as_array()
+                .expect("native records");
+            assert_eq!(revisions.len(), 1, "one pPrChange record");
+            assert_eq!(revisions[0]["scope"], "paragraph");
+            assert_eq!(revisions[0]["kind"], "formatting");
+            assert_eq!(revisions[0]["author"], "Mira");
+            assert_eq!(
+                revisions[0]["sourceRefs"][0]["story"],
+                if story { "header" } else { "body" }
+            );
+            if !story {
+                let proof = &data["blocks"][0]["details"]["officeParagraphFormatRevision"];
+                assert_eq!(
+                    proof["properties"], revisions[0]["properties"],
+                    "promotion requires exact independent proof"
+                );
+                assert_eq!(proof["previous"]["details"]["style"]["align"], "center");
+                assert_eq!(proof["previous"]["details"]["style"]["keepNext"], false);
+                assert_eq!(proof["sourceAuthorId"], "source&id");
+                assert!(
+                    proof["previous"]["details"]["sourceFormat"]["propertiesXml"]
+                        .as_str()
+                        .expect("prior XML")
+                        .contains("kinsoku"),
+                    "unknown source properties survive the snapshot writer"
+                );
+            }
+        }
+    }
 }

@@ -11,23 +11,29 @@ const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
 import { createApp, h, ref, shallowRef } from 'vue'
-import { ConfigProvider, theme } from 'antdv-next'
+import { Button, ConfigProvider, theme } from 'antdv-next'
 import DocumentCanvasViewport from '/packages/office-studio/src/components/document/DocumentCanvasViewport.vue'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
-import { createParagraph, collapsedSelection } from '/packages/office-studio/src/features/document/model/document-model'
+import { createParagraph, createTable, collapsedSelection } from '/packages/office-studio/src/features/document/model/document-model'
 const initial=createBlankDocument();initial.id='shared-document'
 initial.blocks=['First paragraph','Hidden paragraph','Third paragraph'].map((text,index)=>({...createParagraph(text),id:'p'+index}))
-const model=shallowRef(initial),selection=ref(collapsedSelection({blockId:'p0',offset:0})),dark=ref(false),view=ref()
+const model=shallowRef(initial),selection=ref(collapsedSelection({blockId:'p0',offset:0})),dark=ref(false),readOnly=ref(false),view=ref(),commands=[]
 const permission={documentId:initial.id,userId:'reader'}
 window.accessibilityFixture={
  selection:()=>JSON.parse(JSON.stringify(selection.value)),snapshot:()=>JSON.parse(JSON.stringify(model.value)),
  select:(id,offset=0)=>{selection.value=collapsedSelection({blockId:id,offset})},
  deny:id=>{model.value={...model.value,permissionRules:[{id:'hide',scope:'paragraph',targetId:id,action:'view',effect:'deny',userIds:[]}]}},
+ readOnly:value=>{readOnly.value=value}, commands:()=>commands.slice(),
+ selectTable:()=>{const table=createTable(1,2);model.value={...model.value,blocks:[...model.value.blocks,
+   {...createParagraph(),id:'keyboard-table',type:'table',runs:[],metadata:{table}}]}
+   selection.value=collapsedSelection({blockId:'keyboard-table',row:0,col:0,cellBlockId:table.rows[0].cells[0].blocks[0].id,offset:0})},
  dark:()=>{dark.value=!dark.value}
 }
 createApp({render:()=>h(ConfigProvider,{theme:{algorithm:dark.value?theme.darkAlgorithm:theme.defaultAlgorithm}},()=>[0,1].map(index=>h('section',{'data-owner':index},[
- h(DocumentCanvasViewport,{ref:index?undefined:view,model:model.value,selection:selection.value,zoom:100,permissionContext:permission,
-  'onUpdate:selection':value=>{selection.value=value}})
+ h(DocumentCanvasViewport,{ref:index?undefined:view,model:model.value,selection:selection.value,zoom:100,
+  permissionContext:permission,readOnly:readOnly.value,onCommand:command=>{commands.push(command)},
+  'onUpdate:selection':value=>{selection.value=value}}),
+ h(Button,{'data-after-editor':index},()=> '下一项')
 ]))) }).mount('#app')
 </script></body></html>`
 
@@ -85,4 +91,23 @@ test('the live region remains silent during a composition session and clears on 
   await input.dispatchEvent('compositionend', { data: '' })
   await page.locator('[data-owner="1"]').getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
   await expect(first.getByRole('status')).toHaveText('')
+})
+
+test('editable Tab still runs the office command and Escape permits keyboard focus to leave', async () => {
+  const first = page.locator('[data-owner="0"]'), input = first.getByRole('textbox', { name: '文档文字输入', exact: true })
+  const next = first.getByRole('button', { name: '下一项' })
+  await page.evaluate(() => window.accessibilityFixture.selectTable())
+  await input.focus()
+  await input.press('Tab')
+  await expect(input).toBeFocused()
+  await expect.poll(() => page.evaluate(() => window.accessibilityFixture.commands().map(command => command.id))).toEqual(['doc.command.table-tab'])
+  await expect(input).toHaveAttribute('aria-description', /Esc.*Tab/)
+  await input.press('Escape')
+  await page.keyboard.press('Tab')
+  await expect(next).toBeFocused()
+  assert.equal(await page.evaluate(() => window.accessibilityFixture.commands().length), 1)
+  await page.evaluate(() => window.accessibilityFixture.readOnly(true))
+  await input.focus()
+  await page.keyboard.press('Tab')
+  await expect(next).toBeFocused()
 })

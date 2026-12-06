@@ -107,7 +107,8 @@ export function* measureDocumentTableColumnSteps(block: DocumentBlock, available
   const minimum = columns.reduce((sum, column) => sum + column.minimum, 0), preferred = columns.reduce((sum, column) => sum + column.preferred, 0)
   const requested = table.style.width ?? preferred
   if (!Number.isFinite(requested) || requested <= 0) throw new RangeError('表格宽度必须大于零')
-  const target = Math.max(minimum, Math.min(requested, Math.max(1, available - Math.max(0, table.style.indent ?? 0))))
+  const indent = table.style.positioning ? 0 : Math.max(0, table.style.indent ?? 0)
+  const target = Math.max(minimum, Math.min(requested, Math.max(1, available - indent)))
   if (target <= preferred) {
     const room = preferred - minimum, fraction = room > 0 ? (target - minimum) / room : 0
     return columns.map(column => column.minimum + (column.preferred - column.minimum) * fraction)

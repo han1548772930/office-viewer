@@ -1,4 +1,5 @@
 //! PFX input and secret ownership are confined to the signature Worker.
+use crate::signature_secret_input::SecretInput;
 use office_io_common::office_signature_pkcs12;
 use office_io_common::office_signature_pkcs12::Pkcs12Material;
 use office_io_common::office_signature_private_key::MAX_PASSWORD_BYTES;
@@ -6,7 +7,6 @@ use office_wasm_bridge::{BoundaryCopyStats, TaskControl, TaskKind};
 use serde::Serialize;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
-use zeroize::Zeroizing;
 
 #[wasm_bindgen]
 pub struct SignaturePkcs12 {
@@ -89,22 +89,17 @@ pub async fn decode_signature_pkcs12(
         control_dto_conversions: 1,
         ..Default::default()
     };
-    let input = Zeroizing::new(office_wasm_bridge::copy_bytes_in(
+    let input = SecretInput::copy(
         &input,
-        office_signature_pkcs12::MAX_PFX_BYTES,
+        office_signature_pkcs12::MAX_PFX_BYTES as u32,
         &mut transfer,
-    )?);
-    let secret = Zeroizing::new(office_wasm_bridge::copy_bytes_in(
-        &password,
-        MAX_PASSWORD_BYTES,
-        &mut transfer,
-    )?);
+    )?;
+    let secret = SecretInput::copy(&password, MAX_PASSWORD_BYTES as u32, &mut transfer)?;
     office_wasm_bridge::yield_to_browser().await?;
-    let available = context
-        .budget
-        .max_working_bytes
-        .saturating_sub(size.saturating_mul(2));
-    let material = office_signature_pkcs12::decode(&input, &secret, available).map_err(failure)?;
+    let available =
+        (context.budget.max_working_bytes as usize).saturating_sub(size.saturating_mul(2));
+    let material = office_signature_pkcs12::decode(input.as_bytes(), secret.as_bytes(), available)
+        .map_err(failure)?;
     Ok(SignaturePkcs12 {
         context,
         material,

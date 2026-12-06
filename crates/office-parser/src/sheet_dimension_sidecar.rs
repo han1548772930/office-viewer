@@ -43,6 +43,7 @@ struct AxisState {
     row_hidden_spans: Vec<AxisSpanPayload<bool>>,
     #[serde(default)]
     column_hidden_spans: Vec<AxisSpanPayload<bool>>,
+    #[serde(default, deserialize_with = "sheet_filter_import::deserialize_saved_filter")]
     auto_filter: Option<AutoFilterState>,
     filter_fingerprint: Option<String>,
     #[serde(default)]

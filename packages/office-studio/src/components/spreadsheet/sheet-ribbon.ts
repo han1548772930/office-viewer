@@ -1,4 +1,6 @@
 import { OPEN_SHEET_LEGACY_QUERY_OPERATION } from '../../api/sheet-legacy-query-commands.ts'
+import { createFreehandRibbon, type FreehandRibbonState } from '../../platform/ribbon/freehand-ribbon.ts'
+import { WORKBOOK_WINDOW_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
 import { OPEN_OFFICE_SIGNATURES } from '../../platform/ribbon/workbench-operations.ts'
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
@@ -64,6 +66,7 @@ export interface SlicerRibbonControlState {
 }
 
 export interface SheetRibbonState {
+  freehand?: FreehandRibbonState
   cellNote?: { present: boolean; editable: boolean; open: boolean }
   cellThread?: { present: boolean; open: boolean }
   clipboardCapabilities?: SheetClipboardCapabilities
@@ -637,9 +640,14 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.command.toggle-gridlines', '网格线', { icon: Grid2X2, showLabel: true, activated: state.gridlines, disabled: state.canEditView === false, gridLayout: { row: 1, column: 1, showLabel: true } }),
           button('sheet.operation.toggle-fullscreen', state.fullscreen ? '退出全屏' : '全屏', { icon: state.fullscreen ? Minimize : Expand, showLabel: true, activated: state.fullscreen, gridLayout: { row: 2, column: 1, showLabel: true } }),
         ] },
+        { id: 'window', title: '窗口', order: 20, items: [
+          button(WORKBOOK_WINDOW_COMMANDS.open, '工作簿窗口', { icon: PanelTop, disabled: !state.hasSheet,
+            showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
+        ] },
       ],
     },
   ]
+  if (state.freehand) tabs.push(createFreehandRibbon('sheet', state.freehand, 12))
   const slicer = state.slicerControl
   if (slicer) tabs.push({
     id: 'slicer-format', title: '切片器格式', contextual: true, order: 100,

@@ -54,6 +54,8 @@ export interface DocumentTextReplacementOptions extends ContentControlRangeEditO
   /** Public stream paragraph IDs belong to the surviving CR, whereas local
    * keyboard merging keeps the left editor block. */
   preserveEndParagraph?: boolean
+  /** An explicit section or column break still splits an empty list paragraph. */
+  explicitFlowBreak?: boolean
   /** The CR inserted before a retained paragraph can carry its own identity
    * and border while the original CR and paragraph stay on the right. */
   insertedParagraph?: DocumentBlock
@@ -118,7 +120,8 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const normalizedText = text.replace(/\r\n?/g, '\n')
   const replacementRuns = insertedRuns ? [...insertedRuns] : undefined
   const projectedReferences = replacementRuns ? documentNoteReferenceOffsets([...before, ...replacementRuns, ...after]) : undefined
-  if (!controlEdit.insertedParagraph && !controlEdit.insertedParagraphs && normalizedText === '\n' && selectionCollapsed(selection) && ['bullet', 'numbered', 'checklist'].includes(startBlock.type) && !runText(runsForTarget(model, start)).length) {
+  if (!controlEdit.explicitFlowBreak && !controlEdit.insertedParagraph && !controlEdit.insertedParagraphs && normalizedText === '\n'
+    && selectionCollapsed(selection) && ['bullet', 'numbered', 'checklist'].includes(startBlock.type) && !runText(runsForTarget(model, start)).length) {
     startBlock.type = 'paragraph'
     startBlock.level = 0
     delete startBlock.checklist

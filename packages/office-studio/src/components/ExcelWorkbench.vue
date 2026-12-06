@@ -7,6 +7,8 @@ import { NativeEditableRangeSessions, nativeEditableRangeCandidates } from '../f
 import SheetNativeEditableRangesDialog from './spreadsheet/SheetNativeEditableRangesDialog.vue'
 
 import SheetNativeProtectionDialog from './spreadsheet/SheetNativeProtectionDialog.vue'
+import SheetWorkbookWindowsDialog from './spreadsheet/SheetWorkbookWindowsDialog.vue'
+import { WORKBOOK_WINDOW_COMMANDS } from '../api/workbook-native-protection-commands.ts'
 
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
@@ -108,6 +110,9 @@ import type { SheetExternalFormulaRange } from '../features/sheet-workbench/shee
 import { WORKBOOK_EXTERNAL_CACHE_CELLS, WORKBOOK_EXTERNAL_LINK_LIMIT } from '../domain/sheet-external-links.ts'
 import SheetFooter from './spreadsheet/SheetFooter.vue'
 import { createSheetRibbon, type SlicerRibbonControlState } from './spreadsheet/sheet-ribbon'
+import { defaultFreehandStyles, freehandRibbonCommands, freehandStyleFromInput, freehandToolFromInput } from '../platform/ribbon/freehand-ribbon.ts'
+import type { FreehandTool } from '../features/drawing-groups/freehand-stroke.ts'
+import type { useSheetFreehandCanvas } from './spreadsheet/use-sheet-freehand-canvas.ts'
 import { canConfigurePanelSlicer } from '../features/slicer/slicer-panel-state'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
 import { applySheetCrosshairOperation, DEFAULT_SHEET_CROSSHAIR_STATE, SHEET_CROSSHAIR_OPERATIONS, sheetCrosshairPalette,
@@ -566,6 +571,7 @@ const validationPanelRuleId = ref<string>()
 const validationPanelInitialType = ref<'checkbox' | 'list' | 'date' | 'time' | undefined>()
 const nativeProtectionOpen = ref(false)
 const nativeProtectionScope = ref<'sheet' | 'workbook'>('sheet')
+const workbookWindowsOpen = ref(false)
 interface NativeRangeEditRequest {
   key: string; unitId: string; sheetId: string; user: string; studio?: OfficeStudio
   initialValue?: string; target: 'cell' | 'formula'; focus: boolean
@@ -1229,6 +1235,38 @@ const oleFiles = computed(() => readOfficeOleResource(drawingWorkbook.value).fil
 const embeddingInteractionBlocked = computed(() => Boolean(editingKey.value || editComposing.value || imageUiOpen.value
   || uiWatermarkPending.value || printPending.value || shapeUiOpen.value || outlineUiOpen.value || validationCellOpen.value
   || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value || painterActive.value))
+const freehandCommands = freehandRibbonCommands('sheet')
+const freehandTool = ref<FreehandTool>('select'), freehandStyles = ref(defaultFreehandStyles())
+const freehandEditable = computed(() => {
+  const sheet = activeSheet.value
+  return !!sheet && !sheet.chartSheet && workbenchActive.value && !contextReadOnly.value && !embeddingInteractionBlocked.value
+    && canViewWorksheetProtection(sheet, userId.value) && canEditWorksheetProtection(sheet, userId.value)
+    && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'objects')
+})
+watch([() => props.studio, () => workbook.value.id, activeSheetId, userId, freehandEditable], () => {
+  freehandTool.value = 'select'
+}, { flush: 'sync' })
+function setFreehandTool(tool: FreehandTool): void {
+  if (tool !== 'select' && !freehandEditable.value) return
+  freehandTool.value = freehandTool.value === tool ? 'select' : tool
+  if (freehandTool.value !== 'select') {
+    drawingSelection.set([])
+    closeDrawingEmbedding()
+    spreadsheetCanvas.value?.focus()
+  }
+}
+function finishFreehand(result: NonNullable<ReturnType<ReturnType<typeof useSheetFreehandCanvas>['finish']>>): void {
+  if (!freehandEditable.value || freehandTool.value === 'select') return
+  if ('erased' in result) {
+    if (freehandTool.value === 'eraser') void runDrawingCommand(SHEET_DRAWING_GROUP_COMMAND_IDS.remove, {
+      selection: result.erased.map(id => ({ kind: 'shape', id })),
+    })
+    return
+  }
+  if (freehandTool.value !== result.tool) return
+  const name = result.tool === 'highlighter' ? '荧光笔迹' : '手绘笔迹'
+  shapeUi.run(SHEET_SHAPE_COMMANDS.insert, { create: { ...result.stroke, name } })
+}
 function enterDrawingEmbedding(shapeId: string): void {
   if (!workbenchActive.value || embeddingInteractionBlocked.value) return
   selectDrawing({ kind: 'shape', id: shapeId })
@@ -2101,6 +2139,7 @@ const ribbonTranslator = computed(() => createRibbonTranslator(officeLocale.valu
 // ONLYOFFICE SDK WorksheetView updates its selection overlay during the
 // pointer gesture and publishes the selection details when that gesture ends.
 const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => selecting.value && previous ? previous : createSheetRibbon({
+  freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
   cellNote: cellNoteAccess.value,
   cellThread: cellThreadAccess.value,
   chartSheet: !!activeSheet.value?.chartSheet,
@@ -4782,6 +4821,16 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (commandId === SHEET_CELL_NOTE_COMMANDS.open || commandId === SHEET_CELL_THREAD_COMMANDS.open) { showCellComment(commandId, params); return }
   const extensions = menuExtensions.value
   if (commandId === INVOKE_WORKBENCH_MENU && extensions) { await extensions.execute(params).catch(error => extensions.reportError(error)); return }
+  if (commandId === freehandCommands.mode) {
+    const tool = freehandToolFromInput(params)
+    if (tool) setFreehandTool(tool)
+    return
+  }
+  if (commandId === freehandCommands.style) {
+    const style = freehandStyleFromInput(params, freehandStyles.value)
+    if (style && freehandEditable.value) freehandStyles.value = { ...freehandStyles.value, [style.tool]: style }
+    return
+  }
   if (commandId === 'sheet.command.update-chart') {
     const target = chartSheetTypeTarget.value, studio = props.studio
     if (!studio || !target || target.disabled || !params || typeof params !== 'object'
@@ -4805,6 +4854,10 @@ async function executeRibbon(commandId: string, params?: unknown) {
   if (printPending.value) return
   if (commandId === NATIVE_EDITABLE_RANGE_COMMANDS.open) {
     if (activeSheet.value && !activeSheet.value.chartSheet && !contextReadOnly.value && finishEdit()) nativeEditableDialog.value = { mode: 'manage' }
+    return
+  }
+  if (commandId === WORKBOOK_WINDOW_COMMANDS.open) {
+    if (activeSheet.value && workbenchActive.value && !editComposing.value && finishEdit()) workbookWindowsOpen.value = true
     return
   }
   if (commandId === 'sheet.operation.open-native-protection' || commandId === 'sheet.operation.open-native-workbook-protection') {
@@ -5283,6 +5336,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
         <WorkbenchUIPart part="custom-left" :unit-id="workbook.id" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="workbook.id" />
     <SpreadsheetCanvas v-if="activeRenderSheet" ref="spreadsheetCanvas" :read-only="contextReadOnly" :remote-presence="remotePresence" :edit-value="editValue" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :keep-edit-focus="keepCellEditFocus" :prepare-fill="prepareCanvasFillGesture"
+      :freehand-tool="freehandTool" :freehand-styles="freehandStyles" @freehand-finish="finishFreehand" @freehand-exit="setFreehandTool('select')"
       :rich-text-editor-cell="richTextEditorCell" :edit-selection="editTextSelection" :filter-header-blocked="sortFilterHostBlocked || dataToolDialogs.blocked()" :filter-tables="workbook.tables?.filter(table => table.sheetId === activeSheetId)" @open-filter-column="openColumnFilter" @open-table-filter-column="openTableColumnFilter"
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
@@ -5323,10 +5377,10 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       <template #overlay="{ geometry, viewport, scrollHost, cancelGesture, focusGrid, hostPointer }">
         <OfficeOleSheetOverlay v-if="studio && workbook.id && embeddedDrawingSheet && drawingScene" :studio="studio" :unit-id="workbook.id"
           :sheet="embeddedDrawingSheet" :scene="drawingScene" :selected="selectedDrawingRefs" :geometry="geometry" :viewport="viewport"
-          :active="workbenchActive" :disabled="embeddingInteractionBlocked" @focus="focusGrid" @notify="message => drawingError = message" />
+          :active="workbenchActive" :disabled="embeddingInteractionBlocked || freehandTool !== 'select'" @focus="focusGrid" @notify="message => drawingError = message" />
         <SpreadsheetEmbeddingOverlay v-if="studio && workbook.id && embeddedDrawingSheet && drawingScene" :studio="studio" :unit-id="workbook.id"
           :sheet="embeddedDrawingSheet" :scene="drawingScene" :geometry="geometry" :viewport="viewport" :user-id="userId"
-          :active="workbenchActive" :disabled="embeddingInteractionBlocked" :expanded-shape-id="openEmbeddingShapeId" :selected="selectedDrawingRefs"
+          :active="workbenchActive" :disabled="embeddingInteractionBlocked || freehandTool !== 'select'" :expanded-shape-id="openEmbeddingShapeId" :selected="selectedDrawingRefs"
           @enter="id => { cancelGesture(); enterDrawingEmbedding(id) }" @expand="openDrawingEmbedding" @collapse="closeDrawingEmbedding"
           @host-wheel="scrollHost" @host-pointer="hostPointer" @content-height="setEmbeddingContentHeight" @return-focus="() => { closeDrawingEmbedding(); focusGrid() }" />
       </template>
@@ -5496,6 +5550,9 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @changed="refreshWorksheetProtection" @unlocked="resumeNativeRangeEdit = nativeEditableDialog?.request"
       @update:open="open => { if (!open) nativeEditableDialog = undefined }" @closed="afterNativeEditableRangeDialogClose" />
     <SheetNativeProtectionDialog v-if="activeSheet" v-model:open="nativeProtectionOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :scope="nativeProtectionScope" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
+    <SheetWorkbookWindowsDialog v-if="activeSheet" v-model:open="workbookWindowsOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'"
+      :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext"
+      @applied="refreshWorksheetProtection" @closed="restoreProtectionFocus" />
     <SheetRangeProtectionPanel v-if="protectionPanelOpen && activeSheet" v-model:open="protectionPanelOpen" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :source-range="protectionPanelRange" :source-ranges="protectionPanelRanges" :start-new="protectionStartNew" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" :create-allowed="workbookProtectionPermissions.createProtect" :manage-allowed="workbookProtectionPermissions.manageProtect" @restore-focus="restoreProtectionFocus" />
     <SheetProtectionPanel v-if="worksheetProtectionSheetId" :open="Boolean(worksheetProtectionSheetId)" :studio="studio" :workbook-id="workbook.id ?? 'standalone-workbook'" :sheet-id="worksheetProtectionSheetId" :rule="workbook.sheets.find(sheet => sheet.id === worksheetProtectionSheetId)?.worksheetProtection ?? undefined" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @update:open="open => { if (!open) worksheetProtectionSheetId = null }" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
     <SheetOutlineActionDialog v-if="outlineActionRequest" :key="outlineActionRequest.key" :open="outlineActionOpen" :studio="outlineActionRequest.studio" :workbook-id="outlineActionRequest.workbookId" :sheet-id="outlineActionRequest.sheetId" :ranges="outlineActionRequest.ranges" :operation="outlineActionRequest.operation"

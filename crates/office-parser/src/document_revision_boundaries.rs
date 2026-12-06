@@ -124,6 +124,8 @@ struct Position {
 #[serde(rename_all = "camelCase")]
 pub(super) struct RevisionBoundary {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_author_id: Option<String>,
     start_offset: usize,
     end_offset: usize,
     start_note_reference_count: usize,
@@ -149,6 +151,7 @@ struct Wrapper {
     kind: RevisionKind,
     id: Option<String>,
     author: Option<String>,
+    source_author_id: Option<String>,
     date: Option<String>,
     start: Position,
     end: Position,
@@ -158,6 +161,12 @@ struct Wrapper {
     moved_note: Option<Value>,
     parent_deletion_source_id: Option<String>,
     retained_note: Option<Value>,
+}
+
+fn source_author_id(node: &Node) -> Option<String> {
+    node.attribute_ns("", "oouserid")
+        .filter(|id| !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control))
+        .map(str::to_owned)
 }
 
 #[derive(Default)]
@@ -362,6 +371,7 @@ impl Scan<'_> {
                         },
                         id: word_attribute(child, "id").map(str::to_owned),
                         author: word_attribute(child, "author").map(str::to_owned),
+                        source_author_id: source_author_id(child),
                         date: word_attribute(child, "date").map(str::to_owned),
                         start,
                         end: start,
@@ -383,6 +393,7 @@ impl Scan<'_> {
                 kind,
                 id: word_attribute(node, "id").map(str::to_owned),
                 author: word_attribute(node, "author").map(str::to_owned),
+                source_author_id: source_author_id(node),
                 date: word_attribute(node, "date").map(str::to_owned),
                 start,
                 end: self.position,
@@ -432,6 +443,16 @@ pub(super) fn collect(
     native_notes: &NativeNotes,
 ) -> Result<Vec<RevisionBoundary>, String> {
     let mut output = Vec::new();
+    let mut by_owner = HashMap::new();
+    for revision in revisions {
+        if revision.scope == RevisionScope::Text && revision.source_refs.len() == 1 {
+            let reference = &revision.source_refs[0];
+            by_owner
+                .entry((reference.part_name.as_str(), reference.story.as_str(), reference.node_id.as_str()))
+                .or_insert_with(Vec::new)
+                .push(revision);
+        }
+    }
     let mut marker_sources_by_address = HashMap::new();
     marker_sources(&restored.blocks, None, &mut marker_sources_by_address)?;
     for story in document_story_source::stories(model) {
@@ -459,22 +480,13 @@ pub(super) fn collect(
             if !note_story
                 && !source.contains("footnoteReference")
                 && !source.contains("endnoteReference")
+                && !source.contains("oouserid")
             {
                 continue;
             }
-            let candidates = revisions
-                .iter()
-                .filter(|revision| {
-                    revision.scope == RevisionScope::Text
-                        && revision.source_refs.len() == 1
-                        && revision.source_refs[0].part_name == address.part
-                        && revision.source_refs[0].story == address.story
-                        && revision.source_refs[0].node_id == address.node_id
-                })
-                .collect::<Vec<_>>();
-            if candidates.is_empty() {
+            let Some(candidates) = by_owner.get(&(address.part.as_str(), address.story.as_str(), address.node_id.as_str())) else {
                 continue;
-            }
+            };
             let raw = document_format_sidecar::parse_xml(source)?;
             let xml = document_native_xml::complete_fragment(
                 source,
@@ -497,6 +509,7 @@ pub(super) fn collect(
                         wrapper.deleted_marker.is_some()
                             || wrapper.deleted_note.is_some()
                             || wrapper.moved_note.is_some()
+                            || wrapper.source_author_id.is_some()
                     })
                 || scan.custom_run > 0
                 || !scan.source.map_or(scan.position.markers == 0, |source| {
@@ -528,6 +541,7 @@ pub(super) fn collect(
                 if let [wrapper] = matches.as_slice() {
                     output.push(RevisionBoundary {
                         id: revision.id.clone(),
+                        source_author_id: wrapper.source_author_id.clone(),
                         start_offset: wrapper.start.offset,
                         end_offset: wrapper.end.offset,
                         start_note_reference_count: wrapper.start.notes,

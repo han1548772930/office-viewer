@@ -82,7 +82,7 @@ export interface DocumentShapeCreateInput {
   placement: {
     wrappingStyle: DocumentDrawingWrappingStyle
     anchor: DocumentShapeParagraphAnchorInput
-    position?: { horizontalOffset?: number; verticalOffset?: number }
+    position?: { horizontalOffset?: number; verticalOffset?: number; verticalRelativeFrom?: 0 | 1 }
   }
   transform?: { width?: number; height?: number; rotation?: number }
   metadata?: Record<string, unknown>

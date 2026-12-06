@@ -38,10 +38,11 @@ struct State {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Revision {
+pub(super) struct Revision {
     id: String,
-    block_id: String,
+    pub(super) block_id: String,
     author: String,
+    source_author_id: Option<String>,
     date: Option<String>,
     start_offset: usize,
     end_offset: usize,
@@ -84,11 +85,12 @@ impl Plan {
         if state.is_null() {
             return Ok(plan);
         }
-        let state = State::deserialize(state)
+        let mut state = State::deserialize(state)
             .map_err(|error| ExportError::invalid(format!("DOCX_REVISION_INVALID: {error}")))?;
         if state.version != 1
             || state.changes.len()
                 + state.paragraphs.len()
+                + state.paragraphs.iter().map(|change| change.children.len()).sum::<usize>()
                 + state.paragraph_formats.len()
                 + state.notes.len()
                 + state.note_deletions.len()
@@ -108,6 +110,13 @@ impl Plan {
         plan.tracking = state.tracking;
         let mut ids = HashSet::new();
         let mut units = 0;
+        let mut live_inline = HashSet::new();
+        if !state.paragraphs.is_empty() {
+            live_inline.extend(state.changes.iter().map(|change| change.block_id.clone()));
+        }
+        for change in &mut state.paragraphs {
+            state.changes.extend(change.take_children()?);
+        }
         let inline_count = state.changes.len() as u32;
         let note_start = inline_count + state.paragraphs.len() as u32 * 2 + 1;
         let marker_start = note_start + state.notes.len() as u32;
@@ -120,6 +129,7 @@ impl Plan {
                 || !ids.insert(change.id.clone())
                 || change.author.len() > 1024
                 || change.author.chars().any(char::is_control)
+                || !valid_source_author(change.source_author_id.as_deref())
                 || change
                     .date
                     .as_deref()
@@ -175,6 +185,7 @@ impl Plan {
                 || !ids.insert(change.id.clone())
                 || change.author.len() > 1024
                 || change.author.chars().any(char::is_control)
+                || !valid_source_author(change.source_author_id.as_deref())
                 || change
                     .date
                     .as_deref()
@@ -188,10 +199,10 @@ impl Plan {
                 plan.paragraphs
                     .add(change, inline_count + index as u32 * 2 + 1, &mut units)?;
             if units > MAX_DELETED_UNITS
-                || plan.by_block.contains_key(&id) && !plan.paragraphs.allows_inline(&id)
+                || live_inline.contains(&id) && plan.paragraphs.is_deleted(&id)
             {
                 return Err(ExportError::invalid(
-                    "DOCX_PARAGRAPH_REVISION: budget or inline revision in a removed paragraph",
+                    "DOCX_PARAGRAPH_REVISION: budget or live inline revision in a removed paragraph",
                 ));
             }
         }
@@ -282,6 +293,14 @@ impl Plan {
             ))
         }
     }
+}
+
+fn valid_source_author(id: Option<&str>) -> bool {
+    id.is_none_or(|id| !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control))
+}
+
+pub(super) fn source_author_attribute(id: Option<&str>) -> String {
+    id.map_or_else(String::new, |id| format!(r#" oouserid="{}""#, xml_attribute(id)))
 }
 
 // ONLYOFFICE core 17bd0351: DocxFormat/Settings/Settings.cpp, CDocProtect.
@@ -421,8 +440,9 @@ pub(super) fn boundaries(
             .map_or_else(String::new, |date| {
                 format!(" w:date=\"{}\"", xml_attribute(date))
             });
+        let source_author = source_author_attribute(change.source_author_id.as_deref());
         let begin = format!(
-            "<w:{tag} w:id=\"{id}\" w:author=\"{}\"{date}>",
+            "<w:{tag} w:id=\"{id}\" w:author=\"{}\"{date}{source_author}>",
             xml_attribute(&change.author),
         );
         let close = format!("</w:{tag}>");

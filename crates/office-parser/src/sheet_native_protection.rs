@@ -92,14 +92,16 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
             XmlSelectionLimits {
                 fragment_bytes: 4 * 1024 * 1024,
                 fragment_elements: 72 * 1024,
-                total_bytes: 4 * 1024 * 1024 + 64 * 1024,
-                total_elements: 72 * 1024 + 64,
+                total_bytes: 4 * 1024 * 1024 + 320 * 1024,
+                total_elements: 72 * 1024 + 4160,
                 ..Default::default()
             },
             |path, node| {
                 Ok((path.len() == 2
                     && path[0].is_main("worksheet")
-                    && (node.is_main("sheetProtection") || node.is_main("protectedRanges")))
+                    && (node.is_main("sheetProtection")
+                        || node.is_main("protectedRanges")
+                        || node.is_main("sheetViews")))
                     || (path.len() == 3
                         && path[0].is_main("worksheet")
                         && path[1].is_main("extLst")
@@ -109,12 +111,14 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
                         })))
             },
         )?;
-        let (mut protection, mut ranges, mut extension) = (None, None, None);
+        let (mut protection, mut ranges, mut extension, mut views) = (None, None, None, None);
         for node in &selected.fragments {
             let slot = if node.is_main("sheetProtection") {
                 &mut protection
             } else if node.is_main("protectedRanges") {
                 &mut ranges
+            } else if node.is_main("sheetViews") {
+                &mut views
             } else {
                 &mut extension
             };
@@ -126,6 +130,35 @@ pub(crate) fn restore(bytes: &[u8], sheets: &mut [SheetPayload]) -> Result<(), S
             sheet.native_protection = Some(SheetProtection::from_xml(&node.render())?);
         }
         sheet.native_editable_ranges = sheet_editable_ranges::read(ranges, extension)?;
+        if let Some(views) = views {
+            retain_secondary_views(sheet, views)?;
+        }
     }
+    Ok(())
+}
+
+fn retain_secondary_views(sheet: &mut SheetPayload, views: &xml::Element) -> Result<(), String> {
+    let mut indices = std::collections::BTreeSet::new();
+    for view in views
+        .children
+        .iter()
+        .filter(|node| node.is_main("sheetView"))
+    {
+        let index = view
+            .attribute_ns("", "workbookViewId")
+            .unwrap_or("0")
+            .parse::<u32>()
+            .map_err(|_| "WORKSHEET_VIEWS_INVALID: invalid workbook view index")?;
+        if index > 255 || !indices.insert(index) {
+            return Err("WORKSHEET_VIEWS_INVALID: duplicate or out-of-range view".into());
+        }
+    }
+    if !indices.iter().any(|index| *index != 0) {
+        return Ok(());
+    }
+    if views.rendered_size() > 256 * 1024 {
+        return Err("WORKSHEET_VIEWS_LIMIT: retained views exceed the source budget".into());
+    }
+    sheet.source_axis_dimensions["nativeSheetViews"] = serde_json::Value::String(views.render());
     Ok(())
 }

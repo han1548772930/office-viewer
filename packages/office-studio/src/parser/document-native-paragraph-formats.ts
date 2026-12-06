@@ -26,6 +26,7 @@ export function importedDocumentParagraphFormat(block: DocumentBlock, native: Re
   delete (clean as Record<string, unknown>).officeParagraphFormatRevision
   return { revision: { id, kind: 'formatting', blockId: block.id,
     author: typeof native.author === 'string' ? native.author : '',
+    ...(typeof proof.sourceAuthorId === 'string' ? { sourceAuthorId: proof.sourceAuthorId } : {}),
     ...(typeof native.date === 'string' ? { date: native.date } : {}), before: documentParagraphFormat(previous) },
     source: cloneModel({ ...source, details: clean }) }
 }

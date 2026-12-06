@@ -15,12 +15,15 @@ import {appendDocumentGroupImages} from './document-drawing-group-layout'
 import { DocumentNoteCapacityBacktracking } from './document-note-capacity'
 import { DocumentNoteConvergenceBudget } from './document-note-convergence'
 import { DocumentNoteReferenceRelaxation } from './document-note-reference-relaxation'
+import { sameDocumentFloatingTablePlacements, type DocumentFloatingTablePlacements } from './document-floating-table'
+import { tableForBlock } from '../model/document-model'
 import { documentNoteLayoutGeometry, sameDocumentNoteLayoutGeometry, type DocumentNoteLayoutGeometry } from './document-note-geometry'
 import { documentFootnoteSectionCapacity, documentNoteFootprint, sameDocumentFootnoteBoundaries, sameDocumentNoteFootprint,
   sameDocumentFootnoteColumnReservations, sameDocumentFootnoteColumnDecorations, type DocumentFootnoteColumnReservation, type DocumentFootnoteColumnDecorationStates, type DocumentFootnoteBoundaries, type DocumentFootnoteSectionCapacity } from './document-note-footprint'
 
 const EPSILON = 1e-6
 const MAX_GLOBAL_NOTE_PASSES = 4096
+const MAX_FLOATING_TABLE_PASSES = 6
 
 function sameNumberMap<Key>(left: ReadonlyMap<Key, number>, right: ReadonlyMap<Key, number>): boolean {
   return left.size === right.size && [...left].every(([key, value]) => {
@@ -70,6 +73,8 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   let sharedBoundaries: DocumentFootnoteBoundaries = new Map(), capacity = new DocumentNoteCapacityBacktracking()
   let labels = resolveDocumentNoteLabels(model, referencePages)
   const sourceBoundaries = new Set(model.blocks.filter(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous').map(block => block.id))
+  const floatingTableIds = new Set(model.blocks.filter(block => block.type === 'table' && tableForBlock(block)?.style?.positioning).map(block => block.id))
+  let tablePredictions: DocumentFloatingTablePlacements = new Map()
   let convergence = new DocumentNoteConvergenceBudget(labels, sourceBoundaries)
   const relaxation = new DocumentNoteReferenceRelaxation<() => void>()
   let totalPasses = 0, incompleteRelaxation = false
@@ -101,16 +106,40 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     stable = false
     return true
   }
-  for (;;) {
-    totalPasses++
-    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
+  function* layoutBodyPass(display: DocumentTextLayoutDisplay, predictions: DocumentFloatingTablePlacements) {
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, reservedColumnBottom: columnReservations, referencePageFloors: referenceFloors,
-      footnoteSectionCapacity, splitContinuousFootnotes })
+      footnoteSectionCapacity, splitContinuousFootnotes, floatingTableIds, floatingTablePredictions: predictions })
     const result = createDocumentFlowResult(flow)
     const endnotes = new DocumentEndnoteLayout(model, measurer, labels, display, decorations, endnoteNoticePages, referencePages)
     yield* appendDocumentBlockSteps(model.blocks, flow, result, measurer, { textDisplay: display, markers: bodyMarkers,
       beforeSectionBreak: () => endnotes.finishSection(flow, result, flow.location.sectionId, false), sectionCheckpoint: () => endnotes.checkpoint() })
+    flow.finishPositionedTables()
     endnotes.finishSection(flow, result, flow.location.sectionId, true)
+    return { flow, result, endnotes }
+  }
+  function* layoutBody(display: DocumentTextLayoutDisplay) {
+    if (!floatingTableIds.size) return yield* layoutBodyPass(display, tablePredictions)
+    for (let pass = 0; pass < MAX_FLOATING_TABLE_PASSES; pass++) {
+      const laidOut = yield* layoutBodyPass(display, tablePredictions)
+      const positions = laidOut.flow.placedFloatingTables()
+      const stablePositions = sameDocumentFloatingTablePlacements(tablePredictions, positions)
+      tablePredictions = positions
+      if (stablePositions) return laidOut
+      yield { completed: 0, total: model.blocks.length }
+    }
+    // A text anchor can change pages as earlier text begins wrapping around its
+    // own float. Publish one consistent forward layout if the backfill cycles.
+    const laidOut = yield* layoutBodyPass(display, new Map())
+    tablePredictions = laidOut.flow.placedFloatingTables()
+    laidOut.result.diagnostics ??= []
+    laidOut.result.diagnostics.push({ code: 'DOCUMENT_FLOATING_TABLE_WRAP_NOT_CONVERGED',
+      message: '浮动表定位与前序正文环绕超过试排预算。当前页保留每张表及其后续正文环绕，前序正文仍需核验。' })
+    return laidOut
+  }
+  for (;;) {
+    totalPasses++
+    const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
+    const { flow, result, endnotes } = yield* layoutBody(display)
     refreshStories(model, result, flow, measurer, display)
     const reached = documentLayoutReferencePages(result)
     // A reference inside a note becomes visible only after its parent was laid

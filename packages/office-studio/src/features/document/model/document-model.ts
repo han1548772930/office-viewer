@@ -67,10 +67,19 @@ export interface DocumentTableStyle extends Record<string, unknown> {
   align?: 'left' | 'center' | 'right'
   indent?: number
   offsetY?: number
+  positioning?: DocumentTablePositioning
   width?: number
   layout?: 'auto' | 'fixed'
   cellMargin?: DocumentTableCellMargin
   borders?: DocumentTableBorders
+}
+export interface DocumentTablePositioning {
+  horizontal: { anchor: 'text' | 'margin' | 'page' } &
+    ({ align: 'left' | 'center' | 'right' | 'inside' | 'outside' } | { offset: number })
+  vertical: { anchor: 'text' | 'margin' | 'page' } &
+    ({ align: 'top' | 'center' | 'bottom' | 'inside' | 'outside' } | { offset: number })
+  distances: DocumentTableCellMargin
+  allowOverlap: boolean
 }
 export interface DocumentTableColumnTypeConfig {
   type: 'text' | 'number' | 'date' | 'checkbox' | 'dropdown'

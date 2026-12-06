@@ -10,6 +10,9 @@ use zip::ZipArchive;
 
 use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 
+#[path = "document_table_positioning.rs"]
+mod table_positioning;
+
 fn scope(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut result = inherited.clone();
     result.extend(node.namespaces.iter().map(|(prefix, namespace)| (prefix.clone(), namespace.clone())));
@@ -98,8 +101,10 @@ fn native_properties(xml: &str) -> Result<Value, String> {
         }
         rows.push(json!({"nativeProperties":property(source_child(row, native_row, "trPr"), "trPr", xml, &row_scope),"cells":cells}));
     }
-    let background = word_child(&native, "tblPr").and_then(|properties| word_child(properties, "shd")).and_then(|shading| word_attribute(shading, "fill"));
-    Ok(json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background}))
+    let table_properties = word_child(&native, "tblPr");
+    let background = table_properties.and_then(|properties| word_child(properties, "shd")).and_then(|shading| word_attribute(shading, "fill"));
+    let positioning = table_properties.and_then(table_positioning::read);
+    Ok(json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background,"positioning":positioning}))
 }
 
 fn native_grid_widths(xml: &str) -> Result<Option<Vec<i64>>, String> {

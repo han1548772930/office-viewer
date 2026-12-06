@@ -246,6 +246,7 @@ pub(super) fn chartsheet_xml(
     index: usize,
     drawing_rel_id: Option<&str>,
     package: &mut crate::opc::Package,
+    window_sources: &[Option<usize>],
 ) -> Result<String, ExportError> {
     let id = drawing_rel_id.ok_or_else(|| {
         ExportError::invalid("CHART_SHEET_INVALID: a native chart sheet requires a drawing")
@@ -278,7 +279,16 @@ pub(super) fn chartsheet_xml(
     view.set_attr("zoomScale", zoom.to_string());
     view.set_attr("zoomToFit", u8::from(fit).to_string());
     view.set_attr("tabSelected", u8::from(selected).to_string());
-    views.replace_children(|node| node.is_main("sheetView"), vec![view]);
+    let mut window_views = vec![view];
+    window_views.extend(
+        office_io_common::workbook_views::secondary_sheet_views(
+            window_sources,
+            Some(&views.render()),
+            "sheetView",
+        )
+        .map_err(ExportError::invalid_snapshot)?,
+    );
+    views.replace_children(|node| node.is_main("sheetView"), window_views);
     let protection = retained_node(sheet, "nativeProtection", "sheetProtection")?
         .map(|node| node.render())
         .unwrap_or_default();

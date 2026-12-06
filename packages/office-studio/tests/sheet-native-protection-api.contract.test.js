@@ -41,6 +41,40 @@ function runtime(t, protection, nativeWorkbookProtection) {
   const workbook = facade.getActiveWorkbook(), sheet = workbook.getActiveSheet()
   return { studio, workbook, sheet, facade }
 }
+test('workbook-window edits retain separate windows across undo, reopen and protection', async t => {
+  const { studio, workbook, sheet } = runtime(t)
+  const other = workbook.insertSheet('Other')
+  const before = workbook.getNativeWorkbookWindows()
+  const windows = [{ ...before[0], windowWidth: 11500 }, { activeSheetId: other.id, firstSheetId: sheet.id,
+    windowHeight: 7200, showHorizontalScroll: false, visibility: 'visible' }]
+  assert.equal(workbook.setNativeWorkbookWindows(windows), true)
+  assert.deepEqual(workbook.getNativeWorkbookWindows(), windows)
+  assert.equal(workbook.setNativeWorkbookWindows(windows), false)
+  studio.executeCommandSync('core.command.undo')
+  assert.deepEqual(workbook.getNativeWorkbookWindows(), before)
+  studio.executeCommandSync('core.command.redo')
+  assert.deepEqual(workbook.getNativeWorkbookWindows(), windows)
+  const reopened = new product.OfficeStudio({ workbook: workbook.save() })
+  t.onTestFinished(() => reopened.dispose())
+  assert.deepEqual(product.FOffice.newAPI(reopened).getActiveWorkbook().getNativeWorkbookWindows(), windows)
+  await workbook.protectWindows()
+  const history = studio.editor.history.captureSavepoint(workbook.id)
+  assert.throws(() => workbook.setNativeWorkbookWindows(before), /窗口已保护/)
+  assert.deepEqual(studio.editor.history.captureSavepoint(workbook.id), history)
+})
+
+test('window commands reject reentrant parameter edits and unknown source indices before publishing', t => {
+  const { studio, workbook, facade } = runtime(t)
+  const original = workbook.getNativeWorkbookWindows()
+  assert.throws(() => workbook.setNativeWorkbookWindows([...original, { sourceIndex: 8 }]), /来源身份/)
+  const hook = facade.addEvent(facade.Event.BeforeCommandExecute, event => {
+    if (event.id === product.WORKBOOK_WINDOW_COMMANDS.set) event.params.windows[0].windowWidth = 20000
+  })
+  assert.throws(() => workbook.setNativeWorkbookWindows([{ ...original[0], windowWidth: 10000 }]), /已改变/)
+  hook.dispose()
+  assert.deepEqual(workbook.getNativeWorkbookWindows(), original)
+})
+
 test('protect and unprotect commands produce real history and preserve cell locks through a public reopen', async t => {
   const { studio, workbook, sheet } = runtime(t)
   sheet.getRange('B1').setCellProtection({ locked: false, hidden: true })

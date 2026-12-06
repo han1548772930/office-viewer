@@ -1,8 +1,9 @@
 import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { documentParagraphRevisionLayout, documentSupportsParagraphRevisions, projectDocumentParagraphRevisions,
-  refreshDocumentParagraphRevisionWordCount, supportedRevisionParagraph, supportedRevisionParagraphSuccessor, type DocumentParagraphRevision, type DocumentParagraphRevisionRow } from '../features/document/model/document-paragraph-revisions'
+  refreshDocumentParagraphRevisionWordCount, supportedRevisionParagraph, supportedRevisionParagraphSuccessor,
+  validateDeletedParagraphRevisionChildren, type DocumentParagraphRevision, type DocumentParagraphRevisionRow } from '../features/document/model/document-paragraph-revisions'
 import { runText } from '../features/document/model/document-model'
-import { documentRevisionInlineText } from '../features/document/model/document-revisions'
+import { documentRevisionInlineText, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host'
 import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from '../features/document/services/document-block-host'
@@ -11,6 +12,8 @@ const record = (value: unknown) => value && typeof value === 'object' && !Array.
 const rows = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const text = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
 const normalized = (value: string) => documentRevisionInlineText(value)
+const withSourceAuthor = (value: unknown, sourceAuthorId: string | undefined) => sourceAuthorId === undefined
+  ? value : { ...record(value), sourceAuthorId }
 
 function sourceRef(value: unknown) { return record(rows(record(value).sourceRefs)[0]) }
 function exactBodyOwner(change: Record<string, unknown>, block: DocumentBlock, start: number, end = start): boolean {
@@ -49,9 +52,26 @@ function removedRuns(change: Record<string, unknown>, evidence: readonly unknown
 }
 
 interface WholeParagraphImport extends DocumentParagraphRevisionRow {
-  consumed: unknown[]
+  consumed: Array<{ native: unknown; sourceAuthorId?: string }>
   nested: unknown[]
   deletedRuns: Map<unknown, InlineRun[]>
+  sourceAuthors: Map<unknown, string>
+}
+
+function withoutArchivedDeletions(runs: InlineRun[], deletions: Array<{ start: number; end: number }>): InlineRun[] | undefined {
+  const visible: InlineRun[] = []
+  let cursor = 0, index = 0
+  for (const run of runs) {
+    const end = cursor + run.text.length, cut = deletions[index]
+    if (!cut || end <= cut.start) visible.push(run)
+    else {
+      // The proof lists actual native runs, so an omission must cover whole runs.
+      if (cursor < cut.start || end > cut.end) return undefined
+      if (end === cut.end) index++
+    }
+    cursor = end
+  }
+  return index === deletions.length ? visible : undefined
 }
 
 function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], normalizeRun: (run: unknown, id: string) => InlineRun): WholeParagraphImport | undefined {
@@ -63,35 +83,17 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
   if (proof.markSourceId !== markId) return undefined
   const author = text(mark.author) ?? '', date = text(mark.date)
   const runChange = native.find(change => change.scope === 'text' && change.sourceId === proof.textSourceId), payload = rows(proof.runs)
-  const nested: unknown[] = [], deletedRuns = new Map<unknown, InlineRun[]>()
+  const sourceAuthorId = text(proof.sourceAuthorId), sourceAuthors = new Map<unknown, string>()
+  const consumed = [{ native: mark, sourceAuthorId }, ...(runChange ? [{ native: runChange, sourceAuthorId }] : [])]
+  const nested: unknown[] = [], deletedRuns = new Map<unknown, InlineRun[]>(), archived: DocumentTrackedRevision[] = []
+  const omissions: Array<{ start: number; end: number }> = []
   const childProofs = rows(proof.nested), used = new Set([mark, ...(runChange ? [runChange] : [])])
-  if (proof.nested !== undefined && (!Array.isArray(proof.nested) || kind !== 'insertion')) return undefined
-  for (const raw of childProofs) {
-    const child = record(raw), candidates = native.filter(item => item.scope === 'text' && item.sourceId === child.sourceId)
-    const change = candidates[0], captured = normalized(text(child.text) ?? ''), start = child.start, end = child.end
-    if (candidates.length !== 1 || !change || used.has(change) || !text(change.id) || !text(child.sourceId) || !captured
-      || change.kind !== child.kind || child.kind !== 'insertion' && child.kind !== 'deletion'
-      || (text(change.author) ?? '') !== (text(child.author) ?? '') || text(change.date) !== text(child.date)
-      || normalized(text(change.text) ?? '') !== captured || typeof start !== 'number' || typeof end !== 'number'
-      || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start
-      || !isDocumentTextBoundary(visible, start) || !isDocumentTextBoundary(visible, end)
-      || !exactBodyOwner(change, block, start, end)) return undefined
-    if (child.kind === 'insertion') {
-      if (start === end || captured !== visible.slice(start, end)) return undefined
-    } else {
-      if (start !== end) return undefined
-      const removed = removedRuns(change, rows(child.runs), captured, normalizeRun)
-      if (!removed?.length) return undefined
-      deletedRuns.set(change, removed)
-    }
-    used.add(change); nested.push(change)
-  }
-  if (used.size !== native.length || new Set(native.map(change => change.id)).size !== native.length) return undefined
-  let runs = block.runs
+  if (proof.nested !== undefined && (!Array.isArray(proof.nested) || !runChange)) return undefined
+  let runs = block.runs, quoted = visible
   if (runChange) {
     const captured = normalized(text(runChange.text) ?? ''), runRef = sourceRef(runChange), markRef = sourceRef(mark)
-    if (native.length !== 2 + nested.length || runChange.kind !== kind || proof.textSourceId !== runChange.sourceId || !text(proof.textSourceId)
-      || !captured && !nested.length || payload.map(item => normalized(text(record(item).text) ?? '')).join('') !== captured
+    if (native.length !== 2 + childProofs.length || runChange.kind !== kind || proof.textSourceId !== runChange.sourceId || !text(proof.textSourceId)
+      || !captured && !childProofs.length || payload.map(item => normalized(text(record(item).text) ?? '')).join('') !== captured
       || (text(runChange.author) ?? '') !== author || text(runChange.date) !== date || !text(runChange.id)
       || runRef.partName !== markRef.partName || !exactBodyOwner(runChange, block, 0, kind === 'insertion' ? visible.length : 0)) return undefined
     if (kind === 'insertion') { if (captured !== visible) return undefined }
@@ -100,14 +102,58 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
       const removed = removedRuns(runChange, payload, captured, normalizeRun)
       if (!removed?.length) return undefined
       runs = removed
+      quoted = captured
     }
   } else if (visible || native.length !== 1 || proof.textSourceId !== undefined) return undefined
+  let previousEnd = 0, quotedEnd = 0, removedUnits = 0
+  for (const raw of childProofs) {
+    const child = record(raw), candidates = native.filter(item => item.scope === 'text' && item.sourceId === child.sourceId)
+    const change = candidates[0], captured = normalized(text(child.text) ?? ''), start = child.start, end = child.end
+    const childId = text(change?.id), childSourceAuthorId = text(child.sourceAuthorId)
+    if (candidates.length !== 1 || !change || used.has(change) || !childId || !text(child.sourceId) || !captured
+      || change.kind !== child.kind || child.kind !== 'insertion' && child.kind !== 'deletion'
+      || (text(change.author) ?? '') !== (text(child.author) ?? '') || text(change.date) !== text(child.date)
+      || normalized(text(change.text) ?? '') !== captured || typeof start !== 'number' || typeof end !== 'number'
+      || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < previousEnd || end < start
+      || !exactBodyOwner(change, block, kind === 'deletion' ? 0 : start, kind === 'deletion' ? 0 : end)) return undefined
+    let removed: InlineRun[] | undefined
+    if (child.kind === 'deletion') {
+      if (start !== end || !(removed = removedRuns(change, rows(child.runs), captured, normalizeRun))?.length) return undefined
+    } else if (end - start !== captured.length) return undefined
+    if (kind === 'deletion') {
+      const from = child.quotedStart, to = typeof from === 'number' ? from + captured.length : -1
+      if (typeof from !== 'number' || !Number.isSafeInteger(from) || from < quotedEnd || from - removedUnits !== start
+        || !isDocumentTextBoundary(quoted, from) || !isDocumentTextBoundary(quoted, to) || quoted.slice(from, to) !== captured) return undefined
+      const anchor = { id: childId, blockId: block.id, author: text(change.author) ?? '', date: text(change.date),
+        sourceAuthorId: childSourceAuthorId, startOffset: start, endOffset: end }
+      if (removed) {
+        archived.push({ ...anchor, kind: 'deletion', runs: removed })
+        omissions.push({ start: from, end: to }); removedUnits += captured.length
+      } else archived.push({ ...anchor, kind: 'insertion' })
+      quotedEnd = to
+      consumed.push({ native: change, sourceAuthorId: childSourceAuthorId })
+    } else {
+      if (!isDocumentTextBoundary(visible, start) || !isDocumentTextBoundary(visible, end)
+        || child.kind === 'insertion' && visible.slice(start, end) !== captured) return undefined
+      if (removed) deletedRuns.set(change, removed)
+      if (childSourceAuthorId !== undefined) sourceAuthors.set(change, childSourceAuthorId)
+      nested.push(change)
+    }
+    previousEnd = end; used.add(change)
+  }
+  if (used.size !== native.length || new Set(native.map(change => change.id)).size !== native.length) return undefined
+  if (omissions.length) {
+    const retained = withoutArchivedDeletions(runs, omissions)
+    if (!retained) return undefined
+    runs = retained
+  }
   const { officeWholeParagraphRevision: _consumed, ...retained } = details
   const snapshot = { ...block, runs, metadata: { ...block.metadata, source: { ...source, details: retained } } }
   if (!supportedRevisionParagraph(snapshot)) return undefined
-  return { block: snapshot, consumed: [mark, ...(runChange ? [runChange] : [])], nested, deletedRuns,
-    revision: kind === 'insertion' ? { id, kind, author, date, blockId: block.id }
-    : { id, kind, author, date, block: snapshot, beforeBlockId: '' } }
+  const revision: DocumentParagraphRevision = kind === 'insertion' ? { id, kind, author, date, sourceAuthorId, blockId: block.id }
+    : { id, kind, author, date, sourceAuthorId, block: snapshot, beforeBlockId: '', ...(archived.length ? { children: archived } : {}) }
+  if (revision.kind === 'deletion') validateDeletedParagraphRevisionChildren(revision)
+  return { block: snapshot, consumed, nested, deletedRuns, sourceAuthors, revision }
 }
 
 export interface ImportedParagraphRevisions {
@@ -116,6 +162,7 @@ export interface ImportedParagraphRevisions {
   marked: Set<unknown>
   promoted: Set<unknown>
   deletedRuns: Map<unknown, InlineRun[]>
+  sourceAuthors: Map<unknown, string>
   proofs: Array<{ host: DocumentAuxiliaryBlockHost; blockId: string; ownerRefs: unknown[]; revision: unknown }>
 }
 
@@ -126,7 +173,7 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
     marked.add(item)
     if (text(sourceRef(item).nodeId)) ownerIds.add(sourceKey(sourceRef(item)))
   }
-  const result: ImportedParagraphRevisions = { paragraphs: [], marked, promoted: new Set(), deletedRuns: new Map(), proofs: [] }
+  const result: ImportedParagraphRevisions = { paragraphs: [], marked, promoted: new Set(), deletedRuns: new Map(), sourceAuthors: new Map(), proofs: [] }
   if (!marked.size) return result
   for (const item of input) {
     const owner = sourceKey(sourceRef(item))
@@ -169,10 +216,11 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
     for (const [block, imported] of imports) {
       for (const revision of imported.nested) result.marked.delete(revision)
       for (const [revision, runs] of imported.deletedRuns) result.deletedRuns.set(revision, runs)
-      for (const revision of imported.consumed) {
+      for (const [revision, author] of imported.sourceAuthors) result.sourceAuthors.set(revision, author)
+      for (const { native: revision, sourceAuthorId } of imported.consumed) {
         result.promoted.add(revision)
         if (scope.host?.kind === 'story') result.proofs.push({ host: scope.host, blockId: block.id,
-          ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision })
+          ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision: withSourceAuthor(revision, sourceAuthorId) })
       }
     }
     for (const id of local) revisionIds.add(id)

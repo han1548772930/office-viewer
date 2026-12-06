@@ -5,6 +5,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::{MaterialBuffer, SignatureInspection};
+use crate::signature_evidence_wasm;
 
 fn context() -> TaskControl {
     TaskControl {
@@ -95,5 +96,50 @@ async fn signature_input_rejects_wrong_domain_and_small_budget() {
         bytes.to_vec(),
         [1, 2, 3],
         "failed binding must not detach or mutate caller bytes"
+    );
+}
+
+#[wasm_bindgen_test(async)]
+async fn revocation_evidence_survives_owner_release_and_counts_ingress() {
+    const CRL: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/revoked.der");
+    let mut control = context();
+    control.budget.max_working_bytes = 2_000_000;
+    let input = Uint8Array::from(CRL);
+    let mut owner = signature_evidence_wasm::inspect_signature_crl(
+        input,
+        office_wasm_bridge::to_control(&control).expect("CRL control DTO"),
+        office_wasm_bridge::to_control(&["02"]).expect("serial query DTO"),
+    )
+    .await
+    .expect("X.509 CRL should cross the signature binding");
+    let first = owner
+        .copy_material()
+        .expect("first independent CRL material");
+    let second = owner
+        .copy_material()
+        .expect("second independent CRL material");
+    assert!(first.length() > 0, "the CRL owner retains signed material");
+    let original = second.get_index(0);
+    first.set_index(0, original ^ 0xff);
+    let metadata = owner.metadata().expect("typed CRL metadata");
+    let transfer = Reflect::get(&metadata, &JsValue::from_str("transfer")).expect("copy ledger");
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("inputBytes"))
+            .expect("ingress bytes")
+            .as_f64(),
+        Some(CRL.len() as f64)
+    );
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("outputCopies"))
+            .expect("output copies")
+            .as_f64(),
+        Some(2.0)
+    );
+    drop(owner);
+    assert_eq!(
+        second.get_index(0),
+        original,
+        "independent output remains valid after owner release"
     );
 }

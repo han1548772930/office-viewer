@@ -34,6 +34,32 @@ async function clickShape(id, twice = false) {
   await page.mouse.click(point.x, point.y, { clickCount: twice ? 2 : 1 })
 }
 
+test('Draw tab commits a pen stroke, erases only the whole stroke, and restores it on undo', async () => {
+  await page.getByRole('tab', { name: '绘图', exact: true }).click()
+  const pen = page.getByRole('button', { name: '笔', exact: true })
+  await pen.click()
+  await expect(pen).toHaveAttribute('aria-pressed', 'true')
+  const canvas = page.getByRole('grid', { name: '工作表画布', exact: true })
+  const bounds = await canvas.boundingBox(), before = await state(), start = { x: bounds.x + 350, y: bounds.y + 290 }
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.down()
+  await page.mouse.move(start.x + 90, start.y + 45, { steps: 9 })
+  await page.mouse.up()
+  await page.waitForFunction(count => window.sheetDrawingFixture.state().history.undo === count + 1, before.history.undo)
+  const written = await state()
+  const stroke = written.model.sheets[0].shapes.find(shape => shape.source.kind === 'custom'
+    && shape.source.geometry.guides.some(guide => guide.name === 'OfficeStudioFreehand'))
+  assert.ok(stroke)
+  await page.getByRole('button', { name: '橡皮擦', exact: true }).click()
+  await page.mouse.click(start.x + 45, start.y + 22.5)
+  await page.waitForFunction(count => window.sheetDrawingFixture.state().history.undo === count + 2, before.history.undo)
+  assert.deepEqual((await state()).model.sheets[0].shapes.map(shape => shape.id), before.model.sheets[0].shapes.map(shape => shape.id))
+  await page.evaluate(() => window.sheetDrawingFixture.undo())
+  assert.ok((await state()).model.sheets[0].shapes.some(shape => shape.id === stroke.id))
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: '选择', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('double-clicking a different shape edits the hit owner and commits one history entry with undo/reopen', async () => {
   await clickShape('first'); const before = await state()
   await clickShape('second', true)

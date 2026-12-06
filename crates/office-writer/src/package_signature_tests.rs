@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Write};
 
 use office_io_common::opc_signature_parts;
+use office_io_common::opc_signature_signing::SignatureCreationOptions;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -105,5 +106,70 @@ fn selected_removal_cannot_remove_an_unrelated_part_or_exceed_output_budget() {
     assert!(
         SignaturePackage::read(&bytes, bytes.len(), 1_000_000).is_err(),
         "working budget includes retained input and decompressed parts"
+    );
+}
+
+#[test]
+fn timestamp_response_reopens_with_authenticated_xades_properties() {
+    const CERTIFICATE: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/tsa.der");
+    const RESPONSE: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/response.tsr");
+    const NONCE: [u8; 16] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0xe3, 0xeb, 0x68, 0xe2, 0x1d, 0x5f, 0x41, 0x1a,
+    ];
+    let cleaned = SignaturePackage::read(&input(), 4_000_000, 1_000_000)
+        .expect("fixture opens")
+        .remove(None)
+        .expect("fixture origin recovered");
+    let package =
+        SignaturePackage::read(&cleaned, 4_000_000, 1_000_000).expect("clean fixture opens");
+    let options: SignatureCreationOptions = serde_json::from_value(serde_json::json!({
+        "signingTime": "2026-12-06T09:46:50Z", "timestamped": true
+    }))
+    .expect("timestamped signing options");
+    let mut prepared = package
+        .prepare(CERTIFICATE, &options)
+        .expect("XAdES signing template");
+    prepared
+        .template
+        .as_mut()
+        .expect("retained template")
+        .timestamp_request(b"abc", &NONCE)
+        .expect("request must bind the active signature value");
+    let output = prepared
+        .finish_timestamped(RESPONSE, &NONCE)
+        .expect("timestamp response appends the XAdES unsigned property");
+    let reopened =
+        SignaturePackage::read(&output, 4_000_000, 1_000_000).expect("timestamped OPC reopens");
+    let plans = reopened
+        .inspect()
+        .expect("timestamped signature part is discoverable");
+    let signature = &plans[0];
+    assert!(
+        signature.report.integrity_valid && signature.report.coverage_complete,
+        "XAdES append must preserve all authenticated references"
+    );
+    assert!(
+        signature
+            .report
+            .references
+            .iter()
+            .any(|reference| reference.uri == "#idSignedProperties" && reference.digest_valid),
+        "the initial SignedInfo must authenticate the XAdES certificate and policy"
+    );
+    assert_eq!(
+        signature.timestamps.len(),
+        1,
+        "the reopened signature keeps the RFC 3161 token"
+    );
+    assert_eq!(
+        signature.signature_value, b"abc",
+        "adding timestamp evidence preserves SignatureValue exactly"
+    );
+    assert_eq!(
+        signature.signer_indexes.as_deref(),
+        Some([0].as_slice()),
+        "the signed XAdES digest restricts signer selection"
     );
 }

@@ -414,7 +414,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     // Only an actual matching HTML token authorizes using the complete internal model.
     if (cached && content.html && sheetClipboardIdFromHtml(content.html) === cached.id
       && (clipboardId === undefined || clipboardId === cached.id)) return cached
-    return content.html ? parseSheetClipboardHtml(content.html, clipboardId) ?? parseSheetClipboardText(content.text ?? '')
+    return content.html ? parseSheetClipboardHtml(content.html, clipboardId, context.region()) ?? parseSheetClipboardText(content.text ?? '')
       : parseSheetClipboardText(content.text ?? '')
   }
   function publishStudio(host: SheetClipboardHost, result: SheetClipboardPasteResult, task: number): void {

@@ -23,7 +23,9 @@ import { nativeFormulaHidden, nativeFormulaValueOnly } from '../features/sheet-p
 import type { NativeEditableRangeChange } from '../features/sheet-protection/native-editable-range-update.ts'
 import type { NativeSheetEditableRange } from '../domain/sheet-native-editable-ranges.ts'
 import type { NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
-import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from './workbook-native-protection-commands.ts'
+import { WORKBOOK_NATIVE_PROTECTION_COMMANDS, WORKBOOK_WINDOW_COMMANDS, type WorkbookWindowsInput } from './workbook-native-protection-commands.ts'
+import type { NativeWorkbookWindow } from '../domain/workbook-views.ts'
+import { workbookWindows } from '../features/sheet-protection/workbook-window-settings.ts'
 import { SHEET_GOAL_SEEK_COMMAND, bindSheetGoalSeekRuntime } from './sheet-goal-seek-commands.ts'
 import { SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND, bindSheetSolverRuntime } from './sheet-solver-commands.ts'
 import { readSheetSolverSettings } from '../features/sheet-workbench/sheet-solver-persistence.ts'
@@ -773,6 +775,15 @@ export class FWorkbook {
   getNativeProtection(): NativeWorkbookProtection | undefined {
     const model = this.model(); for (const sheet of model.sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
     return model.nativeProtection ? cloneModel(model.nativeProtection) : undefined
+  }
+  getNativeWorkbookWindows(): NativeWorkbookWindow[] {
+    const model = this.model()
+    for (const sheet of model.sheets) this.api.assertCanViewWorksheet(this.id, sheet.id)
+    return workbookWindows(model)
+  }
+  setNativeWorkbookWindows(windows: readonly NativeWorkbookWindow[]): boolean {
+    this.model()
+    return this.api.executeCommandSync<WorkbookWindowsInput, boolean>(WORKBOOK_WINDOW_COMMANDS.set, { unitId: this.id, windows })
   }
   protectStructure(password = ''): Promise<boolean> {
     this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.protect, withSheetProtectionPassword({ unitId: this.id }, password))

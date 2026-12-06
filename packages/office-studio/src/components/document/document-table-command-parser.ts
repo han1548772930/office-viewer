@@ -5,6 +5,7 @@ import { assertDocumentTableBorder, assertDocumentTableColor, assertDocumentTabl
 import type { DocumentTableCommand, DocumentTableCommandTarget, DocumentTableStylePatch } from '../../features/document/commands/table-command-types'
 import { assertDocumentTableStylePatch } from '../../features/document/commands/table-mutations'
 import { validateDocumentRunPatch } from '../../features/document/model/document-run-range'
+import { assertDocumentTablePositioning, copyDocumentTablePositioning } from '../../features/document/model/document-table-positioning'
 import type { RunPatch } from '../../features/document/model/document-model'
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -73,6 +74,11 @@ function stylePatch(value: unknown): DocumentTableStylePatch | undefined {
     if (!optionalNumber(value[property])) return undefined
     if (typeof value[property] === 'number') patch[property] = value[property]
   }
+  if (value.positioning === null) patch.positioning = null
+  else if (value.positioning !== undefined) {
+    try { assertDocumentTablePositioning(value.positioning); patch.positioning = copyDocumentTablePositioning(value.positioning) }
+    catch { return undefined }
+  }
   if (value.columnWidths !== undefined) {
     if (!Array.isArray(value.columnWidths) || value.columnWidths.some(width => typeof width !== 'number' || !Number.isFinite(width) || width <= 0)) return undefined
     patch.columnWidths = value.columnWidths.map(Number)
@@ -127,9 +133,14 @@ export function documentTableCommandFromRibbon(id: string, input?: unknown): Doc
   if (id === 'doc.command.table-move') {
     if (params.position !== undefined && params.position !== 'before' && params.position !== 'after' || params.targetBlockId !== undefined && typeof params.targetBlockId !== 'string'
       || ![params.targetOffset, params.deltaX, params.deltaY].every(optionalNumber)) return undefined
+    const point = params.pagePosition
+    if (point !== undefined && (!record(point) || typeof point.x !== 'number' || typeof point.y !== 'number'
+      || !Number.isFinite(point.x) || !Number.isFinite(point.y))) return undefined
+    const pagePosition = record(point) && typeof point.x === 'number' && typeof point.y === 'number' ? { x: point.x, y: point.y } : undefined
     return { ...target, id, ...(params.position === 'before' || params.position === 'after' ? { position: params.position } : {}),
       ...(typeof params.targetBlockId === 'string' ? { targetBlockId: params.targetBlockId } : {}), ...(typeof params.targetOffset === 'number' ? { targetOffset: params.targetOffset } : {}),
-      ...(typeof params.deltaX === 'number' ? { deltaX: params.deltaX } : {}), ...(typeof params.deltaY === 'number' ? { deltaY: params.deltaY } : {}) }
+      ...(typeof params.deltaX === 'number' ? { deltaX: params.deltaX } : {}), ...(typeof params.deltaY === 'number' ? { deltaY: params.deltaY } : {}),
+      ...(pagePosition ? { pagePosition } : {}) }
   }
   if (id === 'doc.command.table-resize-row') {
     if (!optionalNumber(params.height) || !optionalNumber(params.row) || params.heightRule !== undefined && params.heightRule !== 'auto' && params.heightRule !== 'atLeast' && params.heightRule !== 'exact'

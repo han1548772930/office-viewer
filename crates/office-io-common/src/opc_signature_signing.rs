@@ -15,6 +15,8 @@ use crate::opc_signature::{SignatureAlgorithm, XMLDSIG_NAMESPACE};
 use crate::opc_signature_certificate::{CertificateInfo, DigestAlgorithm};
 use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
+use crate::opc_signature_timestamp;
+use crate::opc_signature_xades;
 use crate::opc_signature_xml;
 use crate::opc_signature_xml::CanonicalContext;
 
@@ -29,6 +31,8 @@ pub struct SignatureCreationOptions {
     pub setup_id: String,
     #[serde(default)]
     pub signature_algorithm: Option<String>,
+    #[serde(default)]
+    pub timestamped: bool,
 }
 
 /// A parsed, retained template survives the asynchronous private-key operation.
@@ -279,6 +283,10 @@ pub fn prepare_template(
         ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
     let package = package_object(parts, &content, options, maximum)?;
     let office = office_object(options);
+    let xades = options
+        .timestamped
+        .then(|| opc_signature_xades::create_properties(signer, &options.signing_time, maximum))
+        .transpose()?;
     let mut signed_info = ds("SignedInfo");
     let mut canonicalization = ds("CanonicalizationMethod");
     canonicalization.set_attr("Algorithm", opc_signature_xml::C14N);
@@ -300,6 +308,14 @@ pub fn prepare_template(
         digest_nodes(&mut reference, &canonical(object, maximum)?);
         signed_info.push(reference);
     }
+    if let Some((_, canonical)) = &xades {
+        let mut reference = ds("Reference");
+        reference.set_attr("Type", opc_signature_xades::PROPERTIES_TYPE);
+        reference.set_attr("URI", opc_signature_xades::PROPERTIES_REFERENCE);
+        c14n_transform(&mut reference);
+        digest_nodes(&mut reference, canonical);
+        signed_info.push(reference);
+    }
     let bytes = canonical(&signed_info, maximum)?;
     let mut root = ds("Signature");
     root.set_attr("xmlns", XMLDSIG_NAMESPACE);
@@ -317,6 +333,9 @@ pub fn prepare_template(
     root.push(key_info);
     root.push(package);
     root.push(office);
+    if let Some((object, _)) = xades {
+        root.push(object);
+    }
     root.validate_fragment()?;
     if root.rendered_size() > maximum {
         return Err("SIGNATURE_MEMORY_LIMIT: XML signature exceeds its byte budget".into());
@@ -333,6 +352,38 @@ impl SignatureTemplate {
     /// Consume the one retained template. RSA/ECDSA XMLDSIG values have bounded
     /// binary lengths; their cryptographic validity is verified in the Worker.
     pub fn finish(mut self, value: &[u8], maximum: usize) -> Result<Vec<u8>, String> {
+        self.set_value(value)?;
+        self.render(maximum)
+    }
+
+    /// Bind a fresh TSA request to the retained Office SignatureValue.
+    pub fn timestamp_request(
+        &mut self,
+        value: &[u8],
+        nonce: &[u8; opc_signature_timestamp::TIMESTAMP_NONCE_BYTES],
+    ) -> Result<Vec<u8>, String> {
+        self.set_value(value)?;
+        opc_signature_timestamp::request(
+            &opc_signature_xades::canonical_signature_value(&self.root)?,
+            nonce,
+        )
+    }
+
+    /// Finish the template only after the nonce and SignatureValue match the response.
+    pub fn finish_timestamped(
+        mut self,
+        response: &[u8],
+        nonce: &[u8; opc_signature_timestamp::TIMESTAMP_NONCE_BYTES],
+        maximum: usize,
+    ) -> Result<Vec<u8>, String> {
+        let signature = opc_signature_xades::canonical_signature_value(&self.root)?;
+        let token =
+            opc_signature_timestamp::checked_response(response, &signature, nonce, maximum)?;
+        opc_signature_xades::attach_timestamp(&mut self.root, token)?;
+        self.render(maximum)
+    }
+
+    fn set_value(&mut self, value: &[u8]) -> Result<(), String> {
         if value.is_empty() || value.len() > 16 * 1024 {
             return Err("SIGNATURE_INVALID_INPUT: invalid SignatureValue size".into());
         }
@@ -357,6 +408,10 @@ impl SignatureTemplate {
             .position(|node| node.is(XMLDSIG_NAMESPACE, "SignatureValue"))
             .ok_or("SIGNATURE_INVALID_XML: template lacks SignatureValue")?;
         self.root.children[index].set_text(BASE64_STANDARD.encode(value));
+        Ok(())
+    }
+
+    fn render(self, maximum: usize) -> Result<Vec<u8>, String> {
         if self.root.rendered_size() > maximum {
             return Err(
                 "SIGNATURE_MEMORY_LIMIT: completed signature exceeds its byte budget".into(),

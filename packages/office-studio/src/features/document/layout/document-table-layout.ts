@@ -1,6 +1,7 @@
 import type { DocumentBlock, DocumentCodeConfig } from '../../../domain/model'
 import { tableForBlock } from '../model/document-model'
 import { documentTableHorizontalOffset } from '../model/document-table-style'
+import { assertDocumentTablePositioning } from '../model/document-table-positioning'
 import type { ParagraphListMarker } from '../model/document-lists'
 import type { DocumentLayout, DocumentPaginationProgress, DocumentTextLayoutDisplay, LayoutMeasurer, LayoutRect } from './document-layout-types'
 import type { DocumentSectionFlow } from './document-section-flow'
@@ -8,6 +9,8 @@ import { documentTableActiveKeep, documentTableSoftKeep, insertDocumentTablePage
   type DocumentTableMeasurement } from './document-table-measurement'
 import { documentTableContinuationOffset, documentTableReflowRows, documentTableSourceContinuation,
   type DocumentTableContinuation } from './document-table-reflow'
+import { documentFloatingTableObstacle, documentFloatingTableOrigin, documentFloatingTableTop,
+  type DocumentFloatingTablePlacement } from './document-floating-table'
 
 const EPSILON = 1e-6
 
@@ -17,8 +20,8 @@ function visiblePart(item: LayoutRect & { clip?: LayoutRect }): LayoutRect {
 
 /** Map one measured source strip to a physical page/column, retaining cell owners. */
 function appendSlice(measurement: DocumentTableMeasurement, start: number, end: number, flow: DocumentSectionFlow,
-  result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation): void {
-  const top = flow.cursor, dx = left, dy = top - start
+  result: DocumentLayout, left: number, repeatedHeader: boolean, sourceContinuation?: DocumentTableContinuation, positionedTop?: number): void {
+  const top = positionedTop ?? flow.cursor, dx = left, dy = top - start
   const band = { x: left, y: top, width: measurement.width, height: end - start }
   const location = { ...flow.location, page: flow.page.index }
   for (const cell of measurement.cells) {
@@ -71,7 +74,7 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
       ...(source.clip ? { clip: intersectTableRect(translateTableRect(source.clip, dx, dy), band) } : {}),
       continuedBefore: source.continuedBefore || from > source.y + EPSILON, continuedAfter: to < source.y + source.height - EPSILON })
   }
-  flow.consume(end - start)
+  if (positionedTop === undefined) flow.consume(end - start)
 }
 
 function atomicRoom(measurement: DocumentTableMeasurement, start: number): number {
@@ -110,13 +113,29 @@ function tableCut(measurement: DocumentTableMeasurement, start: number, room: nu
 export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, flow: DocumentSectionFlow,
   result: DocumentLayout, measurer: LayoutMeasurer, display?: DocumentTextLayoutDisplay, code?: DocumentCodeConfig,
   continuation?: DocumentTableContinuation): Generator<DocumentPaginationProgress, void> {
+  const checkpoint = !continuation && tableForBlock(block)?.style?.positioning ? flow.deferFloatingTable(block.id) : undefined
+  const placements: DocumentFloatingTablePlacement[] | undefined = checkpoint ? [] : undefined
+  try {
+    yield* appendDocumentTableFragments(block, markers, flow, result, measurer, display, code, continuation, placements)
+  } finally {
+    checkpoint?.restore()
+  }
+  if (placements) flow.publishFloatingTable(placements)
+}
+
+function* appendDocumentTableFragments(block: DocumentBlock, markers: Map<string, ParagraphListMarker>, flow: DocumentSectionFlow,
+  result: DocumentLayout, measurer: LayoutMeasurer, display: DocumentTextLayoutDisplay | undefined,
+  code: DocumentCodeConfig | undefined, continuation: DocumentTableContinuation | undefined,
+  placements: DocumentFloatingTablePlacement[] | undefined): Generator<DocumentPaginationProgress, void> {
   const table = tableForBlock(block)
   if (!table?.rows.length) return
+  const position = table.style?.positioning
+  if (position) assertDocumentTablePositioning(position)
   const offsetY = table.style?.offsetY ?? 0
   if (!Number.isFinite(offsetY)) throw new RangeError('表格纵向偏移必须是有限 CSS px')
   // Offset is retained in the model; a negative derived position is bounded by
   // this section column's top so it cannot paint into another physical page.
-  if (!continuation) flow.addSpace(Math.max(offsetY, flow.column.y - flow.cursor))
+  if (!continuation && !position) flow.addSpace(Math.max(offsetY, flow.column.y - flow.cursor))
   const reflowRows = documentTableReflowRows(block), firstRow = continuation?.row ?? 0
   let available = flow.column.width
   let maximum = flow.fullPageContentHeight
@@ -125,7 +144,7 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
   const sourceStart = () => activeContinuation ? documentTableContinuationOffset(block, reflowRows, measurement, activeContinuation) : 0
   // Before publishing the first fragment, remeasure if a continuous section
   // sends the beginning of the table to a column with different margins.
-  while (true) {
+  while (!position) {
     flow.ensureRoom(Math.min(measurement.rowHeights[firstRow]!, Math.max(1, atomicRoom(measurement, sourceStart()))))
     if (Math.abs(available - flow.column.width) <= EPSILON
       && (maximum === flow.fullPageContentHeight || Math.abs(maximum - flow.fullPageContentHeight) <= EPSILON)) break
@@ -147,10 +166,26 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
         available = flow.column.width; maximum = flow.fullPageContentHeight
         measurement = yield* measureDocumentTableSteps(block, available, markers, measurer, 0, maximum, display, code, activeContinuation)
         start = sourceStart()
+        if (start >= measurement.height - EPSILON) break
       }
     }
     const switchAt = measurement.height
-    let room = flow.column.y + flow.column.height - flow.cursor
+    const boundary = flow.column.y + flow.column.height
+    const fullRoom = flow.fullPageContentHeight
+    const atomic = atomicRoom(measurement, start)
+    const unsplit = measurement.indivisible.filter(interval => documentTableActiveKeep(interval, start) && interval.start <= start + EPSILON
+      && interval.end > start + EPSILON && interval.end - start <= fullRoom + EPSILON)
+    const required = unsplit.reduce((height, interval) => Math.max(height, interval.end - start), atomic)
+    const requiredFirst = Math.min(required, fullRoom)
+    const origin = position && documentFloatingTableOrigin(position, flow.page, flow.column, flow.cursor,
+      measurement.width, measurement.height - start, !!continuation || !!publishedFrame || start > EPSILON)
+    let top = origin?.y ?? flow.cursor
+    if (origin && position) {
+      if (flow.atFullColumnStart) top = Math.min(top, boundary - requiredFirst)
+      top = documentFloatingTableTop({ x: origin.x, y: top, width: measurement.width,
+        height: Math.min(measurement.height - start, Math.max(requiredFirst, boundary - top)) }, position, flow.tableWrapObstacles())
+    }
+    let room = boundary - top
     if (room <= EPSILON) { flow.nextColumn(); continued = true; continue }
     const futureReferences = measurement.lines.flatMap(line => {
       if (line.y + line.height <= start + EPSILON || line.y >= start + room - EPSILON) return []
@@ -166,23 +201,19 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
     // A continuous section may start in a short remainder of the current page.
     // Row indivisibility is bounded by the full destination page, so a fitting
     // row can move there instead of being treated as an oversized row.
-    const fullRoom = flow.fullPageContentHeight
     // Oversized headers or large objects keep their full source content. Skip
     // the derived repeat when it would leave no space for the next object.
-    const unsplit = measurement.indivisible.filter(interval => documentTableActiveKeep(interval, start) && interval.start <= start + EPSILON
-      && interval.end > start + EPSILON && interval.end - start <= fullRoom + EPSILON)
-    const required = Math.max(atomicRoom(measurement, start), ...unsplit.map(interval => interval.end - start))
     const repeat = continued && publishedFrame !== frameKey() && start >= header - EPSILON && header > EPSILON
       && header + required <= fullRoom + EPSILON && header < room - EPSILON
     let end = tableCut(measurement, start, Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0), flow.atFullColumnStart)
     // A kept paragraph in one cell can begin inside a peer cell's first line.
     // If even a fresh column cannot place that prefix, relax the paragraph
     // preference before invoking the exceptional oversized-object path.
-    if (end <= start + EPSILON && flow.atFullColumnStart) end = tableCut(measurement, start,
+    const atUsableStart = flow.atFullColumnStart && (!position || room >= requiredFirst - EPSILON)
+    if (end <= start + EPSILON && atUsableStart) end = tableCut(measurement, start,
       Math.min(room - (repeat ? header : 0), switchAt - start), fullRoom - (repeat ? header : 0), true, true)
     if (end <= start + EPSILON) {
-      const fresh = flow.atFullColumnStart
-      if (!fresh) { flow.nextColumn(); continued = true; continue }
+      if (!atUsableStart) { flow.nextColumn(); continued = true; continue }
       // A single glyph line larger than the physical page cannot be broken
       // without changing its text/size. Use the same one-time overflow rule
       // as ordinary paragraph layout, retaining the complete layout object.
@@ -196,15 +227,21 @@ export function* layoutDocumentTableSteps(block: DocumentBlock, markers: Map<str
         if (!documentTableSoftKeep(interval) && interval.end > start + EPSILON) end = Math.max(end, interval.end)
       }
       const previousFrame = frameKey()
-      flow.ensureRoom(end - start + (repeat ? header : 0))
+      if (!position) flow.ensureRoom(end - start + (repeat ? header : 0))
       if (frameKey() !== previousFrame) { continued = true; continue }
     }
-    const left = flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
+    const left = origin?.x ?? flow.column.x + documentTableHorizontalOffset(table, measurement.width, flow.column.width)
     // A header is published only after the body cut is known to make progress.
-    if (repeat) appendSlice(measurement, 0, header, flow, result, left, true)
+    if (repeat) appendSlice(measurement, 0, header, flow, result, left, true, undefined, position ? top : undefined)
     const sourceContinuation = start > EPSILON || activeContinuation
       ? documentTableSourceContinuation(block, measurement, start, activeContinuation) : undefined
-    appendSlice(measurement, start, end, flow, result, left, false, sourceContinuation)
+    appendSlice(measurement, start, end, flow, result, left, false, sourceContinuation, position ? top + (repeat ? header : 0) : undefined)
+    if (position) {
+      const height = end - start + (repeat ? header : 0)
+      const obstacle = documentFloatingTableObstacle({ x: left, y: top, width: measurement.width, height }, position)
+      flow.recordPositionedTable(obstacle, block.id, top + height, placements === undefined)
+      placements?.push({ ...flow.location, page: flow.page.index, tableId: block.id, obstacle, bottom: top + height })
+    }
     publishedFrame = frameKey()
     start = end
     if (start < measurement.height - EPSILON) {

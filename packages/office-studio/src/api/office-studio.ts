@@ -12,7 +12,7 @@ import { registerDocumentMailMergeCommands } from './document-mail-merge-command
 import { registerSheetNativeProtectionCommands } from './sheet-native-protection-commands.ts'
 import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
 import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
-import { registerWorkbookNativeProtectionCommands } from './workbook-native-protection-commands.ts'
+import { registerWorkbookNativeProtectionCommands, WORKBOOK_WINDOW_COMMANDS, workbookWindowsCommandInput } from './workbook-native-protection-commands.ts'
 import { registerSheetLegacyQueryCommands, type SheetLegacyQueryProvider } from './sheet-legacy-query-commands.ts'
 import { registerWorkbookExternalLinkCommands, workbookExternalLinkTaskRunning, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
 import { registerWorkbookExternalLinkRefresh } from './sheet-external-link-refresh.ts'
@@ -3088,8 +3088,8 @@ export class OfficeStudio {
       this.protectionPermissionProviders.delete(id)
       this.editor.history.clear(id)
       forgetStudioComputeDocument(this, id)
-      this.events.emit('WorkbookDisposed', { workbookId: id })
-      if (id === this._activeWorkbookId) {
+      this.publishObserverEvent('WorkbookDisposed', () => ({ workbookId: id }))
+      if (!this.isDisposed && id === this._activeWorkbookId) {
         const next = this.createWorkbook({}, false)
         this.activateWorkbook(next.id!)
       }
@@ -3116,8 +3116,8 @@ export class OfficeStudio {
       this.editor.history.clear(id)
       this.computeClient.forgetDocument(id)
       forgetStudioComputeDocument(this, id)
-      this.events.emit('DocDisposed', { unitId: id, documentId: id })
-      if (id === this._activeDocumentId) {
+      this.publishObserverEvent('DocDisposed', () => ({ unitId: id, documentId: id }))
+      if (!this.isDisposed && id === this._activeDocumentId) {
         const next = this.createDocument({}, false)
         this.activateDocument(next.id!)
       }
@@ -3150,9 +3150,11 @@ export class OfficeStudio {
     // Close the lifecycle gate before invoking plugin/user cleanup callbacks.
     // Retain model reads until editor tasks have cancelled their source owners.
     this.disposing = true
+    const workbookIds = [...this.workbooks.keys()]
+    const documentIds = [...this.documents.keys()]
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
     for (const cleanup of [disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients, disposeStudioSignatureClients, disposeOfficeSignatureTasks, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
-      disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
+      disposeSheetCellThreadEditor, disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
       cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))
     this.releaseDocumentWatermarkEditors()
@@ -3173,10 +3175,15 @@ export class OfficeStudio {
     this.formulaGraphs.clear()
     this.formulaTasks.clear(); this.formulaTasks.$dispose()
     if (this.ownsComputeClient) release(() => this.computeClient.dispose())
+    else {
+      for (const id of [...workbookIds, ...documentIds]) release(() => this.computeClient.forgetDocument(id))
+    }
+    release(() => disposeStudioAuxiliaryWorkers(this))
+    for (const id of workbookIds) this.publishObserverEvent('WorkbookDisposed', () => ({ workbookId: id }))
+    for (const id of documentIds) this.publishObserverEvent('DocDisposed', () => ({ unitId: id, documentId: id }))
     this.publishObserverEvent('LifeCycleChanged', () => ({ stage: 'disposed' }))
     this.events.clear()
     this.commands.clear()
-    disposeStudioAuxiliaryWorkers(this)
     this.commandAvailability.clear()
     this.asynchronousCommands.clear()
     this.workbenchUiOwners.clear()
@@ -5055,6 +5062,21 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    if (commandId === WORKBOOK_WINDOW_COMMANDS.set) {
+      const input = workbookWindowsCommandInput(params), unitId = input.unitId, model = this.getWorkbookModel(unitId)
+      if (!model) throw new Error(`Workbook not found: ${unitId}`)
+      const userId = this.currentUserId, revision = this.getWorkbookRevision(unitId)
+      const generation = this.editor.history.captureSavepoint(unitId).generation
+      const signature = workbookCommandParamsSignature(input)
+      return { unitId, assertCurrent: () => {
+        this.assertAlive()
+        if (this.currentUserId !== userId || this.getWorkbookModel(unitId) !== model || this.getWorkbookRevision(unitId) !== revision
+          || this.editor.history.captureSavepoint(unitId).generation !== generation
+          || workbookCommandParamsSignature(workbookWindowsCommandInput(params)) !== signature) {
+          throw new Error('窗口命令执行前工作簿、历史、用户或参数已改变。')
+        }
+      } }
+    }
     if (commandPreparesWorkbook(commandId)) {
       const initial = pivotCommandParts(params), signature = workbookCommandParamsSignature(initial.dto),
         unitId = commandUnitId(params) ?? this._activeWorkbookId, source = this.getWorkbookModel(unitId),

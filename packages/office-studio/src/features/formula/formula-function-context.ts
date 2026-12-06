@@ -47,7 +47,9 @@ export function formulaInteger(context: FormulaFunctionContext, index: number, f
 }
 export function formulaFinite(value: number): FormulaValue { return Number.isFinite(value) ? value : formulaError('#NUM!') }
 export function formulaNumericValues(context: FormulaFunctionContext, index: number, includeLogical = false, ignoreErrors = false): number[] {
-  const matrix = context.matrix(index), array = matrix.referenced || matrix.rows * matrix.columns > 1, result: number[] = []
+  const matrix = context.matrix(index)
+  const array = matrix.referenced || matrix.calculatedArray || matrix.rows * matrix.columns > 1
+  const result: number[] = []
   for (const value of context.entries(index)) {
     if (isFormulaError(value)) { if (ignoreErrors) continue; failFormula(value.code) }
     if (value === null) continue

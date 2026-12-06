@@ -292,23 +292,95 @@ fn compound_writer_rejects_empty_nested_unknown_join_and_missing_interval_operan
 fn fixed_text_wildcards_retain_star_question_and_literal_tilde_in_native_custom_filters() {
     let mut sheet = source();
     sheet["autoFilter"]["columns"]["1"] = json!({ "kind": "condition", "operator": "equals", "value": "A*B?~", "caseSensitive": false });
-    let bytes = export(sheet); let reopened = parsed(&bytes);
+    let bytes = export(sheet);
+    let reopened = parsed(&bytes);
     let sheet = &reopened["payload"]["data"]["sheets"][0];
-    assert_eq!(sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"], "A*B?~~");
-    let edited = rewrite(&bytes, |xml| xml.replace("val=\"A*B?~~\"", "val=\"C*D?~~\""));
+    assert_eq!(
+        sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"],
+        "A*B?~~"
+    );
+    let edited = rewrite(&bytes, |xml| {
+        xml.replace("val=\"A*B?~~\"", "val=\"C*D?~~\"")
+    });
     let reopened = parsed(&edited);
-    assert_eq!(reopened["payload"]["data"]["sheets"][0]["autoFilter"]["columns"]["1"]["value"], "C*D?~");
+    assert_eq!(
+        reopened["payload"]["data"]["sheets"][0]["autoFilter"]["columns"]["1"]["value"],
+        "C*D?~~"
+    );
 }
 
 #[test]
-fn native_escaped_literal_wildcards_keep_source_and_visibility_without_becoming_a_match_all_predicate() {
+fn native_escaped_literal_wildcards_become_editable_conditions_and_preserve_visibility() {
     let mut sheet = source();
     sheet["autoFilter"]["columns"]["1"] = json!({ "kind": "condition", "operator": "equals", "value": "A*B", "caseSensitive": false });
-    let edited = rewrite(&export(sheet), |xml| xml.replace("val=\"A*B\"", "val=\"A~*B\""));
-    let reopened = parsed(&edited); let sheet = &reopened["payload"]["data"]["sheets"][0];
-    assert!(sheet.get("autoFilter").is_none());
-    assert_eq!(sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"], "A~*B");
-    assert_eq!(sheet["hiddenRows"], json!([2, 3, 5]));
+    let edited = rewrite(&export(sheet), |xml| {
+        xml.replace("val=\"A*B\"", "val=\"A~*B\"")
+    });
+    let reopened = parsed(&edited);
+    let sheet = &reopened["payload"]["data"]["sheets"][0];
+    assert_eq!(
+        sheet["autoFilter"]["columns"]["1"],
+        json!({ "kind": "condition", "operator": "equals", "value": "A~*B" })
+    );
+    assert_eq!(
+        sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"],
+        "A~*B"
+    );
+    assert_eq!(sheet["autoFilter"]["filteredRows"], json!([2, 3, 5]));
+}
+
+#[test]
+fn negated_edges_keep_literal_wildcards_in_both_native_and_typed_filters() {
+    for (operator, pattern, native, external_native, external_pattern) in [
+        ("doesNotBeginWith", "开头~*", "开头~**", "前缀~?*", "前缀~?"),
+        ("doesNotEndWith", "~?", "*~?", "*~~~*", "~~~*"),
+    ] {
+        let mut sheet = source();
+        let criterion = json!({ "kind": "condition", "operator": operator, "value": pattern, "caseSensitive": false });
+        sheet["autoFilter"]["columns"]["1"] = criterion.clone();
+        let bytes = export(sheet);
+        let reopened = parsed(&bytes);
+        let sheet = &reopened["payload"]["data"]["sheets"][0];
+        assert_eq!(sheet["autoFilter"]["columns"]["1"], criterion);
+        assert_eq!(
+            sheet["sourceAutoFilter"]["children"][0]["children"][0]["children"][0]["attributes"]["val"],
+            native
+        );
+        let edited = rewrite(&bytes, |xml| {
+            xml.replace(
+                &format!("val=\"{native}\""),
+                &format!("val=\"{external_native}\""),
+            )
+        });
+        let reopened = parsed(&edited);
+        assert_eq!(
+            reopened["payload"]["data"]["sheets"][0]["autoFilter"]["columns"]["1"],
+            json!({ "kind": "condition", "operator": operator, "value": external_pattern })
+        );
+    }
+}
+
+#[test]
+fn older_project_filter_snapshots_preserve_literals_when_opened_with_office_escapes() {
+    let mut snapshot = json!({
+        "range": { "startRow": 0, "startCol": 0, "endRow": 10, "endCol": 1 },
+        "columns": {
+            "0": { "kind": "condition", "operator": "equals", "value": "~*~?" },
+            "1": { "kind": "tableCondition", "filterInfo": { "conditionType": "string", "compareType": "startsWith", "expectedValue": "~*" }}
+        }, "filteredRows": [2],
+    });
+    let decode = |snapshot: &Value| {
+        serde_json::to_value(
+            crate::sheet_filter_import::read_saved_table_filter(&snapshot.to_string()).unwrap(),
+        )
+        .unwrap()
+    };
+    let legacy = decode(&snapshot);
+    assert_eq!(legacy["columns"]["0"]["value"], "~~*~~?");
+    assert_eq!(legacy["columns"]["1"]["filterInfo"]["expectedValue"], "~~*");
+    assert_eq!(legacy["filteredRows"], json!([2]));
+    snapshot["wildcardEscapes"] = json!(true);
+    assert_eq!(decode(&snapshot)["columns"], snapshot["columns"]);
 }
 
 #[test]

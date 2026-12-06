@@ -108,6 +108,7 @@ function* appendDocumentBlockRangeSteps(blocks: DocumentBlock[], flow: DocumentS
     if (block.type === 'pageBreak') { const before = sourceBreak('before'); flow.pageBreak(); finishBreak(before); continue }
     if (block.type === 'columnBreak') { const before = sourceBreak('before'); flow.nextColumn(true); finishBreak(before); continue }
     if (block.type === 'sectionBreak') {
+      flow.finishPositionedTables()
       const type = block.sectionBreak?.type ?? 'nextPage'
       if (options.balanceColumns !== false && type === 'continuous' && !flow.continuousSectionBlockedByFootnotes(block.id) && flow.columnsChange(block.id)) {
         balanceDocumentSection(result, flow, blocks.slice(0, index), (request, trial) => {

@@ -33,6 +33,8 @@ import { captureSheetScreenshot } from '../../features/sheet-print/sheet-print-s
 import { normalizeSheetPrintRange } from '../../features/sheet-print/sheet-print-model.ts'
 import { prepareSheetPrintShape } from '../../features/sheet-print/sheet-print-shapes.ts'
 import { useSheetShapeCanvas } from './use-sheet-shape-canvas.ts'
+import { useSheetFreehandCanvas } from './use-sheet-freehand-canvas.ts'
+import { isFreehandGeometry, type FreehandStyle, type FreehandTool } from '../../features/drawing-groups/freehand-stroke.ts'
 import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office-ole-attachment'
 import { officeOleCanvasCommands } from '../../features/attachments/office-ole-canvas'
 import { useSheetShapeHandles } from './use-sheet-shape-handles.ts'
@@ -113,7 +115,7 @@ import { SHEET_IMAGE_CROP_PRESETS } from '../../features/sheet-images/sheet-imag
 import { SHEET_IMAGE_ALIGN_OPERATIONS, SHEET_IMAGE_ALIGN_PRESETS } from '../../features/sheet-images/sheet-image-selection.ts'
 import type { SheetDrawingAffineGeometry, SheetDrawingLeafRef, SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import { drawingPaintOrder, DRAWING_ALIGN_MENU, DRAWING_ARRANGE_MENU, DRAWING_GROUP_MENU, SHEET_DRAWING_GROUP_COMMAND_IDS, type SheetDrawingScene } from '../../features/drawing-groups/index.ts'
-import { sheetDrawingGeometryRange } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
+import { pickSheetDrawing, sheetDrawingGeometryRange } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
 import { useSheetDrawingCanvas } from './use-sheet-drawing-canvas.ts'
 import type { SheetDrawingCommandInput } from '../../api/sheet-drawing-commands.ts'
 import SheetValidationCellControl from './SheetValidationCellControl.vue'
@@ -144,11 +146,14 @@ interface SparklineCanvasProps {
   sparklinePermissionGeneration?: number
 }
 
-const props = defineProps<SparklineCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
+type FreehandCanvasProps = { freehandTool?: FreehandTool; freehandStyles?: Record<FreehandStyle['tool'], FreehandStyle> }
+const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'viewport-headers', headers: { width: number; height: number }): void
   (event: 'chart-page-fit', fit: { zoomRatio: number }): void
   (event: 'formula-reference', owner: string, range: GridRange): void
+  (event: 'freehand-finish', result: NonNullable<ReturnType<ReturnType<typeof useSheetFreehandCanvas>['finish']>>): void
+  (event: 'freehand-exit'): void
   (event: 'select-cell', key: string, pointer: PointerEvent): void
   (event: 'extend-selection', key: string): void
   (event: 'selection-end', value: { canceled: boolean; ranges: GridRange[]; key: string }): void
@@ -462,7 +467,10 @@ const objectScene = computed(() => {
 const scene = computed(() => {
   const base = objectScene.value
   const result = { ...base, commands: [...base.commands] }
-  result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
+  if (props.freehandTool === undefined || props.freehandTool === 'select') {
+    result.commands.push(...drawingCanvas.commands.value, ...shapeHandles.commands.value, ...smartArtCanvas.commands.value)
+  }
+  result.commands.push(...freehandCanvas.commands.value)
   result.commands.push(...sheetFreezeGuideCommands(geometry.value, viewport.value, {
     normal: canvasThemeColors.value?.['gray.300'] ?? token.value.colorTextQuaternary,
     hover: token.value.colorPrimaryHover, active: token.value.colorPrimary,
@@ -832,6 +840,7 @@ const fillHandleStyle = computed(() => editLayout.value ? {
 const composing = ref(false)
 const drawingOrder = computed(() => props.drawingScene ? drawingPaintOrder(props.drawingScene) : undefined)
 function drawingVisible(ref: SheetDrawingLeafRef, frame: SheetDrawingAffineGeometry): boolean {
+  if (ref.kind === 'shape' && freehandCanvas.erased.value?.has(ref.id)) return false
   if (props.drawingScene && effectiveSheetDrawingProperties(props.drawingScene, ref).visible === false) return false
   if (ref.kind === 'shape' && props.sheet.shapes?.find(shape => shape.id === ref.id)?.visible === false) return false
   return canViewWorksheetProtection(props.sheet, props.currentUserId ?? 'local-user')
@@ -893,6 +902,34 @@ const shapeCanvas = useSheetShapeCanvas({ shapes: () => props.sheet.shapes ?? []
   computeFactory: () => props.computeClientFactory,
   preview: () => drawingCanvas.previewGeometry.value, contentPreview: id => smartArtCanvas.contentPreview(id) ?? shapeHandles.preview(id), visible: drawingVisible, render: queueRender,
   oleFiles: () => props.oleFiles ?? {} })
+function freehandOwner(): string | undefined {
+  const userId = props.currentUserId ?? 'local-user'
+  if (!active || disposed || !props.freehandTool || props.freehandTool === 'select' || props.readOnly
+    || props.editingKey || composing.value || chartPage.value || props.formatPainter || props.imageInteractionBlocked
+    || nativeSheetRestriction(props.sheet.nativeProtection ?? undefined, 'objects')
+    || !canViewWorksheetProtection(props.sheet, userId) || !canEditWorksheetProtection(props.sheet, userId)) return undefined
+  const view = viewport.value, current = geometry.value
+  const style = props.freehandTool === 'eraser' ? undefined : props.freehandStyles?.[props.freehandTool]
+  return JSON.stringify([props.workbookId, props.sheet.id, props.workbookRevision, props.workbookHistoryGeneration, userId,
+    props.freehandTool, style?.color, style?.width, view.width, view.height, view.zoom, view.scrollLeft, view.scrollTop,
+    current.sheetOriginX, current.sheetOriginY, current.frozenWidth, current.frozenHeight])
+}
+const freehandShapes = computed(() => new Set((props.sheet.shapes ?? []).filter(shape => isFreehandGeometry(shape.source)).map(shape => shape.id)))
+const freehandCanvas = useSheetFreehandCanvas({
+  tool: () => props.freehandTool ?? 'select', style: tool => props.freehandStyles?.[tool],
+  geometry: () => geometry.value, viewport: () => viewport.value, point: event => point(event), currentOwner: freehandOwner,
+  pick: (position, erased) => {
+    const scene = props.drawingScene
+    if (!scene || !freehandShapes.value.size) return undefined
+    const userId = props.currentUserId ?? 'local-user'
+    const hit = pickSheetDrawing(scene, geometry.value, viewport.value, position, { visible: (ref, frame) =>
+      ref.kind === 'shape' && freehandShapes.value.has(ref.id) && !erased.has(ref.id) && drawingVisible(ref, frame)
+      && canEditProtectedRanges(props.sheet, [sheetDrawingGeometryRange(geometry.value, frame)], userId),
+    hit: (ref, world) => shapeCanvas.hit(ref, world) })
+    return hit?.leaf.id
+  },
+  render: queueRender,
+})
 const imageCanvas = useSheetImageCanvas({
   visible: id => !props.drawingScene || effectiveSheetDrawingProperties(props.drawingScene, { kind: 'image', id }).visible !== false,
   geometry: () => geometry.value, viewport: () => viewport.value, sheet: () => props.sheet,
@@ -1879,6 +1916,15 @@ function onPointerDown(event: PointerEvent) {
   if ((event.target as HTMLElement).closest('input, textarea')) return
   closeSlicerLevel()
   const position = point(event)
+  if (event.button === 0 && props.freehandTool && props.freehandTool !== 'select') {
+    if (freehandCanvas.begin(event)) {
+      event.preventDefault(); event.stopPropagation()
+      root.value?.focus({ preventScroll: true })
+      gesturePointerId = event.pointerId
+      root.value?.setPointerCapture(event.pointerId)
+    }
+    return
+  }
   if (event.button === 0 && props.formulaReferencePick) {
     const start = formulaReferenceHitAt(position)
     if (start && root.value) {
@@ -2011,6 +2057,14 @@ function extendPointerSelection(key: string): void {
 function onPointerMove(event: PointerEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!active || disposed || gesturePointerId !== undefined && gesturePointerId !== event.pointerId) return
+  if (props.freehandTool && props.freehandTool !== 'select') {
+    if (freehandCanvas.inProgress()) {
+      if (!freehandCanvas.current()) clearPointerGesture()
+      else freehandCanvas.sample(event)
+    }
+    if (root.value) root.value.style.cursor = 'crosshair'
+    return
+  }
   if (gesturePointerId !== undefined) clearValidationHover()
   const axisDrag = resizeDrag.value ?? freezeDrag.value
   if (axisDrag) {
@@ -2092,6 +2146,12 @@ function onPointerUp(event: PointerEvent) {
   // Child editors and Ant controls may release their own capture while the root
   // still owns the active fill. A bubbled child loss cannot end that gesture.
   if (event.type === 'lostpointercapture' && event.target !== root.value) return
+  if (freehandCanvas.inProgress() && gesturePointerId === event.pointerId) {
+    const result = freehandCanvas.finish(event)
+    clearPointerGesture()
+    if (result) emit('freehand-finish', result)
+    return
+  }
   if (formulaReferencePress && gesturePointerId === event.pointerId) {
     const owner = formulaReferencePress.owner
     if (event.type === 'pointerup') updateFormulaReferenceDrag(point(event))
@@ -2256,6 +2316,7 @@ function clearPointerGesture() {
   slicerPress = undefined
   slicerLevelPress = undefined
   cancelSlicerAntScroll()
+  freehandCanvas.cancel()
   shapeHandles.cancel()
   smartArtCanvas.cancel()
   drawingCanvas.cancel()
@@ -2274,6 +2335,7 @@ function clearPointerGesture() {
 }
 function onDoubleClick(event: MouseEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
+  if (props.freehandTool && props.freehandTool !== 'select') { event.preventDefault(); return }
   if (props.readOnly) { event.preventDefault(); return }
   if (richTextEditorScene.value && props.editingKey && !composing.value) {
     const position = point(event), scene = richTextEditorScene.value, clip = scene.clip
@@ -2554,6 +2616,12 @@ function clampOffset(value: number, max: number): number { return Math.min(max, 
 function onKeydown(event: KeyboardEvent) {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (!active || disposed || event.defaultPrevented) return
+  if (props.freehandTool && props.freehandTool !== 'select' && event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault(); event.stopPropagation()
+    clearPointerGesture()
+    emit('freehand-exit')
+    return
+  }
   if (chartPage.value && event.target === root.value && !props.selectedDrawingRefs?.length
     && !(event.ctrlKey || event.metaKey) && event.key !== 'Escape') {
     event.preventDefault(); event.stopPropagation(); return
@@ -2818,6 +2886,9 @@ watch([() => props.editingKey, () => props.editSessionId], ([key]) => {
   editorCaretAffinity.value = 'downstream'; editorAffinityOffset = undefined
   if (richTextPress) clearPointerGesture()
   if (key) ensureVisible(key)
+}, { flush: 'sync' })
+watch(freehandOwner, () => {
+  if (freehandCanvas.inProgress() && !freehandCanvas.current()) clearPointerGesture()
 }, { flush: 'sync' })
 watch(() => props.editValue, draft => {
   if (props.editingKey && /[\r\n]/u.test(draft)) retainedMultiline.value = true

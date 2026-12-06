@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
+import { createParagraph, createTable, runText } from '../src/features/document/model/document-model.ts'
+import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { applyDocumentSectionSetupPatch, documentEffectiveSectionSetup } from '../src/features/document/services/document-settings.ts'
 import { applySectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
 import { caretRect, documentStoryLayoutLines, hitTestDocument, layoutDocument, PAGE_GAP, PAGE_INSET } from '../src/features/document/layout/document-layout.ts'
@@ -46,6 +47,32 @@ test('explicit column and page boundaries have distinct effects in a multi-colum
   assert.deepEqual(layout.lines.map(line => [line.page, line.column]), [[0, 0], [0, 1], [1, 0], [2, 0]])
   assert.equal(layout.pages[0].sections[0].hasExplicitColumnBreak, true)
   assert.equal(layout.pages[2].pageNumber, 3)
+})
+
+test('the editor inserts a break with the current section geometry and continues its numbering', () => {
+  const current = section('nextPage', { marginLeft: 35, columnCount: 2, columnGap: 12, pageNumberStart: 7 })
+  const source = paragraph('BeforeAfter'), model = documentWith([paragraph('First'), current, source])
+  const focus = { blockId: source.id, offset: 6 }
+  const result = executeDocumentCommand(model, { anchor: focus, focus }, { id: 'doc.command.insert-section-break', type: 'nextPage' })
+  const inserted = model.blocks[3]
+  assert.equal(inserted.type, 'sectionBreak')
+  assert.equal(runText(model.blocks[2].runs), 'Before')
+  assert.equal(runText(model.blocks[4].runs), 'After')
+  assert.equal(result.focus.blockId, model.blocks[4].id)
+  assert.equal(result.focus.offset, 0)
+  const setup = documentEffectiveSectionSetup(model, inserted.id)
+  assert.equal(setup.page.marginLeft, 35)
+  assert.equal(setup.columnCount, 2)
+  assert.equal(setup.pageNumberStart, undefined)
+  assert.equal(layoutDocument(model, measurer).pages.at(-1).pageNumber, 8)
+})
+
+test('a nested section insertion rejects without splitting the nested paragraph', () => {
+  const child = paragraph('Nested'), quote = { ...paragraph(''), type: 'quote', children: [child], runs: [] }
+  const model = documentWith([quote, paragraph('Body')]), original = copy(model)
+  const focus = { blockId: child.id, offset: 2 }
+  assert.throws(() => executeDocumentCommand(model, { anchor: focus, focus }, { id: 'doc.command.insert-section-break', type: 'nextPage' }), /顶层正文/)
+  assert.deepEqual(model, original)
 })
 
 test('NEXT_COLUMN shares a compatible page, retains the section top and skips preceding columns', () => {

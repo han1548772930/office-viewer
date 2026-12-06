@@ -6,12 +6,16 @@ import type { OfficeCertificateMaterial, OfficeCertificateVerificationAlgorithm,
 import { OfficeSignatureError } from './office-signature-types.ts'
 import { signatureMaterialBytes } from './office-signature-material.ts'
 import { certificateAuthorityMatches, certificateCanSignNow, certificateConstraintErrors, certificateDocumentPurposes, OFFICE_DOCUMENT_KEY_PURPOSES } from './office-certificate-policy.ts'
+import type { OfficeRevocationCheck, OfficeRevocationResult } from './office-signature-revocation.ts'
+import type { OfficeTimestampResult } from './office-signature-timestamp.ts'
 
 export interface LocatedOfficeCertificate { material: OfficeCertificateMaterial; bytes: Uint8Array }
 const curves: Record<string, { name: string; bytes: number }> = {
   '1.2.840.10045.3.1.7': { name: 'P-256', bytes: 32 }, '1.3.132.0.34': { name: 'P-384', bytes: 48 }, '1.3.132.0.35': { name: 'P-521', bytes: 66 },
 }
-const sameBytes = (left: Uint8Array, right: Uint8Array) => left.length === right.length && left.every((value, index) => value === right[index])
+export const sameMaterialBytes = (left: Uint8Array, right: Uint8Array) => left.length === right.length && left.every((value, index) => value === right[index])
+export const ecdsaCoordinateBytes = (certificate: LocatedOfficeCertificate) =>
+  curves[certificate.material.info.namedCurve ?? '']?.bytes
 
 function keyAlgorithm(certificate: LocatedOfficeCertificate, algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm): RsaHashedImportParams | EcKeyImportParams {
   const info = certificate.material.info
@@ -36,12 +40,12 @@ export async function verifyOfficeSignatureValue(crypto: SubtleCrypto, certifica
   const key = await crypto.importKey('spki', signatureMaterialBytes(certificate.bytes, certificate.material.publicKey), keyAlgorithm(certificate, algorithm), false, ['verify'])
   return crypto.verify(operationAlgorithm(algorithm), key, value, data)
 }
-async function verifyCertificate(crypto: SubtleCrypto, child: LocatedOfficeCertificate, parent: LocatedOfficeCertificate): Promise<boolean> {
+export async function verifyCertificate(crypto: SubtleCrypto, child: LocatedOfficeCertificate, parent: LocatedOfficeCertificate): Promise<boolean> {
   const algorithm = child.material.info.verificationAlgorithm
   if (!algorithm) throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '无法校验此证书的颁发者签名算法。')
   let signature = child.material.certificateSignature
   if (algorithm.name === 'ECDSA') {
-    const coordinate = parent.material.info.namedCurve && curves[parent.material.info.namedCurve]?.bytes
+    const coordinate = ecdsaCoordinateBytes(parent)
     const normalized = child.material.ecdsaSignatures.find(item => item.coordinateBytes === coordinate)
     if (!normalized) throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '证书的 ECDSA 签名编码与颁发者曲线不匹配。')
     signature = normalized.bytes
@@ -49,29 +53,55 @@ async function verifyCertificate(crypto: SubtleCrypto, child: LocatedOfficeCerti
   return verifyOfficeSignatureValue(crypto, parent, algorithm, signatureMaterialBytes(child.bytes, signature),
     signatureMaterialBytes(child.bytes, child.material.signedCertificate))
 }
-interface ChainResult { trust: OfficeSignatureVerification['trust']; valid: boolean; errors: string[] }
-async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCertificate,
-  certificates: LocatedOfficeCertificate[], roots: LocatedOfficeCertificate[], now: number): Promise<ChainResult> {
+interface ChainResult {
+  trust: OfficeSignatureVerification['trust']
+  valid: boolean
+  errors: string[]
+  revocation?: OfficeRevocationResult
+}
+function chainRank(result: ChainResult): number {
+  if (result.trust === 'trusted' && result.revocation?.status === 'good') return 5
+  if (result.revocation?.status === 'revoked') return 4
+  if (result.trust === 'trusted') return 3
+  if (result.valid) return 2
+  return result.trust === 'invalid' ? 1 : 0
+}
+export async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCertificate,
+  certificates: LocatedOfficeCertificate[], roots: LocatedOfficeCertificate[], now: number, purposes: ReadonlySet<string> | null = OFFICE_DOCUMENT_KEY_PURPOSES,
+  checkRevocation?: OfficeRevocationCheck): Promise<ChainResult> {
   const rootFingerprints = new Set(roots.map(root => root.material.info.fingerprintSha256))
-  const all = [...certificates, ...roots]
+  const all = [...new Map([...certificates, ...roots].map(certificate => [certificate.material.info.fingerprintSha256, certificate])).values()]
+  let attempts = 0
   const check = (certificate: LocatedOfficeCertificate, leaf: boolean): string[] => {
     const info = certificate.material.info, errors: string[] = []
     if (now < info.notBefore || now > info.notAfter) errors.push('SIGNATURE_CERTIFICATE_TIME_INVALID: 证书在检查时间尚未生效或已经过期。')
-    if (leaf && !info.digitalSignatureAllowed) errors.push('SIGNATURE_CERTIFICATE_KEY_USAGE: 证书用途不允许文档签名。')
+    if (leaf && (purposes === null ? info.crlSigningAllowed !== true : !info.digitalSignatureAllowed)) {
+      errors.push('SIGNATURE_CERTIFICATE_KEY_USAGE: 证书用途不允许该签名。')
+    }
     errors.push(...certificateConstraintErrors(info))
     return errors
   }
-  const walk = async (current: LocatedOfficeCertificate, seen: Set<string>, caBelow: number, leaf: boolean, purposes: ReadonlySet<string>): Promise<ChainResult> => {
+  const walk = async (current: LocatedOfficeCertificate, path: LocatedOfficeCertificate[], caBelow: number, allowed: ReadonlySet<string> | null): Promise<ChainResult> => {
+    const leaf = path.length === 0
     const info = current.material.info, errors = check(current, leaf)
-    const allowedPurposes = certificateDocumentPurposes(info, purposes)
-    if (!allowedPurposes.size) errors.push('SIGNATURE_CERTIFICATE_EXTENDED_KEY_USAGE: 证书链用途不允许文档签名。')
+    const allowedPurposes = allowed && certificateDocumentPurposes(info, allowed)
+    if (allowedPurposes?.size === 0) errors.push('SIGNATURE_CERTIFICATE_EXTENDED_KEY_USAGE: 证书链用途不允许该签名。')
     if (errors.length) return { trust: errors.some(error => error.startsWith('SIGNATURE_UNSUPPORTED_')) ? 'unsupported' : 'invalid', valid: false, errors }
-    if (rootFingerprints.has(info.fingerprintSha256)) return { trust: 'trusted', valid: true, errors: [] }
-    if (seen.has(info.fingerprintSha256) || seen.size >= 32) return { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_CHAIN_CYCLE: 证书链循环或过长。'] }
-    const nextSeen = new Set(seen); nextSeen.add(info.fingerprintSha256)
+    if (path.length >= 32 || path.some(item => item.material.info.fingerprintSha256 === info.fingerprintSha256)) {
+      return { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_CHAIN_CYCLE: 证书链循环或过长。'] }
+    }
+    const nextPath = [...path, current]
+    if (rootFingerprints.has(info.fingerprintSha256)) {
+      const revocation = await checkRevocation?.(nextPath, now)
+      return { trust: revocation?.status === 'revoked' ? 'invalid' : 'trusted', valid: revocation?.status !== 'revoked', errors: [], revocation }
+    }
     const issuer = signatureMaterialBytes(current.bytes, current.material.issuerName)
     const subject = signatureMaterialBytes(current.bytes, current.material.subjectName)
-    if (sameBytes(issuer, subject)) {
+    const selfIssued = sameMaterialBytes(issuer, subject)
+    const parents = all.filter(parent => parent.material.info.fingerprintSha256 !== info.fingerprintSha256
+      && sameMaterialBytes(issuer, signatureMaterialBytes(parent.bytes, parent.material.subjectName))
+      && certificateAuthorityMatches(info, parent.material.info))
+    if (!parents.length && selfIssued) {
       try {
         const valid = await verifyCertificate(crypto, current, current)
         return { trust: valid ? 'untrusted' : 'invalid', valid, errors: valid
@@ -80,16 +110,20 @@ async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCerti
         return { trust: 'unsupported', valid: false, errors: [error instanceof Error ? error.message : String(error)] }
       }
     }
-    const parents = all.filter(parent => sameBytes(issuer, signatureMaterialBytes(parent.bytes, parent.material.subjectName))
-      && certificateAuthorityMatches(info, parent.material.info))
     if (!parents.length) return { trust: 'untrusted', valid: true, errors: ['SIGNATURE_UNTRUSTED_CERTIFICATE: 缺少可信颁发者或中间证书。'] }
     let fallback: ChainResult | undefined
     for (const parent of parents) {
+      if (path.some(item => item.material.info.fingerprintSha256 === parent.material.info.fingerprintSha256)) continue
+      if (++attempts > 1024) {
+        return fallback && chainRank(fallback) >= 3 ? fallback : {
+          trust: 'unsupported', valid: false, errors: ['SIGNATURE_UNSUPPORTED_CERTIFICATE_PATH: 证书路径候选超过检查预算。'],
+        }
+      }
       const parentInfo = parent.material.info, trustedAnchor = rootFingerprints.has(parentInfo.fingerprintSha256)
       if (!trustedAnchor && (!parentInfo.isCa || !parentInfo.certificateSigningAllowed)) {
         fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_KEY_USAGE: 颁发者证书不允许签署证书。'] }; continue
       }
-      const below = caBelow + (!leaf && info.isCa && !sameBytes(issuer, subject) ? 1 : 0)
+      const below = caBelow + (!leaf && info.isCa && !selfIssued ? 1 : 0)
       if (parentInfo.pathLengthConstraint !== null && below > parentInfo.pathLengthConstraint) {
         fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_PATH_LENGTH: 证书链超过颁发者允许的层数。'] }; continue
       }
@@ -97,39 +131,42 @@ async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCerti
         if (!await verifyCertificate(crypto, current, parent)) {
           fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_SIGNATURE_INVALID: 颁发者签名不匹配。'] }; continue
         }
-        const result = await walk(parent, nextSeen, below, false, allowedPurposes)
-        if (result.trust === 'trusted') return result
-        if (!fallback || result.valid) fallback = result
+        const result = await walk(parent, nextPath, below, allowedPurposes)
+        if (result.trust === 'trusted' && (!checkRevocation || result.revocation?.status === 'good')) return result
+        if (!fallback || chainRank(result) > chainRank(fallback)) fallback = result
       } catch (error) {
         fallback ??= { trust: 'unsupported', valid: false, errors: [error instanceof Error ? error.message : String(error)] }
       }
     }
     return fallback ?? { trust: 'invalid', valid: false, errors: ['SIGNATURE_INVALID_CERTIFICATE: 证书链无法构建。'] }
   }
-  return walk(signer, new Set(), 0, true, OFFICE_DOCUMENT_KEY_PURPOSES)
+  return walk(signer, [], 0, purposes)
 }
 
 export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: OfficeSignatureReport, material: OfficeSignatureMaterial,
-  bytes: Uint8Array, roots: LocatedOfficeCertificate[], verifiedAt: string): Promise<OfficeSignatureVerification> {
-  const now = Date.parse(verifiedAt) / 1000
+  bytes: Uint8Array, roots: LocatedOfficeCertificate[], verifiedAt: string, checkRevocation?: OfficeRevocationCheck,
+  requireRevocation = false, timestamp?: OfficeTimestampResult): Promise<OfficeSignatureVerification> {
+  const actualTime = timestamp?.trust === 'trusted' ? timestamp.generatedAtMs : undefined
+  const now = (actualTime ?? Date.parse(verifiedAt)) / 1000
   if (!Number.isFinite(now)) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书检查时间无效。')
   const certificates = material.certificates.map(item => ({ material: item, bytes }))
   let cryptographicValid: boolean | null = report.signatureAlgorithm && material.signedInfo.byteLength && material.signatureValue.byteLength ? false : null
   let signerCertificateIndex: number | null = null, chain: ChainResult = { trust: 'untrusted', valid: false, errors: [] }
   const errors = [...report.errors, ...report.references.flatMap(reference => reference.error ? [reference.error] : [])]
   if (report.signatureAlgorithm && cryptographicValid !== null) {
-    let supported = false
-    for (let index = 0; index < certificates.length; index++) {
+    const indexes = material.signerIndexes ?? certificates.map((_, index) => index)
+    let supported = indexes.length === 0
+    for (const index of indexes) {
       try {
         const valid = await verifyOfficeSignatureValue(crypto, certificates[index]!, report.signatureAlgorithm,
           signatureMaterialBytes(bytes, material.signatureValue), signatureMaterialBytes(bytes, material.signedInfo))
         supported = true
         if (!valid) continue
-        const candidate = await certificateChain(crypto, certificates[index]!, certificates, roots, now)
-        if (signerCertificateIndex === null || candidate.trust === 'trusted' || candidate.valid && !chain.valid) {
+        const candidate = await certificateChain(crypto, certificates[index]!, certificates, roots, now, OFFICE_DOCUMENT_KEY_PURPOSES, checkRevocation)
+        if (signerCertificateIndex === null || chainRank(candidate) > chainRank(chain)) {
           cryptographicValid = true; signerCertificateIndex = index; chain = candidate
         }
-        if (candidate.trust === 'trusted') break
+        if (candidate.trust === 'trusted' && (!checkRevocation || candidate.revocation?.status === 'good')) break
       } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
     }
     if (!supported && cryptographicValid !== true) { cryptographicValid = null; chain = { trust: 'unsupported', valid: false, errors: [] } }
@@ -139,12 +176,19 @@ export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: 
   if (!report.coverageComplete && !uncheckedUnsupported) errors.push('SIGNATURE_UNSIGNED_CONTENT: 文件包含没有由该签名覆盖的内容或关系。')
   if (cryptographicValid === false) errors.push('SIGNATURE_VALUE_MISMATCH: 签名值与证书公钥不匹配。')
   errors.push(...chain.errors)
+  errors.push(...(timestamp?.errors ?? []))
+  const revocation = chain.revocation?.status ?? (checkRevocation || requireRevocation ? 'unknown' : 'notChecked')
+  errors.push(...(chain.revocation?.errors ?? (revocation === 'unknown' ? ['SIGNATURE_REVOCATION_UNKNOWN: 无法检查未建立的证书链。'] : [])))
+  const trust = requireRevocation && revocation === 'unknown' && chain.trust === 'trusted' ? 'untrusted' : chain.trust
   const unsupported = cryptographicValid === null || chain.trust === 'unsupported'
   const status = uncheckedUnsupported ? 'unsupported'
     : !report.integrityValid || !report.coverageComplete || cryptographicValid === false || chain.trust === 'invalid' ? 'invalid'
-    : unsupported ? 'unsupported' : chain.trust === 'trusted' && chain.valid ? 'valid' : 'untrusted'
-  return { ...report, errors: [...new Set(errors)], status, cryptographicValid, certificateValid: chain.valid, trust: chain.trust,
-    signerCertificateIndex, certificates: material.certificates.map(item => item.info), timestampTrust: 'notVerified', revocation: 'notChecked', verifiedAt }
+    : unsupported ? 'unsupported' : trust === 'trusted' && chain.valid ? 'valid' : 'untrusted'
+  return { ...report, errors: [...new Set(errors)], status, cryptographicValid, certificateValid: chain.valid, trust,
+    signerCertificateIndex, certificates: material.certificates.map(item => item.info),
+    timestampTrust: timestamp?.trust ?? 'notVerified',
+    ...(actualTime === undefined ? {} : { trustedTimestamp: new Date(actualTime).toISOString(), timestampAuthority: timestamp?.authority }),
+    revocation, verifiedAt }
 }
 
 /** Import bytes only into an opaque, nonextractable private key. The transfer

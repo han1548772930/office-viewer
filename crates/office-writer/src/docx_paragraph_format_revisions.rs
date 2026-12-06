@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::source_xml;
+use super::source_xml::Attribute;
 use super::source_xml::Content;
 use super::source_xml::Element;
 use crate::ExportError;
@@ -17,6 +18,7 @@ pub(super) struct Revision {
     kind: String,
     block_id: String,
     author: String,
+    source_author_id: Option<String>,
     date: Option<String>,
     before: Value,
 }
@@ -37,6 +39,9 @@ impl Plan {
             || change.block_id.is_empty()
             || change.author.len() > 1024
             || change.author.chars().any(char::is_control)
+            || change.source_author_id.as_deref().is_some_and(|id| {
+                id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control)
+            })
             || change
                 .date
                 .as_deref()
@@ -87,7 +92,7 @@ impl Revision {
         let before = self.before["metadata"]
             .as_object()
             .ok_or_else(|| invalid("invalid previous metadata"))?;
-        const FIELDS: [&str; 7] = [
+        const FIELDS: [&str; 11] = [
             "namedStyleType",
             "style",
             "documentParagraphBorderSource",
@@ -95,6 +100,10 @@ impl Revision {
             "univerParagraphPaginationResolution",
             "univerBodyParagraphMarkTextStyle",
             "headingCollapsed",
+            "officeParagraphStyleBaseline",
+            "officeStoryParagraphStyleBaseline",
+            "officeParagraphSemanticBaseline",
+            "officeStoryParagraphFormatCleared",
         ];
         if before.keys().any(|key| !FIELDS.contains(&key.as_str())) {
             return Err(invalid("unknown previous metadata"));
@@ -115,9 +124,22 @@ impl Revision {
             self.before.get("sourceFormat"),
         )?;
         set_nested(
-            metadata.entry("source").or_insert_with(|| serde_json::json!({})),
-            "details", "officeParagraphTabs", self.before.get("nativeTabs"),
+            metadata
+                .entry("source")
+                .or_insert_with(|| serde_json::json!({})),
+            "details",
+            "officeParagraphTabs",
+            self.before.get("nativeTabs"),
         )?;
+        let source = metadata
+            .get_mut("source")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| invalid("invalid paragraph source owner"))?;
+        if let Some(format) = self.before.get("rootSourceFormat") {
+            source.insert("sourceFormat".into(), format.clone());
+        } else {
+            source.remove("sourceFormat");
+        }
         set_nested(
             metadata
                 .entry("univerBodyParagraphSource")
@@ -149,6 +171,14 @@ impl Revision {
         let mut change = Element::word("pPrChange");
         change.set_word_attribute("id", numeric.to_string());
         change.set_word_attribute("author", self.author.as_str());
+        if let Some(id) = self.source_author_id.as_ref() {
+            change.attributes.push(Attribute {
+                name: "oouserid".into(),
+                namespace: String::new(),
+                local: "oouserid".into(),
+                value: id.clone(),
+            });
+        }
         if let Some(date) = self.date.as_deref().filter(|date| !date.is_empty()) {
             change.set_word_attribute("date", date);
         }

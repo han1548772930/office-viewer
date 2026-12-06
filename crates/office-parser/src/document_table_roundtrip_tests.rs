@@ -70,6 +70,29 @@ fn native_table(xml: &str) -> Element {
     body.children.remove(index)
 }
 
+#[test]
+fn floating_table_positions_reopen_from_real_word_properties() {
+    let mut document = model();
+    let style = &mut document["blocks"][0]["metadata"]["table"]["style"];
+    let positioning = json!({
+        "horizontal": { "anchor": "page", "align": "inside" },
+        "vertical": { "anchor": "margin", "offset": 0 },
+        "distances": { "top": 4, "right": 8, "bottom": 12, "left": 16 },
+        "allowOverlap": false,
+    });
+    style["positioning"] = positioning.clone();
+    let bytes = export(&document);
+    let table = native_table(&part(&bytes, "word/document.xml"));
+    let properties = table.child("tblPr").expect("author table properties");
+    let anchor = properties.child("tblpPr").expect("actual floating anchor");
+    assert_eq!(anchor.attribute("tblpXSpec"), Some("inside"));
+    assert_eq!(anchor.attribute("tblpY"), Some("0"));
+    assert_eq!(anchor.attribute("leftFromText"), Some("240"));
+    assert_eq!(properties.child("tblOverlap").and_then(|node| node.attribute("val")), Some("never"));
+    let envelope = reopen(&bytes);
+    assert_eq!(tables(&envelope)[0]["details"]["nativeTableProperties"]["positioning"], positioning);
+}
+
 fn without_bookmarks(xml: &str) -> String {
     let tree = parse_xml(xml).unwrap();
     fn collect(node: &Element, ranges: &mut Vec<(usize, usize)>) {

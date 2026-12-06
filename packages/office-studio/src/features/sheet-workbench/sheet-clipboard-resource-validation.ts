@@ -198,7 +198,8 @@ function assertFilterCriterion(criterion: SheetFilterCriteria): void {
       || criterion.comparison === 'tableText' && Array.from(criterion.selectedItems).some(value => typeof value !== 'string')) throw new TypeError('剪贴板表格文本比较规则无效。')
     if (criterion.comparison !== undefined && criterion.recordSelection !== undefined) throw new TypeError('剪贴板表格文本比较不能与类型化成员规则混用。')
   } else if (criterion.kind !== 'condition' || !['equals', 'doesNotEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual',
-    'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'endsWith', 'isBlank', 'isNotBlank', 'isError'].includes(criterion.operator)
+    'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'doesNotBeginWith', 'endsWith', 'doesNotEndWith',
+    'isBlank', 'isNotBlank', 'isError'].includes(criterion.operator)
     || criterion.value !== undefined && !scalar(criterion.value) || criterion.secondValue !== undefined && !scalar(criterion.secondValue)
     || criterion.caseSensitive !== undefined && typeof criterion.caseSensitive !== 'boolean'
     || !['isBlank', 'isNotBlank', 'isError'].includes(criterion.operator) && !Object.hasOwn(criterion, 'value')

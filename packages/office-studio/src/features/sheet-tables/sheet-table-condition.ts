@@ -7,7 +7,7 @@ import { excelSerialToDateTimeParts } from '../sheet-workbench/number-format-eng
 import { DateSystem } from '../sheet-workbench/number-format-engine/date-system.ts'
 import { conditionalFormatUtf8Size } from '../conditional-formatting/conditional-format-source-budget.ts'
 
-export const TABLE_STRING_COMPARISONS = ['equal', 'notEqual', 'contains', 'notContains', 'startsWith', 'endsWith'] as const
+export const TABLE_STRING_COMPARISONS = ['equal', 'notEqual', 'contains', 'notContains', 'startsWith', 'notStartsWith', 'endsWith', 'notEndsWith'] as const
 const TABLE_RANK_COMPARISONS = ['topN', 'bottomN', 'topPercent', 'bottomPercent'] as const
 export const TABLE_NUMBER_COMPARISONS = ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'above', 'below', ...TABLE_RANK_COMPARISONS] as const
 export const TABLE_DATE_RELATIVE_COMPARISONS = ['today', 'yesterday', 'tomorrow', 'thisWeek', 'lastWeek', 'nextWeek', 'thisMonth', 'lastMonth', 'nextMonth',
@@ -205,10 +205,12 @@ export function compileSheetTableCondition(source: unknown, context: SheetTableC
       return node.compareType === 'and' ? cell => children.every(matches => matches(cell)) : cell => children.some(matches => matches(cell))
     }
     if (node.conditionType === 'string') {
-      const pattern = node.compareType === 'contains' || node.compareType === 'notContains' ? `*${node.expectedValue}*`
-        : node.compareType === 'startsWith' ? `${node.expectedValue}*` : node.compareType === 'endsWith' ? `*${node.expectedValue}` : node.expectedValue
-      const matches = compileSheetFilterWildcard(pattern)
-      return cell => matches(stringConditionValue(cell)) !== (node.compareType === 'notEqual' || node.compareType === 'notContains')
+      const mode = node.compareType === 'contains' || node.compareType === 'notContains' ? 'substring'
+        : node.compareType === 'startsWith' || node.compareType === 'notStartsWith' ? 'prefix'
+          : node.compareType === 'endsWith' || node.compareType === 'notEndsWith' ? 'suffix' : 'whole'
+      const matches = compileSheetFilterWildcard(node.expectedValue, false, mode)
+      const negate = node.compareType.startsWith('not')
+      return cell => matches(stringConditionValue(cell)) !== negate
     }
     if (node.conditionType === 'number') {
       if (node.compareType === 'above' || node.compareType === 'below') {

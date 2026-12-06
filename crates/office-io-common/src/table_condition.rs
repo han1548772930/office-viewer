@@ -53,7 +53,7 @@ impl ConditionInfo {
         *nodes += 1;
         if depth > 8 || *nodes > 128 { return Err("TABLE_CONDITION_LIMIT: logic exceeds 8 levels or 128 nodes".into()); }
         match self {
-            Self::String { compare_type, .. } if !matches!(compare_type.as_str(), "equal" | "notEqual" | "contains" | "notContains" | "startsWith" | "endsWith") => return Err("TABLE_CONDITION_INVALID: unknown string comparator".into()),
+            Self::String { compare_type, .. } if !matches!(compare_type.as_str(), "equal" | "notEqual" | "contains" | "notContains" | "startsWith" | "notStartsWith" | "endsWith" | "notEndsWith") => return Err("TABLE_CONDITION_INVALID: unknown string comparator".into()),
             Self::String { expected_value, .. } if expected_value.len() > 1_048_576 => return Err("TABLE_CONDITION_LIMIT: text operand exceeds 1 MiB".into()),
             Self::Number { compare_type, expected_value } => {
                 let pair = matches!(compare_type.as_str(), "between" | "notBetween");

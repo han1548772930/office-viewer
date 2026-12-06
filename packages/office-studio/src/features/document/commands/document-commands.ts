@@ -17,8 +17,8 @@ import { documentEmbeddedTextSelection,
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableCellBlocks } from '../model/document-table-continuations'
 import { createDocumentTableViewSelection, documentTableDescendantIds, documentTableSelectedTextTargets } from '../model/document-table-selection'
-import { applySectionHeaderFooter, insertSectionPageField, type SectionHeaderFooterPatch } from '../services/section-header-footer'
-import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, prepareDocumentPageSetup, type DocumentPageSetupRequest, type DocumentParagraphStylePatch, type DocumentSectionSetupPatch } from '../services/document-settings'
+import { applySectionHeaderFooter, insertSectionPageField, sectionIdForBlock, type SectionHeaderFooterPatch } from '../services/section-header-footer'
+import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, documentSectionSetup, prepareDocumentPageSetup, type DocumentPageSetupRequest, type DocumentParagraphStylePatch, type DocumentSectionSetupPatch } from '../services/document-settings'
 import { applyDocumentTocMutation, applyDocumentTocPageNumberUpdate, documentTocIdAtBlock, type DocumentTocPageNumbers, type DocumentTocPageLocations, type DocumentTocUpdateMode } from '../toc/document-toc'
 import { prepareDocumentTocAction, prepareDocumentTocInsertion, type DocumentTocInsertionRequest } from '../toc/document-toc-command'
 import { ensureDocumentTocSourceBookmarks } from '../toc/document-toc-source-bookmarks'
@@ -1109,14 +1109,30 @@ function insertBlocks(model: DocumentModel, selection: DocumentSelection, blocks
 }
 
 function insertBreakBlock(model: DocumentModel, selection: DocumentSelection, type: 'columnBreak' | 'sectionBreak', sectionType?: DocumentSectionBreakType): DocumentSelection {
-  if (selection.anchor.row != null || selection.focus.row != null) throw new RangeError('Breaks can only be inserted in the document body.')
-  const split = replaceSelectionText(model, selection, '\n')
+  if (type === 'sectionBreak' && !['unspecified', 'nextPage', 'continuous', 'nextColumn', 'evenPage', 'oddPage'].includes(sectionType ?? '')) {
+    throw new RangeError('分节符类型无效。')
+  }
+  const { start, end } = orderedSelection(model, selection)
+  const startBlock = blockAtPoint(model, start), endBlock = blockAtPoint(model, end)
+  if (!startBlock || !endBlock || !model.blocks.includes(startBlock) || !model.blocks.includes(endBlock)) {
+    throw new RangeError('分节符和分栏符需要位于顶层正文。')
+  }
+  const sectionId = sectionIdForBlock(model, startBlock.id)
+  if (sectionId !== sectionIdForBlock(model, endBlock.id)) throw new RangeError('分节符和分栏符的选区不能跨节。')
+  const split = replaceSelectionText(model, selection, '\n', undefined, { explicitFlowBreak: true })
   const index = model.blocks.findIndex((block) => block.id === split.focus.blockId)
-  if (index < 0) return split
+  if (index < 0) throw new RangeError('新分节或分栏的位置已失效。')
   const marker = createParagraph()
   marker.type = type
   marker.runs = []
-  if (type === 'sectionBreak' && sectionType) marker.sectionBreak = { type: sectionType }
+  if (type === 'sectionBreak' && sectionType) {
+    // Word section properties own the independent page and column geometry.
+    // See ONLYOFFICE core 17bd0351, SectionProperty.cpp, CSectionProperty.
+    const setup = cloneModel(documentSectionSetup(model, sectionId))
+    delete setup.pageNumberStart
+    delete setup.sectionStart
+    marker.sectionBreak = { type: sectionType, setup }
+  }
   model.blocks.splice(index, 0, marker)
   return split
 }

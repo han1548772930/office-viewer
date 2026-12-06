@@ -29,13 +29,20 @@ pub(super) fn snapshot_value(sheet: &SheetInput) -> Result<Value, ExportError> {
 }
 
 pub(super) fn filter_snapshot_value(filter: &AutoFilterInput) -> Result<Value, ExportError> {
-    let (start_row, start_col, end_row, end_col) = range_bounds(&filter.range).ok_or_else(|| ExportError::invalid("invalid typed AutoFilter snapshot range"))?;
+    let (start_row, start_col, end_row, end_col) = range_bounds(&filter.range)
+        .ok_or_else(|| ExportError::invalid("invalid typed AutoFilter snapshot range"))?;
     let mut columns = serde_json::Map::new();
     for (column, criterion) in &filter.columns {
         columns.insert(column.to_string(), criterion_snapshot(criterion));
     }
-    let filtered_rows = filter.filtered_rows.iter().copied().collect::<BTreeSet<_>>();
-    Ok(serde_json::json!({ "range": { "startRow": start_row, "startCol": start_col, "endRow": end_row, "endCol": end_col }, "columns": columns, "filteredRows": filtered_rows }))
+    let filtered_rows = filter
+        .filtered_rows
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    Ok(
+        serde_json::json!({ "range": { "startRow": start_row, "startCol": start_col, "endRow": end_row, "endCol": end_col }, "columns": columns, "filteredRows": filtered_rows, "wildcardEscapes": true }),
+    )
 }
 
 fn criterion_snapshot(criterion: &Criterion) -> Value {
@@ -173,7 +180,7 @@ pub(super) fn validate_filter_scope(filter: &AutoFilterInput, row_count: Option<
 fn validate_condition(criterion: &Criterion) -> Result<(), ExportError> {
     let Criterion::Condition { operator, value, second_value, .. } = criterion else { return Err(ExportError::invalid("autoFilter compound members must be non-nested conditions")); };
     let no_value = matches!(operator.as_str(), "isBlank" | "isNotBlank" | "isError");
-    let supported = no_value || matches!(operator.as_str(), "equals" | "doesNotEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "between" | "notBetween" | "contains" | "doesNotContain" | "beginsWith" | "endsWith");
+    let supported = no_value || matches!(operator.as_str(), "equals" | "doesNotEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "between" | "notBetween" | "contains" | "doesNotContain" | "beginsWith" | "doesNotBeginWith" | "endsWith" | "doesNotEndWith");
     if !supported || (!no_value && value.is_none()) || (matches!(operator.as_str(), "between" | "notBetween") && second_value.is_none())
         || value.as_ref().is_some_and(|value| !scalar(value)) || second_value.as_ref().is_some_and(|value| !scalar(value)) {
         return Err(ExportError::invalid("autoFilter condition has an unsupported operator or invalid operands"));
@@ -261,9 +268,23 @@ fn wildcard_literal(value: &str) -> String {
     result
 }
 
-// Fixed Univer custom text filters treat * and ? as wildcards and ~ literally.
-// Office uses ~ as its escape, so only authored tildes need doubling here.
-fn wildcard_pattern(value: &str) -> String { value.replace('~', "~~") }
+// Preserve authored escapes. Double a literal tilde before adding an edge star.
+fn wildcard_pattern(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut characters = value.chars().peekable();
+    while let Some(character) = characters.next() {
+        result.push(character);
+        if character == '~' {
+            if let Some(escaped @ ('~' | '*' | '?')) = characters.peek().copied() {
+                result.push(escaped);
+                characters.next();
+            } else {
+                result.push('~');
+            }
+        }
+    }
+    result
+}
 
 fn operand(value: Option<&Value>) -> String {
     match value {
@@ -391,7 +412,7 @@ fn condition_projection(
     }
     let first = operand(value.as_ref());
     let second = operand(second_value.as_ref());
-    let first_literal = if matches!(operator.as_str(), "equals" | "doesNotEqual" | "contains" | "doesNotContain" | "beginsWith" | "endsWith") {
+    let first_literal = if matches!(operator.as_str(), "equals" | "doesNotEqual" | "contains" | "doesNotContain" | "beginsWith" | "doesNotBeginWith" | "endsWith" | "doesNotEndWith") {
         wildcard_pattern(&first)
     } else { wildcard_literal(&first) };
     let second_literal = wildcard_literal(&second);
@@ -431,7 +452,9 @@ fn condition_projection(
         "contains" => (None, custom("equal", &format!("*{first_literal}*"))),
         "doesNotContain" => (None, custom("notEqual", &format!("*{first_literal}*"))),
         "beginsWith" => (None, custom("equal", &format!("{first_literal}*"))),
+        "doesNotBeginWith" => (None, custom("notEqual", &format!("{first_literal}*"))),
         "endsWith" => (None, custom("equal", &format!("*{first_literal}"))),
+        "doesNotEndWith" => (None, custom("notEqual", &format!("*{first_literal}"))),
         "between" => (
             Some(true),
             format!(

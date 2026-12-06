@@ -33,6 +33,33 @@ async function clickDrawing(kind, id, additive = false) {
   try { await page.mouse.click(point.x, point.y) } finally { if (additive) await page.keyboard.up('Control') }
 }
 
+test('the Draw tab creates and erases one editable stroke per pointer gesture', async () => {
+  await page.goto(baseURL + '?drawings&ribbon=classic')
+  await page.waitForFunction(() => window.documentImageFixture?.ready())
+  await page.getByRole('tab', { name: '绘图', exact: true }).click()
+  await page.getByRole('button', { name: '笔', exact: true }).first().click()
+  const viewport = await page.getByRole('region', { name: '文档画布编辑区' }).boundingBox()
+  assert.ok(viewport)
+  const left = viewport.x + viewport.width / 2, top = viewport.y + 180
+  const history = await page.evaluate(() => window.documentImageFixture.history())
+  await page.mouse.move(left, top); await page.mouse.down()
+  await page.mouse.move(left + 95, top + 42, { steps: 12 }); await page.mouse.up()
+  const ink = async () => (await model()).shapes.filter(shape => shape.source.kind === 'custom'
+    && shape.source.geometry.guides.some(guide => guide.name === 'OfficeStudioFreehand'))
+  await expect.poll(async () => (await ink()).length).toBe(1)
+  assert.equal((await ink())[0].placement.positionV.relativeFrom, 0)
+  assert.equal((await page.evaluate(() => window.documentImageFixture.history())).undo, history.undo + 1)
+  await page.waitForFunction(() => window.documentImageFixture?.ready())
+  await page.getByRole('button', { name: '橡皮擦', exact: true }).click()
+  await page.mouse.move(left + 25, top - 20); await page.mouse.down()
+  await page.mouse.move(left + 25, top + 35); await page.mouse.up()
+  await expect.poll(async () => (await ink()).length).toBe(0)
+  assert.equal((await page.evaluate(() => window.documentImageFixture.history())).undo, history.undo + 2)
+  await page.evaluate(() => window.documentImageFixture.undo())
+  await expect.poll(async () => (await ink()).length).toBe(1)
+  await input().press('Escape')
+}, 60_000)
+
 test.each([false, true])('real Canvas mixed drawings copy, cut, undo, paste and public reopen preserve editable authors, grouped=%s', async group => {
   await page.goto(baseURL + '?drawings&ribbon=' + (group ? 'grid' : 'classic'))
   await page.waitForFunction(() => window.documentImageFixture?.ready())

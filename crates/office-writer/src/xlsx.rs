@@ -17,12 +17,12 @@ mod auto_filter;
 mod axis_styles;
 #[path = "xlsx_calculated_columns.rs"]
 mod calculated_columns;
+#[path = "xlsx_cell_metadata.rs"]
+mod cell_metadata;
 #[path = "xlsx_cell_notes.rs"]
 mod cell_notes;
 #[path = "xlsx_cell_threads.rs"]
 mod cell_threads;
-#[path = "xlsx_cell_metadata.rs"]
-mod cell_metadata;
 #[path = "xlsx_chart.rs"]
 mod chart;
 #[path = "xlsx_chart_sheets.rs"]
@@ -1302,6 +1302,7 @@ fn worksheet_xml(
     registry: &mut StyleRegistry,
     warnings: &mut Vec<ExportWarning>,
     drawing_rel_id: Option<&str>,
+    window_sources: &[Option<usize>],
 ) -> Result<(String, Vec<rich_links::NativeCellLink>), ExportError> {
     let outline = outline::prepare(sheet)?;
     warnings.extend(outline.warnings.iter().map(|warning| {
@@ -1404,7 +1405,22 @@ fn worksheet_xml(
         sheet.frozen_first_row,
         sheet.frozen_first_column,
     ));
-    out.push_str("</sheetView></sheetViews>");
+    out.push_str("</sheetView>");
+    let views_xml = sheet
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("nativeSheetViews"))
+        .and_then(Value::as_str);
+    for view in office_io_common::workbook_views::secondary_sheet_views(
+        window_sources,
+        views_xml,
+        "sheetView",
+    )
+    .map_err(ExportError::invalid_snapshot)?
+    {
+        out.push_str(&view.render());
+    }
+    out.push_str("</sheetViews>");
     let axis = dimensions::prepare(sheet)?;
     let styles = axis_styles::prepare(workbook, sheet, registry)?;
     out.push_str(&outline.format_xml(&axis.format_xml())?);
@@ -2241,11 +2257,13 @@ fn cell_xml(
         out.push_str(&format!(" s=\"{style_id}\""));
     }
     let formula = cell.formula.as_deref().filter(|value| !value.is_empty());
-        let (cell_metadata_index, value_metadata_index) = cell_metadata::indexes(cell);
-        if let Some(index) = cell_metadata_index {
+    let (cell_metadata_index, value_metadata_index) = cell_metadata::indexes(cell);
+    if let Some(index) = cell_metadata_index {
         out.push_str(&format!(" cm=\"{index}\""));
     }
-        if let Some(index) = value_metadata_index { out.push_str(&format!(" vm=\"{index}\"")); }
+    if let Some(index) = value_metadata_index {
+        out.push_str(&format!(" vm=\"{index}\""));
+    }
     let rich_text = if formula.is_none() {
         rich_runs(&cell.rich_text, &style_key(cell.style.as_ref()).font)
     } else {
@@ -2540,6 +2558,20 @@ fn rich_runs(runs: &[Value], base: &FontKey) -> Option<String> {
     Some(out)
 }
 
+fn read_workbook_views(
+    workbook: &WorkbookInput,
+) -> Result<Option<office_io_common::workbook_views::WorkbookViews>, ExportError> {
+    workbook
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("nativeWorkbookViews"))
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| ExportError::invalid_snapshot(error.to_string()))
+        })
+        .transpose()
+}
+
 fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     let sheet_names = safe_sheet_names(workbook.sheets.iter().map(|sheet| sheet.name.as_str()));
     let active_index = workbook
@@ -2561,14 +2593,7 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
     if let Some(protection) = &workbook.native_protection {
         out.push_str(&protection.to_xml().map_err(ExportError::invalid)?);
     }
-    if let Some(value) = workbook
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("nativeWorkbookViews"))
-    {
-        let views: office_io_common::workbook_views::WorkbookViews =
-            serde_json::from_value(value.clone())
-                .map_err(|error| ExportError::invalid_snapshot(error.to_string()))?;
+    if let Some(views) = read_workbook_views(workbook)? {
         let sheets: Vec<_> = workbook
             .sheets
             .iter()
@@ -3135,6 +3160,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     let mut conditional_source_bytes = 0usize;
     let mut conditional_source_elements = 0usize;
+    let window_sources = read_workbook_views(&workbook)?
+        .map(|views| {
+            views
+                .sheet_window_sources()
+                .map_err(ExportError::invalid_snapshot)
+        })
+        .transpose()?
+        .unwrap_or_default();
     for (index, sheet) in workbook.sheets.iter().enumerate() {
         let sheet_charts = chart_index_by_sheet
             .get(&sheet.id)
@@ -3155,7 +3188,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         .then_some("rIdDrawing");
         let (mut content, hyperlinks) = if chart_sheets::is_chart_sheet(sheet) {
             (
-                chart_sheets::chartsheet_xml(sheet, &workbook, index, drawing_rel_id, package)?,
+                chart_sheets::chartsheet_xml(
+                    sheet,
+                    &workbook,
+                    index,
+                    drawing_rel_id,
+                    package,
+                    &window_sources,
+                )?,
                 Vec::new(),
             )
         } else {
@@ -3168,6 +3208,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 &mut registry,
                 &mut warnings,
                 drawing_rel_id,
+                &window_sources,
             )?
         };
         let sheet_pivots = pivot_exports

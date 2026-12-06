@@ -16,6 +16,9 @@ export interface OfficeSignatureCertificate {
   extensions: OfficeCertificateExtensions
   subject: string
   issuer: string
+  subjectNameId?: string
+  issuerNameId?: string
+  ocspIdentity?: { issuerNames: string[]; publicKeys: string[] } | null
   serialNumber: string
   fingerprintSha256: string
   publicKeyAlgorithm: string
@@ -26,6 +29,8 @@ export interface OfficeSignatureCertificate {
   notAfter: number
   digitalSignatureAllowed: boolean
   certificateSigningAllowed: boolean
+  crlSigningAllowed?: boolean
+  ocspSigningAllowed?: boolean
   isCa: boolean
   pathLengthConstraint: number | null
   criticalExtensions: string[]
@@ -36,10 +41,18 @@ export interface OfficeCertificateExtensions {
   authoritySerial: string | null
   authorityIssuers: string[]
   extendedKeyUsage: string[] | null
+  crlDistributionPoints?: OfficeCertificateCrlDistributionPoint[]
+  ocspNoCheck?: boolean
   privateKeyNotBefore: number | null
   privateKeyNotAfter: number | null
   handledCritical: string[]
   unsupportedConstraints: string[]
+}
+export interface OfficeCertificateCrlDistributionPoint {
+  names: string[]
+  reasons: number
+  direct: boolean
+  issuerNames?: string[]
 }
 export interface OfficeSignatureReference {
   uri: string
@@ -60,14 +73,19 @@ export interface OfficeSignatureReport {
   unsignedRelationships: string[]
   errors: string[]
 }
+export type OfficeSignatureRevocation = 'notChecked' | 'good' | 'revoked' | 'unknown'
+export type OfficeSignatureTimestampTrust = 'notVerified' | 'trusted' | 'untrusted' | 'invalid' | 'unsupported'
+
 export interface OfficeSignatureVerification extends OfficeSignatureReport {
   status: 'valid' | 'invalid' | 'untrusted' | 'unsupported'
   cryptographicValid: boolean | null
   certificateValid: boolean
   trust: 'trusted' | 'untrusted' | 'invalid' | 'unsupported'
-  /** Claimed XML signing time is authenticated content, not a trusted timestamp. */
-  timestampTrust: 'notVerified'
-  revocation: 'notChecked'
+  timestampTrust: OfficeSignatureTimestampTrust
+  /** UTC generation time from the verified RFC 3161 token. */
+  trustedTimestamp?: string
+  timestampAuthority?: string
+  revocation: OfficeSignatureRevocation
   signerCertificateIndex: number | null
   certificates: OfficeSignatureCertificate[]
   verifiedAt: string
@@ -85,6 +103,16 @@ export interface OfficeSignatureRuntimeOptions {
   timeoutMs?: number
   budget?: Partial<WasmTaskBudget>
   trustedCertificates?: readonly Uint8Array[]
+  /** Explicit trust anchors for RFC 3161 authorities. */
+  trustedTimestampCertificates?: readonly Uint8Array[]
+  /** Locally supplied DER or PEM X.509 CRLs. CRLs never establish trust in an issuer. */
+  revocationLists?: readonly Uint8Array[]
+  /** DER BasicOCSPResponse or OCSPResponse values captured for offline verification. */
+  ocspResponses?: readonly Uint8Array[]
+  /** Additional issuer certificates for delegated CRLs. Trust comes from the existing path anchor. */
+  revocationIssuerCertificates?: readonly Uint8Array[]
+  /** Require current CRL coverage for the certificate path before reporting validity. */
+  requireRevocation?: boolean
   isCurrent?: (context: WasmTaskControl) => boolean
   onProgress?: (progress: OfficeSignatureProgress) => void
   /** Explicit inspection time supports historical review; signing uses now. */
@@ -105,6 +133,8 @@ export interface OfficeSignatureCreation {
   purpose?: string
   setupId?: string
   signatureAlgorithm?: string
+  /** Optional RFC 3161 endpoint. The TSP request contains a signature-value digest and nonce. */
+  timestampAuthorityUrl?: string
 }
 export interface OfficeSignatureOutcome {
   context: WasmTaskControl
@@ -137,6 +167,95 @@ export interface OfficeCertificateMaterial {
 export interface OfficeSignatureMaterial {
   signedInfo: OfficeSignatureByteSpan
   signatureValue: OfficeSignatureByteSpan
+  certificates: OfficeCertificateMaterial[]
+  signerIndexes?: number[] | null
+  revocationLists?: OfficeSignatureByteSpan[]
+  ocspResponses?: OfficeSignatureByteSpan[]
+  revocationProblems?: string[]
+  timestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan }>
+  timestampProblems?: string[]
+}
+export const OFFICE_CRL_FILE_LIMIT = 6 * 1024 * 1024
+export const OFFICE_CRL_COUNT_LIMIT = 16
+export const OFFICE_CRL_ALL_REASONS = 0x1fe
+export const OFFICE_OCSP_RESPONSE_LIMIT = 512 * 1024
+export const OFFICE_OCSP_COUNT_LIMIT = 16
+export const OFFICE_OCSP_CERT_ID_HASHES = ['SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512'] as const
+export const OFFICE_TIMESTAMP_BYTE_LIMIT = 512 * 1024
+export const OFFICE_TIMESTAMP_COUNT_LIMIT = 8
+export interface OfficeRevokedCertificate {
+  serialNumber: string
+  revokedAt: number
+  invalidityDate: number | null
+  reason: number
+  issuerNames: string[]
+}
+export interface OfficeRevocationListMaterial {
+  info: {
+    issuer: string
+    issuerNameId: string
+    thisUpdate: number
+    nextUpdate: number | null
+    algorithm: OfficeCertificateVerificationAlgorithm | null
+    authorityKeyId: string | null
+    authoritySerial: string | null
+    authorityIssuers: string[]
+    number: string | null
+    deltaBase: string | null
+    onlyUserCertificates: boolean
+    onlyCaCertificates: boolean
+    indirect: boolean
+    scopeNames: string[]
+    issuingPointDigest: string | null
+    reasons: number
+    unsupportedConstraints: string[]
+    entriesScanned: number
+    revoked: OfficeRevokedCertificate[]
+  }
+  signedList: OfficeSignatureByteSpan
+  issuerName: OfficeSignatureByteSpan
+  signatureValue: OfficeSignatureByteSpan
+  ecdsaSignatures: Array<{ coordinateBytes: number; bytes: OfficeSignatureByteSpan }>
+}
+export interface OfficeSignatureEvidenceMetadata {
+  context: WasmTaskControl
+  byteLength: number
+  materialAssembly: { copies: number; bytes: number }
+  transfer: BoundaryCopyStats
+}
+export interface OfficeTimestampMaterial {
+  generatedAtMs: number
+  algorithm: OfficeCertificateVerificationAlgorithm
+  signedAttributes: OfficeSignatureByteSpan
+  signatureValue: OfficeSignatureByteSpan
+  ecdsaSignatures: OfficeRevocationListMaterial['ecdsaSignatures']
+  signerIndex: number
+  certificates: OfficeCertificateMaterial[]
+  revocationLists: OfficeSignatureByteSpan[]
+  ocspResponses: OfficeSignatureByteSpan[]
+}
+export interface OfficeOcspCertificateStatus {
+  algorithm: typeof OFFICE_OCSP_CERT_ID_HASHES[number]
+  issuerNameHash: string
+  issuerKeyHash: string
+  serialNumber: string
+  status: 'good' | 'revoked' | 'unknown'
+  thisUpdate: number
+  nextUpdate: number | null
+  revokedAt: number | null
+  revocationReason: number | null
+}
+export interface OfficeOcspResponseMaterial {
+  info: {
+    responderNameId: string | null
+    responderKeyHash: string | null
+    producedAt: number
+    algorithm: OfficeCertificateVerificationAlgorithm | null
+    statuses: OfficeOcspCertificateStatus[]
+  }
+  signedResponse: OfficeSignatureByteSpan
+  signatureValue: OfficeSignatureByteSpan
+  ecdsaSignatures: OfficeRevocationListMaterial['ecdsaSignatures']
   certificates: OfficeCertificateMaterial[]
 }
 export interface OfficeSignatureInspectionMetadata {

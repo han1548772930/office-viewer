@@ -10,7 +10,9 @@ import { equivalentModelData } from '../../platform/commands/model-equivalence.t
 import { applyExcelWorkbookView, type ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import { OfficeComputeClient } from '../../compute/client.ts'
 import { SHEET_NATIVE_PROTECTION_COMMANDS, withSheetProtectionPassword } from '../../api/sheet-native-protection-commands.ts'
-import { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
+import { WORKBOOK_NATIVE_PROTECTION_COMMANDS, WORKBOOK_WINDOW_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
+import type { NativeWorkbookWindow } from '../../domain/workbook-views.ts'
+import { applyWorkbookWindows } from '../../features/sheet-protection/workbook-window-settings.ts'
 import type { NativeSheetProtection } from '../../domain/sheet-native-protection.ts'
 import type { NativeWorkbookProtectionTarget } from '../../domain/workbook-native-protection.ts'
 import { prepareNativeSheetProtection, prepareNativeWorkbookProtection } from '../../features/sheet-protection/native-protection-update.ts'
@@ -67,6 +69,20 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
     expectedRevision: revision, expectedHistoryGeneration: historyGeneration, expectedUserId: userId }, assertCurrent)
   const getModel = () => studio ? studio.getWorkbookModel(unitId) : publishedModel ?? model
   const permissions = () => studio?.getWorkbookProtectionPermissions(unitId) ?? { createProtect: true, manageProtect: true }
+  const executeWindows = (windows: readonly NativeWorkbookWindow[]): boolean => {
+    assertCurrent()
+    if (studio) return studio.executeCommandSync(WORKBOOK_WINDOW_COMMANDS.set, request({ windows }))
+    if (!model.sheets.every(item => canViewWorksheetProtection(item, userId)) || !canEditWorksheetProtection(sheet, userId)) {
+      throw new Error('当前用户没有修改工作簿窗口的权限。')
+    }
+    const candidate = cloneModel(model)
+    if (!applyWorkbookWindows(candidate, windows)) return false
+    assertNativeWorkbookChanges(model, candidate)
+    assertCurrent()
+    if (!standalone!.commit(candidate, { current, sameTarget })) return false
+    publishedModel = candidate
+    return true
+  }
   const execute = (commandId: string, data: { rule?: SheetRangeProtectionRule | SheetWorksheetProtectionRule; ruleId?: string }): boolean => {
     assertCurrent()
     if (studio) return studio.executeCommandSync(commandId, request(data))
@@ -160,7 +176,7 @@ export function captureSheetProtectionUiHost(context: SheetProtectionUiContext, 
     } finally { client.dispose() }
   }
   return { studio, unitId, sheetId, model, sheet, view, userId, revision, historyGeneration, permissionGeneration,
-    sameTarget, current, assertCurrent, request, execute, executeNative, editableRanges, executeEditableRange, getModel, permissions,
+    sameTarget, current, assertCurrent, request, execute, executeNative, executeWindows, editableRanges, executeEditableRange, getModel, permissions,
     revoke: () => { revoked = true } }
 }
 

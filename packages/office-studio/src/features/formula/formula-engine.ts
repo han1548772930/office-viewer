@@ -2000,9 +2000,9 @@ function evaluateFunction(
     const value = evaluateArgument(argument)
     return ['LEFT', 'RIGHT', 'MID', 'WEEKDAY', 'VALUE', 'LEN', 'UPPER', 'LOWER', 'TRIM'].includes(name) ? singleRangeValue(value, resolve) : value
   })
-  if (name === 'COUNTBLANK' || name === 'COUNTA') return evaluateCountValue(name, evaluated, args, sheet, resolve)
+  if (name === 'COUNTBLANK' || name === 'COUNTA') return evaluateCountValue(name, evaluated, args, resolve)
   if (['COUNTIF', 'COUNTIFS', 'SUMIF', 'SUMIFS', 'AVERAGEIF', 'AVERAGEIFS'].includes(name)) {
-    return evaluateConditionalAggregate(name, evaluated, args, sheet, resolve, workbook)
+    return evaluateConditionalAggregate(name, evaluated, args, resolve, workbook)
   }
   if (name === 'MATCH') return evaluateMatch(evaluated, args.length, resolve)
   if (name === 'VLOOKUP') return evaluateVlookup(evaluated, args.length, resolve)
@@ -3097,9 +3097,13 @@ function evaluateNetPresentValue(values: RuntimeValue[], sheet: SpreadsheetSheet
   return finiteResult(total)
 }
 
-interface ConditionalCell { row: number; column: number; value: FormulaValue }
+interface ConditionalRange {
+  rows: number
+  columns: number
+  at(row: number, column: number): FormulaValue
+}
 
-function evaluateCountValue(name: 'COUNTBLANK' | 'COUNTA', values: RuntimeValue[], args: FormulaNode[], sheet: SpreadsheetSheet, resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue): FormulaValue {
+function evaluateCountValue(name: 'COUNTBLANK' | 'COUNTA', values: RuntimeValue[], args: FormulaNode[], resolve: FormulaValueResolver): FormulaValue {
   if (args.length < 1 || args.length > (name === 'COUNTA' ? 255 : 1)) return formulaError('#VALUE!')
   let count = 0
   for (let index = 0; index < values.length; index++) {
@@ -3113,31 +3117,34 @@ function evaluateCountValue(name: 'COUNTBLANK' | 'COUNTA', values: RuntimeValue[
       if (value !== null) count++
       continue
     }
-    const cells = conditionalCells(value, args[index]!, sheet, resolve)
-    if (isFormulaError(cells)) return cells
-    for (const cell of cells) {
-      if (name === 'COUNTA' ? cell.value !== null : cell.value === null || cell.value === '') count++
+    const area = conditionalRange(value, args[index]!, resolve)
+    if (isFormulaError(area)) return area
+    for (let row = 0; row < area.rows; row++) for (let column = 0; column < area.columns; column++) {
+      const item = area.at(row, column)
+      if (name === 'COUNTA' ? item !== null : item === null || item === '') count++
     }
   }
   return count
 }
 
-function conditionalCells(value: RuntimeValue, node: FormulaNode, _sheet: SpreadsheetSheet, resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue): ConditionalCell[] | FormulaErrorValue {
+function conditionalRange(value: RuntimeValue, node: FormulaNode, resolve: FormulaValueResolver): ConditionalRange | FormulaErrorValue {
   if (isRangeValue(value)) {
-    const minRow = Math.min(value.reference.start.row, value.reference.end.row), maxRow = Math.max(value.reference.start.row, value.reference.end.row)
-    const minColumn = Math.min(value.reference.start.column, value.reference.end.column), maxColumn = Math.max(value.reference.start.column, value.reference.end.column)
-    const cells: ConditionalCell[] = []
-    for (let row = minRow; row <= maxRow; row++) for (let column = minColumn; column <= maxColumn; column++) {
-      const cell = value.sheet.cells[cellKey(row, column)]
-      cells.push({ row, column, value: cell ? resolve(value.sheet, row, column) : null })
+    const { startRow, startCol, endRow, endCol } = referenceBounds(value.reference)
+    return {
+      rows: endRow - startRow + 1,
+      columns: endCol - startCol + 1,
+      // SUMIF and AVERAGEIF extend a result range from its upper-left cell.
+      at: (row, column) => {
+        const sourceRow = startRow + row, sourceColumn = startCol + column
+        return value.sheet.cells[cellKey(sourceRow, sourceColumn)] ? resolve(value.sheet, sourceRow, sourceColumn) : null
+      },
     }
-    return cells
   }
-  if (node.kind === 'reference') return [{ row: node.reference.row, column: node.reference.column, value }]
+  if (node.kind === 'reference') return { rows: 1, columns: 1, at: (row, column) => row === 0 && column === 0 ? value : null }
   return formulaError('#VALUE!')
 }
 
-function evaluateConditionalAggregate(name: string, values: RuntimeValue[], args: FormulaNode[], sheet: SpreadsheetSheet, resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue, workbook: WorkbookModel): FormulaValue {
+function evaluateConditionalAggregate(name: string, values: RuntimeValue[], args: FormulaNode[], resolve: FormulaValueResolver, workbook: WorkbookModel): FormulaValue {
   const multi = name.endsWith('IFS')
   const average = name.startsWith('AVERAGE')
   const sum = name.startsWith('SUM')
@@ -3149,35 +3156,32 @@ function evaluateConditionalAggregate(name: string, values: RuntimeValue[], args
     || (multi && (args.length < (isCount ? 2 : 3) || args.length > 255 || args.length % 2 !== (isCount ? 0 : 1)))) return formulaError('#VALUE!')
   const rangeStart = multi && !isCount ? 1 : 0
   const criteriaEnd = multi ? args.length : 2
-  const criteriaPairs: Array<{ cells: ConditionalCell[]; criterion: FormulaValue }> = []
-  let base: ConditionalCell[] | undefined
+  const criteriaPairs: Array<{ area: ConditionalRange; matches: (value: FormulaValue) => boolean }> = []
+  let base: ConditionalRange | undefined
   for (let index = rangeStart; index < criteriaEnd; index += 2) {
     if (index + 1 >= args.length) return formulaError('#VALUE!')
-    const cells = conditionalCells(values[index]!, args[index]!, sheet, resolve)
-    if (isFormulaError(cells)) return cells
-    if (!base) base = cells
-    else if (multi && cells.length !== base.length) return formulaError('#VALUE!')
-    criteriaPairs.push({ cells, criterion: scalarValue(values[index + 1]!) })
+    const area = conditionalRange(values[index]!, args[index]!, resolve)
+    if (isFormulaError(area)) return area
+    if (!base) base = area
+    else if (multi && (area.rows !== base.rows || area.columns !== base.columns)) return formulaError('#VALUE!')
+    criteriaPairs.push({ area, matches: compileCriterion(scalarValue(values[index + 1]!), workbook) })
   }
   if (!base || !criteriaPairs.length) return formulaError('#VALUE!')
-  let target: ConditionalCell[] | undefined
+  let target: ConditionalRange | undefined
   if (!isCount) {
     const targetIndex = multi ? 0 : args.length === 3 ? 2 : 0
-    const targetCells = conditionalCells(values[targetIndex]!, args[targetIndex]!, sheet, resolve)
-    if (isFormulaError(targetCells)) return targetCells
-    if (multi && targetCells.length !== base.length) return formulaError('#VALUE!')
-    target = !multi && targetCells.length !== base.length ? alignConditionalTarget(values[targetIndex]!, targetCells, base, resolve) : targetCells
+    const targetArea = conditionalRange(values[targetIndex]!, args[targetIndex]!, resolve)
+    if (isFormulaError(targetArea)) return targetArea
+    if (multi && (targetArea.rows !== base.rows || targetArea.columns !== base.columns)) return formulaError('#VALUE!')
+    target = targetArea
   }
+  // ONLYOFFICE 9.4 SUMIFS uses the common range geometry. Read each candidate
+  // point without materializing a full vector or boolean mask for each criterion.
   let total = 0, count = 0
-  for (let index = 0; index < base.length; index++) {
-    let matches = true
-    for (const pair of criteriaPairs) {
-      const criterion = pair.criterion
-      if (isFormulaError(criterion) || !matchesCriterion(pair.cells[index]!.value, criterion, workbook)) { matches = false; break }
-    }
-    if (!matches) continue
-    if (!sum && !average) { count++; continue }
-    const targetValue = target?.[index]?.value ?? null
+  for (let row = 0; row < base.rows; row++) for (let column = 0; column < base.columns; column++) {
+    if (!criteriaPairs.every(pair => pair.matches(pair.area.at(row, column)))) continue
+    if (isCount) { count++; continue }
+    const targetValue = target?.at(row, column) ?? null
     if (isFormulaError(targetValue)) return targetValue
     if (typeof targetValue === 'number') { total += targetValue; count++ }
   }
@@ -3186,13 +3190,14 @@ function evaluateConditionalAggregate(name: string, values: RuntimeValue[], args
   return finiteResult(total)
 }
 
-function matchesCriterion(value: FormulaValue, criterion: FormulaValue, workbook: WorkbookModel): boolean {
+function compileCriterion(criterion: FormulaValue, workbook: WorkbookModel): (value: FormulaValue) => boolean {
+  if (isFormulaError(criterion)) return () => false
   let operator = '='
   let expected = criterion
   if (typeof criterion === 'string') {
     const match = /^(>=|<=|<>|>|<|=)/.exec(criterion)
     if (match) { operator = match[0]; expected = criterion.slice(operator.length) }
-    if (typeof expected === 'string' && expected === '' && ['>', '>=', '<', '<='].includes(operator)) return false
+    if (expected === '' && ['>', '>=', '<', '<='].includes(operator)) return () => false
     if (typeof expected === 'string') {
       const date = parseDateText(expected)
       if (date) {
@@ -3205,38 +3210,25 @@ function matchesCriterion(value: FormulaValue, criterion: FormulaValue, workbook
   }
   if (typeof expected === 'string' && /[*?~]/.test(expected)) {
     const pattern = wildcardPattern(expected)
-    const matched = typeof value === 'string' && pattern.test(value)
-    return operator === '<>' ? !matched && value !== null : operator === '=' && matched
+    return value => {
+      const matched = typeof value === 'string' && pattern.test(value)
+      return operator === '<>' ? !matched && value !== null : operator === '=' && matched
+    }
   }
-  if (expected === '' && operator === '<>') return value !== null
-  if (value === null || value === '') {
-    if (operator === '=' && (expected === '' || expected === 0 || expected === null)) return true
-    if (operator === '<>' && expected === '') return value === ''
-    return false
-  }
-  if (isFormulaError(value)) return isFormulaError(expected) ? operator === '=' ? value.code === expected.code : operator === '<>' && value.code !== expected.code : false
-  if (typeof value === 'number' && typeof expected !== 'number') return false
-  if (typeof value !== 'number' && typeof expected === 'number') return false
-  if (typeof value === 'boolean' || typeof expected === 'boolean') {
-    const ordering = typeof value === 'boolean' && typeof expected === 'boolean' ? Number(value) - Number(expected) : 1
+  if (expected === '' && operator === '<>') return value => value !== null
+  const collator = typeof expected === 'number' || typeof expected === 'boolean' ? undefined
+    : new Intl.Collator('en-US', { sensitivity: 'base', numeric: true })
+  return value => {
+    if (value === null || value === '') return operator === '=' && (expected === '' || expected === 0 || expected === null)
+    if (isFormulaError(value) || (typeof value === 'number') !== (typeof expected === 'number')) return false
+    if (typeof value === 'boolean' || typeof expected === 'boolean') {
+      const ordering = typeof value === 'boolean' && typeof expected === 'boolean' ? Number(value) - Number(expected) : 1
+      return compareOrdering(ordering, operator)
+    }
+    const ordering = typeof value === 'number' && typeof expected === 'number' ? Math.sign(value - expected)
+      : collator!.compare(scalarToText(value), scalarToText(expected))
     return compareOrdering(ordering, operator)
   }
-  const ordering = typeof value === 'number' && typeof expected === 'number' ? Math.sign(value - expected)
-    : scalarToText(value).localeCompare(scalarToText(expected), 'en-US', { sensitivity: 'base', numeric: true })
-  return compareOrdering(ordering, operator)
-}
-
-function alignConditionalTarget(value: RuntimeValue, target: ConditionalCell[], base: ConditionalCell[], resolve: (sheet: SpreadsheetSheet, row: number, column: number) => FormulaValue): ConditionalCell[] {
-  if (!isRangeValue(value) || !base.length) return base.map((_cell, index) => target[index] ?? { row: 0, column: 0, value: null })
-  const first = base[0]!
-  const startRow = Math.min(value.reference.start.row, value.reference.end.row)
-  const startColumn = Math.min(value.reference.start.column, value.reference.end.column)
-  return base.map((cell) => {
-    const row = startRow + cell.row - first.row
-    const column = startColumn + cell.column - first.column
-    const source = value.sheet.cells[cellKey(row, column)]
-    return { row, column, value: source ? resolve(value.sheet, row, column) : null }
-  })
 }
 
 function compareOrdering(ordering: number, operator: string): boolean {
@@ -3556,7 +3548,7 @@ function runtimeMatrix(value: RuntimeValue, resolve: FormulaValueResolver): Form
   const matrix = formulaArgumentMatrix(value, resolve)
   const calculated = isRangeValue(value) ? formulaCalculatedArray(value.sheet) : undefined
   const bounds = isRangeValue(value) ? referenceBounds(value.reference) : undefined
-  return { rows: matrix.rowCount, columns: matrix.columnCount, referenced: isRangeValue(value) && !formulaCalculatedArray(value.sheet),
+  return { rows: matrix.rowCount, columns: matrix.columnCount, referenced: isRangeValue(value) && !calculated, calculatedArray: !!calculated,
     at: (row, column) => row >= 0 && row < matrix.rowCount && column >= 0 && column < matrix.columnCount
       ? matrix.valueAt(row * matrix.columnCount + column) : formulaError('#N/A'),
     presentationAt: (row, column) => calculated && bounds ? calculated.presentations?.[(bounds.startRow + row) * calculated.columns + bounds.startCol + column]

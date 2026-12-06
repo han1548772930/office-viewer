@@ -10,8 +10,9 @@ use office_io_common::opc_signature::SignatureReport;
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_certificate::{CertificateInfo, CertificateMetadata};
 use office_io_common::opc_signature_signing::SignatureCreationOptions;
+use office_io_common::opc_signature_timestamp::{TIMESTAMP_NONCE_BYTES, TIMESTAMP_RESPONSE_LIMIT};
 use office_wasm_bridge;
-use office_wasm_bridge::{BoundaryCopyStats, TaskControl, TaskKind};
+use office_wasm_bridge::{BoundaryCopyStats, RetainedBuffer, TaskControl, TaskKind};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -22,21 +23,21 @@ use crate::wasm_api::ExportResult;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ByteSpan {
+pub(crate) struct ByteSpan {
     byte_offset: usize,
     byte_length: usize,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EcdsaSignatureSpan {
-    coordinate_bytes: usize,
-    bytes: ByteSpan,
+pub(crate) struct EcdsaSignatureSpan {
+    pub(crate) coordinate_bytes: usize,
+    pub(crate) bytes: ByteSpan,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CertificateMaterial {
+pub(crate) struct CertificateMaterial {
     info: CertificateMetadata,
     der: ByteSpan,
     public_key: ByteSpan,
@@ -53,23 +54,36 @@ struct SignatureMaterial {
     signed_info: ByteSpan,
     signature_value: ByteSpan,
     certificates: Vec<CertificateMaterial>,
+    signer_indexes: Option<Vec<usize>>,
+    revocation_lists: Vec<ByteSpan>,
+    ocsp_responses: Vec<ByteSpan>,
+    revocation_problems: Vec<String>,
+    timestamps: Vec<EmbeddedTimestamp>,
+    timestamp_problems: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmbeddedTimestamp {
+    token: ByteSpan,
+    signed_xml: ByteSpan,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MaterialAssemblyStats {
+pub(crate) struct MaterialAssemblyStats {
     copies: usize,
     bytes: usize,
 }
 
 #[derive(Default)]
-struct MaterialBuffer {
-    bytes: Vec<u8>,
-    assembly: MaterialAssemblyStats,
+pub(crate) struct MaterialBuffer {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) assembly: MaterialAssemblyStats,
 }
 
 impl MaterialBuffer {
-    fn append(&mut self, bytes: &[u8], maximum: usize) -> Result<ByteSpan, JsValue> {
+    pub(crate) fn append(&mut self, bytes: &[u8], maximum: usize) -> Result<ByteSpan, JsValue> {
         let offset = self.bytes.len();
         let end = offset
             .checked_add(bytes.len())
@@ -93,7 +107,7 @@ impl MaterialBuffer {
         })
     }
 
-    fn certificate(
+    pub(crate) fn certificate(
         &mut self,
         certificate: &CertificateInfo,
         maximum: usize,
@@ -133,18 +147,18 @@ impl MaterialBuffer {
     }
 }
 
-fn failure(message: &str) -> JsValue {
+pub(crate) fn failure(message: &str) -> JsValue {
     let (code, message) = message
         .split_once(':')
         .unwrap_or(("SIGNATURE_ERROR", message));
     office_wasm_bridge::error_to_js(office_wasm_bridge::BridgeError::new(code, message.trim()))
 }
 
-async fn input_bytes(
+pub(crate) async fn input_bytes(
     input: &js_sys::Uint8Array,
     context: &TaskControl,
     transfer: &mut BoundaryCopyStats,
-) -> Result<Vec<u8>, JsValue> {
+) -> Result<RetainedBuffer<u8>, JsValue> {
     context
         .validate(TaskKind::OfficeSignature)
         .map_err(office_wasm_bridge::error_to_js)?;
@@ -251,10 +265,31 @@ pub async fn inspect_package_signatures(
         for certificate in &plan.certificates {
             certificates.push(material.certificate(certificate, maximum)?);
         }
+        let mut revocation_lists = Vec::with_capacity(plan.revocation_lists.len());
+        for list in &plan.revocation_lists {
+            revocation_lists.push(material.append(list, maximum)?);
+        }
+        let mut ocsp_responses = Vec::with_capacity(plan.ocsp_responses.len());
+        for response in &plan.ocsp_responses {
+            ocsp_responses.push(material.append(response, maximum)?);
+        }
+        let mut timestamps = Vec::with_capacity(plan.timestamps.len());
+        for timestamp in &plan.timestamps {
+            timestamps.push(EmbeddedTimestamp {
+                token: material.append(&timestamp.token, maximum)?,
+                signed_xml: material.append(&timestamp.signed_xml, maximum)?,
+            });
+        }
         signatures.push(SignatureMaterial {
             signed_info: material.append(&plan.signed_info, maximum)?,
             signature_value: material.append(&plan.signature_value, maximum)?,
             certificates,
+            signer_indexes: plan.signer_indexes,
+            revocation_lists,
+            ocsp_responses,
+            revocation_problems: plan.revocation_problems,
+            timestamps,
+            timestamp_problems: plan.timestamp_problems,
         });
         reports.push(plan.report);
     }
@@ -305,6 +340,7 @@ pub struct PackageSignaturePreparation {
     material: MaterialBuffer,
     signing_material: SignatureMaterial,
     transfer: BoundaryCopyStats,
+    timestamp_nonce: Option<[u8; TIMESTAMP_NONCE_BYTES]>,
 }
 
 #[wasm_bindgen]
@@ -369,6 +405,11 @@ impl PackageSignaturePreparation {
     /// Consume the preparation once. Errors also release all retained package
     /// state. The Worker verifies key/certificate matching before this call.
     pub fn finish_signature(&mut self, input: js_sys::Uint8Array) -> Result<ExportResult, JsValue> {
+        if self.timestamp_nonce.is_some() {
+            return Err(failure(
+                "SIGNATURE_INVALID_OWNER: a timestamp response is outstanding",
+            ));
+        }
         let prepared = self
             .prepared
             .take()
@@ -383,6 +424,73 @@ impl PackageSignaturePreparation {
             .map_err(office_wasm_bridge::error_to_js)?;
         Ok(ExportResult::from_parts(
             bytes,
+            Vec::new(),
+            self.context.clone(),
+            self.transfer.clone(),
+        ))
+    }
+
+    /// Create one independent DER TSP request from the original signature.
+    pub fn create_timestamp_request(
+        &mut self,
+        value: js_sys::Uint8Array,
+        nonce: js_sys::Uint8Array,
+    ) -> Result<js_sys::Uint8Array, JsValue> {
+        if self.timestamp_nonce.is_some() || nonce.length() != TIMESTAMP_NONCE_BYTES as u32 {
+            return Err(failure(
+                "SIGNATURE_INVALID_INPUT: invalid timestamp request or nonce",
+            ));
+        }
+        let template = self
+            .prepared
+            .as_mut()
+            .and_then(|prepared| prepared.template.as_mut())
+            .ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: signature owner was consumed"))?;
+        let value = office_wasm_bridge::copy_bytes_in(&value, 16 * 1024, &mut self.transfer)?;
+        let nonce = office_wasm_bridge::copy_bytes_in(
+            &nonce,
+            TIMESTAMP_NONCE_BYTES as u32,
+            &mut self.transfer,
+        )?;
+        let nonce: [u8; TIMESTAMP_NONCE_BYTES] = nonce
+            .as_slice()
+            .try_into()
+            .map_err(|_| failure("SIGNATURE_INVALID_INPUT: invalid timestamp nonce size"))?;
+        let request = template
+            .timestamp_request(&value, &nonce)
+            .map_err(|error| failure(&error))?;
+        let bytes = office_wasm_bridge::copy_bytes_out(&request, &mut self.transfer)?;
+        self.timestamp_nonce = Some(nonce);
+        Ok(bytes)
+    }
+
+    /// Consume the pending timestamp request and its retained native template.
+    pub fn finish_timestamped_signature(
+        &mut self,
+        reply: js_sys::Uint8Array,
+    ) -> Result<ExportResult, JsValue> {
+        let nonce = self
+            .timestamp_nonce
+            .take()
+            .ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: missing timestamp request"))?;
+        let prepared = self
+            .prepared
+            .take()
+            .ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: signature owner was consumed"))?;
+        let response = office_wasm_bridge::copy_bytes_in(
+            &reply,
+            TIMESTAMP_RESPONSE_LIMIT as u32,
+            &mut self.transfer,
+        )?;
+        let output = prepared
+            .finish_timestamped(&response, &nonce)
+            .map_err(|error| failure(&error))?;
+        self.context
+            .budget
+            .check_output(output.len())
+            .map_err(office_wasm_bridge::error_to_js)?;
+        Ok(ExportResult::from_parts(
+            output,
             Vec::new(),
             self.context.clone(),
             self.transfer.clone(),
@@ -442,6 +550,12 @@ pub async fn prepare_package_signature(
         signed_info: material.append(&template.signed_info, maximum)?,
         signature_value: material.append(&[], maximum)?,
         certificates,
+        signer_indexes: None,
+        revocation_lists: Vec::new(),
+        ocsp_responses: Vec::new(),
+        revocation_problems: Vec::new(),
+        timestamps: Vec::new(),
+        timestamp_problems: Vec::new(),
     };
     Ok(PackageSignaturePreparation {
         context,
@@ -449,6 +563,7 @@ pub async fn prepare_package_signature(
         material,
         signing_material,
         transfer,
+        timestamp_nonce: None,
     })
 }
 

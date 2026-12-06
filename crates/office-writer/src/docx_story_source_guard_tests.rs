@@ -7,6 +7,33 @@ use super::validate;
 
 const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
+#[test]
+fn paragraph_format_source_proof_requires_old_and_current_properties_and_author() {
+    let mut value = content(
+        "<w:p><w:pPr><w:jc w:val=\"right\"/><w:pPrChange w:id=\"4\" w:author=\"Mira\" oouserid=\"source&amp;id\"><w:pPr><w:jc w:val=\"left\"/></w:pPr></w:pPrChange></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>",
+    );
+    let reference = json!({ "nodeId": "docx:sample/word/header1.xml/story/0", "partName": "word/header1.xml", "story": "header", "offsetEncoding": "utf-16", "start": 0, "end": 4 });
+    value["blocks"] = json!([{ "id": "p", "type": "paragraph", "runs": [{ "text": "Text" }], "metadata": { "sourceRefs": [reference] } }]);
+    value["metadata"]["officeStoryRevisionSource"] = json!({ "version": 1, "partName": "word/header1.xml", "revisions": [{ "blockId": "p", "revision": {
+        "scope": "paragraph", "kind": "formatting", "sourceId": "4", "author": "Mira", "sourceAuthorId": "source&id", "sourceRefs": [reference],
+        "properties": { "before": [{ "name": "w:jc", "attributes": { "w:val": "left" }, "children": [] }],
+            "after": [{ "name": "w:jc", "attributes": { "w:val": "right" }, "children": [] }] } } }] });
+    assert!(
+        validate(&value, "hdr").is_ok(),
+        "a matched pPrChange may be replaced by the live revision model"
+    );
+    let source = value.clone();
+    for key in ["author", "sourceId", "sourceAuthorId", "properties"] {
+        value = source.clone();
+        value["metadata"]["officeStoryRevisionSource"]["revisions"][0]["revision"][key] =
+            json!("forged");
+        assert!(
+            validate(&value, "hdr").is_err(),
+            "changed {key} cannot authorize source removal"
+        );
+    }
+}
+
 fn content(body: &str) -> Value {
     json!({ "blocks": [], "runs": [], "paragraphs": [], "metadata": {
         "officeStoryBlockSource": { "version": 1, "partName": "word/header1.xml" },

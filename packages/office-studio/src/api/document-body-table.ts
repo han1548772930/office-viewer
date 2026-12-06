@@ -3,6 +3,7 @@ import { cloneModel } from '../domain/serialization'
 import { createParagraph, documentId, runText, type DocumentCell, type DocumentTable, type DocumentTableBorder, type DocumentTableCellMargin, type DocumentTableCellStyle, type DocumentTableColumnTypeConfig } from '../features/document/model/document-model'
 import { documentTableGrid } from '../features/document/model/document-table-grid'
 import { assertDocumentTableColumnType, documentTableRowProperties } from '../features/document/model/document-table-style'
+import { assertDocumentTablePositioning } from '../features/document/model/document-table-positioning'
 import { bodyBoolean, bodyColor, bodyLength, bodyNumber, bodyRecord, type UniverBodyRecord } from './document-body-style'
 import { documentBodyArray, documentBodyIdentity } from './document-body-types'
 import { documentBodyOfficeSource, documentBodySourceMetadata } from './document-body-source'
@@ -70,6 +71,7 @@ export function documentTableFromBody(raw: UniverBodyRecord, contents: DocumentB
       indent: bodyLength(raw.indent, defaults.text.fontSize) ?? 0, layout: raw.layout === 1 ? 'fixed' : 'auto',
       ...(width(raw.size, defaults) === undefined ? {} : { width: width(raw.size, defaults) }),
       ...(raw.cellMargin === undefined ? {} : { cellMargin: margins(raw.cellMargin, defaults) }), borders: {} }, headerRowCount: 0 }
+  if (table.style?.positioning !== undefined) assertDocumentTablePositioning(table.style.positioning)
   const defaultsBorders = bodyRecord(raw.borderDefaults)
   for (const side of ['top', 'right', 'bottom', 'left', 'insideHorizontal', 'insideVertical'] as const) {
     const line = border(defaultsBorders[side], defaults); if (line) table.style!.borders![side] = line

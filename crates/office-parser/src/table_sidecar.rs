@@ -199,7 +199,7 @@ fn read_tables(bytes: &[u8]) -> Result<TableSidecar, String> {
                     let states = snapshots[0].children.iter().filter(|node| node.is(TABLE_FILTER_NAMESPACE, "filterState")).collect::<Vec<_>>();
                     if states.len() == 1 && matches!(states[0].attribute_ns("", "version"), Some("1" | "2")) && states[0].children.is_empty() {
                         let snapshot = states[0];
-                        match serde_json::from_str::<crate::sheet_filter_import::AutoFilterState>(&snapshot.text).map_err(|error| error.to_string())
+                        match crate::sheet_filter_import::read_saved_table_filter(&snapshot.text).map_err(|error| error.to_string())
                             .and_then(|state| {
                                 crate::sheet_filter_import::validate_table(&state, header)?;
                                 if snapshot.attribute_ns("", "version") == Some("2") && snapshot.attribute_ns("", "header") != Some(if header { "1" } else { "0" }) { return Err("table header mode changed".into()); }

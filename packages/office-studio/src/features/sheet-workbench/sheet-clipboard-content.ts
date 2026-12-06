@@ -10,6 +10,7 @@ import { effectiveFormulaHyperlink, effectiveFormulaImage, readFormulaPresentati
 import { parsePortableSheetClipboard, serializePortableSheetClipboard } from './sheet-clipboard-portable.ts'
 import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-execution.ts'
 import { sheetCellRichTextFontValue } from './sheet-cell-rich-text-style.ts'
+import { parseNumber } from './number-format-engine/number-input.ts'
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 const CSS_UNIT_FACTORS: Readonly<Record<string, number>> = { px: 1, pt: 4 / 3, in: 96, cm: 96 / 2.54, mm: 96 / 25.4 }
@@ -92,11 +93,15 @@ function fontHtml(cell: SpreadsheetCell, html: string, run?: Record<string, unkn
   const content = tag ? `<${tag} style="font-size:60%">${html}</${tag}>` : html
   return `<span style="${escapeHtml(fontCss(cell, run))}">${content}</span>`
 }
+function numberFormatCss(value: string): string {
+  return '"' + value.replace(/["\\\r\n\f]/g, character => '\\'
+    + (character === '"' || character === '\\' ? character : character.charCodeAt(0).toString(16) + ' ')) + '"'
+}
 function cellCss(cell: SpreadsheetCell): string {
   const style = cell.style
   return [fontCss(cell), `background-color:${style.fill ?? 'transparent'}`, `text-align:${style.horizontal === 'general' ? 'initial' : style.horizontal}`,
     `vertical-align:${style.vertical === 'middle' ? 'middle' : style.vertical}`, `white-space:${style.wrap ? 'pre-wrap' : 'pre'}`,
-    `mso-number-format:${JSON.stringify(style.numberFormat)}`,
+    `mso-number-format:${numberFormatCss(style.numberFormat)}`,
     ...Object.entries(style.border ?? {}).flatMap(([side, border]) => {
       if (!['top', 'right', 'bottom', 'left'].includes(side) || !border || typeof border !== 'object') return []
       const value = border as Record<string, unknown>
@@ -104,10 +109,14 @@ function cellCss(cell: SpreadsheetCell): string {
       return [`border-${side}:${value.style === 'double' ? 3 : value.style === 'thick' ? 3 : value.style === 'medium' ? 2 : 1}px ${cssStyle} ${String(value.color ?? '#000000')}`]
     })].join(';')
 }
+function cellTextHtml(value: string): string {
+  return escapeHtml(value).replace(/\r\n?|\n/g, '<br style="mso-data-placement:same-cell">')
+}
+
 function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): string {
   if (!cell) return ''
   if (formulaOnly || cell.formula && !readFormulaPresentation(cell)) {
-    const html = escapeHtml(displayText(cell, formulaOnly)).replace(/\r\n?|\n/g, '<br>')
+    const html = cellTextHtml(displayText(cell, formulaOnly))
     return !formulaOnly && cell.style.font.script && cell.style.font.script !== 'baseline' ? fontHtml(cell, html) : html
   }
   const body = sheetCellBodyContent(cell)
@@ -115,7 +124,7 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
     const runs = cell.richText, styled = runs?.length && runs.map(run => String(run.text ?? '')).join('') === body.text
     const textHtml = (text: string, offset: number): string => {
       if (!styled || !runs) {
-        const html = escapeHtml(text).replace(/\r\n?|\n/g, '<br>')
+        const html = cellTextHtml(text)
         return cell.style.font.script && cell.style.font.script !== 'baseline' ? fontHtml(cell, html) : html
       }
       let cursor = 0
@@ -123,7 +132,7 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
         const value = String(run.text), first = Math.max(offset, cursor), last = Math.min(offset + text.length, cursor + value.length)
         const start = cursor; cursor += value.length
         if (first >= last) return []
-        const span = fontHtml(cell, escapeHtml(value.slice(first - start, last - start)).replace(/\r\n?|\n/g, '<br>'), run)
+        const span = fontHtml(cell, cellTextHtml(value.slice(first - start, last - start)), run)
         return [typeof run.hyperlink === 'string' && safeHref(run.hyperlink) ? `<a href="${escapeHtml(run.hyperlink)}">${span}</a>` : span]
       }).join('')
     }
@@ -133,10 +142,10 @@ function cellHtml(cell: SpreadsheetCell | undefined, formulaOnly: boolean): stri
   const runs = cell.richText
   const text = runs?.length && runs.every(run => typeof run.text === 'string')
     ? runs.map(run => {
-      const text = fontHtml(cell, escapeHtml(String(run.text)).replace(/\r\n?|\n/g, '<br>'), run)
+      const text = fontHtml(cell, cellTextHtml(String(run.text)), run)
       return typeof run.hyperlink === 'string' && safeHref(run.hyperlink) ? `<a href="${escapeHtml(run.hyperlink)}">${text}</a>` : text
     }).join('')
-    : fontHtml(cell, escapeHtml(displayText(cell, false)).replace(/\r\n?|\n/g, '<br>'))
+    : fontHtml(cell, cellTextHtml(displayText(cell, false)))
   const hyperlink = effectiveFormulaHyperlink(cell)
   const linked = hyperlink && safeHref(hyperlink) ? `<a href="${escapeHtml(hyperlink)}">${text}</a>` : text
   const image = effectiveFormulaImage(cell, `clipboard-image:${cell.id}`)
@@ -166,13 +175,16 @@ export function* iterateSheetClipboardContent(snapshot: SheetClipboardSnapshot):
       if (!covered.has(key)) {
       const formula = cell?.formula ? ` data-office-formula="${escapeHtml(cell.formula)}"` : ''
       const value = cell ? ` data-office-value="${escapeHtml(JSON.stringify(cell.value))}" data-office-value-type="${escapeHtml(cell.dataType ?? '')}"` : ''
-      htmlRow.push(`<td${merge ? ` rowspan="${merge.endRow - merge.startRow + 1}" colspan="${merge.endCol - merge.startCol + 1}"` : ''}${formula}${value}${cell ? ` style="${escapeHtml(cellCss(cell))}"` : ''}>${cellHtml(cell, snapshot.formulaOnly)}</td>`)
+      const officeValue = snapshot.formulaOnly || !cell ? ''
+        : typeof cell.value === 'number' && Number.isFinite(cell.value) ? ` x:num="${cell.value}"`
+          : typeof cell.value === 'string' && !cell.formula ? ' x:str' : ''
+      htmlRow.push(`<td${merge ? ` rowspan="${merge.endRow - merge.startRow + 1}" colspan="${merge.endCol - merge.startCol + 1}"` : ''}${formula}${value}${officeValue}${cell ? ` style="${escapeHtml(cellCss(cell))}"` : ''}>${cellHtml(cell, snapshot.formulaOnly)}</td>`)
       }
     if (col === snapshot.columns.length - 1) { plainRows.push(plainRow.join('\t')); htmlRows.push(`<tr>${htmlRow.join('')}</tr>`); plainRow = []; htmlRow = [] }
     if (++processed % 1024 === 0) yield processed
   }
   yield processed
-  const plain = plainRows.join('\r\n'), html = `<table data-office-clipboard-id="${escapeHtml(snapshot.id)}" data-office-clipboard-model="${escapeHtml(serializePortableSheetClipboard(snapshot))}"><colgroup>${snapshot.columnWidths.map(width => `<col style="width:${width}px">`).join('')}</colgroup><tbody>${htmlRows.join('')}</tbody></table>`
+  const plain = plainRows.join('\r\n'), html = `<table data-office-clipboard-id="${escapeHtml(snapshot.id)}" data-office-clipboard-model="${escapeHtml(serializePortableSheetClipboard(snapshot))}" xmlns:x="urn:schemas-microsoft-com:office:excel"><colgroup>${snapshot.columnWidths.map(width => `<col style="width:${width}px">`).join('')}</colgroup><tbody>${htmlRows.join('')}</tbody></table>`
   assertSheetClipboardBytes(plain); assertSheetClipboardBytes(html)
   return { plain, html }
 }
@@ -213,6 +225,16 @@ function unquoteCss(text: string): string {
   const raw = /^(["']).*\1$/.test(text) ? text.slice(1, -1) : text
   return raw.replace(/\\(["'\\;])/g, '$1')
 }
+function readNumberFormatCss(text: string): string {
+  const quote = text[0]
+  const raw = (quote === '"' || quote === "'") && text.endsWith(quote) ? text.slice(1, -1) : text
+  return raw.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[\t\n\f\r ])?|(\r\n|[\n\f\r])|(.))/gi,
+    (_, hex: string | undefined, continuation: string | undefined, character: string | undefined) => {
+      if (hex === undefined) return continuation ? '' : character ?? ''
+      const code = Number.parseInt(hex, 16)
+      return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code)
+    })
+}
 function safeHref(value: string): string | null { return /^(?:https?:|mailto:|tel:|#)/i.test(value.trim()) ? value.trim() : null }
 function styleView(properties: Record<string, string>, inherited: ExcelCellView = { value: '' }): ExcelCellView {
   const result = { ...inherited }
@@ -237,7 +259,7 @@ function styleView(properties: Record<string, string>, inherited: ExcelCellView 
     result.wrap = ['normal', 'pre-wrap', 'pre-line', 'break-spaces'].includes(properties['white-space'])
     result.wrapStrategy = result.wrap ? 'wrap' : 'overflow'
   }
-  if (properties['mso-number-format']) result.rawNumberFormat = unquoteCss(properties['mso-number-format'])
+  if (properties['mso-number-format']) result.rawNumberFormat = readNumberFormatCss(properties['mso-number-format'])
   const borders: Record<string, unknown> = {}
   for (const side of ['top', 'right', 'bottom', 'left']) {
     const border = properties[`border-${side}`] ?? properties.border
@@ -285,7 +307,7 @@ function inlineHtmlRuns(root: Element, base: ExcelCellView, styles: Map<string, 
   walk(root, base)
   return { text: runs.map(run => String(run.text)).join(''), runs, hyperlink, stream, images }
 }
-function htmlTypedValue(element: Element): { value?: CellScalar; dataType?: string; formula?: string } {
+function htmlTypedValue(element: Element, text: string, region: string): { value?: CellScalar; dataType?: string; formula?: string } {
   const ownValue = element.getAttribute('data-office-value'), numeric = element.getAttribute('x:num')
   if (ownValue !== null) {
     let parsed: unknown
@@ -295,12 +317,20 @@ function htmlTypedValue(element: Element): { value?: CellScalar; dataType?: stri
     return { value: parsed, dataType: element.getAttribute('data-office-value-type') ?? undefined,
       formula: element.getAttribute('data-office-formula') ?? undefined }
   }
-  if (numeric !== null && Number.isFinite(Number(numeric))) return { value: Number(numeric), dataType: 'number' }
+  const forcedText = element.getAttribute('x:str')
+  if (forcedText !== null) return { value: forcedText || text, dataType: 'force_string' }
+  if (numeric !== null) {
+    const raw = numeric.trim()
+    const locale = element.closest('[lang]')?.getAttribute('lang') || region
+    const value = raw ? /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw) ? Number(raw) : NaN
+      : parseNumber(text, { locale })?.v
+    if (value !== undefined && Number.isFinite(value)) return { value, dataType: 'number' }
+  }
   return { formula: element.getAttribute('data-office-formula') ?? undefined }
 }
 
 /** HTML is parsed in an inert document. The returned cells, runs, merges and widths are the model input. */
-export function parseSheetClipboardHtml(html: string, expectedClipboardId?: string): SheetClipboardSnapshot | undefined {
+export function parseSheetClipboardHtml(html: string, expectedClipboardId?: string, region = 'zh-CN'): SheetClipboardSnapshot | undefined {
   if (!html.trim()) return undefined
   assertSheetClipboardBytes(html)
   if (typeof DOMParser === 'undefined') throw new Error('当前环境缺少 HTML 剪贴板解析器。')
@@ -323,11 +353,12 @@ export function parseSheetClipboardHtml(html: string, expectedClipboardId?: stri
     let sourceView: ExcelCellView = toExcelCellView({ id: cellKey(row, col), row, col, value: null, formula: null, display: '', style: defaultCellStyle() })
     for (const name of element.getAttribute('class')?.split(/\s+/) ?? []) if (styles.has(name)) sourceView = styleView(styles.get(name)!, sourceView)
     sourceView = styleView(cssDeclarations(element.getAttribute('style') ?? ''), sourceView)
-    const inline = inlineHtmlRuns(element, sourceView, styles), typed = htmlTypedValue(element)
+    const inline = inlineHtmlRuns(element, sourceView, styles), typed = htmlTypedValue(element, inline.text, region)
     sourceView.value = typed.value === undefined ? inline.text : typed.value === null ? '' : String(typed.value)
     sourceView.rawValue = typed.value === undefined ? inline.text : typed.value
     sourceView.dataType = typed.dataType ?? 'text'; sourceView.formula = typed.formula
-    sourceView.richText = !typed.formula && (inline.runs.length > 1 || inline.hyperlink || element.querySelector('b,strong,i,em,u,s,strike,sup,sub,span,a')) ? inline.runs : null
+    sourceView.richText = !typed.formula && typeof typed.value !== 'number'
+      && (inline.runs.length > 1 || inline.hyperlink || element.querySelector('b,strong,i,em,u,s,strike,sup,sub,span,a')) ? inline.runs : null
     sourceView.hyperlink = inline.hyperlink
     sourceView.displayValue = inline.text
     const cell = applyExcelCellView({ row, col }, sourceView)

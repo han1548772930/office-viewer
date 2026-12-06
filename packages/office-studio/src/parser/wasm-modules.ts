@@ -20,6 +20,8 @@ export interface SignatureWasmInspection {
 }
 export interface SignatureWasmPreparation extends SignatureWasmInspection {
   finish_signature(value: Uint8Array): WriterWasmResult
+  create_timestamp_request(value: Uint8Array, nonce: Uint8Array): Uint8Array
+  finish_timestamped_signature(response: Uint8Array): WriterWasmResult
 }
 export interface SignatureWasmPrivateKey {
   copy_key(): Uint8Array
@@ -46,10 +48,13 @@ export interface WriterWasmModule {
   create_pdf_writer_utf8(context: WasmTaskControl, title: Uint8Array): PdfWriterWasmOwner
   inspect_package_signatures(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
   inspect_signature_certificates(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  inspect_signature_crl(bytes: Uint8Array, context: WasmTaskControl, serials: readonly string[]): Promise<SignatureWasmInspection>
+  inspect_signature_ocsp(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  inspect_signature_timestamp(token: Uint8Array, signedXml: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
   decode_signature_private_key(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPrivateKey>
   decode_signature_pkcs12(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPkcs12>
   prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
-    options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string }): Promise<SignatureWasmPreparation>
+    options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string; timestamped?: boolean }): Promise<SignatureWasmPreparation>
   remove_package_signatures(bytes: Uint8Array, context: WasmTaskControl, options: { partNames: string[] | null }): Promise<WriterWasmResult>
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }
@@ -64,6 +69,8 @@ export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
     && typeof value.writer_protocol_version === 'function' && typeof value.writer_formats === 'function' && typeof value.write_office_utf8 === 'function'
     && typeof value.create_pdf_writer_utf8 === 'function'
     && typeof value.inspect_package_signatures === 'function' && typeof value.inspect_signature_certificates === 'function'
+    && typeof value.inspect_signature_crl === 'function' && typeof value.inspect_signature_timestamp === 'function'
+    && typeof value.inspect_signature_ocsp === 'function'
     && typeof value.prepare_package_signature === 'function' && typeof value.remove_package_signatures === 'function'
     && typeof value.decode_signature_private_key === 'function'
     && typeof value.decode_signature_pkcs12 === 'function'
@@ -74,6 +81,7 @@ export function isSignatureWasmInspection(value: unknown): value is SignatureWas
 }
 export function isSignatureWasmPreparation(value: unknown): value is SignatureWasmPreparation {
   return isSignatureWasmInspection(value) && isWasmRecord(value) && typeof value.finish_signature === 'function'
+    && typeof value.create_timestamp_request === 'function' && typeof value.finish_timestamped_signature === 'function'
 }
 export function isWriterWasmResult(value: unknown): value is WriterWasmResult {
   return isWasmRecord(value) && typeof value.copy_bytes === 'function'

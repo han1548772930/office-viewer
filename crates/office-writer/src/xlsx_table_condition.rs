@@ -62,7 +62,11 @@ fn snapshot(sheet: &SheetInput, column: u32, filter: &AutoFilterInput, warnings:
 fn ordinary_projection(sheet: &SheetInput, column: u32, filter: &AutoFilterInput, info: &ConditionInfo,
     warnings: &mut Vec<ExportWarning>) -> Result<Option<ConditionProjection>, ExportError> {
     let (operator, first, second) = match info {
-        ConditionInfo::String { compare_type, expected_value } => (match compare_type.as_str() { "equal" => "equals", "notEqual" => "doesNotEqual", "contains" => "contains", "notContains" => "doesNotContain", "startsWith" => "beginsWith", "endsWith" => "endsWith", _ => return Ok(None) }, Some(Value::String(expected_value.clone())), None),
+        ConditionInfo::String { compare_type, expected_value } => (match compare_type.as_str() {
+            "equal" => "equals", "notEqual" => "doesNotEqual", "contains" => "contains", "notContains" => "doesNotContain",
+            "startsWith" => "beginsWith", "notStartsWith" => "doesNotBeginWith",
+            "endsWith" => "endsWith", "notEndsWith" => "doesNotEndWith", _ => return Ok(None),
+        }, Some(Value::String(expected_value.clone())), None),
         ConditionInfo::Number { compare_type, expected_value: Some(expected_value) } => {
             let operator = match compare_type.as_str() { "equal" => "equals", "notEqual" => "doesNotEqual", "greaterThan" => "greaterThan", "greaterThanOrEqual" => "greaterThanOrEqual", "lessThan" => "lessThan", "lessThanOrEqual" => "lessThanOrEqual", "between" => "between", "notBetween" => "notBetween", _ => return Ok(None) };
             let (first, second) = match expected_value { NumberOperand::Number(value) => (*value, None), NumberOperand::Range(values) => (values[0].min(values[1]), Some(values[0].max(values[1]))) };

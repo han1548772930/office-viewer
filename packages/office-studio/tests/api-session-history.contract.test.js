@@ -140,6 +140,29 @@ test('disposing the active workbook or document cannot resurrect it while creati
   assert.throws(() => document.getName(), /not found/)
 })
 
+test('closing the runtime notifies every open workbook and document exactly once', (t) => {
+  const { studio, officeApi } = runtime(t)
+  const activeBook = studio.activeWorkbookId, activeDocument = studio.activeDocumentId
+  studio.createWorkbook({ id: 'passive-workbook' }, false)
+  studio.createDocument({ id: 'passive-document' }, false)
+  studio.createWorkbook({ id: 'already-closed' }, false)
+  const events = []
+  officeApi.addEvent(officeApi.Event.WorkbookDisposed, ({ workbookId }) => {
+    if (workbookId === 'passive-workbook') throw new Error('observer failure')
+  })
+  officeApi.addEvent(officeApi.Event.WorkbookDisposed, ({ workbookId }) => events.push(['workbook', workbookId]))
+  officeApi.addEvent(officeApi.Event.DocDisposed, ({ unitId, documentId }) => events.push(['document', unitId, documentId]))
+  officeApi.addEvent(officeApi.Event.LifeCycleChanged, ({ stage }) => events.push([stage]))
+  assert.equal(officeApi.disposeUnit('already-closed'), true)
+  assert.equal(studio.activeWorkbookId, activeBook)
+  studio.dispose()
+  studio.dispose()
+  assert.deepEqual(events, [
+    ['workbook', 'already-closed'], ['workbook', activeBook], ['workbook', 'passive-workbook'],
+    ['document', activeDocument, activeDocument], ['document', 'passive-document', 'passive-document'], ['disposed'],
+  ])
+})
+
 test('runtime disposal stops model synchronization, clears event listeners and rejects further commands', (t) => {
   const { studio, officeApi, editor } = runtime(t)
   const created = []

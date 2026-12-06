@@ -3,12 +3,12 @@ import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { documentId, orderedSelection, runText, type DocumentRun, type DocumentSelection } from '../model/document-model'
 import { documentParagraphRevisionGroups, documentParagraphRevisionLayout, documentSupportsParagraphRevisions, projectDocumentParagraphRevisions,
-  refreshDocumentParagraphRevisionWordCount, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
+  refreshDocumentParagraphRevisionWordCount, type DocumentDeletedParagraphRevision, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
 import { documentRevisionInlineText, documentRevisionState, documentPendingRevisionCount, documentRevisionTargets, documentRevisionTargetBlock, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { documentNoteRevisionReference, type DocumentNoteInsertionRevision } from '../model/document-note-revisions'
 import { documentNoteDeletionText } from '../model/document-note-deletions'
-import { documentNoteRevisionArchivedMovements, documentNoteRevisionArchivedInsertions, documentNoteRevisionArchiveOwnerForRevision, documentNoteRevisionArchiveOwners } from '../model/document-note-revision-archives'
+import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchivedMovements, documentNoteRevisionArchivedInsertions, documentNoteRevisionArchiveOwnerForRevision, documentNoteRevisionArchiveOwners } from '../model/document-note-revision-archives'
 import { documentNoteInsertionMovementDependencies, documentNoteInsertionReviewDestination, resolveDocumentNoteInsertions } from './document-review-note-insertions'
 import { documentBodyMarkerRevisionAsAnchor, projectDocumentBodyMarkerMarkup, rebaseDocumentBodyMarkerReviewAnchors, resolveDocumentBodyMarkerRevisions } from './document-review-body-markers'
 import { documentNoteDeletionAsAnchor, projectDocumentNoteDeletionMarkup,
@@ -117,7 +117,7 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     if (!access.view) continue
     const target = targets.get(change.blockId), selection = range(targets, change), block = target && documentRevisionTargetBlock(model, target)
     if (!selection || !block) continue
-    const text = change.kind === 'deletion' ? runText(change.runs) : runText(block.runs).slice(change.startOffset, change.endOffset)
+    const text = revisionText(change, block.runs)
     const { id, kind, author, authorId, date } = change
     items.push({ id, kind, author, authorId, date, text, selection, ...(target?.host ? { host: cloneModel(target.host) } : {}),
       editable: nativeDocumentProtectionAllows(model, 'changeTracking') && access.edit })
@@ -146,9 +146,29 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     const block = change.kind === 'deletion' ? change.block : target && documentRevisionTargetBlock(model, target)
     if (!block) continue
     const { id, kind, author, authorId, date } = change
-    items.push({ id, kind, scope: 'paragraph', author, authorId, date, text: runText(block.runs), selection,
-      ...(target?.host ? { host: cloneModel(target.host) } : {}),
-      editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+    const location = { selection, ...(target?.host ? { host: cloneModel(target.host) } : {}),
+      editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable }
+    items.push({ id, kind, scope: 'paragraph', author, authorId, date, text: runText(block.runs), ...location })
+    if (change.kind === 'deletion') for (const child of change.children ?? []) {
+      const { id, kind, author, authorId, date } = child
+      items.push({ id, kind, author, authorId, date, text: revisionText(child, block.runs), ...location })
+    }
+  }
+  for (const owner of documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])) {
+    for (const change of owner.deletion.archive.revisions.paragraphFormats ?? []) {
+      const blockTargets = documentNoteDeletionPermissionTargets(model, owner.root)
+      try { assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets) } catch { continue }
+      const archived = documentNoteRevisionArchivedBlock(model, change.blockId)
+      if (!archived) throw new RangeError('归档段落格式修订的宿主已失效。')
+      const anchor = documentNoteDeletionAsAnchor(model, owner.root), selection = range(targets, anchor)
+      if (!selection) continue
+      let editable = false
+      try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets); editable = true } catch { /* Protected archive. */ }
+      items.push({ id: change.id, kind: 'formatting', scope: 'paragraphFormat', author: change.author,
+        authorId: change.authorId, date: change.date, text: runText(archived.block.runs), selection,
+        ...(owner.root.host ? { host: cloneModel(owner.root.host) } : {}),
+        editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+    }
   }
   const insertions = [...(state.notes ?? []).map(change => ({ change, archived: undefined })),
     ...documentNoteRevisionArchivedInsertions(model).map(archived => ({ change: archived.insertion, archived }))]
@@ -211,6 +231,10 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
   return { tracking: reviewOnly || (trackingOverride ?? state.tracking), globalTracking: state.tracking, localTracking: trackingOverride ?? null,
     nativeProtection: { mode: protection?.edit, enforced: hasEnforcedNativeDocumentProtection(protection), reviewOnly,
       passwordRequired: hasEnforcedNativeDocumentProtection(protection) && nativeDocumentReviewPasswordRequired(protection) }, items, unresolved: showUnresolved ? state.unresolved.length : 0 }
+}
+
+function revisionText(change: DocumentTrackedRevision, runs: readonly DocumentRun[]): string {
+  return change.kind === 'deletion' ? runText(change.runs) : runText(runs).slice(change.startOffset, change.endOffset)
 }
 
 function selectedNoteInsertions(model: DocumentModel, targets: Lookup, changes: readonly DocumentNoteInsertionRevision[], scope: DocumentRevisionScope): DocumentNoteInsertionRevision[] {
@@ -314,6 +338,15 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
   return [...blocks.values()].flat()
 }
 
+function rejectArchivedParagraphText(model: DocumentModel, owner: DocumentDeletedParagraphRevision, selected: ReadonlySet<string>,
+  projection?: 'original' | 'markup'): DocumentDeletedParagraphRevision {
+  const isolated: DocumentModel = { kind: 'document', name: model.name, page: model.page, modified: false, wordCount: 0,
+    defaultStyle: model.defaultStyle, blocks: [cloneModel(owner.block)] }
+  const children = rejectSelected(isolated, owner.children ?? [], selected, projection)
+  const { children: _previous, ...retained } = owner
+  return { ...retained, block: isolated.blocks[0]!, ...(children.length ? { children } : {}) }
+}
+
 /** Apply decisions only to an isolated transaction candidate. */
 export function resolveDocumentRevisions(model: DocumentModel, decision: DocumentRevisionDecision, scope: DocumentRevisionScope,
   permission: DocumentPermissionContext): DocumentRevisionDecisionResult {
@@ -359,6 +392,28 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
   const targets = documentRevisionTargets(model)
   if ('all' in scope && (state.unresolved.length || documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .some(owner => owner.deletion.archive.revisions.unresolved.length))) throw new Error('此文档含有尚不支持处理的原生修订，无法一次处理全部修订。')
+  if ('id' in scope) {
+    const owner = state.paragraphs?.find((change): change is DocumentDeletedParagraphRevision =>
+      change.kind === 'deletion' && Boolean(change.children?.some(child => child.id === scope.id)))
+    if (owner) {
+      const blockTargets = permissionTargetsForParagraphRevision(model, owner)
+      assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets)
+      assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets)
+      const selection = paragraphSelection(model, targets, owner), target = targets.get(owner.beforeBlockId)
+      if (!selection) throw new RangeError('归档段落的后继段落已失效。')
+      const scoped = target?.host ? documentModelForStoredBlockHost(model, target.host) : model
+      assertDocumentTextSelectionEditable(scoped, selection)
+      let updated: DocumentDeletedParagraphRevision
+      if (decision === 'reject') updated = rejectArchivedParagraphText(scoped, owner, new Set([scope.id]))
+      else {
+        const { children: _previous, ...retained } = owner
+        const children = owner.children!.filter(child => child.id !== scope.id)
+        updated = { ...retained, ...(children.length ? { children } : {}) }
+      }
+      setDocumentRevisionState(model, { ...state, paragraphs: state.paragraphs!.map(change => change === owner ? updated : change) })
+      return { resolved: [scope.id] }
+    }
+  }
   const selected = selectedDocumentRevisions(model, targets, state.changes, scope)
   const formatAnchors = selectedDocumentRevisions(model, targets, (state.paragraphFormats ?? []).map(change => paragraphFormatAnchor(model, change)), scope)
   const formatIds = new Set(formatAnchors.map(change => change.id))
@@ -412,6 +467,7 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
       const saved = owner.deletion.archive.revisions
       return [saved.changes, saved.paragraphs ?? [], saved.paragraphFormats ?? [], saved.notes ?? [], saved.noteMoves ?? [], saved.bodyMarkers ?? [], saved.noteDeletions ?? []]
         .flatMap(items => items.map(change => change.id))
+        .concat((saved.paragraphs ?? []).flatMap(change => change.kind === 'deletion' ? change.children?.map(child => child.id) ?? [] : []))
     }) : []
   for (const change of state.noteDeletions ?? []) if (noteDeletionIds.has(change.id)) {
     const blockTargets = documentNoteDeletionPermissionTargets(model, change)
@@ -481,6 +537,12 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
       if (!removedParagraphs.has(change.blockId)) return true
       ownedRevisionIds.push(change.id); return false
     })
+    // Rejecting the parent restores the archived text and activates its
+    // independent changes. Accepting the deletion discards that content.
+    for (const paragraph of paragraphs) if (paragraph.kind === 'deletion' && paragraph.children?.length) {
+      if (decision === 'reject') changes.push(...paragraph.children)
+      else for (const child of paragraph.children) ownedRevisionIds.push(child.id)
+    }
     const unresolved = state.unresolved.flatMap(change => {
       if (!change.blockIds.some(id => removedParagraphs.has(id))) return [change]
       const blockIds = change.blockIds.filter(id => !removedParagraphs.has(id))
@@ -588,7 +650,13 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
   }
   if (state.paragraphs?.length && mode !== 'final') {
     for (const group of documentParagraphRevisionGroups(detached, state.paragraphs)) {
-      const rows = documentParagraphRevisionLayout(group.blocks, group.revisions)
+      const rows = documentParagraphRevisionLayout(group.blocks, group.revisions).map(row => {
+        const owner = row.revision
+        if (owner?.kind !== 'deletion' || !owner.children?.length) return row
+        const selected = new Set(owner.children.filter(child => mode === 'original' || child.kind === 'deletion').map(child => child.id))
+        const projected = rejectArchivedParagraphText(detached, owner, selected, mode)
+        return { block: projected.block, revision: projected }
+      })
       const blocks = mode === 'original' ? projectDocumentParagraphRevisions(rows, new Set(group.revisions.map(change => change.id)), 'reject').blocks
         : rows.map(({ block, revision }) => {
           if (!revision) return block

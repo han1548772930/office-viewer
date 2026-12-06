@@ -81,6 +81,10 @@ function normalizeParagraphStyle(style: Record<string, unknown>): DocumentParagr
     ...(typeof style.contextualSpacing === 'boolean' ? { contextualSpacing: style.contextualSpacing } : {}),
     ...(typeof style.wordWrap === 'boolean' ? { wordWrap: style.wordWrap } : {}),
     ...(typeof style.snapToGrid === 'boolean' ? { snapToGrid: style.snapToGrid } : {}),
+    ...(typeof style.keepLines === 'boolean' ? { keepLines: style.keepLines } : {}),
+    ...(typeof style.keepNext === 'boolean' ? { keepNext: style.keepNext } : {}),
+    ...(typeof style.widowControl === 'boolean' ? { widowControl: style.widowControl } : {}),
+    ...(typeof style.pageBreakBefore === 'boolean' ? { pageBreakBefore: style.pageBreakBefore } : {}),
   }
 }
 function normalizeRun(value: unknown, id: string): InlineRun {

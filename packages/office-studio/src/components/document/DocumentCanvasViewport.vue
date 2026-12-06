@@ -29,6 +29,9 @@ import { documentLatexCanvasRequestCurrent, type DocumentLatexCanvasEditRequest 
 import { documentLatexDragAnchor, hitTestDocumentLatex, type DocumentLatexHit } from '../../features/document/layout/document-latex-hit'
 import DocumentStructuredOverlay from './DocumentStructuredOverlay.vue'
 import DocumentAccessibilityMirror from './DocumentAccessibilityMirror.vue'
+import { useDocumentFreehand } from './use-document-freehand'
+import type { FreehandStyle, FreehandTool } from '../../features/drawing-groups/freehand-stroke'
+import { documentLayoutShapes } from '../../features/document/layout/document-shape-layout'
 import { createDocumentAccessibilityOwnerId, documentAccessibilityState, documentAccessibleParagraphPoint } from '../../features/document/accessibility/document-accessibility'
 import DocumentEmbeddingOverlay from './DocumentEmbeddingOverlay.vue'
 import type { DocumentEmbeddedLayoutFrame } from '../../features/document/layout/document-embedded-layout'
@@ -110,7 +113,7 @@ import { documentNonbreakingCharacterShortcut } from '../../features/document/co
 import { createDocumentCaretBlink } from '../../features/document/controllers/document-caret-blink'
 import { retainDocumentCaretScene } from '../../features/document/rendering/document-caret-scene'
 
-const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode }>()
+const props = defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; model: DocumentModel; headingVisibility?: DocumentHeadingVisibility; selection: DocumentSelection; zoom: number; wheelZoomEnabled?: boolean; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; watermarkOwner?: object; selectedShapeId?: string; selectedDrawingRefs?:readonly DocumentDrawingRef[]; shapeToolbarVisible?: boolean; selectedImageId?: string; selectedImageIds?: readonly string[]; host?: DocumentAuxiliaryBlockHost; inspectionHost?: DocumentAuxiliaryBlockHost; activeContentControlId?: string; activeContentControlPopupMode?: DocumentContentControlPopupMode; permissionContext?: DocumentPermissionContext; tableFloatingToolbar?: boolean; storiesEnabled?: boolean; story?: StoryLocation; storyValue?: string; storySelection?: { start: number; end: number }; storyReadonly?: boolean; typingMarks?: RunPatch; captureInputSession?: (sourceModel?: DocumentModel) => DocumentInputSession | undefined; searchMatches?: Array<{ host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }>; spellingMatches?: readonly DocumentSpellingMatch[]; hyperlinkInfo?: DocumentCanvasHyperlinkInfo; pasteOptionsMode?: DocumentPasteMode; freehandTool?: FreehandTool; freehandStyle?: FreehandStyle }>()
 const hostReadOnly = computed(() => props.permissionContext?.readOnly === true || props.host?.kind === 'story' && props.storyReadonly === true)
 const readOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'edit'))
 const contentControlReadOnly = computed(() => hostReadOnly.value || !nativeDocumentProtectionAllows(props.model, 'fillForm'))
@@ -132,6 +135,7 @@ const emit = defineEmits<{
   'drawing-selection':[selection:DocumentDrawingRef[]]
   'drawing-command':[request:DocumentDrawingCanvasRequest]
   'drawing-operation':[object:DocumentCanvasDrawing]
+  'freehand-exit': []
   operation: [id: string, params?: unknown]
   'hyperlink-popup-action': [action: DocumentHyperlinkPopupAction]
   'hyperlink-popup-hold': []
@@ -444,6 +448,7 @@ let active = true
 let lastWheelTime = Number.NEGATIVE_INFINITY
 let wheelStartsWithControl = false
 let nextPasteMode: DocumentPasteMode = 'source'
+let leaveEditorOnTab = false
 let viewportRestoreVersion = 0
 let pendingCaretReveal = false
 let pendingScrollRestore: { version: number; source: DocumentModel; selection: string; host?: DocumentAuxiliaryBlockHost;
@@ -495,7 +500,7 @@ const { inputValue: storyInputValue, composing: storyComposing, bridgeVersion: s
 function bodyFocusChanged(event: FocusEvent) {
   if (!bodyEventIsCurrent(event)) return
   focused.value = event.type === 'focus'
-  if (!focused.value) nextPasteMode = 'source'
+  if (!focused.value) { nextPasteMode = 'source'; leaveEditorOnTab = false }
   requestDraw()
 }
 function storyFocusChanged(event: FocusEvent) {
@@ -508,6 +513,17 @@ const displayModel = computed(() => preview.value ?? props.model)
 const revisionMarkers = computed(() => displayModel.value === props.model && props.permissionContext
   ? documentRevisionMarkers(props.model, props.permissionContext) : undefined)
 const editingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(props.model, props.host) : props.model)
+const freehandMode = computed(() => !!props.freehandTool && props.freehandTool !== 'select' && !readOnly.value)
+const freehand = useDocumentFreehand({
+  source: () => props.model, scoped: () => editingModel.value, selection: () => props.selection, host: () => props.host,
+  session: () => props.captureInputSession?.(props.model), active: () => active && !disposed && freehandMode.value && !composing.value
+    && !storyComposing.value && !inspectionActive.value && !legacyStoryActive.value && layoutSource === props.model,
+  coordinates: coordinatesFromEvent, element: () => scrollRef.value, drawings: () => documentLayoutShapes(editingLayout.value),
+  physicalPage: index => layout.value.pages[index],
+  permission: () => props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }, requestDraw,
+  commit: request => emit('drawing-command', request),
+})
+watch(() => [props.model, props.host, props.zoom, props.freehandTool, readOnly.value, composing.value, storyComposing.value], freehand.cancel)
 const headingVisibility = computed(() => (!props.host && props.headingVisibility) || documentHeadingVisibility(editingModel.value))
 const visibleTextTargets = computed(() => visibleDocumentTextTargets(editingModel.value, headingVisibility.value))
 const displayEditingModel = computed(() => props.host ? (inspectionActive.value ? documentModelForInspectionBlockHost : documentModelForBlockHost)(displayModel.value, props.host) : displayModel.value)
@@ -964,6 +980,7 @@ onDeactivated(() => {
   clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
   cancelDrawingGesture();cancelShapeGesture()
+  freehand.cancel()
   publishLayoutState()
   nextPasteMode = 'source'
   cancelImageGesture(); imageContextPoint.value = undefined
@@ -1242,6 +1259,8 @@ function prepareScene() {
       { selected, hovered, primary: token.value.colorPrimary })
   }
   appendDocumentWatermarkScene(scene, watermarkCanvas.sceneOptions.value)
+  const ink = freehand.preview(viewport.value.zoom / 100, sceneOffset(layout.value, viewport.value))
+  if (ink) scene.commands.push(ink)
   return retainDocumentCaretScene(scene, caretCommands)
 }
 
@@ -1306,6 +1325,34 @@ function coordinatesFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>, in
 function pointFromEvent(event: Pick<MouseEvent, 'clientX' | 'clientY'>): DocumentPoint | undefined {
   const coordinates = coordinatesFromEvent(event)
   return coordinates ? hitTestDocument(editingLayout.value, coordinates.x, coordinates.y) : undefined
+}
+
+function startFreehand(event: PointerEvent, coordinates: { x: number; y: number } | undefined): boolean {
+  const tool = props.freehandTool
+  if (!freehandMode.value || !tool || tool === 'select') return false
+  if (coordinates) {
+    const page = documentPageAtPoint(layout.value.pages, coordinates.x, coordinates.y)
+    const note = hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
+    const story = storyAt(coordinates), storyPage = story && layout.value.pageHeaderFooters[story.page]
+    if (!page || page.isParityBlank || hitTestDocumentNoteDecoration(layout.value, coordinates.x, coordinates.y)
+      || note && !sameDocumentBlockHost(note.host, props.host)
+      || props.host?.kind === 'note' && !note
+      || story && (props.host?.kind !== 'story' || storyPage?.sectionId !== props.host.sectionId
+        || (story.area === 'header' ? storyPage?.headerStory : storyPage?.footerStory) !== props.host.story)
+      || props.host?.kind === 'story' && !story) return true
+    const anchor = hitTestDocument(editingLayout.value, coordinates.x, coordinates.y)
+    if (tool !== 'eraser') {
+      if (!anchor) return true
+      const selection = collapsedSelection(anchor)
+      const permission = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
+      const targets = permissionTargetsForSelection(editingModel.value, selection)
+      if (!resolveDocumentPermission(props.model.permissionRules ?? [], permission, 'view', targets).allowed
+        || !resolveDocumentPermission(props.model.permissionRules ?? [], permission, 'edit', targets).allowed) return true
+      try { assertDocumentTextSelectionEditable(editingModel.value, selection) } catch { return true }
+    }
+    freehand.start(event, coordinates, page, tool, anchor, props.freehandStyle)
+  }
+  return true
 }
 
 function select(selection: DocumentSelection, activateControl = true, skipUnchangedDrag = false) {
@@ -1399,6 +1446,7 @@ function pointerDown(event: PointerEvent) {
   nextPasteMode = 'source'
   tableKeyboardCursor = undefined
   const coordinates = coordinatesFromEvent(event)
+  if (startFreehand(event, coordinates)) return
   const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
   if (noteGlyph) {
     event.preventDefault()
@@ -1521,6 +1569,7 @@ function pointerDown(event: PointerEvent) {
 }
 
 function contextMenu(event: MouseEvent) {
+  if (freehandMode.value) { event.preventDefault(); return }
   if (!active || disposed) return
   const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
   if(shapeHit&&!composing.value&&!storyComposing.value){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'context'});return}
@@ -1612,6 +1661,7 @@ function contextMenu(event: MouseEvent) {
 }
 
 function pointerMove(event: PointerEvent) {
+  if (freehand.move(event) || freehandMode.value) return
   if(drawingPointerMove(event))return
   if (shapePointerMove(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) { event.preventDefault(); moveImageGesture(event); startDragAutoscroll(event, 'image'); return }
@@ -1734,6 +1784,7 @@ function overlayDragPointer(pointer?: DocumentTableDragPointer) {
 }
 
 function pointerUp(event: PointerEvent) {
+  if (freehand.end(event)) return
   if (event.type === 'pointercancel') clearContentControlHover()
   if(drawingPointerUp(event))return
   if (shapePointerUp(event)) return
@@ -1759,6 +1810,7 @@ function pointerUp(event: PointerEvent) {
 }
 
 function doubleClick(event: MouseEvent) {
+  if (freehandMode.value) { event.preventDefault(); return }
   const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
   if(shapeHit&&shapeEditable(shapeHit.shape.id)){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'text'});return}
   if (!active || disposed) return
@@ -2074,6 +2126,16 @@ function keydown(event: KeyboardEvent) {
   if (event.isComposing || composing.value || event.keyCode === 229) return
   const command = event.ctrlKey || event.metaKey
   const key = event.key.toLowerCase()
+  if (key === 'escape' && !command && freehandMode.value) {
+    event.preventDefault(); event.stopPropagation(); freehand.cancel(); emit('freehand-exit'); return
+  }
+  if (key === 'tab' && !command && !event.altKey && (readOnly.value || leaveEditorOnTab)) {
+    leaveEditorOnTab = false
+    return
+  }
+  if (!['control', 'meta', 'shift', 'alt'].includes(key)) {
+    leaveEditorOnTab = key === 'escape' && !command && !event.altKey
+  }
   if (command && !event.altKey && !event.shiftKey && ['f', 'h', 'p'].includes(key)) return
   if (readOnly.value) {
     if (command && key === 'c') return
@@ -2087,20 +2149,22 @@ function keydown(event: KeyboardEvent) {
       if (key === 'y' || event.shiftKey) emit('redo'); else emit('undo')
       return
     }
-    event.preventDefault()
     if (protectedFormTextInput.value && !command && !event.altKey && (key === 'backspace' || key === 'delete')) {
+      event.preventDefault()
       dispatchCommand({ id: 'doc.command.delete', direction: key === 'backspace' ? -1 : 1 })
       return
     }
     if (command && key === 'a') {
+      event.preventDefault()
       const targets = visibleTextTargets.value, first = targets[0], last = targets.at(-1)
       if (first && last) select({ anchor: { ...first, offset: 0 }, focus: { ...last, offset: runText(runsForTarget(editingModel.value, last)).length } })
     } else if (event.key === 'Escape') {
+      event.preventDefault()
       cancelInput(false); emit('image-selection', undefined); emit('shape-selection', undefined); emit('drawing-selection', [])
       if (props.host?.kind === 'story') emit('close-story')
     } else {
-      const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end', Tab: event.shiftKey ? 'left' : 'right' } as const)[event.key as 'ArrowLeft']
-      if (direction) move(direction, event.key !== 'Tab' && event.shiftKey, command)
+      const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end' } as const)[event.key as 'ArrowLeft']
+      if (direction) { event.preventDefault(); move(direction, event.shiftKey, command) }
     }
     return
   }
@@ -2236,9 +2300,9 @@ function keydown(event: KeyboardEvent) {
     })
   } else if (event.key === 'Backspace' || event.key === 'Delete') { event.preventDefault(); dispatchCommand({ id: 'doc.command.delete', direction: event.key === 'Backspace' ? -1 : 1 }) }
   else if (event.key === 'Tab') {
-    event.preventDefault()
+    if (command || event.altKey) return
     const tab = documentTabCommand(editingModel.value, props.selection, event.shiftKey)
-    if (tab) dispatchCommand(tab)
+    if (tab) { event.preventDefault(); dispatchCommand(tab) }
   } else {
     const direction = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', Home: 'home', End: 'end' } as const)[event.key as 'ArrowLeft']
     if (direction) { event.preventDefault(); move(direction, event.shiftKey, command) }
@@ -2317,14 +2381,14 @@ function revealStory(target: StoryLocation) {
 }
 /** SDT navigation closes value UI without canceling the document's text/IME session. */
 function cancelContentControlPopup() { pendingContentControlFocus = undefined; contentControlOverlay.value?.cancelInteraction() }
-function cancelInput(refocus = true) { clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
+function cancelInput(refocus = true) { clearHyperlinkHover(); clearContentControlHover(); cancelDrawingGesture(); cancelShapeGesture(); freehand.cancel(); imageSelectionRequest++; nextPasteMode = 'source'; clearNoteHover(); cancelImageGesture(); imageContextPoint.value = undefined; structuredOverlay.value?.cancelInteraction(); cancelContentControlPopup(); tableOverlay.value?.cancelInteraction(); cancelSelectionDrag(); tableKeyboardCursor = undefined; cancelBodyComposition(refocus); cancelStoryInput(refocus) }
 defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelContentControlPopup, clearImageSelection, executeContentControlCommand, scrollToPage, scrollToBlock, captureScrollOffset, restoreScrollOffset, backend, getLayout: () => layout.value, isBodyComposing: () => composing.value })
 </script>
 
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle" @wheel="onWheel">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="freehand.end" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
@@ -2375,7 +2439,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <DocumentPasteOptions v-if="pasteOptionsMode && pasteOptionsPosition" :mode="pasteOptionsMode" :position="pasteOptionsPosition"
       @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options')" />
     <DocumentAccessibilityMirror :id="accessibilityId" :state="accessibilityState" :active="focused && !legacyStoryActive" :composing="composing || storyComposing" />
-    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :aria-describedby="legacyStoryActive ? undefined : accessibilityId" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
+    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :aria-describedby="legacyStoryActive ? undefined : accessibilityId" :aria-description="readOnly ? undefined : '按 Esc 再按 Tab 可将焦点移出编辑器'" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
     <TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend.capture="captureStoryCompositionEnd" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
@@ -2391,6 +2455,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 .document-canvas-viewport { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--document-viewport-background); }
 .document-surface { position: absolute; inset: 0; pointer-events: none; }
 .document-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; touch-action: none; direction: ltr; cursor: text; outline: none; }
+.document-scroll.document-freehand-active { cursor: crosshair; }
 .document-scroll-spacer { pointer-events: none; }
 .document-note-preview-anchor { position: absolute; pointer-events: none; }
 .document-note-preview { max-width: 320px; }

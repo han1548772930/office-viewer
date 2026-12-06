@@ -14,6 +14,7 @@ import { documentTextFormattingState } from '../../features/document/services/do
 import { documentClearFormattingState } from '../../features/document/services/document-clear-formatting'
 import { resolveDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { hitTestDocument, lineForPoint } from '../../features/document/layout/document-layout'
+import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
 import type { DocumentLayout, LayoutTableFragment } from '../../features/document/layout/document-layout-types'
 import { documentTableAxisSelection, documentTableFragmentColumns, documentTableFragmentKey, documentTableFragmentRows, documentTableLogicalHit, documentTableVisibleRect, type DocumentTableDragPointer, type DocumentTableGesturePreview, type DocumentTableHit } from '../../features/document/layout/document-table-interaction'
 import { sceneOffset, type DocumentViewport } from '../../features/document/rendering/document-scene'
@@ -174,7 +175,8 @@ function continueGesture(event: DocumentTableDragPointer) {
     preview.guide = { x1: column.start + width, y1: fragment.y, x2: column.start + width, y2: fragment.y + fragment.height }
   } else if (drag.kind === 'table-move') {
     preview.rectangle = { x: fragment.x + dx, y: fragment.y + dy, width: fragment.width, height: fragment.height }
-    if (event.ctrlKey || event.metaKey) command = { id: 'doc.command.table-move', ...target, deltaX: dx, deltaY: dy }
+    if (event.ctrlKey || event.metaKey) command = { id: 'doc.command.table-move', ...target, deltaX: dx, deltaY: dy,
+      pagePosition: source.value?.style?.positioning ? documentFloatingTablePagePosition(props.layout, drag.fragment.tableId) : undefined }
     else {
       const caret = hitTestDocument(props.layout, position.x, position.y), id = caret?.cellBlockId ?? caret?.blockId
       if (caret && id && !documentBlockAncestry(props.model, id)?.some(block => block.id === fragment.tableId)) {

@@ -17,5 +17,7 @@ export function documentTableOpeningHeight(block: DocumentBlock, measurement: Do
     && item.end > 0 && item.end <= fullRoom + 1e-6)
   let opening = firstVisible
   for (const item of unsplit) opening = Math.max(opening, item.end)
-  return opening + (includeSpacing ? block.style.spaceBefore + Math.max(0, tableForBlock(block)?.style?.offsetY ?? 0) : 0)
+  const style = tableForBlock(block)?.style
+  const legacyOffset = style?.positioning ? 0 : Math.max(0, style?.offsetY ?? 0)
+  return opening + (includeSpacing ? block.style.spaceBefore + legacyOffset : 0)
 }

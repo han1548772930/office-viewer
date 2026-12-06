@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { Alert, Button, Descriptions, DescriptionsItem, Divider, Empty, Form, FormItem, Input, InputNumber, Select, Space, Spin, Tag, Upload } from 'antdv-next'
+import { Alert, Button, Checkbox, Descriptions, DescriptionsItem, Divider, Empty, Form, FormItem, Input, InputNumber, Select, Space, Spin, Tag, Upload } from 'antdv-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { officeSignatureStore } from './office-signature-store.ts'
 import { officeSignaturePrivateKeyBytes } from './office-signature-key-input.ts'
+import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT } from './office-signature-types.ts'
 
 const props = defineProps<{ studio: OfficeStudio; unitId: string }>()
 const store = officeSignatureStore(props.studio.pinia)
@@ -12,6 +13,10 @@ const source = computed(() => model.value?.nativeSignature)
 const state = computed(() => store.units[props.unitId])
 const currentReport = computed(() => state.value?.packageSha256 === source.value?.packageSha256)
 const certificate = shallowRef<File>(), privateKey = shallowRef<File>()
+const trustedCertificate = shallowRef<File>(), trustedTimestampCertificate = shallowRef<File>(), revocationFiles = shallowRef<File[]>([])
+const revocationIssuerCertificate = shallowRef<File>()
+const requireRevocation = ref(false)
+const timestampAuthorityUrl = ref('')
 const purpose = ref(''), algorithm = ref('http://www.w3.org/2001/04/xmldsig-more#rsa-sha256')
 const password = ref('')
 const keyFormat = ref<'pkcs8' | 'pkcs12'>('pkcs8'), keyNumber = ref(1)
@@ -25,6 +30,8 @@ const permissions = computed(() => {
 const reports = computed(() => currentReport.value ? state.value?.signatures ?? [] : [])
 const report = computed(() => reports.value.find(item => item.partName === selected.value) ?? reports.value[0])
 const labels = { valid: '有效且受信任', invalid: '无效', untrusted: '签名完整，证书未受信任', unsupported: '算法或证书条件暂未支持' }
+const revocationLabels = { notChecked: '未检查', good: '没有发现吊销', revoked: '已吊销', unknown: '无法确认' }
+const timestampLabels = { notVerified: '未验证', trusted: '已验证', untrusted: '颁发者未受信任', invalid: '无效', unsupported: '格式或算法暂未支持' }
 const algorithms = [
   { label: 'RSA / SHA-256', value: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256' },
   { label: 'RSA-PSS / SHA-256', value: 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1' },
@@ -32,11 +39,34 @@ const algorithms = [
   { label: 'ECDSA / SHA-384', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384' },
   { label: 'ECDSA / SHA-512', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512' },
 ]
-function choose(file: File, kind: 'certificate' | 'key') {
-  const maximum = kind === 'key' && keyFormat.value === 'pkcs12' ? 1024 * 1024 : 256 * 1024
+function choose(file: File, kind: 'certificate' | 'key' | 'trusted' | 'tsa' | 'crl' | 'crlIssuer') {
+  const maximum = kind === 'crl' ? OFFICE_CRL_FILE_LIMIT
+    : kind === 'key' && keyFormat.value === 'pkcs12' ? 1024 * 1024 : 256 * 1024
   if (!file.size || file.size > maximum) { error.value = `文件为空或超过 ${maximum / 1024} KiB。`; return Upload.LIST_IGNORE }
-  if (kind === 'certificate') certificate.value = file; else privateKey.value = file
+  if (kind === 'crl' && revocationFiles.value.length >= OFFICE_CRL_COUNT_LIMIT) {
+    error.value = `最多可选 ${OFFICE_CRL_COUNT_LIMIT} 份吊销列表。`; return Upload.LIST_IGNORE
+  }
+  if (kind === 'certificate') certificate.value = file
+  else if (kind === 'trusted') trustedCertificate.value = file
+  else if (kind === 'tsa') trustedTimestampCertificate.value = file
+  else if (kind === 'crlIssuer') revocationIssuerCertificate.value = file
+  else if (kind === 'crl') revocationFiles.value = [...revocationFiles.value, file]
+  else privateKey.value = file
   error.value = ''; return Upload.LIST_IGNORE
+}
+async function readVerificationSources(signal: AbortSignal) {
+  const trustedCertificates = trustedCertificate.value ? [new Uint8Array(await trustedCertificate.value.arrayBuffer())] : undefined
+  signal.throwIfAborted()
+  const trustedTimestampCertificates = trustedTimestampCertificate.value ? [new Uint8Array(await trustedTimestampCertificate.value.arrayBuffer())] : undefined
+  signal.throwIfAborted()
+  const revocationIssuerCertificates = revocationIssuerCertificate.value ? [new Uint8Array(await revocationIssuerCertificate.value.arrayBuffer())] : undefined
+  const revocationLists: Uint8Array[] = []
+  for (const file of revocationFiles.value) {
+    signal.throwIfAborted()
+    revocationLists.push(new Uint8Array(await file.arrayBuffer()))
+  }
+  signal.throwIfAborted()
+  return { trustedCertificates, trustedTimestampCertificates, revocationIssuerCertificates, revocationLists, requireRevocation: requireRevocation.value }
 }
 async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
   if (busy.value) return
@@ -45,19 +75,25 @@ async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
   let raw: Uint8Array | undefined, key: Uint8Array | undefined
   let passwordBytes: Uint8Array | undefined
   try {
-    if (action === 'verify') await studio.verifyOfficeSignatures(unitId, { signal: task.signal })
+    if (action === 'verify') {
+      const sources = await readVerificationSources(task.signal)
+      await studio.verifyOfficeSignatures(unitId, { signal: task.signal, ...sources })
+    }
     else if (action === 'sign') {
       if (!privateKey.value || keyFormat.value !== 'pkcs12' && !certificate.value) throw new Error('请选择签名密钥及相应证书。')
       studio.assertNativeSignatureWriteAllowed(unitId, 'add')
       const format = keyFormat.value, keyIndex = keyNumber.value - 1
       const selectedFile = privateKey.value
+      const tsa = timestampAuthorityUrl.value.trim() || undefined
+      const sources = await readVerificationSources(task.signal)
       const certificates = format === 'pkcs12' ? undefined : new Uint8Array(await certificate.value!.arrayBuffer())
       task.signal.throwIfAborted()
       raw = new Uint8Array(await selectedFile.arrayBuffer()); task.signal.throwIfAborted()
       key = format === 'pkcs12' ? raw : officeSignaturePrivateKeyBytes(raw)
       passwordBytes = new TextEncoder().encode(password.value); password.value = ''
       await studio.addOfficeSignature(unitId, { certificates, privateKey: key, privateKeyPassword: passwordBytes, keyFormat: format,
-        pkcs12KeyIndex: format === 'pkcs12' ? keyIndex : undefined, purpose: purpose.value, signatureAlgorithm: algorithm.value }, { signal: task.signal })
+        pkcs12KeyIndex: format === 'pkcs12' ? keyIndex : undefined, purpose: purpose.value, signatureAlgorithm: algorithm.value,
+        timestampAuthorityUrl: tsa }, { signal: task.signal, ...sources })
       if (!disposed) { privateKey.value = undefined; certificate.value = undefined }
     } else await studio.removeOfficeSignatures(unitId, action === 'remove' && report.value ? [report.value.partName] : undefined, { signal: task.signal })
   } catch (failure) {
@@ -67,13 +103,47 @@ async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
     if (controller === task) { controller = undefined; pending.value = false }
   }
 }
-onBeforeUnmount(() => { disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined; password.value = '' })
+onBeforeUnmount(() => {
+  disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined; password.value = ''
+  trustedCertificate.value = undefined; trustedTimestampCertificate.value = undefined; revocationIssuerCertificate.value = undefined; revocationFiles.value = []
+})
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 </script>
 <template>
   <div class="office-signature-panel">
     <Alert v-if="error" type="error" show-icon :title="error" />
     <Alert v-if="source?.graphErrors.length" type="error" show-icon title="签名关系损坏" :description="source.graphErrors.join('；')" />
+    <Form v-if="source || timestampAuthorityUrl.trim()" layout="vertical" :disabled="busy">
+      <FormItem label="信任锚（DER 或 PEM）" name="trustedCertificate">
+        <Space wrap>
+          <Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'trusted')" :disabled="busy"><Button :disabled="busy">选择信任锚</Button></Upload>
+          <Button v-if="trustedCertificate" type="link" @click="trustedCertificate = undefined">清除</Button>
+        </Space>
+        {{ trustedCertificate?.name }}
+      </FormItem>
+      <FormItem label="证书吊销列表（DER 或 PEM）" name="revocationLists">
+        <Space wrap>
+          <Upload multiple accept=".crl,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'crl')" :disabled="busy"><Button :disabled="busy">选择 CRL</Button></Upload>
+          <Button v-if="revocationFiles.length" type="link" @click="revocationFiles = []">清除</Button>
+        </Space>
+        {{ revocationFiles.map(file => file.name).join('、') }}
+      </FormItem>
+      <FormItem label="时间戳颁发者信任锚（DER 或 PEM）" name="trustedTimestampCertificate">
+        <Space wrap>
+          <Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'tsa')" :disabled="busy"><Button :disabled="busy">选择信任锚</Button></Upload>
+          <Button v-if="trustedTimestampCertificate" type="link" @click="trustedTimestampCertificate = undefined">清除</Button>
+        </Space>
+        {{ trustedTimestampCertificate?.name }}
+      </FormItem>
+      <FormItem label="CRL 签发者证书（DER 或 PEM）" name="revocationIssuerCertificate">
+        <Space wrap>
+          <Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'crlIssuer')" :disabled="busy"><Button :disabled="busy">选择证书</Button></Upload>
+          <Button v-if="revocationIssuerCertificate" type="link" @click="revocationIssuerCertificate = undefined">清除</Button>
+        </Space>
+        {{ revocationIssuerCertificate?.name }}
+      </FormItem>
+      <FormItem name="requireRevocation"><Checkbox v-model:checked="requireRevocation">要求证书链通过吊销检查</Checkbox></FormItem>
+    </Form>
     <Space wrap>
       <Button :disabled="busy" @click="run('verify')">验证签名</Button>
       <Button danger :disabled="busy || !permissions.remove || !source || (!source.partNames.length && !source.graphErrors.length)" @click="run('remove-all')">移除全部签名并允许编辑</Button>
@@ -93,8 +163,9 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
           <DescriptionsItem label="签署时间">{{ report.signingTime || '未提供' }}</DescriptionsItem>
           <DescriptionsItem label="验证时间">{{ report.verifiedAt }}</DescriptionsItem>
           <DescriptionsItem label="内容完整性">{{ report.integrityValid && report.coverageComplete ? '引用与内容覆盖检查通过' : '未通过' }}</DescriptionsItem>
-          <DescriptionsItem label="可信时间戳">未验证</DescriptionsItem>
-          <DescriptionsItem label="证书吊销状态">未检查</DescriptionsItem>
+          <DescriptionsItem label="可信时间戳">{{ report.trustedTimestamp ?? timestampLabels[report.timestampTrust] }}</DescriptionsItem>
+          <DescriptionsItem v-if="report.timestampAuthority" label="时间戳颁发者">{{ report.timestampAuthority }}</DescriptionsItem>
+          <DescriptionsItem label="证书吊销状态">{{ revocationLabels[report.revocation] }}</DescriptionsItem>
         </Descriptions>
         <Descriptions v-for="(cert, index) in report.certificates" :key="cert.fingerprintSha256" :title="`证书 ${index + 1}`" :column="1" size="small" bordered>
           <DescriptionsItem label="主体">{{ cert.subject }}</DescriptionsItem><DescriptionsItem label="颁发者">{{ cert.issuer }}</DescriptionsItem>
@@ -114,7 +185,9 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
       <FormItem label="签名算法" name="algorithm"><Select v-model:value="algorithm" :options="algorithms" /></FormItem>
       <FormItem label="私钥密码（加密文件）" name="password"><Input.Password v-model:value="password" autocomplete="off" :maxlength="1024" /></FormItem>
       <FormItem label="签署目的" name="purpose"><Input v-model:value="purpose" :maxlength="2048" /></FormItem>
-      <Button type="primary" :disabled="busy || !permissions.add || !privateKey || keyFormat === 'pkcs8' && !certificate" @click="run('sign')">签署文件</Button>
+      <FormItem label="时间戳服务地址" name="timestampAuthorityUrl"><Input v-model:value="timestampAuthorityUrl" type="url" :maxlength="2048" /></FormItem>
+      <Button type="primary" :disabled="busy || !permissions.add || !privateKey || keyFormat === 'pkcs8' && !certificate
+        || !!timestampAuthorityUrl.trim() && !trustedTimestampCertificate" @click="run('sign')">签署文件</Button>
     </Form>
   </div>
 </template>

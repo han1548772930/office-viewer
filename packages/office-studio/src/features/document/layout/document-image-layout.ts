@@ -76,7 +76,11 @@ export function positionDocumentImage(image: Pick<DocumentImage, 'positionH' | '
     y: aligned(image.positionV, vertical.start, vertical.span, box.height, true, odd) }
 }
 
-export interface DocumentImageObstacle extends LayoutRect { wrappingStyle: 'wrapSquare' | 'wrapTopAndBottom'; wrapSide: 'both' | 'left' | 'right' | 'largest' }
+export interface DocumentImageObstacle extends LayoutRect {
+  wrappingStyle: 'wrapSquare' | 'wrapTopAndBottom'
+  wrapSide: 'both' | 'left' | 'right' | 'largest'
+  tableAllowOverlap?: boolean
+}
 export function documentImageObstacle(image: LayoutRect, data: Pick<DocumentImage, 'wrappingStyle' | 'distances' | 'wrapSide'>): DocumentImageObstacle | undefined {
   if (data.wrappingStyle !== 'wrapSquare' && data.wrappingStyle !== 'wrapTopAndBottom') return undefined
   const distances = data.distances ?? { top: 0, right: 0, bottom: 0, left: 0 }

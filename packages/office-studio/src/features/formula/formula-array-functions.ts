@@ -179,19 +179,28 @@ export function evaluateArrayFunctions(name: string, context: FormulaFunctionCon
   }
   if (name === 'SORT' || name === 'SORTBY') {
     formulaArity(context, name === 'SORTBY' ? 2 : 1, name === 'SORTBY' ? 255 : 4)
-    const source = context.matrix(0), byColumn = name === 'SORT' && context.truth(context.scalar(3, false)), size = byColumn ? source.columns : source.rows
-    const order = Array.from({ length: size }, (_, index) => index), keys: Array<{ matrix: FormulaMatrix; ascending: number }> = []
+    const source = context.matrix(0)
+    const firstKey = name === 'SORTBY' ? context.matrix(1) : undefined
+    const byColumn = firstKey ? firstKey.rows === 1 && firstKey.columns > 1 : context.truth(context.scalar(3, false))
+    const size = byColumn ? source.columns : source.rows
+    const order = Array.from({ length: size }, (_, index) => index)
+    const keys: Array<{ at: (index: number) => FormulaValue; direction: number }> = []
     if (name === 'SORT') {
       const key = formulaInteger(context, 1, 1) - 1, direction = formulaInteger(context, 2, 1)
       if (key < 0 || key >= (byColumn ? source.rows : source.columns) || ![-1, 1].includes(direction)) failFormula('#VALUE!')
-      keys.push({ ascending: direction, matrix: { rows: size, columns: 1, referenced: true, at: index => source.at(byColumn ? key : index, byColumn ? index : key) } })
+      keys.push({ direction, at: index => byColumn ? source.at(key, index) : source.at(index, key) })
     } else for (let index = 1; index < context.count; index += 2) {
-      const matrix = context.matrix(index), ascending = formulaInteger(context, index + 1, 1)
-      if (matrix.rows !== source.rows || matrix.columns !== 1 || ![-1, 1].includes(ascending)) failFormula('#VALUE!')
-      keys.push({ matrix, ascending })
+      const matrix = index === 1 ? firstKey! : context.matrix(index)
+      const direction = formulaInteger(context, index + 1, 1)
+      // ONLYOFFICE 9.4 SORTBY accepts row or column keys on one common axis.
+      if (matrix.rows !== (byColumn ? 1 : size) || matrix.columns !== (byColumn ? size : 1) || ![-1, 1].includes(direction)) failFormula('#VALUE!')
+      keys.push({ direction, at: offset => byColumn ? matrix.at(0, offset) : matrix.at(offset, 0) })
     }
     order.sort((left, right) => {
-      for (const key of keys) { const comparison = formulaValueCompare(key.matrix.at(left, 0), key.matrix.at(right, 0)) * key.ascending; if (comparison) return comparison }
+      for (const key of keys) {
+        const comparison = formulaValueCompare(key.at(left), key.at(right)) * key.direction
+        if (comparison) return comparison
+      }
       return left - right
     })
     return selectFormulaMatrix(source, source.rows, source.columns,

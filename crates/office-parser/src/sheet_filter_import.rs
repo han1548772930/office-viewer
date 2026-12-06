@@ -33,6 +33,87 @@ pub struct AutoFilterState {
     pub filtered_rows: Vec<u32>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedAutoFilterState {
+    range: AutoFilterRange,
+    columns: BTreeMap<u32, FilterCriterion>,
+    filtered_rows: Vec<u32>,
+    #[serde(default)]
+    wildcard_escapes: bool,
+}
+
+impl SavedAutoFilterState {
+    fn into_current(self) -> AutoFilterState {
+        let mut columns = self.columns;
+        if !self.wildcard_escapes {
+            for criterion in columns.values_mut() {
+                escape_legacy_criterion(criterion);
+            }
+        }
+        AutoFilterState {
+            range: self.range,
+            columns,
+            filtered_rows: self.filtered_rows,
+        }
+    }
+}
+
+pub(crate) fn deserialize_saved_filter<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AutoFilterState>, D::Error> {
+    Option::<SavedAutoFilterState>::deserialize(deserializer)
+        .map(|state| state.map(SavedAutoFilterState::into_current))
+}
+
+pub(crate) fn read_saved_table_filter(text: &str) -> Result<AutoFilterState, serde_json::Error> {
+    serde_json::from_str::<SavedAutoFilterState>(text).map(SavedAutoFilterState::into_current)
+}
+
+// Earlier project exports stored tildes as literals in their typed snapshot.
+fn escape_legacy_criterion(criterion: &mut FilterCriterion) {
+    match criterion {
+        FilterCriterion::Condition {
+            operator,
+            value: Some(Value::String(pattern)),
+            ..
+        } if matches!(
+            operator.as_str(),
+            "equals" | "doesNotEqual" | "contains" | "doesNotContain" | "beginsWith" | "endsWith"
+        ) =>
+        {
+            escape_legacy_tildes(pattern);
+        }
+        FilterCriterion::Compound { conditions, .. } => {
+            for condition in conditions {
+                escape_legacy_criterion(condition);
+            }
+        }
+        FilterCriterion::TableCondition { filter_info } => escape_legacy_table_pattern(filter_info),
+        _ => {}
+    }
+}
+
+fn escape_legacy_table_pattern(info: &mut office_io_common::table_condition::ConditionInfo) {
+    use office_io_common::table_condition::ConditionInfo;
+
+    match info {
+        ConditionInfo::String { expected_value, .. } => escape_legacy_tildes(expected_value),
+        ConditionInfo::Logic { expected_value, .. } => {
+            for child in expected_value {
+                escape_legacy_table_pattern(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn escape_legacy_tildes(pattern: &mut String) {
+    if pattern.contains('~') {
+        *pattern = pattern.replace('~', "~~");
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FilterCriterion {
@@ -102,11 +183,40 @@ fn validate_scope(state: &AutoFilterState, has_header: bool, allow_empty: bool) 
 }
 
 fn validate_condition(criterion: &FilterCriterion) -> Result<(), String> {
-    let FilterCriterion::Condition { operator, value, second_value, .. } = criterion else { return Err("typed AutoFilter compound members must be non-nested conditions".into()); };
+    let FilterCriterion::Condition {
+        operator,
+        value,
+        second_value,
+        ..
+    } = criterion
+    else {
+        return Err("typed AutoFilter compound members must be non-nested conditions".into());
+    };
     let no_operand = matches!(operator.as_str(), "isBlank" | "isNotBlank" | "isError");
-    let supported = no_operand || matches!(operator.as_str(), "equals" | "doesNotEqual" | "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual" | "between" | "notBetween" | "contains" | "doesNotContain" | "beginsWith" | "endsWith");
-    if !supported || (!no_operand && value.is_none()) || (matches!(operator.as_str(), "between" | "notBetween") && second_value.is_none())
-        || value.as_ref().is_some_and(|value| !scalar(value)) || second_value.as_ref().is_some_and(|value| !scalar(value)) {
+    let supported = no_operand
+        || matches!(
+            operator.as_str(),
+            "equals"
+                | "doesNotEqual"
+                | "greaterThan"
+                | "greaterThanOrEqual"
+                | "lessThan"
+                | "lessThanOrEqual"
+                | "between"
+                | "notBetween"
+                | "contains"
+                | "doesNotContain"
+                | "beginsWith"
+                | "doesNotBeginWith"
+                | "endsWith"
+                | "doesNotEndWith"
+        );
+    if !supported
+        || (!no_operand && value.is_none())
+        || (matches!(operator.as_str(), "between" | "notBetween") && second_value.is_none())
+        || value.as_ref().is_some_and(|value| !scalar(value))
+        || second_value.as_ref().is_some_and(|value| !scalar(value))
+    {
         return Err("invalid typed AutoFilter predicate".into());
     }
     Ok(())
@@ -180,50 +290,110 @@ fn members(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRan
     Ok(FilterCriterion::Values(ValueFilter::include(selected_items)))
 }
 
-fn unescape_pattern(value: &str) -> Result<(String, Vec<usize>, bool), String> {
-    let mut result = String::new();
-    let mut stars = Vec::new();
-    let mut question = false;
-    let mut characters = value.chars();
-    while let Some(character) = characters.next() {
-        match character {
-            '~' => match characters.next() {
-                Some('~') => result.push('~'),
-                Some('*' | '?') => return Err("escaped literal AutoFilter wildcard requires a literal-pattern adapter; fixed custom text criteria use unescaped wildcards".into()),
-                _ => return Err("unsupported or incomplete AutoFilter wildcard escape".into()),
-            },
-            '*' => { stars.push(result.len()); result.push('*'); }
-            '?' => { question = true; result.push('?'); },
-            value => result.push(value),
-        }
+fn single_custom(
+    node: &OfficeFilterNode,
+    cells: &[CellPayload],
+    range: &AutoFilterRange,
+    column: u32,
+) -> Result<FilterCriterion, String> {
+    if !node.is_standard("customFilter") {
+        return Err("extended AutoFilter predicate requires a separate Office adapter".into());
     }
-    Ok((result, stars, question))
-}
-
-fn single_custom(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRange, column: u32) -> Result<FilterCriterion, String> {
-    if !node.is_standard("customFilter") { return Err("extended AutoFilter predicate requires a separate Office adapter".into()); }
-    let operation = node.attributes.get("operator").map(String::as_str).unwrap_or("equal");
-    let value = node.attributes.get("val").ok_or_else(|| "AutoFilter predicate is missing val".to_owned())?;
+    let operation = node
+        .attributes
+        .get("operator")
+        .map(String::as_str)
+        .unwrap_or("equal");
+    let value = node
+        .attributes
+        .get("val")
+        .ok_or_else(|| "AutoFilter predicate is missing val".to_owned())?;
     let mut operator = match operation {
-        "equal" => "equals", "notEqual" => "doesNotEqual", "greaterThan" => "greaterThan", "greaterThanOrEqual" => "greaterThanOrEqual",
-        "lessThan" => "lessThan", "lessThanOrEqual" => "lessThanOrEqual", _ => return Err("unsupported standard AutoFilter comparison".into()),
+        "equal" => "equals",
+        "notEqual" => "doesNotEqual",
+        "greaterThan" => "greaterThan",
+        "greaterThanOrEqual" => "greaterThanOrEqual",
+        "lessThan" => "lessThan",
+        "lessThanOrEqual" => "lessThanOrEqual",
+        _ => return Err("unsupported standard AutoFilter comparison".into()),
     };
     if value == " " && matches!(operation, "equal" | "notEqual") {
-        return Ok(FilterCriterion::Condition { operator: if operation == "equal" { "isBlank" } else { "isNotBlank" }.into(), value: None, second_value: None, case_sensitive: None });
+        return Ok(FilterCriterion::Condition {
+            operator: if operation == "equal" {
+                "isBlank"
+            } else {
+                "isNotBlank"
+            }
+            .into(),
+            value: None,
+            second_value: None,
+            case_sensitive: None,
+        });
     }
-    let (literal, stars, question) = unescape_pattern(value)?;
-    if (!stars.is_empty() || question) && !matches!(operation, "equal" | "notEqual") { return Err("AutoFilter ordering predicate contains a wildcard".into()); }
-    let literal = if stars.is_empty() { literal } else if matches!(operation, "equal" | "notEqual") {
-        if stars.len() == 2 && stars[0] == 0 && stars[1] + 1 == literal.len() {
-            operator = if operation == "equal" { "contains" } else { "doesNotContain" };
-            literal[1..literal.len() - 1].into()
-        } else if stars.len() == 1 && operation == "equal" && stars[0] == 0 {
-            operator = "endsWith"; literal[1..].into()
-        } else if stars.len() == 1 && operation == "equal" && stars[0] + 1 == literal.len() {
-            operator = "beginsWith"; literal[..literal.len() - 1].into()
-        } else { literal }
-    } else { return Err("AutoFilter ordering predicate contains a wildcard".into()); };
-    Ok(FilterCriterion::Condition { operator: operator.into(), value: Some(operand(&literal, cells, range, column)), second_value: None, case_sensitive: None })
+    let mut unescaped = String::with_capacity(value.len());
+    let mut stars = 0;
+    let mut leading_star = false;
+    let mut trailing_star = false;
+    let mut question_mark = false;
+    let mut characters = value.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '~' if characters
+                .peek()
+                .is_some_and(|(_, next)| matches!(*next, '~' | '*' | '?')) =>
+            {
+                if let Some((_, escaped)) = characters.next() {
+                    unescaped.push(escaped);
+                }
+                continue;
+            }
+            '*' => {
+                stars += 1;
+                leading_star |= index == 0;
+                trailing_star |= index + 1 == value.len();
+            }
+            '?' => question_mark = true,
+            _ => {}
+        }
+        unescaped.push(character);
+    }
+    let operand = if matches!(operation, "equal" | "notEqual") {
+        if stars == 2 && leading_star && trailing_star {
+            operator = if operation == "equal" {
+                "contains"
+            } else {
+                "doesNotContain"
+            };
+            Value::String(value[1..value.len() - 1].into())
+        } else if stars == 1 && leading_star {
+            operator = if operation == "equal" {
+                "endsWith"
+            } else {
+                "doesNotEndWith"
+            };
+            Value::String(value[1..].into())
+        } else if stars == 1 && trailing_star {
+            operator = if operation == "equal" {
+                "beginsWith"
+            } else {
+                "doesNotBeginWith"
+            };
+            Value::String(value[..value.len() - 1].into())
+        } else {
+            operand(value, cells, range, column)
+        }
+    } else {
+        if stars != 0 || question_mark {
+            return Err("AutoFilter ordering predicate contains a wildcard".into());
+        }
+        operand(&unescaped, cells, range, column)
+    };
+    Ok(FilterCriterion::Condition {
+        operator: operator.into(),
+        value: Some(operand),
+        second_value: None,
+        case_sensitive: None,
+    })
 }
 
 fn custom(node: &OfficeFilterNode, cells: &[CellPayload], range: &AutoFilterRange, column: u32) -> Result<FilterCriterion, String> {

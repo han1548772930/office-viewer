@@ -10,7 +10,8 @@ export { OfficeCommandDisabledError, type OfficeCommandDisableReason, type Offic
 export type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerRequest, OfficeAuxiliaryWorkerKind } from './api/office-platform-services.ts'
 export { OFFICE_SIGNATURE_COMMANDS } from './api/office-signature-commands.ts'
 export type { OfficeSignatureCommandInput, OfficeSignatureCommandOptions, OfficeSignatureCommandOutcome } from './api/office-signature-commands.ts'
-export type { OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureCertificate, OfficeCertificateExtensions, OfficeSignatureProgress,
+export type { OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureRevocation, OfficeSignatureTimestampTrust,
+  OfficeSignatureCertificate, OfficeCertificateExtensions, OfficeCertificateCrlDistributionPoint, OfficeSignatureProgress,
   OfficeSignatureClient, OfficeSignatureRuntimeOptions, OfficeSignatureOutcome } from './features/signatures/office-signature-types.ts'
 export { OfficeSignatureError } from './features/signatures/office-signature-types.ts'
 export type { OfficeSignedPackageSource, OfficeNativeSignatureInfo } from './features/signatures/office-signature-source.ts'
@@ -434,7 +435,7 @@ export { FDocumentColumnGroup, FDocumentColumn, DocsColumnPositions,
   type DocumentColumnFindQuery, type DocumentColumnInsertOptions, type DocumentColumnOffsetRange,
   type DocumentColumnGroupOffsetRange, type DocumentColumnContentRange } from './api/document-columns.ts'
 export type { DocumentPoint, DocumentSelection, DocumentTableViewSelection, DocumentTable, DocumentTableRow, DocumentCell, DocumentTableContinuationContent,
-  DocumentTableStyle, DocumentTableCellStyle, DocumentTableBorder, DocumentTableBorders, DocumentTableCellMargin,
+  DocumentTableStyle, DocumentTablePositioning, DocumentTableCellStyle, DocumentTableBorder, DocumentTableBorders, DocumentTableCellMargin,
   DocumentTableColumnTypeConfig, RunPatch, DocumentRunClearField } from './features/document/model/document-model.ts'
 export { FDocumentTable, FDocumentTableCell, DocsTableSelectionKinds, DocsTableRowInsertPositions, DocsTableColumnInsertPositions,
   DocsTableSortDirections, DocsTableColumnTypes, DocsTableRowHeightRules, DocsTableBorderPresets,
@@ -846,8 +847,9 @@ export type { SheetCellThreadChange } from './features/sheet-workbench/sheet-cel
 export { NATIVE_EDITABLE_RANGE_COMMANDS } from './api/native-editable-range-commands'
 export type { NativeEditableRangeCommandInput, NativeEditableRangeUnlockInput } from './api/native-editable-range-commands'
 export type { NativeEditableRangeChange } from './features/sheet-protection/native-editable-range-update'
-export { WORKBOOK_NATIVE_PROTECTION_COMMANDS } from './api/workbook-native-protection-commands'
-export type { WorkbookNativeProtectionInput } from './api/workbook-native-protection-commands'
+export { WORKBOOK_NATIVE_PROTECTION_COMMANDS, WORKBOOK_WINDOW_COMMANDS } from './api/workbook-native-protection-commands'
+export type { WorkbookNativeProtectionInput, WorkbookWindowsInput } from './api/workbook-native-protection-commands'
+export type { NativeWorkbookWindow, NativeWorkbookViews } from './domain/workbook-views'
 export type { SheetNativeProtectionInput } from './api/sheet-native-protection-commands'
 export { DOCUMENT_REVIEW_COMMANDS } from './api/document-revision-commands'
 export { DOCUMENT_COMPARISON_COMMANDS, bindDocumentComparisonStorageProvider, hasDocumentComparisonStorageProvider,

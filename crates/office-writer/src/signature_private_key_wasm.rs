@@ -1,11 +1,11 @@
 //! Retained, wiping private-key owner; no secret is serialized into a DTO.
+use crate::signature_secret_input::SecretInput;
 use office_io_common::office_signature_private_key;
 use office_io_common::office_signature_private_key::PrivateKeyMaterial;
 use office_wasm_bridge::{BoundaryCopyStats, TaskControl, TaskKind};
 use serde::Serialize;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
-use zeroize::Zeroizing;
 
 #[wasm_bindgen]
 pub struct SignaturePrivateKey {
@@ -66,31 +66,30 @@ pub async fn decode_signature_private_key(
         control_dto_conversions: 1,
         ..Default::default()
     };
-    let key = Zeroizing::new(office_wasm_bridge::copy_bytes_in(
+    let key = SecretInput::copy(
         &input,
-        office_signature_private_key::MAX_KEY_BYTES,
+        office_signature_private_key::MAX_KEY_BYTES as u32,
         &mut transfer,
-    )?);
-    let secret = Zeroizing::new(office_wasm_bridge::copy_bytes_in(
+    )?;
+    let secret = SecretInput::copy(
         &password,
-        office_signature_private_key::MAX_PASSWORD_BYTES,
+        office_signature_private_key::MAX_PASSWORD_BYTES as u32,
         &mut transfer,
-    )?);
+    )?;
     office_wasm_bridge::yield_to_browser().await?;
-    let available = context
-        .budget
-        .max_working_bytes
-        .saturating_sub(size.saturating_mul(2));
+    let available =
+        (context.budget.max_working_bytes as usize).saturating_sub(size.saturating_mul(2));
     let material =
-        office_signature_private_key::decode(&key, &secret, available).map_err(|message| {
-            let (code, detail) = message
-                .split_once(':')
-                .unwrap_or(("SIGNATURE_INVALID_KEY", &message));
-            office_wasm_bridge::error_to_js(office_wasm_bridge::BridgeError::new(
-                code,
-                detail.trim(),
-            ))
-        })?;
+        office_signature_private_key::decode(key.as_bytes(), secret.as_bytes(), available)
+            .map_err(|message| {
+                let (code, detail) = message
+                    .split_once(':')
+                    .unwrap_or(("SIGNATURE_INVALID_KEY", &message));
+                office_wasm_bridge::error_to_js(office_wasm_bridge::BridgeError::new(
+                    code,
+                    detail.trim(),
+                ))
+            })?;
     Ok(SignaturePrivateKey {
         context,
         material,

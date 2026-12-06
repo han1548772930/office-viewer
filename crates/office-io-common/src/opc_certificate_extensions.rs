@@ -13,6 +13,8 @@ use x509_cert::ext::pkix::{
 };
 
 use crate::opc_signature_certificate;
+use crate::opc_signature_crl_scope;
+pub use crate::opc_signature_crl_scope::CertificateCrlDistributionPoint;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +25,10 @@ pub struct CertificateExtensionFacts {
     pub authority_serial: Option<String>,
     pub authority_issuers: Vec<String>,
     pub extended_key_usage: Option<Vec<String>>,
+    #[serde(default)]
+    pub crl_distribution_points: Vec<CertificateCrlDistributionPoint>,
+    #[serde(default)]
+    pub ocsp_no_check: bool,
     pub private_key_not_before: Option<u64>,
     pub private_key_not_after: Option<u64>,
     pub handled_critical: Vec<String>,
@@ -54,6 +60,12 @@ pub fn read(tbs: &TbsCertificate) -> Result<CertificateExtensionFacts, String> {
     let period = tbs.get::<PrivateKeyUsagePeriod>().map_err(|_| invalid())?;
     let subject_names = tbs.get::<SubjectAltName>().map_err(|_| invalid())?;
     let issuer_names = tbs.get::<IssuerAltName>().map_err(|_| invalid())?;
+    let no_check_oid = "1.3.6.1.5.5.7.48.1.5";
+    let no_check = tbs.extensions.as_ref().into_iter().flatten()
+        .find(|extension| extension.extn_id.to_string() == no_check_oid);
+    if no_check.is_some_and(|extension| extension.extn_value.as_bytes() != [0x05, 0x00]) {
+        return Err(invalid());
+    }
     if subject
         .as_ref()
         .is_some_and(|(_, value)| value.0.as_bytes().is_empty() || value.0.as_bytes().len() > 128)
@@ -78,6 +90,9 @@ pub fn read(tbs: &TbsCertificate) -> Result<CertificateExtensionFacts, String> {
         authority_issuers: Vec::new(),
         extended_key_usage: extended
             .map(|(_, value)| value.0.iter().map(ToString::to_string).collect()),
+        crl_distribution_points: opc_signature_crl_scope::certificate_points(tbs)
+            .map_err(|_| invalid())?,
+        ocsp_no_check: no_check.is_some(),
         private_key_not_before: period
             .as_ref()
             .and_then(|(_, value)| value.not_before)
@@ -135,6 +150,8 @@ pub fn read(tbs: &TbsCertificate) -> Result<CertificateExtensionFacts, String> {
         "2.5.29.16",
         "2.5.29.17",
         "2.5.29.18",
+        "2.5.29.31",
+        no_check_oid,
     ] {
         if ids.contains(oid) {
             result.handled_critical.push(oid.into());

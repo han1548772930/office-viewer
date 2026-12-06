@@ -85,6 +85,45 @@ fn remove_source(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn freehand_path_and_page_anchor_survive_native_reopen_without_project_source() {
+    let mut document = model("inFrontOfText");
+    let shape = &mut document["shapes"][0];
+    shape["placement"]["positionV"] = json!({ "relativeFrom": 0, "posOffset": 90 });
+    shape["source"] = json!({ "kind": "custom", "geometry": {
+        "adjustments": [], "guides": [{ "name": "OfficeStudioFreehand", "formula": "val 1" }],
+        "handles": [], "connections": [], "textRect": { "left": "l", "top": "t", "right": "r", "bottom": "b" },
+        "paths": [{ "width": 120, "height": 80, "fill": "none", "stroke": true, "extrusion": false,
+            "commands": [{ "kind": "move", "values": [4, 4] }, { "kind": "line", "values": [116, 76] }] }]
+    } });
+    shape["shapeData"] = json!({ "version": 1, "fill": { "kind": "none" },
+        "stroke": { "fill": { "kind": "solid", "color": "#facc15", "opacity": 0.38 },
+            "width": 8, "join": "round", "cap": "round" } });
+    let bytes = encode(&document);
+    let xml = text(&bytes, "word/document.xml");
+    assert!(
+        xml.contains("<a:custGeom>"),
+        "ink must be a native editable path"
+    );
+    assert!(
+        xml.contains("name=\"OfficeStudioFreehand\""),
+        "native source retains the guide"
+    );
+    assert!(
+        xml.contains("relativeFrom=\"page\""),
+        "the native stroke keeps its page-relative position"
+    );
+    let reopened = payload(&remove_source(&bytes));
+    let shape = &reopened["documentShapes"][0];
+    assert_eq!(shape["source"]["kind"], "custom");
+    assert_eq!(
+        shape["source"]["geometry"]["guides"][0]["name"],
+        "OfficeStudioFreehand"
+    );
+    assert_eq!(shape["placement"]["positionV"]["relativeFrom"], 0);
+    assert_eq!(shape["placement"]["positionV"]["posOffset"], 90);
+}
+
+#[test]
 fn grouped_objects_and_text_are_written_inside_the_physical_controlled_cell() {
     let mut document = grouped_model();
     let paragraph = document["blocks"][0].clone();

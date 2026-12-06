@@ -234,7 +234,7 @@ export interface SheetWorksheetSortState {
 }
 export type SheetFilterConditionOperator = 'equals' | 'doesNotEqual' | 'greaterThan' | 'greaterThanOrEqual' |
   'lessThan' | 'lessThanOrEqual' | 'between' | 'notBetween' | 'contains' | 'doesNotContain' |
-  'beginsWith' | 'endsWith' | 'isBlank' | 'isNotBlank' | 'isError'
+  'beginsWith' | 'doesNotBeginWith' | 'endsWith' | 'doesNotEndWith' | 'isBlank' | 'isNotBlank' | 'isError'
 export interface SheetValueFilter {
   kind: 'values'
   selectedItems: CellScalar[]
@@ -266,7 +266,7 @@ export interface SheetColorFilter {
   /** The default text color is black. As upstream, fill takes precedence when both arrays exist. */
   cellTextColors?: string[]
 }
-export type SheetTableStringCompareType = 'equal' | 'notEqual' | 'contains' | 'notContains' | 'startsWith' | 'endsWith'
+export type SheetTableStringCompareType = 'equal' | 'notEqual' | 'contains' | 'notContains' | 'startsWith' | 'notStartsWith' | 'endsWith' | 'notEndsWith'
 export type SheetTableNumberCompareType = 'equal' | 'notEqual' | 'greaterThan' | 'greaterThanOrEqual' | 'lessThan' | 'lessThanOrEqual' | 'between' | 'notBetween'
 export type SheetTableDateCompareType = 'equal' | 'notEqual' | 'after' | 'afterOrEqual' | 'before' | 'beforeOrEqual' | 'between' | 'notBetween'
   | 'today' | 'yesterday' | 'tomorrow' | 'thisWeek' | 'lastWeek' | 'nextWeek' | 'thisMonth' | 'lastMonth' | 'nextMonth'

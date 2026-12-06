@@ -65,6 +65,8 @@ import DocumentLatexPanel from './document/DocumentLatexPanel.vue'
 import DocumentImagePanel from './document/DocumentImagePanel.vue'
 import { useDocumentImageEditor } from './document/use-document-image-editor'
 import { useDocumentShapes } from './document/use-document-shapes'
+import { defaultFreehandStyles, freehandRibbonCommands, freehandStyleFromInput, freehandToolFromInput } from '../platform/ribbon/freehand-ribbon'
+import type { FreehandTool } from '../features/drawing-groups/freehand-stroke'
 import DocumentShapePanels from './document/DocumentShapePanels.vue'
 import { DOCUMENT_SHAPE_UI_COMMANDS } from '../api/document-shape-editors'
 import { isDocumentShapeCommand } from '../features/document/commands/document-shape-commands'
@@ -369,6 +371,8 @@ const activePageIndex = ref(0)
 const standalonePendingMarks = shallowRef<RunPatch>({})
 let modelReceived = false
 const inputStateActive = ref(true)
+const freehandCommands = freehandRibbonCommands('doc'), freehandTool = ref<FreehandTool>('select')
+const freehandStyles = shallowRef(defaultFreehandStyles())
 let inputStateEpoch = 0
 const inputStateVersion = ref(0)
 const storyActionVersion = ref(0)
@@ -1069,6 +1073,7 @@ const ribbonTabs = computed(() => {
   const deleteItem = control && contentControlRepeatingItemCommandState(model.value,
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
+    freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
     mailMergeDisabled: mailMergeDisabled.value,
     reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value || documentReviewOnly.value,
     reviewTracking: documentReviewTracking.value,
@@ -2838,6 +2843,11 @@ const shapeEditor=useDocumentShapes({source:()=>model.value,model:()=>editingMod
   api:()=>liveDocumentApi.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,
   layout:()=>editingLayoutSource.value===model.value?editingLayout.value:undefined,execute,focus:()=>canvasRef.value?.focus(),navigate:navigateShapeOwner})
 const {selectedId:selectedShapeId,toolbarVisible:shapeToolbarVisible}=shapeEditor
+const freehandEditable = computed(() => shapeEditor.canInsert.value && !documentInputComposing.value
+  && inputStateActive.value && !legacyStoryActive.value && !blockHostInspection.value)
+const freehandStyle = computed(() => freehandTool.value === 'pen' || freehandTool.value === 'highlighter'
+  ? freehandStyles.value[freehandTool.value] : undefined)
+watch([() => model.value.id, editingHost, freehandEditable], () => { freehandTool.value = 'select' })
 const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,
   inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,execute,focus:()=>canvasRef.value?.focus()})
 const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError,
@@ -4102,6 +4112,19 @@ function openDocumentSpelling(point = selection.value.focus): void {
   catch (error) { notify(error instanceof Error ? error.message : '无法打开拼写检查。') }
 }
 function onRibbonExecute(id: string, params?: unknown) {
+  if (id === freehandCommands.mode) {
+    const tool = freehandToolFromInput(params)
+    if (tool && (tool === 'select' || freehandEditable.value)) {
+      freehandTool.value = tool === freehandTool.value ? 'select' : tool
+      canvasRef.value?.focus()
+    }
+    return
+  }
+  if (id === freehandCommands.style) {
+    const style = freehandEditable.value && freehandStyleFromInput(params, freehandStyles.value)
+    if (style) freehandStyles.value = { ...freehandStyles.value, [style.tool]: style }
+    return
+  }
   if (id === DOCUMENT_REVIEW_COMMANDS.open) { reviewRibbonOperation(params); return }
   if (id === DOCUMENT_SPELLING_COMMANDS.open) { openDocumentSpelling(); return }
   if (id === 'doc.operation.open-mail-merge') { mailMerge.open(); return }
@@ -4430,6 +4453,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
           <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"
+            :freehand-tool="freehandTool" :freehand-style="freehandStyle" @freehand-exit="freehandTool = 'select'"
             :hyperlink-info="canvasHyperlinkInfo" @hyperlink-popup-action="onHyperlinkPopupAction" @hyperlink-popup-hold="keepHyperlinkInfo" @hyperlink-hover-end="deferHyperlinkInfoHide"
             :watermark="effectiveWatermark" :watermark-user="watermarkUser" :watermark-owner="props.documentApi"
             :selected-drawing-refs="selectedDrawingRefs" @drawing-selection="onDrawingSelection" @drawing-command="onDrawingCommand" @drawing-operation="onDrawingOperation"

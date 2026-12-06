@@ -9,6 +9,7 @@ import { documentCompatibilityMode } from '../model/document-compatibility'
 import { documentKeepContentRequirement } from './document-pagination-rules'
 import type { DocumentFootnoteSectionCapacity, DocumentFootnoteColumnReservations } from './document-note-footprint'
 import { DOCUMENT_PHYSICAL_FRAME_LIMIT } from './document-frame-replay'
+import type { DocumentFloatingTablePlacement, DocumentFloatingTablePlacements } from './document-floating-table'
 
 const EPSILON = 1e-6
 const equal = (left: number, right: number) => Math.abs(left - right) < EPSILON
@@ -52,6 +53,10 @@ export interface DocumentSectionFlowOptions {
   replayPageFrame?: (localIndex: number) => DocumentFlowPageFrame
   /** Auxiliary stories have their own paragraph-top semantics. */
   paragraphSpacingHost?: 'document' | 'auxiliary'
+  floatingTableIds?: ReadonlySet<string>
+  floatingTablePredictions?: DocumentFloatingTablePlacements
+  /** A pure preview can read already placed and provisional body floats on later pages. */
+  tableWrapForPage?: (page: LayoutPage) => readonly DocumentImageObstacle[]
 }
 
 /** Provider objects can be reused and mutated by their parent. Snapshot all
@@ -150,6 +155,9 @@ export class DocumentSectionFlow {
   private readonly columnBases = new Map<LayoutColumn, { x: number; width: number }>()
   private readonly imageObstacles = new Map<number, DocumentImageObstacle[]>()
   private readonly imageObstacleOwners = new WeakMap<DocumentImageObstacle, string>()
+  private readonly floatingTablePlacements = new Map<number, DocumentFloatingTablePlacement[]>()
+  private readonly finishedFloatingTables = new Set<string>()
+  private readonly lastTablePlacement = new Map<string, DocumentFloatingTablePlacement>()
   private readonly committedFrames = new Map<number, { frame: DocumentFlowPageFrame; sectionId: string; number: number; blank: boolean }>()
   private frameDiscovery = 0
   private unknownPreviews = 0
@@ -179,13 +187,16 @@ export class DocumentSectionFlow {
   get paginationEnabled(): boolean { return documentUsesTraditionalPagination(this.model) }
   get compatibilityMode(): number { return documentCompatibilityMode(this.model) }
   get defaultParagraphKeepLines(): boolean { return documentParagraphPagination({}, this.model).keepLines }
-  get hasWrapObstacles(): boolean { return !!this.imageObstacles.get(this.page.index)?.length }
+  get hasWrapObstacles(): boolean { return this.wrapObstacles(this.page).length > 0 }
   get canDiscoverProviderFrames(): boolean { return this.options.pageFrame !== undefined }
   get noteStoryFrame(): boolean { return this.committedFrames.get(this.pages.length - 1)?.frame.noteStory === true }
   addImageObstacle(obstacle: DocumentImageObstacle, ownerId?: string): void {
+    this.addObstacleOnPage(this.page.index, obstacle, ownerId)
+  }
+  private addObstacleOnPage(page: number, obstacle: DocumentImageObstacle, ownerId?: string): void {
     if (ownerId !== undefined) this.imageObstacleOwners.set(obstacle, ownerId)
-    const items = this.imageObstacles.get(this.page.index) ?? []
-    items.push(obstacle); this.imageObstacles.set(this.page.index, items)
+    const items = this.imageObstacles.get(page) ?? []
+    items.push(obstacle); this.imageObstacles.set(page, items)
   }
   removeImageObstacle(obstacle: DocumentImageObstacle, page: number): void {
     const items = this.imageObstacles.get(page)
@@ -194,14 +205,81 @@ export class DocumentSectionFlow {
     if (index >= 0) items.splice(index, 1)
     if (!items.length) this.imageObstacles.delete(page)
   }
+  tableWrapObstacles(): readonly DocumentImageObstacle[] {
+    return this.imageObstacles.get(this.page.index) ?? []
+  }
+  deferFloatingTable(tableId: string): DocumentFlowCheckpoint | undefined {
+    if (!this.options.floatingTableIds?.has(tableId)) return
+    this.finishedFloatingTables.add(tableId)
+    return this.checkpoint()
+  }
+  placedFloatingTables(): DocumentFloatingTablePlacements { return this.floatingTablePlacements }
+  publishFloatingTable(placements: readonly DocumentFloatingTablePlacement[]): void {
+    for (const placement of placements) {
+      this.rememberFloatingTable(placement)
+      this.addObstacleOnPage(placement.page, placement.obstacle, placement.tableId)
+      if (placement.page === this.page.index) this.recordFloatingTableHeight(placement)
+    }
+  }
+  private rememberFloatingTable(placement: DocumentFloatingTablePlacement): void {
+    const entries = this.floatingTablePlacements.get(placement.page) ?? []
+    this.floatingTablePlacements.set(placement.page, [...entries, placement])
+    this.rememberLastTablePlacement(placement)
+  }
+  private rememberLastTablePlacement(placement: DocumentFloatingTablePlacement): void {
+    const last = this.lastTablePlacement.get(placement.sectionId)
+    if (!last || placement.page > last.page || placement.page === last.page && placement.column > last.column) {
+      this.lastTablePlacement.set(placement.sectionId, placement)
+    }
+  }
+  finishPositionedTables(): void {
+    const last = this.lastTablePlacement.get(this.config.sectionId)
+    if (!last) return
+    while (this.page.index < last.page || this.page.index === last.page && this.column.index < last.column) this.nextColumn()
+  }
+  private recordFloatingTableHeight(placement: DocumentFloatingTablePlacement): void {
+    if (placement.sectionId !== this.config.sectionId || placement.sectionFragment !== this.section.fragment) return
+    const column = this.section.columns[placement.column]
+    if (!column) return
+    this.populatedPages.add(this.page.index)
+    this.populatedColumns.add(column)
+    this.boundary = undefined
+    column.usedHeight = Math.max(column.usedHeight, placement.bottom - column.y)
+    this.section.usedHeight = Math.max(this.section.usedHeight, column.usedHeight)
+  }
+  private futureTableWrap(page: LayoutPage): readonly DocumentImageObstacle[] {
+    const external = this.options.tableWrapForPage?.(page)
+    if (external) return external
+    const predictions = this.options.floatingTablePredictions?.get(page.index)
+    if (!predictions) return []
+    return predictions.filter(placement => !this.finishedFloatingTables.has(placement.tableId)
+      && (placement.sectionId === page.sectionId || page.sections.some(section => section.sectionId === placement.sectionId)))
+      .map(placement => placement.obstacle)
+  }
+  private wrapObstacles(page: LayoutPage): readonly DocumentImageObstacle[] {
+    const existing = this.imageObstacles.get(page.index) ?? [], future = this.futureTableWrap(page)
+    return future.length ? [...existing, ...future] : existing
+  }
+  recordPositionedTable(obstacle: DocumentImageObstacle, ownerId: string, bottom: number, register: boolean): void {
+    this.addImageObstacle(obstacle, ownerId)
+    if (register && this.options.floatingTableIds?.has(ownerId)) {
+      this.finishedFloatingTables.add(ownerId)
+      this.rememberFloatingTable({ ...this.location, page: this.page.index, tableId: ownerId, obstacle, bottom })
+    }
+    this.populatedPages.add(this.page.index)
+    this.populatedColumns.add(this.column)
+    this.boundary = undefined
+    this.column.usedHeight = Math.max(this.column.usedHeight, bottom - this.column.y)
+    this.section.usedHeight = Math.max(...this.section.columns.map(column => column.usedHeight))
+  }
   imageWrapBandsAt(y: number, height: number, insetStart = 0, insetEnd = 0,
     additional: readonly DocumentImageObstacle[] = [], column = this.column) {
-    const existing = this.imageObstacles.get(this.page.index) ?? []
+    const existing = this.wrapObstacles(this.page)
     return documentImageWrapBands({ ...column, x: column.x + insetStart,
       width: Math.max(1, column.width - insetStart - insetEnd) }, y, height, additional.length ? [...existing, ...additional] : existing)
   }
   imageWrapBands(height: number, insetStart = 0, insetEnd = 0, openingSpace?: () => number) {
-    for (let attempt = 0; attempt <= (this.imageObstacles.get(this.page.index)?.length ?? 0) + 1; attempt++) {
+    for (let attempt = 0; attempt <= this.wrapObstacles(this.page).length + 1; attempt++) {
       const spaceBefore = openingSpace?.() ?? 0
       const page = this.page.index, column = this.column, section = this.section,
         bands = this.imageWrapBandsAt(this.cursor + spaceBefore, height, insetStart, insetEnd)
@@ -232,7 +310,7 @@ export class DocumentSectionFlow {
     const next = this.section.columns[this.column.index + 1]
     const knownColumn = () => next ? { page: this.page, column: { ...next, ...this.insetGeometry(this.columnBases.get(next) ?? next) },
       location: { ...this.location, column: next.index }, fullContentHeight: this.fullColumnContentHeight(this.page, next.index),
-      cursor: next.y, obstacles: this.imageObstacles.get(this.page.index) ?? [] } : undefined
+      cursor: next.y, obstacles: this.wrapObstacles(this.page) } : undefined
     const unknown = () => {
       const known = this.options.beforeColumnOverflow || this.options.onColumnStart ? undefined : knownColumn()
       if (!known) this.unknownPreviews++
@@ -260,7 +338,7 @@ export class DocumentSectionFlow {
 
   currentParagraphFrame(): DocumentParagraphDestinationFrame {
     return { page: this.page, column: { ...this.column }, location: { ...this.location }, cursor: this.cursor,
-      fullContentHeight: this.fullPageContentHeight, obstacles: this.imageObstacles.get(this.page.index) ?? [] }
+      fullContentHeight: this.fullPageContentHeight, obstacles: this.wrapObstacles(this.page) }
   }
 
   /** Roll back only derived append state. Committed provider frames remain
@@ -280,7 +358,8 @@ export class DocumentSectionFlow {
     const maps = <K, V>(map: Map<K, V>) => { const values = [...map]; return () => { map.clear(); for (const [key, value] of values) map.set(key, value) } }
     const sets = <T>(set: Set<T>) => { const values = [...set]; return () => { set.clear(); for (const value of values) set.add(value) } }
     const restoreCollections = [maps(this.firstSectionPages), maps(this.maximumHeights), maps(this.frameColumns), maps(this.sectionFrames),
-      maps(this.columnBases), sets(this.populatedPages), sets(this.populatedColumns)]
+      maps(this.columnBases), sets(this.populatedPages), sets(this.populatedColumns), maps(this.floatingTablePlacements),
+      maps(this.lastTablePlacement), sets(this.finishedFloatingTables)]
     const insets = [...this.columnInsets], obstacles = [...this.imageObstacles].map(([page, values]) => [page, [...values]] as const),
       discovered = this.frameDiscovery, unknown = this.unknownPreviews
     return { discoveredFrames: () => this.frameDiscovery > discovered, encounteredUnknown: () => this.unknownPreviews > unknown,
@@ -364,6 +443,7 @@ export class DocumentSectionFlow {
     const branch = new DocumentSectionFlow(this.model, { ...hooks, initialSectionId: this.config.sectionId,
       reservedPageBottom: this.options.reservedPageBottom, reservedColumnBottom: this.options.reservedColumnBottom, referencePageFloors: this.options.referencePageFloors,
       paragraphSpacingHost: this.options.paragraphSpacingHost,
+      tableWrapForPage: target => target.index === page.index ? source.futureTableWrap(target) : source.wrapObstacles(target),
       pageFrame: local => {
         if (origin + local >= DOCUMENT_PHYSICAL_FRAME_LIMIT) throw new DocumentFlowPreviewUnavailable()
         if (!local) return { ...page, content: { ...page.content }, columnProperties: properties,
@@ -517,6 +597,8 @@ export class DocumentSectionFlow {
     const trial = new DocumentSectionFlow(this.model, {
       initialSectionId: this.config.sectionId, referencePageFloors: this.options.referencePageFloors,
       paragraphSpacingHost: this.options.paragraphSpacingHost,
+      floatingTableIds: this.options.floatingTableIds,
+      floatingTablePredictions: this.options.floatingTablePredictions,
       pageFrame: local => {
         if (local > 0) throw new DocumentColumnBalanceOverflow()
         return { ...page, content: { ...page.content }, sectionFrame: { x: section.x, y: section.y, width: section.width, height }, columnProperties: columns,
@@ -526,6 +608,7 @@ export class DocumentSectionFlow {
       },
       beforePageOverflow: () => { throw new DocumentColumnBalanceOverflow() },
     })
+    for (const owner of this.finishedFloatingTables) if (!replacedImageOwners.has(owner)) trial.finishedFloatingTables.add(owner)
     for (const [id, firstPage] of this.firstSectionPages) trial.firstSectionPages.set(id, firstPage)
     for (const obstacle of this.imageObstacles.get(page.index) ?? []) {
       const owner = this.imageObstacleOwners.get(obstacle)
@@ -535,7 +618,7 @@ export class DocumentSectionFlow {
   }
 
   /** Commit only completed derived geometry; persistent content is untouched. */
-  commitColumnBalance(candidate: LayoutSection, trial?: DocumentSectionFlow): void {
+  commitColumnBalance(candidate: LayoutSection, trial?: DocumentSectionFlow, replacedOwners: ReadonlySet<string> = new Set()): void {
     if (candidate.columns.length !== this.section.columns.length || candidate.columns.some((column, index) =>
       !equal(column.width, this.section.columns[index]!.width) || !equal(column.x, this.section.columns[index]!.x))) throw new RangeError('均衡结果不属于当前栏几何。')
     let last = 0
@@ -549,6 +632,15 @@ export class DocumentSectionFlow {
     if (trial) {
       this.imageObstacles.delete(this.page.index)
       for (const obstacle of trial.imageObstacles.get(trial.page.index) ?? []) this.addImageObstacle({ ...obstacle }, trial.imageObstacleOwners.get(obstacle))
+      const retained = this.floatingTablePlacements.get(this.page.index)
+      if (retained?.some(placement => replacedOwners.has(placement.tableId))) {
+        this.floatingTablePlacements.set(this.page.index, retained.filter(placement => !replacedOwners.has(placement.tableId)))
+        this.lastTablePlacement.clear()
+        for (const placements of this.floatingTablePlacements.values()) for (const placement of placements) this.rememberLastTablePlacement(placement)
+        for (const placement of trial.floatingTablePlacements.get(trial.page.index) ?? []) {
+          this.rememberFloatingTable({ ...placement, sectionFragment: this.section.fragment })
+        }
+      }
     }
   }
 
@@ -892,5 +984,6 @@ export class DocumentSectionFlow {
     this.column = section.columns[column]!
     if (this.columnInsets.length) this.applyColumnInsets(this.column)
     this.cursor = this.column.y
+    for (const placement of this.floatingTablePlacements.get(this.page.index) ?? []) this.recordFloatingTableHeight(placement)
   }
 }

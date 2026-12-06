@@ -15,6 +15,10 @@ mod signature_wasm;
 mod signature_private_key_wasm;
 #[cfg(target_arch = "wasm32")]
 mod signature_pkcs12_wasm;
+#[cfg(target_arch = "wasm32")]
+mod signature_secret_input;
+#[cfg(target_arch = "wasm32")]
+mod signature_evidence_wasm;
 mod xlsx;
 pub(crate) mod xml;
 

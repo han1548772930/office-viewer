@@ -21,6 +21,8 @@ export interface DocumentTableStylePatch {
   align?: DocumentTableStyle['align']
   indent?: number
   offsetY?: number
+  /** Null changes the table back to inline flow. */
+  positioning?: DocumentTableStyle['positioning'] | null
   width?: number
   /** Measured widths freeze an auto layout without restoring stale saved proportions. */
   columnWidths?: number[]
@@ -70,7 +72,9 @@ export type DocumentTableCommand = DocumentTableCommandTarget & (
   | { id: 'doc.command.table-unmerge-cells' }
   | { id: 'doc.command.table-move-rows'; fromRow?: number; toRow: number; count?: number; position: 'before' | 'after' }
   | { id: 'doc.command.table-move-columns'; fromColumn?: number; toColumn: number; count?: number; position: 'before' | 'after' }
-  | { id: 'doc.command.table-move'; targetBlockId?: string; targetOffset?: number; position?: 'before' | 'after'; deltaX?: number; deltaY?: number }
+  | { id: 'doc.command.table-move'; targetBlockId?: string; targetOffset?: number; position?: 'before' | 'after'; deltaX?: number; deltaY?: number;
+    /** A physical move converts aligned axes to offsets relative to the current page. */
+    pagePosition?: { x: number; y: number } }
   | ({ id: 'doc.command.table-resize-row'; row?: number } & DocumentTableRowPropertiesPatch)
   | { id: 'doc.command.table-resize-column'; column?: number; width: number; widths?: number[] }
   | { id: 'doc.command.table-distribute-rows'; heights?: number[] }

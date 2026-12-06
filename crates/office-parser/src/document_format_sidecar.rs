@@ -276,7 +276,7 @@ pub(crate) struct ParagraphWordWrap {
 }
 
 impl ParagraphWordWrap {
-    fn resolve(&self, style: &str) -> Option<bool> {
+    pub(crate) fn resolve(&self, style: &str) -> Option<bool> {
         let mut current = if style.is_empty() { self.default_style.as_deref().unwrap_or("Normal") } else { style };
         for _ in 0..self.styles.len() + 1 {
             let Some((value, parent)) = self.styles.get(current) else { return self.defaults };

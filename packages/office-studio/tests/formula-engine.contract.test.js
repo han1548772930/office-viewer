@@ -67,6 +67,35 @@ beforeAll(async () => {
 
 afterAll(async () => { await server?.close() })
 
+test('horizontal SORTBY keeps equal Boolean keys stable and rejects an incompatible second key', () => {
+  const result = formula.evaluateFormulaArray('=SORTBY({10,20,30,40;1,2,3,4},{TRUE,FALSE,TRUE,FALSE},-1,{2,1,2,1},1)', model, 'sheet-main')
+  assert.equal(result.kind, 'array')
+  assert.deepEqual([result.rows, result.columns, result.values], [2, 4, [10, 30, 20, 40, 1, 3, 2, 4]])
+  assert.deepEqual(formula.evaluateFormula('=SORTBY({10,20;30,40},{TRUE,FALSE},1,{1;2},1)', model, 'sheet-main'),
+    { kind: 'error', code: '#VALUE!' })
+})
+
+test('conditional aggregates compare full range geometry and align single-criterion targets from their upper-left cells', () => {
+  const source = structuredClone(model), cells = source.sheets[0].cells, original = cells['0:0']
+  for (const [row, col, value] of [[0, 0, 1], [1, 0, 2], [0, 1, 10], [1, 1, 20], [0, 2, 1000]]) {
+    const id = row + ':' + col
+    cells[id] = { ...original, id, row, col, value, display: String(value), formula: null, dataType: 'number' }
+  }
+  for (const expression of ['=COUNTIFS(A1:A2,">0",A1:B1,">0")', '=SUMIFS(B1:C1,A1:A2,">0")', '=AVERAGEIFS(B1:C1,A1:A2,">0")']) {
+    assert.deepEqual(formula.evaluateFormula(expression, source, 'sheet-main'), { kind: 'error', code: '#VALUE!' }, expression)
+  }
+  assert.equal(formula.evaluateFormula('=SUMIF(A1:A2,">0",B1:C1)', source, 'sheet-main'), 30)
+  assert.equal(formula.evaluateFormula('=AVERAGEIF(A1:A2,">0",B1:C1)', source, 'sheet-main'), 15)
+  assert.equal(formula.evaluateFormula('=SUMIFS(B1:B2,A1:A2,">0")', source, 'sheet-main'), 30)
+})
+
+test('median distinguishes a 1-by-1 text array from a literal and paired statistics skip aligned text pairs', () => {
+  assert.equal(formula.evaluateFormula('=MEDIAN({"90"},4,6)', model, 'sheet-main'), 5)
+  assert.equal(formula.evaluateFormula('=MEDIAN("90",4,6)', model, 'sheet-main'), 6)
+  assert.equal(formula.evaluateFormula('=CORREL({1,"100",2,3},{2,100,4,6})', model, 'sheet-main'), 1)
+  assert.equal(formula.evaluateFormula('=UPPER("straße")', model, 'sheet-main'), 'STRASSE')
+})
+
 test('statistical aggregates retain fixed scalar conversions, empty data, arity and canonical function entries', () => {
   const examples = [
     ['AVEDEV', '2,4', 1], ['DEVSQ', '2,4', 2], ['GEOMEAN', '4,9', 6],

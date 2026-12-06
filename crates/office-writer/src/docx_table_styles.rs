@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use super::super::{WriteContext, get, source_xml};
 use crate::ExportError;
 
+#[path = "docx_table_positioning.rs"]
+mod positioning;
+
 const PX_TO_TWIPS: f64 = 15.0;
 const MAX_TWIPS: f64 = 2_147_483_647.0;
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
@@ -288,11 +291,31 @@ fn properties(
         }
     };
     for (name, xml, current, always_replace) in generated {
+        if name == "tblOverlap"
+            && current.is_null()
+            && baseline.is_some_and(|baseline| baseline.get(name).is_none())
+        {
+            continue;
+        }
         if !always_replace
             && !rewrites.iter().any(|value| value.as_str() == Some(name))
             && baseline.is_some_and(|baseline| baseline.get(name) == Some(&current))
         {
             continue;
+        }
+        if name == "tblpPr" && !xml.is_empty()
+            && let Some(source_xml::Content::Element(original)) = root.content.iter_mut()
+                .find(|content| matches!(content, source_xml::Content::Element(child) if child.is_word("tblpPr")))
+        {
+            let wrapper = source_xml::parse_xml(
+                &format!("<w:{tag} xmlns:w=\"{word_namespace}\">{xml}</w:{tag}>"),
+                false,
+            )
+            .map_err(ExportError::invalid)?;
+            if let Some(replacement) = wrapper.child("tblpPr") {
+                positioning::preserve_unknown(original, replacement);
+                continue;
+            }
         }
         root.content.retain(|content| !matches!(content, source_xml::Content::Element(child) if child.is_word(name)));
         if !xml.is_empty() {
@@ -394,6 +417,7 @@ pub(super) fn table(
     let layout = enum_value(style, "layout", &["auto", "fixed"], "fixed")?;
     let indent = number(style, "indent", false)?.unwrap_or(0.0);
     let offset_y = number(style, "offsetY", false)?;
+    let position = get(style, "positioning");
     let cell_margin = margins(table, None)?;
     let borders = get(style, "borders");
     if !borders.is_null() && !borders.is_object() {
@@ -412,7 +436,13 @@ pub(super) fn table(
         .transpose()?
         .map(|color| format!("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{color}\"/>"))
         .unwrap_or_default();
-    let floating = offset_y.filter(|value| *value != 0.0).map(|value| format!("<w:tblpPr w:leftFromText=\"0\" w:rightFromText=\"0\" w:topFromText=\"0\" w:bottomFromText=\"0\" w:vertAnchor=\"text\" w:horzAnchor=\"text\" w:tblpX=\"{}\" w:tblpY=\"{}\"/>", pixels(indent), pixels(value))).unwrap_or_default();
+    let (floating, floating_baseline, overlap, overlap_baseline) = if position.is_null() {
+        let xml = offset_y.filter(|value| *value != 0.0).map(|value| format!("<w:tblpPr w:leftFromText=\"0\" w:rightFromText=\"0\" w:topFromText=\"0\" w:bottomFromText=\"0\" w:vertAnchor=\"text\" w:horzAnchor=\"text\" w:tblpX=\"{}\" w:tblpY=\"{}\"/>", pixels(indent), pixels(value))).unwrap_or_default();
+        (xml, json!([offset_y, indent]), String::new(), Value::Null)
+    } else {
+        let (floating, overlap, allow_overlap) = positioning::write(position)?;
+        (floating, position.clone(), overlap, json!(allow_overlap))
+    };
     properties(
         context,
         "tblPr",
@@ -458,7 +488,8 @@ pub(super) fn table(
                 false,
             ),
             ("shd", shading, json!(fill), false),
-            ("tblpPr", floating, json!([offset_y, indent]), false),
+            ("tblpPr", floating, floating_baseline, false),
+            ("tblOverlap", overlap, overlap_baseline, false),
         ],
     )
 }

@@ -51,6 +51,11 @@ pub mod office_ole;
 pub mod office_signature_pkcs12;
 mod office_signature_pkcs12_crypto;
 pub mod opc_certificate_extensions;
+pub mod opc_signature_crl;
+mod opc_signature_crl_scope;
+pub mod opc_signature_ocsp;
+pub mod opc_signature_timestamp;
+mod opc_signature_xades;
 #[cfg(test)]
 mod opc_certificate_extensions_tests;
 pub mod opc_signature_certificate;

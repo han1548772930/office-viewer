@@ -54,6 +54,71 @@ fn native_workbook_windows_survive_writer_parser_with_reordered_sheet_identity()
 }
 
 #[test]
+fn edited_windows_preserve_retained_worksheet_views_and_create_independent_defaults() {
+    let input = json!({
+        "kind": "workbook", "activeSheetId": "a",
+        "metadata": { "nativeWorkbookViews": {
+            "version": 1, "sheetIds": ["a", "b"],
+            "sourceXml": "<bookViews xmlns:v=\"urn:vendor\"><workbookView/><workbookView/><workbookView v:keep=\"3\"/></bookViews>",
+            "windows": [
+                { "sourceIndex": 0, "windowWidth": 11000 },
+                { "sourceIndex": 2, "activeSheetId": "b", "windowWidth": 8000, "showSheetTabs": false },
+                { "activeSheetId": "a", "minimized": true }
+            ]
+        } },
+        "sheets": [
+            { "id": "a", "name": "Primary", "cells": {}, "metadata": { "nativeSheetViews":
+                "<sheetViews xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:v=\"urn:vendor\"><sheetView workbookViewId=\"1\" zoomScale=\"40\"/><sheetView workbookViewId=\"2\" zoomScale=\"175\" v:keep=\"yes\"><selection activeCell=\"B8\" sqref=\"B8\"/></sheetView></sheetViews>" } },
+            { "id": "b", "name": "Secondary", "cells": {} }
+        ]
+    });
+    let (bytes, _) =
+        office_writer::export_xlsx_bytes(&input.to_string()).expect("write edited windows");
+    let parsed = crate::parser::parse_office_bytes(&bytes, "edited-windows.xlsx")
+        .expect("open edited windows");
+    let result = serde_json::to_value(parsed).expect("parsed document DTO");
+    let data = &result["payload"]["data"];
+    let windows = &data["nativeWorkbookViews"]["windows"];
+    assert_eq!(windows[0]["windowWidth"], 11000);
+    assert_eq!(windows[1]["activeSheetId"], "Secondary");
+    assert_eq!(windows[1]["showSheetTabs"], false);
+    assert_eq!(windows[2]["minimized"], true);
+    let source = data["nativeWorkbookViews"]["sourceXml"]
+        .as_str()
+        .expect("window source");
+    assert!(
+        source.contains("v:keep=\"3\""),
+        "edited windows keep unmodeled source attributes"
+    );
+    let source = data["sheets"][0]["sourceAxisDimensions"]["nativeSheetViews"]
+        .as_str()
+        .expect("worksheet views");
+    let root = office_io_common::conditional_format_xml::parse(source).expect("worksheet view XML");
+    assert_eq!(
+        root.children[1].attribute_ns("", "workbookViewId"),
+        Some("1")
+    );
+    assert_eq!(root.children[1].attribute_ns("", "zoomScale"), Some("175"));
+    assert_eq!(
+        root.children[1].attribute_ns("urn:vendor", "keep"),
+        Some("yes")
+    );
+    assert_eq!(
+        root.children[1].children[0].attribute_ns("", "activeCell"),
+        Some("B8")
+    );
+    assert_eq!(
+        root.children[2].attribute_ns("", "workbookViewId"),
+        Some("2")
+    );
+    assert_eq!(
+        root.children[2].attribute_ns("", "zoomScale"),
+        None,
+        "new view has independent defaults"
+    );
+}
+
+#[test]
 fn sheet_flags_credentials_and_vendor_attributes_survive_xlsx() {
     let protection = json!({"version":1,"flags":{"sheet":true,"objects":true,"formatRows":false,"selectLockedCells":true},
         "algorithmName":"SHA-512","saltValue":"AQIDBA==","hashValue":"BQYHCA==","spinCount":300,

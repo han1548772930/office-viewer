@@ -38,6 +38,19 @@ test('table filters own their criteria and only hide data rows, preserving works
   assert.deepEqual(table.columns.map(column => column.officeColumnId), [17, 42, 99]); assert.equal(sheet.cells['7:2'].value, 'TOTAL')
 })
 
+test('structured table conditions retain escaped wildcard literals and negated edges', () => {
+  const model = sample(), sheet = model.sheets[0], table = model.tables[0]
+  sheet.cells['3:2'] = createCell(3, 2, '*East')
+  sheet.cells['4:2'] = createCell(4, 2, 'West~')
+  configureSheetTableFilter(model, { ...target, columns: { 2: {
+    kind: 'tableCondition', filterInfo: { conditionType: 'logic', compareType: 'and', expectedValue: [
+      { conditionType: 'string', compareType: 'notStartsWith', expectedValue: '~*' },
+      { conditionType: 'string', compareType: 'notEndsWith', expectedValue: '~~' },
+    ] },
+  } } })
+  assert.deepEqual(table.autoFilter.filteredRows, [3, 4])
+})
+
 test('headerless first rows participate, totals-only and header-only tables retain predicates with no hidden data rows', () => {
   const model = sample({ header: false, start: 0 }), sheet = model.sheets[0], table = model.tables[0]
   configureSheetTableFilter(model, { ...target, columns: { 2: { kind: 'values', selectedItems: ['West'] } } })

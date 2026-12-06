@@ -78,6 +78,26 @@ function open(document) {
   return { studio, document: new facade.FDocument(studio, document.id), table: new tableApi.FDocumentTable(new facade.FDocument(studio, document.id), 'table') }
 }
 
+test('table positioning uses the existing Facade, move and undo commands', () => {
+  const { document, table } = open(fixture(1, 1))
+  const position = { horizontal: { anchor: 'text', offset: 20 }, vertical: { anchor: 'margin', offset: 40 },
+    distances: { top: 2, right: 4, bottom: 6, left: 8 }, allowOverlap: false }
+  assert.equal(table.setTableStyle({ positioning: position }), true)
+  position.distances.left = 99
+  assert.equal(sourceOf(document.getModel()).style.positioning.distances.left, 8)
+  assert.equal(table.moveTableBy(10, -5), true)
+  assert.equal(sourceOf(document.getModel()).style.positioning.horizontal.offset, 30)
+  assert.equal(sourceOf(document.getModel()).style.positioning.vertical.offset, 35)
+  document.undo()
+  assert.equal(sourceOf(document.getModel()).style.positioning.horizontal.offset, 20)
+  document.redo()
+  assert.equal(sourceOf(document.getModel()).style.positioning.horizontal.offset, 30)
+  assert.equal(table.setTableStyle({ positioning: null }), true)
+  assert.equal(sourceOf(document.getModel()).style.positioning, undefined)
+  document.undo()
+  assert.equal(sourceOf(document.getModel()).style.positioning.allowOverlap, false)
+})
+
 test('covered physical rows and logical anchors form a read-only rectangular grid', () => {
   const document = fixture(3, 3), table = sourceOf(document), owner = table.rows[0].cells[0]
   owner.rowSpan = 3; owner.colSpan = 3

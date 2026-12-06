@@ -5,6 +5,7 @@ import type {
 } from '../features/document/model/document-model'
 import { documentTableGrid } from '../features/document/model/document-table-grid'
 import { assertDocumentTableContinuationRows } from '../features/document/model/document-table-continuations'
+import { assertDocumentTablePositioning, copyDocumentTablePositioning } from '../features/document/model/document-table-positioning'
 import {
   assertDocumentTableBorder, assertDocumentTableColor, assertDocumentTableColumnType, assertDocumentTableMargin,
   DOCUMENT_TABLE_DEFAULT_BORDER, documentTableCellMargin, documentTableColumnWidths, documentTableRowProperties,
@@ -18,7 +19,7 @@ const borderSides = ['top', 'right', 'bottom', 'left', 'insideHorizontal', 'insi
 const twips = (px: number): number => Math.round(px * 15)
 const nativeStyleKeys = new Set([
   'fill', 'background', 'backgroundColor', 'verticalAlign', 'margin', 'marginTwips', 'borders',
-  'align', 'alignment', 'sourceAlignment', 'sourceInheritedAlignment', 'indent', 'indentTwips', 'offsetY', 'floating',
+  'align', 'alignment', 'sourceAlignment', 'sourceInheritedAlignment', 'indent', 'indentTwips', 'offsetY', 'floating', 'positioning',
   'width', 'widthTwips', 'preferredWidth', 'sourceWidth', 'layout', 'cellMargin', 'cellMarginTwips', 'columnWidthsTwips',
   'gridSpan', 'rowSpan', 'vMergeContinuation', 'textDirection', 'sourceTextDirection', 'noWrap', 'sourceNoWrap',
   'styleId', 'sourceStyleId', 'sourceLook', 'bidiVisual', 'sourceBidiVisual', 'sourceInheritedBidiVisual',
@@ -148,6 +149,7 @@ function validateStyle(style: DocumentTableStyle | DocumentTableCellStyle, table
     if (value.align !== undefined && !['left', 'center', 'right'].includes(value.align)) throw new TypeError('文档整表对齐无效')
     if (value.layout !== undefined && !['auto', 'fixed'].includes(value.layout)) throw new TypeError('文档整表布局无效')
     optionalNumber(value.width, '宽度', true); optionalNumber(value.indent, '缩进'); optionalNumber(value.offsetY, '垂直偏移')
+    if (value.positioning !== undefined) assertDocumentTablePositioning(value.positioning)
   } else if (style.verticalAlign !== undefined && !['top', 'center', 'bottom'].includes(String(style.verticalAlign))) throw new TypeError('文档单元格垂直对齐无效')
 }
 
@@ -180,7 +182,8 @@ function tableBaseline(table: DocumentTable, widths: number[]): Record<string, u
   const effectiveBorders = Object.fromEntries(borderSides.map(side => [side, borderBaseline(style.borders?.[side] ?? DOCUMENT_TABLE_DEFAULT_BORDER)]))
   return { tblW: [nativeWidths.reduce((sum, width) => sum + width, 0), nativeWidths], jc: style.align ?? 'left', tblInd: style.indent ?? 0,
     tblLayout: style.layout ?? 'fixed', tblCellMar: sides.map(side => documentTableCellMargin(table)[side]), tblBorders: effectiveBorders,
-    shd: style.fill ?? style.background ?? null, tblpPr: [style.offsetY ?? null, style.indent ?? 0] }
+    shd: style.fill ?? style.background ?? null, tblpPr: style.positioning ?? [style.offsetY ?? null, style.indent ?? 0],
+    tblOverlap: style.positioning?.allowOverlap ?? null }
 }
 
 function borderBaseline(border: DocumentTableBorder): Record<string, unknown> {
@@ -348,6 +351,10 @@ export function normalizeDocumentTable(value: unknown, tableId: string, normaliz
       if (authored.rowStyles !== undefined) { if (!Array.isArray(authored.rowStyles)) throw new TypeError('文档表格来源行样式必须为数组'); table.rowStyles = authored.rowStyles.map(value => ({ ...record(value) })) }
     } else table.style = retainedStyle(authored.style, table.style ?? {})
     grid = documentTableGrid(table)
+  }
+  if (native.positioning != null && table.style?.positioning === undefined) {
+    assertDocumentTablePositioning(native.positioning)
+    table.style = { ...table.style, positioning: copyDocumentTablePositioning(native.positioning) }
   }
   validateStyle(table.style ?? {}, true)
   for (const row of rows) for (const cell of row.cells) validateStyle(cell.style, false)

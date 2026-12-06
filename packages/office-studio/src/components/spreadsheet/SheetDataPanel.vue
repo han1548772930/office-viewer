@@ -127,7 +127,8 @@ const operators: Array<{ label: string; value: SheetFilterConditionOperator }> =
   { label: '小于', value: 'lessThan' }, { label: '小于或等于', value: 'lessThanOrEqual' },
   { label: '介于', value: 'between' }, { label: '不介于', value: 'notBetween' },
   { label: '包含', value: 'contains' }, { label: '不包含', value: 'doesNotContain' },
-  { label: '开头是', value: 'beginsWith' }, { label: '结尾是', value: 'endsWith' },
+  { label: '开头是', value: 'beginsWith' }, { label: '开头不是', value: 'doesNotBeginWith' },
+  { label: '结尾是', value: 'endsWith' }, { label: '结尾不是', value: 'doesNotEndWith' },
   { label: '为空', value: 'isBlank' }, { label: '非空', value: 'isNotBlank' }, { label: '为错误值', value: 'isError' },
 ]
 

@@ -352,6 +352,7 @@ function normalizeSheet(value: unknown, index: number, id: string, reconcileFilt
     ...(typeof raw.tabColor === 'string' && /^#[0-9a-f]{6}$/i.test(raw.tabColor) ? { tabColor: raw.tabColor } : {}),
     metadata: { source: sheetSource, ...(text(raw.visible).toLowerCase() === 'veryhidden' ? { hiddenState: 'veryHidden' } : {}),
       ...(raw.nativeTabColor ? { nativeTabColor: record(raw.nativeTabColor) } : {}),
+      ...(typeof axisSource.nativeSheetViews === 'string' ? { nativeSheetViews: axisSource.nativeSheetViews } : {}),
       axisDimensions: { sourceUnit: axis.compatibility, valuesKeptForLegacyView: axis.compatibility === 'legacyUnspecified' } },
   }
   const spreadsheetMl = record(axisSource.spreadsheetMl), nativeStyles = record(axisSource.nativeAxisStyles)

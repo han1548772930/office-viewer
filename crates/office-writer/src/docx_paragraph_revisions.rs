@@ -11,8 +11,11 @@ use super::CONTENT_NAMESPACES;
 use super::ExportError;
 use super::get;
 use super::revision_writer::Kind;
+use super::revision_writer::Revision;
 use super::revision_writer::deleted_text;
+use super::revision_writer::source_author_attribute;
 use super::source_xml;
+use super::source_xml::Attribute;
 use super::source_xml::Content;
 use super::source_xml::Element;
 use super::xml_attribute;
@@ -22,11 +25,14 @@ use super::xml_attribute;
 pub(super) struct ParagraphRevision {
     pub(super) id: String,
     pub(super) author: String,
+    pub(super) source_author_id: Option<String>,
     pub(super) date: Option<String>,
     kind: Kind,
     block_id: Option<String>,
     block: Option<Value>,
     before_block_id: Option<String>,
+    #[serde(default)]
+    pub(super) children: Vec<Revision>,
 }
 
 #[derive(Default)]
@@ -75,6 +81,24 @@ fn paragraph_block_id(block: &Value) -> Result<&str, ExportError> {
         .ok_or_else(|| invalid("missing paragraph ID"))
 }
 
+impl ParagraphRevision {
+    pub(super) fn take_children(&mut self) -> Result<Vec<Revision>, ExportError> {
+        if self.children.is_empty() {
+            return Ok(Vec::new());
+        }
+        let block = self
+            .block
+            .as_ref()
+            .filter(|_| self.kind == Kind::Deletion)
+            .ok_or_else(|| invalid("only a removed paragraph can own archived inline revisions"))?;
+        let id = paragraph_block_id(block)?;
+        if self.children.iter().any(|change| change.block_id != id) {
+            return Err(invalid("archived inline revision belongs to another paragraph"));
+        }
+        Ok(mem::take(&mut self.children))
+    }
+}
+
 impl Plan {
     pub(super) fn add(
         &mut self,
@@ -104,6 +128,7 @@ impl Plan {
             id: mark_id,
             kind: revision.kind,
             author: revision.author,
+            source_author_id: revision.source_author_id,
             date: revision.date,
         };
         if self.marks.insert(id.clone(), mark).is_some() {
@@ -238,10 +263,8 @@ impl Plan {
         self.marks.contains_key(id)
     }
 
-    pub(super) fn allows_inline(&self, id: &str) -> bool {
-        self.marks
-            .get(id)
-            .is_some_and(|mark| mark.kind == Kind::Insertion)
+    pub(super) fn is_deleted(&self, id: &str) -> bool {
+        self.deleted_ids.contains(id)
     }
 
     pub(super) fn take(&mut self, id: &str) -> Option<Mark> {
@@ -276,6 +299,7 @@ pub(super) struct Mark {
     id: u32,
     kind: Kind,
     author: String,
+    source_author_id: Option<String>,
     date: Option<String>,
 }
 
@@ -309,6 +333,14 @@ impl Mark {
         if let Some(date) = self.date.as_deref().filter(|date| !date.is_empty()) {
             change.set_word_attribute("date", date);
         }
+        if let Some(id) = self.source_author_id.as_ref() {
+            change.attributes.push(Attribute {
+                name: "oouserid".into(),
+                namespace: String::new(),
+                local: "oouserid".into(),
+                value: id.clone(),
+            });
+        }
         for content in &mut ppr.content {
             if let Content::Element(mark) = content {
                 if mark.is_word("rPr") {
@@ -333,19 +365,32 @@ impl Mark {
         for run in runs {
             nonempty |= !ordinary_text(run)?.is_empty();
         }
-        let native =
+        let mut native =
             source_xml::parse_xml(&format!("<w:p {CONTENT_NAMESPACES}>{xml}</w:p>"), false)
                 .map_err(ExportError::invalid)?;
-        // ONLYOFFICE x2t 17bd0351, Logic/Annotations.cpp CIns::fromXML
-        // retains nested CIns/CDel owners. One whole inserted paragraph can
-        // therefore contain independently authored flat text changes.
+        // ONLYOFFICE x2t 17bd0351, Logic/Annotations.cpp CIns/CDel, retains
+        // independent child owners. A child insertion keeps its own w:t.
         let mut nested = false;
-        for child in native.children() {
+        let mut deleted_content = String::new();
+        for content in &mut native.content {
+            let Content::Element(child) = content else {
+                continue;
+            };
             if child.is_word("r") && ordinary_native_run(child, false) {
+                if self.kind == Kind::Deletion {
+                    for content in &mut child.content {
+                        if let Content::Element(text) = content {
+                            if text.is_word("t") {
+                                text.local = "delText".into();
+                                text.name = "w:delText".into();
+                            }
+                        }
+                    }
+                    deleted_content.push_str(&child.render(None));
+                }
                 continue;
             }
-            if self.kind != Kind::Insertion
-                || !(child.is_word("ins") || child.is_word("del"))
+            if !(child.is_word("ins") || child.is_word("del"))
                 || child.children().next().is_none()
                 || child
                     .children()
@@ -354,6 +399,9 @@ impl Mark {
                 return Err(invalid("revision content includes a non-text owner"));
             }
             nested = true;
+            if self.kind == Kind::Deletion {
+                deleted_content.push_str(&child.render(None));
+            }
         }
         if !nonempty && !nested {
             return Ok(xml);
@@ -366,15 +414,10 @@ impl Mark {
             .map_or_else(String::new, |value| {
                 format!(r#" w:date="{}""#, xml_attribute(value))
             });
-        let xml = if self.kind == Kind::Deletion {
-            xml.replace("<w:t ", "<w:delText ")
-                .replace("<w:t>", "<w:delText>")
-                .replace("</w:t>", "</w:delText>")
-        } else {
-            xml
-        };
+        let source_author = source_author_attribute(self.source_author_id.as_deref());
+        let xml = if self.kind == Kind::Deletion { deleted_content } else { xml };
         Ok(format!(
-            r#"<w:{tag} w:id="{}" w:author="{}"{date}>{xml}</w:{tag}>"#,
+            r#"<w:{tag} w:id="{}" w:author="{}"{date}{source_author}>{xml}</w:{tag}>"#,
             self.id + 1,
             xml_attribute(&self.author)
         ))

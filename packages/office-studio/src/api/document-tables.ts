@@ -27,6 +27,8 @@ import { documentTableApiScope, documentTableApiSelection, type DocumentTableApi
 import { assertDocumentTableRequestData } from './document-table-command-host'
 import { assertDocumentPublicRange, documentPublicBodyIndex, documentPublicRangeToFlat } from './document-public-body'
 import { DOCUMENT_BODY_TOKENS as BODY } from './document-body-types'
+import { documentFloatingTablePagePosition } from '../features/document/layout/document-floating-table'
+import { readBorrowedDocumentDrawingLayout, readDocumentImageLayout } from './document-image-layout'
 
 export const DocsTableSelectionKinds = { Table: 'table', Row: 'row', Column: 'column', Cell: 'cell', Range: 'range' } as const
 export const DocsTableRowInsertPositions = { Above: 'before', Below: 'after' } as const
@@ -314,7 +316,17 @@ export class FDocumentTable {
   deleteColumn(column: number): boolean { return this.deleteColumns(column, 1) }
   deleteColumns(column: number, count?: number): boolean { return this.execute({ id: 'doc.command.table-delete-columns', range: this.getColumnsRange(column, count) }) }
   deleteTable(): boolean { return this.execute({ id: 'doc.command.table-delete' }) }
-  moveTableBy(deltaX: number, deltaY: number): boolean { return this.execute({ id: 'doc.command.table-move', deltaX, deltaY }) }
+  moveTableBy(deltaX: number, deltaY: number): boolean {
+    const position = this.source()?.style?.positioning
+    let pagePosition: { x: number; y: number } | undefined
+    if (position && (deltaX && 'align' in position.horizontal || deltaY && 'align' in position.vertical)) {
+      const model = this.document.getModel()
+      const borrowed = readBorrowedDocumentDrawingLayout(model, this.host)
+      const layout = borrowed ?? (typeof document === 'undefined' ? undefined : readDocumentImageLayout(this.document, this.segmentId))
+      pagePosition = documentFloatingTablePagePosition(layout, this.tableId)
+    }
+    return this.execute({ id: 'doc.command.table-move', deltaX, deltaY, pagePosition })
+  }
   moveTableToOffset(offset: number): boolean {
     if (!this.source()) return false
     const index = documentPublicBodyIndex(this.document.getModel(), this.scope().host)

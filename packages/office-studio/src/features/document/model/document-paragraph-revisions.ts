@@ -4,12 +4,15 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import { documentBookmarkMetadata } from './document-bookmark-anchors'
 import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from './document-block-host'
 import { blockAtPoint, runText, textTargets } from './document-model'
+import type { DocumentTrackedRevision } from './document-revisions'
+import { isDocumentTextBoundary } from './document-story'
 
-interface ParagraphRevisionAuthor { id: string; author: string; authorId?: string; date?: string }
+interface ParagraphRevisionAuthor { id: string; author: string; authorId?: string; sourceAuthorId?: string; date?: string }
 export type DocumentParagraphRevision = ParagraphRevisionAuthor & (
   | { kind: 'insertion'; blockId: string }
-  | { kind: 'deletion'; block: DocumentBlock; beforeBlockId: string }
+  | { kind: 'deletion'; block: DocumentBlock; beforeBlockId: string; children?: DocumentTrackedRevision[] }
 )
+export type DocumentDeletedParagraphRevision = Extract<DocumentParagraphRevision, { kind: 'deletion' }>
 export interface DocumentParagraphRevisionRow { block: DocumentBlock; revision?: DocumentParagraphRevision }
 
 /** The unchanged successor can retain inline note references. A table or a
@@ -22,11 +25,36 @@ export function supportedRevisionParagraphSuccessor(block: DocumentBlock | undef
 }
 
 export function supportedRevisionParagraph(block: DocumentBlock): boolean {
-  return supportedRevisionParagraphSuccessor(block) && block.runs.every(run => !/[\uFFFC\r\u2029]/u.test(run.text) && !run.href && !run.metadata?.link
+  return supportedRevisionParagraphSuccessor(block) && supportedParagraphRuns(block.runs)
+}
+
+function supportedParagraphRuns(runs: DocumentBlock['runs']): boolean {
+  return runs.every(run => !/[\uFFFC\r\u2029]/u.test(run.text) && !run.href && !run.metadata?.link
       && !run.metadata?.note && !run.metadata?.noteReference && !run.metadata?.footnoteId && !run.metadata?.endnoteId
       && !run.metadata?.noteBodyMarker && !run.metadata?.shapeAtom && !run.metadata?.chartAtom && !run.metadata?.imageAtom
       && !run.metadata?.latexFormula && !run.metadata?.univerBodyHyperlinkSource
       && !run.metadata?.univerBodyCustomBlock && !run.metadata?.univerBodyDrawingSource)
+}
+
+/** Offsets belong to the retained paragraph as it stood before its deletion. */
+export function validateDeletedParagraphRevisionChildren(revision: DocumentDeletedParagraphRevision): void {
+  if (revision.children === undefined) return
+  if (!Array.isArray(revision.children) || !supportedRevisionParagraph(revision.block)) throw new TypeError('归档段落修订无效。')
+  const text = runText(revision.block.runs)
+  let end = 0
+  for (const change of revision.children) {
+    if (!change?.id || change.id === revision.id || change.blockId !== revision.block.id
+      || !isDocumentTextBoundary(text, change.startOffset) || !isDocumentTextBoundary(text, change.endOffset)
+      || change.startOffset < end || change.startOffset > change.endOffset
+      || [change.startNoteReferenceCount, change.endNoteReferenceCount, change.startBodyMarkerCount, change.endBodyMarkerCount]
+        .some(count => count !== undefined && count !== 0)
+      || (change.kind === 'insertion' ? change.startOffset === change.endOffset || change.runs !== undefined
+        : change.kind !== 'deletion' || change.startOffset !== change.endOffset || !Array.isArray(change.runs)
+          || !supportedParagraphRuns(change.runs) || !runText(change.runs))) {
+      throw new TypeError('归档段落的独立文字修订无效。')
+    }
+    end = change.endOffset
+  }
 }
 
 const record = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : {}

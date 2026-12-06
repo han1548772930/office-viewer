@@ -13,7 +13,7 @@ import { getSheetOutlineHiddenSpans } from '../sheet-outline/sheet-outline.ts'
 import { normalizeSheetSortPredicate, sheetSortLevelKey } from './sheet-sort-predicate.ts'
 import { canonicalSheetFilterColor, createSheetFilterColorReader, createSheetSortColorReader } from './sheet-filter-colors.ts'
 import { sheetFilterColumnEntries, type SheetFilterDataRows } from './sheet-filter-column.ts'
-import { matchesSheetFilterWildcard } from './sheet-filter-wildcard.ts'
+import { compileSheetFilterWildcard } from './sheet-filter-wildcard.ts'
 import { sheetTableFilterText } from './sheet-filter-table-text.ts'
 import { compileSheetTableCondition, normalizeSheetTableConditionInfo } from '../sheet-tables/sheet-table-condition.ts'
 export { canonicalSheetFilterColor } from './sheet-filter-colors.ts'
@@ -90,7 +90,21 @@ export function compileSheetCellFilterCriteria(criteria: SheetFilterCriteria, co
     const matches = compilePivotRecordSelection(normalized.recordSelection)
     return cell => matches(cell?.value ?? null, sheetCellRecordValue(cell, normalized.recordDate1904))
   }
-  return cell => matchesCriteria(readCellValue(cell), normalized)
+  if (normalized.kind === 'values') {
+    return cell => {
+      const value = readCellValue(cell)
+      return normalized.selectedItems.some(item => sameFilterValue(value, item)) !== (normalized.selectionMode === 'exclude')
+    }
+  }
+  if (normalized.kind === 'compound') {
+    const predicates = normalized.conditions.map(compileCondition)
+    return cell => {
+      const value = readCellValue(cell)
+      return normalized.join === 'and' ? predicates.every(matches => matches(value)) : predicates.some(matches => matches(value))
+    }
+  }
+  const matches = compileCondition(normalized)
+  return cell => matches(readCellValue(cell))
 }
 
 export function clearFilter(sheet: FilteredSpreadsheetSheet, column?: number, workbook?: WorkbookModel): void {
@@ -340,39 +354,40 @@ export function readCellValue(cell: SpreadsheetCell | undefined): CellScalar | {
   return cell.value
 }
 
-function matchesCriteria(value: CellScalar | { error: string } | null, criteria: SheetFilterCriteria): boolean {
-  if (criteria.kind === 'values') return criteria.selectedItems.some((item) => sameFilterValue(value, item)) !== (criteria.selectionMode === 'exclude')
-  if (criteria.kind === 'color') throw new TypeError('Color filtering requires a cell style context')
-  if (criteria.kind === 'tableCondition') throw new TypeError('Table conditions require their column context')
-  if (criteria.kind === 'compound') return criteria.join === 'and' ? criteria.conditions.every(condition => matchesCondition(value, condition))
-    : criteria.conditions.some(condition => matchesCondition(value, condition))
-  return matchesCondition(value, criteria)
-}
-
-function matchesCondition(value: CellScalar | { error: string } | null, criteria: Extract<SheetFilterCriteria, { kind: 'condition' }>): boolean {
-  const { operator, value: expected, secondValue } = criteria
-  if (operator === 'isError') return isError(value)
-  if (operator === 'isBlank') return value === null || value === ''
-  if (operator === 'isNotBlank') return value !== null && value !== ''
-  if (value === null || isError(value) || expected === undefined) return false
-  const leftText = String(value), rightText = String(expected)
-  const collator = new Intl.Collator('zh-CN', { sensitivity: criteria.caseSensitive ? 'variant' : 'base', numeric: true })
-  const compare = compareValues(value, expected, collator)
-  switch (operator) {
-    case 'equals': return typeof expected === 'string' ? matchesSheetFilterWildcard(leftText, rightText, criteria.caseSensitive)
-      : criteria.caseSensitive ? leftText === rightText : compare === 0
-    case 'doesNotEqual': return typeof expected === 'string' ? !matchesSheetFilterWildcard(leftText, rightText, criteria.caseSensitive)
-      : criteria.caseSensitive ? leftText !== rightText : compare !== 0
-    case 'greaterThan': return compare > 0
-    case 'greaterThanOrEqual': return compare >= 0
-    case 'lessThan': return compare < 0
-    case 'lessThanOrEqual': return compare <= 0
-    case 'between': return secondValue !== undefined && compare >= 0 && compareValues(value, secondValue, collator) <= 0
-    case 'notBetween': return secondValue !== undefined && (compare < 0 || compareValues(value, secondValue, collator) > 0)
-    case 'contains': return matchesSheetFilterWildcard(leftText, `*${rightText}*`, criteria.caseSensitive)
-    case 'doesNotContain': return !matchesSheetFilterWildcard(leftText, `*${rightText}*`, criteria.caseSensitive)
-    case 'beginsWith': return matchesSheetFilterWildcard(leftText, `${rightText}*`, criteria.caseSensitive)
-    case 'endsWith': return matchesSheetFilterWildcard(leftText, `*${rightText}`, criteria.caseSensitive)
+function compileCondition(criteria: SheetConditionFilter): (value: ReturnType<typeof readCellValue>) => boolean {
+  const { operator, value: expected, secondValue, caseSensitive } = criteria
+  if (operator === 'isError') return isError
+  if (operator === 'isBlank') return value => value === null || value === ''
+  if (operator === 'isNotBlank') return value => value !== null && value !== ''
+  if (expected === undefined) return () => false
+  const text = String(expected)
+  const equality = operator === 'equals' || operator === 'doesNotEqual'
+  const mode = operator === 'contains' || operator === 'doesNotContain' ? 'substring'
+    : operator === 'beginsWith' || operator === 'doesNotBeginWith' ? 'prefix'
+      : operator === 'endsWith' || operator === 'doesNotEndWith' ? 'suffix'
+        : equality && typeof expected === 'string' ? 'whole' : undefined
+  const negate = operator === 'doesNotEqual' || operator === 'doesNotContain'
+    || operator === 'doesNotBeginWith' || operator === 'doesNotEndWith'
+  if (mode) {
+    const matches = compileSheetFilterWildcard(text, caseSensitive, mode)
+    return value => value !== null && !isError(value) && matches(String(value)) !== negate
+  }
+  const collator = new Intl.Collator('zh-CN', { sensitivity: caseSensitive ? 'variant' : 'base', numeric: true })
+  return value => {
+    if (value === null || isError(value)) return false
+    if (equality && caseSensitive) return (String(value) === text) !== negate
+    const compare = compareValues(value, expected, collator)
+    switch (operator) {
+      case 'equals': return compare === 0
+      case 'doesNotEqual': return compare !== 0
+      case 'greaterThan': return compare > 0
+      case 'greaterThanOrEqual': return compare >= 0
+      case 'lessThan': return compare < 0
+      case 'lessThanOrEqual': return compare <= 0
+      case 'between': return secondValue !== undefined && compare >= 0 && compareValues(value, secondValue, collator) <= 0
+      case 'notBetween': return secondValue !== undefined && (compare < 0 || compareValues(value, secondValue, collator) > 0)
+      default: return false
+    }
   }
 }
 
@@ -412,7 +427,7 @@ function normalizeCriteria(criteria: SheetFilterCriteria): SheetFilterCriteria {
 }
 function normalizeCondition(criteria: SheetConditionFilter): SheetConditionFilter {
   if (!criteria || criteria.kind !== 'condition') throw new TypeError('Compound filter conditions cannot be nested or contain value/color criteria')
-  const operators: SheetFilterConditionOperator[] = ['equals', 'doesNotEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'endsWith', 'isBlank', 'isNotBlank', 'isError']
+  const operators: SheetFilterConditionOperator[] = ['equals', 'doesNotEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'contains', 'doesNotContain', 'beginsWith', 'doesNotBeginWith', 'endsWith', 'doesNotEndWith', 'isBlank', 'isNotBlank', 'isError']
   if (!operators.includes(criteria.operator)) throw new TypeError(`Unsupported filter operator: ${criteria.operator}`)
   if (!['isBlank', 'isNotBlank', 'isError'].includes(criteria.operator) && criteria.value === undefined) throw new TypeError('Filter condition requires a comparison value')
   if ((criteria.operator === 'between' || criteria.operator === 'notBetween') && criteria.secondValue === undefined) throw new TypeError('Between filters require two comparison values')

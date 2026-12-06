@@ -16,6 +16,7 @@ use office_io_common::opc_signature_parts;
 use office_io_common::opc_signature_parts::ContentTypes;
 use office_io_common::opc_signature_signing;
 use office_io_common::opc_signature_signing::{SignatureCreationOptions, SignatureTemplate};
+use office_io_common::opc_signature_timestamp::TIMESTAMP_NONCE_BYTES;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -491,7 +492,28 @@ pub struct PreparedPackageSignature {
 }
 
 impl PreparedPackageSignature {
-    pub fn finish(mut self, signature: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn finish(self, signature: &[u8]) -> Result<Vec<u8>, String> {
+        self.finish_with(|template, maximum| template.finish(signature, maximum))
+    }
+
+    pub fn finish_timestamped(
+        self,
+        response: &[u8],
+        nonce: &[u8; TIMESTAMP_NONCE_BYTES],
+    ) -> Result<Vec<u8>, String> {
+        self.finish_with(|template, maximum| {
+            template.finish_timestamped(
+                response,
+                nonce,
+                maximum.saturating_sub(response.len().saturating_mul(2)),
+            )
+        })
+    }
+
+    fn finish_with(
+        mut self,
+        render: impl FnOnce(SignatureTemplate, usize) -> Result<Vec<u8>, String>,
+    ) -> Result<Vec<u8>, String> {
         let template = self
             .template
             .take()
@@ -500,7 +522,7 @@ impl PreparedPackageSignature {
             .package
             .maximum_working
             .saturating_sub(self.package.retained_bytes());
-        let xml = template.finish(signature, maximum)?;
+        let xml = render(template, maximum)?;
         self.package.parts.insert(self.signature_part.clone(), xml);
         let inspected = self.package.inspect()?;
         let created = inspected

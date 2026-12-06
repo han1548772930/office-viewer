@@ -7,6 +7,7 @@
 //! No operating-system store, private key or network fetch is retained here.
 
 use crate::opc_certificate_extensions::{self, CertificateExtensionFacts};
+use crate::opc_signature_crl_scope;
 use der::asn1::ObjectIdentifier;
 use serde::{Deserialize, Serialize};
 use x509_cert::Certificate;
@@ -25,6 +26,41 @@ pub enum DigestAlgorithm {
 }
 
 impl DigestAlgorithm {
+    const CERTIFICATE_ID_ALGORITHMS: [Self; 5] = [
+        Self::Sha1, Self::Sha224, Self::Sha256, Self::Sha384, Self::Sha512,
+    ];
+
+    pub(crate) fn from_oid(oid: &str) -> Option<Self> {
+        match oid {
+            "1.3.14.3.2.26" => Some(Self::Sha1),
+            "2.16.840.1.101.3.4.2.4" => Some(Self::Sha224),
+            "2.16.840.1.101.3.4.2.1" => Some(Self::Sha256),
+            "2.16.840.1.101.3.4.2.2" => Some(Self::Sha384),
+            "2.16.840.1.101.3.4.2.3" => Some(Self::Sha512),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Sha1 => "SHA-1",
+            Self::Sha224 => "SHA-224",
+            Self::Sha256 => "SHA-256",
+            Self::Sha384 => "SHA-384",
+            Self::Sha512 => "SHA-512",
+        }
+    }
+
+    pub(crate) fn byte_length(self) -> usize {
+        match self {
+            Self::Sha1 => 20,
+            Self::Sha224 => 28,
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+
     pub fn from_uri(uri: &str) -> Result<Self, String> {
         match uri {
             "http://www.w3.org/2000/09/xmldsig#sha1" => Ok(Self::Sha1),
@@ -57,6 +93,8 @@ pub struct CertificateInfo {
     pub extensions: CertificateExtensionFacts,
     pub der: Vec<u8>,
     pub subject_public_key_info: Vec<u8>,
+    #[serde(default)]
+    pub ocsp_identity: Option<CertificateOcspIdentity>,
     pub tbs_certificate: Vec<u8>,
     pub certificate_signature: Vec<u8>,
     pub signature_algorithm_parameters: Option<Vec<u8>>,
@@ -73,6 +111,10 @@ pub struct CertificateInfo {
     pub not_after: u64,
     pub digital_signature_allowed: bool,
     pub certificate_signing_allowed: bool,
+    #[serde(default)]
+    pub ocsp_signing_allowed: bool,
+    #[serde(default)]
+    pub crl_signing_allowed: bool,
     pub is_ca: bool,
     pub path_length_constraint: Option<u8>,
     pub critical_extensions: Vec<String>,
@@ -87,6 +129,9 @@ pub struct CertificateMetadata {
     pub extensions: CertificateExtensionFacts,
     pub subject: String,
     pub issuer: String,
+    pub subject_name_id: String,
+    pub issuer_name_id: String,
+    pub ocsp_identity: Option<CertificateOcspIdentity>,
     pub serial_number: String,
     pub fingerprint_sha256: String,
     pub public_key_algorithm: String,
@@ -97,9 +142,28 @@ pub struct CertificateMetadata {
     pub not_after: u64,
     pub digital_signature_allowed: bool,
     pub certificate_signing_allowed: bool,
+    pub ocsp_signing_allowed: bool,
+    pub crl_signing_allowed: bool,
     pub is_ca: bool,
     pub path_length_constraint: Option<u8>,
     pub critical_extensions: Vec<String>,
+}
+
+/// Digests of the checked certificate's issuer Name and the subject public key bits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct CertificateOcspIdentity {
+    pub issuer_names: Vec<String>,
+    pub public_keys: Vec<String>,
+}
+
+fn ocsp_identity(issuer: &[u8], key: &[u8]) -> CertificateOcspIdentity {
+    let hashes = |value: &[u8]| {
+        DigestAlgorithm::CERTIFICATE_ID_ALGORITHMS.into_iter()
+            .map(|algorithm| hex(&algorithm.digest(value))).collect()
+    };
+    CertificateOcspIdentity { issuer_names: hashes(issuer), public_keys: hashes(key) }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,6 +176,15 @@ pub struct CertificateSignatureAlgorithm {
     pub mask_hash: Option<String>,
 }
 
+pub(crate) fn cms_rsa_algorithm(hash: &str) -> CertificateSignatureAlgorithm {
+    CertificateSignatureAlgorithm {
+        name: "RSASSA-PKCS1-v1_5".into(),
+        hash: hash.into(),
+        salt_length: None,
+        mask_hash: None,
+    }
+}
+
 impl CertificateInfo {
     /// Expose certificate facts without making a trust or signature decision.
     pub fn metadata(&self) -> Result<CertificateMetadata, String> {
@@ -119,6 +192,9 @@ impl CertificateInfo {
             extensions: self.extensions.clone(),
             subject: self.subject.clone(),
             issuer: self.issuer.clone(),
+            subject_name_id: opc_signature_crl_scope::name_id(&self.subject_der),
+            issuer_name_id: opc_signature_crl_scope::name_id(&self.issuer_der),
+            ocsp_identity: self.ocsp_identity.clone(),
             serial_number: self.serial_number.clone(),
             fingerprint_sha256: self.fingerprint_sha256.clone(),
             public_key_algorithm: self.public_key_algorithm.clone(),
@@ -132,6 +208,8 @@ impl CertificateInfo {
             not_after: self.not_after,
             digital_signature_allowed: self.digital_signature_allowed,
             certificate_signing_allowed: self.certificate_signing_allowed,
+            ocsp_signing_allowed: self.ocsp_signing_allowed,
+            crl_signing_allowed: self.crl_signing_allowed,
             is_ca: self.is_ca,
             path_length_constraint: self.path_length_constraint,
             critical_extensions: self.critical_extensions.clone(),
@@ -297,9 +375,12 @@ pub fn parse_certificate(input: &[u8]) -> Result<CertificateInfo, String> {
         .as_bytes()
         .ok_or("SIGNATURE_INVALID_CERTIFICATE: certificate signature has unused bits")?
         .to_vec();
+    let issuer_der = tbs.issuer.to_der().map_err(|error| error.to_string())?;
+    let identity = public_key.subject_public_key.as_bytes().map(|bytes| ocsp_identity(&issuer_der, bytes));
     let info = CertificateInfo {
         extensions: opc_certificate_extensions::read(tbs)?,
         subject_public_key_info: public_key.to_der().map_err(|error| error.to_string())?,
+        ocsp_identity: identity,
         tbs_certificate: tbs.to_der().map_err(|error| error.to_string())?,
         certificate_signature,
         signature_algorithm_parameters: certificate
@@ -312,7 +393,7 @@ pub fn parse_certificate(input: &[u8]) -> Result<CertificateInfo, String> {
         subject: tbs.subject.to_string(),
         issuer: tbs.issuer.to_string(),
         subject_der: tbs.subject.to_der().map_err(|error| error.to_string())?,
-        issuer_der: tbs.issuer.to_der().map_err(|error| error.to_string())?,
+        issuer_der,
         serial_number: hex(tbs.serial_number.as_bytes()),
         fingerprint_sha256: hex(&DigestAlgorithm::Sha256.digest(&der)),
         public_key_algorithm: public_key.algorithm.oid.to_string(),
@@ -326,6 +407,8 @@ pub fn parse_certificate(input: &[u8]) -> Result<CertificateInfo, String> {
         certificate_signing_allowed: usage
             .as_ref()
             .is_none_or(|(_, usage)| usage.key_cert_sign()),
+        ocsp_signing_allowed: usage.as_ref().is_none_or(|(_, usage)| usage.digital_signature()),
+        crl_signing_allowed: usage.as_ref().is_none_or(|(_, usage)| usage.crl_sign()),
         is_ca: constraints
             .as_ref()
             .is_some_and(|(_, constraints)| constraints.ca),

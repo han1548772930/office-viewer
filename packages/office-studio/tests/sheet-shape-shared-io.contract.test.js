@@ -12,6 +12,8 @@ import { SHEET_SHAPE_PLUGIN } from '../src/features/sheet-shapes/sheet-shape-pub
 import { workbookFromInput } from '../src/api/model-utils.ts'
 import { SHEET_SHAPE_COMMANDS } from '../src/api/sheet-shape-commands.ts'
 import { setSheetDrawingSelection } from '../src/api/sheet-drawing-selection.ts'
+import { freehandStrokeGeometry, FREEHAND_GEOMETRY_GUIDE, isFreehandGeometry } from '../src/features/drawing-groups/freehand-stroke.ts'
+import { SHEET_DRAWING_GROUP_COMMAND_IDS } from '../src/features/drawing-groups/drawing-group-commands.ts'
 
 function fixture() {
   const workbook = createBlankWorkbook(); workbook.id = 'shape-io'; const sheet = workbook.sheets[0]
@@ -28,6 +30,26 @@ function studioFixture(t) {
 test('native package worksheet IDs are rebound to the new canonical document ID', () => {
   const { sheet } = fixture(), source = cloneModel(sheet.shapes); source[0].sheetId = 'office-sheet-72'
   applyImportedSheetShapes(sheet, source); assert.equal(sheet.shapes[0].sheetId, sheet.id); assert.equal(source[0].sheetId, 'office-sheet-72')
+})
+test('freehand uses editable vector geometry, normal shape history, and a retained native ink marker', t => {
+  const { studio, workbook, current } = studioFixture(t), sheetId = current().sheets[0].id
+  const stroke = freehandStrokeGeometry([{ x: 120.25, y: 60.5 }, { x: 150.75, y: 85.25 }], {
+    tool: 'highlighter', color: '#22c55e', width: 8,
+  })
+  assert.equal(isFreehandGeometry(stroke.source), true)
+  assert.equal(stroke.shapeData.stroke.fill.opacity, 0.38)
+  assert.equal(stroke.source.geometry.paths[0].commands[1].kind, 'line')
+  assert.equal(studio.executeCommandSync(SHEET_SHAPE_COMMANDS.insert, {
+    unitId: workbook.id, sheetId, create: { ...stroke, id: 'ink', name: 'Highlight' },
+  }), true)
+  const native = workbookWithOfficeShapeGeometry(current()).sheets[0].shapes.find(shape => shape.id === 'ink')
+  assert.ok(native.officeShapeGeometry.guides.some(guide => guide.name === FREEHAND_GEOMETRY_GUIDE.name))
+  assert.equal(studio.executeCommandSync(SHEET_DRAWING_GROUP_COMMAND_IDS.remove, {
+    unitId: workbook.id, sheetId, selection: [{ kind: 'shape', id: 'ink' }],
+  }), true)
+  assert.deepEqual(current().sheets[0].shapes.map(shape => shape.id), ['shape'])
+  assert.equal(workbook.undo(), true)
+  assert.equal(isFreehandGeometry(current().sheets[0].shapes.find(shape => shape.id === 'ink').source), true)
 })
 test('native shape accessors are rejected before source identity is read', () => {
   const { sheet } = fixture(); let reads = 0

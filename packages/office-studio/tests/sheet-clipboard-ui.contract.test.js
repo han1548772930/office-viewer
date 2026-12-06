@@ -207,6 +207,40 @@ test('fixed range generateHTML projects rich content without changing clipboard,
   assert.deepEqual([before, after], [0, 0])
 })
 
+test('Excel HTML preserves raw decimal values, format escapes, forced text and in-cell breaks through paste and copy', async t => {
+  const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio)
+  const html = String.raw`<html lang="en-US"><head><style>
+    .xl68 { mso-number-format:"0\.00"; }
+    .xl69 { mso-number-format:"\0022USD\0022\ 0\.00"; }
+  </style></head><body><table><tr>
+    <td class="xl68" x:num="282.07999999999998"><span>282.08</span></td>
+    <td class="xl69" x:num>12.50</td>
+    <td x:str>00123<br style="mso-data-placement:same-cell">00124</td>
+  </tr></table></body></html>`
+  const imported = clipboardContent.parseSheetClipboardHtml(html)
+  const raw = Number('282.07999999999998')
+  assert.equal(imported.cells['0:0'].value, raw)
+  assert.equal(imported.cells['0:0'].style.numberFormat, '0.00')
+  assert.equal(imported.cells['0:0'].richText, undefined)
+  assert.equal(imported.cells['0:1'].value, 12.5)
+  assert.equal(imported.cells['0:1'].style.numberFormat, '"USD" 0.00')
+  assert.equal(imported.cells['0:2'].value, '00123\n00124')
+  const bare = clipboardContent.parseSheetClipboardHtml('<table lang="de-DE"><tr><td x:num>1.234,50</td></tr></table>')
+  assert.equal(bare.cells['0:0'].value, 1234.5)
+  h.select(range(5, 4))
+  const history = h.history()
+  assert.equal(await api.pasteIntoSheet(html, ''), true)
+  assert.equal(h.cell(5, 4).value, raw)
+  assert.equal(h.cell(5, 4).style.numberFormat, '0.00')
+  assert.equal(h.cell(5, 6).value, '00123\n00124')
+  assert.equal(h.history().undo, history.undo + 1)
+  const exported = api.getActiveWorkbook().getActiveSheet().getRange('E6:G6').generateHTML()
+  assert.ok(exported.includes('x:num="' + raw + '"'))
+  assert.match(exported, /<br style="mso-data-placement:same-cell">/)
+  studio.undo('workbook', h.view.value.id)
+  assert.equal(h.cell(5, 4)?.value ?? null, null)
+})
+
 test('fixed root pasteIntoSheet shares rich planning, before/after events and one undo entry', async t => {
   const h = host(t), studio = h.owner.value, api = sdk.FOffice.newAPI(studio), events = []
   h.select(range(5, 4))

@@ -1,7 +1,7 @@
 import type { OfficeStudio } from './office-studio.ts'
 import type { DocumentModel, WorkbookModel } from '../domain/model.ts'
 import type { OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from '../features/signatures/office-signature-types.ts'
-import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
+import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
 import { normalizeOfficeSignedPackageSource, officePackageBase64, officePackageSha256, officeSignatureAuthorData, officeSignatureSourcesEqual } from '../features/signatures/office-signature-source.ts'
 import { checkedOfficeSignaturePackage, checkedOfficeSignatureOutput } from '../features/signatures/office-signature-package.ts'
 import { prepareOfficeSignatureMutation } from '../features/signatures/office-signature-publication.ts'
@@ -38,11 +38,18 @@ export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, 
   let privateKey: OfficeSignatureCreation['privateKey'] | undefined
   let password: Uint8Array | undefined
   try {
+    if (options.revocationLists && (options.revocationLists.length > OFFICE_CRL_COUNT_LIMIT
+      || options.revocationLists.some(list => !(list instanceof Uint8Array) || !list.byteLength || list.byteLength > OFFICE_CRL_FILE_LIMIT))) {
+      throw new OfficeSignatureError('SIGNATURE_CRL_BUDGET', '证书吊销列表的大小或数量无效。')
+    }
     privateKey = creation?.privateKey instanceof Uint8Array ? creation.privateKey.slice() : creation?.privateKey
     password = creation?.privateKeyPassword?.slice()
     const secret = creation && { ...creation, certificates: creation.certificates?.slice(), privateKey: privateKey!, privateKeyPassword: password }
     runtimeInputs.set(result, { creation: secret, options: { ...options, budget: options.budget && { ...options.budget },
-      trustedCertificates: options.trustedCertificates?.map(certificate => certificate.slice()) } })
+      trustedCertificates: options.trustedCertificates?.map(certificate => certificate.slice()),
+      trustedTimestampCertificates: options.trustedTimestampCertificates?.map(certificate => certificate.slice()),
+      revocationIssuerCertificates: options.revocationIssuerCertificates?.map(certificate => certificate.slice()),
+      revocationLists: options.revocationLists?.map(list => list.slice()) } })
     return result
   } catch (error) { if (privateKey instanceof Uint8Array) privateKey.fill(0); password?.fill(0); throw error }
 }
