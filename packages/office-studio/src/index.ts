@@ -11,6 +11,7 @@ export type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerRequest, Office
 export { OFFICE_SIGNATURE_COMMANDS } from './api/office-signature-commands.ts'
 export type { OfficeSignatureCommandInput, OfficeSignatureCommandOptions, OfficeSignatureCommandOutcome } from './api/office-signature-commands.ts'
 export type { OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureRevocation, OfficeSignatureTimestampTrust,
+  OfficeSignatureValidationReferences, OfficeSignatureValidationTimestamp, OfficeSignatureValidationTimestampKind,
   OfficeSignatureCertificate, OfficeCertificateExtensions, OfficeCertificateCrlDistributionPoint, OfficeSignatureProgress,
   OfficeSignatureClient, OfficeSignatureRuntimeOptions, OfficeSignatureOutcome } from './features/signatures/office-signature-types.ts'
 export { OfficeSignatureError } from './features/signatures/office-signature-types.ts'

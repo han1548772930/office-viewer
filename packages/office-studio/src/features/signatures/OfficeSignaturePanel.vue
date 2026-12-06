@@ -4,7 +4,7 @@ import { Alert, Button, Checkbox, Descriptions, DescriptionsItem, Divider, Empty
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { officeSignatureStore } from './office-signature-store.ts'
 import { officeSignaturePrivateKeyBytes } from './office-signature-key-input.ts'
-import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT } from './office-signature-types.ts'
+import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT } from './office-signature-types.ts'
 
 const props = defineProps<{ studio: OfficeStudio; unitId: string }>()
 const store = officeSignatureStore(props.studio.pinia)
@@ -15,7 +15,9 @@ const currentReport = computed(() => state.value?.packageSha256 === source.value
 const certificate = shallowRef<File>(), privateKey = shallowRef<File>()
 const trustedCertificate = shallowRef<File>(), trustedTimestampCertificate = shallowRef<File>(), revocationFiles = shallowRef<File[]>([])
 const revocationIssuerCertificate = shallowRef<File>()
+const ocspFiles = shallowRef<File[]>([])
 const requireRevocation = ref(false)
+const ocspResponderUrl = ref('')
 const timestampAuthorityUrl = ref('')
 const purpose = ref(''), algorithm = ref('http://www.w3.org/2001/04/xmldsig-more#rsa-sha256')
 const password = ref('')
@@ -32,6 +34,8 @@ const report = computed(() => reports.value.find(item => item.partName === selec
 const labels = { valid: '有效且受信任', invalid: '无效', untrusted: '签名完整，证书未受信任', unsupported: '算法或证书条件暂未支持' }
 const revocationLabels = { notChecked: '未检查', good: '没有发现吊销', revoked: '已吊销', unknown: '无法确认' }
 const timestampLabels = { notVerified: '未验证', trusted: '已验证', untrusted: '颁发者未受信任', invalid: '无效', unsupported: '格式或算法暂未支持' }
+const validationReferenceLabels = { matched: '摘要匹配', unresolved: '缺少匹配的证书或吊销证据', invalid: '引用损坏', unsupported: '格式或算法暂未支持' }
+const validationTimeLabels = { signatureAndReferences: '签名及证据时间戳', references: '证据引用时间戳', archive: '归档时间戳' }
 const algorithms = [
   { label: 'RSA / SHA-256', value: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256' },
   { label: 'RSA-PSS / SHA-256', value: 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1' },
@@ -39,18 +43,22 @@ const algorithms = [
   { label: 'ECDSA / SHA-384', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384' },
   { label: 'ECDSA / SHA-512', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512' },
 ]
-function choose(file: File, kind: 'certificate' | 'key' | 'trusted' | 'tsa' | 'crl' | 'crlIssuer') {
+function choose(file: File, kind: 'certificate' | 'key' | 'trusted' | 'tsa' | 'crl' | 'crlIssuer' | 'ocsp') {
   const maximum = kind === 'crl' ? OFFICE_CRL_FILE_LIMIT
-    : kind === 'key' && keyFormat.value === 'pkcs12' ? 1024 * 1024 : 256 * 1024
+    : kind === 'ocsp' ? OFFICE_OCSP_RESPONSE_LIMIT : kind === 'key' && keyFormat.value === 'pkcs12' ? 1024 * 1024 : 256 * 1024
   if (!file.size || file.size > maximum) { error.value = `文件为空或超过 ${maximum / 1024} KiB。`; return Upload.LIST_IGNORE }
   if (kind === 'crl' && revocationFiles.value.length >= OFFICE_CRL_COUNT_LIMIT) {
     error.value = `最多可选 ${OFFICE_CRL_COUNT_LIMIT} 份吊销列表。`; return Upload.LIST_IGNORE
+  }
+  if (kind === 'ocsp' && ocspFiles.value.length >= OFFICE_OCSP_COUNT_LIMIT) {
+    error.value = `最多可选 ${OFFICE_OCSP_COUNT_LIMIT} 份 OCSP 回执。`; return Upload.LIST_IGNORE
   }
   if (kind === 'certificate') certificate.value = file
   else if (kind === 'trusted') trustedCertificate.value = file
   else if (kind === 'tsa') trustedTimestampCertificate.value = file
   else if (kind === 'crlIssuer') revocationIssuerCertificate.value = file
   else if (kind === 'crl') revocationFiles.value = [...revocationFiles.value, file]
+  else if (kind === 'ocsp') ocspFiles.value = [...ocspFiles.value, file]
   else privateKey.value = file
   error.value = ''; return Upload.LIST_IGNORE
 }
@@ -60,13 +68,18 @@ async function readVerificationSources(signal: AbortSignal) {
   const trustedTimestampCertificates = trustedTimestampCertificate.value ? [new Uint8Array(await trustedTimestampCertificate.value.arrayBuffer())] : undefined
   signal.throwIfAborted()
   const revocationIssuerCertificates = revocationIssuerCertificate.value ? [new Uint8Array(await revocationIssuerCertificate.value.arrayBuffer())] : undefined
-  const revocationLists: Uint8Array[] = []
-  for (const file of revocationFiles.value) {
+  const readFiles = async (files: readonly File[]): Promise<Uint8Array[]> => {
+    const results: Uint8Array[] = []
+    for (const file of files) {
+      signal.throwIfAborted()
+      results.push(new Uint8Array(await file.arrayBuffer()))
+    }
     signal.throwIfAborted()
-    revocationLists.push(new Uint8Array(await file.arrayBuffer()))
+    return results
   }
-  signal.throwIfAborted()
-  return { trustedCertificates, trustedTimestampCertificates, revocationIssuerCertificates, revocationLists, requireRevocation: requireRevocation.value }
+  const revocationLists = await readFiles(revocationFiles.value), ocspResponses = await readFiles(ocspFiles.value)
+  return { trustedCertificates, trustedTimestampCertificates, revocationIssuerCertificates, revocationLists, ocspResponses,
+    ocspResponderUrl: ocspResponderUrl.value.trim() || undefined, requireRevocation: requireRevocation.value }
 }
 async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
   if (busy.value) return
@@ -106,6 +119,7 @@ async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
 onBeforeUnmount(() => {
   disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined; password.value = ''
   trustedCertificate.value = undefined; trustedTimestampCertificate.value = undefined; revocationIssuerCertificate.value = undefined; revocationFiles.value = []
+  ocspFiles.value = []
 })
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 </script>
@@ -128,6 +142,14 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
         </Space>
         {{ revocationFiles.map(file => file.name).join('、') }}
       </FormItem>
+      <FormItem label="OCSP 回执（DER）" name="ocspResponses">
+        <Space wrap>
+          <Upload multiple accept=".ocsp,.rsp,.der" :file-list="[]" :before-upload="file => choose(file, 'ocsp')" :disabled="busy"><Button :disabled="busy">选择 OCSP 回执</Button></Upload>
+          <Button v-if="ocspFiles.length" type="link" @click="ocspFiles = []">清除</Button>
+        </Space>
+        {{ ocspFiles.map(file => file.name).join('、') }}
+      </FormItem>
+      <FormItem label="OCSP 响应地址" name="ocspResponderUrl"><Input v-model:value="ocspResponderUrl" type="url" :maxlength="2048" /></FormItem>
       <FormItem label="时间戳颁发者信任锚（DER 或 PEM）" name="trustedTimestampCertificate">
         <Space wrap>
           <Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'tsa')" :disabled="busy"><Button :disabled="busy">选择信任锚</Button></Upload>
@@ -135,7 +157,7 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
         </Space>
         {{ trustedTimestampCertificate?.name }}
       </FormItem>
-      <FormItem label="CRL 签发者证书（DER 或 PEM）" name="revocationIssuerCertificate">
+      <FormItem label="吊销证据签发者证书（DER 或 PEM）" name="revocationIssuerCertificate">
         <Space wrap>
           <Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'crlIssuer')" :disabled="busy"><Button :disabled="busy">选择证书</Button></Upload>
           <Button v-if="revocationIssuerCertificate" type="link" @click="revocationIssuerCertificate = undefined">清除</Button>
@@ -164,6 +186,11 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
           <DescriptionsItem label="验证时间">{{ report.verifiedAt }}</DescriptionsItem>
           <DescriptionsItem label="内容完整性">{{ report.integrityValid && report.coverageComplete ? '引用与内容覆盖检查通过' : '未通过' }}</DescriptionsItem>
           <DescriptionsItem label="可信时间戳">{{ report.trustedTimestamp ?? timestampLabels[report.timestampTrust] }}</DescriptionsItem>
+          <DescriptionsItem v-if="report.validationReferences" label="长期验证证据引用">{{ validationReferenceLabels[report.validationReferences] }}</DescriptionsItem>
+          <DescriptionsItem v-for="(stamp, index) in report.validationTimestamps" :key="index"
+            :label="validationTimeLabels[stamp.kind]">
+            {{ stamp.time ?? timestampLabels[stamp.trust] }}{{ stamp.authority ? ` · ${stamp.authority}` : '' }}
+          </DescriptionsItem>
           <DescriptionsItem v-if="report.timestampAuthority" label="时间戳颁发者">{{ report.timestampAuthority }}</DescriptionsItem>
           <DescriptionsItem label="证书吊销状态">{{ revocationLabels[report.revocation] }}</DescriptionsItem>
         </Descriptions>

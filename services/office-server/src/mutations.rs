@@ -18,6 +18,67 @@ pub fn path(mutation: &Mutation) -> &Path {
         | Mutation::Text { path, .. } => path,
     }
 }
+
+fn key(segment: Option<&Segment>) -> Option<&str> {
+    match segment {
+        Some(Segment::Key(key)) => Some(key),
+        _ => None,
+    }
+}
+
+fn drawing_owner_length(path: &Path) -> usize {
+    let start = if key(path.first()) == Some("sheets") && matches!(path.get(1), Some(Segment::Id(_))) {
+        2
+    } else {
+        0
+    };
+    match key(path.get(start)) {
+        Some("shapes" | "images" | "charts" | "slicers" | "timelines")
+            if matches!(path.get(start + 1), Some(Segment::Id(_))) => start + 2,
+        Some("drawingState") if key(path.get(start + 1)) == Some("groups")
+            && matches!(path.get(start + 2), Some(Segment::Id(_))) => start + 3,
+        _ => 0,
+    }
+}
+
+fn opaque_sync_string(path: &Path) -> bool {
+    if path.iter().any(|part| matches!(key(Some(part)), Some("officeNativeEmbeddedSource" | "officeOleAttachment" | "officeOleAttachments"))) {
+        return true;
+    }
+    let owner = drawing_owner_length(path);
+    owner > 0 && match key(path.get(owner)) {
+        None | Some("name" | "description" | "text") => false,
+        Some("shapeData") if key(path.last()) == Some("text") => false,
+        Some(_) => true,
+    }
+}
+
+fn attachment_owner_length(path: &Path) -> Option<usize> {
+    path.iter().enumerate().skip(1).find_map(|(index, part)| {
+        let field = path.get(index + 1);
+        if key(path.get(index - 1)) != Some("metadata") {
+            return None;
+        }
+        match key(Some(part)) {
+            Some("officeNativeEmbeddedSource") if field.is_none() || matches!(key(field), Some("packageFileIds" | "legacyPackageFileIds" | "package")) => Some(index),
+            Some("officeOleAttachment") if field.is_none() || key(field) == Some("attachmentId") => Some(index),
+            _ => None,
+        }
+    })
+}
+
+fn overlapping_drawing_edits(left: &Path, right: &Path) -> bool {
+    let owner = drawing_owner_length(left);
+    let placement = |part| matches!(key(part), Some("geometry" | "placement" | "frame" | "officeShapeTransform" | "anchor" | "endAnchor" | "transform"));
+    if owner > 0 && placement(left.get(owner)) && placement(right.get(owner))
+        && owner == drawing_owner_length(right) && left[..owner] == right[..owner] {
+        return true;
+    }
+    attachment_owner_length(left).is_some_and(|length| {
+        attachment_owner_length(right) == Some(length) && left[..length] == right[..length]
+    })
+}
+
 pub fn permission_paths(mutation: &Mutation) -> Vec<Path> {
     match mutation {
         Mutation::Move { path, id, .. } => {
@@ -452,16 +513,20 @@ pub fn rebase(
                 ));
             }
             let local=incoming.iter().filter(|mutation|matches!(mutation,Mutation::Text{path,..}if crate::structural_mutations::original(path,&own_moves)==text_path)).collect::<Vec<_>>();
-            let replacement = crate::text_delta::rebase(
-                &local,
-                &remote_text,
-                &output_path,
-                identity
-                    < (
-                        changeset.client_id.as_str(),
-                        changeset.transaction_id.as_str(),
-                    ),
-            )?;
+            let replacement = if opaque_sync_string(&text_path) {
+                if local.len() != remote_text.len() || local.iter().zip(&remote_text).any(|(a, b)| {
+                    !matches!((a, b), (Mutation::Text { offset: ao, delete: ad, insert: ai, .. },
+                        Mutation::Text { offset: bo, delete: bd, insert: bi, .. }) if (ao, ad, ai) == (bo, bd, bi))
+                }) {
+                    return Err(ApiError::conflict("Overlapping drawing or attachment changes require a merge."));
+                }
+                Vec::new()
+            } else {
+                crate::text_delta::rebase(
+                    &local, &remote_text, &output_path,
+                    identity < (changeset.client_id.as_str(), changeset.transaction_id.as_str()),
+                )?
+            };
             let first=incoming.iter().position(|mutation|matches!(mutation,Mutation::Text{path,..}if crate::structural_mutations::original(path,&own_moves)==text_path)).unwrap();
             let mut next = Vec::with_capacity(incoming.len() + replacement.len());
             for (index, mutation) in incoming.into_iter().enumerate() {
@@ -517,6 +582,12 @@ pub fn rebase(
                     }
                 }
                 let (a, b) = (path(&mutation), path(other));
+                if overlapping_drawing_edits(a, b) || a == b && opaque_sync_string(a) {
+                    if mutation == *other {
+                        continue;
+                    }
+                    return Err(ApiError::conflict("Overlapping drawing or attachment changes require a merge."));
+                }
                 if !prefix(a, b) && !prefix(b, a) {
                     next.push(mutation);
                     continue;

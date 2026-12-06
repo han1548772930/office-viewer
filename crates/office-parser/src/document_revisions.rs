@@ -651,6 +651,141 @@ mod tests {
     }
 
     #[test]
+    fn archived_paragraph_children_roundtrip_with_independent_authors_and_text() {
+        let emoji = '\u{1f642}';
+        for story in ["body", "header", "footer"] {
+            for empty in [false, true] {
+                let visible = if empty {
+                    String::new()
+                } else {
+                    format!("A{emoji}xC")
+                };
+                let position = if empty { 0 } else { 3 };
+                let mut children = vec![json!({
+                    "id": "child-del", "kind": "deletion", "blockId": "retired",
+                    "startOffset": position, "endOffset": position, "author": "Second",
+                    "sourceAuthorId": "source&2", "runs": [{"text": "Old", "bold": true}]
+                })];
+                if !empty {
+                    children.push(json!({
+                        "id": "child-ins", "kind": "insertion", "blockId": "retired",
+                        "startOffset": 3, "endOffset": 4, "author": "Third", "sourceAuthorId": "source-3"
+                    }));
+                }
+                let block =
+                    json!({"id": "retired", "type": "paragraph", "runs": [{"text": visible}]});
+                let mut model = json!({"kind": "document", "name": "archived-paragraph", "blocks": [
+                    {"id": "tail", "type": "paragraph", "runs": [{"text": "Tail"}]}
+                ], "metadata": {"documentRevisions": {"version": 1, "tracking": true, "unresolved": [],
+                    "changes": [], "paragraphs": [{"id": "whole", "kind": "deletion", "author": "First",
+                        "sourceAuthorId": "source-1", "beforeBlockId": "tail", "block": block, "children": children}]
+                }}});
+                if story != "body" {
+                    let content = json!({"runs": [], "paragraphs": [], "blocks": model["blocks"]});
+                    model["sectionHeaderFooters"] = json!({"first": {"storyContent": {}}});
+                    model["sectionHeaderFooters"]["first"][story] = json!("Tail");
+                    model["sectionHeaderFooters"]["first"]["storyContent"][story] = content;
+                    model["blocks"] =
+                        json!([{"id": "body", "type": "paragraph", "runs": [{"text": "Body"}]}]);
+                }
+                let part = if story == "body" {
+                    "word/document.xml".to_owned()
+                } else {
+                    format!("word/{story}1.xml")
+                };
+                let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+                    .expect("archived children have a real native writer owner");
+                let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).expect("DOCX ZIP");
+                let mut xml = String::new();
+                archive
+                    .by_name(&part)
+                    .expect("native owner part")
+                    .read_to_string(&mut xml)
+                    .expect("native paragraph XML");
+                assert!(
+                    xml.contains("oouserid=\"source&amp;2\""),
+                    "source author ID is escaped"
+                );
+                assert!(
+                    xml.contains("<w:delText xml:space=\"preserve\">Old</w:delText>"),
+                    "earlier deletion keeps delText"
+                );
+                if !empty {
+                    assert!(
+                        xml.contains("<w:t xml:space=\"preserve\">x</w:t>"),
+                        "independent insertion keeps its own w:t"
+                    );
+                    assert!(
+                        xml.contains(&format!(
+                            "<w:delText xml:space=\"preserve\">A{emoji}</w:delText>"
+                        )),
+                        "direct parent text is serialized as deleted"
+                    );
+                }
+                let parsed = super::super::parse_office_bytes(&bytes, "archived-paragraph.docx")
+                    .expect("native child revisions reopen");
+                let envelope = serde_json::to_value(parsed).expect("parser DTO");
+                let data = &envelope["payload"]["data"];
+                let records = data["documentRevisions"]["revisions"]
+                    .as_array()
+                    .expect("native changes");
+                assert_eq!(records.len(), if empty { 3 } else { 4 });
+                for revision in records {
+                    assert_eq!(revision["sourceRefs"][0]["story"], story);
+                    assert_eq!(revision["sourceRefs"][0]["start"], 0);
+                    assert_eq!(revision["sourceRefs"][0]["end"], 0);
+                }
+                let outer = records
+                    .iter()
+                    .find(|revision| revision["scope"] == "text" && revision["author"] == "First")
+                    .expect("outer deletion quote");
+                let quote = if empty {
+                    "Old".to_owned()
+                } else {
+                    format!("A{emoji}OldxC")
+                };
+                assert_eq!(
+                    outer["text"], quote,
+                    "Duke quotes every hidden run in native order"
+                );
+                if story == "body" {
+                    let proof = &data["blocks"][0]["details"]["officeWholeParagraphRevision"];
+                    assert_eq!(proof["sourceAuthorId"], "source-1");
+                    assert_eq!(proof["nested"][0]["start"], position);
+                    assert_eq!(proof["nested"][0]["sourceAuthorId"], "source&2");
+                }
+
+                // The same child model is active again after the parent is rejected.
+                if story == "body" {
+                    let mut reopened = model.clone();
+                    let state = &mut reopened["metadata"]["documentRevisions"];
+                    state["paragraphs"] = json!([]);
+                    state["changes"] = json!(children);
+                    reopened["blocks"]
+                        .as_array_mut()
+                        .expect("body blocks")
+                        .insert(0, block);
+                    let (bytes, _) = office_writer::export_docx_bytes(&reopened.to_string())
+                        .expect("live child changes write after a parent rejection");
+                    let parsed =
+                        super::super::parse_office_bytes(&bytes, "restored-paragraph.docx")
+                            .expect("live child changes reopen");
+                    let envelope = serde_json::to_value(parsed).expect("parser DTO");
+                    let boundaries = envelope["payload"]["data"]["documentRevisions"]["boundaries"]
+                        .as_array()
+                        .expect("native inline authors retain their source provenance");
+                    let deleted = boundaries
+                        .iter()
+                        .find(|value| value["sourceAuthorId"] == "source&2")
+                        .expect("independent input identity");
+                    assert_eq!(deleted["startOffset"], position);
+                    assert_eq!(deleted["endOffset"], position);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_the_direct_word_setting_enables_tracking() {
         let settings = |body: &str| {
             format!(

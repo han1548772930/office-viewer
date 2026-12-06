@@ -44,6 +44,7 @@ fn collect_owners<'a>(
 
 struct Proof<'a> {
     path: String,
+    source_row: Option<usize>,
     revision: &'a Value,
     used: bool,
 }
@@ -80,16 +81,43 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
         let revision = get(record, "revision");
         let refs = get(revision, "sourceRefs")
             .as_array()
-            .filter(|refs| refs.len() == 1)
+            .filter(|refs| !refs.is_empty())
             .ok_or_else(invalid)?;
         let reference = &refs[0];
-        let node = get(reference, "nodeId").as_str().ok_or_else(invalid)?;
+        let mut node = get(reference, "nodeId").as_str().ok_or_else(invalid)?;
+        let table_row = get(revision, "scope").as_str() == Some("table_row");
+        let source_row = if table_row {
+            let row = get(record, "sourceRow")
+                .as_u64()
+                .and_then(|row| usize::try_from(row).ok())
+                .ok_or_else(invalid)?;
+            node = node
+                .strip_suffix(&format!("/row/{row}/cell/0"))
+                .ok_or_else(invalid)?;
+            if !refs.iter().enumerate().all(|(cell, source)| {
+                get(source, "partName") == get(reference, "partName")
+                    && get(source, "story") == get(reference, "story")
+                    && get(source, "offsetEncoding").as_str() == Some("utf-16")
+                    && get(source, "nodeId").as_str()
+                        == Some(format!("{node}/row/{row}/cell/{cell}").as_str())
+                    && get(source, "start").is_null()
+                    && get(source, "end").is_null()
+            }) {
+                return Err(invalid());
+            }
+            Some(row)
+        } else {
+            if refs.len() != 1 {
+                return Err(invalid());
+            }
+            None
+        };
         if get(reference, "partName").as_str() != Some(part)
             || !matches!(get(reference, "story").as_str(), Some("header" | "footer"))
             || get(reference, "offsetEncoding").as_str() != Some("utf-16")
             || !matches!(
                 get(revision, "scope").as_str(),
-                Some("text" | "paragraph_mark" | "paragraph")
+                Some("text" | "paragraph_mark" | "paragraph" | "table_row")
             )
         {
             return Err(invalid());
@@ -107,17 +135,65 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
         if !owned.as_array().into_iter().flatten().any(|owner| {
             get(owner, "partName") == get(reference, "partName")
                 && get(owner, "story") == get(reference, "story")
-                && get(owner, "nodeId") == get(reference, "nodeId")
+                && get(owner, "nodeId").as_str() == Some(node)
         }) {
             return Err(invalid());
         }
         result.push(Proof {
             path: path(part, node).ok_or_else(invalid)?,
+            source_row,
             revision,
             used: false,
         });
     }
     Ok(result)
+}
+
+fn mapped_table_row(
+    node: &mut source_xml::Element,
+    path: &str,
+    row: usize,
+    proofs: &mut [Proof<'_>],
+) {
+    let cells = node.children().filter(|cell| cell.is_word("tc")).count();
+    let Some(properties) = node.content.iter_mut().find_map(|child| match child {
+        source_xml::Content::Element(child) if child.is_word("trPr") => Some(child),
+        _ => None,
+    }) else {
+        return;
+    };
+    properties.content.retain(|content| {
+        let source_xml::Content::Element(marker) = content else {
+            return true;
+        };
+        if !marker.is_word("ins")
+            || !supported_change_attributes(marker)
+            || marker.children().next().is_some()
+            || !marker.text().trim().is_empty()
+        {
+            return true;
+        }
+        let proof = proofs.iter_mut().find(|proof| {
+            let revision = proof.revision;
+            !proof.used
+                && proof.path == path
+                && proof.source_row == Some(row)
+                && get(revision, "kind").as_str() == Some("insertion")
+                && get(revision, "sourceId").as_str() == marker.attribute("id")
+                && get(revision, "author").as_str() == marker.attribute("author")
+                && get(revision, "date").as_str() == marker.attribute("date")
+                && get(revision, "sourceAuthorId").as_str() == source_author_id(marker)
+                && get(revision, "sourceRefs")
+                    .as_array()
+                    .is_some_and(|refs| refs.len() == cells)
+        });
+        if let Some(proof) = proof {
+            proof.used = true;
+            false
+        } else {
+            true
+        }
+    });
 }
 
 fn text(node: &source_xml::Element, deleted: bool) -> Option<String> {
@@ -175,10 +251,11 @@ fn check_wrapper(
     archived: bool,
 ) -> bool {
     let deleted = node.is_word("del");
-    if !supported_change_attributes(node) || node.children().any(|child| {
-        !child.is_word("r")
-            && !(allow_nested && (child.is_word("ins") || child.is_word("del")))
-    }) {
+    if !supported_change_attributes(node)
+        || node.children().any(|child| {
+            !child.is_word("r") && !(allow_nested && (child.is_word("ins") || child.is_word("del")))
+        })
+    {
         return false;
     }
     let nested = node
@@ -387,7 +464,8 @@ fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>
                 }
             });
             let mapped = (deleted || insertion)
-                && offset.is_some_and(|offset| check_wrapper(child, path, offset, proofs, true, false));
+                && offset
+                    .is_some_and(|offset| check_wrapper(child, path, offset, proofs, true, false));
             offset = offset
                 .zip(length)
                 .and_then(|(start, length)| start.checked_add(length));
@@ -457,6 +535,14 @@ fn group(
                 if !source_row.is_word("tr") {
                     continue;
                 }
+                if source_row
+                    .child("trPr")
+                    .and_then(|properties| properties.child("del"))
+                    .is_some()
+                {
+                    continue;
+                }
+                mapped_table_row(source_row, &path, row, proofs);
                 let mut cell = 0;
                 for content in &mut source_row.content {
                     let source_xml::Content::Element(source_cell) = content else {

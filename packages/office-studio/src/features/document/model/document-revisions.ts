@@ -22,6 +22,8 @@ import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import { mapDocumentRevisionBlockBoundary, type DocumentRevisionBlockBoundaryEdit } from './document-revision-block-boundaries'
 import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchiveOwners } from './document-note-revision-archives'
 import { replayDocumentRevisionBoundaryJournal } from './document-revision-journal'
+import { captureTrackedDocumentParagraphRemovals } from './document-tracked-paragraph-removals'
+import { documentTableRowRevisionOwner, supportsDocumentTableRowRevision, type DocumentTableRowRevision } from './document-table-row-revisions'
 import { documentParagraphFormat, supportsDocumentParagraphFormatRevision, reconcileDocumentParagraphFormats, validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 
 interface DocumentRevisionAnchor {
@@ -61,6 +63,7 @@ export interface DocumentRevisionState {
   /** Whole paragraphs are structural. Archived child offsets belong to the retained block. */
   paragraphs?: DocumentParagraphRevision[]
   paragraphFormats?: DocumentParagraphFormatRevision[]
+  tableRows?: DocumentTableRowRevision[]
   notes?: DocumentNoteInsertionRevision[]
   noteDeletions?: DocumentNoteDeletionRevision[]
   noteMoves?: DocumentNoteMovementRevision[]
@@ -106,9 +109,10 @@ const trackedEditHints = new WeakMap<DocumentModel, Map<string, DocumentRevision
 export type DocumentRevisionBoundaryEdit = { kind: 'text'; blockId: string; edit: DocumentRevisionTextEditHint }
   | { kind: 'blocks'; edit: DocumentRevisionBlockBoundaryEdit }
 const trackedBoundaryEdits = new WeakMap<DocumentModel, DocumentRevisionBoundaryEdit[]>()
+const trackedRowInsertions = new WeakMap<DocumentModel, Array<{ tableId: string; rowId: string }>>()
 const decidedCandidates = new WeakSet<DocumentModel>()
 const fieldCacheBases = new WeakMap<DocumentModel, DocumentModel>()
-const locallyTrackedCandidates = new WeakSet<DocumentModel>()
+const candidateTrackingOverrides = new WeakMap<DocumentModel, boolean>()
 
 export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): DocumentRevisionState {
   const state = model.metadata?.documentRevisions as DocumentRevisionState | undefined
@@ -117,6 +121,7 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
     || state.paragraphs !== undefined && !Array.isArray(state.paragraphs) || state.notes !== undefined && !Array.isArray(state.notes)
     || state.bodyMarkers !== undefined && !Array.isArray(state.bodyMarkers)
     || state.paragraphFormats !== undefined && !Array.isArray(state.paragraphFormats)
+    || state.tableRows !== undefined && !Array.isArray(state.tableRows)
     || state.noteDeletions !== undefined && !Array.isArray(state.noteDeletions) || state.noteMoves !== undefined && !Array.isArray(state.noteMoves)) {
     throw new TypeError('文档修订状态无效。')
   }
@@ -132,12 +137,20 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
     if (formatIds.has(change.id) || formatBlocks.has(change.blockId) || otherIds.has(change.id)) throw new TypeError('段落格式修订身份或宿主重复。')
     formatIds.add(change.id); formatBlocks.add(change.blockId)
   }
+  const rowOwners = new Set<string>()
+  for (const change of state.tableRows ?? []) {
+    if (!change?.id || change.kind !== 'insertion' || !change.tableId || !change.rowId || typeof change.author !== 'string'
+      || otherIds.has(change.id) || formatIds.has(change.id)) throw new TypeError('表格行修订的身份或内容无效。')
+    const owner = JSON.stringify([change.tableId, change.rowId])
+    if (rowOwners.has(owner)) throw new TypeError('表格行修订的宿主重复。')
+    rowOwners.add(owner); otherIds.add(change.id)
+  }
   return state
 }
 
 function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState): void {
   if (!state.paragraphs?.some(change => change.kind === 'deletion' && change.children !== undefined)) return
-  const ids = new Set([state.changes, state.paragraphs, state.paragraphFormats, state.notes, state.noteDeletions,
+  const ids = new Set([state.changes, state.paragraphs, state.paragraphFormats, state.tableRows, state.notes, state.noteDeletions,
     state.noteMoves, state.bodyMarkers, state.unresolved].flatMap(items => items?.map(change => change.id) ?? []))
   const liveOwners = new Set(state.changes.map(change => change.blockId))
   for (const paragraph of state.paragraphs) if (paragraph.kind === 'deletion' && paragraph.children !== undefined) {
@@ -151,10 +164,11 @@ function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState)
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
-  const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
+  const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'tableRows' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
     value.changes.length + (value.paragraphs?.length ?? 0) + (value.notes?.length ?? 0) + (value.noteDeletions?.length ?? 0)
       + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0) + (value.paragraphFormats?.length ?? 0)
       + (value.paragraphs?.reduce((count, change) => count + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
+      + (value.tableRows?.length ?? 0)
   return ownCount(state) + documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .reduce((count, owner) => count + ownCount(owner.deletion.archive.revisions), 0)
 }
@@ -229,14 +243,14 @@ export function documentRevisionTargetBlock(model: DocumentModel, target: Docume
 
 export function prepareDocumentRevisionCandidate(model: DocumentModel, actor: DocumentRevisionActor): DocumentRevisionActor {
   if (isDocumentReviewOnly(model)) actor = { ...actor, trackingOverride: true }
-  if (actor.trackingOverride === true) locallyTrackedCandidates.add(model)
+  if (actor.trackingOverride !== undefined) candidateTrackingOverrides.set(model, actor.trackingOverride)
   return actor
 }
 
 /** Keep concrete edit ranges through same-character replacements and distinguish
  * derived cache refreshes from the author's edits in the same transaction. */
 export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: string, edit: DocumentRevisionTextEditHint, preparedOutsideTransaction = false): void {
-  if (!preparedOutsideTransaction && model.metadata?.documentRevisions === undefined && !locallyTrackedCandidates.has(model)) return
+  if (!preparedOutsideTransaction && !documentNeedsRevisionBoundaryJournal(model)) return
   let hints = trackedEditHints.get(model)
   if (!hints) { hints = new Map(); trackedEditHints.set(model, hints) }
   const edits = hints.get(blockId) ?? []
@@ -258,8 +272,19 @@ export function noteDocumentRevisionBlockBoundaryEdit(model: DocumentModel, edit
   boundaries.push({ kind: 'blocks', edit }); trackedBoundaryEdits.set(model, boundaries)
 }
 
+export function noteDocumentRevisionTableRowInsertions(model: DocumentModel, tableId: string, rowIds: readonly string[]): void {
+  if (!rowIds.length || !documentNeedsRevisionBoundaryJournal(model)) return
+  const rows = trackedRowInsertions.get(model) ?? []
+  for (const rowId of rowIds) rows.push({ tableId, rowId })
+  trackedRowInsertions.set(model, rows)
+}
+
 export function documentNeedsRevisionBoundaryJournal(model: DocumentModel): boolean {
-  return model.metadata?.documentRevisions !== undefined || locallyTrackedCandidates.has(model)
+  return model.metadata?.documentRevisions !== undefined || candidateTrackingOverrides.get(model) === true
+}
+
+export function documentTracksWholeParagraphEdits(model: DocumentModel): boolean {
+  return !isDocumentReviewOnly(model) && (candidateTrackingOverrides.get(model) ?? documentRevisionState(model).tracking)
 }
 
 /** Atomic note planners publish into an existing candidate object. Their
@@ -272,6 +297,11 @@ export function transferDocumentRevisionTextEdits(source: DocumentModel, destina
     trackedBoundaryEdits.set(destination, [...trackedBoundaryEdits.get(destination) ?? [], ...sourceBoundaries])
     trackedBoundaryEdits.delete(source)
   }
+  const sourceRows = trackedRowInsertions.get(source)
+  if (sourceRows && source !== destination) {
+    trackedRowInsertions.set(destination, [...trackedRowInsertions.get(destination) ?? [], ...sourceRows])
+    trackedRowInsertions.delete(source)
+  }
   const sourceHints = trackedEditHints.get(source)
   if (!sourceHints || source === destination) return
   const target = trackedEditHints.get(destination) ?? new Map<string, DocumentRevisionTextEditHint[]>()
@@ -280,7 +310,8 @@ export function transferDocumentRevisionTextEdits(source: DocumentModel, destina
 }
 
 export function inheritDocumentRevisionTracking(source: DocumentModel, destination: DocumentModel): void {
-  if (locallyTrackedCandidates.has(source)) locallyTrackedCandidates.add(destination)
+  const override = candidateTrackingOverrides.get(source)
+  if (override !== undefined) candidateTrackingOverrides.set(destination, override)
 }
 
 /** Accept/reject supplies its own rebase so that a rejected deletion does not
@@ -416,7 +447,7 @@ export function rebaseDocumentRevisionsForFieldCaches(model: DocumentModel, edit
   trackedEditHints.delete(model)
   if (!edits.length) return
   const state = documentRevisionState(model)
-  if (!state.tracking && !state.changes.length && !locallyTrackedCandidates.has(model)) return
+  if (!state.tracking && !state.changes.length && candidateTrackingOverrides.get(model) !== true) return
   if (state.changes.length) {
     const byBlock = new Map<string, DocumentTrackedRevision[]>()
     for (const change of state.changes) {
@@ -588,9 +619,11 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (cacheBase) { before = cacheBase; fieldCacheBases.delete(after) }
   const hints = trackedEditHints.get(after)
   trackedEditHints.delete(after)
-  const boundaryEdits = trackedBoundaryEdits.get(after) ?? []
+  const recordedBoundaries = trackedBoundaryEdits.get(after) ?? []
   trackedBoundaryEdits.delete(after)
-  locallyTrackedCandidates.delete(after)
+  const insertedRows = trackedRowInsertions.get(after) ?? []
+  trackedRowInsertions.delete(after)
+  candidateTrackingOverrides.delete(after)
   // Form fills have sealed their content and have already checked existing
   // revision anchors. Authoring preferences cannot add a new tracked edit.
   if (restrictedDocumentMutationKind(after) === 'form') return
@@ -608,11 +641,13 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (reviewOnly && !equivalentModelData(oldState, state)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (!equivalentModelData(oldState.paragraphs ?? [], state.paragraphs ?? [])) throw new Error('整段修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.paragraphFormats ?? [], state.paragraphFormats ?? [])) throw new Error('段落格式修订必须通过正式审阅事务修改。')
+  if (!equivalentModelData(oldState.tableRows ?? [], state.tableRows ?? [])) throw new Error('表格行修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.notes ?? [], state.notes ?? [])) throw new Error('注释实体修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.noteDeletions ?? [], state.noteDeletions ?? [])) throw new Error('注释删除修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.noteMoves ?? [], state.noteMoves ?? [])) throw new Error('注释移动修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.bodyMarkers ?? [], state.bodyMarkers ?? [])) throw new Error('正文标记修订必须通过正式审阅事务修改。')
   const tracking = reviewOnly || (actor.trackingOverride ?? oldState.tracking)
+  if (oldState.tableRows?.some(change => !documentTableRowRevisionOwner(after, change))) throw new Error('请先处理表格行修订，再移除对应行。')
   if (!tracking && !oldState.changes.length && !oldState.notes?.length && !oldState.noteDeletions?.length && !oldState.noteMoves?.length && !oldState.paragraphs?.length && !oldState.paragraphFormats?.length && !oldState.bodyMarkers?.length) return
   const deletedNotes = captureDocumentNoteDeletions(before, after, oldState, tracking, actor)
   const notes = reconcileDocumentNoteInsertions(before, after, oldState.notes ?? [], tracking, actor)
@@ -634,7 +669,22 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     noteDeletions: oldState.noteDeletions?.filter(change => !cancelledBlocks.has(change.anchor.blockId)),
     noteMoves: oldState.noteMoves?.filter(change => !archivedMoves.has(change.id) && !cancelledBlocks.has(change.blockId)),
     unresolved: oldState.unresolved.filter(change => !change.blockIds.length || !change.blockIds.every(id => cancelledBlocks.has(id))) }
-  assertPendingParagraphRevisionsSurviveEdit(before, after, oldState.paragraphs ?? [], tracking ? (source, destination, parent) => {
+  const date = actor.date ?? new Date().toISOString()
+  const tableRows = [...oldState.tableRows ?? []]
+  if (tracking && !reviewOnly) for (const inserted of insertedRows) {
+    const change: DocumentTableRowRevision = { ...inserted, id: documentId('revision'), kind: 'insertion',
+      author: actor.author || actor.userId, authorId: actor.userId, date }
+    const owner = documentTableRowRevisionOwner(after, change)
+    if (owner && (!owner.host || owner.host.kind === 'story') && !documentTableRowRevisionOwner(before, change)
+      && supportsDocumentTableRowRevision(owner.block, owner.row)
+      && !tableRows.some(row => row.tableId === change.tableId && row.rowId === change.rowId)) tableRows.push(change)
+  }
+  const removals = tracking && !reviewOnly
+    ? captureTrackedDocumentParagraphRemovals(before, after, oldState, recordedBoundaries, actor, date) : undefined
+  const paragraphs = removals?.paragraphs ?? oldState.paragraphs ?? []
+  const boundaryEdits = removals?.boundaryEdits ?? recordedBoundaries
+  const liveChanges = removals?.archived.size ? oldState.changes.filter(change => !removals.archived.has(change.blockId)) : oldState.changes
+  assertPendingParagraphRevisionsSurviveEdit(before, after, paragraphs, tracking ? (source, destination, parent) => {
     const edits = editRanges(runText(source.runs), runText(destination.runs))
     if (reviewOnly && (parent.authorId ?? parent.author) !== actor.userId && edits.some(edit => edit.beforeStart < edit.beforeEnd)) {
       throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
@@ -643,7 +693,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     // independent child revisions in the normal reconciler below, while
     // unchanged characters, formatting and source properties stay untouched.
     assertProtectedDocumentRunSurface(source.runs, destination.runs, edits)
-  } : undefined)
+  } : undefined, removals?.archived)
   const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)
   const structuralBlocks = new Set(boundaryEdits.flatMap(entry => entry.kind === 'blocks'
     ? [...entry.edit.before, ...entry.edit.after].map(paragraph => paragraph.id) : []))
@@ -655,8 +705,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     if (source) journalSources.set(id, { block: source, host: original?.host })
     if (destination) journalDestinations.set(id, { block: destination, host: current?.host })
   }
-  const date = actor.date ?? new Date().toISOString()
-  const journal = replayDocumentRevisionBoundaryJournal(journalSources, journalDestinations, oldState.changes, boundaryEdits,
+  const journal = replayDocumentRevisionBoundaryJournal(journalSources, journalDestinations, liveChanges, boundaryEdits,
     tracking && !reviewOnly ? (blockId, pending, edit, hint) => appendDocumentRevisionTextEdit(
       rebaseDocumentRevisionsForEdit(sortDocumentRevisions(pending), edit), pending, edit, hint.beforeRuns!, {
         blockId, actor, date, trackableInsertion: hint.trackableInsertion,
@@ -664,14 +713,15 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
           && !journalDestinations.get(blockId)?.block.metadata.nativeComplexInlineBreak,
       }) : undefined)
   const byBlock = new Map<string, DocumentTrackedRevision[]>()
-  for (const change of [...oldState.changes.filter(change => !journal.blocks.has(change.blockId)), ...journal.changes]) {
+  for (const change of [...liveChanges.filter(change => !journal.blocks.has(change.blockId)), ...journal.changes]) {
     const entries = byBlock.get(change.blockId) ?? []
     entries.push(change); byBlock.set(change.blockId, entries)
     if (!newTargets.has(change.blockId)) throw new Error('此结构编辑会移除尚待处理的修订。请先处理该修订。')
   }
   // Do not represent changes to paragraph boundaries as text deletion and
   // reinsertion. The shared document structure still applies normally.
-  const sameTopology = oldTargets.size === newTargets.size && [...oldTargets].every(([id, target]) => {
+  const sameTopology = oldTargets.size - (removals?.archived.size ?? 0) === newTargets.size && [...oldTargets].every(([id, target]) => {
+    if (removals?.archived.has(id)) return true
     const current = newTargets.get(id)
     return current && sameDocumentBlockHost(target.host, current.host)
   })
@@ -930,7 +980,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated, markerPairs, formatPairs)
   }
   const paragraphFormats = reconcileDocumentParagraphFormats(before, after, oldState.paragraphFormats ?? [], tracking, actor)
-  setDocumentRevisionState(after, { ...state, changes, paragraphs: oldState.paragraphs, paragraphFormats: paragraphFormats.length ? paragraphFormats : undefined,
+  setDocumentRevisionState(after, { ...state, changes, paragraphs: paragraphs.length ? [...paragraphs] : undefined, paragraphFormats: paragraphFormats.length ? paragraphFormats : undefined,
+    tableRows: tableRows.length ? tableRows : undefined,
     unresolved: oldState.unresolved, notes: notes.length ? notes : undefined,
     noteDeletions: noteDeletions.length ? noteDeletions : undefined, noteMoves: noteMoves.length ? noteMoves : undefined,
     bodyMarkers: bodyMarkers.length ? bodyMarkers : undefined })

@@ -82,7 +82,11 @@ fn native_properties(xml: &str) -> Result<Value, String> {
     let namespaces = scope(&table, &BTreeMap::new());
     let mut rows = Vec::new();
     for (row, native_row, row_scope) in crate::document_native_xml::content_children(&table, &native, "tr", &namespaces) {
-        let before = word_child(native_row, "trPr").and_then(|properties| word_child(properties, "gridBefore")).and_then(|value| word_attribute(value, "val")).unwrap_or("0")
+        let row_properties = word_child(native_row, "trPr");
+        // Duke places native deleted rows in the review records. Their
+        // properties cannot be assigned to the next live row by index.
+        if row_properties.and_then(|properties| word_child(properties, "del")).is_some() { continue; }
+        let before = row_properties.and_then(|properties| word_child(properties, "gridBefore")).and_then(|value| word_attribute(value, "val")).unwrap_or("0")
             .parse::<usize>().map_err(|_| "Native table gridBefore is invalid")?;
         let mut column = before;
         let mut cells = Vec::new();
@@ -99,12 +103,39 @@ fn native_properties(xml: &str) -> Result<Value, String> {
                 "nativeProperties":property(properties, "tcPr", xml, &cell_scope)}));
             column = column.checked_add(span).ok_or("Native table column index overflow")?;
         }
-        rows.push(json!({"nativeProperties":property(source_child(row, native_row, "trPr"), "trPr", xml, &row_scope),"cells":cells}));
+        let raw = source_child(row, native_row, "trPr");
+        let mut properties = property(raw, "trPr", xml, &row_scope);
+        let insertion = raw.zip(row_properties).and_then(|(raw, actual)| row_insertion(raw, actual, xml, &mut properties));
+        rows.push(json!({"nativeProperties":properties,"cells":cells,"insertionRevision":insertion}));
     }
     let table_properties = word_child(&native, "tblPr");
     let background = table_properties.and_then(|properties| word_child(properties, "shd")).and_then(|shading| word_attribute(shading, "fill"));
     let positioning = table_properties.and_then(table_positioning::read);
     Ok(json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background,"positioning":positioning}))
+}
+
+fn row_insertion(raw: &Element, actual: &chart_xml::Node, xml: &str, properties: &mut Value) -> Option<Value> {
+    // ONLYOFFICE x2t 17bd0351, TableProperty.cpp CTrPr, gives the row
+    // insertion its own direct empty element and original author.
+    let mut changes = raw.children.iter().zip(&actual.children)
+        .filter(|(_, child)| ["ins", "del", "trPrChange"].into_iter().any(|name| word(child, name)));
+    let (source, change) = changes.next()?;
+    if !word(change, "ins") || changes.next().is_some() || !change.children.is_empty() || !change.text.trim().is_empty()
+        || change.expanded_attrs.iter().any(|(namespace, attributes)| attributes.keys().any(|name| {
+            !((namespace == office_io_common::document_table_source::WORD_NAMESPACE
+                || namespace == "http://purl.oclc.org/ooxml/wordprocessingml/main")
+                && matches!(name.as_str(), "id" | "author" | "date")
+                || namespace.is_empty() && name == "oouserid")
+        })) { return None; }
+    let id = word_attribute(change, "id")?;
+    id.parse::<i64>().ok()?;
+    let source_author_id = change.attribute_ns("", "oouserid");
+    if source_author_id.is_some_and(|id| id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control)) {
+        return None;
+    }
+    properties["propertiesXml"] = json!(format!("{}{}", &xml[raw.start..source.start], &xml[source.end..raw.end]));
+    Some(json!({"sourceId": id, "author": word_attribute(change, "author"),
+        "date": word_attribute(change, "date"), "sourceAuthorId": source_author_id}))
 }
 
 fn native_grid_widths(xml: &str) -> Result<Option<Vec<i64>>, String> {
@@ -235,7 +266,8 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
                         if !used.insert(entry.key.clone()) {
                             warnings.push("A copied table has a duplicate source key; it keeps native identities rather than reusing the original table ID".into());
                         } else {
-                            let topology_matches = identity.topology_signature == entry.topology_signature;
+                            let topology_matches = identity.topology_signature == entry.topology_signature
+                                && entry.data["rows"].as_array().map(Vec::len) == Some(source.rows.len());
                             let native_matches = topology_matches && identity.native_signature == entry.native_signature;
                             // A proven authored table may be resized in Word by
                             // changing tblGrid while its old tcW preferences

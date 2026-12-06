@@ -183,9 +183,10 @@ pub(super) fn inline(
             "Native Office source must contain one actual Word OLE object.",
         ));
     }
-    let package: native::Package =
+    let mut package: native::Package =
         serde::Deserialize::deserialize(source.get("package").unwrap_or(&Value::Null))
             .map_err(|error| ExportError::invalid(error.to_string()))?;
+    crate::embedded_ole_workbook::apply(source, &root, &mut package)?;
     shape_writer::bind_story_resources(context, &mut root, &package)?;
     let anchor = EmbeddedAnchor::from_metadata(metadata, "officeEmbeddedDocInline")
         .map_err(ExportError::invalid)?;

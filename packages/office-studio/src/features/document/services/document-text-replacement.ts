@@ -7,8 +7,10 @@ import { blockAtPoint, collapsedSelection, createParagraph, createRun, documentI
   type DocumentPoint, type DocumentRun, type DocumentSelection, type RunPatch, type TextTarget } from '../model/document-model'
 import { documentRunStyleAt, splitDocumentRunRange, validateDocumentRunPatch } from '../model/document-run-range'
 import { clearBlockNumbering, copyBlockNumbering } from '../model/document-numbering'
-import { canTrackDocumentInlineRuns, documentNeedsRevisionBoundaryJournal, noteDocumentRevisionBlockBoundaryEdit, noteDocumentRevisionTextEdit } from '../model/document-revisions'
+import { canTrackDocumentInlineRuns, documentNeedsRevisionBoundaryJournal, documentRevisionState, documentTracksWholeParagraphEdits,
+  noteDocumentRevisionBlockBoundaryEdit, noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { documentRevisionParagraphBoundaries, documentRevisionParagraphBoundary } from '../model/document-revision-block-boundaries'
+import { documentSupportsParagraphRevisions, supportedRevisionParagraph, supportedRevisionParagraphSuccessor } from '../model/document-paragraph-revisions'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
@@ -162,18 +164,35 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
     return controlEdit.insertedParagraph ? collapsedSelection(pointForBlock(start, publicParagraphs[0]!, sourceOffset))
       : collapsedSelection(pointForBlock(start, startBlock, paragraphs.at(-1)!.length))
   }
-  if (controlEdit.preserveEndParagraph && !normalizedText && !sameTarget(start, end) && startContainer === endContainer) {
+  const retainedEnd = blockAtPoint(model, end)
+  const sourceIndex = startContainer.indexOf(startBlock), retainedIndex = retainedEnd ? startContainer.indexOf(retainedEnd) : -1
+  let entireParagraphs = false
+  if (!normalizedText && !controlEdit.cacheUpdate && start.offset === 0 && end.offset === 0 && startContainer === model.blocks
+    && startContainer === endContainer && retainedIndex > sourceIndex && supportedRevisionParagraphSuccessor(retainedEnd)
+    && documentTracksWholeParagraphEdits(model) && documentSupportsParagraphRevisions(model)) {
+    const state = documentRevisionState(model)
+    const independentlyRevised = new Set([...(state.paragraphs ?? []).flatMap(change => change.kind === 'insertion' ? [change.blockId] : []),
+      ...(state.paragraphFormats ?? []).map(change => change.blockId), ...state.unresolved.flatMap(change => change.blockIds)])
+    entireParagraphs = startContainer.slice(sourceIndex, retainedIndex).every(block => supportedRevisionParagraph(block) && !independentlyRevised.has(block.id))
+  }
+  if ((controlEdit.preserveEndParagraph || entireParagraphs) && !normalizedText && !sameTarget(start, end) && startContainer === endContainer) {
     const endBlock = blockAtPoint(model, end)!
     const startIndex = startContainer.indexOf(startBlock), endIndex = startContainer.indexOf(endBlock)
     if (startIndex < 0 || endIndex <= startIndex) throw new RangeError('公开正文删除的段落顺序无效。')
     transformDocumentTextFieldsForBlockRangeEdit(startContainer.slice(startIndex, endIndex + 1), start.offset, end.offset, '', [endBlock], undefined, model)
-    setEditingRuns(model, end, [...before, ...after], inherited)
+    if (!entireParagraphs) setEditingRuns(model, end, [...before, ...after], inherited)
     startContainer.splice(startIndex, endIndex - startIndex)
     transformContentControlsForBodyRangeEdit(model, sourceParagraphs,
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, 0, false, controlEdit)
     transformDocumentCommentAnchorsForBodyRangeEdit(model, sourceParagraphs, documentTextFieldParagraphs(model),
       sourceStart.absoluteStart + start.offset, sourceEnd.absoluteStart + end.offset, '')
-    publishRevisionBoundaries([endBlock])
+    if (entireParagraphs && revisionSource?.length) {
+      const destination = documentRevisionParagraphBoundaries([endBlock])[0]!
+      for (const paragraph of revisionSource.slice(0, -1)) noteDocumentRevisionBlockBoundaryEdit(model, {
+        kind: 'remove', before: [{ ...paragraph, absoluteStart: 0 }], after: [destination],
+        destination: documentRevisionParagraphBoundary(destination, 0, undefined, undefined, true),
+      })
+    } else publishRevisionBoundaries([endBlock])
     return collapsedSelection({ ...end, offset: start.offset })
   }
   const additions = paragraphs.slice(1).map((part, index) => {

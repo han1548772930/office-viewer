@@ -71,6 +71,51 @@ fn native_table(xml: &str) -> Element {
 }
 
 #[test]
+fn native_inserted_rows_are_independent_marks_and_removed_rows_do_not_shift_live_properties() {
+    let mut document = model();
+    let table = &mut document["blocks"][0]["metadata"]["table"];
+    table["rows"] = json!([
+        {"id":"row-a","height":24,"heightRule":"exact","cells":[cell("a","Earlier")]},
+        {"id":"row-b","height":40,"heightRule":"exact","cells":[cell("b","Inserted")]},
+        {"id":"row-c","height":34,"heightRule":"atLeast","cells":[cell("c","Later")]},
+    ]);
+    document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],
+        "tableRows":[{"id":"row-revision","kind":"insertion","tableId":"stable-table","rowId":"row-b",
+            "author":"Row author","sourceAuthorId":"native&author"}]
+    });
+    let bytes = export(&document);
+    let xml = part(&bytes, "word/document.xml");
+    let table = native_table(&xml);
+    let rows: Vec<_> = table.children.iter().filter(|row| row.name == "tr").collect();
+    let marker = rows[1].child("trPr").and_then(|properties| properties.child("ins")).expect("actual row marker");
+    assert_eq!(marker.attribute("author"), Some("Row author"));
+    assert_eq!(marker.attribute("oouserid"), Some("native&author"));
+    let envelope = reopen(&bytes);
+    let parsed = tables(&envelope);
+    let details = &parsed[0]["details"]["nativeTableProperties"]["rows"];
+    let proof = &details[1]["insertionRevision"];
+    assert_eq!(proof["sourceAuthorId"], "native&author");
+    let records = envelope["payload"]["data"]["documentRevisions"]["revisions"].as_array().expect("native revision records");
+    assert_eq!(records.len(), 1, "a row revision has its own native scope");
+    assert_eq!(records[0]["scope"], "table_row");
+    assert_eq!(records[0]["sourceId"], proof["sourceId"]);
+    assert!(records[0]["sourceRefs"][0]["nodeId"].as_str().is_some_and(|id| id.ends_with("/row/1/cell/0")));
+    assert!(details[1]["nativeProperties"]["propertiesXml"].as_str().is_some_and(|xml| !xml.contains("<w:ins")));
+
+    let edited = xml.replacen("</w:trPr>", r#"<w:del w:id="80" w:author="Previous author"/></w:trPr>"#, 1);
+    let reopened = reopen(&rewrite_part(&bytes, "word/document.xml", &edited));
+    let parsed = tables(&reopened);
+    let details = &parsed[0]["details"];
+    assert_eq!(details["rowCount"], 2, "the active row count excludes the archived first row");
+    assert_eq!(details["nativeTableProperties"]["rows"].as_array().expect("live row sources").len(), 2);
+    assert_eq!(details["nativeTableProperties"]["rows"][0]["insertionRevision"]["sourceAuthorId"], "native&author");
+    assert_eq!(details["officeTable"]["topologyMatches"], false, "pre-deletion authored indices are stale");
+    let records = reopened["payload"]["data"]["documentRevisions"]["revisions"].as_array().expect("pending native rows");
+    assert!(records.iter().any(|record| record["kind"] == "deletion" && record["sourceIndex"] == 0 && record["content"].is_array()),
+        "the deleted row's native content remains in the review record");
+}
+
+#[test]
 fn floating_table_positions_reopen_from_real_word_properties() {
     let mut document = model();
     let style = &mut document["blocks"][0]["metadata"]["table"]["style"];

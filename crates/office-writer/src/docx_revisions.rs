@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{
     ExportError, WriteContext, body_marker_revisions, deleted_note_revisions, get,
     note_move_revisions, note_revisions, paragraph_format_revisions, paragraph_revisions,
-    xml_attribute,
+    table_row_revisions, xml_attribute,
 };
 
 const MAX_REVISIONS: usize = 20_000;
@@ -25,6 +25,8 @@ struct State {
     paragraphs: Vec<paragraph_revisions::ParagraphRevision>,
     #[serde(default)]
     paragraph_formats: Vec<paragraph_format_revisions::Revision>,
+    #[serde(default)]
+    table_rows: Vec<table_row_revisions::Insertion>,
     #[serde(default)]
     notes: Vec<note_revisions::NoteInsertion>,
     #[serde(default)]
@@ -67,6 +69,7 @@ pub(super) struct Plan {
     protection: String,
     pub(super) paragraphs: paragraph_revisions::Plan,
     pub(super) paragraph_formats: paragraph_format_revisions::Plan,
+    pub(super) table_rows: table_row_revisions::Plan,
     pub(super) notes: note_revisions::Plan,
     pub(super) deleted_notes: deleted_note_revisions::Plan,
     pub(super) note_moves: note_move_revisions::Plan,
@@ -90,8 +93,13 @@ impl Plan {
         if state.version != 1
             || state.changes.len()
                 + state.paragraphs.len()
-                + state.paragraphs.iter().map(|change| change.children.len()).sum::<usize>()
+                + state
+                    .paragraphs
+                    .iter()
+                    .map(|change| change.children.len())
+                    .sum::<usize>()
                 + state.paragraph_formats.len()
+                + state.table_rows.len()
                 + state.notes.len()
                 + state.note_deletions.len()
                 + state.note_moves.len()
@@ -123,6 +131,7 @@ impl Plan {
         let deleted_note_start = marker_start + state.body_markers.len() as u32;
         let movement_start = deleted_note_start + state.note_deletions.len() as u32;
         let format_start = movement_start + state.note_moves.len() as u32 * 4;
+        let table_row_start = format_start + state.paragraph_formats.len() as u32;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -258,11 +267,22 @@ impl Plan {
                 ));
             }
         }
+        for (index, change) in state.table_rows.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_TABLE_ROW_REVISION: duplicate identity",
+                ));
+            }
+            plan.table_rows
+                .add(table_row_start + index as u32, change)?;
+        }
         Ok(plan)
     }
 
     pub(super) fn needs_block(&self, block_id: &str) -> bool {
-        self.by_block.contains_key(block_id) || self.paragraph_formats.needs_block(block_id)
+        self.by_block.contains_key(block_id)
+            || self.paragraph_formats.needs_block(block_id)
+            || self.table_rows.needs_table(block_id)
     }
 
     pub(super) fn tracking_settings(&self) -> &'static str {
@@ -281,6 +301,7 @@ impl Plan {
         if self.by_block.is_empty()
             && self.paragraphs.is_consumed()
             && self.paragraph_formats.is_consumed()
+            && self.table_rows.is_consumed()
             && self.notes.is_consumed()
             && self.deleted_notes.is_consumed()
             && self.note_moves.is_consumed()
@@ -295,12 +316,16 @@ impl Plan {
     }
 }
 
-fn valid_source_author(id: Option<&str>) -> bool {
-    id.is_none_or(|id| !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control))
+pub(super) fn valid_source_author(id: Option<&str>) -> bool {
+    id.is_none_or(|id| {
+        !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control)
+    })
 }
 
 pub(super) fn source_author_attribute(id: Option<&str>) -> String {
-    id.map_or_else(String::new, |id| format!(r#" oouserid="{}""#, xml_attribute(id)))
+    id.map_or_else(String::new, |id| {
+        format!(r#" oouserid="{}""#, xml_attribute(id))
+    })
 }
 
 // ONLYOFFICE core 17bd0351: DocxFormat/Settings/Settings.cpp, CDocProtect.

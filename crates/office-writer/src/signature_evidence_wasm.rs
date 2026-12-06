@@ -8,9 +8,9 @@ use office_io_common::opc_signature_ocsp;
 use office_io_common::opc_signature_ocsp::OcspMetadata;
 use office_io_common::opc_signature_timestamp;
 use office_wasm_bridge;
-use office_wasm_bridge::{BoundaryCopyStats, TaskControl};
+use office_wasm_bridge::{BoundaryCopyStats, TaskControl, TaskKind};
 use serde::Serialize;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::signature_wasm;
@@ -59,6 +59,7 @@ pub struct SignatureEvidence {
     revocation_list: Option<RevocationList>,
     timestamp: Option<Timestamp>,
     ocsp_response: Option<OcspResponse>,
+    ocsp_query: bool,
     problem: Option<String>,
     transfer: BoundaryCopyStats,
 }
@@ -93,6 +94,7 @@ impl SignatureEvidence {
             revocation_list: &'a Option<RevocationList>,
             timestamp: &'a Option<Timestamp>,
             ocsp_response: &'a Option<OcspResponse>,
+            ocsp_query: bool,
             problem: &'a Option<String>,
         }
         self.transfer.control_dto_conversions += 1;
@@ -104,6 +106,7 @@ impl SignatureEvidence {
             revocation_list: &self.revocation_list,
             timestamp: &self.timestamp,
             ocsp_response: &self.ocsp_response,
+            ocsp_query: self.ocsp_query,
             problem: &self.problem,
         })
     }
@@ -117,6 +120,7 @@ impl SignatureEvidence {
             revocation_list: None,
             timestamp: None,
             ocsp_response: None,
+            ocsp_query: false,
             problem: Some(problem),
             transfer,
         }
@@ -175,6 +179,7 @@ pub async fn inspect_signature_crl(
         revocation_list: Some(revocation_list),
         timestamp: None,
         ocsp_response: None,
+        ocsp_query: false,
         problem: None,
         transfer,
     })
@@ -185,15 +190,34 @@ pub async fn inspect_signature_timestamp(
     input: js_sys::Uint8Array,
     signed_xml: js_sys::Uint8Array,
     control: JsValue,
+    prehashed: Option<bool>,
+    certificate_inputs: Option<js_sys::Array>,
 ) -> Result<SignatureEvidence, JsValue> {
     let context: TaskControl = office_wasm_bridge::from_control(control)?;
     let mut transfer = BoundaryCopyStats {
         control_dto_conversions: 1,
         ..Default::default()
     };
-    let input_bytes = (input.length() as usize).saturating_add(signed_xml.length() as usize);
+    let mut input_bytes = (input.length() as usize).saturating_add(signed_xml.length() as usize);
+    let mut candidates = Vec::new();
+    let mut certificate_bytes = 0_usize;
+    if let Some(certificate_inputs) = certificate_inputs {
+        if certificate_inputs.length() > 32 {
+            return Err(signature_wasm::failure("SIGNATURE_TIMESTAMP_BUDGET: too many timestamp certificates"));
+        }
+        for value in certificate_inputs.iter() {
+            let bytes = value.dyn_into::<js_sys::Uint8Array>().map_err(|_| signature_wasm::failure("SIGNATURE_INVALID_CERTIFICATE: invalid timestamp certificate bytes"))?;
+            let length = bytes.length() as usize;
+            if length == 0 || length > opc_signature_certificate::CERTIFICATE_BYTE_LIMIT {
+                return Err(signature_wasm::failure("SIGNATURE_TIMESTAMP_BUDGET: timestamp certificate size"));
+            }
+            certificate_bytes = certificate_bytes.saturating_add(length);
+            candidates.push(bytes);
+        }
+        input_bytes = input_bytes.saturating_add(certificate_bytes);
+    }
     if input.length() as usize > opc_signature_timestamp::TIMESTAMP_BYTE_LIMIT
-        || signed_xml.length() > 128 * 1024
+        || signed_xml.length() as usize > opc_signature_timestamp::TIMESTAMP_INPUT_LIMIT
     {
         return Err(signature_wasm::failure(
             "SIGNATURE_TIMESTAMP_BUDGET: evidence input size",
@@ -208,10 +232,29 @@ pub async fn inspect_signature_timestamp(
         .check_working(input_bytes.saturating_mul(2))
         .map_err(office_wasm_bridge::error_to_js)?;
     let token = signature_wasm::input_bytes(&input, &context, &mut transfer).await?;
-    let signed_xml = office_wasm_bridge::copy_bytes_in(&signed_xml, 128 * 1024, &mut transfer)?;
+    let signed_xml = office_wasm_bridge::copy_bytes_in(
+        &signed_xml,
+        opc_signature_timestamp::TIMESTAMP_INPUT_LIMIT as u32,
+        &mut transfer,
+    )?;
     let available =
         (context.budget.max_working_bytes as usize).saturating_sub(input_bytes.saturating_mul(2));
-    let timestamp = match opc_signature_timestamp::inspect(&token, &signed_xml, available) {
+    let supplemental_budget = certificate_bytes.saturating_mul(16);
+    if supplemental_budget > available {
+        return Ok(SignatureEvidence::invalid(context, transfer, "SIGNATURE_TIMESTAMP_BUDGET: supplemental certificates exceed working memory".into()));
+    }
+    let mut certificates = Vec::new();
+    for certificate in candidates {
+        let der = office_wasm_bridge::copy_bytes_in(&certificate, opc_signature_certificate::CERTIFICATE_BYTE_LIMIT as u32, &mut transfer)?;
+        certificates.push(opc_signature_certificate::parse_certificate(&der).map_err(|error| signature_wasm::failure(&error))?);
+    }
+    let expected = if prehashed == Some(true) {
+        opc_signature_timestamp::TimestampInput::Imprint(&signed_xml)
+    } else {
+        opc_signature_timestamp::TimestampInput::Bytes(&signed_xml)
+    };
+    let timestamp = opc_signature_timestamp::inspect_with_certificates(&token, expected, certificates, available - supplemental_budget);
+    let timestamp = match timestamp {
         Ok(timestamp) => timestamp,
         Err(problem) => return Ok(SignatureEvidence::invalid(context, transfer, problem)),
     };
@@ -266,6 +309,7 @@ pub async fn inspect_signature_timestamp(
         revocation_list: None,
         timestamp: Some(timestamp),
         ocsp_response: None,
+        ocsp_query: false,
         problem: None,
         transfer,
     })
@@ -282,7 +326,9 @@ pub async fn inspect_signature_ocsp(
         ..Default::default()
     };
     if input.length() as usize > opc_signature_ocsp::RESPONSE_BYTE_LIMIT {
-        return Err(signature_wasm::failure("SIGNATURE_OCSP_BUDGET: response size"));
+        return Err(signature_wasm::failure(
+            "SIGNATURE_OCSP_BUDGET: response size",
+        ));
     }
     let bytes = signature_wasm::input_bytes(&input, &context, &mut transfer).await?;
     let available =
@@ -293,13 +339,20 @@ pub async fn inspect_signature_ocsp(
     };
     let maximum = available / 3;
     let mut material = MaterialBuffer::default();
-    let certificates = response.certificates.iter()
+    let certificates = response
+        .certificates
+        .iter()
         .map(|certificate| material.certificate(certificate, maximum))
         .collect::<Result<Vec<_>, _>>()?;
     let mut ecdsa_signatures = Vec::new();
     for coordinate_bytes in [32, 48, 66] {
-        if let Ok(signature) = opc_signature_certificate::ecdsa_der_to_raw(&response.signature, coordinate_bytes) {
-            ecdsa_signatures.push(EcdsaSignatureSpan { coordinate_bytes, bytes: material.append(&signature, maximum)? });
+        if let Ok(signature) =
+            opc_signature_certificate::ecdsa_der_to_raw(&response.signature, coordinate_bytes)
+        {
+            ecdsa_signatures.push(EcdsaSignatureSpan {
+                coordinate_bytes,
+                bytes: material.append(&signature, maximum)?,
+            });
         }
     }
     let ocsp_response = OcspResponse {
@@ -315,7 +368,42 @@ pub async fn inspect_signature_ocsp(
         revocation_list: None,
         timestamp: None,
         ocsp_response: Some(ocsp_response),
+        ocsp_query: false,
         problem: None,
         transfer,
+    })
+}
+
+#[wasm_bindgen]
+pub fn create_signature_ocsp_query(
+    control: JsValue,
+    query: JsValue,
+) -> Result<SignatureEvidence, JsValue> {
+    let context: TaskControl = office_wasm_bridge::from_control(control)?;
+    context
+        .validate(TaskKind::OfficeSignature)
+        .map_err(office_wasm_bridge::error_to_js)?;
+    let query: opc_signature_ocsp::OcspQuery = office_wasm_bridge::from_control(query)?;
+    let bytes =
+        opc_signature_ocsp::request(&query).map_err(|error| signature_wasm::failure(&error))?;
+    context
+        .budget
+        .check_output(bytes.len())
+        .map_err(office_wasm_bridge::error_to_js)?;
+    Ok(SignatureEvidence {
+        context,
+        material: MaterialBuffer {
+            bytes,
+            assembly: Default::default(),
+        },
+        revocation_list: None,
+        timestamp: None,
+        ocsp_response: None,
+        ocsp_query: true,
+        problem: None,
+        transfer: BoundaryCopyStats {
+            control_dto_conversions: 2,
+            ..Default::default()
+        },
     })
 }

@@ -154,8 +154,9 @@ pub(super) fn write_sheet(input: &SheetInput, index: usize, source: &shapes::Sou
             projection.office_sheet_id == (index + 1) as u32 && projection.author.id == shape.id)
             .ok_or_else(|| invalid("OLE carrier has no actual DrawingML projection"))?;
         let native_id = projection.native_id;
-        let retained_package: native::Package = serde_json::from_value(retained["package"].clone())
+        let mut retained_package: native::Package = serde_json::from_value(retained["package"].clone())
             .map_err(|error| invalid(&error.to_string()))?;
+        crate::embedded_ole_workbook::apply(retained, &object, &mut retained_package)?;
         let prefix = format!("xl/nativeObjects/sheet{}/object{native_id}", index + 1);
         package.materialize_drawing_dependencies(owner, &mut object, &retained_package,
             &prefix, &format!("rIdOle{native_id}"))?;

@@ -9,6 +9,8 @@ import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { reconcileDocumentTableAnchors } from './document-table-anchors'
 import { replaceSelectionText } from './document-text-replacement'
 import { numberingRecord } from '../model/document-numbering'
+import { documentNeedsRevisionBoundaryJournal, noteDocumentRevisionBlockBoundaryEdit } from '../model/document-revisions'
+import { documentRevisionParagraphBoundaries, documentRevisionParagraphBoundary } from '../model/document-revision-block-boundaries'
 
 export type DocumentParagraphInsertion =
   | { placement: 'start' | 'end'; paragraphId?: undefined }
@@ -70,6 +72,8 @@ export function removeDocumentIndependentParagraph(model: DocumentModel, paragra
   assertDocumentTextSelectionEditable(model, full)
   if (preserveTerminator) return replaceSelectionText(model, full, '')
   const before = cloneModel(model), position = container.indexOf(block)
+  const boundary = documentNeedsRevisionBoundaryJournal(model) ? documentRevisionParagraphBoundaries([block]) : undefined
+  const successor = container[position + 1]
   for (const ancestor of documentBlockAncestry(model, paragraphId) ?? []) delete ancestor.metadata.html
   container.splice(position, 1)
   if (!container.length) {
@@ -81,6 +85,9 @@ export function removeDocumentIndependentParagraph(model: DocumentModel, paragra
     || targets.find(target => before.blocks.some(block => block.id === target.blockId)) || targets[0]
   if (!fallback) throw new RangeError('段落删除必须保留可编辑位置。')
   const next = collapsedSelection({ ...fallback, offset: 0 })
+  const destination = boundary && successor && documentRevisionParagraphBoundaries([successor])[0]
+  if (boundary?.length && destination) noteDocumentRevisionBlockBoundaryEdit(model, { kind: 'remove', before: boundary, after: [destination],
+    destination: documentRevisionParagraphBoundary(destination, 0, undefined, undefined, true) })
   reconcileDocumentTableAnchors(before, model, next)
   return next
 }

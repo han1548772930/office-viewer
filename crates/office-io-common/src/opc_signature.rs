@@ -19,6 +19,9 @@ use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
 use crate::opc_signature_xades;
 use crate::opc_signature_xades::EncapsulatedTimestamp;
+use crate::opc_signature_xades::ValidationValues;
+pub use crate::opc_signature_xades::TimestampKind;
+pub use crate::opc_signature_xades_references::ValidationReferenceStatus;
 use crate::opc_signature_xml;
 use crate::opc_signature_xml::CanonicalContext;
 
@@ -103,6 +106,7 @@ pub struct SignatureReport {
     pub unsigned_parts: Vec<String>,
     pub unsigned_relationships: Vec<String>,
     pub errors: Vec<String>,
+    pub validation_references: Option<ValidationReferenceStatus>,
 }
 
 /// Retained cryptographic inputs. Only the platform can decide whether the
@@ -120,6 +124,9 @@ pub struct SignatureVerificationPlan {
     pub revocation_problems: Vec<String>,
     pub timestamps: Vec<EncapsulatedTimestamp>,
     pub timestamp_problems: Vec<String>,
+    pub validation_timestamps: Vec<EncapsulatedTimestamp>,
+    pub validation_timestamp_problems: Vec<String>,
+    pub timestamp_validation_values: ValidationValues,
 }
 
 fn blank_report(part: &str) -> SignatureReport {
@@ -135,6 +142,7 @@ fn blank_report(part: &str) -> SignatureReport {
         unsigned_parts: Vec::new(),
         unsigned_relationships: Vec::new(),
         errors: Vec::new(),
+        validation_references: None,
     }
 }
 
@@ -263,6 +271,60 @@ struct ReferencePayload<'a> {
     part: Option<String>,
     relationships: BTreeSet<String>,
     authenticated_node: Option<&'a Element>,
+}
+
+pub(crate) struct ArchiveReferences<'data> {
+    parts: &'data BTreeMap<String, Vec<u8>>,
+    content: &'data ContentTypes,
+    ids: &'data BTreeMap<String, (&'data Element, CanonicalContext)>,
+    maximum: usize,
+}
+
+impl ArchiveReferences<'_> {
+    pub(crate) fn feed(
+        &self,
+        signed_info: &Element,
+        algorithm: &str,
+        prefixes: &BTreeSet<String>,
+        write: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), String> {
+        let without_comments = match algorithm {
+            opc_signature_xml::C14N_COMMENTS => opc_signature_xml::C14N,
+            opc_signature_xml::C14N_11_COMMENTS => opc_signature_xml::C14N_11,
+            opc_signature_xml::EXCLUSIVE_C14N_COMMENTS => opc_signature_xml::EXCLUSIVE_C14N,
+            other => other,
+        };
+        for reference in signed_info
+            .children
+            .iter()
+            .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference"))
+        {
+            let uri = opc_signature_parts::required_attribute(reference, "URI")?;
+            let transforms = optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?;
+            if let Some(id) = uri
+                .strip_prefix('#')
+                .filter(|_| transforms.is_none_or(|node| node.children.is_empty()))
+            {
+                let (node, context) = self
+                    .ids
+                    .get(id)
+                    .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
+                let canonical = opc_signature_xml::canonicalize_element(
+                    node,
+                    context,
+                    without_comments,
+                    prefixes,
+                    self.maximum,
+                )?;
+                write(&canonical);
+            } else {
+                let payload =
+                    reference_payload(reference, self.parts, self.content, self.ids, self.maximum)?;
+                write(&payload.bytes);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn reference_payload<'a>(
@@ -699,23 +761,42 @@ fn verification_plan(
                 .into(),
         );
     }
+    let archive = ArchiveReferences {
+        parts,
+        content,
+        ids: &ids,
+        maximum,
+    };
     let mut evidence = opc_signature_xades::read(
         &root,
         signature_node,
         maximum.saturating_sub(revocation_bytes),
+        Some(&archive),
     );
     let crl_space =
         crate::opc_signature_crl::CRL_COUNT_LIMIT.saturating_sub(revocation_lists.len());
-    revocation_lists.extend(evidence.revocation_lists.into_iter().take(crl_space));
-    if !evidence.certificates.is_empty() {
+    revocation_lists.extend(evidence.values.revocation_lists.into_iter().take(crl_space));
+    if !evidence.values.certificates.is_empty() {
         signer_indexes.get_or_insert_with(|| (0..certificates.len()).collect());
-        let mut seen = certificates.iter().map(|certificate| certificate.fingerprint_sha256.clone()).collect::<BTreeSet<_>>();
+        let mut seen = certificates
+            .iter()
+            .map(|certificate| certificate.fingerprint_sha256.clone())
+            .collect::<BTreeSet<_>>();
         let remaining = 32 - certificates.len();
-        certificates.extend(evidence.certificates.drain(..)
-            .filter(|certificate| seen.insert(certificate.fingerprint_sha256.clone()))
-            .take(remaining));
+        certificates.extend(
+            evidence.values
+                .certificates
+                .drain(..)
+                .filter(|certificate| seen.insert(certificate.fingerprint_sha256.clone()))
+                .take(remaining),
+        );
     }
-    revocation_problems.extend(evidence.revocation_problems);
+    revocation_problems.extend(evidence.values.problems);
+    report.validation_references = evidence.validation_references.status(
+        &certificates,
+        &revocation_lists,
+        &evidence.values.ocsp_responses,
+    );
     Ok(SignatureVerificationPlan {
         report,
         signed_info: signed_info_bytes,
@@ -723,10 +804,13 @@ fn verification_plan(
         certificates,
         signer_indexes,
         revocation_lists,
-        ocsp_responses: evidence.ocsp_responses,
+        ocsp_responses: evidence.values.ocsp_responses,
         revocation_problems,
         timestamps: evidence.timestamps,
         timestamp_problems: evidence.timestamp_problems,
+        validation_timestamps: evidence.validation_timestamps,
+        validation_timestamp_problems: evidence.validation_timestamp_problems,
+        timestamp_validation_values: evidence.tsa_values,
     })
 }
 
@@ -758,6 +842,9 @@ pub fn inspect_package(
                     revocation_problems: Vec::new(),
                     timestamps: Vec::new(),
                     timestamp_problems: Vec::new(),
+                    validation_timestamps: Vec::new(),
+                    validation_timestamp_problems: Vec::new(),
+                    timestamp_validation_values: ValidationValues::default(),
                 }
             }
         };

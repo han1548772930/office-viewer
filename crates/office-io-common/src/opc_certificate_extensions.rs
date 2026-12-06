@@ -61,7 +61,11 @@ pub fn read(tbs: &TbsCertificate) -> Result<CertificateExtensionFacts, String> {
     let subject_names = tbs.get::<SubjectAltName>().map_err(|_| invalid())?;
     let issuer_names = tbs.get::<IssuerAltName>().map_err(|_| invalid())?;
     let no_check_oid = "1.3.6.1.5.5.7.48.1.5";
-    let no_check = tbs.extensions.as_ref().into_iter().flatten()
+    let no_check = tbs
+        .extensions
+        .as_ref()
+        .into_iter()
+        .flatten()
         .find(|extension| extension.extn_id.to_string() == no_check_oid);
     if no_check.is_some_and(|extension| extension.extn_value.as_bytes() != [0x05, 0x00]) {
         return Err(invalid());

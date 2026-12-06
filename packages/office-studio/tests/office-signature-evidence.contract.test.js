@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
 import { test } from 'vitest'
 import { createOfficeRevocationCheck } from '../src/features/signatures/office-signature-revocation.ts'
+import { createOfficeOcspCheck } from '../src/features/signatures/office-signature-ocsp.ts'
+import { requestOfficeOcsp } from '../src/features/signatures/office-signature-online-ocsp.ts'
 import { verifyOfficeTimestamp } from '../src/features/signatures/office-signature-timestamp.ts'
 import { requestOfficeTimestamp } from '../src/features/signatures/office-signature-tsa-request.ts'
 import { OFFICE_CRL_ALL_REASONS } from '../src/features/signatures/office-signature-types.ts'
@@ -58,6 +60,17 @@ async function revocationList(key, issuer, overrides = {}) {
       authoritySerial: null, authorityIssuers: [], onlyUserCertificates: false, onlyCaCertificates: false, indirect: false,
       scopeNames: [], issuingPointDigest: null, reasons: OFFICE_CRL_ALL_REASONS,
       unsupportedConstraints: [], entriesScanned: 0, revoked: [], ...overrides } } }
+}
+
+async function ocspResponse(key, signer, target, overrides = {}) {
+  const data = Uint8Array.of(48, 3, 2, 1, 7)
+  const signature = new Uint8Array(await subtle.sign(rsa, key.privateKey, data))
+  const { bytes, spans: [signedResponse, signatureValue] } = pack(data, signature)
+  return { bytes, material: { signedResponse, signatureValue, ecdsaSignatures: [], certificates: [],
+    info: { responderNameId: signer.material.info.subjectNameId, responderKeyHash: null, producedAt: 80, algorithm,
+      statuses: [{ algorithm: 'SHA-1', issuerNameHash: target.material.info.ocspIdentity.issuerNames[0], issuerKeyHash: 'a'.repeat(40),
+        serialNumber: target.material.info.serialNumber, status: 'good', thisUpdate: 70, nextUpdate: 110,
+        revokedAt: null, revocationReason: null, ...overrides }] } } }
 }
 
 test('issuer authentication, complete coverage, historical compromise and delta removal determine revocation', async () => {
@@ -136,6 +149,86 @@ test('an indirect CRL requires a trusted delegate and identifies the issuer of e
   assert.equal((await createOfficeRevocationCheck(subtle, [indirect, direct], [], 100, [delegate])([child, ca], 100)).status, 'good')
   indirect.material.info.revoked[0].issuerNames = [ca.material.info.subjectNameId]
   assert.equal((await createOfficeRevocationCheck(subtle, [indirect, direct], [], 100, [delegate])([child, ca], 100)).status, 'revoked')
+})
+
+test('OCSP good requires the matched issuer digests and signed interval, and authenticated revocation still takes priority', async () => {
+  const key = await signingKey(), wrongKey = await signingKey()
+  const issuer = await certificate(key, { subject: 'Fixture CA', serial: '02', ca: true, crlSigningAllowed: true })
+  const child = await certificate(wrongKey, { subject: 'Fixture signer', serial: '04' })
+  issuer.material.info.ocspIdentity = { issuerNames: [], publicKeys: ['a'.repeat(40)] }
+  child.material.info.ocspIdentity = { issuerNames: ['b'.repeat(40)], publicKeys: [] }
+  const valid = await ocspResponse(key, issuer, child)
+  const tampered = await ocspResponse(wrongKey, issuer, child)
+  const wrongIssuer = await ocspResponse(key, issuer, child, { issuerKeyHash: 'c'.repeat(40) })
+  const noExpiry = await ocspResponse(key, issuer, child, { nextUpdate: null })
+  for (const response of [tampered, wrongIssuer, noExpiry]) {
+    assert.equal(await createOfficeOcspCheck(subtle, [response], [], 100)(child, issuer, 100), 'unknown')
+  }
+  assert.equal(await createOfficeOcspCheck(subtle, [valid], [], 120)(child, issuer, 120), 'unknown')
+  assert.equal(await createOfficeOcspCheck(subtle, [valid], [], 75)(child, issuer, 75), 'unknown')
+  const ocsp = createOfficeOcspCheck(subtle, [valid], [], 100)
+  assert.equal((await createOfficeRevocationCheck(subtle, [], [], 100, [], ocsp)([child, issuer], 100)).status, 'good')
+  const revoked = await revocationList(key, 'Fixture CA', { entriesScanned: 1,
+    revoked: [{ serialNumber: '04', revokedAt: 85, invalidityDate: null, reason: 1, issuerNames: [] }] })
+  assert.equal((await createOfficeRevocationCheck(subtle, [revoked], [], 100, [], ocsp)([child, issuer], 100)).status, 'revoked')
+})
+
+test('a delegated OCSP responder must be issued directly by the same CA and carry the OCSP purpose', async () => {
+  const issuerKey = await signingKey(), delegateKey = await signingKey()
+  const issuer = await certificate(issuerKey, { subject: 'Fixture CA', serial: '02', ca: true })
+  const child = await certificate(delegateKey, { subject: 'Fixture signer', serial: '04' })
+  const responder = await certificate(delegateKey, { subject: 'Fixture OCSP responder', serial: '05' })
+  issuer.material.info.ocspIdentity = { issuerNames: [], publicKeys: ['a'.repeat(40)] }
+  child.material.info.ocspIdentity = { issuerNames: ['b'.repeat(40)], publicKeys: [] }
+  const issuerName = new TextEncoder().encode(issuer.material.info.subject)
+  const certificateData = Uint8Array.of(48, 3, 2, 1, 9)
+  const signature = new Uint8Array(await subtle.sign(rsa, issuerKey.privateKey, certificateData))
+  const { bytes, spans: [, name, signedCertificate, certificateSignature] } = pack(responder.bytes, issuerName, certificateData, signature)
+  responder.bytes = bytes
+  Object.assign(responder.material, { issuerName: name, signedCertificate, certificateSignature })
+  Object.assign(responder.material.info, { ocspSigningAllowed: true, verificationAlgorithm: algorithm })
+  responder.material.info.extensions.ocspNoCheck = true
+  const response = await ocspResponse(delegateKey, responder, child, { status: 'revoked', revokedAt: 60, revocationReason: 1 })
+  assert.equal(await createOfficeOcspCheck(subtle, [response], [responder], 100)(child, issuer, 100), 'unknown')
+  responder.material.info.extensions.extendedKeyUsage = ['1.3.6.1.5.5.7.3.9']
+  assert.equal(await createOfficeOcspCheck(subtle, [response], [responder], 100)(child, issuer, 100), 'revoked')
+  responder.material.info.extensions.ocspNoCheck = false
+  assert.equal(await createOfficeOcspCheck(subtle, [response], [responder], 100)(child, issuer, 100), 'unknown')
+})
+
+test('online OCSP uses the supplied signal, DER media types and the streamed response budget', async () => {
+  const controller = new AbortController()
+  const query = Uint8Array.of(48, 3, 2, 1, 1)
+  const payload = Uint8Array.of(48, 3, 10, 1, 0)
+  const reply = await requestOfficeOcsp('https://ocsp.example.test', query, 8, controller.signal, async (url, options) => {
+    assert.equal(url, 'https://ocsp.example.test/')
+    assert.equal(options.signal, controller.signal)
+    assert.equal(options.body, query)
+    assert.equal(options.headers['Content-Type'], 'application/ocsp-request')
+    assert.equal(options.headers.Accept, 'application/ocsp-response')
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.redirect, 'error')
+    return new Response(payload, { headers: { 'Content-Type': 'application/ocsp-response' } })
+  })
+  assert.deepEqual(reply.bytes, payload)
+  await assert.rejects(() => requestOfficeOcsp('https://ocsp.example.test', query, 3, controller.signal,
+    async () => new Response(payload)), error => error.code === 'SIGNATURE_OCSP_BUDGET')
+  controller.abort()
+  await assert.rejects(() => requestOfficeOcsp('https://ocsp.example.test', query, 8, controller.signal,
+    async () => assert.fail('an already cancelled task must not send a query')), { name: 'AbortError' })
+})
+
+test('online OCSP fills missing certificate evidence without replacing authenticated offline evidence', async () => {
+  const key = await signingKey()
+  const issuer = await certificate(key, { subject: 'Fixture CA', serial: '02', ca: true, crlSigningAllowed: true })
+  const child = await certificate(key, { subject: 'Fixture signer', serial: '04' })
+  const known = await revocationList(key, 'Fixture CA')
+  let queried = 0
+  const online = async () => { queried++; return 'good' }
+  assert.equal((await createOfficeRevocationCheck(subtle, [known], [], 100, [], undefined, online)([child, issuer], 100)).status, 'good')
+  assert.equal(queried, 0)
+  assert.equal((await createOfficeRevocationCheck(subtle, [], [], 100, [], undefined, online)([child, issuer], 100)).status, 'good')
+  assert.equal(queried, 1)
 })
 
 test('the TSA transport sends only the DER query and rejects an oversize or non-TSP reply', async () => {

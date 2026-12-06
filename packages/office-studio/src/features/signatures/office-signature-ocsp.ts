@@ -48,6 +48,15 @@ function freshAt(row: OfficeOcspCertificateStatus, producedAt: number, time: num
 /** Trust RFC 6960 material only for the exact child/issuer pair of a validated path. */
 export function createOfficeOcspCheck(crypto: SubtleCrypto, responses: readonly LocatedOcspResponse[],
   supportCertificates: readonly LocatedOfficeCertificate[], checkedAt: number, checkResponder?: OfficeRevocationCheck): OfficeCertificateRevocationCheck {
+  const bySerial = new Map<string, Array<{ response: LocatedOcspResponse; row: OfficeOcspCertificateStatus }>>()
+  for (const response of responses) {
+    if (response.material.info.producedAt > checkedAt) continue
+    for (const row of response.material.info.statuses) {
+      const entries = bySerial.get(row.serialNumber)
+      if (entries) entries.push({ response, row })
+      else bySerial.set(row.serialNumber, [{ response, row }])
+    }
+  }
   const cache = new WeakMap<LocatedOcspResponse, Map<string, Promise<boolean>>>()
   const certify = (response: LocatedOcspResponse, issuer: LocatedOfficeCertificate): Promise<boolean> => {
     const fingerprint = issuer.material.info.fingerprintSha256
@@ -80,21 +89,18 @@ export function createOfficeOcspCheck(crypto: SubtleCrypto, responses: readonly 
   }
   return async (child, issuer, asOf) => {
     let latest: { update: number; produced: number; status: 'good' | 'unknown' } | undefined
-    for (const response of responses) {
+    for (const { response, row } of bySerial.get(officeCertificateSerialKey(child.material.info.serialNumber)) ?? []) {
       const info = response.material.info
-      if (info.producedAt > checkedAt) continue
-      for (const row of info.statuses) {
-        if (!matchesCertificate(row, child, issuer)) continue
-        const historical = freshAt(row, info.producedAt, asOf)
-        const confirmsEarlierRevocation = row.status === 'revoked' && row.revokedAt! <= asOf
-          && (historical || freshAt(row, info.producedAt, checkedAt))
-        if (!(historical || confirmsEarlierRevocation) || !await certify(response, issuer)) continue
-        if (confirmsEarlierRevocation) return 'revoked'
-        if (row.status === 'revoked') continue
-        if (!latest || row.thisUpdate > latest.update || row.thisUpdate === latest.update
-          && (info.producedAt > latest.produced || info.producedAt === latest.produced && row.status === 'unknown')) {
-          latest = { update: row.thisUpdate, produced: info.producedAt, status: row.status }
-        }
+      if (!matchesCertificate(row, child, issuer)) continue
+      const historical = freshAt(row, info.producedAt, asOf)
+      const confirmsEarlierRevocation = row.status === 'revoked' && row.revokedAt !== null && row.revokedAt <= asOf
+        && (historical || freshAt(row, info.producedAt, checkedAt))
+      if (!(historical || confirmsEarlierRevocation) || !await certify(response, issuer)) continue
+      if (confirmsEarlierRevocation) return 'revoked'
+      if (row.status === 'revoked') continue
+      if (!latest || row.thisUpdate > latest.update || row.thisUpdate === latest.update
+        && (info.producedAt > latest.produced || info.producedAt === latest.produced && row.status === 'unknown')) {
+        latest = { update: row.thisUpdate, produced: info.producedAt, status: row.status }
       }
     }
     return latest?.status ?? 'unknown'

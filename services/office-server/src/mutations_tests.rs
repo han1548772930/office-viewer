@@ -26,6 +26,28 @@ fn converge(base:&Value,local:&[Mutation],remote:&[Mutation])->Value {
 }
 
 #[test]
+fn overlapping_shape_geometry_and_legacy_ole_hash_edits_conflict() {
+    let shape = [key("sheets"), id("sheet"), key("shapes"), id("shape")];
+    let make_set = |fields: &[&str], value| Mutation::Set {
+        path: shape.iter().cloned().chain(fields.iter().map(|field| key(field))).collect(),
+        value,
+    };
+    let resize = make_set(&["geometry", "width"], json!(100));
+    let relocate = make_set(&["placement", "from", "row"], json!(12));
+    assert!(mutations::rebase(vec![resize.clone()], &[changeset(vec![relocate], "a")], ("z", "local")).is_err());
+
+    let color = make_set(&["style", "color"], json!("#0011FF"));
+    assert_eq!(mutations::rebase(vec![resize.clone()], &[changeset(vec![color], "z")], ("a", "local")).unwrap(), vec![resize]);
+
+    let ole = |offset, insert: &str| Mutation::Text {
+        path: shape.iter().cloned().chain([key("metadata"), key("officeOleAttachment"), key("attachmentId")]).collect(),
+        offset, delete: 1, insert: insert.into(),
+    };
+    assert!(mutations::rebase(vec![ole(0, "a")], &[changeset(vec![ole(5, "c")], "a")], ("z", "local")).is_err());
+    assert!(mutations::rebase(vec![ole(0, "a")], &[changeset(vec![ole(0, "a")], "a")], ("z", "local")).unwrap().is_empty());
+}
+
+#[test]
 fn reorder_preserves_concurrent_text_and_style() {
     let base=json!({"id":"doc","kind":"document","page":{},"blocks":[{"id":"a","text":"AB","style":{"bold":false}},{"id":"b","text":"B"}]});
     let path=vec![key("blocks")];

@@ -448,7 +448,11 @@ pub(super) fn collect(
         if revision.scope == RevisionScope::Text && revision.source_refs.len() == 1 {
             let reference = &revision.source_refs[0];
             by_owner
-                .entry((reference.part_name.as_str(), reference.story.as_str(), reference.node_id.as_str()))
+                .entry((
+                    reference.part_name.as_str(),
+                    reference.story.as_str(),
+                    reference.node_id.as_str(),
+                ))
                 .or_insert_with(Vec::new)
                 .push(revision);
         }
@@ -484,7 +488,11 @@ pub(super) fn collect(
             {
                 continue;
             }
-            let Some(candidates) = by_owner.get(&(address.part.as_str(), address.story.as_str(), address.node_id.as_str())) else {
+            let Some(candidates) = by_owner.get(&(
+                address.part.as_str(),
+                address.story.as_str(),
+                address.node_id.as_str(),
+            )) else {
                 continue;
             };
             let raw = document_format_sidecar::parse_xml(source)?;

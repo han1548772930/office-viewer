@@ -4,13 +4,15 @@
 use std::collections::BTreeSet;
 
 use crate::conditional_format_xml::Element;
-use crate::opc_signature::{self, XMLDSIG_NAMESPACE};
+use crate::opc_signature::{self, ArchiveReferences, XMLDSIG_NAMESPACE};
 use crate::opc_signature_certificate::{self, CertificateInfo, DigestAlgorithm};
 use crate::opc_signature_crl;
 use crate::opc_signature_ocsp;
 use crate::opc_signature_timestamp;
+use crate::opc_signature_xades_references::{self, ValidationReferences};
 use crate::opc_signature_xml::{self, CanonicalContext};
 use base64::prelude::{BASE64_STANDARD, Engine};
+use serde::Serialize;
 
 const XADES_NAMESPACES: &[&str] = &[
     "http://uri.etsi.org/01903/v1.1.1#",
@@ -19,6 +21,7 @@ const XADES_NAMESPACES: &[&str] = &[
     "http://uri.etsi.org/01903/v1.4.1#",
 ];
 const XADES: &str = "http://uri.etsi.org/01903/v1.3.2#";
+const XADES_141: &str = "http://uri.etsi.org/01903/v1.4.1#";
 const PROPERTIES_ID: &str = "idSignedProperties";
 const OBJECT_ID: &str = "idXAdESObject";
 pub(crate) const PROPERTIES_TYPE: &str = "http://uri.etsi.org/01903#SignedProperties";
@@ -159,16 +162,37 @@ pub(crate) fn canonical_signature_value(root: &Element) -> Result<Vec<u8>, Strin
 pub struct EncapsulatedTimestamp {
     pub token: Vec<u8>,
     pub signed_xml: Vec<u8>,
+    pub kind: TimestampKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum TimestampKind {
+    Signature,
+    SignatureAndReferences,
+    References,
+    Archive,
+}
+
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct ValidationValues {
+    pub certificates: Vec<CertificateInfo>,
+    pub revocation_lists: Vec<Vec<u8>>,
+    pub ocsp_responses: Vec<Vec<u8>>,
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct XadesEvidence {
     pub timestamps: Vec<EncapsulatedTimestamp>,
-    pub certificates: Vec<CertificateInfo>,
-    pub revocation_lists: Vec<Vec<u8>>,
-    pub ocsp_responses: Vec<Vec<u8>>,
+    pub validation_timestamps: Vec<EncapsulatedTimestamp>,
+    pub validation_timestamp_problems: Vec<String>,
+    pub validation_references: ValidationReferences,
+    pub values: ValidationValues,
+    pub tsa_values: ValidationValues,
     pub timestamp_problems: Vec<String>,
-    pub revocation_problems: Vec<String>,
 }
 
 fn children<'node>(
@@ -253,7 +277,12 @@ pub(crate) fn signer_indexes(
     Ok(indexes)
 }
 
-pub(crate) fn read(root: &Element, signature_value: &Element, maximum: usize) -> XadesEvidence {
+pub(crate) fn read(
+    root: &Element,
+    signature_value: &Element,
+    maximum: usize,
+    archive: Option<&ArchiveReferences<'_>>,
+) -> XadesEvidence {
     let mut result = XadesEvidence::default();
     let Some(id) = root.attribute_ns("", "Id").filter(|id| !id.is_empty()) else {
         return result;
@@ -276,6 +305,29 @@ pub(crate) fn read(root: &Element, signature_value: &Element, maximum: usize) ->
                             &mut available,
                             &mut result,
                         );
+                        read_values(signatures, namespace, &mut available, &mut result.values);
+                        read_timestamp_values(signatures, namespace, &mut available, &mut result.tsa_values);
+                        result.validation_references.read(signatures, namespace);
+                        let context = CanonicalContext::default()
+                            .descend(root)
+                            .and_then(|context| context.descend(object))
+                            .and_then(|context| context.descend(properties))
+                            .and_then(|context| context.descend(unsigned))
+                            .and_then(|context| context.descend(signatures));
+                        match context {
+                            Ok(context) => read_validation_timestamps(
+                                root,
+                                signature_value,
+                                object,
+                                signatures,
+                                &context,
+                                namespace,
+                                &mut available,
+                                &mut result,
+                                archive,
+                            ),
+                            Err(error) => result.validation_timestamp_problems.push(error),
+                        }
                     }
                 }
             }
@@ -283,8 +335,12 @@ pub(crate) fn read(root: &Element, signature_value: &Element, maximum: usize) ->
     }
     result.timestamp_problems.sort();
     result.timestamp_problems.dedup();
-    result.revocation_problems.sort();
-    result.revocation_problems.dedup();
+    for values in [&mut result.values, &mut result.tsa_values] {
+        values.problems.sort();
+        values.problems.dedup();
+    }
+    result.validation_timestamp_problems.sort();
+    result.validation_timestamp_problems.dedup();
     result
 }
 
@@ -337,6 +393,7 @@ fn read_properties(
                     evidence.timestamps.push(EncapsulatedTimestamp {
                         token,
                         signed_xml: signed_xml.clone(),
+                        kind: TimestampKind::Signature,
                     });
                 }
                 _ => evidence
@@ -345,13 +402,41 @@ fn read_properties(
             }
         }
     }
-    for values in children(signatures, namespace, "RevocationValues") {
+}
+
+fn read_timestamp_values(signatures: &Element, namespace: &'static str, available: &mut usize, result: &mut ValidationValues) {
+    let is_stamp = |node: &Element| {
+        ["SignatureTimeStamp", "RefsOnlyTimeStamp", "SigAndRefsTimeStamp"].iter().any(|name| node.is(namespace, name))
+            || node.is(XADES_141, "ArchiveTimeStamp") || node.is(XADES_141, "ArchiveTimeStampV2")
+    };
+    for (index, node) in signatures.children.iter().enumerate() {
+        if !node.is(XADES_141, "TimeStampValidationData") { continue; }
+        let attached = if let Some(uri) = node.attribute_ns("", "URI") {
+            uri.strip_prefix('#').filter(|id| !id.is_empty()).is_some_and(|id| {
+                signatures.children.iter().any(|target| is_stamp(target) && target.attribute_ns("", "Id") == Some(id))
+            })
+        } else {
+            index.checked_sub(1).and_then(|previous| signatures.children.get(previous)).is_some_and(is_stamp)
+        };
+        if attached {
+            read_values(node, namespace, available, result);
+        }
+    }
+}
+
+fn read_values(
+    container: &Element,
+    namespace: &'static str,
+    available: &mut usize,
+    evidence: &mut ValidationValues,
+) {
+    for values in children(container, namespace, "RevocationValues") {
         for lists in children(values, namespace, "CRLValues") {
             for node in children(lists, namespace, "EncapsulatedCRLValue") {
                 if evidence
                     .revocation_lists
                     .len()
-                    .saturating_add(evidence.revocation_problems.len())
+                    .saturating_add(evidence.problems.len())
                     >= opc_signature_crl::CRL_COUNT_LIMIT
                 {
                     break;
@@ -363,7 +448,7 @@ fn read_properties(
                         evidence.revocation_lists.push(list);
                     }
                     _ => evidence
-                        .revocation_problems
+                        .problems
                         .push("SIGNATURE_INVALID_CRL: malformed XAdES CRL value".into()),
                 }
             }
@@ -379,12 +464,14 @@ fn read_properties(
                         *available -= response.len();
                         evidence.ocsp_responses.push(response);
                     }
-                    _ => evidence.revocation_problems.push("SIGNATURE_INVALID_OCSP: malformed XAdES OCSP value".into()),
+                    _ => evidence
+                        .problems
+                        .push("SIGNATURE_INVALID_OCSP: malformed XAdES OCSP value".into()),
                 }
             }
         }
     }
-    for values in children(signatures, namespace, "CertificateValues") {
+    for values in children(container, namespace, "CertificateValues") {
         for node in children(values, namespace, "EncapsulatedX509Certificate") {
             if evidence.certificates.len() >= 32 {
                 return;
@@ -397,7 +484,127 @@ fn read_properties(
                     *available = available.saturating_sub(certificate.der.len());
                     evidence.certificates.push(certificate);
                 }
-                Err(_) => evidence.revocation_problems.push("SIGNATURE_INVALID_CERTIFICATE: malformed XAdES certificate value".into()),
+                Err(_) => evidence.problems.push(
+                    "SIGNATURE_INVALID_CERTIFICATE: malformed XAdES certificate value".into(),
+                ),
+            }
+        }
+    }
+}
+
+fn read_validation_timestamps(
+    root: &Element,
+    signature_value: &Element,
+    qualifying_object: &Element,
+    signatures: &Element,
+    context: &CanonicalContext,
+    namespace: &'static str,
+    available: &mut usize,
+    evidence: &mut XadesEvidence,
+    archive: Option<&ArchiveReferences<'_>>,
+) {
+    for stamp in &signatures.children {
+        let kind = if stamp.is(namespace, "SigAndRefsTimeStamp") {
+            TimestampKind::SignatureAndReferences
+        } else if stamp.is(namespace, "RefsOnlyTimeStamp") {
+            TimestampKind::References
+        } else if stamp.is(XADES_141, "ArchiveTimeStamp")
+            || stamp.is(XADES_141, "ArchiveTimeStampV2")
+        {
+            TimestampKind::Archive
+        } else if stamp.is(namespace, "ArchiveTimeStamp") {
+            evidence
+                .validation_timestamp_problems
+                .push("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: legacy archive timestamp".into());
+            continue;
+        } else {
+            continue;
+        };
+        if evidence
+            .validation_timestamps
+            .len()
+            .saturating_add(evidence.validation_timestamp_problems.len())
+            >= opc_signature_timestamp::TIMESTAMP_COUNT_LIMIT
+        {
+            break;
+        }
+        let xml = if kind == TimestampKind::Archive {
+            Vec::new()
+        } else {
+            match opc_signature_xades_references::timestamp_xml(
+                root,
+                signature_value,
+                signatures,
+                context,
+                stamp,
+                namespace,
+                kind == TimestampKind::SignatureAndReferences,
+            ) {
+                Ok(xml) => xml,
+                Err(error) => {
+                    evidence.validation_timestamp_problems.push(error);
+                    continue;
+                }
+            }
+        };
+        let mut tokens = stamp
+            .children
+            .iter()
+            .filter(|node| {
+                node.is(namespace, "EncapsulatedTimeStamp")
+                    || kind == TimestampKind::Archive && node.is(XADES, "EncapsulatedTimeStamp")
+            })
+            .peekable();
+        if tokens.peek().is_none() {
+            evidence.validation_timestamp_problems.push(
+                "SIGNATURE_UNSUPPORTED_XADES_REFERENCE: timestamp lacks an embedded DER value"
+                    .into(),
+            );
+        }
+        for node in tokens {
+            if evidence
+                .validation_timestamps
+                .len()
+                .saturating_add(evidence.validation_timestamp_problems.len())
+                >= opc_signature_timestamp::TIMESTAMP_COUNT_LIMIT
+            {
+                break;
+            }
+            let usable = available
+                .saturating_sub(xml.len())
+                .min(opc_signature_timestamp::TIMESTAMP_BYTE_LIMIT);
+            match opc_signature::decode_base64(&node.text, usable) {
+                Ok(token) if !token.is_empty() => {
+                    let measured = if kind == TimestampKind::Archive {
+                        archive.ok_or("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: archive references unavailable".into())
+                            .and_then(|archive| opc_signature_xades_references::archive_digest(&token, root, signature_value,
+                                qualifying_object, signatures, context, stamp, archive))
+                    } else {
+                        Ok(xml.clone())
+                    };
+                    let signed_xml = match measured {
+                        Ok(bytes) if bytes.len().saturating_add(token.len()) <= *available => bytes,
+                        Ok(_) => {
+                            evidence.validation_timestamp_problems.push(
+                                "SIGNATURE_TIMESTAMP_BUDGET: archive digest exceeds budget".into(),
+                            );
+                            continue;
+                        }
+                        Err(error) => {
+                            evidence.validation_timestamp_problems.push(error);
+                            continue;
+                        }
+                    };
+                    *available -= token.len() + signed_xml.len();
+                    evidence.validation_timestamps.push(EncapsulatedTimestamp {
+                        token,
+                        signed_xml,
+                        kind,
+                    });
+                }
+                _ => evidence
+                    .validation_timestamp_problems
+                    .push("SIGNATURE_INVALID_XADES_REFERENCE: invalid timestamp value".into()),
             }
         }
     }
@@ -473,4 +680,137 @@ fn timestamp_xml(
         &inclusions,
         128 * 1024,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::prelude::{BASE64_STANDARD, Engine};
+
+    use crate::conditional_format_xml;
+    use crate::opc_signature;
+    use crate::opc_signature::XMLDSIG_NAMESPACE;
+    use crate::opc_signature_certificate::DigestAlgorithm;
+    use crate::opc_signature_certificate::parse_certificate;
+    use crate::opc_signature_xades_references::ValidationReferenceStatus;
+
+    #[test]
+    fn xades_retains_offline_certificates_and_ocsp_evidence_for_the_target_signature() {
+        let certificate =
+            BASE64_STANDARD.encode(include_bytes!("fixtures/office-signatures/tsa.der"));
+        let response = include_bytes!("fixtures/office-signatures/good.ocsp");
+        let ocsp = BASE64_STANDARD.encode(response);
+        let xml = format!(
+            r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="signed">
+<SignatureValue>YWJj</SignatureValue>
+<Object><QualifyingProperties xmlns="{}" Target="#signed"><UnsignedProperties><UnsignedSignatureProperties>
+<CertificateValues><EncapsulatedX509Certificate>{certificate}</EncapsulatedX509Certificate></CertificateValues>
+<RevocationValues><OCSPValues><EncapsulatedOCSPValue>{ocsp}</EncapsulatedOCSPValue></OCSPValues></RevocationValues>
+</UnsignedSignatureProperties></UnsignedProperties></QualifyingProperties></Object>
+</Signature>"##,
+            super::XADES,
+        );
+        let root = conditional_format_xml::parse(&xml).expect("fixture XML");
+        let signature = opc_signature::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")
+            .expect("fixture signature value");
+        let evidence = super::read(&root, signature, 1_000_000, None);
+        assert_eq!(evidence.values.certificates.len(), 1);
+        assert_eq!(evidence.values.ocsp_responses.len(), 1);
+        assert_eq!(evidence.values.ocsp_responses[0].as_slice(), response.as_slice());
+        assert!(
+            evidence.values.problems.is_empty(),
+            "valid embedded DER should not produce a diagnostic"
+        );
+
+        let wrong_target = conditional_format_xml::parse(&xml.replace("#signed", "#unrelated"))
+            .expect("different signature target XML");
+        let evidence = super::read(&wrong_target, signature, 1_000_000, None);
+        assert!(
+            evidence.values.certificates.is_empty() && evidence.values.ocsp_responses.is_empty(),
+            "unsigned evidence for another signature must not be attached"
+        );
+    }
+
+    #[test]
+    fn xades_reference_timestamps_cover_the_prescribed_sequence_and_exact_values() {
+        let certificate = include_bytes!("fixtures/office-signatures/tsa.der");
+        let ocsp = include_bytes!("fixtures/office-signatures/good.ocsp");
+        let certificate_digest =
+            BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(certificate));
+        let ocsp_digest = BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(ocsp));
+        let xml = format!(
+            r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="signed">
+<SignatureValue Id="value">YWJj</SignatureValue>
+<Object><x:QualifyingProperties xmlns:x="{}" Target="#signed"><x:UnsignedProperties><x:UnsignedSignatureProperties>
+<x:SignatureTimeStamp Id="prior"><x:EncapsulatedTimeStamp>Aw==</x:EncapsulatedTimeStamp></x:SignatureTimeStamp>
+<x:CompleteCertificateRefs Id="certs"><x:CertRefs><x:Cert><x:CertDigest>
+<DigestMethod Algorithm="{}"/><DigestValue>{certificate_digest}</DigestValue>
+</x:CertDigest></x:Cert></x:CertRefs></x:CompleteCertificateRefs>
+<x:CompleteRevocationRefs Id="revocation"><x:OCSPRefs><x:OCSPRef><x:DigestAlgAndValue>
+<DigestMethod Algorithm="{}"/><DigestValue>{ocsp_digest}</DigestValue>
+</x:DigestAlgAndValue></x:OCSPRef></x:OCSPRefs></x:CompleteRevocationRefs>
+<x:SigAndRefsTimeStamp><x:EncapsulatedTimeStamp>AQ==</x:EncapsulatedTimeStamp></x:SigAndRefsTimeStamp>
+<x:RefsOnlyTimeStamp><x:Include URI="#certs"/><x:Include URI="#revocation"/><x:EncapsulatedTimeStamp>Ag==</x:EncapsulatedTimeStamp></x:RefsOnlyTimeStamp>
+</x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></Object>
+</Signature>"##,
+            super::XADES,
+            opc_signature::SHA256_URI,
+            opc_signature::SHA256_URI,
+        );
+        let root = conditional_format_xml::parse(&xml).expect("timestamp fixture XML");
+        let value = opc_signature::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")
+            .expect("actual value");
+        let evidence = super::read(&root, value, 1_000_000, None);
+        assert_eq!(evidence.timestamps.len(), 1);
+        assert_eq!(evidence.validation_timestamps.len(), 2);
+        assert!(
+            evidence.validation_timestamp_problems.is_empty(),
+            "both timestamp shapes are supported"
+        );
+        let covered = std::str::from_utf8(&evidence.validation_timestamps[0].signed_xml)
+            .expect("canonical XML");
+        let offsets = [
+            "<SignatureValue ",
+            "<x:SignatureTimeStamp ",
+            "<x:CompleteCertificateRefs ",
+            "<x:CompleteRevocationRefs ",
+        ]
+        .map(|name| covered.find(name).expect("covered element exists"));
+        assert!(
+            offsets.windows(2).all(|pair| pair[0] < pair[1]),
+            "combined timestamp preserves the prescribed order"
+        );
+        let covered = std::str::from_utf8(&evidence.validation_timestamps[1].signed_xml)
+            .expect("canonical XML");
+        assert!(
+            !covered.contains("SignatureValue") && !covered.contains("SignatureTimeStamp"),
+            "refs-only timestamp covers the two reference elements"
+        );
+        let cert = parse_certificate(certificate).expect("public certificate fixture");
+        assert_eq!(
+            evidence.validation_references.status(
+                std::slice::from_ref(&cert),
+                &[],
+                &[ocsp.to_vec()]
+            ),
+            Some(ValidationReferenceStatus::Matched)
+        );
+        assert_eq!(
+            evidence
+                .validation_references
+                .status(&[cert], &[], &[vec![0]]),
+            Some(ValidationReferenceStatus::Unresolved),
+            "changed OCSP bytes cannot resolve a signed reference"
+        );
+
+        let wrong = xml.replace("URI=\"#revocation\"", "URI=\"#value\"");
+        let root = conditional_format_xml::parse(&wrong).expect("alternate reference fixture");
+        let value = opc_signature::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")
+            .expect("actual value");
+        let evidence = super::read(&root, value, 1_000_000, None);
+        assert_eq!(
+            evidence.validation_timestamps.len(),
+            1,
+            "a refs-only timestamp cannot cover a different node"
+        );
+    }
 }

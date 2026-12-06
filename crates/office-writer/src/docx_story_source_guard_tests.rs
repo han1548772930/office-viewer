@@ -347,6 +347,61 @@ fn nested_revision_header(empty: bool) -> Value {
 }
 
 #[test]
+fn rewriting_a_deleted_story_paragraph_audits_every_archived_child() {
+    let mut header = content(concat!(
+        r#"<w:p><w:pPr><w:rPr><w:del w:id="1" w:author="First" oouserid="native-first"/></w:rPr></w:pPr>"#,
+        r#"<w:del w:id="2" w:author="First" oouserid="native-first"><w:r><w:delText>A</w:delText></w:r>"#,
+        r#"<w:del w:id="3" w:author="Second" oouserid="native&amp;2"><w:r><w:delText>Old</w:delText></w:r></w:del>"#,
+        r#"<w:ins w:id="4" w:author="Third"><w:r><w:t>x</w:t></w:r></w:ins></w:del></w:p>"#,
+        r#"<w:p><w:r><w:t>Tail</w:t></w:r></w:p>"#,
+    ));
+    let reference = json!({"nodeId": "docx:sample/word/header1.xml/story/0", "partName": "word/header1.xml",
+        "story": "header", "offsetEncoding": "utf-16", "start": 0, "end": 0});
+    let evidence = |id, kind, scope, author, source_author, quote| {
+        json!({"blockId": "retired", "ownerRefs": [reference], "revision": {"sourceId": id, "kind": kind, "scope": scope,
+            "author": author, "sourceAuthorId": source_author, "text": quote, "sourceRefs": [reference]}})
+    };
+    header["blocks"] = json!([{"id": "tail", "type": "paragraph", "runs": [{"text": "Tail"}]}]);
+    header["metadata"]["officeStoryRevisionSource"] = json!({"version": 1, "partName": "word/header1.xml", "revisions": [
+        evidence("1", "deletion", "paragraph_mark", "First", Some("native-first"), None),
+        evidence("2", "deletion", "text", "First", Some("native-first"), Some("AOldx")),
+        evidence("3", "deletion", "text", "Second", Some("native&2"), Some("Old")),
+        evidence("4", "insertion", "text", "Third", None, Some("x")),
+    ]});
+    assert!(
+        validate(&header, "hdr").is_ok(),
+        "each child has an independent source proof"
+    );
+    for key in ["author", "sourceAuthorId", "text", "sourceRefs"] {
+        let mut changed = header.clone();
+        changed["metadata"]["officeStoryRevisionSource"]["revisions"][2]["revision"][key] =
+            json!("forged");
+        assert!(
+            validate(&changed, "hdr").is_err(),
+            "a forged {key} cannot replace original markup"
+        );
+    }
+    let model = model_with_header(header);
+    let (bytes, _) =
+        crate::export_docx_bytes(&model.to_string()).expect("accepted paragraph may be rewritten");
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("writer ZIP");
+    let mut xml = String::new();
+    archive
+        .by_name("word/header1.xml")
+        .expect("header")
+        .read_to_string(&mut xml)
+        .expect("header XML");
+    assert!(
+        !xml.contains("<w:del") && !xml.contains("<w:ins"),
+        "accepted archive markup is absent"
+    );
+    assert!(
+        xml.contains("Tail") && !xml.contains("Old"),
+        "the actual successor is retained"
+    );
+}
+
+#[test]
 fn accepting_a_native_outer_story_insertion_retains_only_pending_child_markup() {
     for empty in [false, true] {
         for pending in [true, false] {
@@ -385,6 +440,43 @@ fn accepting_a_native_outer_story_insertion_retains_only_pending_child_markup() 
             assert!(xml.contains("Tail"), "the paragraph successor survives");
         }
     }
+}
+
+#[test]
+fn story_row_revision_source_uses_the_table_path_and_cell_count() {
+    let mut header = content(concat!(
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Old</w:t></w:r></w:p></w:tc></w:tr>"#,
+        r#"<w:tr><w:trPr><w:ins w:id="7" w:author="Mira" oouserid="native&amp;7"/></w:trPr>"#,
+        r#"<w:tc><w:p><w:r><w:t>New</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    ));
+    let owner = json!({"nodeId":"docx:sample/word/header1.xml/story/0","partName":"word/header1.xml",
+        "story":"header","offsetEncoding":"utf-16"});
+    let mut row = owner.clone();
+    row["nodeId"] = json!("docx:sample/word/header1.xml/story/0/row/1/cell/0");
+    header["blocks"] = json!([{"id":"table","type":"table","runs":[],"metadata":{"sourceRefs":[owner],
+        "table":{"rows":[{"id":"old","cells":[{"id":"old-cell","blocks":[{"id":"old-p","type":"paragraph","runs":[{"text":"Old"}]}]}]},
+            {"id":"new","cells":[{"id":"new-cell","blocks":[{"id":"new-p","type":"paragraph","runs":[{"text":"New"}]}]}]}]}}}]);
+    header["metadata"]["officeStoryRevisionSource"] = json!({"version":1,"partName":"word/header1.xml","revisions":[
+        {"blockId":"table","sourceRow":1,"ownerRefs":[owner],"revision":{"kind":"insertion","scope":"table_row","sourceId":"7",
+            "author":"Mira","sourceAuthorId":"native&7","sourceRefs":[row]}}
+    ]});
+    assert!(
+        validate(&header, "hdr").is_ok(),
+        "source row proof matches the table and its one cell"
+    );
+    let mut altered = header.clone();
+    altered["metadata"]["officeStoryRevisionSource"]["revisions"][0]["sourceRow"] = json!(0);
+    assert!(
+        validate(&altered, "hdr").is_err(),
+        "a neighboring source row cannot claim this marker"
+    );
+    let mut altered = header.clone();
+    altered["metadata"]["officeStoryRevisionSource"]["revisions"][0]["revision"]["sourceAuthorId"] =
+        json!("forged");
+    assert!(
+        validate(&altered, "hdr").is_err(),
+        "a different author ID cannot claim this marker"
+    );
 }
 
 #[test]

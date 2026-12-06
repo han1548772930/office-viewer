@@ -9,7 +9,10 @@ import { FEmbedHostSurface } from '../src/domain/office-embed.ts'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedSheetDrawing } from '../src/domain/office-embedded-anchor.ts'
 import { readOfficeEmbedResource } from '../src/features/embedding/office-embed-model.ts'
 import { readOfficeOleResource } from '../src/features/attachments/office-ole-resource.ts'
-import { restoreOfficeOleNativeBytes } from '../src/features/attachments/office-ole-native.ts'
+import { OFFICE_OLE_XLSX_MIME, restoreOfficeOleNativeBytes } from '../src/features/attachments/office-ole-native.ts'
+import { OFFICE_OLE_COMMANDS } from '../src/features/attachments/office-ole-commands.ts'
+import { officeOleFor } from '../src/features/attachments/office-ole-runtime.ts'
+import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 import { readOfficeOleOccurrence } from '../src/domain/office-ole-attachment.ts'
 import { officeEmbedStoredAnchor } from '../src/features/embedding/office-embed-storage.ts'
 import { openLocalOfficeEmbedding } from '../src/features/embedding/office-embed-view.ts'
@@ -65,6 +68,72 @@ function parent(shapes = [shape()]) {
   return envelope('spreadsheet', { embeddedUnitId: 'native-parent', sheets: [{ name: 'Parent', cells: [], shapes }] })
 }
 const normalize = value => value.model === 'spreadsheet' ? normalizeWorkbook(value) : normalizeDocument(value)
+
+function editableOleWorkbook(id, data, contentType = OFFICE_OLE_XLSX_MIME, rawData = data) {
+  const native = source(null)
+  delete native.childEnvelope
+  native.program = 'Excel.Sheet.12'
+  native.package.relationships[0].target = '../embeddings/workbook.xlsx'
+  native.package.parts[0] = { partName: '/xl/embeddings/workbook.xlsx', contentType,
+    dataBase64: Buffer.from(rawData).toString('base64'), relationships: [] }
+  native.attachment = { name: 'data.xlsx', mimeType: OFFICE_OLE_XLSX_MIME, size: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'), dataBase64: Buffer.from(data).toString('base64') }
+  return shape(id, native)
+}
+
+test('an editable XLSX attachment replaces its actual OPC bytes once and preserves siblings and host undo', async t => {
+  const before = new Uint8Array([80, 75, 3, 4, 1]), after = new Uint8Array([80, 75, 3, 4, 2])
+  const workbook = normalizeWorkbook(parent([editableOleWorkbook('carrier-a', before), editableOleWorkbook('carrier-b', before)]))
+  const studio = new OfficeStudio({ workbook, ole: { convertOffice: async (_file, options) => {
+    const model = createBlankWorkbook()
+    return { kind: 'workbook', model: { ...model, id: options.unitId } }
+  } }, writerFactory: () => ({
+    async exportModel(_kind, model, options) {
+      assert.equal(model.sheets[0].name, 'Edited child')
+      return { bytes: after, warnings: [], context: createWasmTaskControl('export', crypto.randomUUID(), model.id, options.modelRevision, options.budget),
+        metrics: { elapsedMs: 0, boundary: { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0, rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 },
+          transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 0, outputBytes: 0, structuredResultMessages: 0 } } }
+    },
+    dispose() {},
+  }) })
+  t.onTestFinished(() => studio.dispose())
+  const unitId = studio.activeWorkbookId, target = { unitId, carrierId: 'carrier-a' }, runtime = officeOleFor(studio)
+  const current = () => studio.getWorkbookModel(unitId)
+  const nativeBytes = () => {
+    const portable = cloneModel(current())
+    restoreOfficeOleNativeBytes(portable, readOfficeOleResource(portable))
+    return portable.sheets[0].shapes.map(item => item.metadata[OFFICE_NATIVE_EMBED_SOURCE].package.parts[0].dataBase64)
+  }
+  const originalBytes = Buffer.from(before).toString('base64'), savedBytes = Buffer.from(after).toString('base64')
+  assert.equal(runtime.capabilities(target).editWorkbook, true)
+  await studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, target)
+  const editor = runtime.previewState.value
+  assert.equal(editor.kind, 'edit-workbook')
+  editor.studio.commitWorkbook(editor.unitId, 'Edit child', draft => { draft.sheets[0].name = 'Edited child' })
+  assert.deepEqual(nativeBytes(), [originalBytes, originalBytes])
+  assert.equal(await studio.executeCommand(OFFICE_OLE_COMMANDS.saveWorkbook, target), true)
+  assert.deepEqual(nativeBytes(), [savedBytes, originalBytes])
+  assert.equal(runtime.previewState.value, undefined)
+  studio.undo('workbook', unitId)
+  assert.deepEqual(nativeBytes(), [originalBytes, originalBytes])
+  studio.redo('workbook', unitId)
+  assert.deepEqual(nativeBytes(), [savedBytes, originalBytes])
+})
+
+test('embedded XLSX editing checks the original OLE envelope and current host edit permission', async t => {
+  const payload = new Uint8Array([80, 75, 3, 4, 1]), broken = new Uint8Array([0, 1, 2, 3])
+  const workbook = normalizeWorkbook(parent([editableOleWorkbook('wrapped', payload, 'application/vnd.openxmlformats-officedocument.oleObject', broken),
+    editableOleWorkbook('direct', payload)]))
+  const studio = new OfficeStudio({ workbook })
+  t.onTestFinished(() => studio.dispose())
+  const unitId = studio.activeWorkbookId, runtime = officeOleFor(studio)
+  assert.equal(runtime.capabilities({ unitId, carrierId: 'wrapped' }).editWorkbook, true)
+  await assert.rejects(studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, { unitId, carrierId: 'wrapped' }), error => error.code === 'OLE_INVALID_BYTES')
+  const context = studio.createWorkbenchContext(unitId, { readOnly: true })
+  t.onTestFinished(() => context.dispose())
+  assert.equal(officeOleFor(context).capabilities({ unitId, carrierId: 'direct' }).editWorkbook, false)
+  await assert.rejects(context.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, { unitId, carrierId: 'direct' }), error => error.code === 'OLE_READONLY')
+})
 
 function assertNativePackageRetained(model, carrier, expectedPackage) {
   const source = carrier.metadata[OFFICE_NATIVE_EMBED_SOURCE], resource = readOfficeOleResource(model)

@@ -5,7 +5,7 @@ import type { OfficeCertificateMaterial, OfficeCertificateVerificationAlgorithm,
   OfficeOcspResponseMaterial, OfficeSignatureReport, OfficeSignatureVerification, OfficeTimestampMaterial } from './office-signature-types.ts'
 import { OFFICE_CRL_ALL_REASONS, OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT,
   OFFICE_OCSP_CERT_ID_HASHES, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT,
-  OFFICE_TIMESTAMP_BYTE_LIMIT, OFFICE_TIMESTAMP_COUNT_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
+  OFFICE_TIMESTAMP_BYTE_LIMIT, OFFICE_TIMESTAMP_COUNT_LIMIT, OFFICE_TIMESTAMP_INPUT_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
 
 const names = ['RSASSA-PKCS1-v1_5', 'RSA-PSS', 'ECDSA'], hashes = ['SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512']
 const strings = (value: unknown, count = 65536): value is string[] => Array.isArray(value) && value.length <= count
@@ -60,6 +60,7 @@ export const isOfficeSignatureReport = (value: unknown): value is OfficeSignatur
   && typeof value.partName === 'string' && value.partName.length <= 4096 && typeof value.signatureId === 'string' && value.signatureId.length <= 4096
   && nullableString(value.signingTime) && nullableString(value.purpose) && (value.signatureAlgorithm === null || isOfficeSignatureAlgorithm(value.signatureAlgorithm))
   && typeof value.integrityValid === 'boolean' && typeof value.coverageComplete === 'boolean'
+  && (value.validationReferences == null || ['matched', 'unresolved', 'invalid', 'unsupported'].includes(String(value.validationReferences)))
   && strings(value.unsignedParts) && strings(value.unsignedRelationships) && strings(value.errors)
   && Array.isArray(value.references) && value.references.length <= 65536 && value.references.every(reference => isWasmRecord(reference)
     && typeof reference.uri === 'string' && reference.uri.length <= 8192 && ['signedInfo', 'manifest'].includes(String(reference.scope))
@@ -72,6 +73,11 @@ export const isOfficeSignatureVerification = (value: unknown): value is OfficeSi
   && (value.timestampTrust === 'trusted' ? typeof value.trustedTimestamp === 'string' && Number.isFinite(Date.parse(value.trustedTimestamp))
     && typeof value.timestampAuthority === 'string' && value.timestampAuthority.length <= 8192
     : value.trustedTimestamp === undefined && value.timestampAuthority === undefined)
+  && (value.validationTimestamps === undefined || Array.isArray(value.validationTimestamps) && value.validationTimestamps.length <= OFFICE_TIMESTAMP_COUNT_LIMIT
+    && value.validationTimestamps.every(stamp => isWasmRecord(stamp) && validationTimestampKind(stamp.kind)
+      && ['trusted', 'untrusted', 'invalid', 'unsupported'].includes(String(stamp.trust)) && strings(stamp.errors, 128)
+      && (stamp.trust === 'trusted' ? typeof stamp.time === 'string' && Number.isFinite(Date.parse(stamp.time)) && typeof stamp.authority === 'string'
+        : stamp.time === undefined && stamp.authority === undefined)))
   && ['notChecked', 'good', 'revoked', 'unknown'].includes(String(value.revocation)) && nullableCount(value.signerCertificateIndex)
   && Array.isArray(value.certificates) && value.certificates.length <= 32 && value.certificates.every(isOfficeSignatureCertificate)
   && (value.signerCertificateIndex === null || value.signerCertificateIndex < value.certificates.length)
@@ -87,6 +93,7 @@ function materialSpan(value: unknown, length: number, max = length): value is Of
 function ocspSpans(value: unknown, length: number): boolean {
   return Array.isArray(value) && value.length <= OFFICE_OCSP_COUNT_LIMIT && value.every(range => materialSpan(range, length, OFFICE_OCSP_RESPONSE_LIMIT))
 }
+const validationTimestampKind = (value: unknown) => value === 'signatureAndReferences' || value === 'references' || value === 'archive'
 function ecdsaSpans(value: unknown, length: number): boolean {
   return Array.isArray(value) && value.length <= 3 && value.every(item => isWasmRecord(item)
     && [32, 48, 66].includes(item.coordinateBytes as number) && span(item.bytes, length) && item.bytes.byteLength === Number(item.coordinateBytes) * 2)
@@ -108,7 +115,18 @@ function material(value: unknown, length: number): value is OfficeSignatureMater
     && (value.timestampProblems === undefined || strings(value.timestampProblems, OFFICE_TIMESTAMP_COUNT_LIMIT))
     && (value.timestamps === undefined || Array.isArray(value.timestamps) && value.timestamps.length <= OFFICE_TIMESTAMP_COUNT_LIMIT
       && value.timestamps.every(item => isWasmRecord(item) && materialSpan(item.token, length, OFFICE_TIMESTAMP_BYTE_LIMIT)
-        && materialSpan(item.signedXml, length, 128 * 1024)))
+        && (item.kind === undefined || item.kind === 'signature') && materialSpan(item.signedXml, length, 128 * 1024)))
+    && (value.validationTimestampProblems === undefined || strings(value.validationTimestampProblems, OFFICE_TIMESTAMP_COUNT_LIMIT))
+    && (value.timestampValidationValues == null || isWasmRecord(value.timestampValidationValues)
+      && Array.isArray(value.timestampValidationValues.certificates) && value.timestampValidationValues.certificates.length <= 32
+      && value.timestampValidationValues.certificates.every(range => materialSpan(range, length, 256 * 1024))
+      && Array.isArray(value.timestampValidationValues.revocationLists) && value.timestampValidationValues.revocationLists.length <= OFFICE_CRL_COUNT_LIMIT
+      && value.timestampValidationValues.revocationLists.every(range => materialSpan(range, length, OFFICE_CRL_FILE_LIMIT))
+      && ocspSpans(value.timestampValidationValues.ocspResponses, length) && strings(value.timestampValidationValues.problems, 64))
+    && (value.validationTimestamps === undefined || Array.isArray(value.validationTimestamps) && value.validationTimestamps.length <= OFFICE_TIMESTAMP_COUNT_LIMIT
+      && value.validationTimestamps.every(item => isWasmRecord(item) && materialSpan(item.token, length, OFFICE_TIMESTAMP_BYTE_LIMIT)
+        && validationTimestampKind(item.kind) && materialSpan(item.signedXml, length, OFFICE_TIMESTAMP_INPUT_LIMIT)
+        && (item.kind !== 'archive' || [20, 28, 32, 48, 64].includes(item.signedXml.byteLength))))
 }
 function base(value: unknown, context: WasmTaskControl, bytes: Uint8Array): value is Record<string, unknown> {
   return isWasmRecord(value) && matchesWasmTaskControl(value.context, context) && value.byteLength === bytes.byteLength
@@ -168,7 +186,7 @@ type TimestampEvidence = { timestamp: OfficeTimestampMaterial; problem: null } |
 function timestampMaterial(value: unknown, length: number): value is OfficeTimestampMaterial {
   return isWasmRecord(value) && isUnsignedCount(value.generatedAtMs) && value.generatedAtMs <= 253402300799999 && isCertificateAlgorithm(value.algorithm)
     && materialSpan(value.signedAttributes, length) && materialSpan(value.signatureValue, length, 16 * 1024)
-    && ecdsaSpans(value.ecdsaSignatures, length) && Array.isArray(value.certificates) && value.certificates.length <= 32
+    && ecdsaSpans(value.ecdsaSignatures, length) && Array.isArray(value.certificates) && value.certificates.length <= 64
     && value.certificates.every(item => certificate(item, length)) && isUnsignedCount(value.signerIndex) && value.signerIndex < value.certificates.length
     && Array.isArray(value.revocationLists) && value.revocationLists.length <= OFFICE_CRL_COUNT_LIMIT
     && value.revocationLists.every(range => materialSpan(range, length, OFFICE_CRL_FILE_LIMIT))
@@ -190,6 +208,7 @@ function ocspMaterial(value: unknown, length: number): value is OfficeOcspRespon
     || !value.certificates.every(item => certificate(item, length))) return false
   const info = value.info, producedAt = info.producedAt
   return isUnsignedCount(producedAt) && (info.algorithm === null || isCertificateAlgorithm(info.algorithm))
+    && (info.nonce === null || hex(info.nonce, 256))
     && (info.responderNameId === null ? exactHex(info.responderKeyHash, 40) : nameId(info.responderNameId) && info.responderKeyHash === null)
     && Array.isArray(info.statuses) && info.statuses.length > 0 && info.statuses.length <= 1024
     && info.statuses.every(row => {
@@ -210,6 +229,13 @@ export function signatureOcspMetadata(value: unknown, context: WasmTaskControl, 
     throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', 'OCSP 回执的来源或材料范围无效。')
   }
   return value as unknown as OfficeSignatureEvidenceMetadata & OcspEvidence
+}
+export function signatureOcspQueryMetadata(value: unknown, context: WasmTaskControl, bytes: Uint8Array): OfficeSignatureEvidenceMetadata {
+  if (!base(value, context, bytes) || value.ocspQuery !== true || value.problem !== null
+    || value.revocationList !== null || value.timestamp !== null || value.ocspResponse !== null || bytes.length === 0 || bytes.length > 1024) {
+    throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', 'OCSP 请求的来源或字节范围无效。')
+  }
+  return value as unknown as OfficeSignatureEvidenceMetadata
 }
 export function signatureMaterialBytes(buffer: Uint8Array, range: OfficeSignatureByteSpan): Uint8Array<ArrayBuffer> {
   if (!(buffer.buffer instanceof ArrayBuffer) || !span(range, buffer.byteLength)) {

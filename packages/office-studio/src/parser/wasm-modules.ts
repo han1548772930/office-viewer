@@ -50,7 +50,9 @@ export interface WriterWasmModule {
   inspect_signature_certificates(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
   inspect_signature_crl(bytes: Uint8Array, context: WasmTaskControl, serials: readonly string[]): Promise<SignatureWasmInspection>
   inspect_signature_ocsp(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
-  inspect_signature_timestamp(token: Uint8Array, signedXml: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  create_signature_ocsp_query(context: WasmTaskControl, query: { issuerNameHash: string; issuerKeyHash: string; serialNumber: string; nonce: string }): SignatureWasmInspection
+  inspect_signature_timestamp(token: Uint8Array, signedXml: Uint8Array, context: WasmTaskControl, prehashed?: boolean,
+    certificates?: readonly Uint8Array[]): Promise<SignatureWasmInspection>
   decode_signature_private_key(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPrivateKey>
   decode_signature_pkcs12(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPkcs12>
   prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
@@ -70,7 +72,7 @@ export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
     && typeof value.create_pdf_writer_utf8 === 'function'
     && typeof value.inspect_package_signatures === 'function' && typeof value.inspect_signature_certificates === 'function'
     && typeof value.inspect_signature_crl === 'function' && typeof value.inspect_signature_timestamp === 'function'
-    && typeof value.inspect_signature_ocsp === 'function'
+    && typeof value.inspect_signature_ocsp === 'function' && typeof value.create_signature_ocsp_query === 'function'
     && typeof value.prepare_package_signature === 'function' && typeof value.remove_package_signatures === 'function'
     && typeof value.decode_signature_private_key === 'function'
     && typeof value.decode_signature_pkcs12 === 'function'

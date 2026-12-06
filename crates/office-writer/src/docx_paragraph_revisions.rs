@@ -93,7 +93,9 @@ impl ParagraphRevision {
             .ok_or_else(|| invalid("only a removed paragraph can own archived inline revisions"))?;
         let id = paragraph_block_id(block)?;
         if self.children.iter().any(|change| change.block_id != id) {
-            return Err(invalid("archived inline revision belongs to another paragraph"));
+            return Err(invalid(
+                "archived inline revision belongs to another paragraph",
+            ));
         }
         Ok(mem::take(&mut self.children))
     }
@@ -415,7 +417,11 @@ impl Mark {
                 format!(r#" w:date="{}""#, xml_attribute(value))
             });
         let source_author = source_author_attribute(self.source_author_id.as_deref());
-        let xml = if self.kind == Kind::Deletion { deleted_content } else { xml };
+        let xml = if self.kind == Kind::Deletion {
+            deleted_content
+        } else {
+            xml
+        };
         Ok(format!(
             r#"<w:{tag} w:id="{}" w:author="{}"{date}{source_author}>{xml}</w:{tag}>"#,
             self.id + 1,

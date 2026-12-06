@@ -5,6 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::conditional_format_xml::{self as xml, Element};
 use crate::office_embed;
@@ -12,6 +13,69 @@ use crate::office_embed;
 pub const METADATA_KEY: &str = "officeOleAttachment";
 pub const BOOKMARK_PREFIX: &str = "office_ole_v1_";
 const MAX_OCCURRENCE_BYTES: usize = 32 * 1024;
+pub const MAX_NATIVE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+pub fn native_payload_sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub struct NativeRecord<'a> {
+    pub bytes: &'a [u8],
+    pub name: String,
+    pub payload_offset: usize,
+    pub record_end: usize,
+}
+
+/// Ole10Native prefixes the embedded file with three ANSI strings and the file
+/// size. Leave the raw header and any suffix available to the native writer.
+pub fn native_record(bytes: &[u8]) -> Result<NativeRecord<'_>, String> {
+    fn read<'a>(bytes: &'a [u8], position: &mut usize, length: usize) -> Result<&'a [u8], String> {
+        let end = position.checked_add(length).ok_or("Ole10Native size overflow")?;
+        let field = bytes.get(*position..end).ok_or("Truncated Ole10Native record")?;
+        *position = end;
+        Ok(field)
+    }
+    fn length(bytes: &[u8], position: &mut usize) -> Result<usize, String> {
+        Ok(u32::from_le_bytes(read(bytes, position, 4)?.try_into().expect("four bytes")) as usize)
+    }
+    fn string(bytes: &[u8], position: &mut usize) -> Result<String, String> {
+        let remaining = bytes.get(*position..).ok_or("Invalid Ole10Native string boundary")?;
+        let end = remaining.iter().take(4097).position(|byte| *byte == 0)
+            .ok_or("Ole10Native strings must terminate within 4096 bytes")?;
+        let raw = &read(bytes, position, end + 1)?[..end];
+        if let Ok(value) = std::str::from_utf8(raw) {
+            return Ok(value.into());
+        }
+        const WINDOWS_1252: [char; 32] = [
+            '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
+            '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
+            '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
+            '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+        ];
+        Ok(raw.iter().map(|byte| match byte {
+            0x80..=0x9f => WINDOWS_1252[usize::from(*byte - 0x80)],
+            _ => char::from(*byte),
+        }).collect())
+    }
+    let mut position = 0;
+    let record_end = length(bytes, &mut position)?.checked_add(4).ok_or("Ole10Native size overflow")?;
+    let record = bytes.get(..record_end).ok_or("Ole10Native size exceeds the containing stream")?;
+    if read(record, &mut position, 2)? != [2, 0] {
+        return Err("Unsupported Ole10Native flags".into());
+    }
+    let label = string(record, &mut position)?;
+    let file = string(record, &mut position)?;
+    read(record, &mut position, 4)?;
+    string(record, &mut position)?;
+    let size = length(record, &mut position)?;
+    if size == 0 || size > MAX_NATIVE_PAYLOAD_BYTES {
+        return Err("Ole10Native payload exceeds the child byte budget".into());
+    }
+    let payload_offset = position;
+    let payload = read(record, &mut position, size)?;
+    let name = file.rsplit(['/', '\\']).find(|item| !item.is_empty()).unwrap_or(&label).to_owned();
+    Ok(NativeRecord { bytes: payload, name, payload_offset, record_end })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

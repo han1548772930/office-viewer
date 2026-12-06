@@ -56,6 +56,7 @@ mod opc_signature_crl_scope;
 pub mod opc_signature_ocsp;
 pub mod opc_signature_timestamp;
 mod opc_signature_xades;
+mod opc_signature_xades_references;
 #[cfg(test)]
 mod opc_certificate_extensions_tests;
 pub mod opc_signature_certificate;

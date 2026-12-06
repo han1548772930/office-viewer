@@ -6,6 +6,42 @@ import { originalSyncPath, readSyncValue, relocateSyncPath, syncAuthorId, syncMo
 
 const key = (value: string): SyncPathSegment => ({ kind: 'key', value })
 const identity = (value: string): SyncPathSegment => ({ kind: 'id', value })
+const drawingCollections = new Set(['shapes', 'images', 'charts', 'slicers', 'timelines'])
+const drawingPlacementFields = new Set(['geometry', 'placement', 'frame', 'officeShapeTransform', 'anchor', 'endAnchor', 'transform'])
+const oleSources = new Set(['officeNativeEmbeddedSource', 'officeOleAttachment'])
+
+function drawingOwnerLength(path: SyncPath): number {
+  const start = path[0]?.kind === 'key' && path[0].value === 'sheets' && path[1]?.kind === 'id' ? 2 : 0
+  const collection = path[start], member = path[start + 1]
+  if (collection?.kind !== 'key') return 0
+  if (drawingCollections.has(collection.value) && member?.kind === 'id') return start + 2
+  return collection.value === 'drawingState' && member?.kind === 'key' && member.value === 'groups'
+    && path[start + 2]?.kind === 'id' ? start + 3 : 0
+}
+
+function opaqueSyncString(path: SyncPath): boolean {
+  if (path.some(part => part.kind === 'key' && (oleSources.has(part.value) || part.value === 'officeOleAttachments'))) return true
+  const owner = drawingOwnerLength(path), field = path[owner], leaf = path.at(-1)
+  return !!owner && field?.kind === 'key' && !['name', 'description', 'text'].includes(field.value)
+    && !(field.value === 'shapeData' && leaf?.kind === 'key' && leaf.value === 'text')
+}
+
+function attachmentOwnerLength(path: SyncPath): number {
+  return path.findIndex((part, index) => {
+    if (part.kind !== 'key' || path[index - 1]?.kind !== 'key' || path[index - 1]?.value !== 'metadata') return false
+    const field = path[index + 1]
+    return part.value === 'officeNativeEmbeddedSource' && (!field || field.kind === 'key' && ['packageFileIds', 'legacyPackageFileIds', 'package'].includes(field.value))
+      || part.value === 'officeOleAttachment' && (!field || field.kind === 'key' && field.value === 'attachmentId')
+  })
+}
+
+function overlappingDrawingEdits(left: SyncPath, right: SyncPath): boolean {
+  const length = drawingOwnerLength(left), a = left[length], b = right[length]
+  if (length && a?.kind === 'key' && b?.kind === 'key' && drawingPlacementFields.has(a.value) && drawingPlacementFields.has(b.value)
+    && length === drawingOwnerLength(right) && prefix(left.slice(0, length), right)) return true
+  const attachment = attachmentOwnerLength(left)
+  return attachment > 0 && attachment === attachmentOwnerLength(right) && prefix(left.slice(0, attachment), right)
+}
 export function syncEquivalent(left: unknown, right: unknown): boolean {
   if (left === right) return true
   if (Array.isArray(left) || Array.isArray(right)) return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => syncEquivalent(item, right[index]))
@@ -116,7 +152,7 @@ export function diffSyncModels(before: SyncRecord, after: SyncRecord, maxMutatio
   const push = (mutation: SyncMutation) => { if (changes.length >= maxMutations) throw new OfficeServerError('RESOURCE_LIMIT', '同步差异超过变更预算。'); changes.push(mutation) }
   function visit(a: SyncValue, b: SyncValue, path: SyncPath): void {
     if (syncEquivalent(a, b)) return
-    if (typeof a === 'string' && typeof b === 'string') { push(textMutation(a, b, path)); return }
+    if (typeof a === 'string' && typeof b === 'string' && !opaqueSyncString(path)) { push(textMutation(a, b, path)); return }
     if (Array.isArray(a) && Array.isArray(b)) {
       const ids = (items: SyncValue[]): string[] | undefined => {
         const result = items.map(item => item && typeof item === 'object' && !Array.isArray(item) && typeof item.id === 'string' ? item.id : undefined)
@@ -231,8 +267,10 @@ export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: r
     const remoteText = locatedRemote.filter(item => item.kind === 'text' && samePath(item.path, path))
     if (!remoteText.length) continue
     if ([...transformed, ...locatedRemote].some(item => item.kind !== 'text' && item.kind !== 'move' && (prefix(item.path, path) || prefix(path, item.path)))) fail('同一事务含相交的文本和结构修改，需要明确合并。')
-    const localText = transformed.filter(item => item.kind === 'text' && samePath(sourcePath(item.path), path)).map(item => ({ ...item, path })),
-      replacement = transformSyncTextMutations(localText, remoteText, later(localIdentity, remoteIdentity))
+    const localText = transformed.filter(item => item.kind === 'text' && samePath(sourcePath(item.path), path)).map(item => ({ ...item, path }))
+    const opaque = opaqueSyncString(path)
+    if (opaque && !syncEquivalent(localText, remoteText)) fail('并发绘图或附件属性需要明确合并。')
+    const replacement = opaque ? [] : transformSyncTextMutations(localText, remoteText, later(localIdentity, remoteIdentity))
     if (!replacement) fail('同步文字事务不能按共同源版本组合。')
     let inserted = false
     transformed = transformed.flatMap(item => {
@@ -248,6 +286,10 @@ export function rebaseSyncMutations(incoming: readonly SyncMutation[], remote: r
       const structure = transformSyncStructure(mutation, other, later(localIdentity, remoteIdentity))
       if (structure) { next.push(...structure); continue }
       const a = mutation.path, b = other.path
+      if (overlappingDrawingEdits(a, b) || samePath(a, b) && opaqueSyncString(a)) {
+        if (syncEquivalent(mutation, other)) continue
+        fail('并发绘图或附件属性需要明确合并。')
+      }
       if (!prefix(a, b) && !prefix(b, a)) { next.push(mutation); continue }
       if (mutation.kind === 'text' && other.kind === 'text' && samePath(sourcePath(a), b)) { next.push(mutation); continue }
       if (samePath(a, b) && mutation.kind === 'insert' && other.kind === 'insert'

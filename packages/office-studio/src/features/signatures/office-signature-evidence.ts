@@ -14,7 +14,7 @@ export interface RevocationEvidence {
   retainedBytes: number
 }
 export interface LocatedOfficeTimestamp { material: OfficeTimestampMaterial; bytes: Uint8Array }
-export interface EvidenceWorkBudget { remainingBytes: number }
+export interface EvidenceWorkBudget { remainingBytes: number; cachedBytes: number }
 export interface OcspEvidence {
   responses: LocatedOcspResponse[]
   problems: string[]
@@ -32,7 +32,7 @@ export async function readRevocationEvidence(writer: LoadedWasmModule<WriterWasm
   account: (metadata: OfficeSignatureEvidenceMetadata) => void, workBudget: EvidenceWorkBudget): Promise<RevocationEvidence> {
   const result: RevocationEvidence = { lists: [], problems: [], retainedBytes: 0 }
   for (const input of inputs) {
-    const maxWorkingBytes = context.budget.maxWorkingBytes - retained - result.retainedBytes
+    const maxWorkingBytes = context.budget.maxWorkingBytes - retained - workBudget.cachedBytes - result.retainedBytes
     if (maxWorkingBytes < input.byteLength * 2 || input.byteLength > context.budget.maxInputBytes || !claimEvidenceBytes(workBudget, input.byteLength)) {
       result.problems.push('SIGNATURE_CRL_BUDGET: 证书吊销列表超过工作内存预算。')
       continue
@@ -56,14 +56,14 @@ export async function readRevocationEvidence(writer: LoadedWasmModule<WriterWasm
 
 export async function readTimestampEvidence(writer: LoadedWasmModule<WriterWasmModule>, token: Uint8Array, signedXml: Uint8Array,
   context: WasmTaskControl, retained: number, account: (metadata: OfficeSignatureEvidenceMetadata) => void,
-  workBudget: EvidenceWorkBudget): Promise<LocatedOfficeTimestamp | string> {
-  const inputBytes = token.byteLength + signedXml.byteLength
-  const maxWorkingBytes = context.budget.maxWorkingBytes - retained
+  workBudget: EvidenceWorkBudget, prehashed = false, certificates: readonly Uint8Array[] = []): Promise<LocatedOfficeTimestamp | string> {
+  const inputBytes = token.byteLength + signedXml.byteLength + certificates.reduce((total, certificate) => total + certificate.byteLength, 0)
+  const maxWorkingBytes = context.budget.maxWorkingBytes - retained - workBudget.cachedBytes
   if (maxWorkingBytes < inputBytes * 2 || inputBytes > context.budget.maxInputBytes || !claimEvidenceBytes(workBudget, inputBytes)) {
     return 'SIGNATURE_TIMESTAMP_BUDGET: 时间戳超过工作内存预算。'
   }
   const stampContext = { ...context, budget: { ...context.budget, maxWorkingBytes } }
-  const owner = await writer.module.inspect_signature_timestamp(token, signedXml, stampContext)
+  const owner = await writer.module.inspect_signature_timestamp(token, signedXml, stampContext, prehashed, certificates)
   if (!isSignatureWasmInspection(owner)) throw new OfficeSignatureError('WASM_API_MISSING', '时间戳结果缺少所有权接口。')
   try {
     const bytes = owner.copy_material()
@@ -79,7 +79,7 @@ export async function readOcspEvidence(writer: LoadedWasmModule<WriterWasmModule
   workBudget: EvidenceWorkBudget): Promise<OcspEvidence> {
   const result: OcspEvidence = { responses: [], problems: [], retainedBytes: 0 }
   for (const input of inputs) {
-    const maxWorkingBytes = context.budget.maxWorkingBytes - retained - result.retainedBytes
+    const maxWorkingBytes = context.budget.maxWorkingBytes - retained - workBudget.cachedBytes - result.retainedBytes
     if (maxWorkingBytes < input.byteLength * 2 || input.byteLength > context.budget.maxInputBytes || !claimEvidenceBytes(workBudget, input.byteLength)) {
       result.problems.push('SIGNATURE_OCSP_BUDGET: OCSP 回执超过工作内存预算。')
       continue

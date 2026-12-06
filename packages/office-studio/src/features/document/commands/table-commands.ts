@@ -7,6 +7,7 @@ import {
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
 import { assertDocumentTableMutation, prepareDocumentTableMutation, type DocumentTableMutationTarget } from './table-mutations'
 import type { DocumentTableCommand } from './table-command-types'
+import { documentNeedsRevisionBoundaryJournal, noteDocumentRevisionTableRowInsertions } from '../model/document-revisions'
 
 export type { DocumentTableCommand } from './table-command-types'
 
@@ -69,6 +70,12 @@ export function documentTableCommandState(model: DocumentModel, selection: Docum
 export function executeDocumentTableCommand(model: DocumentModel, selection: DocumentSelection, command: DocumentTableCommand, permissionContext?: DocumentPermissionContext): DocumentSelection {
   const target = resolveDocumentTableCommandTarget(model, selection, command)
   const plan = prepareDocumentTableMutation(model, selection, command, target, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
+  if (plan.changed && command.id === 'doc.command.table-insert-row' && documentNeedsRevisionBoundaryJournal(model)) {
+    const source = findDocumentBlock(model, target.blockId), destination = findDocumentBlock(plan.model, target.blockId)
+    const previous = new Set((source ? tableForBlock(source)?.rows ?? [] : []).map(row => row.id))
+    const rows = destination ? tableForBlock(destination)?.rows ?? [] : []
+    noteDocumentRevisionTableRowInsertions(model, target.blockId, rows.filter(row => !previous.has(row.id)).map(row => row.id))
+  }
   if (plan.changed) Object.assign(model, plan.model)
   return plan.selection
 }

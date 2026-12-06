@@ -29,6 +29,37 @@ function permutations(items) {
   return items.flatMap((item, at) => permutations(items.filter((_, index) => index !== at)).map(rest => [item, ...rest]))
 }
 
+test('concurrent geometry and opaque drawing changes require explicit conflict recovery', () => {
+  const shape = { id: 'shape-1', geometry: { width: 10, matrix: { e: 0 } },
+    style: { color: '#123456' }, text: { content: 'middle' } }
+  const base = { id: 'book', kind: 'workbook', sheets: [{ id: 'sheet', shapes: [shape] }] }
+  const change = next => sync.diffSyncModels(base, { ...base, sheets: [{ ...base.sheets[0], shapes: [{ ...shape, ...next }] }] })
+  const moved = change({ geometry: { ...shape.geometry, matrix: { e: 12 } } })
+  const resized = change({ geometry: { ...shape.geometry, width: 20 } })
+  assert.throws(() => converge(base, moved, resized), error => error.code === 'REVISION_CONFLICT')
+  const color = change({ style: { color: '#920456' } })
+  assert.equal(color[0].kind, 'set')
+  const oldColorChange = { kind: 'text', path: color[0].path, offset: 4, delete: 1, insert: '8' }
+  assert.throws(() => converge(base, color, [oldColorChange]), error => error.code === 'REVISION_CONFLICT')
+  const left = change({ text: { content: 'left middle' } }), right = change({ text: { content: 'middle right' } })
+  assert.equal(converge(base, left, right).sheets[0].shapes[0].text.content, 'left middle right')
+  const together = converge(base, moved, color).sheets[0].shapes[0]
+  assert.equal(together.geometry.matrix.e, 12)
+  assert.equal(together.style.color, '#920456')
+})
+
+test('concurrent native package references and legacy attachment hash deltas cannot synthesize an attachment', () => {
+  const owner = [k('blocks'), id('paragraph'), k('runs'), id('run'), k('metadata')]
+  const hash = [...owner, k('officeOleAttachment'), k('attachmentId')]
+  const native = [...owner, k('officeNativeEmbeddedSource'), k('packageFileIds'), k('word/embeddings/workbook.xlsx')]
+  const changes = [{ kind: 'set', path: hash, value: 'a'.repeat(64) }]
+  const remote = [{ kind: 'set', path: native, value: 'b'.repeat(64) }]
+  assert.throws(() => sync.rebaseSyncMutations(changes, remote, identity('a'), identity('z')), error => error.code === 'REVISION_CONFLICT')
+  const legacy = (offset, insert) => ({ kind: 'text', path: hash, offset, delete: 1, insert })
+  assert.throws(() => sync.rebaseSyncMutations([legacy(2, 'c')], [legacy(5, 'd')], identity('a'), identity('z')),
+    error => error.code === 'REVISION_CONFLICT')
+})
+
 test('stable author order diff applies without replacing fields and converges for all three-author reorder pairs', () => {
   const base = document(['a', 'b', 'c'].map(value => ({ id: value, text: value, style: { bold: false } })))
   const versions = permutations(base.blocks).map(blocks => ({ ...base, blocks }))

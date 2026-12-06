@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 
 use quick_xml::Reader;
+use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use serde_json::Value;
 use serde_json::json;
@@ -14,21 +15,34 @@ fn is_mark(node: &Element) -> bool {
     matches!(node.qualified_name.as_str(), "w:ins" | "w:del")
 }
 
-fn supported_change(node: &Element, xml: &str) -> bool {
+fn change_source_author(node: &Element, xml: &str) -> Option<Option<String>> {
     let mut reader = Reader::from_str(&xml[node.start..node.end]);
     let Ok(Event::Start(tag) | Event::Empty(tag)) = reader.read_event() else {
-        return false;
+        return None;
     };
-    tag.attributes().all(|attribute| {
-        attribute.is_ok_and(|attribute| {
-            let key = attribute.key.as_ref().as_bytes();
-            matches!(key, b"w:id" | b"w:author" | b"w:date" | b"oouserid" | b"xmlns")
-                || key.starts_with(b"xmlns:")
-        })
-    }) && node
-        .attribute("oouserid")
-        .is_none_or(|id| !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control))
-        && node.text.trim().is_empty()
+    let mut author_id = None;
+    for attribute in tag.attributes() {
+        let attribute = attribute.ok()?;
+        match attribute.key.as_ref().as_bytes() {
+            b"oouserid" => {
+                let id = attribute
+                    .normalized_value_with(
+                        XmlVersion::Implicit1_0,
+                        1,
+                        quick_xml::escape::resolve_xml_entity,
+                    )
+                    .ok()?;
+                if id.trim().is_empty() || id.len() > 1024 || id.chars().any(char::is_control) {
+                    return None;
+                }
+                author_id = Some(id.into_owned());
+            }
+            b"w:id" | b"w:author" | b"w:date" | b"xmlns" => {}
+            key if key.starts_with(b"xmlns:") => {}
+            _ => return None,
+        }
+    }
+    node.text.trim().is_empty().then_some(author_id)
 }
 
 /// Duke gives the revisions their owner and checked UTF-16 coordinates. Check
@@ -42,9 +56,10 @@ pub(super) fn evidence(
 ) -> Option<Value> {
     let mut marks = mark.children.iter().filter(|child| is_mark(child));
     let change = marks.next()?;
-    if marks.next().is_some() || !change.children.is_empty() || !supported_change(change, xml) {
+    if marks.next().is_some() || !change.children.is_empty() {
         return None;
     }
+    let source_author = change_source_author(change, xml)?;
     let tag = change.qualified_name.as_str();
     let mark_id = change.attribute("id")?;
     let body = root
@@ -55,7 +70,7 @@ pub(super) fn evidence(
     if body.len() == 1 && body[0].qualified_name == tag {
         let wrapper = body[0];
         let archived = tag == "w:del";
-        if !supported_change(wrapper, xml) || wrapper.attribute("oouserid") != change.attribute("oouserid") {
+        if change_source_author(wrapper, xml)? != source_author {
             return None;
         }
         let scope = super::scope(wrapper, namespaces);
@@ -89,9 +104,10 @@ pub(super) fn evidence(
             // ONLYOFFICE x2t 17bd0351, Logic/Annotations.cpp CIns/CDel, reads
             // child CIns/CDel with their own authors. Duke counts every
             // hidden run in its text quote and reports its live offset as zero.
-            if !is_mark(child) || !supported_change(child, xml) {
+            if !is_mark(child) {
                 return None;
             }
+            let child_author = change_source_author(child, xml)?;
             let id = child.attribute("id")?;
             if !ids.insert(id) {
                 return None;
@@ -124,7 +140,7 @@ pub(super) fn evidence(
             let mut proof = json!({"sourceId": id, "kind": if deleted { "deletion" } else { "insertion" },
                 "author": child.attribute("author"), "date": child.attribute("date"), "text": text,
                 "start": offset, "end": end, "runs": content,
-                "sourceAuthorId": child.attribute("oouserid")});
+                "sourceAuthorId": child_author});
             if archived {
                 proof["quotedStart"] = json!(quoted);
                 quoted += units;
@@ -139,7 +155,7 @@ pub(super) fn evidence(
             return None;
         }
         let mut proof = json!({"markSourceId": mark_id, "textSourceId": text_id, "runs": runs,
-            "sourceAuthorId": change.attribute("oouserid")});
+            "sourceAuthorId": source_author});
         if !nested.is_empty() {
             proof["nested"] = json!(nested);
         }
@@ -148,7 +164,7 @@ pub(super) fn evidence(
         .iter()
         .all(|run| run_text(run, "w:t", false).is_some_and(|text| text.is_empty()))
     {
-        Some(json!({"markSourceId": mark_id, "sourceAuthorId": change.attribute("oouserid")}))
+        Some(json!({"markSourceId": mark_id, "sourceAuthorId": source_author}))
     } else {
         None
     }
@@ -186,7 +202,10 @@ fn run_text(run: &Element, text_tag: &str, allow_hidden_insert: bool) -> Option<
                 }
             }
             tag if (tag == text_tag || allow_hidden_insert && tag == "w:delText")
-                && child.children.is_empty() => text.push_str(&child.text),
+                && child.children.is_empty() =>
+            {
+                text.push_str(&child.text)
+            }
             "w:tab" if child.children.is_empty() => text.push('\t'),
             "w:br" if child.children.is_empty() && child.attributes.is_empty() => text.push('\n'),
             "w:noBreakHyphen" if child.children.is_empty() => text.push('\u{2011}'),
@@ -291,7 +310,9 @@ mod tests {
         .expect("one supported archived revision layer");
         let runs = value["runs"].as_array().expect("quoted runs");
         assert_eq!(
-            runs.iter().map(|run| run["text"].as_str().expect("run text")).collect::<String>(),
+            runs.iter()
+                .map(|run| run["text"].as_str().expect("run text"))
+                .collect::<String>(),
             "A\u{1f642}OldxC"
         );
         let children = value["nested"].as_array().expect("independent changes");

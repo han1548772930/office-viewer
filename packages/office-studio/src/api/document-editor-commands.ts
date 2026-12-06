@@ -26,6 +26,7 @@ import { assertDocumentTextCaseRequest } from '../features/document/services/doc
 import { applyDocumentProtectedFormTextInput } from '../features/document/services/document-protected-form-input'
 import { effectiveNativeDocumentProtectionMode } from '../features/document/model/document-review-protection'
 import { assertDocumentFontSizeDirection } from '../features/document/model/document-font-size'
+import { inheritDocumentRevisionTracking, transferDocumentRevisionTextEdits } from '../features/document/model/document-revisions'
 
 export interface DocumentEditorCommandRequest {
   unitId: string
@@ -309,6 +310,7 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
     || request.command.id === 'docs.command.update-hyper-link' && request.command.label === hyperlink?.label
     || !model.contentControls?.length && request.command.activeContentControlId === undefined) {
     const before = cloneModel(model), candidate = cloneModel(model)
+    inheritDocumentRevisionTracking(model, candidate)
     const next = applyDocumentEditorCommandMutation(candidate, request, permissionContext)
     const publicStructureEdit = request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.remove-paragraph'
       || request.command.id === 'doc.command.delete-public-range' || request.command.id === 'doc.command.insert-public-rule' || request.command.id === 'doc.command.replace-public-range'
@@ -328,9 +330,11 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
       ...(publicStructureEdit ? permissionTargetsForChangedBlocks(before, candidate) : []), ...documentShapeMutationPermissionTargets(before, candidate),
     ])
     Object.assign(model, candidate)
+    transferDocumentRevisionTextEdits(candidate, model)
     return bindings?.selection ?? next
   }
   const before = cloneModel(model), candidate = cloneModel(model)
+  inheritDocumentRevisionTracking(model, candidate)
   const scoped = request.command.host ? documentModelForBlockHost(candidate, request.command.host, true) : candidate
   const source = resolveDocumentEditorSelection(scoped, hyperlink?.selection ?? request.selection)
   const tableCommand = tableTextInputCommand(request.command, source)
@@ -350,11 +354,15 @@ export function applyDocumentEditorCommand(model: DocumentModel, request: Docume
   prepareDocumentChartResourceEdit(before, candidate)
   assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', [...permissionTargetsForChangedBlocks(model, candidate), ...documentShapeMutationPermissionTargets(before, candidate)])
   Object.assign(model, candidate)
+  transferDocumentRevisionTextEdits(candidate, model)
   return bindings.selection ?? nextSelection
 }
 
 function applyDocumentEditorCommandMutation(model: DocumentModel, request: DocumentEditorCommandRequest, permissionContext: DocumentPermissionContext): DocumentSelection {
-  const host = request.command.host, scoped = host ? documentModelForBlockHost(cloneModel(model), host, true) : model
+  const host = request.command.host
+  const isolated = host ? cloneModel(model) : model
+  inheritDocumentRevisionTracking(model, isolated)
+  const scoped = host ? documentModelForBlockHost(isolated, host, true) : model
   const selection = (request.command.id === 'doc.command.insert-paragraph' || request.command.id === 'doc.command.insert-public-rule' || request.command.id === 'doc.command.replace-public-range') && !scoped.blocks.length
     ? cloneDocumentSelection(request.selection) : resolveDocumentEditorSelection(scoped, request.selection)
   let codeSelection: DocumentSelection | undefined
@@ -369,6 +377,7 @@ function applyDocumentEditorCommandMutation(model: DocumentModel, request: Docum
     applyDocumentBlockHostModel(candidate, host, scoped)
     assertDocumentPermission(model.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForChangedBlocks(model, candidate))
     Object.assign(model, candidate)
+    transferDocumentRevisionTextEdits(candidate, model)
   }
   const nextSelection = codeSelection ?? executeDocumentCommand(model, selection, request.command, permissionContext)
   model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)

@@ -74,7 +74,8 @@ function inspectLists(candidates: ApplicableCrl[], serial: string, issuerNameId:
 }
 
 export function createOfficeRevocationCheck(crypto: SubtleCrypto, lists: readonly LocatedRevocationList[], errors: readonly string[] = [],
-  checkedAt?: number, supportCertificates: readonly LocatedOfficeCertificate[] = [], ocsp?: OfficeCertificateRevocationCheck): OfficeRevocationCheck {
+  checkedAt?: number, supportCertificates: readonly LocatedOfficeCertificate[] = [], ocsp?: OfficeCertificateRevocationCheck,
+  onlineOcsp?: OfficeCertificateRevocationCheck): OfficeRevocationCheck {
   const cache = new WeakMap<LocatedOfficeCertificate, Map<LocatedRevocationList, Promise<boolean>>>()
   const authenticate = (list: LocatedRevocationList, issuer: LocatedOfficeCertificate): Promise<boolean> => {
     const known = cache.get(issuer) ?? new Map<LocatedRevocationList, Promise<boolean>>()
@@ -135,8 +136,10 @@ export function createOfficeRevocationCheck(crypto: SubtleCrypto, lists: readonl
       const history = inspectLists(atSigning, serial, issuerNameId, asOf)
       // Current evidence can reveal earlier compromise, even when a current
       // list cannot prove historical coverage for an expired certificate.
-      const response = await ocsp?.(child, issuer, asOf)
-      if (history.revoked || inspectLists(current, serial, issuerNameId, asOf).revoked || response === 'revoked') {
+      const crlRevoked = history.revoked || inspectLists(current, serial, issuerNameId, asOf).revoked
+      let response = crlRevoked ? 'revoked' : await ocsp?.(child, issuer, asOf)
+      if (!history.covered && (!response || response === 'unknown')) response = await onlineOcsp?.(child, issuer, asOf)
+      if (response === 'revoked') {
         return { status: 'revoked', errors: [`SIGNATURE_CERTIFICATE_REVOKED: ${child.material.info.subject} (${child.material.info.serialNumber})`] }
       }
       if (history.covered || response === 'good') covered++

@@ -61,7 +61,9 @@ import { readOfficeEmbeddedSheetDrawing, readOfficeEmbeddedSheetTab } from '../f
 import OfficeEmbeddedSheetTab from '../features/collaboration/views/OfficeEmbeddedSheetTab.vue'
 import SpreadsheetEmbeddingOverlay from './spreadsheet/SpreadsheetEmbeddingOverlay.vue'
 import OfficeOleSheetOverlay from '../features/attachments/OfficeOleSheetOverlay.vue'
+import { OFFICE_OLE_COMMANDS } from '../features/attachments/office-ole-commands'
 import { readOfficeOleResource } from '../features/attachments/office-ole-resource'
+import { officeOleFor } from '../features/attachments/office-ole-runtime'
 import { officeEmbedHasInnerBoundary } from '../features/embedding/office-embed-client-point'
 import { sheetEmbeddingSceneWithContentHeights } from '../features/sheet-workbench/sheet-embedding-layout'
 import type { ApiSheetSelection } from '../api/events.ts'
@@ -774,6 +776,18 @@ const openEmbeddingShapeId = ref<string>()
 function openDrawingEmbedding(shapeId: string): void {
   if (!workbenchActive.value || !props.studio || !readOfficeEmbeddedSheetDrawing(activeSheet.value?.shapes?.find(shape => shape.id === shapeId)?.metadata)) return
   openEmbeddingShapeId.value = shapeId
+}
+function canEditOleWorkbook(shapeId: string): boolean {
+  const studio = props.studio, unitId = workbook.value.id
+  return !!(workbenchActive.value && studio && unitId && officeOleFor(studio).capabilities({ unitId, carrierId: shapeId }).editWorkbook)
+}
+function openOleWorkbook(shapeId: string): void {
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || !unitId || !canEditOleWorkbook(shapeId)) return
+  void studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, { unitId, carrierId: shapeId }).catch(error => {
+    if (!(error instanceof DOMException && error.name === 'AbortError'))
+      emit('notify', { type: 'error', message: error instanceof Error ? error.message : '嵌入工作簿打开失败。' })
+  })
 }
 function closeDrawingEmbedding(): void {
   openEmbeddingShapeId.value = undefined
@@ -5363,7 +5377,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @viewport-origin="sheetViewportOrigin = $event" @zoom="setActiveSheetZoom"
       @viewport-headers="sheetViewportHeaderSize = $event" @chart-page-fit="applyChartPageFit"
-      @open-embedding="openDrawingEmbedding"
+      :can-edit-ole-workbook="canEditOleWorkbook" @open-ole-workbook="openOleWorkbook" @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"

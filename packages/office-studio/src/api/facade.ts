@@ -92,6 +92,7 @@ export type { IExchangeDocImportOption, IExchangeOleExportOption, ISnapshotBlock
 import { FEmbed, createOfficeEmbed, type OfficeCreateEmbedParams, type OfficeEmbedTarget, type FUnitFacade } from './office-embeds'
 import { FEmbedHostSurface, UniverInstanceType, EmbedError, EmbedErrorCode, type FUnitRef } from '../domain/office-embed'
 import { OFFICE_EMBED_COMMANDS, officeEmbedDescriptor } from '../features/embedding/office-embed-commands'
+import { OFFICE_OLE_COMMANDS } from '../features/attachments/office-ole-commands'
 import { readOfficeEmbedResource } from '../features/embedding/office-embed-model'
 import { captureOfficeEmbedSnapshot, officeEmbedRuntimeFor, type OfficeLoadUnitOptions } from '../features/embedding/office-embed-runtime'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT } from '../domain/model'
@@ -450,6 +451,12 @@ export type DocumentContentControlPatch = ContentControlPatch
  * Public root facade for the headless OfficeStudio runtime.
  */
 export class FOffice {
+  openEmbeddedWorkbook(unitId: string, carrierId: string): Promise<boolean> {
+    return this.studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, { unitId, carrierId })
+  }
+  saveEmbeddedWorkbook(unitId: string, carrierId: string): Promise<boolean> {
+    return this.studio.executeCommand(OFFICE_OLE_COMMANDS.saveWorkbook, { unitId, carrierId })
+  }
   createExternalAccess(unitId: string, create: import('../features/collaboration/office-external-access').OfficeExternalAccessCreate): Promise<import('../features/collaboration/office-external-access').OfficeExternalAccess | false> {
     return this.studio.executeCommand('office.operation.create-external-access', { unitId, create })
   }

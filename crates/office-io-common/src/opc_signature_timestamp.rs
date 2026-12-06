@@ -21,6 +21,7 @@ pub const TIMESTAMP_BYTE_LIMIT: usize = 512 * 1024;
 pub const TIMESTAMP_COUNT_LIMIT: usize = 8;
 pub const TIMESTAMP_RESPONSE_LIMIT: usize = TIMESTAMP_BYTE_LIMIT + 8 * 1024;
 pub const TIMESTAMP_NONCE_BYTES: usize = 16;
+pub const TIMESTAMP_INPUT_LIMIT: usize = 1024 * 1024;
 const CMS_SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 const TST_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.1.4");
 const CONTENT_TYPE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.3");
@@ -222,21 +223,14 @@ struct TimestampInfo<'data> {
 
 fn tst_info<'data>(
     content: &'data [u8],
-    signature_xml: &[u8],
+    valid_imprint: impl FnOnce(DigestAlgorithm, &[u8]) -> bool,
 ) -> Result<TimestampInfo<'data>, String> {
     let mut input = reader(
         AnyRef::from_der(content).map_err(|_| invalid())?,
         Tag::Sequence,
     )?;
-    if decode::<u32>(&mut input)? != 1 {
-        return Err(unsupported("TSTInfo version"));
-    }
-    let _: ObjectIdentifier = decode(&mut input)?;
-    let mut imprint = reader(decode(&mut input)?, Tag::Sequence)?;
-    let (algorithm, _) = digest(decode(&mut imprint)?)?;
-    let value: OctetStringRef<'_> = decode(&mut imprint)?;
-    imprint.finish(()).map_err(|_| invalid())?;
-    if value.as_bytes() != algorithm.digest(signature_xml) {
+    let (algorithm, declared) = message_imprint(&mut input)?;
+    if !valid_imprint(algorithm, declared) {
         return Err(invalid());
     }
     let serial: UintRef<'_> = decode(&mut input)?;
@@ -289,6 +283,24 @@ fn tst_info<'data>(
         nonce,
         imprint_algorithm: algorithm,
     })
+}
+
+fn message_imprint<'data>(
+    input: &mut SliceReader<'data>,
+) -> Result<(DigestAlgorithm, &'data [u8]), String> {
+    if decode::<u32>(input)? != 1 {
+        return Err(unsupported("TSTInfo version"));
+    }
+    let _: ObjectIdentifier = decode(input)?;
+    let mut imprint = reader(decode(input)?, Tag::Sequence)?;
+    let (algorithm, _) = digest(decode(&mut imprint)?)?;
+    let value: OctetStringRef<'_> = decode(&mut imprint)?;
+    if value.as_bytes().len() != algorithm.byte_length() {
+        return Err(invalid());
+    }
+    imprint
+        .finish((algorithm, value.as_bytes()))
+        .map_err(|_| invalid())
 }
 
 fn signature_algorithm(
@@ -493,14 +505,62 @@ pub fn inspect(
     signature_xml: &[u8],
     working_budget: usize,
 ) -> Result<TimestampMaterial, String> {
-    if input.is_empty()
-        || input.len() > TIMESTAMP_BYTE_LIMIT
-        || signature_xml.is_empty()
-        || signature_xml.len() > 128 * 1024
-        || input.len().saturating_mul(24).saturating_add(65536) > working_budget
-    {
-        return Err("SIGNATURE_TIMESTAMP_BUDGET: timestamp exceeds its working budget".into());
+    inspect_with_certificates(input, TimestampInput::Bytes(signature_xml), Vec::new(), working_budget)
+}
+
+/// The expected input is reconstructed from the signature or its archived digest.
+#[non_exhaustive]
+pub enum TimestampInput<'data> {
+    Bytes(&'data [u8]),
+    Imprint(&'data [u8]),
+}
+
+/// Resolve the signed CMS identity against embedded and supplied public certificates.
+pub fn inspect_with_certificates(
+    input: &[u8],
+    expected: TimestampInput<'_>,
+    supplemental: Vec<CertificateInfo>,
+    working_budget: usize,
+) -> Result<TimestampMaterial, String> {
+    if matches!(expected, TimestampInput::Bytes(bytes) if bytes.is_empty() || bytes.len() > TIMESTAMP_INPUT_LIMIT) {
+        return Err("SIGNATURE_TIMESTAMP_BUDGET: timestamp input exceeds its working budget".into());
     }
+    inspect_material(input, supplemental, working_budget, |algorithm, declared| {
+        match expected {
+            TimestampInput::Bytes(bytes) => algorithm.digest(bytes) == declared,
+            TimestampInput::Imprint(digest) => digest == declared,
+        }
+    })
+}
+
+pub(crate) fn archive_digest(
+    input: &[u8],
+    parts: impl FnOnce(&mut dyn FnMut(&[u8])) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    if input.is_empty() || input.len() > TIMESTAMP_BYTE_LIMIT {
+        return Err("SIGNATURE_TIMESTAMP_BUDGET: archive timestamp size exceeds its budget".into());
+    }
+    let payload = cms_payload(input)?;
+    let mut info = reader(
+        AnyRef::from_der(payload.content).map_err(|_| invalid())?,
+        Tag::Sequence,
+    )?;
+    let (algorithm, expected) = message_imprint(&mut info)?;
+    let digest = algorithm.digest_parts(parts)?;
+    if digest != expected {
+        return Err(invalid());
+    }
+    Ok(digest)
+}
+
+struct CmsPayload<'data> {
+    data: SliceReader<'data>,
+    hash: DigestAlgorithm,
+    digest_name: &'static str,
+    content: &'data [u8],
+}
+
+fn cms_payload(input: &[u8]) -> Result<CmsPayload<'_>, String> {
     let mut wrapper = reader(
         AnyRef::from_der(input).map_err(|_| invalid())?,
         Tag::Sequence,
@@ -522,7 +582,33 @@ pub fn inspect(
     }
     let content: OctetStringRef<'_> = one(decode(&mut payload)?, context(TagNumber::N0, true))?;
     payload.finish(()).map_err(|_| invalid())?;
-    let stamp = tst_info(content.as_bytes(), signature_xml)?;
+    Ok(CmsPayload {
+        data,
+        hash,
+        digest_name,
+        content: content.as_bytes(),
+    })
+}
+
+fn inspect_material(
+    input: &[u8],
+    supplemental: Vec<CertificateInfo>,
+    working_budget: usize,
+    valid_imprint: impl FnOnce(DigestAlgorithm, &[u8]) -> bool,
+) -> Result<TimestampMaterial, String> {
+    if input.is_empty()
+        || input.len() > TIMESTAMP_BYTE_LIMIT
+        || input.len().saturating_mul(24).saturating_add(65536) > working_budget
+    {
+        return Err("SIGNATURE_TIMESTAMP_BUDGET: timestamp exceeds its working budget".into());
+    }
+    let CmsPayload {
+        mut data,
+        hash,
+        digest_name,
+        content,
+    } = cms_payload(input)?;
+    let stamp = tst_info(content, valid_imprint)?;
 
     let mut certificates = Vec::new();
     if let Some(values) = optional(&mut data, context(TagNumber::N0, true))? {
@@ -533,6 +619,14 @@ pub fn inspect(
             }
             let der = set.tlv_bytes().map_err(|_| invalid())?;
             certificates.push(opc_signature_certificate::parse_certificate(der)?);
+        }
+    }
+    if !supplemental.is_empty() {
+        let mut seen = certificates.iter().map(|certificate| certificate.fingerprint_sha256.clone()).collect::<BTreeSet<_>>();
+        for certificate in supplemental {
+            if !seen.insert(certificate.fingerprint_sha256.clone()) { continue; }
+            if certificates.len() >= 64 { return Err(invalid()); }
+            certificates.push(certificate);
         }
     }
     let mut revocation_lists = Vec::new();
@@ -571,7 +665,7 @@ pub fn inspect(
         return Err(invalid());
     }
     let attributes = decode(&mut signer)?;
-    let certificate_ids = signed_attributes(attributes, content.as_bytes(), hash)?;
+    let certificate_ids = signed_attributes(attributes, content, hash)?;
     let algorithm = signature_algorithm(decode(&mut signer)?, digest_name)?;
     let signature: OctetStringRef<'_> = decode(&mut signer)?;
     optional(&mut signer, context(TagNumber::N1, true))?;

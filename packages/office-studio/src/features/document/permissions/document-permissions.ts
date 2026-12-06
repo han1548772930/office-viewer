@@ -16,6 +16,7 @@ import { documentShapeAtom } from '../shapes/document-shape-anchors'
 import { documentWatermarkChangedTargets } from '../watermark/document-watermark-permissions'
 import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObjectId, getDocumentSectionPermissionObjectId, parseDocumentPermissionObjectId } from './document-permission-object-id'
 import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
+import { documentTableRowRevisionBlocks, documentTableRowRevisionOwner, type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { documentRevisionState } from '../model/document-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
@@ -265,6 +266,26 @@ export function permissionTargetsForChangedParagraphRevisions(before: DocumentMo
     if (equivalentModelData(left, right)) continue
     for (const target of [...(left ? permissionTargetsForParagraphRevision(before, left) : []),
       ...(right ? permissionTargetsForParagraphRevision(after, right) : [])]) targets.set(`${target.scope}:${target.id}`, target)
+  }
+  return [...targets.values()]
+}
+
+export function permissionTargetsForTableRowRevision(model: DocumentModel, change: DocumentTableRowRevision): DocumentPermissionTarget[] {
+  const owner = documentTableRowRevisionOwner(model, change)
+  if (!owner) throw new RangeError('表格行修订的宿主已失效。')
+  return [change.tableId, ...documentTableRowRevisionBlocks(owner.block, owner.row).map(block => block.id)]
+    .flatMap(id => permissionTargetsForBlock(model, id))
+}
+
+export function permissionTargetsForChangedTableRowRevisions(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {
+  const old = new Map((documentRevisionState(before).tableRows ?? []).map(change => [change.id, change]))
+  const current = new Map((documentRevisionState(after).tableRows ?? []).map(change => [change.id, change]))
+  const targets = new Map<string, DocumentPermissionTarget>()
+  for (const id of new Set([...old.keys(), ...current.keys()])) {
+    const original = old.get(id), retained = current.get(id)
+    if (equivalentModelData(original, retained)) continue
+    for (const target of [...(original ? permissionTargetsForTableRowRevision(before, original) : []),
+      ...(retained ? permissionTargetsForTableRowRevision(after, retained) : [])]) targets.set(`${target.scope}:${target.id}`, target)
   }
   return [...targets.values()]
 }

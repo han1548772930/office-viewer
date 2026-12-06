@@ -1,5 +1,5 @@
 import { createPinia, disposePinia } from 'pinia'
-import { shallowRef, watch } from 'vue'
+import { shallowReactive, shallowRef, watch } from 'vue'
 import { CommandAvailability } from '../platform/commands/command-availability.ts'
 import type { OfficeKind, DocumentModel, WorkbookModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -7,6 +7,8 @@ import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../services/excelViewAdapter'
 import { bindContentHistoryAuthority } from '../stores/historyStore'
 import { useEditorStore } from '../stores/editorStore'
+import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store'
+import { canViewWorksheetProtection } from '../features/sheet-protection/range-protection'
 import type { OfficeStudio } from './office-studio'
 import type { OfficeCommandHandler } from './office-studio'
 
@@ -43,7 +45,10 @@ export interface OfficeStudioContextHooks {
   settled(context: OfficeStudio): void
   release(context: OfficeStudio): void
 }
-export interface OfficeStudioContextOptions { readOnly?: boolean | (() => boolean) }
+export interface OfficeStudioContextOptions {
+  readOnly?: boolean | (() => boolean)
+  workbookWindow?: { activeSheetId?: string }
+}
 const scopedWrites = new Set([
   'commitWorkbook', 'commitWorkbookCandidate', 'commitWorkbookCandidates', 'commitWorkbookCandidatesAsync', 'commitWorkbookWithValidation', 'commitChartChange', 'commitPivotChange',
   'commitDocument', 'commitDocumentTransaction', 'commitDocumentPermissionRules',
@@ -57,6 +62,9 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
   hooks: OfficeStudioContextHooks, options: OfficeStudioContextOptions = {}): OfficeStudio {
   const pinia = createPinia()
   let closed = false, projecting = false
+  const workbookWindow = kind === 'workbook' ? options.workbookWindow : undefined
+  const windowSheetId = shallowRef(workbookWindow?.activeSheetId)
+  let windowModel: { source: WorkbookModel; sheetId: string; projected: WorkbookModel } | undefined
   const readOnly = () => typeof options.readOnly === 'function' ? options.readOnly() : options.readOnly === true
   const assertWrite = () => {
     if (closed || owner.isDisposed) throw new Error('子工作台已关闭。')
@@ -77,6 +85,29 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
     ['_activeDocumentId', kind === 'document' ? unitId : owner.activeDocumentId],
     ['_workbenchNavigationGeneration', 0], ['documentInputCommandDepth', 0], ['workbookSelectionPublicationDepth', 0], ['selectionPublication', 0],
   ])
+  if (workbookWindow) {
+    local.set('sheetSelections', useSheetSelectionStore(pinia))
+    local.set('worksheetZoom', shallowReactive(new Map()))
+    local.set('worksheetZoomToFit', shallowReactive(new Map()))
+    local.set('worksheetZoomGuards', new Map())
+    local.set('workbookWindowSelection', (id: string, sheetId: string) => {
+      if (id !== unitId) return false
+      windowSheetId.value = sheetId
+      project()
+      return true
+    })
+    local.set('getWorkbookModel', (id: string) => {
+      const source = owner.getWorkbookModel(id)
+      if (!source || id !== unitId) return source
+      const canView = (sheet: WorkbookModel['sheets'][number]) => sheet.visible !== false && canViewWorksheetProtection(sheet, owner.currentUserId)
+      const selected = windowSheetId.value ?? source.activeSheetId
+      const sheetId = source.sheets.find(sheet => sheet.id === selected && canView(sheet))?.id ?? source.sheets.find(canView)?.id ?? source.activeSheetId
+      if (windowModel?.source !== source || windowModel.sheetId !== sheetId) {
+        windowModel = { source, sheetId, projected: { ...source, activeSheetId: sheetId } }
+      }
+      return windowModel.projected
+    })
+  }
   const bound = new Map<PropertyKey, unknown>()
   const context = new Proxy(owner, {
     get(target, key, receiver) {
@@ -106,7 +137,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
     if (closed || owner.isDisposed || projecting) return
     projecting = true
     try {
-      const workbook = owner.getWorkbookModel(context.activeWorkbookId)
+      const workbook = context.getWorkbookModel(context.activeWorkbookId)
       const document = owner.getDocumentModel(context.activeDocumentId)
       if (workbook && editor.workbook.model !== workbook) editor.workbook.replace(workbook)
       if (document && editor.document.model !== document) editor.document.replace(document)
@@ -130,7 +161,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
   }
   editor.replaceDocumentFromView = replaceDocument
   editor.replaceWorkbookFromView = (view, locale) => {
-    const id = context.activeWorkbookId, before = owner.getWorkbookModel(id)
+    const id = context.activeWorkbookId, before = context.getWorkbookModel(id)
     if (!before || view.id !== id) throw new Error('子工作台工作簿已更换。')
     if (equivalentModelData(toExcelWorkbookView(before), view, ['id', 'activeSheetId'])) {
       if (view.activeSheetId && view.activeSheetId !== before.activeSheetId) context.setSelection(id, view.activeSheetId,
@@ -138,6 +169,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
       return false
     }
     const after = applyExcelWorkbookView(before, view, locale)
+    if (workbookWindow) after.activeSheetId = owner.getWorkbookModel(id)!.activeSheetId
     return context.commitWorkbook(id, '编辑工作簿', draft => replaceSnapshot(draft, after))
   }
   project()
@@ -160,6 +192,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
         hooks.settled(context)
       }, { flush: 'sync' }),
     )
+    if (workbookWindow) releases.push(watch(() => owner.currentUserId, project, { flush: 'sync' }))
     for (const name of ['ContentChanged', 'WorkbookDisposed', 'DocDisposed', 'LifeCycleChanged'] as const) {
       const subscription = owner.events.addEvent(name, event => {
         if (name === 'LifeCycleChanged' && 'stage' in event && event.stage === 'disposed') close()

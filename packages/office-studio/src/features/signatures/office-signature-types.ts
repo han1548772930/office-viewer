@@ -72,9 +72,19 @@ export interface OfficeSignatureReport {
   unsignedParts: string[]
   unsignedRelationships: string[]
   errors: string[]
+  validationReferences?: OfficeSignatureValidationReferences | null
 }
 export type OfficeSignatureRevocation = 'notChecked' | 'good' | 'revoked' | 'unknown'
 export type OfficeSignatureTimestampTrust = 'notVerified' | 'trusted' | 'untrusted' | 'invalid' | 'unsupported'
+export type OfficeSignatureValidationReferences = 'matched' | 'unresolved' | 'invalid' | 'unsupported'
+export type OfficeSignatureValidationTimestampKind = 'signatureAndReferences' | 'references' | 'archive'
+export interface OfficeSignatureValidationTimestamp {
+  kind: OfficeSignatureValidationTimestampKind
+  trust: Exclude<OfficeSignatureTimestampTrust, 'notVerified'>
+  time?: string
+  authority?: string
+  errors: string[]
+}
 
 export interface OfficeSignatureVerification extends OfficeSignatureReport {
   status: 'valid' | 'invalid' | 'untrusted' | 'unsupported'
@@ -85,6 +95,7 @@ export interface OfficeSignatureVerification extends OfficeSignatureReport {
   /** UTC generation time from the verified RFC 3161 token. */
   trustedTimestamp?: string
   timestampAuthority?: string
+  validationTimestamps?: OfficeSignatureValidationTimestamp[]
   revocation: OfficeSignatureRevocation
   signerCertificateIndex: number | null
   certificates: OfficeSignatureCertificate[]
@@ -109,6 +120,8 @@ export interface OfficeSignatureRuntimeOptions {
   revocationLists?: readonly Uint8Array[]
   /** DER BasicOCSPResponse or OCSPResponse values captured for offline verification. */
   ocspResponses?: readonly Uint8Array[]
+  /** Explicit RFC 6960 HTTP endpoint for filling missing revocation evidence. */
+  ocspResponderUrl?: string
   /** Additional issuer certificates for delegated CRLs. Trust comes from the existing path anchor. */
   revocationIssuerCertificates?: readonly Uint8Array[]
   /** Require current CRL coverage for the certificate path before reporting validity. */
@@ -172,8 +185,16 @@ export interface OfficeSignatureMaterial {
   revocationLists?: OfficeSignatureByteSpan[]
   ocspResponses?: OfficeSignatureByteSpan[]
   revocationProblems?: string[]
-  timestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan }>
+  timestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind?: 'signature' }>
   timestampProblems?: string[]
+  validationTimestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind: OfficeSignatureValidationTimestampKind }>
+  validationTimestampProblems?: string[]
+  timestampValidationValues?: {
+    certificates: OfficeSignatureByteSpan[]
+    revocationLists: OfficeSignatureByteSpan[]
+    ocspResponses: OfficeSignatureByteSpan[]
+    problems: string[]
+  } | null
 }
 export const OFFICE_CRL_FILE_LIMIT = 6 * 1024 * 1024
 export const OFFICE_CRL_COUNT_LIMIT = 16
@@ -182,6 +203,7 @@ export const OFFICE_OCSP_RESPONSE_LIMIT = 512 * 1024
 export const OFFICE_OCSP_COUNT_LIMIT = 16
 export const OFFICE_OCSP_CERT_ID_HASHES = ['SHA-1', 'SHA-224', 'SHA-256', 'SHA-384', 'SHA-512'] as const
 export const OFFICE_TIMESTAMP_BYTE_LIMIT = 512 * 1024
+export const OFFICE_TIMESTAMP_INPUT_LIMIT = 1024 * 1024
 export const OFFICE_TIMESTAMP_COUNT_LIMIT = 8
 export interface OfficeRevokedCertificate {
   serialNumber: string
@@ -250,6 +272,7 @@ export interface OfficeOcspResponseMaterial {
     responderNameId: string | null
     responderKeyHash: string | null
     producedAt: number
+    nonce?: string | null
     algorithm: OfficeCertificateVerificationAlgorithm | null
     statuses: OfficeOcspCertificateStatus[]
   }

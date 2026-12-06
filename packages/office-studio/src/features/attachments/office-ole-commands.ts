@@ -1,9 +1,10 @@
 import type { OfficeStudio } from '../../api/office-studio'
 import { cloneCommandPayload } from '../../platform/commands/command-payload'
 import { OFFICE_OLE_DRAWING, OfficeOleError, normalizeOfficeOleOnlineUnit, officeOleNameParts, officeOleRename,
-  type OfficeOleOnlineUnit } from '../../domain/office-ole-attachment'
+  type OfficeOleFile, type OfficeOleOnlineUnit } from '../../domain/office-ole-attachment'
 import { officeOleCarrier, type OfficeOleCarrier, type OfficeOleTarget } from './office-ole-carriers'
-import { readOfficeOleResource, type OfficeOleHostModel } from './office-ole-resource'
+import { readOfficeOleResource, writeOfficeOleResource, type OfficeOleHostModel } from './office-ole-resource'
+import { officeOleUsesFile, officeOleWorkbookPart, replaceOfficeOleWorkbookPart, type OfficeOleWorkbookPart } from './office-ole-native'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForImage } from '../document/permissions/document-permissions'
 import { assertDocumentImageEditable } from '../document/commands/document-image-commands'
 import { sheetDrawingRefAffectedRanges, removeSheetDrawings } from '../sheet-drawings/sheet-drawing-host'
@@ -12,7 +13,8 @@ import { officeOleFor } from './office-ole-runtime'
 
 export const OFFICE_OLE_COMMANDS = Object.freeze({ rename: 'ole.command.rename', remove: 'ole.command.remove',
   setOnlineUnit: 'ole.command.set-online-unit', preview: 'ole.operation.preview', download: 'ole.operation.download',
-  convert: 'ole.operation.convert-to-online', open: 'ole.operation.open-online' } as const)
+  convert: 'ole.operation.convert-to-online', open: 'ole.operation.open-online', editWorkbook: 'ole.operation.edit-workbook',
+  saveWorkbook: 'ole.operation.save-workbook' } as const)
 export function officeOleHost(studio: OfficeStudio, unitId: string): OfficeOleHostModel {
   const model = studio.getWorkbookModel(unitId) ?? studio.getDocumentModel(unitId)
   if (!model || studio.isDisposed) throw new OfficeOleError('OLE_HOST_CLOSED', '附件来源文档已关闭。')
@@ -23,7 +25,7 @@ export function requireOfficeOleCarrier(studio: OfficeStudio, target: OfficeOleT
   if (!carrier) throw new OfficeOleError('OLE_OBJECT_REMOVED', '附件对象已删除。')
   return { model, carrier }
 }
-export function assertOfficeOleAccess(studio: OfficeStudio, target: OfficeOleTarget, action: 'view' | 'edit' | 'copy' | 'export'): void {
+export function assertOfficeOleAccess(studio: OfficeStudio, target: OfficeOleTarget, action: 'view' | 'edit' | 'copy' | 'export' | 'print'): void {
   const { model, carrier } = requireOfficeOleCarrier(studio, target)
   studio.assertContentReadAllowed(target.unitId)
   if (action === 'edit' && studio.isReadOnly) throw new OfficeOleError('OLE_READONLY', '只读文档不能修改附件。')
@@ -37,13 +39,15 @@ export function assertOfficeOleAccess(studio: OfficeStudio, target: OfficeOleTar
     }
     if (action === 'edit') studio.assertCanEditWorksheet(target.unitId, carrier.sheetId)
     if (action === 'export') studio.assertCanExportWorkbook(target.unitId, ranges.map(range => ({ sheetId: carrier.sheetId, range })))
+    if (action === 'print') studio.assertCanPrintWorkbook(target.unitId, ranges.map(range => ({ sheetId: carrier.sheetId, range })))
   } else if (model.kind === 'document' && carrier.kind === 'document') {
     const targets = carrier.imageId ? permissionTargetsForImage(model, carrier.imageId) : permissionTargetsForBlock(model, carrier.block.id)
     const context = { documentId: target.unitId, userId: studio.currentUserId, permissionAdminUserId: studio.permissionAdminUserId, readOnly: studio.isReadOnly }
     assertDocumentPermission(model.permissionRules ?? [], context, 'view', targets)
-    if (action !== 'view') assertDocumentPermission(model.permissionRules ?? [], context, action, targets)
+    if (action !== 'view') assertDocumentPermission(model.permissionRules ?? [], context, action === 'print' ? 'export' : action, targets)
     if (action === 'edit' && carrier.imageId) assertDocumentImageEditable(model, carrier.imageId)
     if (action === 'export') studio.assertCanExportDocument(target.unitId)
+    if (action === 'print') studio.assertCanPrintDocument(target.unitId)
   }
 }
 function commit(studio: OfficeStudio, target: OfficeOleTarget, label: string, update: (model: OfficeOleHostModel, carrier: OfficeOleCarrier) => void): boolean {
@@ -55,6 +59,20 @@ function commit(studio: OfficeStudio, target: OfficeOleTarget, label: string, up
     update(candidate, carrier)
   }
   return model.kind === 'workbook' ? studio.commitWorkbook(target.unitId, label, change, false) : studio.commitDocument(target.unitId, label, change)
+}
+export function commitOfficeOleWorkbook(studio: OfficeStudio, target: OfficeOleTarget, attachmentId: string,
+  part: OfficeOleWorkbookPart, replacement: OfficeOleFile): boolean {
+  return commit(studio, target, '保存嵌入工作簿', (model, carrier) => {
+    const resource = readOfficeOleResource(model), original = resource.files[attachmentId]
+    const current = original && officeOleWorkbookPart(carrier, original)
+    if (carrier.occurrence.attachmentId !== attachmentId || !current || current.path !== part.path
+      || current.rawFileId !== part.rawFileId || current.wrapped !== part.wrapped || current.relationshipId !== part.relationshipId)
+      throw new OfficeOleError('OLE_SOURCE_CHANGED', '嵌入工作簿的原生来源已更换。')
+    resource.files[replacement.sha256] = replacement
+    replaceOfficeOleWorkbookPart(carrier, current, attachmentId, replacement.sha256)
+    if (!officeOleUsesFile(model, attachmentId)) delete resource.files[attachmentId]
+    writeOfficeOleResource(model, resource)
+  })
 }
 export function registerOfficeOleCommands(studio: OfficeStudio): void {
   studio.registerCommand<OfficeOleTarget & { baseName: string }, boolean>(OFFICE_OLE_COMMANDS.rename, raw => {
@@ -89,4 +107,6 @@ export function registerOfficeOleCommands(studio: OfficeStudio): void {
   studio.registerCommand(OFFICE_OLE_COMMANDS.download, (input: OfficeOleTarget) => officeOleFor(studio).download(input), { asynchronous: true })
   studio.registerCommand(OFFICE_OLE_COMMANDS.convert, (input: OfficeOleTarget) => officeOleFor(studio).convert(input), { asynchronous: true })
   studio.registerCommand(OFFICE_OLE_COMMANDS.open, (input: OfficeOleTarget) => officeOleFor(studio).open(input))
+  studio.registerCommand(OFFICE_OLE_COMMANDS.editWorkbook, (input: OfficeOleTarget) => officeOleFor(studio).editWorkbook(input), { asynchronous: true })
+  studio.registerCommand(OFFICE_OLE_COMMANDS.saveWorkbook, (input: OfficeOleTarget) => officeOleFor(studio).saveWorkbook(input), { asynchronous: true })
 }

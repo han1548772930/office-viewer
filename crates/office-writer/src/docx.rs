@@ -58,6 +58,8 @@ mod paragraph_format_revisions;
 mod paragraph_revisions;
 #[path = "docx_revisions.rs"]
 mod revision_writer;
+#[path = "docx_table_row_revisions.rs"]
+mod table_row_revisions;
 #[path = "docx_table.rs"]
 mod table_writer;
 use note_writer::{EventScope, NoteBoundary};

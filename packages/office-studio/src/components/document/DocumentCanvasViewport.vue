@@ -81,6 +81,8 @@ import { captureDocumentImageCanvasTarget, documentImageCanvasTargetCurrent, doc
   type DocumentImageCanvasTarget, type DocumentImageCanvasCommandRequest, type DocumentImageCanvasOperationRequest, type DocumentImageGesture, type DocumentImageGestureResult, type DocumentImageBatchGesture, type DocumentImageBatchGestureResult } from '../../features/document/controllers/document-image-canvas'
 import DocumentImageOverlay from './DocumentImageOverlay.vue'
 import { officeOleCarriers } from '../../features/attachments/office-ole-carriers'
+import { OFFICE_OLE_COMMANDS } from '../../features/attachments/office-ole-commands'
+import { officeOleFor } from '../../features/attachments/office-ole-runtime'
 import OfficeOleDocumentOverlay from '../../features/attachments/OfficeOleDocumentOverlay.vue'
 import DocumentHeadingCollapseOverlay from './DocumentHeadingCollapseOverlay.vue'
 import DocumentPasteOptions from './DocumentPasteOptions.vue'
@@ -1852,6 +1854,20 @@ function doubleClick(event: MouseEvent) {
   const imageHit = coordinates && documentImageAtPoint(editingModel.value, editingLayout.value, coordinates.x, coordinates.y, event.altKey)
   if (imageHit) {
     event.preventDefault()
+    const studio = props.studio, unitId = props.model.id
+    if (studio && unitId && !props.readOnly) {
+      const carrier = officeOleCarriers(editingModel.value).find(item => item.kind === 'document' && item.imageId === imageHit.blockId)
+      if (carrier) {
+        const target = { unitId, carrierId: carrier.id }
+        if (officeOleFor(studio).capabilities(target).editWorkbook) {
+          void studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, target).catch(error => {
+            if (!(error instanceof DOMException && error.name === 'AbortError'))
+              emit('notify', error instanceof Error ? error.message : '嵌入工作簿打开失败。')
+          })
+          return
+        }
+      }
+    }
     selectCanvasImage(imageHit.blockId, imageHit.page, target => emit('image-operation', { target, mode: 'edit' }))
     return
   }

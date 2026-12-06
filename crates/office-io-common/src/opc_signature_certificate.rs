@@ -27,7 +27,11 @@ pub enum DigestAlgorithm {
 
 impl DigestAlgorithm {
     const CERTIFICATE_ID_ALGORITHMS: [Self; 5] = [
-        Self::Sha1, Self::Sha224, Self::Sha256, Self::Sha384, Self::Sha512,
+        Self::Sha1,
+        Self::Sha224,
+        Self::Sha256,
+        Self::Sha384,
+        Self::Sha512,
     ];
 
     pub(crate) fn from_oid(oid: &str) -> Option<Self> {
@@ -80,6 +84,27 @@ impl DigestAlgorithm {
             Self::Sha256 => sha2::Sha256::digest(bytes).to_vec(),
             Self::Sha384 => sha2::Sha384::digest(bytes).to_vec(),
             Self::Sha512 => sha2::Sha512::digest(bytes).to_vec(),
+        }
+    }
+
+    pub(crate) fn digest_parts(
+        self,
+        parts: impl FnOnce(&mut dyn FnMut(&[u8])) -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
+        use sha2::Digest;
+        fn collect<D: Digest>(
+            parts: impl FnOnce(&mut dyn FnMut(&[u8])) -> Result<(), String>,
+        ) -> Result<Vec<u8>, String> {
+            let mut state = D::new();
+            parts(&mut |bytes| state.update(bytes))?;
+            Ok(state.finalize().to_vec())
+        }
+        match self {
+            Self::Sha1 => collect::<sha1::Sha1>(parts),
+            Self::Sha224 => collect::<sha2::Sha224>(parts),
+            Self::Sha256 => collect::<sha2::Sha256>(parts),
+            Self::Sha384 => collect::<sha2::Sha384>(parts),
+            Self::Sha512 => collect::<sha2::Sha512>(parts),
         }
     }
 }
@@ -160,10 +185,15 @@ pub struct CertificateOcspIdentity {
 
 fn ocsp_identity(issuer: &[u8], key: &[u8]) -> CertificateOcspIdentity {
     let hashes = |value: &[u8]| {
-        DigestAlgorithm::CERTIFICATE_ID_ALGORITHMS.into_iter()
-            .map(|algorithm| hex(&algorithm.digest(value))).collect()
+        DigestAlgorithm::CERTIFICATE_ID_ALGORITHMS
+            .into_iter()
+            .map(|algorithm| hex(&algorithm.digest(value)))
+            .collect()
     };
-    CertificateOcspIdentity { issuer_names: hashes(issuer), public_keys: hashes(key) }
+    CertificateOcspIdentity {
+        issuer_names: hashes(issuer),
+        public_keys: hashes(key),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -376,7 +406,10 @@ pub fn parse_certificate(input: &[u8]) -> Result<CertificateInfo, String> {
         .ok_or("SIGNATURE_INVALID_CERTIFICATE: certificate signature has unused bits")?
         .to_vec();
     let issuer_der = tbs.issuer.to_der().map_err(|error| error.to_string())?;
-    let identity = public_key.subject_public_key.as_bytes().map(|bytes| ocsp_identity(&issuer_der, bytes));
+    let identity = public_key
+        .subject_public_key
+        .as_bytes()
+        .map(|bytes| ocsp_identity(&issuer_der, bytes));
     let info = CertificateInfo {
         extensions: opc_certificate_extensions::read(tbs)?,
         subject_public_key_info: public_key.to_der().map_err(|error| error.to_string())?,
@@ -407,7 +440,9 @@ pub fn parse_certificate(input: &[u8]) -> Result<CertificateInfo, String> {
         certificate_signing_allowed: usage
             .as_ref()
             .is_none_or(|(_, usage)| usage.key_cert_sign()),
-        ocsp_signing_allowed: usage.as_ref().is_none_or(|(_, usage)| usage.digital_signature()),
+        ocsp_signing_allowed: usage
+            .as_ref()
+            .is_none_or(|(_, usage)| usage.digital_signature()),
         crl_signing_allowed: usage.as_ref().is_none_or(|(_, usage)| usage.crl_sign()),
         is_ca: constraints
             .as_ref()

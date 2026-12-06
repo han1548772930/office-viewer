@@ -49,6 +49,7 @@ import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNum
 import { officeNumberingPrefixLength } from '../model/document-office-numbering-marker'
 import { documentTextFieldRanges, documentTextFields, insertDocumentTextFields, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { inheritDocumentRevisionTracking, transferDocumentRevisionTextEdits } from '../model/document-revisions'
 import { executeDocumentStructureCommand, isDocumentStructureCommand, type DocumentStructureCommand } from './document-structure-commands'
 import { documentBlockChildContainers, isDocumentStructuredBlock } from '../model/document-structural-blocks'
 import { codeBlockData, exitCodeBlock, updateCodeBlockWithSelection } from '../code-blocks/code-blocks'
@@ -509,7 +510,9 @@ function executeDocumentCommandMutation(
     const host = command.host
     if (!documentCommandSupportsBlockHost(command)
       || ((command.id === 'doc.command.format-text' || command.id === 'doc.command.change-font-size' || command.id === 'doc.command.clear-formatting') && command.story)) throw new RangeError('该命令需要使用对应的内容区或节级 API。')
-    const draft = cloneModel(model), scoped = documentModelForBlockHost(draft, host, true)
+    const draft = cloneModel(model)
+    inheritDocumentRevisionTracking(model, draft)
+    const scoped = documentModelForBlockHost(draft, host, true)
     const local: DocumentCommand = { ...command }
     delete local.host
     let next: DocumentSelection
@@ -531,6 +534,7 @@ function executeDocumentCommandMutation(
     if (host.kind === 'story') assertDocumentStoryLocksPreserved(resolveSectionHeaderFooter(model, host.sectionId), resolveSectionHeaderFooter(draft, host.sectionId), host.story, model)
     assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(model, draft))
     Object.assign(model, draft)
+    transferDocumentRevisionTextEdits(draft, model)
     return next
   }
   if (command.id === 'doc.command.set-document-permission-rules') {

@@ -336,7 +336,8 @@ import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEdit
 import { assertNativeProtectionHistoryAccess, assertWorkbookProtectionCapabilityChanges, sheetProtectionCommandContext, type SheetProtectionCommandTarget } from '../features/sheet-protection/sheet-protection-command-context'
 import { WORKBOOK_PROTECTION_PERMISSION_COMMAND, useWorkbookProtectionPermissions, workbookProtectionPermissionCommandInput,
   workbookProtectionPermissionDefaults, workbookProtectionPermissionPatch, type WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
-import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, permissionTargetsForChangedParagraphRevisions, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
+import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, permissionTargetsForChangedParagraphRevisions,
+  permissionTargetsForChangedTableRowRevisions, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
 import { registerDocumentContentControlCommands } from './document-content-control-commands'
 import { registerDocumentCustomXmlCommands } from './document-custom-xml-commands'
 import { registerDocumentLatexCommands } from './document-latex-commands'
@@ -562,6 +563,7 @@ export class OfficeStudio {
   private readonly formulaCachePublications = new Set<string>()
   private readonly stopModelSync: Array<() => void> = []
   private workbookSelectionPublicationDepth = 0
+  private workbookWindowSelection?: (unitId: string, sheetId: string) => boolean
   private selectionPublication = 0
   private pendingSheetSelection: { unitId: string; sheetId: string } | undefined
   private readonly pendingDocumentInputPublications = new Set<string>()
@@ -1813,14 +1815,16 @@ export class OfficeStudio {
     }))) throw new Error('工作表保护不允许选择此范围内的单元格。')
     const switched = unitId !== this._activeWorkbookId || workbook.activeSheetId !== sheetId || this.editor.state.activeKind !== 'workbook'
     // Complete the model operation's validation before publishing any selection state.
-    if (workbook.activeSheetId !== sheetId) {
+    const selectedInWindow = this.workbookWindowSelection?.(unitId, sheetId) === true
+    if (!selectedInWindow && workbook.activeSheetId !== sheetId) {
       this.workbookSelectionPublicationDepth++
       try { this.applyWorkbookOperation(unitId, draft => { draft.activeSheetId = sheetId }) }
       finally { this.workbookSelectionPublicationDepth-- }
     }
     const changed = this.sheetSelections.set(unitId, sheetId, next)
     this.sheetSelections.setTabStart(unitId, sheetId)
-    if (switched) this.activateWorkbook(unitId)
+    if (switched && !selectedInWindow) this.activateWorkbook(unitId)
+    else if (switched) this.publishSheetSelection(unitId, sheetId)
     else if (changed) this.publishSheetSelection(unitId, sheetId)
     return changed || switched
   }
@@ -3455,7 +3459,8 @@ export class OfficeStudio {
       if (JSON.stringify(current.permissionRules ?? []) !== JSON.stringify(next.permissionRules ?? [])) throw new Error('内容历史不能覆盖当前的文档权限规则。')
       assertDocumentPermission(current.permissionRules ?? [], context, reviewProtection?.permission ?? 'edit',
         [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next),
-          ...permissionTargetsForChangedParagraphRevisions(current, next), ...permissionTargetsForChangedNoteRevisions(current, next)])
+          ...permissionTargetsForChangedParagraphRevisions(current, next), ...permissionTargetsForChangedTableRowRevisions(current, next),
+          ...permissionTargetsForChangedNoteRevisions(current, next)])
     }
     assertDocumentReviewProtectionPublication(current, next, reviewProtection, context)
     this.replaceDocumentModel(id, next)

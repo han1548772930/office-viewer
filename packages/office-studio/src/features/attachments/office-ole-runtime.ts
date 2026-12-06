@@ -4,12 +4,14 @@ import type { Disposable } from '../../api/events'
 import type { DocumentModel, WorkbookModel } from '../../domain/model'
 import type { ImportedOfficeModel } from '../../parser/contracts'
 import type { ImportOptions, OfficeParserClient } from '../../services/wasmAdapter'
-import { OfficeOleError, officeOleOfficeType, normalizeOfficeOleOnlineUnit, type OfficeOleFile,
+import { OfficeOleError, officeOleOfficeType, normalizeOfficeOleFile, normalizeOfficeOleOnlineUnit, type OfficeOleFile,
   type OfficeOleOnlineUnit, type OfficeOleStage } from '../../domain/office-ole-attachment'
 import { officeServerPluginForUnit } from '../collaboration/office-server-plugin'
-import { readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
+import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
+import { officeOleBase64, officeOleDigest, readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
+import { officeOleWorkbookPart, type OfficeOleWorkbookPart } from './office-ole-native'
 import { readOfficeOleResource } from './office-ole-resource'
-import { assertOfficeOleAccess, requireOfficeOleCarrier, OFFICE_OLE_COMMANDS } from './office-ole-commands'
+import { assertOfficeOleAccess, commitOfficeOleWorkbook, requireOfficeOleCarrier, OFFICE_OLE_COMMANDS } from './office-ole-commands'
 import type { OfficeOleTarget } from './office-ole-carriers'
 import { convertOfficeOleToOnline, officeOleServerIo, releaseOfficeOleCreations } from './office-ole-online'
 
@@ -25,6 +27,7 @@ export interface OfficeOleConfig {
 }
 export type OfficeOlePreview = { target: OfficeOleTarget; name: string; canCopy: boolean } & (
   { kind: 'office'; model: WorkbookModel | DocumentModel; studio: OfficeStudio }
+  | { kind: 'edit-workbook'; unitId: string; studio: OfficeStudio; part: OfficeOleWorkbookPart }
   | { kind: 'image' | 'pdf'; url: string })
 export interface OfficeOleTask extends OfficeOleTarget {
   name: string; stage: OfficeOleStage; status: 'running' | 'complete' | 'failed'; error?: string; onlineUnit?: OfficeOleOnlineUnit
@@ -35,6 +38,7 @@ interface Pending {
 const runtimes = new WeakMap<OfficeStudio, OfficeOleRuntime>()
 const key = (target: OfficeOleTarget): string => JSON.stringify([target.unitId, target.carrierId])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'])
+const MAX_EMBEDDED_WORKBOOK_BYTES = 16 * 1024 * 1024 // Rust native drawing part and embedded child budgets.
 export function officeOleFor(studio: OfficeStudio): OfficeOleRuntime {
   let runtime = runtimes.get(studio)
   if (!runtime) { runtime = new OfficeOleRuntime(studio, studio.oleOptions); runtimes.set(studio, runtime) }
@@ -42,11 +46,11 @@ export function officeOleFor(studio: OfficeStudio): OfficeOleRuntime {
 }
 export function disposeOfficeOleFor(studio: OfficeStudio): void { runtimes.get(studio)?.dispose(); runtimes.delete(studio) }
 
-/** Original-file actions and temporary viewers have a local, cancellable owner.
- * Only the final online Unit reference enters the host's existing history. */
+/** Temporary workbenches have a cancellable owner and publish only through the host's history. */
 export class OfficeOleRuntime implements Disposable {
   readonly previewState = shallowRef<OfficeOlePreview>()
-  readonly previewLoading = shallowRef<{ target: OfficeOleTarget; name: string }>()
+  readonly previewLoading = shallowRef<{ target: OfficeOleTarget; name: string; editing?: boolean }>()
+  readonly previewSaving = shallowRef(false)
   readonly tasks = shallowRef<readonly OfficeOleTask[]>([])
   private readonly pending = new Map<string, Pending>()
   private readonly created = new Map<string, { attachmentId: string; unit: OfficeOleOnlineUnit }>()
@@ -78,8 +82,8 @@ export class OfficeOleRuntime implements Disposable {
       ? '链接附件的原文件不可用。' : '附件缺少保留的原文件。')
     return { carrier, file, attachmentId: id, name: carrier.occurrence.fileName ?? file.name }
   }
-  capabilities(target: OfficeOleTarget): { preview: boolean; download: boolean; edit: boolean; convert: boolean; open: boolean; reason?: string } {
-    let preview = false, download = false, edit = false, convert = false, open = false, reason: string | undefined
+  capabilities(target: OfficeOleTarget): { preview: boolean; download: boolean; edit: boolean; editWorkbook: boolean; convert: boolean; open: boolean; reason?: string } {
+    let preview = false, download = false, edit = false, editWorkbook = false, convert = false, open = false, reason: string | undefined
     try {
       assertOfficeOleAccess(this.studio, target, 'view')
       const { carrier } = requireOfficeOleCarrier(this.studio, target)
@@ -92,8 +96,9 @@ export class OfficeOleRuntime implements Disposable {
       const collaborative = this.config.isCollaborative?.(target.unitId)
         ?? !!officeServerPluginForUnit(this.studio.authority, target.unitId)
       convert = edit && !!this.config.getLink && collaborative && officeOleOfficeType(source.file.mimeType) !== undefined && !source.carrier.occurrence.onlineUnit
+      editWorkbook = edit && !!officeOleWorkbookPart(source.carrier, source.file)
     } catch (error) { reason = error instanceof Error ? error.message : '附件不可用。' }
-    return { preview, download, edit, convert, open, reason }
+    return { preview, download, edit, editWorkbook, convert, open, reason }
   }
   private begin(target: OfficeOleTarget, action: 'view' | 'edit' | 'export', operation: string): Pending {
     const source = this.source(target, action), history = this.studio.editor.history.units[target.unitId], user = this.studio.currentUserId
@@ -125,7 +130,98 @@ export class OfficeOleRuntime implements Disposable {
     try { return await parser.parse(file, options) }
     finally { this.parsers.delete(parser); parser.dispose() }
   }
+
+  // ONLYOFFICE web-apps f79972a, DocumentHolderExt.js / Main.js.
+  // The frame owns an editable workbook until it sends the saved data back to the host.
+  async editWorkbook(target: OfficeOleTarget): Promise<boolean> {
+    this.assertPreviewCanBeReplaced()
+    const source = this.source(target, 'edit'), part = officeOleWorkbookPart(source.carrier, source.file)
+    if (!part) throw new OfficeOleError('OLE_EDIT_UNAVAILABLE', '当前附件没有可编辑的嵌入 XLSX 部件。')
+    this.closePreview()
+    const owner = this.begin(target, 'edit', 'edit-workbook'), signal = owner.controller.signal
+    this.previewOwner = owner
+    this.previewLoading.value = { target: owner.target, name: source.name, editing: true }
+    try {
+      if (part.wrapped) {
+        const raw = readOfficeOleResource(requireOfficeOleCarrier(this.studio, target).model).files[part.rawFileId]
+        const wrapper = raw && await readOfficeOleFile(raw, this.io(target), signal)
+        if (!wrapper || ![208, 207, 17, 224, 161, 177, 26, 225].every((byte, index) => wrapper[index] === byte))
+          throw new OfficeOleError('OLE_INVALID_BYTES', '嵌入工作簿的 OLE 封装无效。')
+      }
+      const bytes = await readOfficeOleFile(source.file, this.io(target), signal)
+      owner.assertCurrent()
+      const unitId = 'ole-edit-' + crypto.randomUUID()
+      const imported = await this.parse(new File([bytes], source.file.name, { type: source.file.mimeType }), {
+        unitId, signal, isCurrent: () => this.isCurrent(owner),
+      })
+      if (imported.kind !== 'workbook' || imported.model.id !== unitId)
+        throw new OfficeOleError('OLE_PREVIEW_TYPE_MISMATCH', '嵌入表格解析结果与打开的工作簿不一致。')
+      const { OfficeStudio: TemporaryStudio } = await import('../../api/office-studio')
+      owner.assertCurrent()
+      const temporary = new TemporaryStudio({ currentUserId: this.studio.currentUserId, workbook: imported.model,
+        region: this.studio.regionalSettings.region.value })
+      try {
+        temporary.registerContentReadGuard(unitId, () => owner.assertCurrent())
+        temporary.registerContentWriteGuard(unitId, () => {
+          owner.assertCurrent()
+          if (this.previewSaving.value) throw new OfficeOleError('OLE_SAVE_PENDING', '嵌入工作簿正在保存。')
+        })
+        temporary.registerOutputPermissionGuard(unitId, action => assertOfficeOleAccess(this.studio, target, action),
+          () => assertOfficeOleAccess(this.studio, target, 'copy'))
+        const context = temporary.createWorkbenchContext(unitId, { readOnly: () => this.previewSaving.value })
+        this.previewRelease = () => { context.dispose(); temporary.dispose() }
+        this.previewState.value = { target: owner.target, name: source.name, canCopy: this.canCopy(target),
+          kind: 'edit-workbook', unitId, studio: context, part }
+        this.previewLoading.value = undefined
+      } catch (error) { temporary.dispose(); throw error }
+      return true
+    } catch (error) {
+      if (this.previewOwner === owner) this.closePreview()
+      throw error
+    } finally { this.end(owner) }
+  }
+
+  private isCurrent(owner: Pending): boolean {
+    try { owner.assertCurrent(); return true } catch { return false }
+  }
+
+  async saveWorkbook(target: OfficeOleTarget): Promise<boolean> {
+    const editor = this.previewState.value, owner = this.previewOwner
+    if (!editor || editor.kind !== 'edit-workbook' || !owner || key(target) !== key(owner.target) || this.previewSaving.value)
+      throw new OfficeOleError('OLE_EDIT_UNAVAILABLE', '嵌入工作簿编辑器未打开或正在保存。')
+    owner.assertCurrent()
+    const child = editor.studio, unitId = editor.unitId, signal = owner.controller.signal
+    if (!child.editor.history.isDirty(unitId)) { this.closePreview(); return false }
+    this.previewSaving.value = true
+    try {
+      await child.waitForWorkbookFormulas(unitId, { signal })
+      owner.assertCurrent()
+      const model = child.getWorkbookModel(unitId)
+      if (!model) throw new OfficeOleError('OLE_PREVIEW_HOST_MISSING', '嵌入工作簿已关闭。')
+      const snapshot = captureOfficeEmbedSnapshot(child, model).model
+      const original = this.source(target, 'edit').file, writer = this.studio.createWriterClient()
+      let bytes: Uint8Array<ArrayBuffer>
+      try {
+        const result = await writer.exportModel('workbook', snapshot, { format: 'xlsx', signal, attachmentIo: this.io(target),
+          budget: { maxOutputBytes: MAX_EMBEDDED_WORKBOOK_BYTES }, isCurrent: () => this.isCurrent(owner) })
+        bytes = result.bytes.buffer instanceof ArrayBuffer
+          ? new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength) : new Uint8Array(result.bytes)
+      } finally { writer.dispose() }
+      if (bytes.length > MAX_EMBEDDED_WORKBOOK_BYTES || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 3 || bytes[3] !== 4)
+        throw new OfficeOleError('OLE_INVALID_BYTES', '写出的嵌入工作簿格式或大小无效。')
+      const sha256 = await officeOleDigest(bytes)
+      owner.assertCurrent()
+      if (sha256 === owner.attachmentId) { this.closePreview(); return false }
+      const replacement = normalizeOfficeOleFile({ name: original.name, mimeType: original.mimeType, size: bytes.length,
+        sha256, dataBase64: officeOleBase64(bytes) })
+      const committed = commitOfficeOleWorkbook(this.studio, target, owner.attachmentId, editor.part, replacement)
+      if (!committed) throw new OfficeOleError('OLE_SAVE_FAILED', '嵌入工作簿尚未保存。')
+      if (this.previewOwner === owner) this.closePreview()
+      return true
+    } finally { if (this.previewOwner === owner) this.previewSaving.value = false }
+  }
   async preview(target: OfficeOleTarget): Promise<void> {
+    this.assertPreviewCanBeReplaced()
     if (!this.capabilities(target).preview) throw new OfficeOleError('OLE_PREVIEW_UNAVAILABLE', this.capabilities(target).reason ?? '附件预览不可用。')
     this.closePreview()
     const owner = this.begin(target, 'view', 'preview'), source = this.source(target, 'view')
@@ -164,10 +260,17 @@ export class OfficeOleRuntime implements Disposable {
       throw error
     } finally { this.end(owner) }
   }
+  private assertPreviewCanBeReplaced(): void {
+    const editor = this.previewState.value
+    if (editor?.kind === 'edit-workbook' && editor.studio.editor.history.isDirty(editor.unitId))
+      throw new OfficeOleError('OLE_EDIT_PENDING', '请先保存或关闭正在编辑的嵌入工作簿。')
+  }
+
   closePreview(): void {
     this.previewOwner?.controller.abort(); this.previewOwner = undefined
     this.previewLoading.value = undefined
     this.previewState.value = undefined
+    this.previewSaving.value = false
     this.previewRelease?.(); this.previewRelease = undefined
   }
   async download(target: OfficeOleTarget): Promise<void> {

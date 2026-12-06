@@ -143,3 +143,42 @@ async fn revocation_evidence_survives_owner_release_and_counts_ingress() {
         "independent output remains valid after owner release"
     );
 }
+
+#[wasm_bindgen_test(async)]
+async fn ocsp_response_owner_returns_independent_material_and_bound_context() {
+    const OCSP: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/good.ocsp");
+    let mut control = context();
+    control.budget.max_working_bytes = 2_000_000;
+    control.budget.max_output_bytes = 32_768;
+    let mut owner = signature_evidence_wasm::inspect_signature_ocsp(
+        Uint8Array::from(OCSP),
+        office_wasm_bridge::to_control(&control).expect("OCSP control DTO"),
+    )
+    .await
+    .expect("OCSP response should decode in the writer WASM");
+    let bytes = owner
+        .copy_material()
+        .expect("independent outbound material");
+    let info = owner.metadata().expect("metadata bound to the owner");
+    let result =
+        Reflect::get(&info, &JsValue::from_str("ocspResponse")).expect("OCSP response metadata");
+    let report = Reflect::get(&result, &JsValue::from_str("info")).expect("signed response facts");
+    assert!(
+        Reflect::get(&report, &JsValue::from_str("responderKeyHash"))
+            .expect("responder key hash")
+            .is_string(),
+        "the fixture contains the ResponderID by-key choice"
+    );
+    assert_eq!(
+        Reflect::get(&info, &JsValue::from_str("byteLength"))
+            .expect("material length")
+            .as_f64(),
+        Some(f64::from(bytes.length()))
+    );
+    drop(owner);
+    assert!(
+        bytes.length() > 0 && bytes.get_index(0) != 0,
+        "independent bytes survive releasing the Rust owner"
+    );
+}

@@ -587,13 +587,17 @@ pub(super) fn write(
         for (row_index, cells) in grid.rows.iter().enumerate() {
             let mut contents = String::new();
             contents.push_str("<w:tr>");
-            contents.push_str(&styles::row(
-                context,
-                table,
-                &rows[row_index],
-                row_index,
-                header_rows,
-            )?);
+            let properties = styles::row(context, table, &rows[row_index], row_index, header_rows)?;
+            let row_id = get(&rows[row_index], "id")
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{id}-row-{row_index}"));
+            contents.push_str(
+                &context
+                    .revisions
+                    .table_rows
+                    .properties(&id, &row_id, properties)?,
+            );
             for anchor in cells {
                 let width = widths[anchor.column..anchor.column + anchor.col_span]
                     .iter()
@@ -619,10 +623,6 @@ pub(super) fn write(
                 } else {
                     cell_blocks(anchor.cell)
                 };
-                let row_id = get(&rows[row_index], "id")
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{id}-row-{row_index}"));
                 let cell_id = get(anchor.cell, "id")
                     .as_str()
                     .map(str::to_owned)
@@ -630,7 +630,7 @@ pub(super) fn write(
                 if let Some(retained) =
                     context
                         .retained_story_cells
-                        .remove(&(id.clone(), row_id, cell_id))
+                        .remove(&(id.clone(), row_id.clone(), cell_id))
                 {
                     contents.push_str(&retained);
                 }

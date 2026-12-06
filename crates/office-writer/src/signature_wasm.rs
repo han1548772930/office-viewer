@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use office_io_common::opc_signature::SignatureReport;
+use office_io_common::opc_signature::{SignatureReport, TimestampKind};
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_certificate::{CertificateInfo, CertificateMetadata};
 use office_io_common::opc_signature_signing::SignatureCreationOptions;
@@ -60,6 +60,18 @@ struct SignatureMaterial {
     revocation_problems: Vec<String>,
     timestamps: Vec<EmbeddedTimestamp>,
     timestamp_problems: Vec<String>,
+    validation_timestamps: Vec<EmbeddedTimestamp>,
+    validation_timestamp_problems: Vec<String>,
+    timestamp_validation_values: Option<TimestampValidationValues>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TimestampValidationValues {
+    certificates: Vec<ByteSpan>,
+    revocation_lists: Vec<ByteSpan>,
+    ocsp_responses: Vec<ByteSpan>,
+    problems: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -67,6 +79,7 @@ struct SignatureMaterial {
 struct EmbeddedTimestamp {
     token: ByteSpan,
     signed_xml: ByteSpan,
+    kind: TimestampKind,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -278,8 +291,30 @@ pub async fn inspect_package_signatures(
             timestamps.push(EmbeddedTimestamp {
                 token: material.append(&timestamp.token, maximum)?,
                 signed_xml: material.append(&timestamp.signed_xml, maximum)?,
+                kind: timestamp.kind,
             });
         }
+        let mut validation_timestamps = Vec::with_capacity(plan.validation_timestamps.len());
+        for timestamp in &plan.validation_timestamps {
+            validation_timestamps.push(EmbeddedTimestamp {
+                token: material.append(&timestamp.token, maximum)?,
+                signed_xml: material.append(&timestamp.signed_xml, maximum)?,
+                kind: timestamp.kind,
+            });
+        }
+        let values = plan.timestamp_validation_values;
+        let timestamp_validation_values = if values.certificates.is_empty() && values.revocation_lists.is_empty()
+            && values.ocsp_responses.is_empty() && values.problems.is_empty() {
+            None
+        } else {
+            let mut append = |items: Vec<Vec<u8>>| items.iter().map(|bytes| material.append(bytes, maximum)).collect::<Result<Vec<_>, _>>();
+            Some(TimestampValidationValues {
+                certificates: append(values.certificates.into_iter().map(|certificate| certificate.der).collect())?,
+                revocation_lists: append(values.revocation_lists)?,
+                ocsp_responses: append(values.ocsp_responses)?,
+                problems: values.problems,
+            })
+        };
         signatures.push(SignatureMaterial {
             signed_info: material.append(&plan.signed_info, maximum)?,
             signature_value: material.append(&plan.signature_value, maximum)?,
@@ -290,6 +325,9 @@ pub async fn inspect_package_signatures(
             revocation_problems: plan.revocation_problems,
             timestamps,
             timestamp_problems: plan.timestamp_problems,
+            validation_timestamps,
+            validation_timestamp_problems: plan.validation_timestamp_problems,
+            timestamp_validation_values,
         });
         reports.push(plan.report);
     }
@@ -556,6 +594,9 @@ pub async fn prepare_package_signature(
         revocation_problems: Vec::new(),
         timestamps: Vec::new(),
         timestamp_problems: Vec::new(),
+        validation_timestamps: Vec::new(),
+        validation_timestamp_problems: Vec::new(),
+        timestamp_validation_values: None,
     };
     Ok(PackageSignaturePreparation {
         context,

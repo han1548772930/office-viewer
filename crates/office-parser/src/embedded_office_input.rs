@@ -4,11 +4,12 @@
 use std::io::{Cursor, Read};
 
 use cfb::CompoundFile;
+use office_io_common::office_ole::{MAX_NATIVE_PAYLOAD_BYTES, native_record};
 use zip::ZipArchive;
 
 use crate::document_custom_xml::{self, ContentTypes, PackageNames};
 
-pub(crate) const MAX_CHILD_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_CHILD_BYTES: usize = MAX_NATIVE_PAYLOAD_BYTES;
 
 fn invalid(message: &str) -> String {
     format!("OFFICE_NATIVE_EMBED_INVALID: {message}")
@@ -36,97 +37,9 @@ fn opc_format(bytes: &[u8]) -> Result<&'static str, String> {
     }
 }
 
-fn u16_at(bytes: &[u8], offset: &mut usize) -> Result<u16, String> {
-    let value = bytes
-        .get(*offset..*offset + 2)
-        .ok_or_else(|| invalid("truncated Ole10Native header"))?;
-    *offset += 2;
-    Ok(u16::from_le_bytes([value[0], value[1]]))
-}
-
-fn u32_at(bytes: &[u8], offset: &mut usize) -> Result<u32, String> {
-    let value = bytes
-        .get(*offset..*offset + 4)
-        .ok_or_else(|| invalid("truncated Ole10Native header"))?;
-    *offset += 4;
-    Ok(u32::from_le_bytes([value[0], value[1], value[2], value[3]]))
-}
-
-fn string_at(bytes: &[u8], offset: &mut usize) -> Result<String, String> {
-    let remaining = bytes
-        .get(*offset..)
-        .ok_or_else(|| invalid("invalid Ole10Native string boundary"))?;
-    let end = remaining
-        .iter()
-        .take(4097)
-        .position(|byte| *byte == 0)
-        .ok_or_else(|| invalid("Ole10Native strings must terminate within 4096 bytes"))?;
-    let raw = &remaining[..end];
-    *offset += end + 1;
-    if let Ok(value) = std::str::from_utf8(raw) {
-        return Ok(value.into());
-    }
-    const WINDOWS_1252: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
-        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
-        'ž', 'Ÿ',
-    ];
-    Ok(raw
-        .iter()
-        .map(|byte| {
-            if (0x80..=0x9f).contains(byte) {
-                WINDOWS_1252[usize::from(*byte - 0x80)]
-            } else {
-                char::from(*byte)
-            }
-        })
-        .collect())
-}
-
-struct NativeRecord<'a> {
-    bytes: &'a [u8],
-    name: String,
-}
-
-/// The OLE Package native record stores three terminated ANSI strings and a
-/// length-prefixed payload. The complete source stream remains in its OPC part.
 #[cfg(test)]
 fn native_payload(bytes: &[u8]) -> Result<&[u8], String> {
-    Ok(native_record(bytes)?.bytes)
-}
-
-fn native_record(bytes: &[u8]) -> Result<NativeRecord<'_>, String> {
-    let mut offset = 0;
-    let declared = u32_at(bytes, &mut offset)? as usize;
-    let limit = declared
-        .checked_add(4)
-        .filter(|end| *end <= bytes.len())
-        .ok_or_else(|| invalid("Ole10Native size exceeds the containing stream"))?;
-    let record = &bytes[..limit];
-    if u16_at(record, &mut offset)? != 2 {
-        return Err(invalid("unsupported Ole10Native record flags"));
-    }
-    let label = string_at(record, &mut offset)?;
-    let file = string_at(record, &mut offset)?;
-    u16_at(record, &mut offset)?;
-    u16_at(record, &mut offset)?;
-    string_at(record, &mut offset)?;
-    let size = u32_at(record, &mut offset)? as usize;
-    if size == 0 || size > MAX_CHILD_BYTES {
-        return Err(invalid("Ole10Native payload exceeds the child byte budget"));
-    }
-    let end = offset
-        .checked_add(size)
-        .ok_or_else(|| invalid("Ole10Native payload size overflow"))?;
-    let bytes = record
-        .get(offset..end)
-        .ok_or_else(|| invalid("truncated Ole10Native payload"))?;
-    let name = file
-        .rsplit(['/', '\\'])
-        .find(|name| !name.is_empty())
-        .unwrap_or(&label)
-        .to_owned();
-    Ok(NativeRecord { bytes, name })
+    Ok(native_record(bytes).map_err(|error| invalid(&error))?.bytes)
 }
 
 fn stream(compound: &mut CompoundFile<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
@@ -201,7 +114,7 @@ fn attachment_container(
         }
         if let Some(stream_name) = streams.get("/\u{0001}ole10native") {
             let record = stream(&mut compound, stream_name)?;
-            let payload = native_record(&record)?;
+            let payload = native_record(&record).map_err(|error| invalid(&error))?;
             return attachment_container(payload.bytes, &payload.name, mime, depth + 1);
         }
     }
