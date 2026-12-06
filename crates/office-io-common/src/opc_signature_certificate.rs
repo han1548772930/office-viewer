@@ -6,6 +6,7 @@
 //! trust and cryptographic signature verification remain separate decisions.
 //! No operating-system store, private key or network fetch is retained here.
 
+use crate::opc_certificate_extensions::{self, CertificateExtensionFacts};
 use der::asn1::ObjectIdentifier;
 use serde::{Deserialize, Serialize};
 use x509_cert::Certificate;
@@ -53,6 +54,7 @@ impl DigestAlgorithm {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CertificateInfo {
+    pub extensions: CertificateExtensionFacts,
     pub der: Vec<u8>,
     pub subject_public_key_info: Vec<u8>,
     pub tbs_certificate: Vec<u8>,
@@ -82,6 +84,7 @@ pub struct CertificateInfo {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CertificateMetadata {
+    pub extensions: CertificateExtensionFacts,
     pub subject: String,
     pub issuer: String,
     pub serial_number: String,
@@ -113,6 +116,7 @@ impl CertificateInfo {
     /// Expose certificate facts without making a trust or signature decision.
     pub fn metadata(&self) -> Result<CertificateMetadata, String> {
         Ok(CertificateMetadata {
+            extensions: self.extensions.clone(),
             subject: self.subject.clone(),
             issuer: self.issuer.clone(),
             serial_number: self.serial_number.clone(),
@@ -294,6 +298,7 @@ pub fn parse_certificate(input: &[u8]) -> Result<CertificateInfo, String> {
         .ok_or("SIGNATURE_INVALID_CERTIFICATE: certificate signature has unused bits")?
         .to_vec();
     let info = CertificateInfo {
+        extensions: opc_certificate_extensions::read(tbs)?,
         subject_public_key_info: public_key.to_der().map_err(|error| error.to_string())?,
         tbs_certificate: tbs.to_der().map_err(|error| error.to_string())?,
         certificate_signature,

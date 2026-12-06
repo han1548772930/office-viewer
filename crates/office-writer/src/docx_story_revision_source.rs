@@ -89,7 +89,7 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
             || get(reference, "offsetEncoding").as_str() != Some("utf-16")
             || !matches!(
                 get(revision, "scope").as_str(),
-                Some("text" | "paragraph_mark")
+                Some("text" | "paragraph_mark" | "paragraph")
             )
         {
             return Err(invalid());
@@ -138,6 +138,7 @@ fn text(node: &source_xml::Element, deleted: bool) -> Option<String> {
         "noBreakHyphen" => Some("\u{2011}".into()),
         "softHyphen" => Some("\u{ad}".into()),
         "rPr" | "pPr" | "proofErr" | "lastRenderedPageBreak" => Some(String::new()),
+        "del" if !deleted => Some(String::new()),
         "r" | "ins" | "del" => {
             let mut result = String::new();
             for child in node.children() {
@@ -154,19 +155,42 @@ fn check_wrapper(
     path: &str,
     offset: usize,
     proofs: &mut [Proof<'_>],
+    allow_nested: bool,
 ) -> bool {
     let deleted = node.is_word("del");
     if node.attributes.iter().any(|attribute| {
         attribute.namespace != source_xml::XMLNS_NAMESPACE
             && (attribute.namespace != source_xml::WORD_NAMESPACE
                 || !matches!(attribute.local.as_str(), "id" | "author" | "date"))
-    }) || node.children().any(|child| !child.is_word("r"))
-    {
+    }) || node.children().any(|child| {
+        !child.is_word("r")
+            && !(allow_nested && !deleted && (child.is_word("ins") || child.is_word("del")))
+    }) {
         return false;
     }
-    let Some(captured) = text(node, deleted).filter(|text| !text.is_empty()) else {
+    let nested = node
+        .children()
+        .any(|child| child.is_word("ins") || child.is_word("del"));
+    let Some(captured) = text(node, deleted).filter(|text| !text.is_empty() || nested) else {
         return false;
     };
+    if nested {
+        let mut child_offset = offset;
+        for child in node.children() {
+            let child_deleted = child.is_word("del");
+            if (child_deleted || child.is_word("ins"))
+                && !check_wrapper(child, path, child_offset, proofs, false)
+            {
+                return false;
+            }
+            if !child_deleted {
+                let Some(value) = text(child, false) else {
+                    return false;
+                };
+                child_offset += value.encode_utf16().count();
+            }
+        }
+    }
     let end = offset
         + if deleted {
             0
@@ -251,11 +275,66 @@ fn normalize_deleted_text(node: &mut source_xml::Element) {
     }
 }
 
+fn format_properties(node: &source_xml::Element) -> Value {
+    Value::Array(node.children().filter(|child| !child.is_word("pPrChange")).map(|child| {
+        let attributes: BTreeMap<_, _> = child.attributes.iter()
+            .filter(|attribute| attribute.namespace != source_xml::XMLNS_NAMESPACE)
+            .map(|attribute| (if attribute.namespace == source_xml::WORD_NAMESPACE {
+                format!("w:{}", attribute.local)
+            } else { attribute.name.clone() }, attribute.value.clone())).collect();
+        let name = if child.namespace == source_xml::WORD_NAMESPACE { format!("w:{}", child.local) } else { child.name.clone() };
+        serde_json::json!({ "name": name, "attributes": attributes, "children": format_properties(child) })
+    }).collect())
+}
+
+fn check_format(properties: &source_xml::Element, path: &str, proofs: &mut [Proof<'_>]) -> bool {
+    let changes: Vec<_> = properties.children().filter(|node| node.is_word("pPrChange")).collect();
+    let [change] = changes.as_slice() else { return false };
+    let Some(previous) = change.child("pPr") else { return false };
+    if change.children().count() != 1 || change.attributes.iter().any(|attribute| {
+        attribute.namespace != source_xml::XMLNS_NAMESPACE && (attribute.namespace != source_xml::WORD_NAMESPACE
+            || !matches!(attribute.local.as_str(), "id" | "author" | "date"))
+    }) { return false }
+    let before = format_properties(previous);
+    let after = format_properties(properties);
+    let matched = proofs.iter_mut().find(|proof| {
+        let revision = proof.revision;
+        !proof.used && proof.path == path && get(revision, "scope").as_str() == Some("paragraph")
+            && get(revision, "kind").as_str() == Some("formatting")
+            && get(revision, "sourceId").as_str() == change.attribute("id")
+            && get(revision, "author").as_str() == change.attribute("author")
+            && get(revision, "date").as_str() == change.attribute("date")
+            && get(get(revision, "properties"), "before") == &before
+            && get(get(revision, "properties"), "after") == &after
+    });
+    if let Some(proof) = matched { proof.used = true; true } else { false }
+}
+
+fn flatten_wrapper(node: &mut source_xml::Element) {
+    let mut contents = Vec::new();
+    for mut content in std::mem::take(&mut node.content) {
+        if let source_xml::Content::Element(child) = &mut content {
+            if child.is_word("ins") || child.is_word("del") {
+                if child.is_word("del") {
+                    normalize_deleted_text(child);
+                }
+                contents.append(&mut child.content);
+                continue;
+            }
+        }
+        contents.push(content);
+    }
+    node.content = contents;
+}
+
 fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>]) {
     let mut offset = Some(0usize);
     let mut contents = Vec::new();
     for mut content in std::mem::take(&mut node.content) {
         if let source_xml::Content::Element(child) = &mut content {
+            if child.is_word("pPr") && check_format(child, path, proofs) {
+                child.content.retain(|item| !matches!(item, source_xml::Content::Element(change) if change.is_word("pPrChange")));
+            }
             let deleted = child.is_word("del");
             let insertion = child.is_word("ins");
             let length = text(child, deleted).map(|text| {
@@ -266,7 +345,7 @@ fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>
                 }
             });
             let mapped = (deleted || insertion)
-                && offset.is_some_and(|offset| check_wrapper(child, path, offset, proofs));
+                && offset.is_some_and(|offset| check_wrapper(child, path, offset, proofs, true));
             offset = offset
                 .zip(length)
                 .and_then(|(start, length)| start.checked_add(length));
@@ -275,6 +354,8 @@ fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>
                 // from the current block/revision model in WriteContext.
                 if deleted {
                     normalize_deleted_text(child);
+                } else {
+                    flatten_wrapper(child);
                 }
                 contents.append(&mut child.content);
                 continue;

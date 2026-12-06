@@ -46,12 +46,14 @@ mod bookmark_writer;
 mod deleted_note_revisions;
 #[path = "docx_math.rs"]
 mod math_writer;
-#[path = "docx_note_revisions.rs"]
-mod note_revisions;
 #[path = "docx_note_move_revisions.rs"]
 mod note_move_revisions;
+#[path = "docx_note_revisions.rs"]
+mod note_revisions;
 #[path = "docx_notes.rs"]
 mod note_writer;
+#[path = "docx_paragraph_format_revisions.rs"]
+mod paragraph_format_revisions;
 #[path = "docx_paragraph_revisions.rs"]
 mod paragraph_revisions;
 #[path = "docx_revisions.rs"]
@@ -467,7 +469,13 @@ impl<'a> WriteContext<'a> {
                         .cloned()
                         .unwrap_or_default();
                     let reference = note_writer::reference_run(self, run, kind, id, &properties)?;
-                    let reference = self.revisions.note_moves.wrap_destination(run, kind, &source_id, &self.relationship_owner, reference)?;
+                    let reference = self.revisions.note_moves.wrap_destination(
+                        run,
+                        kind,
+                        &source_id,
+                        &self.relationship_owner,
+                        reference,
+                    )?;
                     (
                         self.revisions
                             .notes
@@ -742,17 +750,31 @@ impl<'a> WriteContext<'a> {
             ));
         }
         for (group, movement) in self.revisions.note_moves.take(&block_id) {
-            let offset = prefix_length.checked_add(movement.from.offset)
+            let offset = prefix_length
+                .checked_add(movement.from.offset)
                 .ok_or_else(|| ExportError::invalid("DOCX_NOTE_MOVE: source offset overflow"))?;
             let rank = boundary_rank(offset, Some(movement.from.note_reference_count))?;
             body_rank(offset, rank, Some(movement.from.body_marker_count), false)?;
             let point = (offset - prefix_length, rank);
-            if controls.iter().any(|control| point == control.start_boundary() || point == control.end_boundary()) {
-                return Err(ExportError::invalid("DOCX_NOTE_MOVE: original reference has no unique content-control owner"));
+            if controls
+                .iter()
+                .any(|control| point == control.start_boundary() || point == control.end_boundary())
+            {
+                return Err(ExportError::invalid(
+                    "DOCX_NOTE_MOVE: original reference has no unique content-control owner",
+                ));
             }
             let xml = note_move_revisions::render_origin(self, group, &movement)?;
             revision_body_order.insert(events.len(), movement.from.body_marker_count);
-            events.push((offset, rank, 3, std::cmp::Reverse((0, 0, 0)), i64::from(group), xml, EventScope::Marker));
+            events.push((
+                offset,
+                rank,
+                3,
+                std::cmp::Reverse((0, 0, 0)),
+                i64::from(group),
+                xml,
+                EventScope::Marker,
+            ));
         }
         for event in self
             .bookmarks
@@ -1480,9 +1502,7 @@ impl<'a> WriteContext<'a> {
         }
     }
 
-    fn paragraph(&mut self, block: &Value) -> Result<String, ExportError> {
-        let id = block as *const Value as usize;
-        let preserved = self.preserved_markers.paragraphs.remove(&id);
+    fn paragraph_properties(&mut self, block: &Value, id: usize) -> Result<String, ExportError> {
         let sequence = self.sequences.paragraphs.get(&id).cloned();
         let mut properties = String::new();
         let block_type = string(get(block, "type")).unwrap_or_default();
@@ -1638,6 +1658,24 @@ impl<'a> WriteContext<'a> {
         let paragraph_properties =
             structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
         let paragraph_properties = paragraph_borders::properties(&paragraph_properties, block)?;
+        Ok(paragraph_properties)
+    }
+
+    fn paragraph(&mut self, block: &Value) -> Result<String, ExportError> {
+        let id = block as *const Value as usize;
+        let preserved = self.preserved_markers.paragraphs.remove(&id);
+        let sequence = self.sequences.paragraphs.get(&id).cloned();
+        let paragraph_properties = self.paragraph_properties(block, id)?;
+        let paragraph_properties = if let Some((numeric, change)) = get(block, "id")
+            .as_str()
+            .and_then(|id| self.revisions.paragraph_formats.take(id))
+        {
+            let previous = change.previous_block(block)?;
+            let old_properties = self.paragraph_properties(&previous, id)?;
+            change.properties(numeric, &paragraph_properties, &old_properties)?
+        } else {
+            paragraph_properties
+        };
         let source_runs = field(block, "runs")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
@@ -1650,7 +1688,6 @@ impl<'a> WriteContext<'a> {
         let content = self.runs_with_comments(block, runs, preserved.as_ref())?;
         let revision = get(block, "id")
             .as_str()
-            .filter(|_| self.relationship_owner == "word/document.xml")
             .and_then(|id| self.revisions.paragraphs.take(id));
         let (paragraph_properties, content) = if let Some(mark) = revision {
             if preserved.is_some() || sequence.is_some() {

@@ -5,13 +5,13 @@ import type { OfficeCertificateMaterial, OfficeCertificateVerificationAlgorithm,
   OfficeSignatureMaterial, OfficeSignatureReport, OfficeSignatureVerification } from './office-signature-types.ts'
 import { OfficeSignatureError } from './office-signature-types.ts'
 import { signatureMaterialBytes } from './office-signature-material.ts'
+import { certificateAuthorityMatches, certificateCanSignNow, certificateConstraintErrors, certificateDocumentPurposes, OFFICE_DOCUMENT_KEY_PURPOSES } from './office-certificate-policy.ts'
 
 export interface LocatedOfficeCertificate { material: OfficeCertificateMaterial; bytes: Uint8Array }
 const curves: Record<string, { name: string; bytes: number }> = {
   '1.2.840.10045.3.1.7': { name: 'P-256', bytes: 32 }, '1.3.132.0.34': { name: 'P-384', bytes: 48 }, '1.3.132.0.35': { name: 'P-521', bytes: 66 },
 }
 const sameBytes = (left: Uint8Array, right: Uint8Array) => left.length === right.length && left.every((value, index) => value === right[index])
-const criticalSupported = new Set(['2.5.29.15', '2.5.29.19'])
 
 function keyAlgorithm(certificate: LocatedOfficeCertificate, algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm): RsaHashedImportParams | EcKeyImportParams {
   const info = certificate.material.info
@@ -58,12 +58,13 @@ async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCerti
     const info = certificate.material.info, errors: string[] = []
     if (now < info.notBefore || now > info.notAfter) errors.push('SIGNATURE_CERTIFICATE_TIME_INVALID: 证书在检查时间尚未生效或已经过期。')
     if (leaf && !info.digitalSignatureAllowed) errors.push('SIGNATURE_CERTIFICATE_KEY_USAGE: 证书用途不允许文档签名。')
-    const unsupported = info.criticalExtensions.filter(oid => !criticalSupported.has(oid))
-    if (unsupported.length) errors.push('SIGNATURE_UNSUPPORTED_CERTIFICATE_EXTENSION: ' + unsupported.join(', '))
+    errors.push(...certificateConstraintErrors(info))
     return errors
   }
-  const walk = async (current: LocatedOfficeCertificate, seen: Set<string>, caBelow: number, leaf: boolean): Promise<ChainResult> => {
+  const walk = async (current: LocatedOfficeCertificate, seen: Set<string>, caBelow: number, leaf: boolean, purposes: ReadonlySet<string>): Promise<ChainResult> => {
     const info = current.material.info, errors = check(current, leaf)
+    const allowedPurposes = certificateDocumentPurposes(info, purposes)
+    if (!allowedPurposes.size) errors.push('SIGNATURE_CERTIFICATE_EXTENDED_KEY_USAGE: 证书链用途不允许文档签名。')
     if (errors.length) return { trust: errors.some(error => error.startsWith('SIGNATURE_UNSUPPORTED_')) ? 'unsupported' : 'invalid', valid: false, errors }
     if (rootFingerprints.has(info.fingerprintSha256)) return { trust: 'trusted', valid: true, errors: [] }
     if (seen.has(info.fingerprintSha256) || seen.size >= 32) return { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_CHAIN_CYCLE: 证书链循环或过长。'] }
@@ -79,7 +80,8 @@ async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCerti
         return { trust: 'unsupported', valid: false, errors: [error instanceof Error ? error.message : String(error)] }
       }
     }
-    const parents = all.filter(parent => sameBytes(issuer, signatureMaterialBytes(parent.bytes, parent.material.subjectName)))
+    const parents = all.filter(parent => sameBytes(issuer, signatureMaterialBytes(parent.bytes, parent.material.subjectName))
+      && certificateAuthorityMatches(info, parent.material.info))
     if (!parents.length) return { trust: 'untrusted', valid: true, errors: ['SIGNATURE_UNTRUSTED_CERTIFICATE: 缺少可信颁发者或中间证书。'] }
     let fallback: ChainResult | undefined
     for (const parent of parents) {
@@ -95,7 +97,7 @@ async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCerti
         if (!await verifyCertificate(crypto, current, parent)) {
           fallback ??= { trust: 'invalid', valid: false, errors: ['SIGNATURE_CERTIFICATE_SIGNATURE_INVALID: 颁发者签名不匹配。'] }; continue
         }
-        const result = await walk(parent, nextSeen, below, false)
+        const result = await walk(parent, nextSeen, below, false, allowedPurposes)
         if (result.trust === 'trusted') return result
         if (!fallback || result.valid) fallback = result
       } catch (error) {
@@ -104,7 +106,7 @@ async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCerti
     }
     return fallback ?? { trust: 'invalid', valid: false, errors: ['SIGNATURE_INVALID_CERTIFICATE: 证书链无法构建。'] }
   }
-  return walk(signer, new Set(), 0, true)
+  return walk(signer, new Set(), 0, true, OFFICE_DOCUMENT_KEY_PURPOSES)
 }
 
 export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: OfficeSignatureReport, material: OfficeSignatureMaterial,
@@ -164,8 +166,8 @@ export async function signOfficeSignatureMaterial(crypto: SubtleCrypto, input: C
     throw new OfficeSignatureError('SIGNATURE_KEY_MISMATCH', '私钥的类型、算法或用途与签名证书不一致。')
   }
   const now = Date.now() / 1000
-  if (now < first.info.notBefore || now > first.info.notAfter || !first.info.digitalSignatureAllowed) {
-    throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '签名证书已过期、尚未生效或用途不允许文档签名。')
+  if (!certificateCanSignNow(first.info, now)) {
+    throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '签名证书或私钥使用期无效、用途不允许文档签名，或存在未处理的证书约束。')
   }
   if (algorithm.name !== 'ECDSA' && (key.algorithm as RsaKeyAlgorithm).modulusLength < 2048) {
     throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '新建 RSA 签名需要至少 2048 位公钥。')

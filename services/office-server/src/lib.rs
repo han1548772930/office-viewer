@@ -19,6 +19,8 @@ mod signature_permissions;
 mod sqlite_numbers;
 pub mod store;
 #[cfg(test)]
+mod store_external_access_tests;
+#[cfg(test)]
 mod store_signature_history_tests;
 #[cfg(test)]
 mod store_tests;

@@ -30,6 +30,9 @@ export interface OfficeServerPolicy {
   protocolVersion: 1; unitId: string; generation: number; grants: OfficeServerGrant[]; canManage: boolean
   capabilities: Record<OfficeServerAction, boolean>
   ownerUserId?: string
+  /** Identity-level scope, independent of range grants (external guests). */
+  actionCeiling?: OfficeServerAction[]
+  validUntil?: number
 }
 export interface OfficeServerCommentRange { path: SyncPath; start: number; end: number }
 export interface OfficeServerCommentAnchor {
@@ -204,12 +207,23 @@ export function decodeOfficeServerPolicy(value: unknown): OfficeServerPolicy {
     return { grantId, userId, actions, scope, deny: item.deny }
   })
   const rawCapabilities = value.capabilities; syncRecord(rawCapabilities, '权限能力')
+  let actionCeiling: OfficeServerAction[] | undefined
+  const validUntil = value.validUntil == null ? undefined : syncInteger(value.validUntil, '权限期限')
+  if (validUntil !== undefined && validUntil > 8_640_000_000_000_000) throw new OfficeServerError('PROTOCOL_INVALID', '权限期限无效。')
+  if (value.actionCeiling != null) {
+    if (!Array.isArray(value.actionCeiling) || new Set(value.actionCeiling).size !== value.actionCeiling.length
+      || value.actionCeiling.some(action => !OFFICE_SERVER_ACTIONS.includes(action as OfficeServerAction))) throw new OfficeServerError('PROTOCOL_INVALID', '身份权限上限无效。')
+    actionCeiling = [...value.actionCeiling] as OfficeServerAction[]
+  }
   const capabilities = Object.fromEntries(OFFICE_SERVER_ACTIONS.map(action => {
     if (action === 'chat' && rawCapabilities.chat === undefined) return [action, false]
     if (typeof rawCapabilities[action] !== 'boolean') throw new OfficeServerError('PROTOCOL_INVALID', '权限能力缺少动作。')
+    if (rawCapabilities[action] && actionCeiling && !actionCeiling.includes(action)) throw new OfficeServerError('PROTOCOL_INVALID', '权限能力超出身份允许范围。')
     return [action, rawCapabilities[action]]
   })) as Record<OfficeServerAction, boolean>
   return { protocolVersion: 1, unitId: syncString(value.unitId), generation: syncInteger(value.generation), grants, canManage: value.canManage, capabilities,
+    ...(actionCeiling ? { actionCeiling } : {}),
+    ...(validUntil === undefined ? {} : { validUntil }),
     ...(value.ownerUserId === undefined ? {} : { ownerUserId: syncString(value.ownerUserId) }) }
 }
 export function decodeOfficeServerComment(value: unknown): OfficeServerComment {

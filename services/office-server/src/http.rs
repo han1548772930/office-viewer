@@ -178,6 +178,13 @@ struct Request {
     body: Vec<u8>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DisplayNameInput {
+    protocol_version: u32,
+    display_name: String,
+}
+
 async fn dispatch(
     state: &ServerState,
     _request_state: (),
@@ -288,6 +295,15 @@ fn route(store: &Store, request: Request) -> Result<Output> {
     if request.method == "GET" && matches!(request.path.as_str(), "/health" | "/api/v1/health") {
         return output(json!({"protocolVersion":PROTOCOL_VERSION,"status":"ready"}));
     }
+    if request.method == "POST" && request.path == "/api/v1/access/accept" {
+        let input: DisplayNameInput = json_body(&request.body)?;
+        super::store::version(input.protocol_version)?;
+        let (access, identity) =
+            store.accept_external_access(&request.token, &input.display_name)?;
+        return output(
+            json!({"protocolVersion":PROTOCOL_VERSION,"access":access,"identity":identity}),
+        );
+    }
     let identity = store.authenticate(&request.token)?;
     let user = identity.user_id.as_str();
     let path = request
@@ -304,8 +320,35 @@ fn route(store: &Store, request: Request) -> Result<Output> {
         .map_err(|_| ApiError::invalid("Limit is out of range."))?;
     match (request.method.as_str(), parts.as_slice()) {
         ("GET", ["me"]) => output(
-            json!({"protocolVersion":PROTOCOL_VERSION,"userId":identity.user_id,"displayName":identity.display_name}),
+            json!({"protocolVersion":PROTOCOL_VERSION,"userId":identity.user_id,"displayName":identity.display_name,"externalAccess":store.external_identity(user)?}),
         ),
+        ("PUT", ["me", "display-name"]) => {
+            let input: DisplayNameInput = json_body(&request.body)?;
+            super::store::version(input.protocol_version)?;
+            let renamed = store.rename_external_identity(user, &input.display_name)?;
+            output(
+                json!({"protocolVersion":PROTOCOL_VERSION,"userId":renamed.user_id,"displayName":renamed.display_name,"externalAccess":store.external_identity(user)?}),
+            )
+        }
+        ("GET", ["units", unit, "external-access"]) => {
+            let access =
+                store.external_access(unit, user, query.get("after").map(String::as_str), limit)?;
+            output(
+                json!({"protocolVersion":PROTOCOL_VERSION,"unitId":unit,"hasMore":access.len()==limit,"access":access}),
+            )
+        }
+        ("POST", ["units", unit, "external-access"]) => {
+            let access = store.create_external_access(unit, user, json_body(&request.body)?)?;
+            output(json!({"protocolVersion":PROTOCOL_VERSION,"access":access}))
+        }
+        ("PUT", ["units", unit, "external-access", access]) => {
+            let access =
+                store.update_external_access(unit, user, access, json_body(&request.body)?)?;
+            output(json!({"protocolVersion":PROTOCOL_VERSION,"access":access}))
+        }
+        ("POST", ["units", unit, "members"]) => {
+            output(store.directory(unit, user, json_body(&request.body)?)?)
+        }
         ("GET", ["units"]) => {
             output(store.list_units(user, limit, query.get("after").map(String::as_str))?)
         }

@@ -6,7 +6,7 @@ use super::{Identity, Store};
 use crate::config;
 use crate::error::{ApiError, Result};
 use crate::permissions::{self, Action, Targets};
-use crate::protocol::{PROTOCOL_VERSION, ServerEvent};
+use crate::protocol::ServerEvent;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -68,55 +68,122 @@ fn restriction(connection: &Connection, user: &str) -> Result<Option<Restriction
         [user], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
             row.get::<_, Option<i64>>(3)?, row.get::<_, bool>(4)?)),
     ).optional()?;
-    row.map(|(unit, actions, expires_at, accepted, revoked)| Ok(Restriction {
-        unit, actions: serde_json::from_str(&actions)?, expires_at, accepted: accepted.is_some(), revoked,
-    })).transpose()
+    row.map(|(unit, actions, expires_at, accepted, revoked)| {
+        Ok(Restriction {
+            unit,
+            actions: serde_json::from_str(&actions)?,
+            expires_at,
+            accepted: accepted.is_some(),
+            revoked,
+        })
+    })
+    .transpose()
 }
 fn available(value: &Restriction) -> Result<()> {
     if value.revoked || !value.accepted || value.expires_at <= config::now_ms() {
-        return Err(ApiError::new(401, "EXTERNAL_ACCESS_EXPIRED", "External access is unaccepted, revoked or expired."));
+        return Err(ApiError::new(
+            401,
+            "EXTERNAL_ACCESS_EXPIRED",
+            "External access is unaccepted, revoked or expired.",
+        ));
     }
     Ok(())
 }
 pub(crate) fn active(connection: &Connection, user: &str) -> Result<()> {
-    if let Some(value) = restriction(connection, user)? { available(&value)?; }
-    Ok(())
-}
-pub(crate) fn authorize(connection: &Connection, unit: &str, user: &str, action: &Action) -> Result<()> {
     if let Some(value) = restriction(connection, user)? {
         available(&value)?;
-        if value.unit != unit || !value.actions.contains(action) { return Err(ApiError::forbidden()); }
+    }
+    Ok(())
+}
+pub(crate) fn action_ceiling(connection: &Connection, user: &str) -> Result<Option<Vec<Action>>> {
+    restriction(connection, user)?
+        .map(|value| {
+            available(&value)?;
+            Ok(value.actions)
+        })
+        .transpose()
+}
+pub(crate) fn valid_until(connection: &Connection, user: &str) -> Result<Option<i64>> {
+    restriction(connection, user)?
+        .map(|value| {
+            available(&value)?;
+            Ok(value.expires_at)
+        })
+        .transpose()
+}
+pub(crate) fn authorize(
+    connection: &Connection,
+    unit: &str,
+    user: &str,
+    action: &Action,
+) -> Result<()> {
+    if let Some(value) = restriction(connection, user)? {
+        available(&value)?;
+        if value.unit != unit || !value.actions.contains(action) {
+            return Err(ApiError::forbidden());
+        }
     }
     Ok(())
 }
 pub(crate) fn require_internal(connection: &Connection, user: &str) -> Result<()> {
     if restriction(connection, user)?.is_some() {
-        return Err(ApiError::new(403, "EXTERNAL_ACCESS_SCOPE", "External access cannot create unrelated documents."));
+        return Err(ApiError::new(
+            403,
+            "EXTERNAL_ACCESS_SCOPE",
+            "External access cannot create unrelated documents.",
+        ));
     }
     Ok(())
 }
 fn name(value: &str) -> Result<()> {
-    if value.trim().is_empty() || value.encode_utf16().count() >= 128 || value.chars().any(char::is_control) {
-        return Err(ApiError::invalid("A display name must contain 1–127 UTF-16 units without control characters."));
+    if value.trim().is_empty()
+        || value.encode_utf16().count() >= 128
+        || value.chars().any(char::is_control)
+    {
+        return Err(ApiError::invalid(
+            "A display name must contain 1–127 UTF-16 units without control characters.",
+        ));
     }
     Ok(())
 }
 fn validate(actions: &[Action], expires_at: i64) -> Result<()> {
     let now = config::now_ms();
-    if expires_at <= now || expires_at > now + MAX_LIFETIME_MS || actions.is_empty() || actions.len() > 7
-        || !actions.contains(&Action::View) || actions.contains(&Action::Manage) || actions.contains(&Action::Restore)
-        || actions.iter().enumerate().any(|(index, action)| actions[..index].contains(action)) {
-        return Err(ApiError::invalid("External access needs View, unique content actions and an expiry within 90 days."));
+    if expires_at <= now
+        || expires_at > now + MAX_LIFETIME_MS
+        || actions.is_empty()
+        || actions.len() > 7
+        || !actions.contains(&Action::View)
+        || actions.contains(&Action::Manage)
+        || actions.contains(&Action::Restore)
+        || actions
+            .iter()
+            .enumerate()
+            .any(|(index, action)| actions[..index].contains(action))
+    {
+        return Err(ApiError::invalid(
+            "External access needs View, unique content actions and an expiry within 90 days.",
+        ));
     }
     Ok(())
 }
 fn read_row(row: &Row<'_>) -> rusqlite::Result<ExternalAccess> {
     let encoded: String = row.get(5)?;
-    let actions = serde_json::from_str(&encoded).map_err(|error| rusqlite::Error::FromSqlConversionFailure(
-        5, rusqlite::types::Type::Text, Box::new(error)))?;
-    Ok(ExternalAccess { access_id: row.get(0)?, unit_id: row.get(1)?, user_id: row.get(2)?, display_name: row.get(3)?,
-        issuer_id: row.get(4)?, actions, expires_at: row.get(6)?, accepted_at: row.get(7)?, revoked: row.get(8)?,
-        generation: crate::sqlite_numbers::unsigned(row, 9)?, created_at: row.get(10)? })
+    let actions = serde_json::from_str(&encoded).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok(ExternalAccess {
+        access_id: row.get(0)?,
+        unit_id: row.get(1)?,
+        user_id: row.get(2)?,
+        display_name: row.get(3)?,
+        issuer_id: row.get(4)?,
+        actions,
+        expires_at: row.get(6)?,
+        accepted_at: row.get(7)?,
+        revoked: row.get(8)?,
+        generation: crate::sqlite_numbers::unsigned(row, 9)?,
+        created_at: row.get(10)?,
+    })
 }
 fn read(connection: &Connection, unit: &str, access: &str) -> Result<ExternalAccess> {
     connection.query_row(&format!("SELECT {FIELDS} FROM external_access e JOIN identities i USING(user_id) WHERE e.unit_id=? AND e.access_id=?"),
@@ -124,28 +191,78 @@ fn read(connection: &Connection, unit: &str, access: &str) -> Result<ExternalAcc
 }
 fn grant(connection: &Connection, access: &ExternalAccess) -> Result<()> {
     let grant_id = format!("external-access:{}", access.access_id);
-    connection.execute("DELETE FROM grants WHERE unit_id=? AND grant_id=?", params![access.unit_id, grant_id])?;
+    connection.execute(
+        "DELETE FROM grants WHERE unit_id=? AND grant_id=?",
+        params![access.unit_id, grant_id],
+    )?;
     if !access.revoked {
-        connection.execute("INSERT INTO grants(unit_id,grant_id,user_id,scope,actions,deny) VALUES(?,?,?,? ,?,0)",
-            params![access.unit_id, grant_id, access.user_id, r#"{"kind":"unit"}"#, serde_json::to_string(&access.actions)?])?;
+        let count: u64 = connection.query_row(
+            "SELECT count(*) FROM grants WHERE unit_id=?",
+            [&access.unit_id],
+            |row| row.get(0),
+        )?;
+        if count >= 10_000 {
+            return Err(ApiError::new(
+                413,
+                "RESOURCE_LIMIT",
+                "Permission rule budget exceeded.",
+            ));
+        }
+        connection.execute(
+            "INSERT INTO grants(unit_id,grant_id,user_id,scope,actions,deny) VALUES(?,?,?,? ,?,0)",
+            params![
+                access.unit_id,
+                grant_id,
+                access.user_id,
+                r#"{"kind":"unit"}"#,
+                serde_json::to_string(&access.actions)?
+            ],
+        )?;
     }
     Ok(())
 }
-fn changed(connection: &Connection, unit: &str, user: &str, access: &ExternalAccess) -> Result<u64> {
-    let generation: u64 = connection.query_row("SELECT permission_generation FROM units WHERE unit_id=?", [unit],
-        |row| crate::sqlite_numbers::unsigned(row, 0))?;
-    let next = generation.checked_add(1).ok_or_else(|| ApiError::invalid("Permission generation exhausted."))?;
-    connection.execute("UPDATE units SET permission_generation=? WHERE unit_id=?", params![super::revision(next)?, unit])?;
+fn changed(
+    connection: &Connection,
+    unit: &str,
+    user: &str,
+    access: &ExternalAccess,
+) -> Result<u64> {
+    let generation: u64 = connection.query_row(
+        "SELECT permission_generation FROM units WHERE unit_id=?",
+        [unit],
+        |row| crate::sqlite_numbers::unsigned(row, 0),
+    )?;
+    let next = generation
+        .checked_add(1)
+        .ok_or_else(|| ApiError::invalid("Permission generation exhausted."))?;
+    connection.execute(
+        "UPDATE units SET permission_generation=? WHERE unit_id=?",
+        params![super::revision(next)?, unit],
+    )?;
     connection.execute("INSERT INTO audit_events(unit_id,user_id,kind,data,created_at) VALUES(?,?,'external-access',?,?)",
         params![unit, user, serde_json::to_string(access)?, config::now_ms()])?;
     Ok(next)
 }
 impl Store {
-    pub fn create_external_access(&self, unit: &str, user: &str, input: ExternalAccessCreate) -> Result<ExternalAccess> {
-        super::version(input.protocol_version)?; super::id(&input.request_id)?; name(&input.display_name)?;
-        validate(&input.actions, input.expires_at)?;
+    pub fn external_identity(&self, user: &str) -> Result<Option<ExternalAccess>> {
+        let connection = self.connection()?;
+        Self::active(&connection, user)?;
+        connection.query_row(&format!("SELECT {FIELDS} FROM external_access e JOIN identities i USING(user_id) WHERE e.user_id=?"),
+            [user], read_row).optional().map_err(ApiError::from)
+    }
+    pub fn create_external_access(
+        &self,
+        unit: &str,
+        user: &str,
+        input: ExternalAccessCreate,
+    ) -> Result<ExternalAccess> {
+        super::version(input.protocol_version)?;
+        super::id(&input.request_id)?;
+        name(&input.display_name)?;
         if input.token.len() != 64 || !input.token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(ApiError::invalid("External credentials must be 32 random bytes encoded as hex."));
+            return Err(ApiError::invalid(
+                "External credentials must be 32 random bytes encoded as hex.",
+            ));
         }
         let hash = super::digest(&serde_json::to_vec(&input)?);
         let mut connection = self.connection()?;
@@ -157,64 +274,165 @@ impl Store {
             "SELECT access_id,request_hash FROM external_access WHERE unit_id=? AND issuer_id=? AND request_id=?",
             params![unit, user, input.request_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         if let Some((access, old_hash)) = old {
-            if hash != old_hash { return Err(ApiError::conflict("Invitation request identity was reused with different input.")); }
+            if hash != old_hash {
+                return Err(ApiError::conflict(
+                    "Invitation request identity was reused with different input.",
+                ));
+            }
             return read(&transaction, unit, &access);
         }
-        let count: u64 = transaction.query_row("SELECT count(*) FROM external_access WHERE unit_id=?", [unit], |row| row.get(0))?;
-        if count >= 10_000 { return Err(ApiError::new(413, "RESOURCE_LIMIT", "External access history is full.")); }
-        let now = config::now_ms(), access_id = uuid::Uuid::new_v4().to_string();
+        validate(&input.actions, input.expires_at)?;
+        let token_exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM identities WHERE token_hash=?)",
+            [super::digest(input.token.as_bytes())],
+            |row| row.get(0),
+        )?;
+        if token_exists {
+            return Err(ApiError::conflict(
+                "The invitation credential is already assigned.",
+            ));
+        }
+        let count: u64 = transaction.query_row(
+            "SELECT count(*) FROM external_access WHERE unit_id=?",
+            [unit],
+            |row| row.get(0),
+        )?;
+        if count >= 10_000 {
+            return Err(ApiError::new(
+                413,
+                "RESOURCE_LIMIT",
+                "External access history is full.",
+            ));
+        }
+        let now = config::now_ms();
+        let access_id = uuid::Uuid::new_v4().to_string();
         let guest_id = format!("external-{}", uuid::Uuid::new_v4());
-        transaction.execute("INSERT INTO identities(user_id,display_name,token_hash,created_at) VALUES(?,?,?,?)",
-            params![guest_id, input.display_name, super::digest(input.token.as_bytes()), now])?;
+        transaction.execute(
+            "INSERT INTO identities(user_id,display_name,token_hash,created_at) VALUES(?,?,?,?)",
+            params![
+                guest_id,
+                input.display_name,
+                super::digest(input.token.as_bytes()),
+                now
+            ],
+        )?;
         transaction.execute("INSERT INTO external_access(access_id,unit_id,user_id,issuer_id,request_id,request_hash,actions,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
             params![access_id, unit, guest_id, user, input.request_id, hash, serde_json::to_string(&input.actions)?, input.expires_at, now])?;
         let access = read(&transaction, unit, &access_id)?;
         grant(&transaction, &access)?;
         let generation = changed(&transaction, unit, user, &access)?;
-        transaction.commit()?; drop(connection);
-        self.notify(ServerEvent::Permissions { unit_id: unit.into(), generation });
+        transaction.commit()?;
+        drop(connection);
+        self.notify(ServerEvent::Permissions {
+            unit_id: unit.into(),
+            generation,
+        });
         Ok(access)
     }
-    pub fn external_access(&self, unit: &str, user: &str, after: Option<&str>, limit: usize) -> Result<Vec<ExternalAccess>> {
-        if limit == 0 || limit > 100 { return Err(ApiError::invalid("External access page must contain 1–100 entries.")); }
+    pub fn external_access(
+        &self,
+        unit: &str,
+        user: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ExternalAccess>> {
+        if limit == 0 || limit > 100 {
+            return Err(ApiError::invalid(
+                "External access page must contain 1–100 entries.",
+            ));
+        }
         let connection = self.connection()?;
         Self::active(&connection, user)?;
         permissions::authorize(&connection, unit, user, Action::Manage, &Targets::whole())?;
         permissions::authorize(&connection, unit, user, Action::View, &Targets::whole())?;
         let mut statement = connection.prepare(&format!("SELECT {FIELDS} FROM external_access e JOIN identities i USING(user_id) WHERE e.unit_id=? AND e.access_id>? ORDER BY e.access_id LIMIT ?"))?;
-        let rows = statement.query_map(params![unit, after.unwrap_or(""), limit as i64], read_row)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(ApiError::from)
+        let rows =
+            statement.query_map(params![unit, after.unwrap_or(""), limit as i64], read_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(ApiError::from)
     }
-    pub fn update_external_access(&self, unit: &str, user: &str, access_id: &str, input: ExternalAccessUpdate) -> Result<ExternalAccess> {
+    pub fn update_external_access(
+        &self,
+        unit: &str,
+        user: &str,
+        access_id: &str,
+        input: ExternalAccessUpdate,
+    ) -> Result<ExternalAccess> {
         super::version(input.protocol_version)?;
-        if !input.revoked { validate(&input.actions, input.expires_at)?; }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         Self::active(&transaction, user)?;
         permissions::authorize(&transaction, unit, user, Action::View, &Targets::whole())?;
         permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
         let mut access = read(&transaction, unit, access_id)?;
-        if access.generation != input.expected_generation { return Err(ApiError::conflict("Invitation changed; reload its current state.")); }
-        if access.revoked && !input.revoked { return Err(ApiError::invalid("Revoked credentials cannot be reactivated; create another invitation.")); }
-        if access.revoked { return Ok(access); }
-        access.generation = access.generation.checked_add(1).ok_or_else(|| ApiError::invalid("Invitation generation exhausted."))?;
-        if !input.revoked { access.actions = input.actions; access.expires_at = input.expires_at; }
+        if input.expected_generation.checked_add(1) == Some(access.generation)
+            && input.revoked == access.revoked
+            && (input.revoked
+                || input.actions == access.actions && input.expires_at == access.expires_at)
+        {
+            return Ok(access);
+        }
+        if access.generation != input.expected_generation {
+            return Err(ApiError::conflict(
+                "Invitation changed; reload its current state.",
+            ));
+        }
+        if access.revoked && !input.revoked {
+            return Err(ApiError::invalid(
+                "Revoked credentials cannot be reactivated; create another invitation.",
+            ));
+        }
+        if access.revoked {
+            return Ok(access);
+        }
+        if !input.revoked {
+            validate(&input.actions, input.expires_at)?;
+        }
+        access.generation = access
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| ApiError::invalid("Invitation generation exhausted."))?;
+        if !input.revoked {
+            access.actions = input.actions;
+            access.expires_at = input.expires_at;
+        }
         access.revoked = input.revoked;
         transaction.execute("UPDATE external_access SET actions=?,expires_at=?,revoked=?,generation=? WHERE access_id=?",
             params![serde_json::to_string(&access.actions)?, access.expires_at, access.revoked, super::revision(access.generation)?, access_id])?;
-        if access.revoked { transaction.execute("DELETE FROM websocket_tickets WHERE user_id=?", [&access.user_id])?; }
+        if access.revoked {
+            transaction.execute(
+                "DELETE FROM websocket_tickets WHERE user_id=?",
+                [&access.user_id],
+            )?;
+        }
         grant(&transaction, &access)?;
         let generation = changed(&transaction, unit, user, &access)?;
-        transaction.commit()?; drop(connection);
+        transaction.commit()?;
+        drop(connection);
         if access.revoked {
-            if let Ok(mut presence) = self.0.presence.lock() { presence.retain(|(_, member, _), _| member != &access.user_id); }
+            if let Ok(mut presence) = self.0.presence.lock() {
+                presence.retain(|(_, member, _), _| member != &access.user_id);
+            }
         }
-        self.notify(ServerEvent::Permissions { unit_id: unit.into(), generation });
+        self.notify(ServerEvent::Permissions {
+            unit_id: unit.into(),
+            generation,
+        });
         Ok(access)
     }
-    pub fn accept_external_access(&self, token: &str, display_name: &str) -> Result<(ExternalAccess, Identity)> {
+    pub fn accept_external_access(
+        &self,
+        token: &str,
+        display_name: &str,
+    ) -> Result<(ExternalAccess, Identity)> {
         name(display_name)?;
-        if token.len() != 64 { return Err(ApiError::new(401, "UNAUTHENTICATED", "Invalid external credential.")); }
+        if token.len() != 64 {
+            return Err(ApiError::new(
+                401,
+                "UNAUTHENTICATED",
+                "Invalid external credential.",
+            ));
+        }
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         let (unit, access_id, guest): (String, String, String) = transaction.query_row(
@@ -224,33 +442,67 @@ impl Store {
         let mut access = read(&transaction, &unit, &access_id)?;
         // Acceptance is idempotent; later name changes use an authenticated action.
         if access.accepted_at.is_none() {
-            transaction.execute("UPDATE identities SET display_name=? WHERE user_id=?", params![display_name, guest])?;
-            transaction.execute("UPDATE external_access SET accepted_at=? WHERE access_id=?", params![config::now_ms(), access_id])?;
+            transaction.execute(
+                "UPDATE identities SET display_name=? WHERE user_id=?",
+                params![display_name, guest],
+            )?;
+            transaction.execute(
+                "UPDATE external_access SET accepted_at=? WHERE access_id=?",
+                params![config::now_ms(), access_id],
+            )?;
             access = read(&transaction, &unit, &access_id)?;
         }
         Self::active(&transaction, &guest)?;
         permissions::authorize(&transaction, &unit, &guest, Action::View, &Targets::whole())?;
-        let identity = Identity { user_id: guest, display_name: access.display_name.clone() };
+        let identity = Identity {
+            user_id: guest,
+            display_name: access.display_name.clone(),
+        };
         transaction.commit()?;
+        drop(connection);
+        self.notify(ServerEvent::Members { unit_id: unit });
         Ok((access, identity))
     }
     pub fn rename_external_identity(&self, user: &str, display_name: &str) -> Result<Identity> {
         name(display_name)?;
         let connection = self.connection()?;
         Self::active(&connection, user)?;
-        let value = restriction(&connection, user)?.ok_or_else(|| ApiError::invalid("Only a guest display name can be changed here."))?;
-        permissions::authorize(&connection, &value.unit, user, Action::View, &Targets::whole())?;
-        connection.execute("UPDATE identities SET display_name=? WHERE user_id=?", params![display_name, user])?;
+        let value = restriction(&connection, user)?
+            .ok_or_else(|| ApiError::invalid("Only a guest display name can be changed here."))?;
+        permissions::authorize(
+            &connection,
+            &value.unit,
+            user,
+            Action::View,
+            &Targets::whole(),
+        )?;
+        connection.execute(
+            "UPDATE identities SET display_name=? WHERE user_id=?",
+            params![display_name, user],
+        )?;
         drop(connection);
         let mut events = Vec::new();
         if let Ok(mut presence) = self.0.presence.lock() {
             for entry in presence.values_mut().filter(|entry| entry.user_id == user) {
                 entry.display_name = display_name.into();
-                events.push(ServerEvent::Presence { unit_id: entry.unit_id.clone(), user_id: user.into(),
-                    client_id: entry.client_id.clone(), value: entry.value.clone(), expires_at: entry.expires_at });
+                events.push(ServerEvent::Presence {
+                    unit_id: entry.unit_id.clone(),
+                    user_id: user.into(),
+                    client_id: entry.client_id.clone(),
+                    value: entry.value.clone(),
+                    expires_at: entry.expires_at,
+                });
             }
         }
-        for event in events { self.notify(event); }
-        Ok(Identity { user_id: user.into(), display_name: display_name.into() })
+        for event in events {
+            self.notify(event);
+        }
+        self.notify(ServerEvent::Members {
+            unit_id: value.unit,
+        });
+        Ok(Identity {
+            user_id: user.into(),
+            display_name: display_name.into(),
+        })
     }
 }

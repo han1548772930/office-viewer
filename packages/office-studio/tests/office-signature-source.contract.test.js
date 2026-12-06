@@ -55,4 +55,7 @@ test('private key framing accepts PKCS8 only and returns independently clearable
   const decoded = officeSignaturePrivateKeyBytes(pem); assert.deepEqual(decoded, bytes)
   decoded.fill(0); assert.equal(new TextDecoder().decode(pem).startsWith('-----BEGIN'), true)
   assert.throws(() => officeSignaturePrivateKeyBytes(new TextEncoder().encode('-----BEGIN RSA PRIVATE KEY-----\nMAEA\n-----END RSA PRIVATE KEY-----')))
+  const encrypted = new TextEncoder().encode('-----BEGIN ENCRYPTED PRIVATE KEY-----\nMAEA\n-----END ENCRYPTED PRIVATE KEY-----')
+  assert.deepEqual(officeSignaturePrivateKeyBytes(encrypted), bytes)
+  assert.throws(() => officeSignaturePrivateKeyBytes(new TextEncoder().encode('-----BEGIN ENCRYPTED PRIVATE KEY-----\nMAEA\n-----END PRIVATE KEY-----')))
 })

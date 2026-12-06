@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { Alert, Avatar, Button, Empty, Form, FormItem, Input, Listy, Space, theme } from 'antdv-next'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { OfficeServerPlugin } from '../office-server-plugin'
 import type { OfficeChatSession } from '../office-chat-session'
 import { officePresenceColor } from '../office-presence-style'
 
-const props = defineProps<{ plugin: OfficeServerPlugin; unitId: string; locale: string }>()
+const props = defineProps<{ plugin: OfficeServerPlugin; unitId: string; locale: string; visible?: boolean }>()
 const { token } = theme.useToken()
 const draft = ref(''), localError = ref(''), composing = ref(false)
+const messagesHost = ref<HTMLElement>(), following = ref(true)
 const state = computed(() => props.plugin.state.chat[props.unitId])
 const clock = computed(() => new Intl.DateTimeFormat(props.locale, { dateStyle: 'short', timeStyle: 'short' }))
 const disabled = computed(() => !props.plugin.policy(props.unitId)?.capabilities.view || !props.plugin.policy(props.unitId)?.capabilities.chat || state.value?.sending === true)
 let session: OfficeChatSession | undefined, generation = 0
 watch(() => [props.plugin, props.unitId] as const, () => {
   generation++; session = undefined; draft.value = ''; localError.value = ''
+  following.value = true
   try { session = props.plugin.chat(props.unitId); void session.refresh().catch(() => {}) }
   catch (error) { localError.value = error instanceof Error ? error.message : '聊天连接不可用。' }
 }, { immediate: true })
@@ -22,6 +24,7 @@ async function send(): Promise<void> {
   const owner = session, version = generation, text = state.value?.pendingText ?? draft.value
   if (!text.trim()) return
   localError.value = ''
+  following.value = true
   try {
     const sent = await props.plugin.studio.executeCommand('office.operation.send-chat', { unitId: props.unitId, text })
     if (sent !== true) return
@@ -35,8 +38,33 @@ function keydown(event: KeyboardEvent): void {
     event.preventDefault(); void send()
   }
 }
-function loadEarlier(): void { void props.plugin.studio.executeCommand('office.operation.chat-earlier', { unitId: props.unitId }).catch(error => { localError.value = String(error) }) }
-function refresh(): void { void props.plugin.studio.executeCommand('office.operation.refresh-chat', { unitId: props.unitId }).catch(error => { localError.value = String(error) }) }
+function loadEarlier(): void { following.value = false; void props.plugin.studio.executeCommand('office.operation.chat-earlier', { unitId: props.unitId }).catch(error => { localError.value = String(error) }) }
+function refresh(): void { following.value = true; void props.plugin.studio.executeCommand('office.operation.refresh-chat', { unitId: props.unitId }).catch(error => { localError.value = String(error) }) }
+function markVisibleRead(): void {
+  if (props.visible === false || !following.value || !messagesHost.value?.clientHeight) return
+  const sequence = state.value?.messages.at(-1)?.sequence
+  if (sequence === undefined || !state.value?.unreadCount) return
+  void props.plugin.studio.executeCommand('office.operation.mark-chat-read', { unitId: props.unitId, sequence }).catch(() => {})
+}
+function scrolled(): void {
+  const host = messagesHost.value; if (!host) return
+  following.value = host.scrollHeight - host.clientHeight - host.scrollTop <= 16
+  markVisibleRead()
+}
+watch(() => [state.value?.messages, state.value?.unreadCount, props.visible] as const, async () => {
+  const host = messagesHost.value, version = generation
+  if (!host || props.visible === false) return
+  const top = host.getBoundingClientRect().top
+  const anchor = [...host.querySelectorAll<HTMLElement>('[data-chat-sequence]')].find(element => element.getBoundingClientRect().bottom > top)
+  const sequence = anchor?.dataset.chatSequence, offset = anchor ? anchor.getBoundingClientRect().top - top : 0
+  await nextTick()
+  if (version !== generation || host !== messagesHost.value || props.visible === false) return
+  if (following.value) { host.scrollTop = host.scrollHeight; markVisibleRead() }
+  else if (sequence) {
+    const replacement = host.querySelector<HTMLElement>(`[data-chat-sequence="${sequence}"]`)
+    if (replacement) host.scrollTop += replacement.getBoundingClientRect().top - host.getBoundingClientRect().top - offset
+  }
+})
 onBeforeUnmount(() => { generation++; session = undefined })
 </script>
 
@@ -45,12 +73,13 @@ onBeforeUnmount(() => { generation++; session = undefined })
     <Space wrap>
       <Button size="small" :loading="state?.loading" :disabled="!state?.hasEarlier" @click="loadEarlier">更早的消息</Button>
       <Button size="small" :loading="state?.loading" @click="refresh">最新消息</Button>
+      <Button v-if="state?.unreadCount" size="small" @click="refresh">{{ state.unreadCount }} 条未读消息</Button>
     </Space>
     <Alert v-if="localError || state?.error" type="error" show-icon :message="localError || state?.error" />
-    <div class="office-chat-messages" role="log" aria-label="聊天消息" aria-live="polite" aria-relevant="additions" :aria-busy="state?.loading">
+    <div ref="messagesHost" class="office-chat-messages" role="log" aria-label="聊天消息" :aria-live="visible === false ? 'off' : 'polite'" aria-relevant="additions" :aria-busy="state?.loading" @scroll="scrolled">
       <Empty v-if="!state?.messages.length" description="暂无聊天消息" />
-      <Listy v-else :data-source="state.messages" item-key="sequence">
-        <template #item="{ item }">
+      <Listy v-else :items="state.messages" row-key="sequence" :row-hoverable="false">
+        <template #itemRender="item">
           <div class="office-chat-message" :data-chat-sequence="item.sequence">
             <Space>
               <Avatar :size="24" :style="{ backgroundColor: officePresenceColor(item.userId) }">{{ Array.from(item.displayName)[0] }}</Avatar>

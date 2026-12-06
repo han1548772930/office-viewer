@@ -13,6 +13,7 @@ export interface OfficeCertificateVerificationAlgorithm {
   maskHash: OfficeSignatureAlgorithm['hash'] | null
 }
 export interface OfficeSignatureCertificate {
+  extensions: OfficeCertificateExtensions
   subject: string
   issuer: string
   serialNumber: string
@@ -28,6 +29,17 @@ export interface OfficeSignatureCertificate {
   isCa: boolean
   pathLengthConstraint: number | null
   criticalExtensions: string[]
+}
+export interface OfficeCertificateExtensions {
+  subjectKeyId: string | null
+  authorityKeyId: string | null
+  authoritySerial: string | null
+  authorityIssuers: string[]
+  extendedKeyUsage: string[] | null
+  privateKeyNotBefore: number | null
+  privateKeyNotAfter: number | null
+  handledCritical: string[]
+  unsupportedConstraints: string[]
 }
 export interface OfficeSignatureReference {
   uri: string
@@ -82,7 +94,14 @@ export interface OfficeSignatureCreation {
   /** PKCS8 bytes are copied to the Worker and cleared after import. A provided
    * CryptoKey remains caller-owned and never enters snapshots/command observers. */
   privateKey: CryptoKey | Uint8Array
-  certificates: Uint8Array
+  /** UTF-8 password bytes for encrypted PKCS8; copied, transferred and cleared.
+   * Caller-owned input remains the caller's responsibility to wipe. */
+  privateKeyPassword?: Uint8Array
+  /** PKCS12 contains its certificate chain. Defaults to PKCS8 for existing callers. */
+  keyFormat?: 'pkcs8' | 'pkcs12'
+  /** Zero-based private-key bag index; OpenSSL/ONLYOFFICE select the first by default. */
+  pkcs12KeyIndex?: number
+  certificates?: Uint8Array
   purpose?: string
   setupId?: string
   signatureAlgorithm?: string

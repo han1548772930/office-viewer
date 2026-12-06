@@ -99,8 +99,11 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   await assert.rejects(() => initializeWriterWasm({ default: async () => ({}), write_office: () => ({ bytes: [] }) }), error => error.code === 'WASM_API_MISSING')
   const writer = { default: async () => ({ memory: memory() }), writer_protocol_version: () => 2,
     writer_formats: () => ['xlsx', 'csv', 'tsv', 'docx', 'pdf'], write_office_utf8: async () => ({}),
-    create_pdf_writer_utf8() { throw new Error('Unused PDF fixture entry') } }
+    create_pdf_writer_utf8() { throw new Error('Unused PDF fixture entry') },
+    inspect_package_signatures() {}, inspect_signature_certificates() {}, prepare_package_signature() {}, remove_package_signatures() {}, decode_signature_private_key() {}, decode_signature_pkcs12() {} }
   assert.equal((await initializeWriterWasm(writer)).module, writer)
+  const { decode_signature_private_key: _key, ...missingKey } = writer
+  await assert.rejects(() => initializeWriterWasm(missingKey), error => error.code === 'WASM_API_MISSING')
   const { write_office_utf8: _utf8, ...oldStringWriter } = writer
   await assert.rejects(() => initializeWriterWasm({ ...oldStringWriter, write_office: async () => ({}) }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ ...writer, writer_protocol_version: () => 1 }), error => error.code === 'WASM_PROTOCOL_MISMATCH')

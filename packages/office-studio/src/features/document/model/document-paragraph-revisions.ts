@@ -116,7 +116,8 @@ export function projectDocumentParagraphRevisions(rows: readonly DocumentParagra
   return { blocks: blocks.reverse(), revisions: revisions.reverse() }
 }
 
-export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel, after: DocumentModel, revisions: readonly DocumentParagraphRevision[]): void {
+export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel, after: DocumentModel, revisions: readonly DocumentParagraphRevision[],
+  verifyTextEdit?: (before: DocumentBlock, after: DocumentBlock, revision: DocumentParagraphRevision) => void): void {
   if (!revisions.length) return
   const key = (host?: DocumentAuxiliaryBlockHost) => host ? documentBlockHostId(host) : 'body'
   const previous = new Map(documentParagraphRevisionGroups(before, revisions).map(group => [key(group.host), group]))
@@ -127,8 +128,17 @@ export function assertPendingParagraphRevisionsSurviveEdit(before: DocumentModel
       throw new Error('请先处理待定的整段修订，再改变对应内容区结构或添加关联对象。')
     }
     const old = new Map(original.blocks.map(block => [block.id, block]))
-    for (const { block, revision } of documentParagraphRevisionLayout(group.blocks, group.revisions)) if (revision?.kind === 'insertion'
-      && !equivalentModelData(old.get(block.id), block)) throw new Error('请先处理待定的整段插入修订，再编辑该段。')
+    for (const { block, revision } of documentParagraphRevisionLayout(group.blocks, group.revisions)) {
+      if (revision?.kind !== 'insertion') continue
+      const source = old.get(block.id)
+      if (equivalentModelData(source, block)) continue
+      const { html: _html, ...metadata } = source?.metadata ?? {}
+      if (!source || !verifyTextEdit || !equivalentModelData(source, block, ['runs', 'metadata'])
+        || !equivalentModelData(block.metadata, block.metadata.html === undefined ? metadata : source.metadata)) {
+        throw new Error('请先处理待定的整段插入修订，再改变其格式或结构。')
+      }
+      verifyTextEdit(source, block, revision)
+    }
   }
 }
 

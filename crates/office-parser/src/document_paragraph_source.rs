@@ -13,6 +13,9 @@ use crate::document_story_source::{SourceAddress, collect, stories};
 #[path = "document_paragraph_revision_source.rs"]
 mod paragraph_revision_source;
 
+#[path = "document_paragraph_format_revision_source.rs"]
+mod paragraph_format_revision_source;
+
 #[path = "document_heading_source.rs"]
 mod heading_source;
 
@@ -94,6 +97,17 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, mut 
                                     Err(error) => warnings.push(format!("DOCX heading collapse for {} could not be mapped: {error}; paragraph source was retained.", block.id)),
                                 }
                                 details["sourceFormat"] = property(properties, "pPr", xml, style_id, &namespaces);
+                                // A table-style paragraph needs its actual conditional table cascade.
+                                // Keep those revisions unresolved until that prior cascade is available.
+                                if !address.node_id.contains("/cell/") {
+                                    if let Some(styles) = spacing_styles {
+                                        match paragraph_format_revision_source::read(&root, xml, &namespaces, styles, heading_styles, tab_styles, border_styles) {
+                                            Ok(Some(value)) => details["officeParagraphFormatRevision"] = value,
+                                            Ok(None) => {},
+                                            Err(error) => warnings.push(format!("DOCX paragraph format revision for {} was retained unresolved: {error}", block.id)),
+                                        }
+                                    }
+                                }
                                 match paragraph_borders::read(&root, xml, &inherited, border_styles,
                                     source.style.as_ref().and_then(|style| style.style_id.as_deref())) {
                                     Ok(Some(value)) => details["officeParagraphBorders"] = value,

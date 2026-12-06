@@ -48,7 +48,13 @@ function removedRuns(change: Record<string, unknown>, evidence: readonly unknown
   return position === expected.length ? runs : undefined
 }
 
-function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], normalizeRun: (run: unknown, id: string) => InlineRun): DocumentParagraphRevisionRow | undefined {
+interface WholeParagraphImport extends DocumentParagraphRevisionRow {
+  consumed: unknown[]
+  nested: unknown[]
+  deletedRuns: Map<unknown, InlineRun[]>
+}
+
+function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], normalizeRun: (run: unknown, id: string) => InlineRun): WholeParagraphImport | undefined {
   const native = found.map(record), mark = native.find(change => change.scope === 'paragraph_mark')
   const id = text(mark?.id), markId = text(mark?.sourceId), kind = mark?.kind
   const visible = normalized(runText(block.runs))
@@ -56,12 +62,36 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
   const source = record(block.metadata.source), details = record(source.details), proof = record(details.officeWholeParagraphRevision)
   if (proof.markSourceId !== markId) return undefined
   const author = text(mark.author) ?? '', date = text(mark.date)
-  const runChange = native.find(change => change.scope === 'text'), payload = rows(proof.runs)
+  const runChange = native.find(change => change.scope === 'text' && change.sourceId === proof.textSourceId), payload = rows(proof.runs)
+  const nested: unknown[] = [], deletedRuns = new Map<unknown, InlineRun[]>()
+  const childProofs = rows(proof.nested), used = new Set([mark, ...(runChange ? [runChange] : [])])
+  if (proof.nested !== undefined && (!Array.isArray(proof.nested) || kind !== 'insertion')) return undefined
+  for (const raw of childProofs) {
+    const child = record(raw), candidates = native.filter(item => item.scope === 'text' && item.sourceId === child.sourceId)
+    const change = candidates[0], captured = normalized(text(child.text) ?? ''), start = child.start, end = child.end
+    if (candidates.length !== 1 || !change || used.has(change) || !text(change.id) || !text(child.sourceId) || !captured
+      || change.kind !== child.kind || child.kind !== 'insertion' && child.kind !== 'deletion'
+      || (text(change.author) ?? '') !== (text(child.author) ?? '') || text(change.date) !== text(child.date)
+      || normalized(text(change.text) ?? '') !== captured || typeof start !== 'number' || typeof end !== 'number'
+      || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start
+      || !isDocumentTextBoundary(visible, start) || !isDocumentTextBoundary(visible, end)
+      || !exactBodyOwner(change, block, start, end)) return undefined
+    if (child.kind === 'insertion') {
+      if (start === end || captured !== visible.slice(start, end)) return undefined
+    } else {
+      if (start !== end) return undefined
+      const removed = removedRuns(change, rows(child.runs), captured, normalizeRun)
+      if (!removed?.length) return undefined
+      deletedRuns.set(change, removed)
+    }
+    used.add(change); nested.push(change)
+  }
+  if (used.size !== native.length || new Set(native.map(change => change.id)).size !== native.length) return undefined
   let runs = block.runs
   if (runChange) {
     const captured = normalized(text(runChange.text) ?? ''), runRef = sourceRef(runChange), markRef = sourceRef(mark)
-    if (native.length !== 2 || runChange.kind !== kind || proof.textSourceId !== runChange.sourceId || !text(proof.textSourceId)
-      || !captured || payload.map(item => normalized(text(record(item).text) ?? '')).join('') !== captured
+    if (native.length !== 2 + nested.length || runChange.kind !== kind || proof.textSourceId !== runChange.sourceId || !text(proof.textSourceId)
+      || !captured && !nested.length || payload.map(item => normalized(text(record(item).text) ?? '')).join('') !== captured
       || (text(runChange.author) ?? '') !== author || text(runChange.date) !== date || !text(runChange.id)
       || runRef.partName !== markRef.partName || !exactBodyOwner(runChange, block, 0, kind === 'insertion' ? visible.length : 0)) return undefined
     if (kind === 'insertion') { if (captured !== visible) return undefined }
@@ -75,15 +105,17 @@ function readWholeParagraph(block: DocumentBlock, found: readonly unknown[], nor
   const { officeWholeParagraphRevision: _consumed, ...retained } = details
   const snapshot = { ...block, runs, metadata: { ...block.metadata, source: { ...source, details: retained } } }
   if (!supportedRevisionParagraph(snapshot)) return undefined
-  return { block: snapshot, revision: kind === 'insertion' ? { id, kind, author, date, blockId: block.id }
+  return { block: snapshot, consumed: [mark, ...(runChange ? [runChange] : [])], nested, deletedRuns,
+    revision: kind === 'insertion' ? { id, kind, author, date, blockId: block.id }
     : { id, kind, author, date, block: snapshot, beforeBlockId: '' } }
 }
 
 export interface ImportedParagraphRevisions {
   paragraphs: DocumentParagraphRevision[]
-  /** Changes belonging to a paragraph mark are promoted together or retained together. */
+  /** An unproved paragraph retains every related record. Verified child text changes remain independent. */
   marked: Set<unknown>
   promoted: Set<unknown>
+  deletedRuns: Map<unknown, InlineRun[]>
   proofs: Array<{ host: DocumentAuxiliaryBlockHost; blockId: string; ownerRefs: unknown[]; revision: unknown }>
 }
 
@@ -94,7 +126,7 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
     marked.add(item)
     if (text(sourceRef(item).nodeId)) ownerIds.add(sourceKey(sourceRef(item)))
   }
-  const result: ImportedParagraphRevisions = { paragraphs: [], marked, promoted: new Set(), proofs: [] }
+  const result: ImportedParagraphRevisions = { paragraphs: [], marked, promoted: new Set(), deletedRuns: new Map(), proofs: [] }
   if (!marked.size) return result
   for (const item of input) {
     const owner = sourceKey(sourceRef(item))
@@ -122,22 +154,26 @@ export function applyImportedDocumentParagraphRevisions(model: DocumentModel, in
   for (const scope of scopes) {
     if (!scope.model.blocks.some(block => mapped.has(block)) || !documentSupportsParagraphRevisions(scope.model)
       || !scope.model.blocks.every(block => !mapped.has(block) || supportedRevisionParagraph(block))) continue
-    const layout: DocumentParagraphRevisionRow[] = [], local = new Set<string>()
+    const layout: DocumentParagraphRevisionRow[] = [], local = new Set<string>(), imports = new Map<DocumentBlock, WholeParagraphImport>()
     let supported = true
     for (const block of scope.model.blocks) {
       const changes = mapped.get(block)
       if (!changes) { layout.push({ block }); continue }
       const row = readWholeParagraph(block, changes, normalizeRun)
       if (!row?.revision || revisionIds.has(row.revision.id) || local.has(row.revision.id)) { supported = false; break }
-      layout.push(row); local.add(row.revision.id)
+      layout.push(row); local.add(row.revision.id); imports.set(block, row)
     }
     if (!supported || layout.some((row, index) => row.revision && !supportedRevisionParagraphSuccessor(layout[index + 1]?.block))) continue
     const projected = projectDocumentParagraphRevisions(layout, new Set(), 'accept')
     documentParagraphRevisionLayout(projected.blocks, projected.revisions)
-    for (const block of scope.model.blocks) for (const revision of mapped.get(block) ?? []) {
-      result.promoted.add(revision)
-      if (scope.host?.kind === 'story') result.proofs.push({ host: scope.host, blockId: block.id,
-        ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision })
+    for (const [block, imported] of imports) {
+      for (const revision of imported.nested) result.marked.delete(revision)
+      for (const [revision, runs] of imported.deletedRuns) result.deletedRuns.set(revision, runs)
+      for (const revision of imported.consumed) {
+        result.promoted.add(revision)
+        if (scope.host?.kind === 'story') result.proofs.push({ host: scope.host, blockId: block.id,
+          ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision })
+      }
     }
     for (const id of local) revisionIds.add(id)
     result.paragraphs.push(...projected.revisions)

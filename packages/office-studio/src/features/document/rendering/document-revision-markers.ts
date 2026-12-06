@@ -10,8 +10,8 @@ export type DocumentRevisionMarkerIndex = ReadonlyMap<string, ParagraphMarks>
 
 /** Layout chrome only. The live editable model still contains only the final text. */
 export function documentRevisionMarkers(model: DocumentModel, permission: DocumentPermissionContext): DocumentRevisionMarkerIndex {
-  const marks = new Map<string, ParagraphMarks>(), { changes, paragraphs } = documentRevisionState(model)
-  if (!changes.length && !paragraphs?.length) return marks
+  const marks = new Map<string, ParagraphMarks>(), { changes, paragraphs, paragraphFormats } = documentRevisionState(model)
+  if (!changes.length && !paragraphs?.length && !paragraphFormats?.length) return marks
   const targets = documentRevisionTargets(model), sources = new Map<string, string | undefined>()
   for (const change of changes) {
     const blockId = change.blockId
@@ -34,7 +34,24 @@ export function documentRevisionMarkers(model: DocumentModel, permission: Docume
     const row = marks.get(blockId) ?? { length, intervals: [] }
     row.intervals.push({ start: 0, end: change.kind === 'insertion' ? length : 0 }); marks.set(blockId, row)
   }
-  for (const row of marks.values()) row.intervals.sort((a, b) => a.end - b.end)
+  for (const change of paragraphFormats ?? []) {
+    const allowed = resolveDocumentPermission(model.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(model, change.blockId)).allowed
+    const target = allowed && targets.get(change.blockId), block = target && documentRevisionTargetBlock(model, target)
+    if (!block) continue
+    const length = runText(block.runs).length
+    const row = marks.get(block.id) ?? { length, intervals: [] }
+    row.intervals.push({ start: 0, end: length }); marks.set(block.id, row)
+  }
+  for (const row of marks.values()) {
+    row.intervals.sort((a, b) => a.start - b.start || a.end - b.end)
+    const merged: Interval[] = []
+    for (const interval of row.intervals) {
+      const previous = merged.at(-1)
+      if (previous && interval.start <= previous.end) previous.end = Math.max(previous.end, interval.end)
+      else merged.push({ ...interval })
+    }
+    row.intervals = merged
+  }
   return marks
 }
 

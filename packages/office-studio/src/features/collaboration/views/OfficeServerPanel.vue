@@ -12,11 +12,13 @@ import OfficeServerPermissions from './OfficeServerPermissions.vue'
 import OfficeServerEmbeddings from './OfficeServerEmbeddings.vue'
 import OfficeServerThreads from './OfficeServerThreads.vue'
 import OfficeServerChat from './OfficeServerChat.vue'
+import OfficeServerExternalAccess from './OfficeServerExternalAccess.vue'
+import OfficeServerMembers from './OfficeServerMembers.vue'
 
 const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string; requestedUnitId?: string; requestedUnitType?: 1 | 2 }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; connection: [plugin: OfficeServerPlugin | undefined] }>()
 const { token } = theme.useToken()
-const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'create', remoteUnitId: '', resetHistory: false })
+const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'create', remoteUnitId: '', displayName: '', resetHistory: false })
 try { form.baseUrl = localStorage.getItem('officeStudio.serviceEndpoint') || form.baseUrl } catch { /* Storage is optional. */ }
 const plugin = shallowRef<OfficeServerPlugin>()
 const busy = ref(false), error = ref(''), comparisonRevision = ref<number>()
@@ -74,8 +76,8 @@ function eventType(entry: SyncValue): string | undefined {
   return event && typeof event === 'object' && !Array.isArray(event) && typeof event.type === 'string' ? event.type : undefined
 }
 async function connect(): Promise<void> {
-  const unitId = form.mode === 'open' ? form.remoteUnitId.trim() : props.unitId
-  if (!unitId) throw new Error('请输入共享文档标识。')
+  let unitId = form.mode === 'open' ? form.remoteUnitId.trim() : props.unitId
+  if (!unitId && form.mode !== 'external') throw new Error('请输入共享文档标识。')
   let current = plugin.value
   if (!current) {
     const bearer = form.token
@@ -93,8 +95,9 @@ async function connect(): Promise<void> {
     plugin.value = current
   }
   try {
+    if (form.mode === 'external') unitId = await current.acceptExternalAccess(form.displayName)
     if (props.studio.needsServerIdentity) await current.signIn()
-    if (form.mode === 'open') await current.open(unitId, { resetLocalHistory: form.resetHistory })
+    if (form.mode === 'open' || form.mode === 'external') await current.open(unitId, { resetLocalHistory: form.resetHistory })
     else await current.connect(unitId, { create: form.mode === 'create', keepLocal: form.mode === 'merge', resetLocalHistory: form.resetHistory })
     const model = props.studio.getWorkbookModel(unitId) ?? props.studio.getDocumentModel(unitId)
     if (props.requestedUnitId === unitId && props.requestedUnitType !== undefined
@@ -204,7 +207,8 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
     <Form v-if="!state || state.status === 'closed'" :model="form" layout="vertical" @finish="run(connect)">
       <FormItem label="服务地址" name="baseUrl" required><Input v-model:value="form.baseUrl" :disabled="busy || !!plugin" autocomplete="url" /></FormItem>
       <FormItem v-if="!plugin" label="访问凭据" name="token" required><Input.Password v-model:value="form.token" :disabled="busy" autocomplete="off" /></FormItem>
-      <FormItem label="连接方式" name="mode"><Select v-model:value="form.mode" :disabled="busy" :options="[{ value: 'create', label: '将当前文档保存到服务' }, { value: 'merge', label: '接入已存文档，保留本地编辑' }, { value: 'open', label: '打开共享文档' }]" /></FormItem>
+      <FormItem label="连接方式" name="mode"><Select v-model:value="form.mode" :disabled="busy" :options="[{ value: 'create', label: '将当前文档保存到服务' }, { value: 'merge', label: '接入已存文档，保留本地编辑' }, { value: 'open', label: '打开共享文档' }, { value: 'external', label: '接受外部访问', disabled: !!plugin }]" /></FormItem>
+      <FormItem v-if="form.mode === 'external'" label="我的显示名称" name="displayName" required><Input v-model:value="form.displayName" :maxlength="127" :disabled="busy" autocomplete="nickname" /></FormItem>
       <FormItem v-if="form.mode === 'open'" label="共享文档标识" name="remoteUnitId" required><Input v-model:value="form.remoteUnitId" :disabled="busy" :maxlength="256" /></FormItem>
       <FormItem name="resetHistory"><Checkbox v-model:checked="form.resetHistory" :disabled="busy">接入时重置现有撤销历史，保留文档内容</Checkbox></FormItem>
       <p v-if="!studio.needsServerIdentity" :style="{ color: token.colorTextSecondary }">当前工作台用户 {{ studio.currentUserId }}</p>
@@ -234,14 +238,18 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         </template>
       </Listy>
       <Empty v-else description="当前没有其他协作者在线" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
-      <template v-if="policy?.capabilities.view">
+      <template v-if="policy?.capabilities.view && !plugin?.state.blockedViews[unitId]">
+        <Divider title-placement="start">文档成员</Divider>
+        <OfficeServerMembers v-if="plugin" :key="unitId + ':members'" :plugin="plugin" :unit-id="unitId" />
         <Divider title-placement="start">共享权限</Divider>
-        <OfficeServerPermissions :key="unitId" :policy="policy" :sheets="permissionSheets" :replace="replacePermissions" />
+        <OfficeServerPermissions :key="unitId" :policy="policy" :sheets="permissionSheets" :replace="replacePermissions" :members="plugin?.state.directories[unitId]?.members" />
+        <Divider v-if="policy.capabilities.manage || plugin?.state.identities[unitId]?.externalAccess" title-placement="start">外部用户访问</Divider>
+        <OfficeServerExternalAccess v-if="plugin && (policy.capabilities.manage || plugin.state.identities[unitId]?.externalAccess)" :key="unitId" :plugin="plugin" :unit-id="unitId" :locale="studio.regionalSettings.locale.value" />
       </template>
-      <template v-if="plugin && policy?.capabilities.view && state.error?.status !== 401 && state.error?.status !== 403">
+      <template v-if="plugin && policy?.capabilities.view && !plugin.state.blockedViews[unitId] && state.error?.status !== 401 && state.error?.status !== 403">
         <template v-if="policy.capabilities.chat">
-          <Divider>聊天</Divider>
-          <OfficeServerChat :key="unitId + ':chat'" :plugin="plugin" :unit-id="unitId" :locale="studio.regionalSettings.locale.value" />
+          <Divider>聊天<template v-if="plugin.state.chat[unitId]?.unreadCount"> · {{ plugin.state.chat[unitId]?.unreadCount }} 条未读</template></Divider>
+          <OfficeServerChat :key="unitId + ':chat'" :plugin="plugin" :unit-id="unitId" :locale="studio.regionalSettings.locale.value" :visible="open" />
         </template>
         <Divider title-placement="start">嵌入文档</Divider>
         <OfficeServerEmbeddings :key="unitId" :plugin="plugin" :unit-id="unitId" :enabled="open"

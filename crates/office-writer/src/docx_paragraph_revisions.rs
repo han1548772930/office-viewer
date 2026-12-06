@@ -238,6 +238,12 @@ impl Plan {
         self.marks.contains_key(id)
     }
 
+    pub(super) fn allows_inline(&self, id: &str) -> bool {
+        self.marks
+            .get(id)
+            .is_some_and(|mark| mark.kind == Kind::Insertion)
+    }
+
     pub(super) fn take(&mut self, id: &str) -> Option<Mark> {
         self.marks.remove(id)
     }
@@ -330,17 +336,26 @@ impl Mark {
         let native =
             source_xml::parse_xml(&format!("<w:p {CONTENT_NAMESPACES}>{xml}</w:p>"), false)
                 .map_err(ExportError::invalid)?;
-        if native.children().any(|run| {
-            !run.is_word("r")
-                || run.children().any(|child| {
-                    !["rPr", "t", "tab", "br", "noBreakHyphen", "softHyphen"]
-                        .iter()
-                        .any(|tag| child.is_word(tag))
-                })
-        }) {
-            return Err(invalid("revision content includes a non-text owner"));
+        // ONLYOFFICE x2t 17bd0351, Logic/Annotations.cpp CIns::fromXML
+        // retains nested CIns/CDel owners. One whole inserted paragraph can
+        // therefore contain independently authored flat text changes.
+        let mut nested = false;
+        for child in native.children() {
+            if child.is_word("r") && ordinary_native_run(child, false) {
+                continue;
+            }
+            if self.kind != Kind::Insertion
+                || !(child.is_word("ins") || child.is_word("del"))
+                || child.children().next().is_none()
+                || child
+                    .children()
+                    .any(|run| !ordinary_native_run(run, child.is_word("del")))
+            {
+                return Err(invalid("revision content includes a non-text owner"));
+            }
+            nested = true;
         }
-        if !nonempty {
+        if !nonempty && !nested {
             return Ok(xml);
         }
         let tag = self.tag();
@@ -364,4 +379,27 @@ impl Mark {
             xml_attribute(&self.author)
         ))
     }
+}
+
+fn ordinary_native_run(run: &Element, deleted: bool) -> bool {
+    run.is_word("r")
+        && run.children().all(|child| {
+            if child.is_word("rPr") {
+                return !child.children().any(|property| {
+                    ["ins", "del", "rPrChange"]
+                        .iter()
+                        .any(|tag| property.is_word(tag))
+                });
+            }
+            child.children().next().is_none()
+                && [
+                    if deleted { "delText" } else { "t" },
+                    "tab",
+                    "br",
+                    "noBreakHyphen",
+                    "softHyphen",
+                ]
+                .iter()
+                .any(|tag| child.is_word(tag))
+        })
 }

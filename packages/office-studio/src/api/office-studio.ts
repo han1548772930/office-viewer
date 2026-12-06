@@ -32,6 +32,7 @@ import type { OfficeWriterClient } from '../services/exportService.ts'
 import { createStudioSignatureClient, disposeStudioSignatureClients } from './office-signature-service.ts'
 import { createStudioAuxiliaryWorker, defaultAuxiliaryWorkerRequest, disposeStudioAuxiliaryWorkers } from './office-auxiliary-worker-service.ts'
 import { registerOfficeChatCommands } from './office-chat-commands.ts'
+import { registerOfficeExternalAccessCommands } from './office-external-access-commands'
 import type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerKind, OfficeAuxiliaryWorkerRequest } from './office-platform-services.ts'
 import type { OfficeSignatureClient, OfficeSignatureCreation } from '../features/signatures/office-signature-types.ts'
 import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
@@ -3755,6 +3756,7 @@ export class OfficeStudio {
     this.stopModelSync.push(registerOfficeExportCommands(this).dispose)
     this.stopModelSync.push(registerOfficeSignatureCommands(this).dispose)
     this.stopModelSync.push(registerOfficeChatCommands(this).dispose)
+    this.stopModelSync.push(registerOfficeExternalAccessCommands(this).dispose)
     registerOfficeEmbedCommands(this)
     registerOfficeOleCommands(this)
     this.stopModelSync.push(() => disposeOfficeOleFor(this))

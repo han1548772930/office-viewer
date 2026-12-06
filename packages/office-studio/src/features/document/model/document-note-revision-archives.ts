@@ -63,7 +63,7 @@ export function documentNoteRevisionArchiveOwnerForRevision(model: DocumentModel
   const state = model.metadata?.documentRevisions as DocumentRevisionState | undefined
   for (const owner of documentNoteRevisionArchiveOwners(state?.noteDeletions ?? [])) {
     const saved = owner.deletion.archive.revisions
-    const matches = [saved.changes, saved.paragraphs, saved.notes, saved.noteMoves, saved.bodyMarkers, saved.noteDeletions]
+    const matches = [saved.changes, saved.paragraphs, saved.paragraphFormats, saved.notes, saved.noteMoves, saved.bodyMarkers, saved.noteDeletions]
       .some(items => items?.some(change => change.id === id))
     if (!matches) continue
     if (found) throw new RangeError('归档修订身份被多个删除内容区使用。')

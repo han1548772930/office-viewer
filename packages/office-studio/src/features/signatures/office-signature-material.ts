@@ -10,6 +10,14 @@ const strings = (value: unknown, count = 65536): value is string[] => Array.isAr
   && value.every(item => typeof item === 'string' && item.length <= 8192)
 const nullableString = (value: unknown): value is string | null => value === null || typeof value === 'string' && value.length <= 8192
 const nullableCount = (value: unknown): value is number | null => value === null || isUnsignedCount(value)
+function extensions(value: unknown): boolean {
+  return isWasmRecord(value) && ['subjectKeyId', 'authorityKeyId', 'authoritySerial'].every(key => value[key] === null
+    || typeof value[key] === 'string' && /^[0-9a-f]+$/.test(value[key]) && value[key].length <= 256)
+    && strings(value.authorityIssuers, 256) && (value.extendedKeyUsage === null || strings(value.extendedKeyUsage, 64) && value.extendedKeyUsage.length > 0)
+    && nullableCount(value.privateKeyNotBefore) && nullableCount(value.privateKeyNotAfter)
+    && (value.privateKeyNotBefore === null || value.privateKeyNotAfter === null || Number(value.privateKeyNotBefore) <= Number(value.privateKeyNotAfter))
+    && strings(value.handledCritical, 64) && strings(value.unsupportedConstraints, 64)
+}
 export const isOfficeSignatureAlgorithm = (value: unknown): value is OfficeSignatureAlgorithm => isWasmRecord(value)
   && typeof value.uri === 'string' && value.uri.length <= 2048 && names.includes(String(value.name)) && hashes.includes(String(value.hash))
   && nullableCount(value.saltLength) && (value.name === 'RSA-PSS' ? isUnsignedCount(value.saltLength) && value.saltLength <= 16384 : value.saltLength === null)
@@ -17,6 +25,7 @@ const isCertificateAlgorithm = (value: unknown): value is OfficeCertificateVerif
   && names.includes(String(value.name)) && hashes.includes(String(value.hash)) && nullableCount(value.saltLength)
   && (value.maskHash === null || hashes.includes(String(value.maskHash)))
 export const isOfficeSignatureCertificate = (value: unknown): value is OfficeSignatureCertificate => isWasmRecord(value)
+  && extensions(value.extensions)
   && ['subject', 'issuer', 'serialNumber', 'publicKeyAlgorithm', 'certificateSignatureAlgorithm'].every(key => typeof value[key] === 'string' && value[key].length <= 8192)
   && typeof value.fingerprintSha256 === 'string' && /^[0-9a-f]{64}$/.test(value.fingerprintSha256)
   && nullableString(value.namedCurve) && (value.verificationAlgorithm === null || isCertificateAlgorithm(value.verificationAlgorithm))

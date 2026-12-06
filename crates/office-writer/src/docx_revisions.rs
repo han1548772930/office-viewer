@@ -7,8 +7,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    ExportError, WriteContext, body_marker_revisions, deleted_note_revisions, get, note_move_revisions, note_revisions,
-    paragraph_revisions, xml_attribute,
+    ExportError, WriteContext, body_marker_revisions, deleted_note_revisions, get,
+    note_move_revisions, note_revisions, paragraph_format_revisions, paragraph_revisions,
+    xml_attribute,
 };
 
 const MAX_REVISIONS: usize = 20_000;
@@ -22,6 +23,8 @@ struct State {
     changes: Vec<Revision>,
     #[serde(default)]
     paragraphs: Vec<paragraph_revisions::ParagraphRevision>,
+    #[serde(default)]
+    paragraph_formats: Vec<paragraph_format_revisions::Revision>,
     #[serde(default)]
     notes: Vec<note_revisions::NoteInsertion>,
     #[serde(default)]
@@ -62,6 +65,7 @@ pub(super) struct Plan {
     tracking: bool,
     protection: String,
     pub(super) paragraphs: paragraph_revisions::Plan,
+    pub(super) paragraph_formats: paragraph_format_revisions::Plan,
     pub(super) notes: note_revisions::Plan,
     pub(super) deleted_notes: deleted_note_revisions::Plan,
     pub(super) note_moves: note_move_revisions::Plan,
@@ -85,6 +89,7 @@ impl Plan {
         if state.version != 1
             || state.changes.len()
                 + state.paragraphs.len()
+                + state.paragraph_formats.len()
                 + state.notes.len()
                 + state.note_deletions.len()
                 + state.note_moves.len()
@@ -108,6 +113,7 @@ impl Plan {
         let marker_start = note_start + state.notes.len() as u32;
         let deleted_note_start = marker_start + state.body_markers.len() as u32;
         let movement_start = deleted_note_start + state.note_deletions.len() as u32;
+        let format_start = movement_start + state.note_moves.len() as u32 * 4;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -181,9 +187,11 @@ impl Plan {
             let id =
                 plan.paragraphs
                     .add(change, inline_count + index as u32 * 2 + 1, &mut units)?;
-            if units > MAX_DELETED_UNITS || plan.by_block.contains_key(&id) {
+            if units > MAX_DELETED_UNITS
+                || plan.by_block.contains_key(&id) && !plan.paragraphs.allows_inline(&id)
+            {
                 return Err(ExportError::invalid(
-                    "DOCX_PARAGRAPH_REVISION: budget or overlap with an inline revision",
+                    "DOCX_PARAGRAPH_REVISION: budget or inline revision in a removed paragraph",
                 ));
             }
         }
@@ -213,17 +221,37 @@ impl Plan {
                 .add(change, deleted_note_start + index as u32)?;
         }
         for (index, movement) in state.note_moves.into_iter().enumerate() {
-            if movement.id.is_empty() || !ids.insert(movement.id.clone())
-                || plan.notes.contains_reference(&movement.reference_run_id) {
-                return Err(ExportError::invalid("DOCX_NOTE_MOVE: duplicated movement identity"));
+            if movement.id.is_empty()
+                || !ids.insert(movement.id.clone())
+                || plan.notes.contains_reference(&movement.reference_run_id)
+            {
+                return Err(ExportError::invalid(
+                    "DOCX_NOTE_MOVE: duplicated movement identity",
+                ));
             }
-            plan.note_moves.add(movement_start + index as u32 * 4, movement)?;
+            plan.note_moves
+                .add(movement_start + index as u32 * 4, movement)?;
+        }
+        for (index, change) in state.paragraph_formats.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_PARAGRAPH_FORMAT_REVISION: duplicate identity",
+                ));
+            }
+            units += plan
+                .paragraph_formats
+                .add(format_start + index as u32, change)?;
+            if units > MAX_DELETED_UNITS {
+                return Err(ExportError::invalid(
+                    "DOCX_PARAGRAPH_FORMAT_REVISION: retained property budget",
+                ));
+            }
         }
         Ok(plan)
     }
 
     pub(super) fn needs_block(&self, block_id: &str) -> bool {
-        self.by_block.contains_key(block_id)
+        self.by_block.contains_key(block_id) || self.paragraph_formats.needs_block(block_id)
     }
 
     pub(super) fn tracking_settings(&self) -> &'static str {
@@ -241,6 +269,7 @@ impl Plan {
     pub(super) fn assert_consumed(&self) -> Result<(), ExportError> {
         if self.by_block.is_empty()
             && self.paragraphs.is_consumed()
+            && self.paragraph_formats.is_consumed()
             && self.notes.is_consumed()
             && self.deleted_notes.is_consumed()
             && self.note_moves.is_consumed()

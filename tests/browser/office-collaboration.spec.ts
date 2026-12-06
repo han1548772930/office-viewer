@@ -313,3 +313,70 @@ test('two authenticated browser clients rebase offline cells through a row inser
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test('external guests accept scoped credentials, edit, rename and lose access after persistent revocation', async ({ browser, baseURL, request }) => {
+  test.setTimeout(420_000)
+  const binary = await executable(), directory = await mkdtemp(join(tmpdir(), 'office-external-browser-'))
+  const host = '127.0.0.1:' + await unusedPort(), serviceURL = 'http://' + host
+  const env = { ...process.env, OFFICE_SERVER_BIND: host, OFFICE_SERVER_DATA_DIR: directory, OFFICE_SERVER_ORIGIN: new URL(baseURL!).origin }
+  const ownerContext = await browser.newContext({ baseURL }), guestContext = await browser.newContext({ baseURL })
+  let server: ChildProcess | undefined
+  async function start(): Promise<void> {
+    server = spawn(binary, [], { env, stdio: 'ignore', windowsHide: true }); await once(server, 'spawn')
+    await expect.poll(async () => { try { return (await request.get(serviceURL + '/health', { timeout: 2000 })).ok() } catch { return false } }, { timeout: 15_000 }).toBe(true)
+  }
+  try {
+    const ownerToken = await memberToken(binary, env, 'external-owner'); await start()
+    const owner = await ownerContext.newPage(), guest = await guestContext.newPage()
+    const unit = await openBrowserClient(owner, serviceURL, ownerToken, 'external-owner')
+    const invitation = await owner.evaluate(async modulePath => {
+      const { createExternalAccessRequest } = await import(modulePath) as Library
+      const { api, plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      const input = createExternalAccessRequest('Guest', ['view', 'edit', 'chat'], Date.now() + 86_400_000)
+      const before = plugin.session(unit)!.state.serverRevision, access = await api.createExternalAccess(unit, input)
+      if (!access) throw new Error('Invitation command was cancelled')
+      const retry = await api.createExternalAccess(unit, input)
+      if (!retry || retry.accessId !== access.accessId) throw new Error('Duplicate invitation after retry')
+      return { access, token: input.token, before, after: plugin.session(unit)!.state.serverRevision }
+    }, modulePath)
+    expect(invitation.after).toBe(invitation.before)
+    await guest.goto('/')
+    await guest.evaluate(async ({ modulePath, serviceURL, token, unit }) => {
+      const { OfficeStudio, OfficeServerPlugin, FOffice } = await import(modulePath) as Library
+      const studio = new OfficeStudio({ bindServerIdentityOnFirstLogin: true })
+      const plugin = new OfficeServerPlugin(studio, { baseUrl: serviceURL, token: () => token })
+      if (await plugin.acceptExternalAccess('外部访客🙂') !== unit) throw new Error('Unexpected invitation document')
+      await plugin.open(unit)
+      ;(window as TestWindow).officeCollaborationClient = { studio, plugin, api: FOffice.newAPI(studio), unit }
+    }, { modulePath, serviceURL, token: invitation.token, unit })
+    await editCell(guest, 'A1', 'external contribution')
+    await guest.evaluate(async () => {
+      const { api, plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      await plugin.flush(unit); await api.sendChatMessage(unit, 'original guest attribution'); await api.renameGuest(unit, '更新名字')
+    })
+    await expect.poll(() => compareCells(owner)).toEqual(['external contribution', null])
+    const info = await owner.evaluate(async userId => {
+      const { api, unit } = (window as TestWindow).officeCollaborationClient!
+      return api.queryCollaborationMembers(unit, { kind: 'info', ids: [userId] })
+    }, invitation.access.userId)
+    expect(info && info.members[0]?.displayName).toBe('更新名字')
+    await finish(server); await start()
+    const identity = await request.get(serviceURL + '/api/v1/me', { headers: { Authorization: `Bearer ${invitation.token}` } })
+    expect(identity.ok()).toBe(true); expect((await identity.json()).displayName).toBe('更新名字')
+    await owner.evaluate(async () => { await (window as TestWindow).officeCollaborationClient!.plugin.session((window as TestWindow).officeCollaborationClient!.unit)!.retry() })
+    const revoked = await owner.evaluate(async access => {
+      const { api, unit } = (window as TestWindow).officeCollaborationClient!
+      return api.updateExternalAccess(unit, access.accessId, { expectedGeneration: access.generation, actions: access.actions, expiresAt: access.expiresAt, revoked: true })
+    }, invitation.access)
+    expect(revoked && revoked.revoked).toBe(true)
+    await expect.poll(async () => (await request.get(serviceURL + '/api/v1/me', { headers: { Authorization: `Bearer ${invitation.token}` } })).status()).toBe(401)
+    await finish(server); await start()
+    expect((await request.post(serviceURL + '/api/v1/access/accept', { headers: { Authorization: `Bearer ${invitation.token}` },
+      data: { protocolVersion: 1, displayName: 'Reentry' } })).status()).toBe(401)
+    const chat = await request.get(`${serviceURL}/api/v1/units/${unit}/chat`, { headers: { Authorization: `Bearer ${ownerToken}` } })
+    expect((await chat.json()).messages.some((message: { displayName: string; text: string }) => message.displayName === '外部访客🙂' && message.text === 'original guest attribution')).toBe(true)
+  } finally {
+    await Promise.allSettled([ownerContext.close(), guestContext.close()]); await finish(server)
+    await rm(directory, { recursive: true, force: true })
+  }
+})

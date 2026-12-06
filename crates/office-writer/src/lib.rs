@@ -11,6 +11,10 @@ mod pdf_wasm;
 mod wasm_api;
 #[cfg(target_arch = "wasm32")]
 mod signature_wasm;
+#[cfg(target_arch = "wasm32")]
+mod signature_private_key_wasm;
+#[cfg(target_arch = "wasm32")]
+mod signature_pkcs12_wasm;
 mod xlsx;
 pub(crate) mod xml;
 

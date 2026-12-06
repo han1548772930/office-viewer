@@ -213,6 +213,7 @@ impl Store {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
         Self::active(&transaction, user)?;
+        super::external_access::require_internal(&transaction, user)?;
         if transaction
             .query_row("SELECT 1 FROM units WHERE unit_id=?", [&unit], |_| Ok(()))
             .optional()?
@@ -772,6 +773,8 @@ fn permission_policy(connection: &Connection, unit: &str, user: &str) -> Result<
         "grants": grants,
         "canManage": can_manage,
         "capabilities": capabilities,
+        "actionCeiling": super::external_access::action_ceiling(connection, user)?,
+        "validUntil": super::external_access::valid_until(connection, user)?,
         "ownerUserId": owner_user_id,
     }))
 }

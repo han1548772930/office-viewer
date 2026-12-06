@@ -29,6 +29,23 @@ Adaptation:
   signature parts/relationships without rewriting unrelated author parts.
   Browser cryptography uses WebCrypto in the project-owned signature Worker;
   OpenSSL, xmlsec binaries and desktop certificate stores are not embedded.
+  LoadKey's encrypted PKCS8 and PKCS12/PFX imports use borrowed Rust DER,
+  RustCrypto PBES2/PKCS12 KDF, HMAC and import-only 3DES/RC2 compatibility.
+  Password integrity precedes bag decryption; iteration, aggregate work,
+  nesting, count and allocation budgets are checked before the relevant work.
+  Secrets use wiping Rust owners and independently counted Worker copies.
+  A public challenge verifies each selected key/certificate pair with WebCrypto;
+  certificate names and bag attributes never establish key ownership or trust.
+  Multiple keys retain explicit indexed selection; the first key is the default.
+  X509 verification exposes parsed SKI/AKI, EKU and PrivateKeyUsagePeriod facts,
+  rejects duplicate extensions, narrows EKU purposes throughout the issuer path,
+  and does not accept unsupported path constraints as unrestricted certificates.
+  Document-purpose interpretation also references RFC 9336 and Microsoft's
+  IX509ExtensionEnhancedKeyUsage documentation (retrieved 2026-12-06):
+    https://www.rfc-editor.org/rfc/rfc9336.html
+    https://learn.microsoft.com/en-us/windows/win32/api/certenroll/nn-certenroll-ix509extensionenhancedkeyusage
+  Worker service replacement, cancellation and timeout terminate synchronous KDF
+  work. Passwords and private bytes stay outside commands, models and history.
   Vue/antdv-next replaces the upstream UI and uses the existing OfficeStudio
   command, permission, history, Facade and plugin service contracts.
   Historical restore is a separate authorized service action, as in the

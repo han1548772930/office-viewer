@@ -1,0 +1,20 @@
+ONLYOFFICE external-user behavior reference and local adaptation
+
+Reference: ONLYOFFICE/web-apps commit f79972a400c3a696490094961772d1f86fac1b82
+apps/common/main/lib/controller/ExternalUsers.js: info batches of 100, mention
+paging/search, stable identity, directory invalidation and display names.
+apps/common/main/lib/view/UserNameDialog.js and
+apps/documenteditor/main/app/controller/Main.js: guest display-name editing,
+the 128 UTF-16 boundary, and live user-name propagation.
+apps/common/main/lib/view/DocumentAccessDialog.js: host-managed document access.
+Copyright (C) Ascensio System SIA. Original license retained in LICENSE.txt.
+
+Adaptation 2026-12-06: the existing Rust/ntex/SQLite service owns document-scoped
+invitations, hash-only bearer storage, acceptance, expiry, revocation and durable
+attribution. Request identity and bounded pages are enforced server-side.
+Vue/antdv-next controls share the command/Facade/permission and instance lifecycle.
+Offline members come from this document's grants and author history; a wildcard
+grant does not disclose unrelated server accounts. Email/avatar profile storage
+is not inferred from unavailable host data. No host iframe, private coauthoring
+protocol, additional authoritative editor engine, or commercial service is used.
+Implementation and test drafts are unaccepted until unified validation.

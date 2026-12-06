@@ -430,7 +430,6 @@ let dragScrollPointer: DocumentTableDragPointer | undefined
 let dragScrollSource: 'selection' | 'overlay' | 'image' | undefined
 let storyDragAnchor: { location: StoryLocation; offset: number } | undefined
 const selectionPointerId = shallowRef<number>()
-let suppressCompositionInput = false
 let pendingText = ''
 let compositionModel: DocumentModel | undefined
 let compositionRange: DocumentSelection | undefined
@@ -1853,7 +1852,6 @@ function beforeInput(event: InputEvent) {
   if (!bodyEventIsCurrent(event) || bodyTextReadOnly.value) { event.preventDefault(); return }
   if (protectedFormTextInput.value && (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak')) { event.preventDefault(); return }
   if (composing.value || event.isComposing || event.inputType === 'insertCompositionText') return
-  if (suppressCompositionInput && ['insertText', 'insertFromComposition'].includes(event.inputType)) { event.preventDefault(); suppressCompositionInput = false; return }
   if (event.inputType === 'insertText' && event.data != null) {
     event.preventDefault()
     dispatchCommand({ id: 'doc.command.insert-text', text: event.data, autoFormat: event.data === ' ' ? 'space' : 'typing' })
@@ -1878,7 +1876,6 @@ function inputFallback(event: Event) {
   if (bodyTextReadOnly.value) { input.value = ''; return }
   const text = input.value
   input.value = ''
-  if (suppressCompositionInput) { suppressCompositionInput = false; return }
   dispatchCommand({ id: 'doc.command.insert-text', text, ...((event as InputEvent).inputType === 'insertText' ? { autoFormat: text === ' ' ? 'space' : 'typing' } : {}) })
 }
 
@@ -1911,7 +1908,6 @@ function compositionStart(event: CompositionEvent) {
   }
   if (selectedImageIds.value.length) { imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined; emit('image-selection', undefined) }
   composing.value = true
-  suppressCompositionInput = false
   pendingText = ''
   compositionSelection.value = cloneDocumentSelection(props.selection)
   compositionRange = compositionSelection.value
@@ -1955,7 +1951,6 @@ function cancelBodyComposition(refocus = true) {
   compositionHost = undefined
   compositionControlId = undefined
   pendingText = ''
-  suppressCompositionInput = false
   if (hadComposition) { preview.value = null; if (active && !disposed) relayout() }
   const input = inputElement()
   if (input) input.value = ''
@@ -1988,8 +1983,13 @@ function compositionUpdate(event: CompositionEvent) {
 function compositionEnd(event: CompositionEvent) {
   if (!bodyEventIsCurrent(event)) return
   if (!composing.value || !bodyCompositionCurrent()) { cancelBodyComposition(); return }
-  const text = event.data || pendingText
+  // UI Events §3.6.7.3: an empty final result is valid, including cancellation.
+  // A previous candidate is never an authoritative replacement for that result.
+  const text = event.data
   const marks = compositionMarks
+  const input = inputElement(), focusedInput = document.activeElement === input
+  const sourceUnit = props.model.id, sourceHost = props.host && { ...props.host }
+  if (focusedInput) focused.value = false
   composing.value = false
   compositionRange = undefined
   compositionModel = undefined
@@ -2000,12 +2000,20 @@ function compositionEnd(event: CompositionEvent) {
   compositionControlId = undefined
   compositionSelection.value = null
   preview.value = null
-  const input = inputElement()
   if (input) input.value = ''
+  // The SDK keeps native composition state until completion (Word SDK 9.4.0,
+  // sdk-all.js:15910-15912). Our Ant bridge owns one session: retire its native
+  // node before publishing so synchronous or delayed completion input cannot
+  // write a second transaction. No timed suppression swallows later typing.
+  blockedBodyInput = input
+  const bridgeVersion = ++bodyBridgeVersion.value
   if (text) dispatchCommand({ id: 'doc.command.insert-text', text, marks })
   pendingText = ''
-  suppressCompositionInput = true
-  queueMicrotask(() => { suppressCompositionInput = false })
+  if (focusedInput) void nextTick(() => {
+    if (!disposed && active && bodyBridgeVersion.value === bridgeVersion && props.model.id === sourceUnit
+      && sameDocumentBlockHost(props.host, sourceHost) && !legacyStoryActive.value
+      && (document.activeElement === input || document.activeElement === document.body)) inputElement()?.focus({ preventScroll: true })
+  })
   relayout()
 }
 

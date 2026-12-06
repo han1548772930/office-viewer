@@ -21,6 +21,17 @@ export interface SignatureWasmInspection {
 export interface SignatureWasmPreparation extends SignatureWasmInspection {
   finish_signature(value: Uint8Array): WriterWasmResult
 }
+export interface SignatureWasmPrivateKey {
+  copy_key(): Uint8Array
+  metadata(): unknown
+  free(): void
+}
+export interface SignatureWasmPkcs12 {
+  copy_key(index: number): Uint8Array
+  copy_certificate(index: number): Uint8Array
+  metadata(): unknown
+  free(): void
+}
 export interface PdfWriterWasmOwner {
   progress(): unknown
   append_page(page: unknown, bytes: Uint8Array): unknown
@@ -35,6 +46,8 @@ export interface WriterWasmModule {
   create_pdf_writer_utf8(context: WasmTaskControl, title: Uint8Array): PdfWriterWasmOwner
   inspect_package_signatures(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
   inspect_signature_certificates(bytes: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmInspection>
+  decode_signature_private_key(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPrivateKey>
+  decode_signature_pkcs12(bytes: Uint8Array, password: Uint8Array, context: WasmTaskControl): Promise<SignatureWasmPkcs12>
   prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
     options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string }): Promise<SignatureWasmPreparation>
   remove_package_signatures(bytes: Uint8Array, context: WasmTaskControl, options: { partNames: string[] | null }): Promise<WriterWasmResult>
@@ -52,6 +65,8 @@ export function isWriterWasmModule(value: unknown): value is WriterWasmModule {
     && typeof value.create_pdf_writer_utf8 === 'function'
     && typeof value.inspect_package_signatures === 'function' && typeof value.inspect_signature_certificates === 'function'
     && typeof value.prepare_package_signature === 'function' && typeof value.remove_package_signatures === 'function'
+    && typeof value.decode_signature_private_key === 'function'
+    && typeof value.decode_signature_pkcs12 === 'function'
 }
 export function isSignatureWasmInspection(value: unknown): value is SignatureWasmInspection {
   return isWasmRecord(value) && typeof value.copy_material === 'function'

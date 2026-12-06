@@ -7,7 +7,7 @@ import { blockAtPoint, documentId, findDocumentBlock, runText, sliceRuns, textTa
 import { assertPendingParagraphRevisionsSurviveEdit, type DocumentParagraphRevision } from './document-paragraph-revisions'
 import { isDocumentTextBoundary } from './document-story'
 import { assertDocumentReviewProtectionCandidateSettings, DOCUMENT_REVIEW_ONLY_ERROR, isDocumentReviewOnly,
-  noteDocumentReviewProtectionReconciled, restrictedDocumentMutationKind } from './document-review-protection'
+  noteDocumentReviewProtectionReconciled, restrictedDocumentMutationKind, nativeDocumentReviewProtection } from './document-review-protection'
 import { assertProtectedDocumentContent, assertProtectedDocumentRunSurface } from './document-review-protected-content'
 import { compareDocumentNoteBoundaries, documentNoteReferenceOffsetsAfterTextEdit, type DocumentNoteEditRanks } from './document-note-boundary-edit'
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from './document-note-boundary'
@@ -22,6 +22,7 @@ import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import { mapDocumentRevisionBlockBoundary, type DocumentRevisionBlockBoundaryEdit } from './document-revision-block-boundaries'
 import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchiveOwners } from './document-note-revision-archives'
 import { replayDocumentRevisionBoundaryJournal } from './document-revision-journal'
+import { documentParagraphFormat, supportsDocumentParagraphFormatRevision, reconcileDocumentParagraphFormats, validateDocumentParagraphFormat, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 
 interface DocumentRevisionAnchor {
   id: string
@@ -57,6 +58,7 @@ export interface DocumentRevisionState {
   changes: DocumentTrackedRevision[]
   /** Whole body paragraphs are structural; never feed them through inline offsets. */
   paragraphs?: DocumentParagraphRevision[]
+  paragraphFormats?: DocumentParagraphFormatRevision[]
   notes?: DocumentNoteInsertionRevision[]
   noteDeletions?: DocumentNoteDeletionRevision[]
   noteMoves?: DocumentNoteMovementRevision[]
@@ -112,6 +114,7 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   if (state.version !== 1 || typeof state.tracking !== 'boolean' || !Array.isArray(state.changes) || !Array.isArray(state.unresolved)
     || state.paragraphs !== undefined && !Array.isArray(state.paragraphs) || state.notes !== undefined && !Array.isArray(state.notes)
     || state.bodyMarkers !== undefined && !Array.isArray(state.bodyMarkers)
+    || state.paragraphFormats !== undefined && !Array.isArray(state.paragraphFormats)
     || state.noteDeletions !== undefined && !Array.isArray(state.noteDeletions) || state.noteMoves !== undefined && !Array.isArray(state.noteMoves)) {
     throw new TypeError('文档修订状态无效。')
   }
@@ -119,9 +122,9 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
-  const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
+  const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
     value.changes.length + (value.paragraphs?.length ?? 0) + (value.notes?.length ?? 0) + (value.noteDeletions?.length ?? 0)
-      + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0)
+      + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0) + (value.paragraphFormats?.length ?? 0)
   return ownCount(state) + documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .reduce((count, owner) => count + ownCount(owner.deletion.archive.revisions), 0)
 }
@@ -131,6 +134,11 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
     .reduce((count, owner) => count + owner.deletion.archive.revisions.unresolved.length, 0)
   if (documentPendingRevisionCount(state) + unresolved > changeLimit) throw new RangeError('文档修订数量超出预算。')
   let units = 0
+  for (const change of state.paragraphFormats ?? []) {
+    validateDocumentParagraphFormat(change.before)
+    units += JSON.stringify(change.before).length
+    if (units > removedTextLimit) throw new RangeError('修订保留的原段落属性超出预算。')
+  }
   for (const change of state.changes) if (change.kind === 'deletion') {
     for (const run of change.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
@@ -565,12 +573,13 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const state = documentRevisionState(after)
   if (reviewOnly && !equivalentModelData(oldState, state)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (!equivalentModelData(oldState.paragraphs ?? [], state.paragraphs ?? [])) throw new Error('整段修订必须通过正式审阅事务修改。')
+  if (!equivalentModelData(oldState.paragraphFormats ?? [], state.paragraphFormats ?? [])) throw new Error('段落格式修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.notes ?? [], state.notes ?? [])) throw new Error('注释实体修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.noteDeletions ?? [], state.noteDeletions ?? [])) throw new Error('注释删除修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.noteMoves ?? [], state.noteMoves ?? [])) throw new Error('注释移动修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.bodyMarkers ?? [], state.bodyMarkers ?? [])) throw new Error('正文标记修订必须通过正式审阅事务修改。')
   const tracking = reviewOnly || (actor.trackingOverride ?? oldState.tracking)
-  if (!tracking && !oldState.changes.length && !oldState.notes?.length && !oldState.noteDeletions?.length && !oldState.noteMoves?.length && !oldState.paragraphs?.length && !oldState.bodyMarkers?.length) return
+  if (!tracking && !oldState.changes.length && !oldState.notes?.length && !oldState.noteDeletions?.length && !oldState.noteMoves?.length && !oldState.paragraphs?.length && !oldState.paragraphFormats?.length && !oldState.bodyMarkers?.length) return
   const deletedNotes = captureDocumentNoteDeletions(before, after, oldState, tracking, actor)
   const notes = reconcileDocumentNoteInsertions(before, after, oldState.notes ?? [], tracking, actor)
   const movedInsertion = noteMovement && oldState.notes?.find(change => change.noteKind === noteMovement.noteKind && change.noteId === noteMovement.noteId)
@@ -585,12 +594,22 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   }
   if (cancelledBlocks.size) oldState = { ...oldState,
     changes: oldState.changes.filter(change => !cancelledBlocks.has(change.blockId)),
+    paragraphFormats: oldState.paragraphFormats?.filter(change => !cancelledBlocks.has(change.blockId)),
     paragraphs: oldState.paragraphs?.filter(change => !cancelledBlocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
     bodyMarkers: oldState.bodyMarkers?.filter(change => !cancelledBlocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
     noteDeletions: oldState.noteDeletions?.filter(change => !cancelledBlocks.has(change.anchor.blockId)),
     noteMoves: oldState.noteMoves?.filter(change => !archivedMoves.has(change.id) && !cancelledBlocks.has(change.blockId)),
     unresolved: oldState.unresolved.filter(change => !change.blockIds.length || !change.blockIds.every(id => cancelledBlocks.has(id))) }
-  assertPendingParagraphRevisionsSurviveEdit(before, after, oldState.paragraphs ?? [])
+  assertPendingParagraphRevisionsSurviveEdit(before, after, oldState.paragraphs ?? [], tracking ? (source, destination, parent) => {
+    const edits = editRanges(runText(source.runs), runText(destination.runs))
+    if (reviewOnly && (parent.authorId ?? parent.author) !== actor.userId && edits.some(edit => edit.beforeStart < edit.beforeEnd)) {
+      throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+    }
+    // The native whole-paragraph owner remains intact. Changed text becomes
+    // independent child revisions in the normal reconciler below, while
+    // unchanged characters, formatting and source properties stay untouched.
+    assertProtectedDocumentRunSurface(source.runs, destination.runs, edits)
+  } : undefined)
   const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)
   const structuralBlocks = new Set(boundaryEdits.flatMap(entry => entry.kind === 'blocks'
     ? [...entry.edit.before, ...entry.edit.after].map(paragraph => paragraph.id) : []))
@@ -862,9 +881,23 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
       if (previous && block && explicitHosts.has(documentBlockHostId(target.host))
         && !equivalentModelData(previous.metadata.officeNoteBodyMarkers, block.metadata.officeNoteBodyMarkers)) markerPairs.set(previous, block)
     }
-    assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated, markerPairs)
+    const formatPairs = new Map<DocumentBlock, DocumentBlock>()
+    const formattingLocked = ['1', 'true', 'on'].includes(nativeDocumentReviewProtection(protectionBase)?.formatting ?? '')
+    for (const [id, target] of newTargets) {
+      const previousTarget = oldTargets.get(id)
+      if (!previousTarget || !sameDocumentBlockHost(previousTarget.host, target.host)) continue
+      const previous = documentRevisionTargetBlock(before, previousTarget), block = documentRevisionTargetBlock(after, target)
+      if (!previous || !block || !supportsDocumentParagraphFormatRevision(previous) || !supportsDocumentParagraphFormatRevision(block)
+        || equivalentModelData(documentParagraphFormat(previous), documentParagraphFormat(block))) continue
+      const pending = oldState.paragraphFormats?.find(change => change.blockId === id)
+      if (formattingLocked || pending && (pending.authorId ?? pending.author) !== actor.userId) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+      formatPairs.set(previous, block); htmlInvalidated.add(block)
+    }
+    assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated, markerPairs, formatPairs)
   }
-  setDocumentRevisionState(after, { ...state, changes, paragraphs: oldState.paragraphs, unresolved: oldState.unresolved, notes: notes.length ? notes : undefined,
+  const paragraphFormats = reconcileDocumentParagraphFormats(before, after, oldState.paragraphFormats ?? [], tracking, actor)
+  setDocumentRevisionState(after, { ...state, changes, paragraphs: oldState.paragraphs, paragraphFormats: paragraphFormats.length ? paragraphFormats : undefined,
+    unresolved: oldState.unresolved, notes: notes.length ? notes : undefined,
     noteDeletions: noteDeletions.length ? noteDeletions : undefined, noteMoves: noteMoves.length ? noteMoves : undefined,
     bodyMarkers: bodyMarkers.length ? bodyMarkers : undefined })
   if (reviewOnly) noteDocumentReviewProtectionReconciled(protectionBase, after)

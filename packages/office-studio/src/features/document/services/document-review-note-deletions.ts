@@ -145,6 +145,7 @@ export function resolveDocumentNoteDeletions(model: DocumentModel, ids: Readonly
         offset: restored.offset + restored.run.text.length, noteReferenceCount: rank + 1, bodyMarkerCount: change.anchor.bodyMarkerCount } })
     }
     setDocumentRevisionState(model, { ...next, changes: appendUnique(next.changes, saved.changes),
+      paragraphFormats: appendUnique(next.paragraphFormats, saved.paragraphFormats ?? []),
       notes: appendUnique(next.notes, saved.notes ?? []), paragraphs: appendUnique(next.paragraphs, saved.paragraphs ?? []),
       noteDeletions: appendUnique(remaining, saved.noteDeletions ?? []),
       noteMoves: appendUnique(next.noteMoves, saved.noteMoves ?? []),

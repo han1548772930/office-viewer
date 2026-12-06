@@ -36,13 +36,15 @@ const isSignatureCommand = (id: string) => [OFFICE_SIGNATURE_COMMANDS.inspect, O
 export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, options: OfficeSignatureCommandOptions = {}, creation?: OfficeSignatureCreation): OfficeSignatureCommandInput {
   const result = { unitId: input.unitId, expectedRevision: input.expectedRevision, partNames: input.partNames && [...input.partNames] }
   let privateKey: OfficeSignatureCreation['privateKey'] | undefined
+  let password: Uint8Array | undefined
   try {
     privateKey = creation?.privateKey instanceof Uint8Array ? creation.privateKey.slice() : creation?.privateKey
-    const secret = creation && { ...creation, certificates: creation.certificates.slice(), privateKey: privateKey! }
+    password = creation?.privateKeyPassword?.slice()
+    const secret = creation && { ...creation, certificates: creation.certificates?.slice(), privateKey: privateKey!, privateKeyPassword: password }
     runtimeInputs.set(result, { creation: secret, options: { ...options, budget: options.budget && { ...options.budget },
       trustedCertificates: options.trustedCertificates?.map(certificate => certificate.slice()) } })
     return result
-  } catch (error) { if (privateKey instanceof Uint8Array) privateKey.fill(0); throw error }
+  } catch (error) { if (privateKey instanceof Uint8Array) privateKey.fill(0); password?.fill(0); throw error }
 }
 /** Cleanup also covers a closed Studio, capture failure or cancelled command
  * hook, before a task/Worker has been created. Caller-owned keys are untouched. */
@@ -51,6 +53,7 @@ export function releaseOfficeSignatureCommandInput(raw: unknown): void {
   const runtime = runtimeInputs.get(raw)
   runtimeInputs.delete(raw)
   if (runtime?.creation?.privateKey instanceof Uint8Array) runtime.creation.privateKey.fill(0)
+  runtime?.creation?.privateKeyPassword?.fill(0)
 }
 export function officeSignatureCommandData(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object') return raw
@@ -98,6 +101,7 @@ export function captureOfficeSignatureCommandTarget(studio: OfficeStudio, id: st
       if (prepared.get(input) === target) prepared.delete(input)
       if (runtimeInputs.get(input) === runtime) runtimeInputs.delete(input)
       if (runtime.creation?.privateKey instanceof Uint8Array) runtime.creation.privateKey.fill(0)
+      runtime.creation?.privateKeyPassword?.fill(0)
     } }
   assertCurrent(); prepared.set(input, target)
   return target

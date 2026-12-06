@@ -1,10 +1,11 @@
-import type { DocumentModel, InlineRun } from '../domain/model'
+import type { DocumentBlock, DocumentModel, InlineRun } from '../domain/model'
 import { runText } from '../features/document/model/document-model'
-import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionTargets, documentRevisionTargetBlock, setDocumentRevisionState, sortDocumentRevisions,
+import { canTrackDocumentInlineRuns, documentRevisionInlineText, documentRevisionState, documentRevisionTargets, documentRevisionTargetBlock, setDocumentRevisionState, sortDocumentRevisions,
   type DocumentRevisionState, type DocumentTrackedRevision } from '../features/document/model/document-revisions'
 import { normalizeNativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../features/document/model/document-review-protection'
 import { isDocumentTextBoundary } from '../features/document/model/document-story'
 import { applyImportedDocumentParagraphRevisions } from './document-native-paragraph-revisions'
+import { importedDocumentParagraphFormat } from './document-native-paragraph-formats'
 import { documentBlockHostId, documentStoredBlockHosts } from '../features/document/model/document-block-host'
 import { resolveDocumentStoredBlockHost } from '../features/document/services/document-block-host'
 import { nativeDocumentRevisionBoundaries } from './document-native-revision-boundaries'
@@ -27,7 +28,8 @@ function string(value: unknown): string | undefined { return typeof value === 's
 
 /** Duke supplies author, content and checked UTF-16 source references, through
  * the existing parser Worker. Promote only changes that match a model paragraph. */
-export function applyImportedDocumentRevisions(model: DocumentModel, input: unknown, normalizeRun: (run: unknown, id: string) => InlineRun): void {
+export function applyImportedDocumentRevisions(model: DocumentModel, input: unknown, normalizeRun: (run: unknown, id: string) => InlineRun,
+  normalizeBlock?: (block: unknown, id: string) => DocumentBlock): void {
   if (input === undefined) return
   const source = record(input)
   if (source.version !== 1 || typeof source.tracking !== 'boolean' || !Array.isArray(source.revisions)) throw new TypeError('原生文档修订数据无效。')
@@ -38,6 +40,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   const noteReferences = new Map(documentNoteReferenceRecords(model).map(reference => [reference.run.id, reference]))
   const pendingNotes: Array<{ revision: DocumentNoteInsertionRevision; native: unknown }> = []
   const pendingMarkers: Array<{ revision: DocumentBodyMarkerRevision; native: unknown }> = []
+  const pendingFormats: Array<{ block: DocumentBlock; native: unknown; value: NonNullable<ReturnType<typeof importedDocumentParagraphFormat>> }> = []
   const pendingNoteDeletions: Parameters<typeof applyImportedDeletedNotes>[1][number][] = []
   const pendingNoteMoves: ImportedNoteMoveSide[] = [], nativeMoveCounts = new Map<string, number>()
   for (const native of source.revisions) {
@@ -88,6 +91,13 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const start = mapped?.startOffset, end = mapped?.endOffset
     let supported: DocumentTrackedRevision | undefined
     const matchesOwner = typeof ref.story === 'string' && (target?.host ? ref.story !== 'body' : ref.story === 'body')
+    if (kind === 'formatting' && revision.scope === 'paragraph') {
+      const value = block && matchesOwner && refs.length === 1 && ref.offsetEncoding === 'utf-16'
+        ? importedDocumentParagraphFormat(block, revision, id, normalizeBlock) : undefined
+      if (value) pendingFormats.push({ block: block!, native, value })
+      else unresolved(id, revision, native)
+      continue
+    }
     const retainedBoundary = boundaries.get(id), parentSourceId = retainedBoundary?.parentDeletionSourceId
     let retainedReference: DocumentNoteReferenceRecord | undefined
     if ((kind === 'move_to' || kind === 'insertion') && typeof parentSourceId === 'string' && block && target && mapped && matchesOwner
@@ -213,7 +223,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
           const run = record(value)
           return run.type === 'text' && run.fieldInstruction === undefined && run.noteReference === undefined
         })) {
-          const runs = children.map((run, i) => normalizeRun(run, `${id}-removed-${i}`))
+          const runs = structural.deletedRuns.get(native) ?? children.map((run, i) => normalizeRun(run, `${id}-removed-${i}`))
           if (runText(runs) === captured && canTrackDocumentInlineRuns(runs, true)) {
             supported = { ...anchor, kind, runs: runs.map(run => ({ ...run, text: documentRevisionInlineText(run.text) })) }
           }
@@ -235,6 +245,14 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   for (const { host, ...proof } of structural.proofs) {
     const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
     proofs.push(proof); storyProofs.set(key, proofs)
+  }
+  const formatOwners = new Map<string, number>()
+  for (const { block } of pendingFormats) formatOwners.set(block.id, (formatOwners.get(block.id) ?? 0) + 1)
+  for (const { block, native, value } of pendingFormats) {
+    if (seen.has(value.revision.id) || formatOwners.get(block.id) !== 1) { unresolved(value.revision.id, record(native), native); continue }
+    seen.add(value.revision.id); (state.paragraphFormats ??= []).push(value.revision)
+    block.metadata.source = value.source
+    addStoryProof(block.id, native)
   }
   const insertedOwners = new Map<string, number>()
   const markerOwners = new Map<string, number>()

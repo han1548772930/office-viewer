@@ -20,8 +20,11 @@ use std::{
 mod attachment_creation;
 #[path = "store_chat.rs"]
 mod chat;
+#[path = "store_directory.rs"]
+mod directory;
 #[path = "store_external_access.rs"]
 pub(crate) mod external_access;
+pub use directory::{DirectoryMember, DirectoryPage, DirectoryRequest};
 #[path = "store_content.rs"]
 mod content;
 #[path = "store_jobs.rs"]
@@ -145,6 +148,11 @@ impl Store {
     }
     pub fn create_identity(&self, user: &str, name: &str) -> Result<String> {
         id(user)?;
+        if user.starts_with("external-") {
+            return Err(ApiError::invalid(
+                "The external- identity namespace is reserved for document invitations.",
+            ));
+        }
         id(name)?;
         let token = format!(
             "{}{}",

@@ -800,7 +800,7 @@ export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: stri
   // Restore after all stored stories and notes have their final editable blocks.
   restoreNativeDocumentEmbedAnchors(result, data.nativeEmbeddingAnchors)
   hydrateNativeDocumentOfficeEmbeds(result, child => child.model === 'spreadsheet' ? normalizeWorkbook(child) : normalizeDocument(child))
-  applyImportedDocumentRevisions(result, documentRevisions, normalizeRun)
+  applyImportedDocumentRevisions(result, documentRevisions, normalizeRun, (block, id) => normalizeBlock(block, id, lists))
   captureNativeWatermarkStoryBaselines(result)
   return result
 }

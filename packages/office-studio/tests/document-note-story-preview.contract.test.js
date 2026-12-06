@@ -139,11 +139,12 @@ test('a missing pure future frame returns unknown and leaves actual story contin
   state.flow.nextColumn(); assert.ok(state.flow.page.index >= 2); assert.ok(state.decorations.noteDecorations.length > 1)
 })
 
-test('speculative decoration replay stops at its page budget without truncating author stories or publishing partial predictions', () => {
+test('speculative decoration replay crosses the former 64-page window without truncating stories or publishing predictions', () => {
   const state = setup('endnote', { notice: 'N'.repeat(8 * 5 * 70), continuation: 'C' }), before = structuredClone(state.value)
   appendDocumentBlocks([paragraph('progress', 'P')], state.flow, state.note, measurer)
-  assert.equal(assertUnchanged(state, () => state.flow.nextParagraphFrame()), undefined)
-  assert.ok(Math.max(...state.predicted) <= 64); assert.deepEqual(state.value, before); assert.deepEqual(state.committed, [0])
+  const next = assertUnchanged(state, () => state.flow.nextParagraphFrame())
+  assert.ok(next.page.index > 64)
+  assert.ok(Math.max(...state.predicted) > 64); assert.deepEqual(state.value, before); assert.deepEqual(state.committed, [0])
 })
 
 test('note frame preview sequences can advance virtual predecessors without committing them to the provider', () => {

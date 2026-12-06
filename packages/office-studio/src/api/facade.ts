@@ -448,9 +448,21 @@ export type DocumentContentControlPatch = ContentControlPatch
  * Public root facade for the headless OfficeStudio runtime.
  */
 export class FOffice {
+  createExternalAccess(unitId: string, create: import('../features/collaboration/office-external-access').OfficeExternalAccessCreate): Promise<import('../features/collaboration/office-external-access').OfficeExternalAccess | false> {
+    return this.studio.executeCommand('office.operation.create-external-access', { unitId, create })
+  }
+  updateExternalAccess(unitId: string, accessId: string, update: import('../features/collaboration/office-external-access').OfficeExternalAccessUpdate): Promise<import('../features/collaboration/office-external-access').OfficeExternalAccess | false> {
+    return this.studio.executeCommand('office.operation.update-external-access', { unitId, accessId, update })
+  }
+  queryCollaborationMembers(unitId: string, query: import('../features/collaboration/office-external-access').OfficeDirectoryQuery): Promise<import('../features/collaboration/office-external-access').OfficeDirectoryPage | false> {
+    return this.studio.executeCommand('office.operation.query-members', { unitId, query })
+  }
+  renameGuest(unitId: string, displayName: string): Promise<boolean> { return this.studio.executeCommand('office.operation.rename-guest', { unitId, displayName }) }
+  loadExternalAccess(unitId: string, append = false): Promise<boolean> { return this.studio.executeCommand('office.operation.list-external-access', { unitId, append }) }
   sendChatMessage(unitId: string, text: string): Promise<boolean> { return this.studio.executeCommand('office.operation.send-chat', { unitId, text }) }
   refreshChatMessages(unitId: string): Promise<boolean> { return this.studio.executeCommand('office.operation.refresh-chat', { unitId }) }
   loadEarlierChatMessages(unitId: string): Promise<boolean> { return this.studio.executeCommand('office.operation.chat-earlier', { unitId }) }
+  markChatMessagesRead(unitId: string, sequence: number): Promise<boolean> { return this.studio.executeCommand('office.operation.mark-chat-read', { unitId, sequence }) }
   openSignatures(unitId?: string): boolean { return this.studio.executeCommandSync('office.operation.open-signatures', { unitId }) }
   verifyOfficeSignatures(unitId: string, options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
     return this.studio.verifyOfficeSignatures(unitId, options)

@@ -318,6 +318,7 @@ pub(super) fn expand_archives(model: &mut Value) -> Result<(), ExportError> {
         for field in [
             "changes",
             "paragraphs",
+            "paragraphFormats",
             "notes",
             "noteMoves",
             "bodyMarkers",

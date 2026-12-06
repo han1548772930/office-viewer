@@ -563,6 +563,94 @@ mod tests {
     }
 
     #[test]
+    fn inserted_paragraphs_preserve_nested_authors_and_empty_visible_content_in_docx() {
+        for story in [false, true] {
+            for empty in [false, true] {
+                let visible = if empty { "" } else { "Ax🙂C" };
+                let blocks = json!([
+                    {"id": "added", "type": "paragraph", "runs": [{"text": visible}]},
+                    {"id": "tail", "type": "paragraph", "runs": [{"text": "Tail"}]}
+                ]);
+                let mut changes = vec![json!({"id": "removed", "kind": "deletion",
+                    "blockId": "added", "startOffset": if empty {0} else {4},
+                    "endOffset": if empty {0} else {4}, "author": "Third",
+                    "runs": [{"text": "Old", "bold": true}]})];
+                if !empty {
+                    changes.push(
+                        json!({"id": "inserted", "kind": "insertion", "blockId": "added",
+                        "startOffset": 1, "endOffset": 2, "author": "Second"}),
+                    );
+                }
+                let mut model = json!({"kind": "document", "name": "nested-paragraph", "blocks": blocks,
+                "metadata": {"documentRevisions": {"version": 1, "tracking": true,
+                    "unresolved": [], "changes": changes, "paragraphs": [
+                        {"id": "whole", "kind": "insertion", "blockId": "added", "author": "First"}
+                    ]}}});
+                if story {
+                    model["sectionHeaderFooters"] = json!({"first": {
+                        "header": format!("{visible}\nTail"), "storyContent": {"header": {
+                            "runs": [], "paragraphs": [], "blocks": model["blocks"]
+                        }}
+                    }});
+                    model["blocks"] =
+                        json!([{"id": "body", "type": "paragraph", "runs": [{"text": "Body"}]}]);
+                }
+                let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+                    .expect("whole insertion permits independent child text revisions");
+                let parsed = super::super::parse_office_bytes(&bytes, "nested-paragraph.docx")
+                    .expect("native nested revisions reopen through the production reader");
+                let envelope = serde_json::to_value(parsed).expect("parser DTO");
+                let data = &envelope["payload"]["data"];
+                let records = data["documentRevisions"]["revisions"]
+                    .as_array()
+                    .expect("separate native revision owners");
+                assert_eq!(
+                    records.len(),
+                    if empty { 3 } else { 4 },
+                    "a mark, outer content and independent children"
+                );
+                let outer = records
+                    .iter()
+                    .find(|change| change["scope"] == "text" && change["author"] == "First")
+                    .expect("outer insertion survives even when all its visible text was deleted");
+                assert_eq!(outer["text"], visible);
+                let deleted = records
+                    .iter()
+                    .find(|change| change["author"] == "Third")
+                    .expect("child deletion");
+                assert_eq!(deleted["text"], "Old");
+                assert_eq!(deleted["sourceRefs"][0]["start"], if empty { 0 } else { 4 });
+                assert_eq!(
+                    deleted["sourceRefs"][0]["end"],
+                    deleted["sourceRefs"][0]["start"]
+                );
+                assert_eq!(
+                    deleted["sourceRefs"][0]["story"],
+                    if story { "header" } else { "body" }
+                );
+                if !story {
+                    let proof = &data["blocks"][0]["details"]["officeWholeParagraphRevision"];
+                    assert_eq!(proof["textSourceId"], outer["sourceId"]);
+                    let children = proof["nested"]
+                        .as_array()
+                        .expect("verified direct child provenance");
+                    assert_eq!(children.len(), if empty { 1 } else { 2 });
+                    let removed = children
+                        .iter()
+                        .find(|child| child["kind"] == "deletion")
+                        .expect("removed runs");
+                    assert!(
+                        removed["runs"][0]["sourceFormat"]["propertiesXml"]
+                            .as_str()
+                            .is_some_and(|xml| xml.contains("<w:b")),
+                        "deleted run formatting remains available for rejection"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_the_direct_word_setting_enables_tracking() {
         let settings = |body: &str| {
             format!(

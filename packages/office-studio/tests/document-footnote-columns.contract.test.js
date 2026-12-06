@@ -118,3 +118,33 @@ test('explicit note columns can differ from the body and retain source order wit
   assert.ok(separators.some(item => item.kind === 'continuationSeparator'))
   assert.deepEqual(source, before)
 })
+
+for (const position of ['pageBottom', 'beneathText']) test(`story-mode footnotes keep independent column bands and start new source notes without false continuation (${position})`, () => {
+  const source = model()
+  for (const [blockId, noteId, count] of [['left', 'story-short', 1], ['right', 'story-long', 4]]) {
+    const point = { blockId, offset: 1 }
+    insertDocumentNote(source, { anchor: point, focus: point }, 'footnote', {
+      noteId, content: story(Array.from({ length: count }, (_, index) => paragraph(noteId + index, 'Text ' + index))) })
+  }
+  // A possible continuation cannot fit in one column. The real source stays
+  // short, so neither note should manufacture that unused continuation story.
+  setDocumentNoteSettings(source, 'footnote', { columnCount: 0, position, separator: story([paragraph('separator', 'S')]),
+    continuationSeparator: story([paragraph('continuation', 'C')]),
+    continuationNotice: story(Array.from({ length: 13 }, (_, index) => paragraph('long-notice-' + index, 'Notice'))) })
+  const before = structuredClone(source), result = layoutDocument(source, { measure: text => [...text].length * 6 })
+  const page = result.pages[0], columns = page.sections[0].columns
+  assert.ok(result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_DECORATION_PAGINATED'))
+  assert.ok(columns[0].height > columns[1].height)
+  assert.equal(result.noteDecorations.some(item => item.kind === 'continuationNotice'), false)
+  const separators = result.noteDecorations.filter(item => item.kind === 'separator')
+  assert.equal(separators.length, 2)
+  assert.deepEqual(separators.map(item => item.sourceNoteId), ['story-short', 'story-long'])
+  for (const [index, id] of ['story-short', 'story-long'].entries()) {
+    const fragment = result.auxiliaryContent.find(item => item.host.kind === 'note' && item.host.noteId === id)
+    assert.equal(fragment.x, columns[index].x)
+    assert.equal(separators[index].width, columns[index].width)
+    assert.ok(fragment.lines.every(line => line.clip.x === columns[index].x && line.clip.width === columns[index].width))
+    assert.ok(columns[index].y + columns[index].usedHeight <= separators[index].y + 1e-6)
+  }
+  assert.deepEqual(source, before)
+})

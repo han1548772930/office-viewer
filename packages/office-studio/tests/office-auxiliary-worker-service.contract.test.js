@@ -36,6 +36,43 @@ function runtime(t, factory) {
   const studio = new sdk.OfficeStudio({ initialFormulaComputing: sdk.CalculationMode.NO_CALCULATION, auxiliaryWorkerFactory: factory })
   t.onTestFinished(() => studio.dispose()); return studio
 }
+test('signature tasks use the configured auxiliary transport and reject replacement before publishing', async t => {
+  const requests = [], raw = new ControlledWorker()
+  const studio = runtime(t, request => { requests.push(request); return raw })
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (!globalThis.window) Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'http://localhost/' } } })
+  t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window })
+  const client = studio.createSignatureClient(); t.onTestFinished(() => client.dispose())
+  const pending = client.inspect(new Uint8Array([1, 2, 3]), { unitId: studio.activeWorkbookId, baseRevision: 0 })
+  const rejected = assert.rejects(pending, /Worker|替换|卸载/)
+  for (let index = 0; index < 12 && !raw.packets.length; index++) await Promise.resolve()
+  assert.equal(requests.length, 1); assert.equal(requests[0].kind, 'officeSignature')
+  assert.equal(requests[0].unitId, studio.activeWorkbookId)
+  assert.equal(raw.packets[0].packet.action, 'inspect')
+  const service = studio.provideService(sdk.OFFICE_PLATFORM_SERVICES.auxiliaryWorker, () => new ControlledWorker())
+  t.onTestFinished(() => service.dispose())
+  await rejected; assert.equal(raw.terminated, 1)
+})
+test('PFX secrets are copied for transport and wiped on cancellation without changing caller input', async t => {
+  const raw = new ControlledWorker(), studio = runtime(t, () => raw)
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  if (!globalThis.window) Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: 'http://localhost/' } } })
+  t.onTestFinished(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window })
+  const client = studio.createSignatureClient(); t.onTestFinished(() => client.dispose())
+  const key = new Uint8Array([0x30, 1, 0]), password = new TextEncoder().encode('secret'), controller = new AbortController()
+  const pending = client.sign(new Uint8Array([1, 2]), { privateKey: key, privateKeyPassword: password, keyFormat: 'pkcs12', pkcs12KeyIndex: 2 },
+    { unitId: studio.activeWorkbookId, baseRevision: 0, signal: controller.signal })
+  const rejected = assert.rejects(pending, /取消|关闭/)
+  for (let index = 0; index < 12 && !raw.packets.length; index++) await Promise.resolve()
+  const packet = raw.packets[0].packet
+  assert.equal(packet.keyFormat, 'pkcs12'); assert.equal(packet.pkcs12KeyIndex, 2); assert.equal(packet.certificates, undefined)
+  assert.notEqual(packet.privateKey, key.buffer); assert.notEqual(packet.privateKeyPassword, password.buffer)
+  controller.abort(); await rejected
+  assert.deepEqual(key, new Uint8Array([0x30, 1, 0])); assert.equal(new TextDecoder().decode(password), 'secret')
+  // The mock keeps transferable buffers attached to expose fallback cleanup.
+  assert.ok(new Uint8Array(packet.privateKey).every(byte => byte === 0))
+  assert.ok(new Uint8Array(packet.privateKeyPassword).every(byte => byte === 0))
+})
 test('replacing a service rejects pending transport listeners before termination and revokes old sends', async t => {
   const raw = new ControlledWorker(), requests = []
   const studio = runtime(t, request => { requests.push(request); return raw })

@@ -78,6 +78,7 @@ export function archiveDocumentNote(model: DocumentModel, noteKind: 'footnote' |
     embeds: Object.values(readOfficeEmbedResource(model).embeds).filter(embed => owned.blocks.has(embed.hostAnchorId)),
     revisions: {
       changes: state.changes.filter(change => owned.blocks.has(change.blockId)),
+      paragraphFormats: state.paragraphFormats?.filter(change => owned.blocks.has(change.blockId)),
       paragraphs: state.paragraphs?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
       notes: state.notes?.filter(change => owned.notes.has(key(change.noteKind, change.noteId))),
       noteDeletions: state.noteDeletions?.filter(change => owned.blocks.has(change.anchor.blockId)),

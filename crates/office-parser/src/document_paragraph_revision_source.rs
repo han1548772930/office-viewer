@@ -1,12 +1,11 @@
 //! Prove that a Word paragraph mark and its complete content are one change.
 
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use serde_json::Value;
 use serde_json::json;
 
-use super::property;
-use super::scope;
 use crate::document_format_sidecar::Element;
 
 fn is_mark(node: &Element) -> bool {
@@ -36,21 +35,85 @@ pub(super) fn evidence(
         .collect::<Vec<_>>();
     if body.len() == 1 && body[0].qualified_name == tag {
         let wrapper = body[0];
-        let scope = scope(wrapper, namespaces);
-        let mut runs = Vec::new();
-        for run in &wrapper.children {
-            let text = run_text(run, if tag == "w:del" { "w:delText" } else { "w:t" })?;
-            if !text.is_empty() {
-                let inline_scope = super::scope(run, &scope);
-                runs.push(json!({"text": text, "sourceFormat": property(run.child("rPr"), "rPr", xml, None, &inline_scope)}));
-            }
-        }
-        if runs.is_empty() {
+        let scope = super::scope(wrapper, namespaces);
+        let text_id = wrapper.attribute("id")?;
+        let mut ids = HashSet::from([mark_id, text_id]);
+        if ids.len() != 2 {
             return None;
         }
-        Some(
-            json!({"markSourceId": mark_id, "textSourceId": wrapper.attribute("id")?, "runs": runs}),
-        )
+        let mut runs = Vec::new();
+        let mut nested = Vec::new();
+        let mut offset = 0;
+        for child in &wrapper.children {
+            if child.qualified_name == "w:r" {
+                let value = source_run(
+                    child,
+                    if tag == "w:del" { "w:delText" } else { "w:t" },
+                    xml,
+                    &scope,
+                )?;
+                let text = value["text"].as_str()?;
+                if !text.is_empty() {
+                    offset += text.encode_utf16().count();
+                    runs.push(value);
+                }
+                continue;
+            }
+            // CIns::fromXML in ONLYOFFICE x2t 17bd0351 Logic/Annotations.cpp
+            // reads independent child CIns/CDel. A removed whole paragraph
+            // needs an archived revision tree and is deliberately not flattened.
+            if tag != "w:ins" || !is_mark(child) {
+                return None;
+            }
+            let id = child.attribute("id")?;
+            if !ids.insert(id) {
+                return None;
+            }
+            let deleted = child.qualified_name == "w:del";
+            let child_scope = super::scope(child, &scope);
+            let content = child
+                .children
+                .iter()
+                .map(|run| {
+                    source_run(
+                        run,
+                        if deleted { "w:delText" } else { "w:t" },
+                        xml,
+                        &child_scope,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let text = content
+                .iter()
+                .filter_map(|run| run["text"].as_str())
+                .collect::<String>();
+            if text.is_empty() {
+                return None;
+            }
+            let end = offset
+                + if deleted {
+                    0
+                } else {
+                    text.encode_utf16().count()
+                };
+            nested.push(
+                json!({"sourceId": id, "kind": if deleted { "deletion" } else { "insertion" },
+                "author": child.attribute("author"), "date": child.attribute("date"), "text": text,
+                "start": offset, "end": end, "runs": content}),
+            );
+            if !deleted {
+                runs.extend(content);
+            }
+            offset = end;
+        }
+        if runs.is_empty() && nested.is_empty() {
+            return None;
+        }
+        let mut proof = json!({"markSourceId": mark_id, "textSourceId": text_id, "runs": runs});
+        if !nested.is_empty() {
+            proof["nested"] = json!(nested);
+        }
+        Some(proof)
     } else if body
         .iter()
         .all(|run| run_text(run, "w:t").is_some_and(|text| text.is_empty()))
@@ -59,6 +122,19 @@ pub(super) fn evidence(
     } else {
         None
     }
+}
+
+fn source_run(
+    run: &Element,
+    text_tag: &str,
+    xml: &str,
+    namespaces: &BTreeMap<String, String>,
+) -> Option<Value> {
+    let text = run_text(run, text_tag)?;
+    let scope = super::scope(run, namespaces);
+    Some(
+        json!({"text": text, "sourceFormat": super::property(run.child("rPr"), "rPr", xml, None, &scope)}),
+    )
 }
 
 fn run_text(run: &Element, text_tag: &str) -> Option<String> {
@@ -126,5 +202,69 @@ pub(super) fn strip_marks(
         };
         paragraph_format["propertiesXml"] = json!(clean(properties));
         mark_format["propertiesXml"] = json!(clean(mark));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use serde_json::Value;
+
+    use crate::document_format_sidecar;
+
+    fn proof(body: &str, deleted: bool) -> Option<Value> {
+        let tag = if deleted { "del" } else { "ins" };
+        let xml = format!(
+            "<w:p xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:pPr><w:rPr><w:{tag} w:id=\"1\" w:author=\"First\"/></w:rPr></w:pPr><w:{tag} w:id=\"2\" w:author=\"First\">{body}</w:{tag}></w:p>"
+        );
+        let root = document_format_sidecar::parse_xml(&xml).expect("fixture XML");
+        let mark = root
+            .child("pPr")
+            .and_then(|node| node.child("rPr"))
+            .expect("paragraph mark");
+        super::evidence(&root, mark, &xml, &BTreeMap::new())
+    }
+
+    #[test]
+    fn nested_text_proof_tracks_visible_utf16_and_keeps_removed_run_properties() {
+        let value = proof("<w:r><w:t>A🙂</w:t></w:r><w:del w:id=\"3\" w:author=\"Second\"><w:r><w:rPr><w:lang w:val=\"ja-JP\"/></w:rPr><w:delText>Old</w:delText></w:r></w:del><w:ins w:id=\"4\" w:author=\"Third\"><w:r><w:t>new</w:t></w:r></w:ins>", false).expect("one nested text layer");
+        assert_eq!(value["nested"][0]["start"], 3);
+        assert_eq!(value["nested"][0]["end"], 3);
+        assert_eq!(value["nested"][1]["start"], 3);
+        assert_eq!(value["nested"][1]["end"], 6);
+        assert_eq!(
+            value["runs"].as_array().expect("visible source runs").len(),
+            2
+        );
+        assert!(
+            value["nested"][0]["runs"][0]["sourceFormat"]["propertiesXml"]
+                .as_str()
+                .is_some_and(|xml| xml.contains("ja-JP")),
+            "unknown properties stay with the removed text"
+        );
+    }
+
+    #[test]
+    fn unsupported_nested_owners_are_retained_without_whole_paragraph_promotion() {
+        for body in [
+            "<w:del w:id=\"3\"><w:ins w:id=\"4\"><w:r><w:t>A</w:t></w:r></w:ins></w:del>",
+            "<w:ins w:id=\"3\"><w:r><w:drawing/></w:r></w:ins>",
+            "<w:ins w:id=\"3\"><w:r><w:rPr><w:rPrChange w:id=\"4\"/></w:rPr><w:t>A</w:t></w:r></w:ins>",
+            "<w:ins w:id=\"2\"><w:r><w:t>A</w:t></w:r></w:ins>",
+        ] {
+            assert!(
+                proof(body, false).is_none(),
+                "unrepresented nested content cannot be promoted: {body}"
+            );
+        }
+        assert!(
+            proof(
+                "<w:del w:id=\"3\"><w:r><w:delText>A</w:delText></w:r></w:del>",
+                true
+            )
+            .is_none(),
+            "deleted paragraph ownership requires a retained tree rather than flattening its child revision"
+        );
     }
 }

@@ -182,6 +182,9 @@ pub enum ServerEvent {
         unit_id: String,
         sequence: u64,
     },
+    Members {
+        unit_id: String,
+    },
     Embedding {
         unit_id: String,
         embedding_id: String,
@@ -199,6 +202,7 @@ impl ServerEvent {
             | Self::Presence { unit_id, .. }
             | Self::Comments { unit_id, .. }
             | Self::Chat { unit_id, .. }
+            | Self::Members { unit_id }
             | Self::Embedding { unit_id, .. }
             | Self::ResyncRequired { unit_id } => unit_id,
         }

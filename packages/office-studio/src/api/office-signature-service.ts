@@ -2,6 +2,7 @@ import type { OfficeStudio } from './office-studio.ts'
 import { officePluginsFor } from './office-plugins.ts'
 import { OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
 import { createOfficeSignatureClient } from '../features/signatures/office-signature-client.ts'
+import { createStudioAuxiliaryWorker, defaultAuxiliaryWorkerRequest } from './office-auxiliary-worker-service.ts'
 import { isOfficeSignatureVerification } from '../features/signatures/office-signature-material.ts'
 import type { OfficeSignatureClient, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from '../features/signatures/office-signature-types.ts'
 import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
@@ -11,7 +12,8 @@ const clients = new WeakMap<OfficeStudio, Set<{ client: OfficeSignatureClient; u
 const activeBackends = new WeakSet<OfficeSignatureClient>()
 export function createStudioSignatureClient(studio: OfficeStudio): OfficeSignatureClient {
   const registry = officePluginsFor(studio.authority), key = OFFICE_PLATFORM_SERVICES.signatures
-  const owner = registry.serviceOwner(key), factory = registry.findService(key) ?? createOfficeSignatureClient
+  const owner = registry.serviceOwner(key), factory = registry.findService(key)
+    ?? (() => createOfficeSignatureClient(unitId => createStudioAuxiliaryWorker(studio, defaultAuxiliaryWorkerRequest('officeSignature', unitId))))
   let disposed = false, generation = 0, cancelPending: ((error: Error) => void) | undefined
   const entry: { client: OfficeSignatureClient; unitId?: string } = { client: undefined as unknown as OfficeSignatureClient }
   const owned = clients.get(studio) ?? new Set<typeof entry>(); clients.set(studio, owned)

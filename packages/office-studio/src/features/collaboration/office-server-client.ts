@@ -8,6 +8,9 @@ import type { OfficeOleAttachmentRef } from '../../domain/office-ole-attachment'
 import { officeOleDigest } from '../attachments/office-ole-io'
 import { decodeSyncLinkedChangeset, decodeSyncLinkedRequest, type SyncLinkedChangeset, type SyncLinkedRequest } from './sync-linked-protocol.ts'
 import { assertOfficeChatWrite, decodeOfficeChatPage, type OfficeChatPage, type OfficeChatWrite } from './office-chat-protocol.ts'
+import { assertExternalCreate, assertExternalUpdate, decodeExternalAccess, decodeDirectoryPage, decodeServerIdentity, externalDisplayName,
+  type OfficeExternalAccess, type OfficeExternalAccessCreate, type OfficeExternalAccessUpdate, type OfficeServerIdentity,
+  type OfficeDirectoryQuery, type OfficeDirectoryPage } from './office-external-access'
 
 export interface OfficeServerClientOptions {
   baseUrl: string
@@ -115,9 +118,48 @@ export class OfficeServerClient {
     } finally { clearTimeout(timer); options.signal?.removeEventListener('abort', abort); this.active.delete(controller) }
   }
   private unit(unitId: string): string { return `units/${encodeURIComponent(syncIdentity(unitId))}` }
-  async identity(options?: OfficeServerRequestOptions): Promise<{ userId: string; displayName: string }> {
-    const value = await this.request('me', 'GET', undefined, options); syncRecord(value); syncProtocol(value)
-    return { userId: syncIdentity(value.userId), displayName: syncString(value.displayName, '用户名称') }
+  async identity(options?: OfficeServerRequestOptions): Promise<OfficeServerIdentity> {
+    return decodeServerIdentity(await this.request('me', 'GET', undefined, options))
+  }
+  async acceptExternalAccess(displayName: string, options?: OfficeServerRequestOptions): Promise<OfficeExternalAccess> {
+    const value = await this.request('access/accept', 'POST', { protocolVersion: OFFICE_SERVER_PROTOCOL, displayName: externalDisplayName(displayName) }, options)
+    syncRecord(value); syncProtocol(value); const access = decodeExternalAccess(value.access); syncRecord(value.identity)
+    if (value.identity.userId !== access.userId || value.identity.displayName !== access.displayName || access.acceptedAt === null || access.revoked)
+      throw new OfficeServerError('PROTOCOL_INVALID', '接受外部访问的身份不匹配。')
+    return access
+  }
+  async renameExternalIdentity(displayName: string, options?: OfficeServerRequestOptions): Promise<OfficeServerIdentity> {
+    return decodeServerIdentity(await this.request('me/display-name', 'PUT', { protocolVersion: OFFICE_SERVER_PROTOCOL, displayName: externalDisplayName(displayName) }, options))
+  }
+  async externalAccess(unitId: string, after?: string, options?: OfficeServerRequestOptions): Promise<{ access: OfficeExternalAccess[]; hasMore: boolean }> {
+    const value = await this.request(`${this.unit(unitId)}/external-access?limit=100${after ? `&after=${encodeURIComponent(syncIdentity(after))}` : ''}`, 'GET', undefined, options)
+    syncRecord(value); syncProtocol(value)
+    if (value.unitId !== unitId || !Array.isArray(value.access) || value.access.length > 100 || typeof value.hasMore !== 'boolean' || value.hasMore && value.access.length !== 100)
+      throw new OfficeServerError('PROTOCOL_INVALID', '外部访问分页无效。')
+    const access = value.access.map(item => decodeExternalAccess(item, unitId))
+    if (new Set(access.map(item => item.accessId)).size !== access.length || access.some(item => after && item.accessId <= after))
+      throw new OfficeServerError('PROTOCOL_INVALID', '外部访问分页顺序无效。')
+    return { access, hasMore: value.hasMore }
+  }
+  async createExternalAccess(unitId: string, input: OfficeExternalAccessCreate, options?: OfficeServerRequestOptions): Promise<OfficeExternalAccess> {
+    assertExternalCreate(input)
+    const value = await this.request(`${this.unit(unitId)}/external-access`, 'POST', cloneSyncValue({ protocolVersion: OFFICE_SERVER_PROTOCOL, ...input }), options)
+    syncRecord(value); syncProtocol(value); return decodeExternalAccess(value.access, unitId)
+  }
+  async updateExternalAccess(unitId: string, accessId: string, input: OfficeExternalAccessUpdate, options?: OfficeServerRequestOptions): Promise<OfficeExternalAccess> {
+    assertExternalUpdate(input)
+    const value = await this.request(`${this.unit(unitId)}/external-access/${encodeURIComponent(syncIdentity(accessId))}`, 'PUT', cloneSyncValue({ protocolVersion: OFFICE_SERVER_PROTOCOL, ...input }), options)
+    syncRecord(value); syncProtocol(value); const access = decodeExternalAccess(value.access, unitId)
+    if (access.accessId !== accessId) throw new OfficeServerError('PROTOCOL_INVALID', '外部访问确认身份不匹配。')
+    return access
+  }
+  async members(unitId: string, input: OfficeDirectoryQuery, options?: OfficeServerRequestOptions): Promise<OfficeDirectoryPage> {
+    if (!['info', 'mention'].includes(input.kind) || (input.ids?.length ?? 0) > 100 || (input.search?.length ?? 0) > 128
+      || input.ids?.length && (input.after || input.search)) throw new TypeError('成员查询参数无效。')
+    input.ids?.forEach(id => syncIdentity(id)); if (input.after) syncIdentity(input.after)
+    const query = { ...input, ids: input.ids ? [...input.ids] : undefined }
+    const body = { protocolVersion: OFFICE_SERVER_PROTOCOL, kind: query.kind, ids: query.ids ?? [], after: query.after ?? '', search: query.search ?? '' }
+    return decodeDirectoryPage(await this.request(`${this.unit(unitId)}/members`, 'POST', body, options), unitId, query)
   }
   async submitLinked(request: SyncLinkedRequest, options?: OfficeServerRequestOptions): Promise<SyncLinkedChangeset> {
     const captured = decodeSyncLinkedRequest(cloneSyncValue(request))

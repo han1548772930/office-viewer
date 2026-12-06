@@ -3,6 +3,7 @@ import { equivalentModelData } from '../../../platform/commands/model-equivalenc
 import { sliceRuns, type DocumentRun } from './document-model'
 import { DOCUMENT_REVIEW_ONLY_ERROR } from './document-review-protection'
 import { projectDocumentStoryBlocks } from './document-story-blocks'
+import { applyDocumentParagraphFormat, documentParagraphFormat } from './document-paragraph-format-revisions'
 
 interface TextSpan { beforeStart: number; beforeEnd: number; afterStart: number; afterEnd: number }
 
@@ -41,7 +42,8 @@ function withoutRenderHtml(value: DocumentBlock['metadata'], markers = false): o
  * engine and removed HTML caches can differ in the body. */
 export function assertProtectedDocumentContent(before: DocumentModel, after: DocumentModel,
   runPairs: ReadonlyMap<DocumentBlock, DocumentBlock>, htmlInvalidated: ReadonlySet<DocumentBlock>,
-  markerPairs: ReadonlyMap<DocumentBlock, DocumentBlock> = new Map()): void {
+  markerPairs: ReadonlyMap<DocumentBlock, DocumentBlock> = new Map(),
+  formatPairs: ReadonlyMap<DocumentBlock, DocumentBlock> = new Map()): void {
   const root = ({ metadata, ...model }: DocumentModel) => {
     const { documentRevisions: _revisions, documentReviewProtection: _protection, ...rest } = metadata ?? {}
     return { ...model, metadata: rest }
@@ -53,9 +55,17 @@ export function assertProtectedDocumentContent(before: DocumentModel, after: Doc
     if (Object.is(left, right)) return true
     if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length && left.every((value, i) => matchingBody(value, right[i]))
     if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(right)) return false
-    const previous = left as Record<string, unknown>, next = right as Record<string, unknown>
+    const previous = left as Record<string, unknown>
+    let next = right as Record<string, unknown>
     const paragraph = runPairs.get(left as DocumentBlock) === right
     const markers = markerPairs.get(left as DocumentBlock) === right
+    if (formatPairs.get(left as DocumentBlock) === right) {
+      const restored = { ...(right as DocumentBlock), metadata: { ...(right as DocumentBlock).metadata } }
+      applyDocumentParagraphFormat(restored, documentParagraphFormat(left as DocumentBlock))
+      // Cache removal is permitted; an inserted/modified cache remains observable.
+      if ((right as DocumentBlock).metadata.html !== undefined) restored.metadata.html = (right as DocumentBlock).metadata.html
+      next = restored as unknown as Record<string, unknown>
+    }
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)])
     for (const name of keys) {
       if (paragraph && name === 'runs') continue

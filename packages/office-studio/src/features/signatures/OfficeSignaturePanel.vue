@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
-import { Alert, Button, Descriptions, DescriptionsItem, Divider, Empty, Form, FormItem, Input, Select, Space, Spin, Tag, Upload } from 'antdv-next'
+import { Alert, Button, Descriptions, DescriptionsItem, Divider, Empty, Form, FormItem, Input, InputNumber, Select, Space, Spin, Tag, Upload } from 'antdv-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { officeSignatureStore } from './office-signature-store.ts'
-import { OFFICE_SIGNATURE_KEY_BYTE_LIMIT, officeSignaturePrivateKeyBytes } from './office-signature-key-input.ts'
+import { officeSignaturePrivateKeyBytes } from './office-signature-key-input.ts'
 
 const props = defineProps<{ studio: OfficeStudio; unitId: string }>()
 const store = officeSignatureStore(props.studio.pinia)
@@ -13,6 +13,8 @@ const state = computed(() => store.units[props.unitId])
 const currentReport = computed(() => state.value?.packageSha256 === source.value?.packageSha256)
 const certificate = shallowRef<File>(), privateKey = shallowRef<File>()
 const purpose = ref(''), algorithm = ref('http://www.w3.org/2001/04/xmldsig-more#rsa-sha256')
+const password = ref('')
+const keyFormat = ref<'pkcs8' | 'pkcs12'>('pkcs8'), keyNumber = ref(1)
 const error = ref(''), pending = ref(false), selected = ref<string>()
 let controller: AbortController | undefined, disposed = false
 const busy = computed(() => pending.value || state.value?.busy)
@@ -31,7 +33,8 @@ const algorithms = [
   { label: 'ECDSA / SHA-512', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512' },
 ]
 function choose(file: File, kind: 'certificate' | 'key') {
-  if (!file.size || file.size > OFFICE_SIGNATURE_KEY_BYTE_LIMIT) { error.value = '文件为空或超过 8 MiB。'; return Upload.LIST_IGNORE }
+  const maximum = kind === 'key' && keyFormat.value === 'pkcs12' ? 1024 * 1024 : 256 * 1024
+  if (!file.size || file.size > maximum) { error.value = `文件为空或超过 ${maximum / 1024} KiB。`; return Upload.LIST_IGNORE }
   if (kind === 'certificate') certificate.value = file; else privateKey.value = file
   error.value = ''; return Upload.LIST_IGNORE
 }
@@ -40,26 +43,31 @@ async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
   const task = new AbortController(); controller = task; pending.value = true; error.value = ''
   const unitId = props.unitId, studio = props.studio
   let raw: Uint8Array | undefined, key: Uint8Array | undefined
+  let passwordBytes: Uint8Array | undefined
   try {
     if (action === 'verify') await studio.verifyOfficeSignatures(unitId, { signal: task.signal })
     else if (action === 'sign') {
-      if (!certificate.value || !privateKey.value) throw new Error('请选择证书和与其匹配的私钥。')
+      if (!privateKey.value || keyFormat.value !== 'pkcs12' && !certificate.value) throw new Error('请选择签名密钥及相应证书。')
       studio.assertNativeSignatureWriteAllowed(unitId, 'add')
-      const certificates = new Uint8Array(await certificate.value.arrayBuffer())
+      const format = keyFormat.value, keyIndex = keyNumber.value - 1
+      const selectedFile = privateKey.value
+      const certificates = format === 'pkcs12' ? undefined : new Uint8Array(await certificate.value!.arrayBuffer())
       task.signal.throwIfAborted()
-      raw = new Uint8Array(await privateKey.value.arrayBuffer()); task.signal.throwIfAborted()
-      key = officeSignaturePrivateKeyBytes(raw)
-      await studio.addOfficeSignature(unitId, { certificates, privateKey: key, purpose: purpose.value, signatureAlgorithm: algorithm.value }, { signal: task.signal })
+      raw = new Uint8Array(await selectedFile.arrayBuffer()); task.signal.throwIfAborted()
+      key = format === 'pkcs12' ? raw : officeSignaturePrivateKeyBytes(raw)
+      passwordBytes = new TextEncoder().encode(password.value); password.value = ''
+      await studio.addOfficeSignature(unitId, { certificates, privateKey: key, privateKeyPassword: passwordBytes, keyFormat: format,
+        pkcs12KeyIndex: format === 'pkcs12' ? keyIndex : undefined, purpose: purpose.value, signatureAlgorithm: algorithm.value }, { signal: task.signal })
       if (!disposed) { privateKey.value = undefined; certificate.value = undefined }
     } else await studio.removeOfficeSignatures(unitId, action === 'remove' && report.value ? [report.value.partName] : undefined, { signal: task.signal })
   } catch (failure) {
     if (!disposed && !task.signal.aborted) error.value = failure instanceof Error ? failure.message : String(failure)
   } finally {
-    key?.fill(0); raw?.fill(0)
+    key?.fill(0); raw?.fill(0); passwordBytes?.fill(0)
     if (controller === task) { controller = undefined; pending.value = false }
   }
 }
-onBeforeUnmount(() => { disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined })
+onBeforeUnmount(() => { disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined; password.value = '' })
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 </script>
 <template>
@@ -99,11 +107,14 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
     </template>
     <Divider>添加数字签名</Divider>
     <Form layout="vertical" :disabled="busy || !permissions.add">
-      <FormItem label="证书（DER 或 PEM）" name="certificate"><Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'certificate')" :disabled="busy || !permissions.add"><Button :disabled="busy || !permissions.add">选择证书</Button></Upload> {{ certificate?.name }}</FormItem>
-      <FormItem label="私钥（PKCS8）" name="privateKey"><Upload accept=".p8,.pk8,.der,.pem,.key" :file-list="[]" :before-upload="file => choose(file, 'key')" :disabled="busy || !permissions.add"><Button :disabled="busy || !permissions.add">选择私钥</Button></Upload> {{ privateKey?.name }}</FormItem>
+      <FormItem label="密钥格式" name="keyFormat"><Select v-model:value="keyFormat" :options="[{ value: 'pkcs8', label: '证书与 PKCS8 私钥' }, { value: 'pkcs12', label: 'PFX / PKCS12 证书包' }]" @change="privateKey = undefined; password = ''" /></FormItem>
+      <FormItem v-if="keyFormat === 'pkcs8'" label="证书（DER 或 PEM）" name="certificate"><Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'certificate')" :disabled="busy || !permissions.add"><Button :disabled="busy || !permissions.add">选择证书</Button></Upload> {{ certificate?.name }}</FormItem>
+      <FormItem :label="keyFormat === 'pkcs12' ? '证书包（PFX / PKCS12）' : '私钥（PKCS8）'" name="privateKey"><Upload :accept="keyFormat === 'pkcs12' ? '.pfx,.p12' : '.p8,.pk8,.der,.pem,.key'" :file-list="[]" :before-upload="file => choose(file, 'key')" :disabled="busy || !permissions.add"><Button :disabled="busy || !permissions.add">选择文件</Button></Upload> {{ privateKey?.name }}</FormItem>
+      <FormItem v-if="keyFormat === 'pkcs12'" label="签名密钥序号" name="keyNumber" extra="含多个私钥时选择对应序号，默认使用第一个。"><InputNumber v-model:value="keyNumber" :min="1" :max="16" :precision="0" /></FormItem>
       <FormItem label="签名算法" name="algorithm"><Select v-model:value="algorithm" :options="algorithms" /></FormItem>
+      <FormItem label="私钥密码（加密文件）" name="password"><Input.Password v-model:value="password" autocomplete="off" :maxlength="1024" /></FormItem>
       <FormItem label="签署目的" name="purpose"><Input v-model:value="purpose" :maxlength="2048" /></FormItem>
-      <Button type="primary" :disabled="busy || !permissions.add || !privateKey || !certificate" @click="run('sign')">签署文件</Button>
+      <Button type="primary" :disabled="busy || !permissions.add || !privateKey || keyFormat === 'pkcs8' && !certificate" @click="run('sign')">签署文件</Button>
     </Form>
   </div>
 </template>

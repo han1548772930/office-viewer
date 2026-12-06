@@ -151,6 +151,7 @@ function threadEntryTarget(scope: SheetThreadWriteScope): Targets {
  * authored Office protection against its confirmed version before committing. */
 export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: string, before?: SyncRecord, after?: SyncRecord,
   threadScope?: SheetThreadWriteScope): void {
+  if (policy.validUntil !== undefined && Date.now() >= policy.validUntil) throw new OfficeServerError('EXTERNAL_ACCESS_EXPIRED', '外部访问已到期。', 401)
   if (before && after) {
     const old = before as unknown as WorkbookModel | DocumentModel, next = after as unknown as WorkbookModel | DocumentModel
     const sourceChanged = !officeSignatureSourcesEqual(old.nativeSignature, next.nativeSignature)
@@ -165,7 +166,8 @@ export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: strin
     }
   }
   if (policy.ownerUserId === userId) return
-  const grants = policy.grants.filter(grant => grant.userId === userId || grant.userId === '*')
+  const grants = policy.grants.filter(grant => grant.userId === userId || grant.userId === '*').map(grant => policy.actionCeiling
+    ? { ...grant, actions: grant.actions.filter(action => policy.actionCeiling!.includes(action)) } : grant)
   const edit = grants.filter(grant => grant.actions.includes('edit')), comment = grants.filter(grant => grant.actions.includes('comment'))
   const check = (target: Targets, direct: boolean, writesComment = direct) => {
     const applicable = direct && comment.some(grant => !grant.deny && covers(grant.scope, target)) ? comment : edit
@@ -177,7 +179,7 @@ export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: strin
   }
   if (!before || !after) {
     if (threadScope) { check(threadEntryTarget(threadScope), true); return }
-    if (policy.capabilities.edit || edit.some(grant => !grant.deny)) return
+    if (policy.capabilities.edit && (!policy.actionCeiling || policy.actionCeiling.includes('edit')) || edit.some(grant => !grant.deny)) return
     throw new OfficeServerError('PERMISSION_DENIED', '后端权限禁止编辑此文档。', 403)
   }
   const mutations = diffSyncModels(before, after)
@@ -190,5 +192,6 @@ export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: strin
   }
 }
 export function assertSyncPolicyAction(policy: OfficeServerPolicy, action: OfficeServerAction): void {
+  if (policy.validUntil !== undefined && Date.now() >= policy.validUntil) throw new OfficeServerError('EXTERNAL_ACCESS_EXPIRED', '外部访问已到期。', 401)
   if (!policy.capabilities[action]) throw new OfficeServerError('PERMISSION_DENIED', '后端当前权限禁止执行此操作。', 403)
 }

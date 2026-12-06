@@ -14,11 +14,13 @@ import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import {appendDocumentGroupImages} from './document-drawing-group-layout'
 import { DocumentNoteCapacityBacktracking } from './document-note-capacity'
 import { DocumentNoteConvergenceBudget } from './document-note-convergence'
+import { DocumentNoteReferenceRelaxation } from './document-note-reference-relaxation'
 import { documentNoteLayoutGeometry, sameDocumentNoteLayoutGeometry, type DocumentNoteLayoutGeometry } from './document-note-geometry'
 import { documentFootnoteSectionCapacity, documentNoteFootprint, sameDocumentFootnoteBoundaries, sameDocumentNoteFootprint,
   sameDocumentFootnoteColumnReservations, sameDocumentFootnoteColumnDecorations, type DocumentFootnoteColumnReservation, type DocumentFootnoteColumnDecorationStates, type DocumentFootnoteBoundaries, type DocumentFootnoteSectionCapacity } from './document-note-footprint'
 
 const EPSILON = 1e-6
+const MAX_GLOBAL_NOTE_PASSES = 4096
 
 function sameNumberMap<Key>(left: ReadonlyMap<Key, number>, right: ReadonlyMap<Key, number>): boolean {
   return left.size === right.size && [...left].every(([key, value]) => {
@@ -67,10 +69,40 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
   const referenceFloors = new Map<string, number>(), splitContinuousFootnotes = new Set<string>()
   let sharedBoundaries: DocumentFootnoteBoundaries = new Map(), capacity = new DocumentNoteCapacityBacktracking()
   let labels = resolveDocumentNoteLabels(model, referencePages)
-  const convergence = new DocumentNoteConvergenceBudget(labels,
-    new Set(model.blocks.filter(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous').map(block => block.id)))
+  const sourceBoundaries = new Set(model.blocks.filter(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous').map(block => block.id))
+  let convergence = new DocumentNoteConvergenceBudget(labels, sourceBoundaries)
+  const relaxation = new DocumentNoteReferenceRelaxation<() => void>()
+  let totalPasses = 0, incompleteRelaxation = false
   let output: DocumentLayout | undefined, stable = false
+
+  function stableCheckpoint(): () => void {
+    const saved = { referencePages, reservations, columnReservations, columnDecorationStates, notePages, footnoteSectionCapacity,
+      noteGeometry, footnoteNoticePages, endnoteNoticePages, separatorKinds, sharedBoundaries, labels, output,
+      floors: new Map(referenceFloors), splits: new Set(splitContinuousFootnotes) }
+    return () => {
+      referencePages = saved.referencePages; reservations = saved.reservations; columnReservations = saved.columnReservations
+      columnDecorationStates = saved.columnDecorationStates; notePages = saved.notePages; footnoteSectionCapacity = saved.footnoteSectionCapacity
+      noteGeometry = saved.noteGeometry; footnoteNoticePages = saved.footnoteNoticePages; endnoteNoticePages = saved.endnoteNoticePages
+      separatorKinds = saved.separatorKinds; sharedBoundaries = saved.sharedBoundaries; labels = saved.labels; output = saved.output; stable = true
+      referenceFloors.clear(); for (const [key, page] of saved.floors) referenceFloors.set(key, page)
+      splitContinuousFootnotes.clear(); for (const key of saved.splits) splitContinuousFootnotes.add(key)
+    }
+  }
+  function beginRelaxation(): boolean {
+    if (!output || !stable) return false
+    if (totalPasses >= MAX_GLOBAL_NOTE_PASSES) {
+      incompleteRelaxation ||= relaxation.hasCandidate(labels, referencePages, referenceFloors)
+      return false
+    }
+    const release = relaxation.begin(labels, referencePages, referenceFloors, output.pages.length, stableCheckpoint())
+    if (!release) return false
+    for (const runId of release) referenceFloors.delete(runId)
+    capacity = new DocumentNoteCapacityBacktracking(); convergence = new DocumentNoteConvergenceBudget(labels, sourceBoundaries)
+    stable = false
+    return true
+  }
   for (;;) {
+    totalPasses++
     const display = { ...documentNoteReferenceDisplay(labels), ...documentShapeLayoutContext(model), combControls: documentFormCombLayoutContext(model) }
     const flow = new DocumentSectionFlow(model, { reservedPageBottom: reservations, reservedColumnBottom: columnReservations, referencePageFloors: referenceFloors,
       footnoteSectionCapacity, splitContinuousFootnotes })
@@ -92,8 +124,12 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
       // The body references and note frames in this pass are speculative. Do
       // not consume floors or reservations from them. A rejected source cut
       // is kept for this layout only, even after its later note has moved.
-      if (!convergence.rejectSharedBoundaries(footnotes.conflictingBoundaries)) {
-        throw new RangeError('连续分节注释回退未发现新的来源边界或已超过派生计算预算。')
+      if (!convergence.rejectSharedBoundaries(footnotes.conflictingBoundaries) || totalPasses >= MAX_GLOBAL_NOTE_PASSES) {
+        const restore = relaxation.reject()
+        if (!restore) throw new RangeError('连续分节注释回退未发现新的来源边界或已超过派生计算预算。')
+        restore(); incompleteRelaxation = true
+        if (beginRelaxation()) { yield { completed: 0, total: model.blocks.length }; continue }
+        break
       }
       for (const id of footnotes.conflictingBoundaries) splitContinuousFootnotes.add(id)
       capacity = new DocumentNoteCapacityBacktracking()
@@ -112,13 +148,15 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
       const previous = referenceFloors.get(label.reference.run.id) ?? 0
       if (page > previous) { referenceFloors.set(label.reference.run.id, page); floorsChanged = true }
     }
-    stable = labels.size === 0 || !floorsChanged && sameLabels(labels, actualLabels) && sameNumberMap(referencePages, actualPages)
+    const sameState = sameLabels(labels, actualLabels) && sameNumberMap(referencePages, actualPages)
       && sameNumberMap(reservations, footnotes.reservations) && sameSet(footnoteNoticePages, footnotes.noticePages)
       && sameSet(endnoteNoticePages, endnotes.noticePages) && sameSeparatorMap(separatorKinds, footnotes.separatorKinds)
       && sameDocumentNoteFootprint(notePages, actualNotePages) && sameDocumentFootnoteBoundaries(sharedBoundaries, actualSharedBoundaries)
       && sameDocumentNoteLayoutGeometry(noteGeometry, actualGeometry)
       && sameDocumentFootnoteColumnReservations(columnReservations, footnotes.columnReservations ?? new Map())
       && sameDocumentFootnoteColumnDecorations(columnDecorationStates, footnotes.columnDecorationStates ?? new Map())
+    relaxation.observePass(sameState)
+    stable = labels.size === 0 || !floorsChanged && sameState
     result.noteLabels = labels
     output = result
     const capacityState = { references: actualPages, reservations: footnotes.reservations,
@@ -127,10 +165,6 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
       referenceFrames: actualGeometry.references, noteFrames: actualGeometry.notes, columnReservations: footnotes.columnReservations,
       columnDecorations: footnotes.columnDecorationStates }
     const mayContinue = convergence.completePass(capacityState, actualLabels)
-    if (stable) break
-    if (!mayContinue) break
-    const backtrack = capacity.observe(capacityState, actualLabels, referenceFloors)
-    if (backtrack) referenceFloors.set(backtrack.runId, backtrack.page)
     referencePages = actualPages; reservations = footnotes.reservations
     columnReservations = footnotes.columnReservations ?? new Map()
     columnDecorationStates = footnotes.columnDecorationStates ?? new Map()
@@ -138,12 +172,32 @@ export function* layoutDocumentWithNotes(model: DocumentModel, measurer: LayoutM
     footnoteSectionCapacity = documentFootnoteSectionCapacity(notePages, actualLabels, actualPages, reservations, sharedBoundaries)
     footnoteNoticePages = footnotes.noticePages; endnoteNoticePages = endnotes.noticePages; separatorKinds = footnotes.separatorKinds
     labels = actualLabels
+    if (stable) {
+      relaxation.settle(actualPages, result.pages.length)?.()
+      if (beginRelaxation()) { yield { completed: 0, total: model.blocks.length }; continue }
+      break
+    }
+    if (!mayContinue || totalPasses >= MAX_GLOBAL_NOTE_PASSES) {
+      const restore = relaxation.reject()
+      if (restore) {
+        restore(); incompleteRelaxation = true
+        if (beginRelaxation()) { yield { completed: 0, total: model.blocks.length }; continue }
+      }
+      break
+    }
+    const backtrack = capacity.observe(capacityState, actualLabels, referenceFloors)
+    if (backtrack) referenceFloors.set(backtrack.runId, backtrack.page)
   }
   if (!output) throw new RangeError('注释排版未产生文档页面。')
   if (!stable) {
     output.diagnostics ??= []
     output.diagnostics.push({ code: 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED',
       message: `注释分页在 ${convergence.passes} 次派生计算后未收敛（${convergence.stopReason === 'hard-limit' ? '达到总轮次预算' : '没有新的可达依赖进展'}，本次上限 ${convergence.allowedPasses}）；源文档和注释内容完整保留，当前分页尚未确定，需要检查注释高度和引用位置。` })
+  }
+  if (stable && incompleteRelaxation) {
+    output.diagnostics ??= []
+    output.diagnostics.push({ code: 'DOCUMENT_NOTE_REFERENCE_RELAXATION_INCOMPLETE',
+      message: `正文引用回填试排达到有界计算限制（累计 ${totalPasses} 轮）；保留最后完整收敛的分页，尚未确认所有引用均能回到最早可用页。` })
   }
   for (const label of output.noteLabels?.values() ?? []) if (!label.recognized) {
     output.diagnostics ??= []

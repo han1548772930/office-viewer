@@ -82,6 +82,7 @@ export function resolveDocumentNoteInsertions(model: DocumentModel, ids: Readonl
     state = documentRevisionState(model)
     setDocumentRevisionState(model, { ...state,
       changes: state.changes.filter(change => !descendants.blocks.has(change.blockId)),
+      paragraphFormats: state.paragraphFormats?.filter(change => !descendants.blocks.has(change.blockId)),
       paragraphs: state.paragraphs?.filter(change => !descendants.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
       bodyMarkers: state.bodyMarkers?.filter(change => !descendants.blocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
       noteDeletions: state.noteDeletions?.filter(change => !descendants.blocks.has(change.anchor.blockId)),

@@ -48,7 +48,15 @@ mod office_embed_source;
 #[cfg(test)]
 mod office_embed_tests;
 pub mod office_ole;
+pub mod office_signature_pkcs12;
+mod office_signature_pkcs12_crypto;
+pub mod opc_certificate_extensions;
+#[cfg(test)]
+mod opc_certificate_extensions_tests;
 pub mod opc_signature_certificate;
+pub mod office_signature_private_key;
+#[cfg(test)]
+mod office_signature_private_key_tests;
 pub mod opc_signature;
 pub mod opc_signature_parts;
 pub mod opc_signature_signing;

@@ -101,6 +101,7 @@ export function applyImportedDeletedNotes(model: DocumentModel, pending: readonl
     setDocumentRevisionState(model, { ...state, changes: state.changes.filter(change => !retained.has(change.id)),
       unresolved: state.unresolved.filter(change => !retained.has(change.id)),
       paragraphs: state.paragraphs?.filter(change => !retained.has(change.id)),
+      paragraphFormats: state.paragraphFormats?.filter(change => !retained.has(change.id)),
       noteMoves: state.noteMoves?.filter(change => !retained.has(change.id)),
       notes: state.notes?.filter(change => !retained.has(change.id)), bodyMarkers: state.bodyMarkers?.filter(change => !retained.has(change.id)),
       noteDeletions: [...(state.noteDeletions ?? []).filter(change => !retained.has(change.id)), { ...revision, archive }] })

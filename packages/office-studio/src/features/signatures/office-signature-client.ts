@@ -32,7 +32,7 @@ function copyInput(input: Uint8Array, maximum: number): Uint8Array<ArrayBuffer> 
 /** Each owner has one dedicated, reusable I/O Worker. Cancel/timeout/dispose
  * terminate synchronous WASM as well as in-flight WebCrypto, then reject late
  * results by both Worker identity and document request/revision. */
-export function createOfficeSignatureClient(): OfficeSignatureClient {
+export function createOfficeSignatureClient(createWorker?: (unitId: string) => Worker): OfficeSignatureClient {
   let worker: Worker | undefined, pending: Pending | undefined, disposed = false, generation = 0
   const terminate = () => {
     if (worker) { worker.onmessage = null; worker.onerror = null; worker.onmessageerror = null; worker.terminate() }
@@ -99,7 +99,8 @@ export function createOfficeSignatureClient(): OfficeSignatureClient {
   }
   const ensureWorker = () => {
     if (worker) return worker
-    const instance = new Worker(new URL('./office-signature.worker.ts', import.meta.url), { type: 'module', name: 'office-signature' })
+    const instance = createWorker ? createWorker(pending!.context.unitId)
+      : new Worker(new URL('./office-signature.worker.ts', import.meta.url), { type: 'module', name: 'office-signature' })
     worker = instance
     instance.onmessage = ({ data }) => { if (worker === instance) accept(data) }
     instance.onerror = event => { if (worker === instance) reject(new OfficeSignatureError('SIGNATURE_WORKER_FAILED', '签名 Worker 异常：' + event.message)) }
@@ -131,25 +132,36 @@ export function createOfficeSignatureClient(): OfficeSignatureClient {
       throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书或待移除签名数量无效。')
     }
     const started = performance.now(), copied = copyInput(bytes, context.budget.maxInputBytes)
-    const certificates = creation && copyInput(creation.certificates, 256 * 1024)
+    if (creation && (creation.keyFormat !== undefined && !['pkcs8', 'pkcs12'].includes(creation.keyFormat)
+      || creation.keyFormat !== 'pkcs12' && !creation.certificates
+      || creation.keyFormat === 'pkcs12' && (!(creation.privateKey instanceof Uint8Array) || creation.certificates !== undefined)
+      || creation.pkcs12KeyIndex !== undefined && (creation.keyFormat !== 'pkcs12' || !Number.isSafeInteger(creation.pkcs12KeyIndex) || creation.pkcs12KeyIndex < 0 || creation.pkcs12KeyIndex >= 16))) {
+      throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '签名密钥格式、证书或 PFX 密钥序号无效。')
+    }
+    const certificates = creation?.certificates && copyInput(creation.certificates, 256 * 1024)
     const roots = (options.trustedCertificates ?? []).map(root => copyInput(root, 256 * 1024))
     let privateKey: CryptoKey | Uint8Array<ArrayBuffer> | undefined
+    let password: Uint8Array<ArrayBuffer> | undefined
     try {
       if (creation) {
-        privateKey = creation.privateKey instanceof Uint8Array ? copyInput(creation.privateKey, 256 * 1024) : creation.privateKey
+        if (creation.privateKeyPassword !== undefined) {
+          if (!(creation.privateKeyPassword instanceof Uint8Array) || creation.privateKeyPassword.byteLength > 4096) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '私钥密码超过字节预算。')
+          password = creation.privateKeyPassword.slice()
+        }
+        privateKey = creation.privateKey instanceof Uint8Array ? copyInput(creation.privateKey, creation.keyFormat === 'pkcs12' ? 1024 * 1024 : 256 * 1024) : creation.privateKey
         if (!(privateKey instanceof Uint8Array) && !(typeof CryptoKey !== 'undefined' && privateKey instanceof CryptoKey)) {
           throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '签名私钥必须是 PKCS8 字节或真实 CryptoKey。')
         }
       }
       const inputBytes = copied.byteLength + (certificates?.byteLength ?? 0) + roots.reduce((total, root) => total + root.byteLength, 0)
-        + (privateKey instanceof Uint8Array ? privateKey.byteLength : 0)
+        + (privateKey instanceof Uint8Array ? privateKey.byteLength : 0) + (password?.byteLength ?? 0)
       if (inputBytes > context.budget.maxInputBytes || inputBytes * 2 > context.budget.maxWorkingBytes) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '签名文件和证书超过内存预算。')
       check()
       reject(new OfficeSignatureError('SIGNATURE_SUPERSEDED', '签名任务已被新的请求替代。'))
       check()
       return await new Promise<OfficeSignatureOutcome>((resolve, rejectPromise) => {
         const buffers = [copied.buffer, ...roots.map(root => root.buffer), ...(certificates ? [certificates.buffer] : []),
-          ...(privateKey instanceof Uint8Array ? [privateKey.buffer] : [])]
+          ...(privateKey instanceof Uint8Array ? [privateKey.buffer] : []), ...(password ? [password.buffer] : [])]
         const abort = () => reject(new OfficeSignatureError('SIGNATURE_CANCELLED', '签名任务已取消。'), task)
         const timer = setTimeout(() => reject(new OfficeSignatureError('SIGNATURE_TIMEOUT', '签名操作超时。'), task), Math.max(1, timeout - (performance.now() - started)))
         const task: Pending = { context, options, action, started, inputBytes, inputTransfers: buffers.length, resolve, reject: rejectPromise,
@@ -161,11 +173,13 @@ export function createOfficeSignatureClient(): OfficeSignatureClient {
           target.postMessage({ type: 'office-signature', action, context, bytes: copied.buffer, trustedCertificates: roots.map(root => root.buffer),
             verificationTime: options.verificationTime, certificates: certificates?.buffer,
             privateKey: privateKey instanceof Uint8Array ? privateKey.buffer : privateKey, purpose: creation?.purpose, setupId: creation?.setupId,
+            privateKeyPassword: password?.buffer,
+            keyFormat: creation?.keyFormat, pkcs12KeyIndex: creation?.pkcs12KeyIndex,
             signatureAlgorithm: creation?.signatureAlgorithm, partNames: partNames && [...partNames],
             moduleUrl: new URL(import.meta.env.BASE_URL + 'wasm-writer/office_writer.js', window.location.href).href }, buffers)
         } catch (error) { reject(error, task) }
       })
-    } finally { if (privateKey instanceof Uint8Array && privateKey.byteLength) privateKey.fill(0) }
+    } finally { if (privateKey instanceof Uint8Array && privateKey.byteLength) privateKey.fill(0); if (password?.byteLength) password.fill(0) }
   }
   return { inspect: (bytes, options) => execute('inspect', bytes, undefined, undefined, options),
     sign: (bytes, creation, options) => execute('sign', bytes, creation, undefined, options),

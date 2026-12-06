@@ -47,6 +47,7 @@ function nonempty(value: unknown): boolean { return Array.isArray(value) && valu
 
 function assertComparisonDocument(model: DocumentModel, state: DocumentRevisionState): void {
   if (state.unresolved.length) throw new Error('文档含有尚不能比较或合并的原生修订。')
+  if (state.paragraphFormats?.length) throw new Error('请先处理段落格式修订；比较或合并尚不能保留多分支的原属性历史。')
   if (documentPendingRevisionCount(state) > limits.operations) throw new RangeError('文档比较超过修订预算。')
   const retainedBody = comparisonRecord(comparisonRecord(model.metadata?.univerBodySource).body)
   if (model.contentControls?.length || model.customXmlParts?.length || model.shapes?.length || model.charts?.length || model.watermark

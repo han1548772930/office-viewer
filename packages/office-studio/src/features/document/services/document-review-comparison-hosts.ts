@@ -71,6 +71,7 @@ function headerFooterTopology(model: DocumentModel, sections: readonly string[])
 function scopedRevisionState(model: DocumentModel, state: DocumentRevisionState): DocumentRevisionState {
   const targets = documentRevisionTargets(model)
   return { ...state, notes: undefined, bodyMarkers: undefined, changes: state.changes.filter(change => targets.has(change.blockId)),
+    paragraphFormats: state.paragraphFormats?.filter(change => targets.has(change.blockId)),
     paragraphs: state.paragraphs?.filter(change => targets.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)) }
 }
 

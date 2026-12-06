@@ -10,7 +10,7 @@ export { OfficeCommandDisabledError, type OfficeCommandDisableReason, type Offic
 export type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerRequest, OfficeAuxiliaryWorkerKind } from './api/office-platform-services.ts'
 export { OFFICE_SIGNATURE_COMMANDS } from './api/office-signature-commands.ts'
 export type { OfficeSignatureCommandInput, OfficeSignatureCommandOptions, OfficeSignatureCommandOutcome } from './api/office-signature-commands.ts'
-export type { OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureCertificate, OfficeSignatureProgress,
+export type { OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureCertificate, OfficeCertificateExtensions, OfficeSignatureProgress,
   OfficeSignatureClient, OfficeSignatureRuntimeOptions, OfficeSignatureOutcome } from './features/signatures/office-signature-types.ts'
 export { OfficeSignatureError } from './features/signatures/office-signature-types.ts'
 export type { OfficeSignedPackageSource, OfficeNativeSignatureInfo } from './features/signatures/office-signature-source.ts'
@@ -76,6 +76,11 @@ export type { OfficeEmbeddedAnchor, OfficeEmbeddedSheetTarget, OfficeServerEmbed
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
 export { OfficeChatSession, type OfficeChatState } from './features/collaboration/office-chat-session.ts'
 export { OFFICE_CHAT_COMMANDS } from './api/office-chat-commands.ts'
+export { OFFICE_EXTERNAL_ACCESS_COMMANDS, type OfficeExternalAccessCommandInput } from './api/office-external-access-commands'
+export { createExternalAccessRequest, OFFICE_EXTERNAL_ACTIONS, type OfficeExternalAccess, type OfficeExternalAction,
+  type OfficeExternalAccessCreate, type OfficeExternalAccessUpdate, type OfficeDirectoryQuery, type OfficeDirectoryMember,
+  type OfficeDirectoryPage, type OfficeServerIdentity } from './features/collaboration/office-external-access'
+export { OfficeMembersSession, type OfficeMembersState } from './features/collaboration/office-members-session'
 export type { OfficeChatMessage, OfficeChatPage, OfficeChatWrite } from './features/collaboration/office-chat-protocol.ts'
 export type { SyncLinkedParticipant, SyncLinkedRequest, SyncLinkedChangeset } from './features/collaboration/sync-linked-protocol'
 export { OfficeHistorySession, type OfficeHistoryRequest, type OfficeHistoryPreview, type OfficeHistoryProgress,

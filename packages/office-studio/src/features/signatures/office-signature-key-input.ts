@@ -8,9 +8,9 @@ export function officeSignaturePrivateKeyBytes(input: Uint8Array): Uint8Array {
     throw new OfficeSignatureError('SIGNATURE_INVALID_KEY', '私钥文件为空或超过 8 MiB。')
   if (input[0] === 0x30) return input
   const text = new TextDecoder('utf-8', { fatal: true }).decode(input).trim()
-  const match = /^-----BEGIN PRIVATE KEY-----\s+([A-Za-z0-9+/=\s]+)\s+-----END PRIVATE KEY-----$/.exec(text)
+  const match = /^-----BEGIN (ENCRYPTED PRIVATE KEY|PRIVATE KEY)-----\s+([A-Za-z0-9+/=\s]+)\s+-----END \1-----$/.exec(text)
   if (!match) throw new OfficeSignatureError('SIGNATURE_INVALID_KEY', '请选择 PKCS8 格式的私钥文件。')
-  const encoded = match[1]!.replace(/\s/g, '')
+  const encoded = match[2]!.replace(/\s/g, '')
   if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))
     throw new OfficeSignatureError('SIGNATURE_INVALID_KEY', '私钥 PEM 编码无效。')
   const decoded = atob(encoded), bytes = new Uint8Array(decoded.length)

@@ -115,6 +115,7 @@ window.documentStoryFixture = {
   externalBodySelection: (start, end = start) => documentApi.value.setInputSelection(bodySelection(start, end)),
   externalStorySelection: (start, end = start, story = 'header') => documentApi.value.setInputSelection(bodySelection(), { sectionId: 'first', story, start, end }),
   formatBody, formatStory,
+  trackLocalEdits: () => studio.executeCommandSync('doc.operation.set-local-revision-tracking', { unitId: documentApi.value.id, enabled: true }),
   caseDocument: () => {
     const next = copy(initial); next.blocks[0].runs = [createRun('pre ', { italic: true }), createRun('straße', { bold: true }), createRun(' post', { underline: true })]
     replace(next, true)
@@ -1154,6 +1155,69 @@ test('external body selection and partial formatting drive Ribbon values and cap
   assert.deepEqual(after.sectionHeaderFooters, before.sectionHeaderFooters)
   assert.deepEqual(await history(), { undo: 2, redo: 0, dirty: true })
   assert.equal((await inputState()).location.selection.focus.offset, 3)
+})
+
+test('an empty final body composition result cancels its candidate and preserves the selected source and history', async () => {
+  await page.evaluate(() => window.documentStoryFixture.externalBodySelection(2, 6))
+  await expect(bodyBridge()).toBeFocused()
+  const before = await snapshot(), priorHistory = await history(), selected = await inputState()
+  await bodyBridge().evaluate(element => {
+    window.completedBodyElement = element
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+    element.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '候选' }))
+    // Some native cancellation paths omit a final empty compositionupdate.
+    element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))
+    element.value = '候选'
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCompositionText', data: '候选' }))
+  })
+  await expect.poll(() => page.evaluate(() => !window.completedBodyElement.isConnected)).toBe(true)
+  await expect(bodyBridge()).toBeFocused()
+  assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), priorHistory)
+  assert.deepEqual((await inputState()).location, selected.location)
+})
+
+test('completed body IME retires synchronous and delayed native echoes without swallowing identical later input or duplicating revisions', async () => {
+  await page.evaluate(() => {
+    window.documentStoryFixture.trackLocalEdits()
+    window.documentStoryFixture.externalBodySelection(2)
+    window.documentStoryFixture.formatBody({ bold: true, fontSize: 23 })
+  })
+  await expect(bodyBridge()).toBeFocused()
+  const before = await snapshot(), depth = (await history()).undo
+  await bodyBridge().evaluate(element => {
+    window.completedBodyElement = element
+    element.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+    element.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '中文' }))
+    element.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }))
+    element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertFromComposition', data: '中文' }))
+    element.value = '中文'
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: '中文' }))
+  })
+  await expect.poll(() => page.evaluate(() => !window.completedBodyElement.isConnected)).toBe(true)
+  await expect(bodyBridge()).toBeFocused()
+  const committed = await snapshot()
+  assert.equal(await page.evaluate(() => window.documentStoryFixture.bodyText()), 'bo中文dy untouched')
+  assert.equal((await history()).undo, depth + 1)
+  const revisions = committed.metadata.documentRevisions.changes
+  assert.deepEqual(revisions.map(change => [change.kind, change.startOffset, change.endOffset]), [['insertion', 2, 4]])
+  const typed = committed.blocks[0].runs.find(run => run.text === '中文')
+  assert.equal(typed.bold, true); assert.equal(typed.fontSize, 23)
+  await page.evaluate(() => {
+    const element = window.completedBodyElement
+    element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: '中文' }))
+    element.value = '中文'
+    element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '中文' }))
+  })
+  assert.deepEqual(await snapshot(), committed); assert.equal((await history()).undo, depth + 1)
+  await page.keyboard.insertText('中文')
+  await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('bo中文中文dy untouched')
+  assert.equal((await history()).undo, depth + 2)
+  await bodyBridge().press('Control+z'); await bodyBridge().press('Control+z')
+  await expect.poll(async () => (await snapshot()).blocks).toEqual(before.blocks)
+  await bodyBridge().press('Control+y'); await bodyBridge().press('Control+y')
+  const after = await snapshot(), saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
+  assert.deepEqual(saved.blocks, after.blocks)
+  assert.deepEqual(saved.metadata.documentRevisions, after.metadata.documentRevisions)
 })
 
 test('the field-only Ribbon shows mixed values and changes only the requested family and size across cached runs', async () => {

@@ -4,12 +4,14 @@ import { assertOfficeChatWrite, type OfficeChatMessage, type OfficeChatPage, typ
 
 export interface OfficeChatState {
   messages: readonly OfficeChatMessage[]; loading: boolean; sending: boolean; hasEarlier: boolean; hasMore: boolean
-  error: string; pendingText?: string
+  error: string; pendingText?: string; unreadCount: number
 }
 /** One authenticated unit owns its cursor, pending retry, and requests. Server
  * sequence is independent from Office content history and presence leases. */
 export class OfficeChatSession {
-  private state: OfficeChatState = { messages: [], loading: false, sending: false, hasEarlier: false, hasMore: false, error: '' }
+  private state: OfficeChatState = { messages: [], loading: false, sending: false, hasEarlier: false, hasMore: false, error: '', unreadCount: 0 }
+  private receivedSequence?: number
+  private readonly unread = new Set<number>()
   private readonly abort = new AbortController()
   private disposed = false
   private cursor?: number
@@ -30,7 +32,8 @@ export class OfficeChatSession {
     if (this.disposed) return
     if (error instanceof OfficeServerError && (error.status === 401 || error.status === 403)) {
       this.pending = undefined; this.cursor = undefined
-      this.publish({ messages: [], hasEarlier: false, hasMore: false, pendingText: undefined })
+      this.unread.clear(); this.receivedSequence = undefined
+      this.publish({ messages: [], hasEarlier: false, hasMore: false, pendingText: undefined, unreadCount: 0 })
     }
     this.publish({ error: error instanceof Error ? error.message : '聊天请求失败。' })
   }
@@ -67,7 +70,11 @@ export class OfficeChatSession {
           throw new OfficeServerError('PROTOCOL_INVALID', '聊天增量缺少连续消息。')
         this.merge(page, earlier)
         if (!earlier) {
-          this.cursor = page.nextSequence; this.publish({ hasMore: page.hasMore })
+          if (this.receivedSequence !== undefined) for (const message of page.messages) {
+            if (message.sequence > this.receivedSequence && message.userId !== this.userId) this.unread.add(message.sequence)
+          }
+          this.receivedSequence = Math.max(this.receivedSequence ?? 0, page.nextSequence)
+          this.cursor = page.nextSequence; this.publish({ hasMore: page.hasMore, unreadCount: this.unread.size })
           after = page.nextSequence
         }
         if (!page.hasMore) break
@@ -83,6 +90,12 @@ export class OfficeChatSession {
     return task
   }
   /** A failed or ambiguous send retains the exact ID until acknowledged. */
+  markRead(throughSequence: number): void {
+    this.current()
+    if (!Number.isSafeInteger(throughSequence) || throughSequence < 0 || throughSequence > (this.state.messages.at(-1)?.sequence ?? 0)) throw new RangeError('已读位置不属于当前聊天消息。')
+    for (const sequence of this.unread) if (sequence <= throughSequence) this.unread.delete(sequence)
+    if (this.state.unreadCount !== this.unread.size) this.publish({ unreadCount: this.unread.size })
+  }
   async send(text: string): Promise<void> {
     this.current()
     if (this.state.sending) throw new OfficeServerError('CHAT_BUSY', '消息正在发送。')
@@ -104,7 +117,8 @@ export class OfficeChatSession {
   dispose(): void {
     if (this.disposed) return
     this.pending = undefined; this.cursor = undefined
-    this.publish({ messages: [], loading: false, sending: false, hasEarlier: false, hasMore: false, pendingText: undefined, error: '' })
+    this.unread.clear(); this.receivedSequence = undefined
+    this.publish({ messages: [], loading: false, sending: false, hasEarlier: false, hasMore: false, pendingText: undefined, error: '', unreadCount: 0 })
     this.disposed = true; this.abort.abort()
   }
 }

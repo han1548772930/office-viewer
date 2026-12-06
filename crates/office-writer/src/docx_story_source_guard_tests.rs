@@ -262,6 +262,105 @@ fn accepted_whole_story_deletions_keep_auditable_provenance_after_the_owner_is_r
 }
 
 #[test]
+fn nested_story_sources_require_independent_proofs_for_every_revision_owner() {
+    for empty in [false, true] {
+        let original = nested_revision_header(empty);
+        assert!(
+            validate(&original, "hdr").is_ok(),
+            "a proved outer insertion can own independent child deletions"
+        );
+        for index in 0..3 {
+            let mut changed = original.clone();
+            changed["metadata"]["officeStoryRevisionSource"]["revisions"][index]["revision"]["author"] =
+                json!("Wrong");
+            assert!(
+                validate(&changed, "hdr").is_err(),
+                "mismatched author {index} cannot authorize source replacement"
+            );
+            let mut missing = original.clone();
+            missing["metadata"]["officeStoryRevisionSource"]["revisions"]
+                .as_array_mut()
+                .expect("proof list")
+                .remove(index);
+            assert!(
+                validate(&missing, "hdr").is_err(),
+                "missing proof {index} leaves an unknown source owner"
+            );
+        }
+    }
+}
+
+fn nested_revision_header(empty: bool) -> Value {
+    let visible = if empty { "" } else { "A🙂" };
+    let ordinary = if empty {
+        ""
+    } else {
+        "<w:r><w:t>A🙂</w:t></w:r>"
+    };
+    let mut value = content(&format!(
+        "<w:p><w:pPr><w:rPr><w:ins w:id=\"1\" w:author=\"First\"/></w:rPr></w:pPr><w:ins w:id=\"2\" w:author=\"First\">{ordinary}<w:del w:id=\"3\" w:author=\"Second\"><w:r><w:delText>Old</w:delText></w:r></w:del></w:ins></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>"
+    ));
+    let reference = json!({"nodeId": "docx:sample/word/header1.xml/story/0", "partName": "word/header1.xml", "story": "header", "offsetEncoding": "utf-16"});
+    let length = visible.encode_utf16().count();
+    let mut point = reference.clone();
+    point["start"] = json!(length);
+    point["end"] = json!(length);
+    let mut span = point.clone();
+    span["start"] = json!(0);
+    value["blocks"] = json!([
+        {"id": "added", "type": "paragraph", "runs": [{"text": visible}], "metadata": {"sourceRefs": [reference]}},
+        {"id": "tail", "type": "paragraph", "runs": [{"text": "Tail"}]}
+    ]);
+    value["metadata"]["officeStoryRevisionSource"] = json!({"version": 1, "partName": "word/header1.xml", "revisions": [
+        {"blockId": "added", "revision": {"sourceId": "1", "kind": "insertion", "scope": "paragraph_mark", "author": "First", "sourceRefs": [point]}},
+        {"blockId": "added", "revision": {"sourceId": "2", "kind": "insertion", "scope": "text", "author": "First", "text": visible, "sourceRefs": [span]}},
+        {"blockId": "added", "revision": {"sourceId": "3", "kind": "deletion", "scope": "text", "author": "Second", "text": "Old", "sourceRefs": [point]}}
+    ]});
+    value
+}
+
+#[test]
+fn accepting_a_native_outer_story_insertion_retains_only_pending_child_markup() {
+    for empty in [false, true] {
+        for pending in [true, false] {
+            let header = nested_revision_header(empty);
+            let offset = if empty { 0 } else { 3 };
+            let mut model = model_with_header(header);
+            model["metadata"] = json!({"documentRevisions": {"version": 1, "tracking": true, "unresolved": [],
+                "changes": if pending {json!([
+                    {"id": "child", "kind": "deletion", "blockId": "added", "author": "Second", "startOffset": offset,
+                        "endOffset": offset, "runs": [{"text": "Old"}]}
+                ])} else {json!([])}
+            }});
+            let (bytes, _) = crate::export_docx_bytes(&model.to_string())
+                .expect("accepted parent and independent children serialize");
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("writer ZIP");
+            let mut xml = String::new();
+            archive
+                .by_name("word/header1.xml")
+                .expect("header")
+                .read_to_string(&mut xml)
+                .expect("header XML");
+            assert!(
+                !xml.contains("<w:ins"),
+                "accepted paragraph and outer insertion do not resurrect"
+            );
+            assert_eq!(
+                xml.contains("<w:del"),
+                pending,
+                "child revision retains its independent decision"
+            );
+            assert_eq!(
+                xml.contains("Old"),
+                pending,
+                "accepted deleted text is no longer serialized"
+            );
+            assert!(xml.contains("Tail"), "the paragraph successor survives");
+        }
+    }
+}
+
+#[test]
 fn real_docx_block_tree_export_rejects_opaque_source_instead_of_saving_a_successful_empty_header() {
     let model = model_with_header(content("<w:p><w:r><w:drawing/></w:r></w:p>"));
     let before = model.clone();
