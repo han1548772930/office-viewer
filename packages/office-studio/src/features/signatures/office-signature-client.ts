@@ -1,16 +1,17 @@
 import { createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl,
   serializeWasmError } from '../../platform/wasm/task-protocol.ts'
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
-import { isOfficeSignatureVerification } from './office-signature-material.ts'
-import type { OfficeSignatureClient, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from './office-signature-types.ts'
+import { isOfficeSignatureVerification, requireTrustedOfficeArchive } from './office-signature-material.ts'
+import type { OfficeSignatureArchiveRequest, OfficeSignatureClient, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from './office-signature-types.ts'
 import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
-import { officeTimestampAuthorityUrl } from './office-signature-tsa-request.ts'
+import { normalizeOfficeArchiveRequest, officeTimestampAuthorityUrl } from './office-signature-tsa-request.ts'
 import { officeOcspResponderUrl } from './office-signature-online-ocsp.ts'
 
 interface Pending {
   context: WasmTaskControl
   options: OfficeSignatureRuntimeOptions
-  action: 'inspect' | 'sign' | 'remove'
+  action: 'inspect' | 'sign' | 'remove' | 'archive'
+  archivePartName?: string
   started: number
   inputBytes: number
   inputTransfers: number
@@ -94,6 +95,14 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
           && signature.coverageComplete && signature.cryptographicValid === true))) {
         throw new OfficeSignatureError('SIGNATURE_VERIFICATION_FAILED', '新签名没有通过真实引用和公钥校验。')
       }
+      if (task.action === 'archive') {
+        if (typeof outcome.archivedPartName !== 'string' || outcome.createdPartName !== undefined) {
+          throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '归档结果的签名目标无效。')
+        }
+        requireTrustedOfficeArchive({ archivedPartName: outcome.archivedPartName, signatures: outcome.signatures }, task.archivePartName!)
+      } else if (outcome.archivedPartName !== undefined) {
+        throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '归档结果与签名任务不匹配。')
+      }
       current(task)
       pending = undefined; task.release()
       task.resolve({ ...outcome, metrics: { ...outcome.metrics, totalMs: performance.now() - task.started } } as unknown as OfficeSignatureOutcome)
@@ -110,7 +119,7 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
     return instance
   }
   const execute = async (action: Pending['action'], bytes: Uint8Array, creation: OfficeSignatureCreation | undefined,
-    partNames: readonly string[] | undefined, raw: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome> => {
+    partNames: readonly string[] | undefined, raw: OfficeSignatureRuntimeOptions, archive?: OfficeSignatureArchiveRequest): Promise<OfficeSignatureOutcome> => {
     if (disposed) throw new OfficeSignatureError('SIGNATURE_DISPOSED', '签名服务所有者已释放。')
     const reservation = ++generation
     const options = { ...raw, budget: raw.budget && { ...raw.budget },
@@ -143,10 +152,11 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
       || options.requireRevocation !== undefined && typeof options.requireRevocation !== 'boolean') {
       throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书吊销检查选项无效。')
     }
-    const timestampAuthorityUrl = creation?.timestampAuthorityUrl === undefined ? undefined : officeTimestampAuthorityUrl(creation.timestampAuthorityUrl)
+    const timestampAuthorityUrl = archive?.timestampAuthorityUrl
+      ?? (creation?.timestampAuthorityUrl === undefined ? undefined : officeTimestampAuthorityUrl(creation.timestampAuthorityUrl))
     const ocspResponderUrl = options.ocspResponderUrl === undefined ? undefined : officeOcspResponderUrl(options.ocspResponderUrl)
     if (timestampAuthorityUrl && !options.trustedTimestampCertificates?.length) {
-      throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_TRUST', '使用时间戳签署时需要提供颁发者信任锚。')
+      throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_TRUST', '请求可信时间戳需要提供颁发者信任锚。')
     }
     const started = performance.now(), copied = copyInput(bytes, context.budget.maxInputBytes)
     if (creation && (creation.keyFormat !== undefined && !['pkcs8', 'pkcs12'].includes(creation.keyFormat)
@@ -191,7 +201,7 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
           ...revocationLists.map(list => list.buffer), ...ocspResponses.map(response => response.buffer)]
         const abort = () => reject(new OfficeSignatureError('SIGNATURE_CANCELLED', '签名任务已取消。'), task)
         const timer = setTimeout(() => reject(new OfficeSignatureError('SIGNATURE_TIMEOUT', '签名操作超时。'), task), Math.max(1, timeout - (performance.now() - started)))
-        const task: Pending = { context, options, action, started, inputBytes, inputTransfers: buffers.length, resolve, reject: rejectPromise,
+        const task: Pending = { context, options, action, archivePartName: archive?.partName, started, inputBytes, inputTransfers: buffers.length, resolve, reject: rejectPromise,
           release: () => { clearTimeout(timer); options.signal?.removeEventListener('abort', abort) } }
         pending = task; options.signal?.addEventListener('abort', abort, { once: true })
         try {
@@ -206,7 +216,7 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
             privateKey: privateKey instanceof Uint8Array ? privateKey.buffer : privateKey, purpose: creation?.purpose, setupId: creation?.setupId,
             privateKeyPassword: password?.buffer,
             keyFormat: creation?.keyFormat, pkcs12KeyIndex: creation?.pkcs12KeyIndex,
-            signatureAlgorithm: creation?.signatureAlgorithm, timestampAuthorityUrl, partNames: partNames && [...partNames],
+            signatureAlgorithm: creation?.signatureAlgorithm, timestampAuthorityUrl, archivePartName: archive?.partName, partNames: partNames && [...partNames],
             moduleUrl: new URL(import.meta.env.BASE_URL + 'wasm-writer/office_writer.js', window.location.href).href }, buffers)
         } catch (error) { reject(error, task) }
       })
@@ -215,5 +225,6 @@ export function createOfficeSignatureClient(createWorker?: (unitId: string) => W
   return { inspect: (bytes, options) => execute('inspect', bytes, undefined, undefined, options),
     sign: (bytes, creation, options) => execute('sign', bytes, creation, undefined, options),
     remove: (bytes, partNames, options) => execute('remove', bytes, undefined, partNames, options),
+    archive: async (bytes, request, options) => execute('archive', bytes, undefined, undefined, options, normalizeOfficeArchiveRequest(request)),
     dispose: () => { if (disposed) return; disposed = true; generation++; reject(new OfficeSignatureError('SIGNATURE_CANCELLED', '签名所有者已关闭。')); terminate() } }
 }

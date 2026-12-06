@@ -191,6 +191,34 @@ export function replaceOfficeOleWorkbookPart(carrier: OfficeOleCarrier, part: Of
   carrier.metadata[OFFICE_OLE_DRAWING] = { ...carrier.occurrence, attachmentId: afterId }
 }
 
+/** Update existing image relationships for objects displayed as content. */
+export function replaceOfficeOleWorkbookPresentation(carrier: OfficeOleCarrier, preview: OfficeOleFile): string[] {
+  const source = carrier.nativeSource
+  if (!source || typeof source.objectXml !== 'string') return []
+  const document = parseOfficeOleXml(source.objectXml)
+  const object = carrier.kind === 'sheet' ? document.documentElement
+    : document.getElementsByTagNameNS('urn:schemas-microsoft-com:office:office', 'OLEObject').item(0)
+  if ((!object || object.getAttribute('DrawAspect') === 'Icon' || object.getAttribute('dvAspect') === 'DVASPECT_ICON')) return []
+  const replaced = new Set<string>()
+  for (const [field, references] of packages) {
+    const closure = oleRecord(source[field]), refs = oleRecord(source[references])
+    if (!closure || !refs || !Array.isArray(closure.parts)) continue
+    const owner = partName(closure.ownerPart)
+    const imagePaths = new Set(publicRelationships(closure.relationships)
+      .filter(link => !link.external && link.relationshipType.endsWith('/image')).map(link => resolveTarget(owner, link.target)))
+    for (const raw of closure.parts) {
+      const part = oleRecord(raw)
+      if (!part || part.contentType !== 'image/png') continue
+      const path = partName(part.partName), id = refs[path]
+      if (!imagePaths.has(path) || typeof id !== 'string') continue
+      replaced.add(id)
+      delete part.dataBase64
+      refs[path] = preview.sha256
+    }
+  }
+  return [...replaced]
+}
+
 export function officeOleUsesFile(model: OfficeOleHostModel, fileId: string): boolean {
   return officeOleCarriers(model).some(carrier => carrier.occurrence.attachmentId === fileId)
     || officeOleNativeMetadata(model).some(metadata => {

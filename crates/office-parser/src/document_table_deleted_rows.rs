@@ -28,7 +28,11 @@ impl<'a> Index<'a> {
             .flatten()
             .map(|row| (row.source_index, row))
             .collect();
-        Self { table, rows, units: 0 }
+        Self {
+            table,
+            rows,
+            units: 0,
+        }
     }
 
     pub(super) fn contains(&self, index: usize) -> bool {
@@ -82,13 +86,21 @@ impl<'a> Index<'a> {
         } else {
             &mut projected.children
         };
-        let source_cells = raw.children.iter().zip(&native.children).filter(|(_, node)| word(node, "tc"));
+        let source_cells = raw
+            .children
+            .iter()
+            .zip(&native.children)
+            .filter(|(_, node)| word(node, "tc"));
         if cells.len() != source_cells.clone().count() {
             return None;
         }
         for (cell, (source, actual)) in cells.iter_mut().zip(source_cells) {
             let namespaces = scope(source, namespaces);
-            let paragraphs = source.children.iter().zip(&actual.children).filter(|(_, node)| word(node, "p"));
+            let paragraphs = source
+                .children
+                .iter()
+                .zip(&actual.children)
+                .filter(|(_, node)| word(node, "p"));
             if cell.children.len() != paragraphs.clone().count() {
                 return None;
             }
@@ -96,7 +108,14 @@ impl<'a> Index<'a> {
                 paragraph_source(block, raw, native, xml, &namespaces)?;
             }
         }
-        let cell_texts = cells.iter().map(|cell| cell.children.iter().map(|block| block.content.as_str()).collect::<Vec<_>>())
+        let cell_texts = cells
+            .iter()
+            .map(|cell| {
+                cell.children
+                    .iter()
+                    .map(|block| block.content.as_str())
+                    .collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>();
         let cell_texts = json!(cell_texts);
         let mut details = projected.details.to_json_value();
@@ -127,8 +146,12 @@ fn paragraph_source(
     details["sourceFormat"] = property(props, "pPr", xml, &namespaces);
     if let Some((raw_props, props)) = props.zip(word_child(native, "pPr")) {
         let prop_namespaces = scope(raw_props, &namespaces);
-        details["paragraphMarkSourceFormat"] =
-            property(source_child(raw_props, props, "rPr"), "rPr", xml, &prop_namespaces);
+        details["paragraphMarkSourceFormat"] = property(
+            source_child(raw_props, props, "rPr"),
+            "rPr",
+            xml,
+            &prop_namespaces,
+        );
     }
     document_text_fields::restore_run_formats(
         &mut details,
@@ -143,9 +166,23 @@ fn paragraph_source(
 
 fn ordinary_property(node: &Node) -> bool {
     !node.name.ends_with("Change")
-        && !["ins", "del", "moveTo", "moveFrom", "cellIns", "cellDel", "cellMerge", "sectPr", "numPr"]
-            .iter().any(|tag| word(node, tag))
-        && !node.expanded_attrs.keys().any(|namespace| namespace.ends_with("/relationships"))
+        && ![
+            "ins",
+            "del",
+            "moveTo",
+            "moveFrom",
+            "cellIns",
+            "cellDel",
+            "cellMerge",
+            "sectPr",
+            "numPr",
+        ]
+        .iter()
+        .any(|tag| word(node, tag))
+        && !node
+            .expanded_attrs
+            .keys()
+            .any(|namespace| namespace.ends_with("/relationships"))
         && node.children.iter().all(ordinary_property)
 }
 
@@ -153,23 +190,33 @@ fn ordinary_row(node: &Node) -> bool {
     node.children.iter().all(|child| {
         if word(child, "trPr") {
             return child.children.iter().all(|prop| {
-                word(prop, "del") || ordinary_property(prop)
-                    && !["gridBefore", "gridAfter"].iter().any(|tag| word(prop, tag))
+                word(prop, "del")
+                    || ordinary_property(prop)
+                        && !["gridBefore", "gridAfter"]
+                            .iter()
+                            .any(|tag| word(prop, tag))
             });
         }
-        word(child, "tc") && child.children.iter().all(|item| {
-            if word(item, "tcPr") {
-                return item.children.iter().all(|prop| ordinary_property(prop)
-                    && !["vMerge", "hMerge"].iter().any(|tag| word(prop, tag)));
-            }
-            word(item, "p") && item.children.iter().all(|content| {
-                word(content, "pPr") && ordinary_property(content)
-                    || word(content, "r") && content.children.iter().all(|run| {
-                        word(run, "rPr") && ordinary_property(run)
-                            || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
-                                .iter().any(|tag| word(run, tag)) && run.children.is_empty()
+        word(child, "tc")
+            && child.children.iter().all(|item| {
+                if word(item, "tcPr") {
+                    return item.children.iter().all(|prop| {
+                        ordinary_property(prop)
+                            && !["vMerge", "hMerge"].iter().any(|tag| word(prop, tag))
+                    });
+                }
+                word(item, "p")
+                    && item.children.iter().all(|content| {
+                        word(content, "pPr") && ordinary_property(content)
+                            || word(content, "r")
+                                && content.children.iter().all(|run| {
+                                    word(run, "rPr") && ordinary_property(run)
+                                        || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
+                                            .iter()
+                                            .any(|tag| word(run, tag))
+                                            && run.children.is_empty()
+                                })
                     })
             })
-        })
     })
 }

@@ -156,6 +156,34 @@ fn pending_deleted_row_is_written_at_its_original_boundary_and_reopens_with_live
 }
 
 #[test]
+fn table_format_revision_preserves_the_prior_direct_properties_as_native_xml() {
+    let mut document = model();
+    document["metadata"]["documentRevisions"] = json!({"version":1,"tracking":true,"changes":[],"unresolved":[],
+        "tableFormats":[{"id":"table-format","kind":"formatting","tableId":"stable-table","author":"Format editor",
+            "sourceAuthorId":"native&format","before":{"align":"right","indent":12,"layout":"fixed","fill":"#ffeecc"}}]
+    });
+    let bytes = export(&document);
+    let xml = part(&bytes, "word/document.xml");
+    let table = native_table(&xml);
+    let properties = table.child("tblPr").expect("current table properties");
+    let marker = properties.child("tblPrChange").expect("an actual native table property revision");
+    assert_eq!(marker.attribute("author"), Some("Format editor"));
+    assert_eq!(marker.attribute("oouserid"), Some("native&format"));
+    let old = marker.child("tblPr").expect("native old table properties");
+    assert_eq!(old.child("jc").and_then(|value| value.attribute("val")), Some("right"));
+    assert_eq!(old.child("shd").and_then(|value| value.attribute("fill")), Some("FFEECC"));
+    assert_eq!(properties.child("jc").and_then(|value| value.attribute("val")), Some("center"));
+    let envelope = reopen(&bytes);
+    let records = &envelope["payload"]["data"]["documentRevisions"]["revisions"];
+    let proof = &tables(&envelope)[0]["details"]["nativeTableProperties"]["formatRevision"];
+    assert_eq!(records[0]["scope"], "table");
+    assert_eq!(records[0]["sourceId"], proof["sourceId"]);
+    assert_eq!(records[0]["properties"], proof["properties"]);
+    assert_eq!(proof["prior"]["style"]["alignment"], "right");
+    assert_eq!(proof["prior"]["backgroundColor"], "FFEECC");
+}
+
+#[test]
 fn floating_table_positions_reopen_from_real_word_properties() {
     let mut document = model();
     let style = &mut document["blocks"][0]["metadata"]["table"]["style"];

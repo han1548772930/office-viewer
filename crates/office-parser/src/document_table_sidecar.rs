@@ -14,6 +14,8 @@ use crate::document_format_sidecar::{Element, parse_xml, read_xml};
 mod table_positioning;
 #[path = "document_table_deleted_rows.rs"]
 mod deleted_rows;
+#[path = "document_table_format_revisions.rs"]
+mod format_revisions;
 
 fn scope(node: &Element, inherited: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut result = inherited.clone();
@@ -77,7 +79,7 @@ fn source_child<'a>(node: &'a Element, native: &chart_xml::Node, name: &str) -> 
     node.children.iter().zip(&native.children).find(|(_, node)| word(node, name)).map(|(source, _)| source)
 }
 
-fn native_properties(xml: &str, source: Option<(&str, &TableNode)>) -> Result<Value, String> {
+fn native_properties(xml: &str, source: Option<(&str, &TableNode)>, styles: Option<&duke_pages::parse::ParsedStyleSheet>) -> Result<Value, String> {
     let table = parse_xml(xml)?;
     let native = chart_xml::parse(xml)?;
     if !word(&native, "tbl") { return Err("Native table properties require a Word table root".into()); }
@@ -128,8 +130,15 @@ fn native_properties(xml: &str, source: Option<(&str, &TableNode)>) -> Result<Va
     let table_properties = word_child(&native, "tblPr");
     let background = table_properties.and_then(|properties| word_child(properties, "shd")).and_then(|shading| word_attribute(shading, "fill"));
     let positioning = table_properties.and_then(table_positioning::read);
-    let mut output = json!({"version":1,"nativeProperties":property(source_child(&table, &native, "tblPr"), "tblPr", xml, &namespaces),"rows":rows,"backgroundColor":background,"positioning":positioning});
+    let raw = source_child(&table, &native, "tblPr");
+    let mut properties = property(raw, "tblPr", xml, &namespaces);
+    let format = match (raw, table_properties, styles) {
+        (Some(raw), Some(actual), Some(styles)) => format_revisions::read(raw, actual, xml, &namespaces, styles, &mut properties)?,
+        _ => None,
+    };
+    let mut output = json!({"version":1,"nativeProperties":properties,"rows":rows,"backgroundColor":background,"positioning":positioning});
     if !archived.is_empty() { output["deletedRows"] = Value::Array(archived); }
+    if let Some(format) = format { output["formatRevision"] = format; }
     Ok(output)
 }
 
@@ -236,7 +245,7 @@ fn details(block: &mut DocumentBlock) -> &mut Map<String, Value> {
 /// geometry after an external resize, and a changed grid keeps stale data only
 /// as explicit provenance rather than assigning it to unrelated columns.
 pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
-    mut archive: Option<&mut ZipArchive<Cursor<&[u8]>>>) -> Result<Vec<String>, String> {
+    mut archive: Option<&mut ZipArchive<Cursor<&[u8]>>>, styles: Option<&duke_pages::parse::ParsedStyleSheet>) -> Result<Vec<String>, String> {
     use crate::document_story_source::{SourceAddress, collect, stories};
     let tables = stories(source).iter().flat_map(|story| collect(story).tables).collect::<HashMap<_, _>>();
     let mut entries = HashMap::new();
@@ -280,7 +289,7 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
     let mut used_sources = HashSet::new();
     fn visit(blocks: &mut [DocumentBlock], note_id: Option<i64>, tables: &HashMap<SourceAddress, &TableNode>, entries: &HashMap<String, TableSourceEntry>,
         namespaces: &BTreeMap<String, String>, scopes: &HashMap<String, BTreeMap<String, String>>, used: &mut HashSet<String>,
-        used_sources: &mut HashSet<SourceAddress>, warnings: &mut Vec<String>) -> Result<(), String> {
+        used_sources: &mut HashSet<SourceAddress>, warnings: &mut Vec<String>, styles: Option<&duke_pages::parse::ParsedStyleSheet>) -> Result<(), String> {
         for block in blocks {
             let note_id = block.note_id.or(note_id);
             if block.r#type == BlockType::Table {
@@ -297,7 +306,7 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
                 if let Some(xml) = &source.source_xml {
                     let xml = complete_namespace(xml, scopes.get(&address.part).unwrap_or(namespaces))?;
                     let identity = native_identity(&xml)?;
-                    let mut properties = native_properties(&xml, Some((&block.id, source)))?;
+                    let mut properties = native_properties(&xml, Some((&block.id, source)), styles)?;
                     crate::document_table_merges::restore(block, &mut properties)?;
                     details(block).insert("nativeTableProperties".into(), properties);
                     if let Some(entry) = identity.key.as_ref().and_then(|key| entries.get(key)) {
@@ -330,11 +339,11 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel,
                     }
                 }
             }
-            visit(&mut block.children, note_id, tables, entries, namespaces, scopes, used, used_sources, warnings)?;
+            visit(&mut block.children, note_id, tables, entries, namespaces, scopes, used, used_sources, warnings, styles)?;
         }
         Ok(())
     }
-    visit(&mut document.blocks, None, &tables, &entries, &namespaces, &part_scopes, &mut used, &mut used_sources, &mut warnings)?;
+    visit(&mut document.blocks, None, &tables, &entries, &namespaces, &part_scopes, &mut used, &mut used_sources, &mut warnings, styles)?;
     if used_sources.len() != tables.len() { warnings.push("Some native story tables were not extracted; their source model remains retained".into()); }
     Ok(warnings)
 }
@@ -359,7 +368,7 @@ mod tests {
     #[test]
     fn only_word_properties_supply_grid_geometry_shading_and_synthetic_tails() {
         let xml = format!("<w:tbl xmlns:w=\"{WORD_NAMESPACE}\" xmlns:x=\"urn:future\" xmlns:ov=\"{TABLE_SOURCE_NAMESPACE}\"><x:tblPr><x:shd x:fill=\"bad\"/></x:tblPr><w:tblPr><w:shd x:fill=\"bad\" w:fill=\"112233\"/></w:tblPr><x:tr><x:tc/></x:tr><w:tr><x:trPr><x:gridBefore x:val=\"99\"/></x:trPr><w:trPr><w:gridBefore x:val=\"99\" w:val=\"1\"/></w:trPr><x:tc/><w:tc><x:tcPr/><w:tcPr><w:gridSpan x:val=\"99\" w:val=\"2\"/></w:tcPr><w:p x:tableEnd=\"1\"/></w:tc></w:tr></w:tbl>");
-        let properties = native_properties(&xml, None).unwrap();
+        let properties = native_properties(&xml, None, None).unwrap();
         assert_eq!(properties["backgroundColor"], "112233");
         let rows = properties["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);

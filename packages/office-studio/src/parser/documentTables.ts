@@ -186,6 +186,25 @@ function tableBaseline(table: DocumentTable, widths: number[]): Record<string, u
     tblOverlap: style.positioning?.allowOverlap ?? null }
 }
 
+export function normalizePreviousTableProperties(value: unknown, current: DocumentTable): DocumentTableStyle {
+  const raw = record(value), style = retainedStyle(current.style, tableStyle(raw.style, raw.backgroundColor)) as DocumentTableStyle
+  if (raw.positioning != null) {
+    assertDocumentTablePositioning(raw.positioning)
+    style.positioning = copyDocumentTablePositioning(raw.positioning)
+  }
+  // tblPr owns these properties. The current tblGrid and all rows keep their
+  // own geometry, even if the prior table's preferred layout was different.
+  if (current.style?.width !== undefined) style.width = current.style.width
+  else delete style.width
+  const table = { ...current, style }
+  const width = style.width ?? current.columnWidths?.reduce((sum, width) => sum + width, 0) ?? 600
+  const effectiveWidths = documentTableColumnWidths(table, documentTableGrid(table).columnCount, width)
+  const source = propertySource(raw.nativeProperties, tableBaseline(table, effectiveWidths))
+  if (source) style.nativeProperties = source
+  validateStyle(style, true)
+  return style
+}
+
 function borderBaseline(border: DocumentTableBorder): Record<string, unknown> {
   return { width: border.width, color: border.color, style: border.style }
 }

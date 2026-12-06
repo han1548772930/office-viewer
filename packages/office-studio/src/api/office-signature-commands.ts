@@ -1,6 +1,6 @@
 import type { OfficeStudio } from './office-studio.ts'
 import type { DocumentModel, WorkbookModel } from '../domain/model.ts'
-import type { OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from '../features/signatures/office-signature-types.ts'
+import type { OfficeSignatureArchiveRequest, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from '../features/signatures/office-signature-types.ts'
 import { OFFICE_CRL_COUNT_LIMIT, OFFICE_CRL_FILE_LIMIT, OFFICE_OCSP_COUNT_LIMIT, OFFICE_OCSP_RESPONSE_LIMIT, OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
 import { normalizeOfficeSignedPackageSource, officePackageBase64, officePackageSha256, officeSignatureAuthorData, officeSignatureSourcesEqual } from '../features/signatures/office-signature-source.ts'
 import { checkedOfficeSignaturePackage, checkedOfficeSignatureOutput } from '../features/signatures/office-signature-package.ts'
@@ -10,15 +10,17 @@ import { cloneModel } from '../domain/serialization.ts'
 import { officePluginsFor } from './office-plugins.ts'
 import { OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
 import { openOfficeSignaturePanel } from '../features/signatures/office-signature-ui.ts'
+import { normalizeOfficeArchiveRequest } from '../features/signatures/office-signature-tsa-request.ts'
 
 export const OFFICE_SIGNATURE_COMMANDS = Object.freeze({
   inspect: 'office.command.verify-signatures', add: 'office.command.add-signature', remove: 'office.command.remove-signatures',
+  archive: 'office.command.archive-signature-timestamp',
   open: 'office.operation.open-signatures',
 })
 export interface OfficeSignatureCommandInput { unitId: string; expectedRevision?: number; partNames?: readonly string[] }
 export type OfficeSignatureCommandOptions = Omit<OfficeSignatureRuntimeOptions, 'unitId' | 'baseRevision'>
 export type OfficeSignatureCommandOutcome = Omit<OfficeSignatureOutcome, 'bytes'>
-interface Runtime { options: OfficeSignatureCommandOptions; creation?: OfficeSignatureCreation }
+interface Runtime { options: OfficeSignatureCommandOptions; creation?: OfficeSignatureCreation; archive?: OfficeSignatureArchiveRequest }
 interface Target {
   unitId: string
   model: WorkbookModel | DocumentModel
@@ -31,9 +33,11 @@ interface Target {
 }
 const runtimeInputs = new WeakMap<object, Runtime>(), prepared = new WeakMap<object, Target>()
 const tasks = new WeakMap<OfficeStudio, Map<string, AbortController>>()
-const isSignatureCommand = (id: string) => [OFFICE_SIGNATURE_COMMANDS.inspect, OFFICE_SIGNATURE_COMMANDS.add, OFFICE_SIGNATURE_COMMANDS.remove].some(command => command === id)
+const signatureCommands = [OFFICE_SIGNATURE_COMMANDS.inspect, OFFICE_SIGNATURE_COMMANDS.add, OFFICE_SIGNATURE_COMMANDS.remove, OFFICE_SIGNATURE_COMMANDS.archive]
+const isSignatureCommand = (id: string) => signatureCommands.some(command => command === id)
 /** Private bytes and callbacks are retained out of band before command hooks. */
-export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, options: OfficeSignatureCommandOptions = {}, creation?: OfficeSignatureCreation): OfficeSignatureCommandInput {
+export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, options: OfficeSignatureCommandOptions = {},
+  creation?: OfficeSignatureCreation, archive?: OfficeSignatureArchiveRequest): OfficeSignatureCommandInput {
   const result = { unitId: input.unitId, expectedRevision: input.expectedRevision, partNames: input.partNames && [...input.partNames] }
   let privateKey: OfficeSignatureCreation['privateKey'] | undefined
   let password: Uint8Array | undefined
@@ -49,7 +53,8 @@ export function officeSignatureCommandInput(input: OfficeSignatureCommandInput, 
     privateKey = creation?.privateKey instanceof Uint8Array ? creation.privateKey.slice() : creation?.privateKey
     password = creation?.privateKeyPassword?.slice()
     const secret = creation && { ...creation, certificates: creation.certificates?.slice(), privateKey: privateKey!, privateKeyPassword: password }
-    runtimeInputs.set(result, { creation: secret, options: { ...options, budget: options.budget && { ...options.budget },
+    runtimeInputs.set(result, { creation: secret, archive: archive && normalizeOfficeArchiveRequest(archive),
+      options: { ...options, budget: options.budget && { ...options.budget },
       trustedCertificates: options.trustedCertificates?.map(certificate => certificate.slice()),
       trustedTimestampCertificates: options.trustedTimestampCertificates?.map(certificate => certificate.slice()),
       revocationIssuerCertificates: options.revocationIssuerCertificates?.map(certificate => certificate.slice()),
@@ -89,12 +94,24 @@ export function captureOfficeSignatureCommandTarget(studio: OfficeStudio, id: st
   if (input.expectedRevision !== undefined && input.expectedRevision !== revision) throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '签名目标版本已改变。')
   if (input.partNames !== undefined && (!Array.isArray(input.partNames) || !input.partNames.length || input.partNames.length > 32
     || input.partNames.some(name => typeof name !== 'string' || name.length > 4096))) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '待移除的签名列表无效。')
+  if (id === OFFICE_SIGNATURE_COMMANDS.archive) {
+    if (!runtime.archive || input.partNames?.length !== 1 || runtime.archive.partName !== input.partNames[0]) {
+      throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '归档命令需要通过签名 API 指定一个签名和时间戳服务地址。')
+    }
+    if (!model.nativeSignature?.partNames.includes(runtime.archive.partName) || model.nativeSignature.graphErrors.length) {
+      throw new OfficeSignatureError('SIGNATURE_ARCHIVE_PREREQUISITE', '当前文件缺少所选签名，或签名关系已损坏。')
+    }
+    if (!runtime.options.trustedTimestampCertificates?.length) {
+      throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_TRUST', '归档时间戳需要提供时间戳颁发者信任锚。')
+    }
+  }
   const user = studio.currentUserId, history = studio.editor.history.units[input.unitId], savepoint = studio.editor.history.captureSavepoint(input.unitId)
   const author = officeSignatureAuthorData(model), source = model.nativeSignature && normalizeOfficeSignedPackageSource(model.nativeSignature), data = JSON.stringify(officeSignatureCommandData(input))
   const registry = officePluginsFor(studio.authority), signatureService = registry.serviceOwner(OFFICE_PLATFORM_SERVICES.signatures), requestId = crypto.randomUUID()
   const parserService = registry.serviceOwner(OFFICE_PLATFORM_SERVICES.parser), writerService = registry.serviceOwner(OFFICE_PLATFORM_SERVICES.writer)
   const assertAllowed = () => id === OFFICE_SIGNATURE_COMMANDS.inspect ? studio.assertNativeSignatureReadAllowed(input.unitId)
-    : studio.assertNativeSignatureWriteAllowed(input.unitId, id === OFFICE_SIGNATURE_COMMANDS.add ? 'add' : 'remove')
+    : studio.assertNativeSignatureWriteAllowed(input.unitId,
+      id === OFFICE_SIGNATURE_COMMANDS.add ? 'add' : id === OFFICE_SIGNATURE_COMMANDS.archive ? 'archive' : 'remove')
   const assertState = () => {
     const live = model.kind === 'workbook' ? studio.getWorkbookModel(input.unitId) : studio.getDocumentModel(input.unitId)
     const latest = live && (live.kind === 'workbook' ? studio.getWorkbookRevision(input.unitId) : studio.getDocumentRevision(input.unitId))
@@ -119,7 +136,7 @@ export function captureOfficeSignatureCommandTarget(studio: OfficeStudio, id: st
   return target
 }
 export function registerOfficeSignatureCommands(studio: OfficeStudio): { dispose(): void } {
-  const registrations = [OFFICE_SIGNATURE_COMMANDS.inspect, OFFICE_SIGNATURE_COMMANDS.add, OFFICE_SIGNATURE_COMMANDS.remove].map(id =>
+  const registrations = signatureCommands.map(id =>
     studio.registerCommand<OfficeSignatureCommandInput, OfficeSignatureCommandOutcome>(id, async input => {
       if (!prepared.has(input)) captureOfficeSignatureCommandTarget(studio, id, input)
       const target = prepared.get(input)!, store = officeSignatureStore(studio.pinia)
@@ -160,16 +177,31 @@ export function registerOfficeSignatureCommands(studio: OfficeStudio): { dispose
           }
         }
         check()
-        const outcome = id === OFFICE_SIGNATURE_COMMANDS.inspect ? await client.inspect(bytes, options)
-          : id === OFFICE_SIGNATURE_COMMANDS.add ? await client.sign(bytes, target.runtime.creation!, options) : await client.remove(bytes, input.partNames, options)
+        let outcome: OfficeSignatureOutcome
+        if (id === OFFICE_SIGNATURE_COMMANDS.archive) {
+          if (!client.archive) throw new OfficeSignatureError('SIGNATURE_ARCHIVE_UNSUPPORTED', '当前签名服务未提供归档时间戳。')
+          outcome = await client.archive(bytes, target.runtime.archive!, options)
+        } else {
+          outcome = id === OFFICE_SIGNATURE_COMMANDS.inspect ? await client.inspect(bytes, options)
+            : id === OFFICE_SIGNATURE_COMMANDS.add ? await client.sign(bytes, target.runtime.creation!, options) : await client.remove(bytes, input.partNames, options)
+        }
         check()
         if (id !== OFFICE_SIGNATURE_COMMANDS.inspect && (id === OFFICE_SIGNATURE_COMMANDS.add || target.model.nativeSignature)) {
           if (!outcome.bytes) throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '签名操作没有返回真实 Office 文件。')
           const source = await checkedOfficeSignatureOutput(studio, target.model, outcome.bytes, outcome.packageSha256,
             outcome.signatures.map(signature => signature.partName), options, check)
           check()
+          if (id === OFFICE_SIGNATURE_COMMANDS.archive) {
+            const original = target.model.nativeSignature!
+            if (source.packageSha256 === original.packageSha256 || source.graphErrors.length
+              || source.partNames.length !== original.partNames.length || source.partNames.some(part => !original.partNames.includes(part))) {
+              throw new OfficeSignatureError('SIGNATURE_VERIFICATION_FAILED', '归档结果缺少文件更新，或改变了原有签名列表。')
+            }
+          }
           const mutation = prepareOfficeSignatureMutation({ unitId: input.unitId, current: target.model, source,
-            label: id === OFFICE_SIGNATURE_COMMANDS.add ? '添加证书数字签名' : '移除证书数字签名', assertCurrent: check, assertAllowed: target.assertAllowed })
+            label: id === OFFICE_SIGNATURE_COMMANDS.add ? '添加证书数字签名'
+              : id === OFFICE_SIGNATURE_COMMANDS.archive ? '添加归档时间戳' : '移除证书数字签名',
+            assertCurrent: check, assertAllowed: target.assertAllowed })
           studio.commitOfficeSignatureSource(mutation)
         }
         const revision = target.model.kind === 'workbook' ? studio.getWorkbookRevision(input.unitId) : studio.getDocumentRevision(input.unitId)

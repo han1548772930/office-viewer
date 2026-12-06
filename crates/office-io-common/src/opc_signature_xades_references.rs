@@ -374,8 +374,12 @@ pub(crate) fn archive_digest(
             node.name == "Include" && node.namespace.starts_with("http://uri.etsi.org/01903/")
         })
         .collect::<Vec<_>>();
-    if stamp.is_some_and(|stamp| stamp.children.iter().any(|node| node.name == "HashDataInfo"))
-    {
+    if stamp.is_some_and(|stamp| {
+        stamp
+            .children
+            .iter()
+            .any(|node| node.name == "HashDataInfo")
+    }) {
         return Err("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: legacy archive timestamp".into());
     }
     let explicit = !references.is_empty();
@@ -408,7 +412,7 @@ pub(crate) fn archive_digest(
                 context,
                 mode,
                 &prefixes,
-                16 * 1024 * 1024,
+                archive.working_budget(),
             )?;
             write(&bytes);
             Ok(())

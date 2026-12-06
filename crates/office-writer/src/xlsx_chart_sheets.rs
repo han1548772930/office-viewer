@@ -246,7 +246,7 @@ pub(super) fn chartsheet_xml(
     index: usize,
     drawing_rel_id: Option<&str>,
     package: &mut crate::opc::Package,
-    window_sources: &[Option<usize>],
+    windows: &[office_io_common::workbook_views::SheetWindow<'_>],
 ) -> Result<String, ExportError> {
     let id = drawing_rel_id.ok_or_else(|| {
         ExportError::invalid("CHART_SHEET_INVALID: a native chart sheet requires a drawing")
@@ -282,9 +282,10 @@ pub(super) fn chartsheet_xml(
     let mut window_views = vec![view];
     window_views.extend(
         office_io_common::workbook_views::secondary_sheet_views(
-            window_sources,
+            windows,
             Some(&views.render()),
-            "sheetView",
+            &sheet.id,
+            true,
         )
         .map_err(ExportError::invalid_snapshot)?,
     );

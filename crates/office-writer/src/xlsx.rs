@@ -1302,7 +1302,7 @@ fn worksheet_xml(
     registry: &mut StyleRegistry,
     warnings: &mut Vec<ExportWarning>,
     drawing_rel_id: Option<&str>,
-    window_sources: &[Option<usize>],
+    windows: &[office_io_common::workbook_views::SheetWindow<'_>],
 ) -> Result<(String, Vec<rich_links::NativeCellLink>), ExportError> {
     let outline = outline::prepare(sheet)?;
     warnings.extend(outline.warnings.iter().map(|warning| {
@@ -1412,9 +1412,7 @@ fn worksheet_xml(
         .and_then(|metadata| metadata.get("nativeSheetViews"))
         .and_then(Value::as_str);
     for view in office_io_common::workbook_views::secondary_sheet_views(
-        window_sources,
-        views_xml,
-        "sheetView",
+        windows, views_xml, &sheet.id, false,
     )
     .map_err(ExportError::invalid_snapshot)?
     {
@@ -3160,12 +3158,10 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     let mut conditional_source_bytes = 0usize;
     let mut conditional_source_elements = 0usize;
-    let window_sources = read_workbook_views(&workbook)?
-        .map(|views| {
-            views
-                .sheet_window_sources()
-                .map_err(ExportError::invalid_snapshot)
-        })
+    let workbook_views = read_workbook_views(&workbook)?;
+    let window_sources = workbook_views
+        .as_ref()
+        .map(|views| views.sheet_windows().map_err(ExportError::invalid_snapshot))
         .transpose()?
         .unwrap_or_default();
     for (index, sheet) in workbook.sheets.iter().enumerate() {

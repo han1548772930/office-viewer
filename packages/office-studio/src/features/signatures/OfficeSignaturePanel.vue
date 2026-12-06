@@ -19,6 +19,7 @@ const ocspFiles = shallowRef<File[]>([])
 const requireRevocation = ref(false)
 const ocspResponderUrl = ref('')
 const timestampAuthorityUrl = ref('')
+const archiveAuthorityUrl = ref('')
 const purpose = ref(''), algorithm = ref('http://www.w3.org/2001/04/xmldsig-more#rsa-sha256')
 const password = ref('')
 const keyFormat = ref<'pkcs8' | 'pkcs12'>('pkcs8'), keyNumber = ref(1)
@@ -26,8 +27,8 @@ const error = ref(''), pending = ref(false), selected = ref<string>()
 let controller: AbortController | undefined, disposed = false
 const busy = computed(() => pending.value || state.value?.busy)
 const permissions = computed(() => {
-  const allowed = (action: 'add' | 'remove') => { try { props.studio.assertNativeSignatureWriteAllowed(props.unitId, action); return true } catch { return false } }
-  return { add: allowed('add'), remove: allowed('remove') }
+  const allowed = (action: 'add' | 'remove' | 'archive') => { try { props.studio.assertNativeSignatureWriteAllowed(props.unitId, action); return true } catch { return false } }
+  return { add: allowed('add'), remove: allowed('remove'), archive: allowed('archive') }
 })
 const reports = computed(() => currentReport.value ? state.value?.signatures ?? [] : [])
 const report = computed(() => reports.value.find(item => item.partName === selected.value) ?? reports.value[0])
@@ -81,7 +82,7 @@ async function readVerificationSources(signal: AbortSignal) {
   return { trustedCertificates, trustedTimestampCertificates, revocationIssuerCertificates, revocationLists, ocspResponses,
     ocspResponderUrl: ocspResponderUrl.value.trim() || undefined, requireRevocation: requireRevocation.value }
 }
-async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
+async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all' | 'archive') {
   if (busy.value) return
   const task = new AbortController(); controller = task; pending.value = true; error.value = ''
   const unitId = props.unitId, studio = props.studio
@@ -92,7 +93,17 @@ async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
       const sources = await readVerificationSources(task.signal)
       await studio.verifyOfficeSignatures(unitId, { signal: task.signal, ...sources })
     }
-    else if (action === 'sign') {
+    else if (action === 'archive') {
+      const partName = report.value?.partName, timestampAuthorityUrl = archiveAuthorityUrl.value.trim()
+      const original = source.value
+      if (!partName || !timestampAuthorityUrl || !original?.partNames.includes(partName)) {
+        throw new Error('请选择已有签名并填写归档时间戳服务地址。')
+      }
+      studio.assertNativeSignatureWriteAllowed(unitId, 'archive')
+      const sources = await readVerificationSources(task.signal)
+      if (source.value?.packageSha256 !== original.packageSha256) throw new Error('签名文件已改变，请重新验证。')
+      await studio.archiveOfficeSignature(unitId, { partName, timestampAuthorityUrl }, { signal: task.signal, ...sources })
+    } else if (action === 'sign') {
       if (!privateKey.value || keyFormat.value !== 'pkcs12' && !certificate.value) throw new Error('请选择签名密钥及相应证书。')
       studio.assertNativeSignatureWriteAllowed(unitId, 'add')
       const format = keyFormat.value, keyIndex = keyNumber.value - 1
@@ -200,6 +211,15 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
           <DescriptionsItem label="SHA-256 指纹">{{ cert.fingerprintSha256 }}</DescriptionsItem>
         </Descriptions>
         <Alert v-if="report.errors.length" type="warning" :title="report.errors.join('；')" />
+        <Form v-if="permissions.archive && report.integrityValid && report.coverageComplete && report.cryptographicValid === true"
+          layout="vertical" :disabled="busy">
+          <FormItem label="归档时间戳服务地址" name="archiveAuthorityUrl">
+            <Input v-model:value="archiveAuthorityUrl" type="url" :maxlength="2048" />
+          </FormItem>
+          <Button :disabled="busy || !archiveAuthorityUrl.trim() || !trustedTimestampCertificate" @click="run('archive')">
+            {{ report.validationTimestamps?.some(stamp => stamp.kind === 'archive') ? '续签归档时间戳' : '添加归档时间戳' }}
+          </Button>
+        </Form>
         <Button danger :disabled="busy || !permissions.remove" @click="run('remove')">移除此签名</Button>
       </template>
     </template>

@@ -5,6 +5,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use super::{MaterialBuffer, SignatureInspection};
+use crate::package_signature::tests::{self, ARCHIVE_FIRST, ARCHIVE_PART};
 use crate::signature_evidence_wasm;
 
 fn context() -> TaskControl {
@@ -96,6 +97,89 @@ async fn signature_input_rejects_wrong_domain_and_small_budget() {
         bytes.to_vec(),
         [1, 2, 3],
         "failed binding must not detach or mutate caller bytes"
+    );
+}
+
+#[wasm_bindgen_test(async)]
+async fn archive_owner_consumes_the_package_and_counts_tsp_copies() {
+    let input = tests::archive_input();
+    let bytes = Uint8Array::from(input.as_slice());
+    let nonce = Uint8Array::from([1; 16].as_slice());
+    let mut control = context();
+    control.budget = TaskBudget {
+        max_input_bytes: 100_000,
+        max_output_bytes: 100_000,
+        max_working_bytes: 4_000_000,
+    };
+    let mut options = serde_json::json!({ "partName": ARCHIVE_PART });
+    let dto = office_wasm_bridge::to_control(&control).expect("signature task DTO");
+    let mut owner = super::prepare_package_archive_timestamp(
+        bytes.clone(),
+        nonce,
+        dto,
+        office_wasm_bridge::to_control(&options).expect("archive DTO"),
+    )
+    .await
+    .expect("signed part and request are retained");
+    let request = owner
+        .copy_request()
+        .expect("copy original timestamp request");
+    let original_first_byte = request.get_index(0);
+    request.set_index(0, 0);
+    assert_eq!(
+        owner
+            .copy_request()
+            .expect("repeat independent copy")
+            .get_index(0),
+        original_first_byte,
+        "mutating a JS request cannot change its retained WASM copy",
+    );
+    let reply = Uint8Array::from(ARCHIVE_FIRST);
+    let mut output = owner
+        .finish_archive_timestamp(reply.clone())
+        .expect("matching first reply");
+    assert!(
+        owner.copy_request().is_err(),
+        "successful finish consumes the prepare owner"
+    );
+    assert!(
+        owner.finish_archive_timestamp(reply).is_err(),
+        "the same response cannot reuse the owner"
+    );
+    drop(owner);
+    assert_eq!(
+        bytes.to_vec(),
+        input,
+        "the input file remains independently owned by JS"
+    );
+    assert!(
+        !output
+            .copy_bytes()
+            .expect("independent archive output")
+            .to_vec()
+            .is_empty(),
+        "the completed file outlives its preparation owner"
+    );
+    let metadata = output.metadata().expect("archive output metadata");
+    let transfer = Reflect::get(&metadata, &JsValue::from_str("transfer")).expect("transfer DTO");
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("inputBytes"))
+            .expect("input copy count")
+            .as_f64(),
+        Some((input.len() + 16 + ARCHIVE_FIRST.len()) as f64),
+        "all package, nonce and response ingress bytes are counted",
+    );
+    options["partName"] = serde_json::json!("docProps/ordinary.xml");
+    let failure = super::prepare_package_archive_timestamp(
+        bytes,
+        Uint8Array::from([1; 16].as_slice()),
+        office_wasm_bridge::to_control(&control).expect("signature task DTO"),
+        office_wasm_bridge::to_control(&options).expect("ordinary part DTO"),
+    )
+    .await;
+    assert!(
+        failure.is_err(),
+        "an authored payload cannot obtain a signature owner"
     );
 }
 

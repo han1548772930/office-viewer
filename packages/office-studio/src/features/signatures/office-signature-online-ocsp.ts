@@ -78,7 +78,7 @@ export function loadOnlineOfficeOcsp(writer: LoadedWasmModule<WriterWasmModule>,
       if (!response) return evidence.problems[0] ?? 'SIGNATURE_INVALID_OCSP: 无法解析 OCSP 回执。'
       const returnedNonce = response.material.info.nonce
       if (returnedNonce !== null && returnedNonce !== nonce) return 'SIGNATURE_OCSP_NONCE: OCSP 回执与本次请求不匹配。'
-      workBudget.cachedBytes += evidence.retainedBytes
+      workBudget.cachedBytes += evidence.retainedBytes + reply.bytes.byteLength
       return { response, receivedAt }
     })()
     requests.set(key, result)

@@ -1260,6 +1260,13 @@ fn drawing_host(node: &Element) -> bool {
                     .is_some_and(|uri| !graphic_uri(uri, "picture"))
         })
 }
+
+fn vml_ink_host(node: &Element) -> Option<&Element> {
+    let [polyline] = node.children.as_slice() else {
+        return None;
+    };
+    (word(node, "pict") && crate::office_ink::vml_polyline(polyline)).then_some(polyline)
+}
 fn native_identity(node: &Element, identity: &Element, author: &mut Value) {
     if let Some(name) = identity.attribute_ns("", "name") {
         author["name"] = json!(name);
@@ -1504,13 +1511,13 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
         let selected = xml::extract(
             BufReader::new(file),
             xml::XmlSelectionLimits::default(),
-            |_, node| Ok(word(node, "drawing") || document_math::is_equation(node)),
+            |_, node| {
+                Ok(word(node, "drawing") || word(node, "pict") || document_math::is_equation(node))
+            },
         )?;
-        if !selected
-            .fragments
-            .iter()
-            .any(|node| drawing_host(node) || document_math::is_equation(node))
-        {
+        if !selected.fragments.iter().any(|node| {
+            drawing_host(node) || vml_ink_host(node).is_some() || document_math::is_equation(node)
+        }) {
             continue;
         }
         let source = text(&mut archive, &part)?;
@@ -1545,6 +1552,38 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             }
             if document_math::is_equation(node) {
                 return project_equation_marker(node, part, &scope, in_word_run, output);
+            }
+            if let Some(polyline) = vml_ink_host(node)
+                && let Some((mut geometry, source, paint, floating)) =
+                    crate::office_ink::project_vml(polyline)
+            {
+                let sequence = output.markers.len();
+                let carrier_id = format!("{part}/vml-{sequence}");
+                let mut original = node.clone();
+                for (key, value) in &scope {
+                    if !original.attrs.contains_key(key) {
+                        original.set_attr(key, value);
+                    }
+                }
+                let mut placement = json!({"anchor":{"paragraphId":"native-vml","runId":format!("native-vml-{sequence}")},"wrappingStyle":"inline"});
+                if floating {
+                    placement["wrappingStyle"] = json!("inFrontOfText");
+                    placement["positionH"] =
+                        json!({"relativeFrom":1,"posOffset":geometry.matrix.e});
+                    placement["positionV"] =
+                        json!({"relativeFrom":1,"posOffset":geometry.matrix.f});
+                    geometry.matrix.e = 0.0;
+                    geometry.matrix.f = 0.0;
+                }
+                let author = json!({"id":format!("office-vml-ink-{part}-{sequence}"),"name":polyline.attribute_ns("", "id"),
+                    "geometry":geometry,"source":source,"shapeData":paint,"placement":placement,
+                    "metadata":{"officeVmlInkSource":{"version":1,"xml":original.render()}}});
+                output
+                    .current_roots
+                    .push(json!({"kind":"shape","id":author["id"]}));
+                let token = add_marker(output, author, &carrier_id)?;
+                *node = document_math::placeholder(marker_atom(&token), in_word_run);
+                return Ok(true);
             }
             if drawing_host(node) {
                 for (key, value) in &scope {

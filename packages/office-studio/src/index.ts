@@ -10,7 +10,7 @@ export { OfficeCommandDisabledError, type OfficeCommandDisableReason, type Offic
 export type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerRequest, OfficeAuxiliaryWorkerKind } from './api/office-platform-services.ts'
 export { OFFICE_SIGNATURE_COMMANDS } from './api/office-signature-commands.ts'
 export type { OfficeSignatureCommandInput, OfficeSignatureCommandOptions, OfficeSignatureCommandOutcome } from './api/office-signature-commands.ts'
-export type { OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureRevocation, OfficeSignatureTimestampTrust,
+export type { OfficeSignatureArchiveRequest, OfficeSignatureCreation, OfficeSignatureVerification, OfficeSignatureRevocation, OfficeSignatureTimestampTrust,
   OfficeSignatureValidationReferences, OfficeSignatureValidationTimestamp, OfficeSignatureValidationTimestampKind,
   OfficeSignatureCertificate, OfficeCertificateExtensions, OfficeCertificateCrlDistributionPoint, OfficeSignatureProgress,
   OfficeSignatureClient, OfficeSignatureRuntimeOptions, OfficeSignatureOutcome } from './features/signatures/office-signature-types.ts'

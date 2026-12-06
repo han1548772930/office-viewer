@@ -50,6 +50,67 @@ struct WorkbookWindow {
     show_vertical_scroll: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_filter_date_grouping: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sheet_views: Vec<WindowSheetView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowSheetView {
+    sheet_id: String,
+    zoom_percent: Option<u16>,
+    zoom_to_fit: Option<bool>,
+    active_cell: Option<String>,
+    ranges: Option<Vec<String>>,
+}
+
+pub struct SheetWindow<'a> {
+    source_index: Option<usize>,
+    active_sheet_id: Option<&'a str>,
+    sheet_views: &'a [WindowSheetView],
+}
+
+fn valid_cell(address: &str) -> bool {
+    if address.is_empty() || address.len() > 10 {
+        return false;
+    }
+    let position = address.bytes().take_while(u8::is_ascii_uppercase).count();
+    if position == 0 || position > 3 {
+        return false;
+    }
+    let column = address[..position]
+        .bytes()
+        .fold(0, |column, digit| column * 26 + u32::from(digit - b'A' + 1));
+    column <= 16_384
+        && !address[position..].starts_with('0')
+        && address[position..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+        && address[position..]
+            .parse::<u32>()
+            .is_ok_and(|row| (1..=1_048_576).contains(&row))
+}
+
+impl WindowSheetView {
+    fn validate(&self) -> bool {
+        !self.sheet_id.is_empty()
+            && self.sheet_id.len() <= 4096
+            && self
+                .zoom_percent
+                .is_none_or(|value| (10..=400).contains(&value))
+            && self.active_cell.as_deref().is_none_or(valid_cell)
+            && self.ranges.as_ref().is_none_or(|items| {
+                !items.is_empty()
+                    && items.len() <= 128
+                    && items.iter().all(|item| {
+                        item.len() <= 21
+                            && match item.split_once(':') {
+                                Some((from, to)) => valid_cell(from) && valid_cell(to),
+                                None => valid_cell(item),
+                            }
+                    })
+            })
+    }
 }
 
 impl WorkbookWindow {
@@ -79,6 +140,7 @@ impl WorkbookWindow {
             show_horizontal_scroll: flag("showHorizontalScroll"),
             show_vertical_scroll: flag("showVerticalScroll"),
             auto_filter_date_grouping: flag("autoFilterDateGrouping"),
+            sheet_views: Vec::new(),
         }
     }
 
@@ -250,7 +312,8 @@ impl WorkbookViews {
             let mut indices = BTreeSet::new();
             if windows.is_empty()
                 || windows.len() > 256
-                || windows.iter().any(|window| {
+                || windows.iter().enumerate().any(|(index, window)| {
+                    let mut views = BTreeSet::new();
                     window
                         .source_index
                         .is_some_and(|index| index >= count || !indices.insert(index))
@@ -261,6 +324,12 @@ impl WorkbookViews {
                             .into_iter()
                             .flatten()
                             .any(|id| id.is_empty() || id.len() > 4096)
+                        || index == 0 && !window.sheet_views.is_empty()
+                        || window.sheet_views.len() > 256
+                        || window
+                            .sheet_views
+                            .iter()
+                            .any(|view| !view.validate() || !views.insert(&view.sheet_id))
                 })
             {
                 return Err(invalid());
@@ -367,17 +436,30 @@ impl WorkbookViews {
     }
 
     /// Map each surviving window to its index in the retained native source.
-    pub fn sheet_window_sources(&self) -> Result<Vec<Option<usize>>, String> {
+    pub fn sheet_windows(&self) -> Result<Vec<SheetWindow<'_>>, String> {
         let workbook = self.validate()?;
         Ok(match &self.windows {
-            Some(windows) => windows.iter().map(|view| view.source_index).collect(),
+            Some(windows) => windows
+                .iter()
+                .map(|view| SheetWindow {
+                    source_index: view.source_index,
+                    active_sheet_id: view.active_sheet_id.as_deref(),
+                    sheet_views: &view.sheet_views,
+                })
+                .collect(),
             None => {
                 let count = workbook
                     .children
                     .iter()
                     .filter(|child| child.is_main("workbookView"))
                     .count();
-                (0..count).map(Some).collect()
+                (0..count)
+                    .map(|index| SheetWindow {
+                        source_index: Some(index),
+                        active_sheet_id: None,
+                        sheet_views: &[],
+                    })
+                    .collect()
             }
         })
     }
@@ -386,11 +468,12 @@ impl WorkbookViews {
 /// Preserve secondary worksheet or chart-sheet views, remap retained windows,
 /// and create an independent default view for each new window.
 pub fn secondary_sheet_views(
-    sources: &[Option<usize>],
+    windows: &[SheetWindow<'_>],
     source_xml: Option<&str>,
-    kind: &str,
+    sheet_id: &str,
+    chart_sheet: bool,
 ) -> Result<Vec<Element>, String> {
-    if sources.len() <= 1 {
+    if windows.len() <= 1 {
         return Ok(Vec::new());
     }
     let source = source_xml.map(xml::parse).transpose()?;
@@ -401,14 +484,15 @@ pub fn secondary_sheet_views(
         return Err(invalid());
     }
     let mut output = Vec::new();
-    for (index, source_index) in sources.iter().enumerate().skip(1) {
+    const KIND: &str = "sheetView";
+    for (index, window) in windows.iter().enumerate().skip(1) {
         let retained = source.as_ref().and_then(|parent| {
-            let source_index = (*source_index)?;
+            let source_index = window.source_index?;
             parent
                 .children
                 .iter()
                 .find(|node| {
-                    node.is_main(kind)
+                    node.is_main(KIND)
                         && node
                             .attribute_ns("", "workbookViewId")
                             .and_then(|id| id.parse().ok())
@@ -416,8 +500,61 @@ pub fn secondary_sheet_views(
                 })
                 .map(|view| parent.detached_child(view))
         });
-        let mut view = retained.unwrap_or_else(|| Element::new(xml::MAIN_NAMESPACE, kind));
+        let mut view = retained.unwrap_or_else(|| Element::new(xml::MAIN_NAMESPACE, KIND));
         view.set_attr("workbookViewId", index.to_string());
+        if let Some(active) = window.active_sheet_id {
+            view.set_attr("tabSelected", if active == sheet_id { "1" } else { "0" });
+        }
+        if let Some(settings) = window
+            .sheet_views
+            .iter()
+            .find(|settings| settings.sheet_id == sheet_id)
+        {
+            if let Some(percent) = settings.zoom_percent {
+                view.set_attr("zoomScale", percent.to_string());
+                if !chart_sheet {
+                    view.set_attr("zoomScaleNormal", percent.to_string());
+                }
+            }
+            if chart_sheet {
+                if let Some(fit) = settings.zoom_to_fit {
+                    view.set_attr("zoomToFit", if fit { "1" } else { "0" });
+                }
+            } else if settings.active_cell.is_some() || settings.ranges.is_some() {
+                let pane = view
+                    .children
+                    .iter()
+                    .find(|node| node.is_main("pane"))
+                    .and_then(|node| node.attribute_ns("", "activePane"))
+                    .map(str::to_owned);
+                let mut selection = view
+                    .children
+                    .iter()
+                    .find(|node| {
+                        node.is_main("selection")
+                            && node.attribute_ns("", "pane") == pane.as_deref()
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| Element::new(xml::MAIN_NAMESPACE, "selection"));
+                if let Some(pane) = &pane {
+                    selection.set_attr("pane", pane);
+                }
+                if let Some(cell) = &settings.active_cell {
+                    selection.set_attr("activeCell", cell);
+                }
+                if let Some(ranges) = &settings.ranges {
+                    selection.set_attr("sqref", ranges.join(" "));
+                }
+                selection.remove_attr("activeCellId");
+                view.replace_children(
+                    |node| {
+                        node.is_main("selection")
+                            && node.attribute_ns("", "pane") == pane.as_deref()
+                    },
+                    vec![selection],
+                );
+            }
+        }
         normalize_namespace(&mut view);
         output.push(view);
     }

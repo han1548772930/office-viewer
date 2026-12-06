@@ -429,6 +429,7 @@ fn parse_document_impl(
             &mut document,
             &source_model,
             archive.as_mut().filter(|_| is_docx),
+            is_docx.then_some(&story_style_sheet),
         )
         .map_err(|error| {
             ParseFailure::office_file(format!(

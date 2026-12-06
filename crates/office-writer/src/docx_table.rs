@@ -582,7 +582,7 @@ pub(super) fn write(
     }
     context.tables.depth += 1;
     let result = (|| {
-        let properties = styles::table(context, table, width, &widths)?;
+        let properties = styles::table(context, table, width, &widths, &id)?;
         let columns = widths
             .iter()
             .map(|width| format!("<w:gridCol w:w=\"{width}\"/>"))
@@ -659,7 +659,10 @@ pub(super) fn write(
             "<w:tbl xmlns:w=\"{WORD_NAMESPACE}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ov=\"{TABLE_SOURCE_NAMESPACE}\" mc:Ignorable=\"ov\" ov:key=\"{key}\">{properties}<w:tblGrid>{columns}</w:tblGrid>{contents}</w:tbl>"
         );
         let identity = native_identity(&result).map_err(ExportError::invalid)?;
-        let source_data = context.revisions.table_rows.take_original_table(&id)
+        let source_data = context
+            .revisions
+            .table_rows
+            .take_original_table(&id)
             .unwrap_or_else(|| data(table, &id, &grid));
         let entry = TableSourceEntry {
             key,

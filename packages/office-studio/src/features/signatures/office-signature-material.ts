@@ -32,7 +32,8 @@ export function requireTrustedOfficeArchive(
   const stamp = report?.validationTimestamps?.at(-1)
   if (outcome.archivedPartName !== partName || !report?.integrityValid || !report.coverageComplete
     || report.cryptographicValid !== true || report.timestampTrust !== 'trusted'
-    || stamp?.kind !== 'archive' || stamp.trust !== 'trusted' || !stamp.time) {
+    || stamp?.kind !== 'archive' || stamp.trust !== 'trusted' || !stamp.time || !report.trustedTimestamp
+    || Date.parse(stamp.time) <= Date.parse(report.trustedTimestamp)) {
     throw new OfficeSignatureError('SIGNATURE_VERIFICATION_FAILED', '所选签名的新归档时间戳未通过验证。')
   }
 }

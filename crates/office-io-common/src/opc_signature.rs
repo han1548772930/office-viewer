@@ -285,6 +285,10 @@ pub(crate) struct ArchiveReferences<'data> {
 }
 
 impl ArchiveReferences<'_> {
+    pub(crate) fn working_budget(&self) -> usize {
+        self.maximum
+    }
+
     pub(crate) fn feed(
         &self,
         signed_info: &Element,

@@ -7,6 +7,8 @@ import { OfficeSignatureError } from './office-signature-types.ts'
 import { signatureMaterialBytes } from './office-signature-material.ts'
 import { certificateAuthorityMatches, certificateCanSignNow, certificateConstraintErrors, certificateDocumentPurposes, OFFICE_DOCUMENT_KEY_PURPOSES } from './office-certificate-policy.ts'
 import type { OfficeRevocationCheck, OfficeRevocationResult } from './office-signature-revocation.ts'
+import type { OfficeRevocationEvidence } from './office-signature-revocation.ts'
+import { officeRevocationEvidence } from './office-signature-revocation.ts'
 import type { OfficeTimestampResult } from './office-signature-timestamp.ts'
 
 export interface LocatedOfficeCertificate { material: OfficeCertificateMaterial; bytes: Uint8Array }
@@ -58,6 +60,7 @@ interface ChainResult {
   valid: boolean
   errors: string[]
   revocation?: OfficeRevocationResult
+  evidence?: OfficeRevocationEvidence
 }
 function chainRank(result: ChainResult): number {
   if (result.trust === 'trusted' && result.revocation?.status === 'good') return 5
@@ -68,7 +71,7 @@ function chainRank(result: ChainResult): number {
 }
 export async function certificateChain(crypto: SubtleCrypto, signer: LocatedOfficeCertificate,
   certificates: LocatedOfficeCertificate[], roots: LocatedOfficeCertificate[], now: number, purposes: ReadonlySet<string> | null = OFFICE_DOCUMENT_KEY_PURPOSES,
-  checkRevocation?: OfficeRevocationCheck): Promise<ChainResult> {
+  checkRevocation?: OfficeRevocationCheck, captureEvidence = false): Promise<ChainResult> {
   const rootFingerprints = new Set(roots.map(root => root.material.info.fingerprintSha256))
   const all = [...new Map([...certificates, ...roots].map(certificate => [certificate.material.info.fingerprintSha256, certificate])).values()]
   let attempts = 0
@@ -92,8 +95,9 @@ export async function certificateChain(crypto: SubtleCrypto, signer: LocatedOffi
     }
     const nextPath = [...path, current]
     if (rootFingerprints.has(info.fingerprintSha256)) {
-      const revocation = await checkRevocation?.(nextPath, now)
-      return { trust: revocation?.status === 'revoked' ? 'invalid' : 'trusted', valid: revocation?.status !== 'revoked', errors: [], revocation }
+      const evidence = captureEvidence ? officeRevocationEvidence(nextPath) : undefined
+      const revocation = await checkRevocation?.(nextPath, now, evidence)
+      return { trust: revocation?.status === 'revoked' ? 'invalid' : 'trusted', valid: revocation?.status !== 'revoked', errors: [], revocation, evidence }
     }
     const issuer = signatureMaterialBytes(current.bytes, current.material.issuerName)
     const subject = signatureMaterialBytes(current.bytes, current.material.subjectName)
@@ -145,7 +149,7 @@ export async function certificateChain(crypto: SubtleCrypto, signer: LocatedOffi
 
 export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: OfficeSignatureReport, material: OfficeSignatureMaterial,
   bytes: Uint8Array, roots: LocatedOfficeCertificate[], verifiedAt: string, checkRevocation?: OfficeRevocationCheck,
-  requireRevocation = false, timestamp?: OfficeTimestampResult): Promise<OfficeSignatureVerification> {
+  requireRevocation = false, timestamp?: OfficeTimestampResult, captureEvidence?: (evidence: OfficeRevocationEvidence) => void): Promise<OfficeSignatureVerification> {
   const actualTime = timestamp?.trust === 'trusted' ? timestamp.generatedAtMs : undefined
   const now = (actualTime ?? Date.parse(verifiedAt)) / 1000
   if (!Number.isFinite(now)) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '证书检查时间无效。')
@@ -162,7 +166,7 @@ export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: 
           signatureMaterialBytes(bytes, material.signatureValue), signatureMaterialBytes(bytes, material.signedInfo))
         supported = true
         if (!valid) continue
-        const candidate = await certificateChain(crypto, certificates[index]!, certificates, roots, now, OFFICE_DOCUMENT_KEY_PURPOSES, checkRevocation)
+        const candidate = await certificateChain(crypto, certificates[index]!, certificates, roots, now, OFFICE_DOCUMENT_KEY_PURPOSES, checkRevocation, !!captureEvidence)
         if (signerCertificateIndex === null || chainRank(candidate) > chainRank(chain)) {
           cryptographicValid = true; signerCertificateIndex = index; chain = candidate
         }
@@ -180,6 +184,7 @@ export async function verifyOfficeSignatureReport(crypto: SubtleCrypto, report: 
   const revocation = chain.revocation?.status ?? (checkRevocation || requireRevocation ? 'unknown' : 'notChecked')
   errors.push(...(chain.revocation?.errors ?? (revocation === 'unknown' ? ['SIGNATURE_REVOCATION_UNKNOWN: 无法检查未建立的证书链。'] : [])))
   const trust = requireRevocation && revocation === 'unknown' && chain.trust === 'trusted' ? 'untrusted' : chain.trust
+  if (trust === 'trusted' && chain.evidence) captureEvidence?.(chain.evidence)
   const unsupported = cryptographicValid === null || chain.trust === 'unsupported'
   const status = uncheckedUnsupported ? 'unsupported'
     : !report.integrityValid || !report.coverageComplete || cryptographicValid === false || chain.trust === 'invalid' ? 'invalid'

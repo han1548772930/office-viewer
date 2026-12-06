@@ -98,6 +98,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
       return true
     })
     local.set('getWorkbookModel', (id: string) => {
+      if (closed) return undefined
       const source = owner.getWorkbookModel(id)
       if (!source || id !== unitId) return source
       const canView = (sheet: WorkbookModel['sheets'][number]) => sheet.visible !== false && canViewWorksheetProtection(sheet, owner.currentUserId)

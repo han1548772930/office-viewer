@@ -112,6 +112,10 @@ pub(super) fn margins(table: &Value, cell: Option<&Value>) -> Result<[f64; 4], E
         .map(|cell| get(get(cell, "style"), "margin"))
         .filter(|value| !value.is_null())
         .unwrap_or_else(|| get(table_style, "cellMargin"));
+    margin_values(margin)
+}
+
+fn margin_values(margin: &Value) -> Result<[f64; 4], ExportError> {
     if margin.is_null() {
         return Ok([8.0; 4]);
     }
@@ -408,8 +412,24 @@ pub(super) fn table(
     table: &Value,
     width: i64,
     column_widths: &[i64],
+    id: &str,
 ) -> Result<String, ExportError> {
     let style = get(table, "style");
+    let current = table_properties(context, style, width, column_widths)?;
+    let Some((numeric, revision)) = context.revisions.table_formats.take(id) else {
+        return Ok(current);
+    };
+    let previous = revision.previous_style(style);
+    let previous = table_properties(context, &previous, width, column_widths)?;
+    revision.properties(numeric, &current, &previous)
+}
+
+fn table_properties(
+    context: &mut WriteContext<'_>,
+    style: &Value,
+    width: i64,
+    column_widths: &[i64],
+) -> Result<String, ExportError> {
     if !style.is_null() && !style.is_object() {
         return Err(ExportError::invalid("DOCX table style must be an object"));
     }
@@ -418,7 +438,7 @@ pub(super) fn table(
     let indent = number(style, "indent", false)?.unwrap_or(0.0);
     let offset_y = number(style, "offsetY", false)?;
     let position = get(style, "positioning");
-    let cell_margin = margins(table, None)?;
+    let cell_margin = margin_values(get(style, "cellMargin"))?;
     let borders = get(style, "borders");
     if !borders.is_null() && !borders.is_object() {
         return Err(ExportError::invalid("DOCX table borders must be an object"));

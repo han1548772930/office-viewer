@@ -5,8 +5,12 @@ import { computed, defineAsyncComponent, onUnmounted, ref, shallowRef } from 'vu
 import type { OfficeStudio } from '../../api/office-studio'
 import { FOffice } from '../../api/facade'
 import { WORKBOOK_WINDOW_COMMANDS } from '../../api/workbook-native-protection-commands'
+import type { NativeWindowSheetView } from '../../domain/workbook-views'
+import { CHART_SHEET_METADATA_KEY, readChartSheet } from '../../features/charts/chart-sheet-model'
 import { workbookWindows } from '../../features/sheet-protection/workbook-window-settings'
+import { readWindowSheetView } from '../../parser/workbook-window-source'
 import { equivalentModelData } from '../../platform/commands/model-equivalence'
+import { cellAddress, parseAddress } from '../../rendering/spreadsheet/layout'
 import { toExcelWorkbookView } from '../../services/excelViewAdapter'
 
 const props = defineProps<{ studio: OfficeStudio; unitId: string; index: number }>()
@@ -39,6 +43,42 @@ const permission = owner.events.addEvent('ContentReadPermissionChanged', event =
 })
 onUnmounted(() => { permission.dispose(); studio.dispose() })
 
+const visited = new Map<string, NativeWindowSheetView>()
+function captureSheetView(sheetId: string): NativeWindowSheetView {
+  const sheet = workbook.value?.sheets.find(candidate => candidate.id === sheetId)
+  const fit = studio.getWorksheetZoomToFit(unitId, sheetId)
+  const zoomPercent = Math.max(10, Math.min(400, Math.round(studio.getWorksheetZoomRatio(unitId, sheetId) * 100)))
+  if (sheet && readChartSheet(sheet)) return { sheetId, zoomPercent, zoomToFit: fit }
+  const state = studio.getSelectionState(unitId, sheetId)
+  const primary = state?.primary
+  const ranges = state?.ranges.map(range => {
+    const start = cellAddress(range.startRow, range.startColumn), end = cellAddress(range.endRow, range.endColumn)
+    return start === end ? start : `${start}:${end}`
+  })
+  return { sheetId, zoomPercent, ...(primary && { activeCell: cellAddress(primary.row, primary.column) }),
+    ...(ranges?.length && { ranges }) }
+}
+
+function restoreSheetView(sheetId: string): void {
+  const sheet = workbook.value?.sheets.find(candidate => candidate.id === sheetId)
+  if (!sheet || !source.value || visited.has(sheetId)) return
+  const chart = sheet.metadata?.[CHART_SHEET_METADATA_KEY]
+  const xml = sheet.metadata?.nativeSheetViews ?? (chart && typeof chart === 'object' && 'nativeViews' in chart ? chart.nativeViews : undefined)
+  const native = readWindowSheetView(source.value, sheetId, xml)
+  if (native?.zoomPercent !== undefined) studio.setWorksheetZoomRatio(unitId, sheetId, native.zoomPercent / 100, native.zoomToFit)
+  if (native?.activeCell) {
+    const primary = parseAddress(native.activeCell)
+    const ranges = (native.ranges ?? [native.activeCell]).flatMap(range => {
+      const [start, end = start] = range.split(':'), first = parseAddress(start!), last = parseAddress(end!)
+      return first && last ? [{ startRow: first.row, endRow: last.row, startColumn: first.column, endColumn: last.column }] : []
+    })
+    try { if (ranges.length) studio.setSelections(unitId, sheetId, ranges, { primary }) } catch { /* Keep the currently allowed selection. */ }
+  }
+  visited.set(sheetId, captureSheetView(sheetId))
+}
+
+if (workbook.value?.activeSheetId) restoreSheetView(workbook.value.activeSheetId)
+
 function keydown(event: KeyboardEvent): void {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || event.defaultPrevented || event.key.toLowerCase() !== 's') return
   event.preventDefault()
@@ -47,7 +87,7 @@ function keydown(event: KeyboardEvent): void {
 
 function selectSheet(key: string | number): void {
   if (typeof key !== 'string') return
-  try { FOffice.newAPI(studio).getWorkbook(unitId)?.setActiveSheet(key) }
+  try { FOffice.newAPI(studio).getWorkbook(unitId)?.setActiveSheet(key); restoreSheetView(key) }
   catch (reason) { error.value = reason instanceof Error ? reason.message : '切换工作表失败。' }
 }
 
@@ -59,13 +99,21 @@ function saveView(): void {
     const windows = workbookWindows(parent)
     if (!windows[index] || !equivalentModelData(windows[index], source.value))
       throw new Error('次窗口设置已变化，请重新打开。')
-    if (windows[index].activeSheetId === current.activeSheetId) return
-    windows[index] = { ...windows[index], activeSheetId: current.activeSheetId }
-    owner.executeCommandSync(WORKBOOK_WINDOW_COMMANDS.set, { unitId, windows,
+    const views = new Map(windows[index].sheetViews?.map(view => [view.sheetId, view]))
+    for (const [sheetId, initial] of visited) {
+      if (!tabs.value.some(tab => tab.key === sheetId)) continue
+      const view = captureSheetView(sheetId)
+      if (!equivalentModelData(initial, view)) views.set(sheetId, view)
+    }
+    if (windows[index].activeSheetId === current.activeSheetId && equivalentModelData(windows[index].sheetViews ?? [], [...views.values()])) return
+    windows[index] = { ...windows[index], activeSheetId: current.activeSheetId, ...(views.size && { sheetViews: [...views.values()] }) }
+    const committed = owner.executeCommandSync(WORKBOOK_WINDOW_COMMANDS.set, { unitId, windows,
       expectedRevision: owner.getWorkbookRevision(unitId), expectedUserId: owner.currentUserId,
       expectedHistoryGeneration: owner.editor.history.captureSavepoint(unitId).generation })
+    if (!committed) throw new Error('次窗口设置尚未保存。')
     const saved = owner.getWorkbookModel(unitId)
     if (saved) source.value = workbookWindows(saved)[index]
+    for (const sheetId of visited.keys()) visited.set(sheetId, captureSheetView(sheetId))
   } catch (reason) { error.value = reason instanceof Error ? reason.message : '次窗口设置保存失败。' }
 }
 </script>

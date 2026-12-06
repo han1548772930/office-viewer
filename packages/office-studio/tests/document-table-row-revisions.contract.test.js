@@ -75,6 +75,34 @@ test('source refs for another cell or part cannot claim an inserted row', () => 
   }
 })
 
+for (const story of [false, true]) test(`table properties can be restored after later cell edits (story=${story})`, () => {
+  const { model, native } = fixture(story)
+  const block = blocksIn(model, story)[0], table = tableForBlock(block)
+  table.style.align = 'center'
+  const properties = { before: [{ name: 'w:jc', attributes: { 'w:val': 'right' }, children: [] }],
+    after: [{ name: 'w:jc', attributes: { 'w:val': 'center' }, children: [] }] }
+  block.metadata.source.details.nativeTableProperties.formatRevision = {
+    version: 1, sourceId: '8', author: 'Format author', sourceAuthorId: 'native-format', properties,
+    prior: { style: { alignment: 'right', indentTwips: 180 } },
+  }
+  native.revisions = [{ id: 'format', kind: 'formatting', scope: 'table', sourceId: '8',
+    author: 'Format author', properties, sourceRefs: block.metadata.sourceRefs }]
+  applyImportedDocumentRevisions(model, native, normalize)
+  assert.equal(documentRevisionState(model).unresolved.length, 0)
+  assert.deepEqual(readDocumentReview(model, actor, true).items.map(item => [item.scope, item.author, item.host]), [
+    ['tableFormat', 'Format author', story ? host : undefined],
+  ])
+  table.rows[1].cells[0].blocks[0].runs = [createRun('Later cell edit')]
+  const original = createDocumentRevisionPreview(model, 'original')
+  assert.equal(tableForBlock(blocksIn(original, story)[0]).style.align, 'right')
+  assert.equal(table.style.align, 'center')
+  assert.deepEqual(resolveDocumentRevisions(model, 'reject', { id: 'format' }, actor).resolved, ['format'])
+  const restored = tableForBlock(blocksIn(model, story)[0])
+  assert.equal(restored.style.align, 'right')
+  assert.equal(restored.style.indent, 12)
+  assert.equal(runText(restored.rows[1].cells[0].blocks[0].runs), 'Later cell edit')
+})
+
 test('tracking a regular inserted row preserves stable layout and uses one review/history path', () => {
   const { model } = fixture()
   setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
@@ -105,6 +133,32 @@ test('table row decisions check the permissions of its cell paragraphs', () => {
   assert.equal(readDocumentReview(model, actor, true).items[0].editable, false)
   assert.throws(() => resolveDocumentRevisions(model, 'accept', { id: 'native-row' }, actor))
   assert.deepEqual(model, before)
+})
+
+test('ordinary tracked row deletions retain their original order and one history entry per edit', () => {
+  const { model } = fixture()
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const remove = (row, id) => {
+    const point = { blockId: 'table', row, col: 0, cellBlockId: id, offset: 0 }
+    return api.executeCommand({ id: 'doc.command.table-delete-rows' }, { anchor: point, focus: point }).changed
+  }
+  try {
+    assert.equal(remove(0, 'cell-p-0'), true)
+    assert.equal(remove(0, 'cell-p-1'), true)
+    const changes = documentRevisionState(api.getModel()).tableRows
+    assert.deepEqual(changes.map(change => [change.kind, change.rowId, change.beforeRowId, change.authorId]),
+      [['deletion', 'row-0', 'row-2', actor.userId], ['deletion', 'row-1', 'row-2', actor.userId]])
+    assert.equal(studio.editor.history.units[model.id].undo.length, 2)
+    studio.undo('document', model.id)
+    assert.deepEqual(documentRevisionState(api.getModel()).tableRows.map(change => change.beforeRowId), ['row-1'])
+    studio.redo('document', model.id)
+    const action = scope => studio.executeCommandSync('doc.command.resolve-revisions', { unitId: model.id, decision: 'reject', scope })
+    action({ all: true })
+    assert.deepEqual(tableForBlock(api.getModel().blocks[0]).rows.map(row => row.id), ['row-0', 'row-1', 'row-2'])
+  } finally { studio.dispose() }
 })
 
 function deletedFixture(story = false) {

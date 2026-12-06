@@ -13,11 +13,177 @@ use office_io_common::sheet_shape::{self as shapes, Affine, Matrix, Shape};
 
 const NS: &str = "http://www.w3.org/2003/InkML";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const VML_NS: &str = "urn:schemas-microsoft-com:vml";
 const MAX_POINTS: usize = 32_768;
 const MAX_STROKES: usize = 512;
 
 fn attr<'a>(element: &'a Element, key: &str) -> Option<&'a str> {
     element.attribute_ns("", key)
+}
+
+pub(crate) fn vml_polyline(element: &Element) -> bool {
+    element.is(VML_NS, "polyline")
+}
+
+fn length(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let unit = value
+        .find(|character: char| character.is_ascii_alphabetic())
+        .unwrap_or(value.len());
+    let number = value[..unit].parse::<f64>().ok()?;
+    let scale = match &value[unit..] {
+        "" | "px" => 1.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        _ => return None,
+    };
+    (number.is_finite() && number.abs() < 1e7).then_some(number * scale)
+}
+
+/// Standalone VML polylines use the same points and common-property model
+/// as ONLYOFFICE CPolyLine::ReadAttributes (core/OOXML/DocxFormat/Logic/Vml.cpp).
+pub(crate) fn project_vml(element: &Element) -> Option<(Affine, Value, Value, bool)> {
+    if !vml_polyline(element)
+        || element
+            .children
+            .iter()
+            .any(|node| !node.is(VML_NS, "stroke"))
+    {
+        return None;
+    }
+    let list = |text: &str| -> Option<Vec<f64>> {
+        let values = text
+            .split(|value: char| value.is_ascii_whitespace() || value == ',')
+            .filter(|value| !value.is_empty())
+            .take(MAX_POINTS * 2 + 1);
+        values.map(length).collect()
+    };
+    let raw = list(attr(element, "points")?)?;
+    if raw.len() < 4 || raw.len() > MAX_POINTS * 2 || raw.len() % 2 != 0 {
+        return None;
+    }
+    let style = attr(element, "style")
+        .unwrap_or("")
+        .split(';')
+        .filter_map(|item| item.split_once(':'))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect::<BTreeMap<_, _>>();
+    let position = |key| style.get(key).and_then(|value| length(value));
+    let origin = attr(element, "coordorigin")
+        .and_then(list)
+        .unwrap_or_else(|| vec![0.0, 0.0]);
+    let bounds = attr(element, "coordsize").and_then(list);
+    let points = raw
+        .chunks_exact(2)
+        .map(|point| {
+            if let (Some([w, h]), [left, top], Some(width), Some(height)) = (
+                bounds.as_deref(),
+                origin.as_slice(),
+                position("width"),
+                position("height"),
+            ) && *w > 0.0
+                && *h > 0.0
+            {
+                [(point[0] - left) * width / w, (point[1] - top) * height / h]
+            } else {
+                [point[0], point[1]]
+            }
+        })
+        .collect::<Vec<_>>();
+    let stroke = element
+        .children
+        .iter()
+        .find(|node| node.is(VML_NS, "stroke"));
+    let weight = stroke
+        .and_then(|node| attr(node, "weight"))
+        .or_else(|| attr(element, "strokeweight"))
+        .and_then(length)
+        .unwrap_or(96.0 / 72.0)
+        .clamp(0.01, 1000.0);
+    let mut limits = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for [x, y] in &points {
+        limits[0] = limits[0].min(*x);
+        limits[1] = limits[1].min(*y);
+        limits[2] = limits[2].max(*x);
+        limits[3] = limits[3].max(*y);
+    }
+    let radius = weight / 2.0;
+    let (left, top) = (limits[0] - radius, limits[1] - radius);
+    let (width, height) = (limits[2] - left + radius, limits[3] - top + radius);
+    let offset = (
+        position("margin-left")
+            .or_else(|| position("left"))
+            .unwrap_or(0.0),
+        position("margin-top")
+            .or_else(|| position("top"))
+            .unwrap_or(0.0),
+    );
+    let angle = style
+        .get("rotation")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.0)
+        .to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let geometry = Affine {
+        width,
+        height,
+        matrix: Matrix {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            e: offset.0 + left + width / 2.0 - cos * width / 2.0 + sin * height / 2.0,
+            f: offset.1 + top + height / 2.0 - sin * width / 2.0 - cos * height / 2.0,
+        },
+    };
+    geometry.validate().ok()?;
+    let commands = points.iter().enumerate().map(|(index, [x, y])|
+        json!({"kind":if index == 0 {"move"} else {"line"}, "values":[x-left,y-top]})).collect::<Vec<_>>();
+    let enabled = |value| !matches!(value, Some("false" | "f" | "0"));
+    let fill = enabled(attr(element, "filled")) && attr(element, "fillcolor").is_some();
+    let stroked =
+        enabled(attr(element, "stroked")) && enabled(stroke.and_then(|node| attr(node, "on")));
+    let solid = |color: &str| json!({"kind":"solid","color":color});
+    let foreground = stroke
+        .and_then(|node| attr(node, "color"))
+        .or_else(|| attr(element, "strokecolor"))
+        .unwrap_or("#000000");
+    let source = geometry_source(
+        width,
+        height,
+        commands,
+        if fill { "norm" } else { "none" },
+        stroked,
+    );
+    let paint = json!({"version":1,"fill":if fill {solid(attr(element,"fillcolor")?)} else {json!({"kind":"none"})},
+        "stroke":{"width":weight,"fill":if stroked {solid(foreground)} else {json!({"kind":"none"})},
+            "join":match stroke.and_then(|node| attr(node,"joinstyle")) {Some("bevel")=>"bevel",Some("round")=>"round",_=>"miter"},
+            "cap":match stroke.and_then(|node| attr(node,"endcap")) {Some("round")=>"round",Some("square")=>"square",_=>"flat"}}});
+    let floating = style
+        .get("position")
+        .is_some_and(|value| *value == "absolute");
+    Some((geometry, source, paint, floating))
+}
+
+fn geometry_source(
+    width: f64,
+    height: f64,
+    commands: Vec<Value>,
+    fill: &str,
+    stroke: bool,
+) -> Value {
+    json!({"kind":"custom","geometry":{"adjustments":[],"guides":[{"name":"OfficeStudioFreehand","formula":"val 1"}],
+        "handles":[],"connections":[],"textRect":{"left":"l","top":"t","right":"r","bottom":"b"},
+        "paths":[{"width":width,"height":height,"commands":commands,"fill":fill,"stroke":stroke,"extrusion":false}]}})
 }
 
 fn child<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {
@@ -552,9 +718,7 @@ pub(crate) fn project(
             }
         }
     }
-    let geometry = json!({"kind":"custom","geometry":{"adjustments":[],"guides":[{"name":"OfficeStudioFreehand","formula":"val 1"}],
-        "handles":[],"connections":[],"textRect":{"left":"l","top":"t","right":"r","bottom":"b"},
-        "paths":[{"width":VIEWPORT,"height":VIEWPORT,"commands":commands,"fill":"none","stroke":true,"extrusion":false}]}});
+    let geometry = geometry_source(VIEWPORT, VIEWPORT, commands, "none", true);
     let paint = json!({"version":1,"fill":{"kind":"none"},"stroke":{"width":brush.width,"join":"round",
         "cap":if brush.rectangle {"square"} else {"round"},
         "fill":{"kind":"solid","color":brush.color,"opacity":brush.opacity}}});
@@ -579,5 +743,25 @@ mod tests {
         );
         assert!(trace("'10'20", 0, 1, 2, &mut 1).is_none());
         assert!(trace("1 2,3 4", 0, 1, 2, &mut 1).is_none());
+    }
+
+    #[test]
+    fn vml_polyline_supports_units_and_the_vml_coordinate_space() {
+        let element = xml::parse(
+            r##"<v:polyline xmlns:v="urn:schemas-microsoft-com:vml"
+            style="position:absolute;left:12pt;top:24pt;width:96px;height:48px"
+            coordorigin="10,20" coordsize="100,100" points="10,20 110,120"
+            strokecolor="#234567" strokeweight="1.5pt"><v:stroke endcap="round"/></v:polyline>"##,
+        )
+        .unwrap();
+        let (geometry, source, paint, floating) = project_vml(&element).unwrap();
+        assert!(floating);
+        assert_eq!((geometry.width, geometry.height), (98.0, 50.0));
+        assert_eq!((geometry.matrix.e, geometry.matrix.f), (15.0, 31.0));
+        assert_eq!(
+            source["geometry"]["paths"][0]["commands"][1]["values"],
+            json!([97.0, 49.0])
+        );
+        assert_eq!(paint["stroke"]["fill"]["color"], "#234567");
     }
 }

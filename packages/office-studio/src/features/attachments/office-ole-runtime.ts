@@ -8,6 +8,7 @@ import { OfficeOleError, officeOleOfficeType, normalizeOfficeOleFile, normalizeO
   type OfficeOleOnlineUnit, type OfficeOleStage } from '../../domain/office-ole-attachment'
 import { officeServerPluginForUnit } from '../collaboration/office-server-plugin'
 import { captureOfficeEmbedSnapshot } from '../embedding/office-embed-runtime'
+import { requestSheetPrintScreenshot } from '../../api/sheet-print-editors'
 import { officeOleBase64, officeOleDigest, readOfficeOleFile, type OfficeOleAttachmentIo } from './office-ole-io'
 import { officeOleWorkbookPart, type OfficeOleWorkbookPart } from './office-ole-native'
 import { readOfficeOleResource } from './office-ole-resource'
@@ -39,6 +40,20 @@ const runtimes = new WeakMap<OfficeStudio, OfficeOleRuntime>()
 const key = (target: OfficeOleTarget): string => JSON.stringify([target.unitId, target.carrierId])
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'])
 const MAX_EMBEDDED_WORKBOOK_BYTES = 16 * 1024 * 1024 // Rust native drawing part and embedded child budgets.
+
+async function workbookPresentation(child: OfficeStudio, model: WorkbookModel): Promise<OfficeOleFile | undefined> {
+  const sheet = model.sheets.find(item => item.id === model.activeSheetId)
+  if (!model.id || !sheet) return
+  const url = requestSheetPrintScreenshot(child, model.id, { sheetId: sheet.id, includeHeaders: false, range: {
+    startRow: 0, endRow: Math.min(11, (sheet.rowCount ?? 12) - 1),
+    startCol: 0, endCol: Math.min(7, (sheet.columnCount ?? 8) - 1),
+  } })
+  const prefix = 'data:image/png;base64,'
+  if (!url || !url.startsWith(prefix) || url.length > 4 * 1024 * 1024) return
+  const dataBase64 = url.slice(prefix.length), bytes = Uint8Array.from(atob(dataBase64), value => value.charCodeAt(0))
+  return normalizeOfficeOleFile({ name: 'workbook-preview.png', mimeType: 'image/png', size: bytes.byteLength,
+    sha256: await officeOleDigest(bytes), dataBase64 })
+}
 export function officeOleFor(studio: OfficeStudio): OfficeOleRuntime {
   let runtime = runtimes.get(studio)
   if (!runtime) { runtime = new OfficeOleRuntime(studio, studio.oleOptions); runtimes.set(studio, runtime) }
@@ -198,6 +213,8 @@ export class OfficeOleRuntime implements Disposable {
       owner.assertCurrent()
       const model = child.getWorkbookModel(unitId)
       if (!model) throw new OfficeOleError('OLE_PREVIEW_HOST_MISSING', '嵌入工作簿已关闭。')
+      const preview = await workbookPresentation(child, model)
+      owner.assertCurrent()
       const snapshot = captureOfficeEmbedSnapshot(child, model).model
       const original = this.source(target, 'edit').file, writer = this.studio.createWriterClient()
       let bytes: Uint8Array<ArrayBuffer>
@@ -214,7 +231,7 @@ export class OfficeOleRuntime implements Disposable {
       if (sha256 === owner.attachmentId) { this.closePreview(); return false }
       const replacement = normalizeOfficeOleFile({ name: original.name, mimeType: original.mimeType, size: bytes.length,
         sha256, dataBase64: officeOleBase64(bytes) })
-      const committed = commitOfficeOleWorkbook(this.studio, target, owner.attachmentId, editor.part, replacement)
+      const committed = commitOfficeOleWorkbook(this.studio, target, owner.attachmentId, editor.part, replacement, preview)
       if (!committed) throw new OfficeOleError('OLE_SAVE_FAILED', '嵌入工作簿尚未保存。')
       if (this.previewOwner === owner) this.closePreview()
       return true

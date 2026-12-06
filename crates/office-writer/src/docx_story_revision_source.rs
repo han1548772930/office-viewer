@@ -94,19 +94,28 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
                 .and_then(|row| usize::try_from(row).ok())
                 .ok_or_else(invalid)?;
             if deleted_row {
-                if refs.len() != 1 || get(revision, "sourceIndex").as_u64() != Some(row as u64)
-                    || !get(reference, "start").is_null() || !get(reference, "end").is_null()
-                    || get(record, "cellTexts").as_array().is_none_or(Vec::is_empty) {
+                if refs.len() != 1
+                    || get(revision, "sourceIndex").as_u64() != Some(row as u64)
+                    || !get(reference, "start").is_null()
+                    || !get(reference, "end").is_null()
+                    || get(record, "cellTexts")
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
+                {
                     return Err(invalid());
                 }
             } else {
-                node = node.strip_suffix(&format!("/row/{row}/cell/0")).ok_or_else(invalid)?;
+                node = node
+                    .strip_suffix(&format!("/row/{row}/cell/0"))
+                    .ok_or_else(invalid)?;
                 if !refs.iter().enumerate().all(|(cell, source)| {
                     get(source, "partName") == get(reference, "partName")
                         && get(source, "story") == get(reference, "story")
                         && get(source, "offsetEncoding").as_str() == Some("utf-16")
-                        && get(source, "nodeId").as_str() == Some(format!("{node}/row/{row}/cell/{cell}").as_str())
-                        && get(source, "start").is_null() && get(source, "end").is_null()
+                        && get(source, "nodeId").as_str()
+                            == Some(format!("{node}/row/{row}/cell/{cell}").as_str())
+                        && get(source, "start").is_null()
+                        && get(source, "end").is_null()
                 }) {
                     return Err(invalid());
                 }
@@ -123,7 +132,7 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
             || get(reference, "offsetEncoding").as_str() != Some("utf-16")
             || !matches!(
                 get(revision, "scope").as_str(),
-                Some("text" | "paragraph_mark" | "paragraph" | "table_row")
+                Some("text" | "paragraph_mark" | "paragraph" | "table_row" | "table")
             )
         {
             return Err(invalid());
@@ -159,30 +168,63 @@ fn proofs(content: &Value) -> Result<Vec<Proof<'_>>, ExportError> {
 fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
     fn allowed_properties(node: &source_xml::Element) -> bool {
         !node.local.ends_with("Change")
-            && !["ins", "del", "moveTo", "moveFrom", "cellIns", "cellDel", "cellMerge", "sectPr", "numPr"]
-                .iter().any(|tag| node.is_word(tag))
-            && !node.attributes.iter().any(|attribute| attribute.namespace.ends_with("/relationships"))
+            && ![
+                "ins",
+                "del",
+                "moveTo",
+                "moveFrom",
+                "cellIns",
+                "cellDel",
+                "cellMerge",
+                "sectPr",
+                "numPr",
+            ]
+            .iter()
+            .any(|tag| node.is_word(tag))
+            && !node
+                .attributes
+                .iter()
+                .any(|attribute| attribute.namespace.ends_with("/relationships"))
             && node.children().all(allowed_properties)
     }
     let mut cells = Vec::new();
     for child in node.children() {
         if child.is_word("trPr") {
-            if !child.children().all(|prop| prop.is_word("del") || allowed_properties(prop)) { return None; }
+            if !child
+                .children()
+                .all(|prop| prop.is_word("del") || allowed_properties(prop))
+            {
+                return None;
+            }
             continue;
         }
-        if !child.is_word("tc") { return None; }
+        if !child.is_word("tc") {
+            return None;
+        }
         let mut paragraphs = Vec::new();
         for paragraph in child.children() {
-            if paragraph.is_word("tcPr") && allowed_properties(paragraph) { continue; }
-            if !paragraph.is_word("p") { return None; }
+            if paragraph.is_word("tcPr") && allowed_properties(paragraph) {
+                continue;
+            }
+            if !paragraph.is_word("p") {
+                return None;
+            }
             let mut captured = String::new();
             for run in paragraph.children() {
-                if run.is_word("pPr") && allowed_properties(run) { continue; }
-                if !run.is_word("r") || run.children().any(|prop| {
-                    !(prop.is_word("rPr") && allowed_properties(prop)
-                        || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"].iter().any(|tag| prop.is_word(tag))
-                            && prop.children().next().is_none())
-                }) { return None; }
+                if run.is_word("pPr") && allowed_properties(run) {
+                    continue;
+                }
+                if !run.is_word("r")
+                    || run.children().any(|prop| {
+                        !(prop.is_word("rPr") && allowed_properties(prop)
+                            || ["t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"]
+                                .iter()
+                                .any(|tag| prop.is_word(tag))
+                                && prop.children().next().is_none())
+                    })
+                {
+                    return None;
+                }
                 captured.push_str(&text(run, false)?);
             }
             paragraphs.push(captured);
@@ -192,22 +234,47 @@ fn archived_row_cells(node: &source_xml::Element) -> Option<Value> {
     Some(serde_json::json!(cells))
 }
 
-fn mapped_deleted_table_row(node: &source_xml::Element, marker: &source_xml::Element, path: &str, row: usize, proofs: &mut [Proof<'_>]) -> bool {
-    if !supported_change_attributes(marker) || marker.children().next().is_some() || !marker.text().trim().is_empty()
-        || node.child("trPr").is_none_or(|props| props.children().filter(|child| child.is_word("del")).count() != 1) {
+fn mapped_deleted_table_row(
+    node: &source_xml::Element,
+    marker: &source_xml::Element,
+    path: &str,
+    row: usize,
+    proofs: &mut [Proof<'_>],
+) -> bool {
+    if !supported_change_attributes(marker)
+        || marker.children().next().is_some()
+        || !marker.text().trim().is_empty()
+        || node.child("trPr").is_none_or(|props| {
+            props
+                .children()
+                .filter(|child| child.is_word("del"))
+                .count()
+                != 1
+        })
+    {
         return false;
     }
-    let Some(cells) = archived_row_cells(node) else { return false };
+    let Some(cells) = archived_row_cells(node) else {
+        return false;
+    };
     let proof = proofs.iter_mut().find(|proof| {
         let revision = proof.revision;
-        !proof.used && proof.path == path && proof.source_row == Some(row) && proof.cell_texts == Some(&cells)
+        !proof.used
+            && proof.path == path
+            && proof.source_row == Some(row)
+            && proof.cell_texts == Some(&cells)
             && get(revision, "kind").as_str() == Some("deletion")
             && get(revision, "sourceId").as_str() == marker.attribute("id")
             && get(revision, "author").as_str() == marker.attribute("author")
             && get(revision, "date").as_str() == marker.attribute("date")
             && get(revision, "sourceAuthorId").as_str() == source_author_id(marker)
     });
-    if let Some(proof) = proof { proof.used = true; true } else { false }
+    if let Some(proof) = proof {
+        proof.used = true;
+        true
+    } else {
+        false
+    }
 }
 
 fn mapped_table_row(
@@ -424,19 +491,25 @@ fn normalize_deleted_text(node: &mut source_xml::Element) {
     }
 }
 
-fn format_properties(node: &source_xml::Element) -> Value {
-    Value::Array(node.children().filter(|child| !child.is_word("pPrChange")).map(|child| {
+fn format_properties(node: &source_xml::Element, tag: &str) -> Value {
+    Value::Array(node.children().filter(|child| !child.is_word(tag)).map(|child| {
         let attributes: BTreeMap<_, _> = child.attributes.iter()
             .filter(|attribute| attribute.namespace != source_xml::XMLNS_NAMESPACE)
             .map(|attribute| (if attribute.namespace == source_xml::WORD_NAMESPACE {
                 format!("w:{}", attribute.local)
             } else { attribute.name.clone() }, attribute.value.clone())).collect();
         let name = if child.namespace == source_xml::WORD_NAMESPACE { format!("w:{}", child.local) } else { child.name.clone() };
-        serde_json::json!({ "name": name, "attributes": attributes, "children": format_properties(child) })
+        serde_json::json!({ "name": name, "attributes": attributes, "children": format_properties(child, tag) })
     }).collect())
 }
 
-fn check_format(properties: &source_xml::Element, path: &str, proofs: &mut [Proof<'_>]) -> bool {
+fn check_format(
+    properties: &source_xml::Element,
+    path: &str,
+    proofs: &mut [Proof<'_>],
+    scope: &str,
+    tag: &str,
+) -> bool {
     fn nested_revision(node: &source_xml::Element) -> bool {
         (node.namespace == source_xml::WORD_NAMESPACE
             && (node.local.ends_with("Change")
@@ -445,35 +518,30 @@ fn check_format(properties: &source_xml::Element, path: &str, proofs: &mut [Proo
     }
     let changes: Vec<_> = properties
         .children()
-        .filter(|node| node.is_word("pPrChange"))
+        .filter(|node| node.is_word(tag))
         .collect();
     let [change] = changes.as_slice() else {
         return false;
     };
-    let Some(previous) = change.child("pPr") else {
+    let Some(previous) = change.child(&properties.local) else {
         return false;
     };
     if change.children().count() != 1
         || nested_revision(previous)
         || properties
             .children()
-            .any(|child| !child.is_word("pPrChange") && nested_revision(child))
-        || change.attributes.iter().any(|attribute| {
-            attribute.namespace != source_xml::XMLNS_NAMESPACE
-                && !(attribute.namespace.is_empty() && attribute.local == "oouserid")
-                && (attribute.namespace != source_xml::WORD_NAMESPACE
-                    || !matches!(attribute.local.as_str(), "id" | "author" | "date"))
-        })
+            .any(|child| !child.is_word(tag) && nested_revision(child))
+        || !supported_change_attributes(change)
     {
         return false;
     }
-    let before = format_properties(previous);
-    let after = format_properties(properties);
+    let before = format_properties(previous, tag);
+    let after = format_properties(properties, tag);
     let matched = proofs.iter_mut().find(|proof| {
         let revision = proof.revision;
         !proof.used
             && proof.path == path
-            && get(revision, "scope").as_str() == Some("paragraph")
+            && get(revision, "scope").as_str() == Some(scope)
             && get(revision, "kind").as_str() == Some("formatting")
             && get(revision, "sourceId").as_str() == change.attribute("id")
             && get(revision, "author").as_str() == change.attribute("author")
@@ -512,7 +580,7 @@ fn paragraph(node: &mut source_xml::Element, path: &str, proofs: &mut [Proof<'_>
     let mut contents = Vec::new();
     for mut content in std::mem::take(&mut node.content) {
         if let source_xml::Content::Element(child) = &mut content {
-            if child.is_word("pPr") && check_format(child, path, proofs) {
+            if child.is_word("pPr") && check_format(child, path, proofs, "paragraph", "pPrChange") {
                 child.content.retain(|item| !matches!(item, source_xml::Content::Element(change) if change.is_word("pPrChange")));
             }
             let deleted = child.is_word("del");
@@ -588,6 +656,15 @@ fn group(
             paragraph(child, &path, proofs);
             *index += 1;
         } else if child.is_word("tbl") {
+            for content in &mut child.content {
+                if let source_xml::Content::Element(properties) = content {
+                    if properties.is_word("tblPr")
+                        && check_format(properties, &path, proofs, "table", "tblPrChange")
+                    {
+                        properties.content.retain(|content| !matches!(content, source_xml::Content::Element(change) if change.is_word("tblPrChange")));
+                    }
+                }
+            }
             let mut row = 0;
             let mut physical = 0;
             let contents = std::mem::take(&mut child.content);
@@ -602,7 +679,10 @@ fn group(
                 }
                 let source_index = physical;
                 physical += 1;
-                if let Some(marker) = source_row.child("trPr").and_then(|properties| properties.child("del")) {
+                if let Some(marker) = source_row
+                    .child("trPr")
+                    .and_then(|properties| properties.child("del"))
+                {
                     if !mapped_deleted_table_row(source_row, marker, &path, source_index, proofs) {
                         child.content.push(content);
                     }

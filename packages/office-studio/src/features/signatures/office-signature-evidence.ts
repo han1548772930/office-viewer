@@ -46,7 +46,7 @@ export async function readRevocationEvidence(writer: LoadedWasmModule<WriterWasm
       const metadata = signatureCrlMetadata(owner.metadata(), evidenceContext, bytes)
       account(metadata)
       if (metadata.revocationList) {
-        result.lists.push({ material: metadata.revocationList, bytes })
+        result.lists.push({ material: metadata.revocationList, bytes, source: input })
         result.retainedBytes += bytes.byteLength
       } else result.problems.push(metadata.problem)
     } finally { owner.free() }
@@ -93,7 +93,7 @@ export async function readOcspEvidence(writer: LoadedWasmModule<WriterWasmModule
       const metadata = signatureOcspMetadata(owner.metadata(), evidenceContext, bytes)
       account(metadata)
       if (metadata.ocspResponse) {
-        result.responses.push({ material: metadata.ocspResponse, bytes })
+        result.responses.push({ material: metadata.ocspResponse, bytes, source: input })
         result.retainedBytes += bytes.byteLength
       } else result.problems.push(metadata.problem)
     } finally { owner.free() }

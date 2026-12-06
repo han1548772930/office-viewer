@@ -1,10 +1,18 @@
 import { OFFICE_TIMESTAMP_BYTE_LIMIT, OfficeSignatureError } from './office-signature-types.ts'
+import type { OfficeSignatureArchiveRequest } from './office-signature-types.ts'
 import { officeSignatureServiceUrl, readOfficeSignatureResponse } from './office-signature-network.ts'
 
 export const OFFICE_TIMESTAMP_RESPONSE_LIMIT = OFFICE_TIMESTAMP_BYTE_LIMIT + 8 * 1024
 
 export function officeTimestampAuthorityUrl(value: string): string {
   return officeSignatureServiceUrl(value, 'TIMESTAMP')
+}
+
+export function normalizeOfficeArchiveRequest(request: OfficeSignatureArchiveRequest): OfficeSignatureArchiveRequest {
+  if (!request || typeof request.partName !== 'string' || !request.partName || request.partName.length > 4096) {
+    throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '请选择一个现有的 Office 签名。')
+  }
+  return { partName: request.partName, timestampAuthorityUrl: officeTimestampAuthorityUrl(request.timestampAuthorityUrl) }
 }
 
 export async function requestOfficeTimestamp(address: string, query: Uint8Array<ArrayBuffer>, budget: number,

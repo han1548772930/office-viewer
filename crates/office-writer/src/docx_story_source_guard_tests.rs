@@ -480,6 +480,34 @@ fn story_row_revision_source_uses_the_table_path_and_cell_count() {
 }
 
 #[test]
+fn table_format_story_audit_requires_both_native_property_sets() {
+    let mut header = content(concat!(
+        r#"<w:tbl><w:tblPr><w:jc w:val="center"/><w:tblPrChange w:id="8" w:author="Mira" oouserid="native-8">"#,
+        r#"<w:tblPr><w:jc w:val="right"/></w:tblPr></w:tblPrChange></w:tblPr>"#,
+        r#"<w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    ));
+    let owner = json!({"nodeId":"docx:sample/word/header1.xml/story/0","partName":"word/header1.xml",
+        "story":"header","offsetEncoding":"utf-16"});
+    header["metadata"]["officeStoryRevisionSource"] = json!({"version":1,"partName":"word/header1.xml","revisions":[
+        {"blockId":"table","ownerRefs":[owner],"revision":{"kind":"formatting","scope":"table","sourceId":"8",
+            "author":"Mira","sourceAuthorId":"native-8","sourceRefs":[owner],"properties":{
+                "before":[{"name":"w:jc","attributes":{"w:val":"right"},"children":[]}],
+                "after":[{"name":"w:jc","attributes":{"w:val":"center"},"children":[]}]
+            }}}
+    ]});
+    assert!(
+        validate(&header, "hdr").is_ok(),
+        "an exact native table revision may be regenerated"
+    );
+    header["metadata"]["officeStoryRevisionSource"]["revisions"][0]["revision"]["properties"]["before"]
+        [0]["attributes"]["w:val"] = json!("left");
+    assert!(
+        validate(&header, "hdr").is_err(),
+        "different prior properties cannot authorize source replacement"
+    );
+}
+
+#[test]
 fn real_docx_block_tree_export_rejects_opaque_source_instead_of_saving_a_successful_empty_header() {
     let model = model_with_header(content("<w:p><w:r><w:drawing/></w:r></w:p>"));
     let before = model.clone();

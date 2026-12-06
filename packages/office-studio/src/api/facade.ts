@@ -483,6 +483,10 @@ export class FOffice {
   removeOfficeSignatures(unitId: string, partNames?: readonly string[], options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
     return this.studio.removeOfficeSignatures(unitId, partNames, options)
   }
+  archiveOfficeSignature(unitId: string, request: import('../features/signatures/office-signature-types.ts').OfficeSignatureArchiveRequest,
+    options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    return this.studio.archiveOfficeSignature(unitId, request, options)
+  }
   readonly Event = new FEventName()
   readonly Enum = Object.freeze({ SheetTypes: Object.freeze(SHEET_TYPES), SplitDelimiterType: SheetSplitDelimiterType, ChartMoveTargetType: Object.freeze({ NewSheet: 1, ExistingSheet: 2 }), BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
     TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
@@ -761,6 +765,10 @@ export class FWorkbook {
   }
   removeSignatures(partNames?: readonly string[], options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
     this.model(); return this.api.removeOfficeSignatures(this.id, partNames, options)
+  }
+  archiveSignature(request: import('../features/signatures/office-signature-types.ts').OfficeSignatureArchiveRequest,
+    options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.archiveOfficeSignature(this.id, request, options)
   }
   private readonly studio: OfficeStudio
   private released = false
@@ -3993,6 +4001,10 @@ export class FDocument {
   }
   removeSignatures(partNames?: readonly string[], options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
     this.model(); return this.api.removeOfficeSignatures(this.id, partNames, options)
+  }
+  archiveSignature(request: import('../features/signatures/office-signature-types.ts').OfficeSignatureArchiveRequest,
+    options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.archiveOfficeSignature(this.id, request, options)
   }
   getChartThemeRegistry(): ChartThemeRegistry { this.model(); return this.api.chartThemes }
   get isDisposed(): boolean { return this.api.isDisposed || !this.api.hasDocument(this.id) }

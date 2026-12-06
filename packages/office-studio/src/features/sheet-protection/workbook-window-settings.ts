@@ -11,11 +11,13 @@ function visibleWindowSheetIds(workbook: WorkbookModel): string[] {
 
 export function workbookWindows(workbook: WorkbookModel): NativeWorkbookWindow[] {
   const visible = visibleWindowSheetIds(workbook), visibleSet = new Set(visible)
+  const sheetIds = new Set(workbook.sheets.map(sheet => sheet.id))
   const source = workbookWindowSource(workbook.metadata?.nativeWorkbookViews, workbook.sheets.map(sheet => sheet.id), workbook.activeSheetId)
   return source.windows.map(window => ({
     ...window,
     activeSheetId: visibleSet.has(window.activeSheetId ?? '') ? window.activeSheetId : workbook.activeSheetId,
     firstSheetId: visibleSet.has(window.firstSheetId ?? '') ? window.firstSheetId : visible[0],
+    ...(window.sheetViews && { sheetViews: window.sheetViews.filter(view => sheetIds.has(view.sheetId)) }),
   }))
 }
 
@@ -35,6 +37,8 @@ export function applyWorkbookWindows(workbook: WorkbookModel, input: unknown): b
     for (const id of [window.activeSheetId, window.firstSheetId]) {
       if (id !== undefined && !visible.has(id)) throw new RangeError('窗口只能引用可见的工作表。')
     }
+    if (window.sheetViews?.some(view => !workbook.sheets.some(sheet => sheet.id === view.sheetId)))
+      throw new RangeError('窗口视图引用了不存在的工作表。')
   }
   windows[0]!.activeSheetId = workbook.activeSheetId
   if (equivalentModelData(before, windows)) return false

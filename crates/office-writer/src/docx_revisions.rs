@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{
     ExportError, WriteContext, body_marker_revisions, deleted_note_revisions, get,
     note_move_revisions, note_revisions, paragraph_format_revisions, paragraph_revisions,
-    table_row_revisions, xml_attribute,
+    table_format_revisions, table_row_revisions, xml_attribute,
 };
 
 const MAX_REVISIONS: usize = 20_000;
@@ -27,6 +27,8 @@ struct State {
     paragraph_formats: Vec<paragraph_format_revisions::Revision>,
     #[serde(default)]
     table_rows: Vec<table_row_revisions::Revision>,
+    #[serde(default)]
+    table_formats: Vec<table_format_revisions::Revision>,
     #[serde(default)]
     notes: Vec<note_revisions::NoteInsertion>,
     #[serde(default)]
@@ -70,6 +72,7 @@ pub(super) struct Plan {
     pub(super) paragraphs: paragraph_revisions::Plan,
     pub(super) paragraph_formats: paragraph_format_revisions::Plan,
     pub(super) table_rows: table_row_revisions::Plan,
+    pub(super) table_formats: table_format_revisions::Plan,
     pub(super) notes: note_revisions::Plan,
     pub(super) deleted_notes: deleted_note_revisions::Plan,
     pub(super) note_moves: note_move_revisions::Plan,
@@ -100,6 +103,7 @@ impl Plan {
                     .sum::<usize>()
                 + state.paragraph_formats.len()
                 + state.table_rows.len()
+                + state.table_formats.len()
                 + state.notes.len()
                 + state.note_deletions.len()
                 + state.note_moves.len()
@@ -132,6 +136,7 @@ impl Plan {
         let movement_start = deleted_note_start + state.note_deletions.len() as u32;
         let format_start = movement_start + state.note_moves.len() as u32 * 4;
         let table_row_start = format_start + state.paragraph_formats.len() as u32;
+        let table_format_start = table_row_start + state.table_rows.len() as u32;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -273,10 +278,28 @@ impl Plan {
                     "DOCX_TABLE_ROW_REVISION: duplicate identity",
                 ));
             }
-            units += plan.table_rows
+            units += plan
+                .table_rows
                 .add(table_row_start + index as u32, change)?;
             if units > MAX_DELETED_UNITS {
-                return Err(ExportError::invalid("DOCX_TABLE_ROW_REVISION: archived row budget"));
+                return Err(ExportError::invalid(
+                    "DOCX_TABLE_ROW_REVISION: archived row budget",
+                ));
+            }
+        }
+        for (index, change) in state.table_formats.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_TABLE_FORMAT_REVISION: duplicate identity",
+                ));
+            }
+            units += plan
+                .table_formats
+                .add(table_format_start + index as u32, change)?;
+            if units > MAX_DELETED_UNITS {
+                return Err(ExportError::invalid(
+                    "DOCX_TABLE_FORMAT_REVISION: previous property budget",
+                ));
             }
         }
         Ok(plan)
@@ -286,6 +309,7 @@ impl Plan {
         self.by_block.contains_key(block_id)
             || self.paragraph_formats.needs_block(block_id)
             || self.table_rows.needs_table(block_id)
+            || self.table_formats.needs_table(block_id)
     }
 
     pub(super) fn tracking_settings(&self) -> &'static str {
@@ -305,6 +329,7 @@ impl Plan {
             && self.paragraphs.is_consumed()
             && self.paragraph_formats.is_consumed()
             && self.table_rows.is_consumed()
+            && self.table_formats.is_consumed()
             && self.notes.is_consumed()
             && self.deleted_notes.is_consumed()
             && self.note_moves.is_consumed()

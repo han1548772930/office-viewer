@@ -4,7 +4,8 @@ import { OFFICE_OLE_DRAWING, OfficeOleError, normalizeOfficeOleOnlineUnit, offic
   type OfficeOleFile, type OfficeOleOnlineUnit } from '../../domain/office-ole-attachment'
 import { officeOleCarrier, type OfficeOleCarrier, type OfficeOleTarget } from './office-ole-carriers'
 import { readOfficeOleResource, writeOfficeOleResource, type OfficeOleHostModel } from './office-ole-resource'
-import { officeOleUsesFile, officeOleWorkbookPart, replaceOfficeOleWorkbookPart, type OfficeOleWorkbookPart } from './office-ole-native'
+import { officeOleUsesFile, officeOleWorkbookPart, replaceOfficeOleWorkbookPart, replaceOfficeOleWorkbookPresentation,
+  type OfficeOleWorkbookPart } from './office-ole-native'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForImage } from '../document/permissions/document-permissions'
 import { assertDocumentImageEditable } from '../document/commands/document-image-commands'
 import { sheetDrawingRefAffectedRanges, removeSheetDrawings } from '../sheet-drawings/sheet-drawing-host'
@@ -61,7 +62,7 @@ function commit(studio: OfficeStudio, target: OfficeOleTarget, label: string, up
   return model.kind === 'workbook' ? studio.commitWorkbook(target.unitId, label, change, false) : studio.commitDocument(target.unitId, label, change)
 }
 export function commitOfficeOleWorkbook(studio: OfficeStudio, target: OfficeOleTarget, attachmentId: string,
-  part: OfficeOleWorkbookPart, replacement: OfficeOleFile): boolean {
+  part: OfficeOleWorkbookPart, replacement: OfficeOleFile, preview?: OfficeOleFile): boolean {
   return commit(studio, target, '保存嵌入工作簿', (model, carrier) => {
     const resource = readOfficeOleResource(model), original = resource.files[attachmentId]
     const current = original && officeOleWorkbookPart(carrier, original)
@@ -70,7 +71,9 @@ export function commitOfficeOleWorkbook(studio: OfficeStudio, target: OfficeOleT
       throw new OfficeOleError('OLE_SOURCE_CHANGED', '嵌入工作簿的原生来源已更换。')
     resource.files[replacement.sha256] = replacement
     replaceOfficeOleWorkbookPart(carrier, current, attachmentId, replacement.sha256)
-    if (!officeOleUsesFile(model, attachmentId)) delete resource.files[attachmentId]
+    const obsolete = preview ? replaceOfficeOleWorkbookPresentation(carrier, preview) : []
+    if (preview && obsolete.length) resource.files[preview.sha256] = preview
+    for (const id of [attachmentId, ...obsolete]) if (!officeOleUsesFile(model, id)) delete resource.files[id]
     writeOfficeOleResource(model, resource)
   })
 }

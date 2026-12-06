@@ -1,4 +1,5 @@
-import { normalizeNativeWorkbookViews, normalizeNativeWorkbookWindows, type NativeWorkbookViews, type NativeWorkbookWindow } from '../domain/workbook-views.ts'
+import { normalizeNativeWorkbookViews, normalizeNativeWorkbookWindows, type NativeWorkbookViews, type NativeWorkbookWindow, type NativeWindowSheetView } from '../domain/workbook-views.ts'
+import { DOMParser as XmlParser } from '@xmldom/xmldom'
 
 const mainNamespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const strictNamespace = 'http://purl.oclc.org/ooxml/spreadsheetml/main'
@@ -49,4 +50,34 @@ export function workbookWindowSource(stored: unknown, sheetIds: readonly string[
   }
   return { version: 1, sourceXml: defaultSource, sheetIds: [...sheetIds],
     windows: [{ sourceIndex: 0, activeSheetId, firstSheetId: sheetIds[0], xWindow: 0, yWindow: 0, windowWidth: 24000, windowHeight: 12000 }] }
+}
+
+export function readWindowSheetView(window: NativeWorkbookWindow, sheetId: string, source: unknown): NativeWindowSheetView | undefined {
+  const authored = window.sheetViews?.find(view => view.sheetId === sheetId)
+  const sourceIndex = window.sourceIndex
+  if (sourceIndex === undefined || typeof source !== 'string' || source.length > 256 * 1024 || /<!DOCTYPE|<!ENTITY/i.test(source)) return authored
+  try {
+    const root = new XmlParser({ onError: (_level, message) => { throw new Error(message) } }).parseFromString(source, 'application/xml').documentElement
+    if (!root || root.localName !== 'sheetViews' || ![mainNamespace, strictNamespace, null].includes(root.namespaceURI)) return authored
+    const views = root.getElementsByTagNameNS(root.namespaceURI, 'sheetView')
+    for (let index = 0; index < views.length; index++) {
+      const view = views.item(index)!
+      if (Number(view.getAttribute('workbookViewId')) !== sourceIndex) continue
+      const zoom = Number(view.getAttribute('zoomScale')), fit = view.getAttribute('zoomToFit')
+      const pane = view.getElementsByTagNameNS(root.namespaceURI, 'pane').item(0)?.getAttribute('activePane') ?? ''
+      const selections = view.getElementsByTagNameNS(root.namespaceURI, 'selection')
+      let selection = selections.item(0)
+      for (let child = 0; child < selections.length; child++) {
+        const candidate = selections.item(child)!
+        if ((candidate.getAttribute('pane') ?? '') === pane) { selection = candidate; break }
+      }
+      const cell = selection?.getAttribute('activeCell'), ranges = selection?.getAttribute('sqref')?.trim().split(/\s+/)
+      return normalizeNativeWorkbookWindows([{}, { sheetViews: [{ sheetId,
+        ...(Number.isInteger(zoom) && zoom >= 10 && zoom <= 400 ? { zoomPercent: zoom } : {}),
+        ...(fit === '0' || fit === 'false' ? { zoomToFit: false } : fit === '1' || fit === 'true' ? { zoomToFit: true } : {}),
+        ...(cell ? { activeCell: cell.toUpperCase() } : {}), ...(ranges?.[0] ? { ranges: ranges.map(range => range.toUpperCase()) } : {}), ...authored,
+      }] }])[1]?.sheetViews?.[0]
+    }
+  } catch { /* This source remains available to the native writer. */ }
+  return authored
 }

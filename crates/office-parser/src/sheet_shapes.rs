@@ -59,6 +59,29 @@ pub(crate) fn dependencies(archive:&mut ZipArchive<Cursor<&[u8]>>,owner:&str,nod
         let file=archive.by_name(path).map_err(|error|error.to_string())?;if file.size()>native::MAX_PART_BYTES as u64{return Err(contract::limit("drawing dependency exceeds 16 MiB"));}let mut bytes=Vec::new();file.take(native::MAX_PART_BYTES as u64+1).read_to_end(&mut bytes).map_err(|error|error.to_string())?;Ok((kind,bytes,relations(archive,path)?))
     })
 }
+
+fn legacy_ink(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, marker: &Element, sheet: u32) -> Result<Vec<contract::Shape>, String> {
+    let id = relationship_id(marker)?;
+    let links = relations(archive, owner)?;
+    let Some(link) = links.iter().find(|link| link.id == id && link.kind == "vmlDrawing" && !link.external) else { return Ok(Vec::new()); };
+    let path = xlsx_parts::resolve_target(owner, &link.target).ok_or_else(|| contract::invalid("invalid VML drawing path"))?;
+    let root = xml::parse(&xlsx_parts::required_xml_part(archive, &path)?)?;
+    let mut shapes = Vec::new();
+    for (index, node) in root.children.iter().enumerate() {
+        let Some((geometry, source, paint, _)) = crate::office_ink::project_vml(node) else { continue; };
+        let placement = json!({"kind":"none","left":geometry.matrix.e,"top":geometry.matrix.f,"width":geometry.width,"height":geometry.height});
+        let shape = contract::Shape { id: format!("office-vml-ink-{sheet}-{index}"), sheet_id: Some(format!("office-sheet-{sheet}")),
+            name: node.attribute_ns("", "id").map(str::to_owned), description: None, visible: Some(true), selectable: Some(true),
+            geometry, source, placement: Some(placement), shape_data: Some(paint),
+            metadata: Some(json!({"officeVmlInkSource":{"version":1,"xml":root.detached_child(node).render()}})),
+            office_shape_geometry: None, office_shape_transform: None, office_shape_unmapped: Vec::new(), office_smart_art_shapes: Vec::new() };
+        shape.validate()?;
+        shapes.push(shape);
+        if shapes.len() > contract::MAX_SHAPES { return Err(contract::limit("too many VML polyline shapes")); }
+    }
+    Ok(shapes)
+}
+
 pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<String>,String>{
     let mut archive=ZipArchive::new(Cursor::new(bytes)).map_err(|e|contract::invalid(&e.to_string()))?;let parts=xlsx_parts::workbook_parts(&mut archive)?;
     let(saved,watermark)=sources(&mut archive,&parts)?;let image_source=crate::sheet_images::source(&mut archive,&parts.custom_xml)?;let types=content_types(&mut archive)?;let theme=crate::xlsx_color_resources::read_color_resources(&mut archive)?.theme_xml;
@@ -68,9 +91,22 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         let Some(sheet_index)=workbook.sheets.iter().position(|s|s.name==part.name)else{continue;};
         if workbook.formula_calendar_source.as_ref().is_some_and(|s|s.helpers.iter().any(|h|h.office_sheet_id==part.office_sheet_id)){continue;}
         let file=archive.by_name(&part.path).map_err(|e|contract::invalid(&e.to_string()))?;if file.size()>512*1024*1024{return Err(contract::limit("worksheet drawing scan exceeds 512 MiB"));}
-        let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&(path[0].is_main("worksheet")||path[0].is_main("chartsheet"))&&node.is_main("drawing")))?;
-        if selected.fragments.len()>1{return Err(contract::invalid("worksheet has multiple drawing owners"));}
-        let Some(owner)=selected.fragments.first()else{continue;};let relations=relations(&mut archive,&part.path)?;let relation=relations.iter().find(|r|r.id==relationship_id(owner).unwrap_or("")).ok_or_else(||contract::invalid("missing worksheet drawing relationship"))?;
+        let selected=xml::extract(BufReader::new(file),XmlSelectionLimits::default(),|path,node|Ok(path.len()==2&&(path[0].is_main("worksheet")||path[0].is_main("chartsheet"))&&(node.is_main("drawing")||node.is_main("legacyDrawing"))))?;
+        let mut drawing_owners=selected.fragments.iter().filter(|node| node.is_main("drawing"));
+        let owner=drawing_owners.next();
+        if drawing_owners.next().is_some(){return Err(contract::invalid("worksheet has multiple drawing owners"));}
+        let mut vml_roots = Vec::new();
+        if let Some(legacy)=selected.fragments.iter().find(|node| node.is_main("legacyDrawing")) {
+            for shape in legacy_ink(&mut archive,&part.path,legacy,part.office_sheet_id)? {
+                let value=serde_json::to_value(&shape).map_err(|error|contract::invalid(&error.to_string()))?;
+                total=total.saturating_add(serde_json::to_vec(&value).map_err(|error|contract::invalid(&error.to_string()))?.len());
+                count+=1;
+                if total>contract::MAX_BYTES||count>contract::MAX_SHAPES{return Err(contract::limit("imported VML shapes exceed worksheet drawing budget"));}
+                vml_roots.push(json!({"kind":"shape","id":shape.id}));
+                workbook.sheets[sheet_index].shapes.push(value);
+            }
+        }
+        let Some(owner)=owner else{continue;};let relations=relations(&mut archive,&part.path)?;let relation=relations.iter().find(|r|r.id==relationship_id(owner).unwrap_or("")).ok_or_else(||contract::invalid("missing worksheet drawing relationship"))?;
         if relation.external||relation.kind!="drawing"{return Err(contract::invalid("worksheet drawing must be an internal typed relationship"));}
         let path=xlsx_parts::resolve_target(&part.path,&relation.target).ok_or_else(||contract::invalid("drawing escapes the OPC package"))?;
         let drawing=xml::parse(&xlsx_parts::required_xml_part(&mut archive,&path)?)?;if !contract::native::drawing(&drawing,"wsDr"){return Err(contract::invalid("invalid drawing root"));}
@@ -131,7 +167,7 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
                 if drawing.children.iter().any(|anchor|contract::native::anchor_ids(anchor).is_ok_and(|ids|image.parent_native_id.is_some_and(|parent|ids.first()==Some(&parent))&&ids.contains(&image.native_id))){workbook.sheets[sheet_index].images.push(image.author.clone());}
             }}
         }
-        let mut restored_caches=BTreeSet::new();let mut normalized_groups=BTreeSet::new();let mut current_groups=Vec::new();let mut current_roots=Vec::new();
+        let mut restored_caches=BTreeSet::new();let mut normalized_groups=BTreeSet::new();let mut current_groups=Vec::new();let mut current_roots=vml_roots;
         let picture_groups=workbook.sheets[sheet_index].images.iter().filter_map(|image|image.get("metadata").and_then(|metadata|metadata.get("officeNativeImageId")).and_then(serde_json::Value::as_u64).map(|id|id as u32)).collect::<BTreeSet<_>>();
         if !group_fresh{
         for anchor in &drawing.children{
@@ -224,7 +260,11 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
             current_roots.push(json!({"kind":"shape","id":shape.id}));
         }
         }
-        if !current_roots.is_empty(){
+        if group_fresh {
+            if let Some(roots)=workbook.sheets[sheet_index].drawing_state.as_mut().and_then(|state| state["rootOrder"].as_array_mut()) {
+                roots.extend(current_roots);
+            }
+        } else if !current_roots.is_empty(){
             workbook.sheets[sheet_index].drawing_state=Some(json!({"version":1,"revision":0,"groups":current_groups,"rootOrder":current_roots}));
         }
         for anchor in &drawing.children {

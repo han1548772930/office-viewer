@@ -102,7 +102,8 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_pdf_writer_utf8() { throw new Error('Unused PDF fixture entry') },
     inspect_package_signatures() {}, inspect_signature_certificates() {}, inspect_signature_crl() {}, inspect_signature_ocsp() {},
     create_signature_ocsp_query() {}, inspect_signature_timestamp() {},
-    prepare_package_signature() {}, remove_package_signatures() {}, decode_signature_private_key() {}, decode_signature_pkcs12() {} }
+    prepare_package_signature() {}, prepare_package_archive_timestamp() {}, remove_package_signatures() {},
+    decode_signature_private_key() {}, decode_signature_pkcs12() {} }
   assert.equal((await initializeWriterWasm(writer)).module, writer)
   const { decode_signature_private_key: _key, ...missingKey } = writer
   await assert.rejects(() => initializeWriterWasm(missingKey), error => error.code === 'WASM_API_MISSING')
@@ -114,6 +115,8 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   await assert.rejects(() => initializeWriterWasm(missingOcspQuery), error => error.code === 'WASM_API_MISSING')
   const { inspect_signature_timestamp: _timestamp, ...missingTimestamp } = writer
   await assert.rejects(() => initializeWriterWasm(missingTimestamp), error => error.code === 'WASM_API_MISSING')
+  const { prepare_package_archive_timestamp: _archive, ...missingArchive } = writer
+  await assert.rejects(() => initializeWriterWasm(missingArchive), error => error.code === 'WASM_API_MISSING')
   const { write_office_utf8: _utf8, ...oldStringWriter } = writer
   await assert.rejects(() => initializeWriterWasm({ ...oldStringWriter, write_office: async () => ({}) }), error => error.code === 'WASM_API_MISSING')
   await assert.rejects(() => initializeWriterWasm({ ...writer, writer_protocol_version: () => 1 }), error => error.code === 'WASM_PROTOCOL_MISMATCH')

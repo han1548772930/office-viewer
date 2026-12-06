@@ -62,7 +62,8 @@ fn edited_windows_preserve_retained_worksheet_views_and_create_independent_defau
             "sourceXml": "<bookViews xmlns:v=\"urn:vendor\"><workbookView/><workbookView/><workbookView v:keep=\"3\"/></bookViews>",
             "windows": [
                 { "sourceIndex": 0, "windowWidth": 11000 },
-                { "sourceIndex": 2, "activeSheetId": "b", "windowWidth": 8000, "showSheetTabs": false },
+                { "sourceIndex": 2, "activeSheetId": "b", "windowWidth": 8000, "showSheetTabs": false,
+                    "sheetViews": [{ "sheetId": "b", "zoomPercent": 145, "activeCell": "D3", "ranges": ["D3:E4", "H9"] }] },
                 { "activeSheetId": "a", "minimized": true }
             ]
         } },
@@ -116,6 +117,15 @@ fn edited_windows_preserve_retained_worksheet_views_and_create_independent_defau
         None,
         "new view has independent defaults"
     );
+    let secondary_xml = data["sheets"][1]["sourceAxisDimensions"]["nativeSheetViews"]
+        .as_str()
+        .expect("second worksheet views");
+    let views = office_io_common::conditional_format_xml::parse(secondary_xml).unwrap();
+    let view = &views.children[1];
+    assert_eq!(view.attribute_ns("", "zoomScale"), Some("145"));
+    assert_eq!(view.attribute_ns("", "tabSelected"), Some("1"));
+    assert_eq!(view.children[0].attribute_ns("", "activeCell"), Some("D3"));
+    assert_eq!(view.children[0].attribute_ns("", "sqref"), Some("D3:E4 H9"));
 }
 
 #[test]

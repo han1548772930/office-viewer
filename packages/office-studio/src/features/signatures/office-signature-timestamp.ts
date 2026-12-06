@@ -2,7 +2,7 @@ import { certificateChain, ecdsaCoordinateBytes, verifyOfficeSignatureValue } fr
 import type { LocatedOfficeCertificate } from './office-signature-crypto.ts'
 import type { LocatedOfficeTimestamp } from './office-signature-evidence.ts'
 import { signatureMaterialBytes } from './office-signature-material.ts'
-import type { OfficeRevocationCheck } from './office-signature-revocation.ts'
+import type { OfficeRevocationCheck, OfficeRevocationEvidence } from './office-signature-revocation.ts'
 import type { OfficeSignatureTimestampTrust } from './office-signature-types.ts'
 
 const TIMESTAMP_PURPOSE = '1.3.6.1.5.5.7.3.8'
@@ -13,11 +13,12 @@ export interface OfficeTimestampResult {
   generatedAtMs?: number
   authority?: string
   errors: string[]
+  evidence?: OfficeRevocationEvidence
 }
 
 export async function verifyOfficeTimestamp(crypto: SubtleCrypto, token: LocatedOfficeTimestamp,
   roots: LocatedOfficeCertificate[], verifiedAtMs: number, checkRevocation?: OfficeRevocationCheck,
-  requireRevocation = false): Promise<OfficeTimestampResult> {
+  requireRevocation = false, captureEvidence = false): Promise<OfficeTimestampResult> {
   const { material, bytes } = token
   const certificates = material.certificates.map(certificate => ({ material: certificate, bytes }))
   const signer = certificates[material.signerIndex]!
@@ -39,14 +40,14 @@ export async function verifyOfficeTimestamp(crypto: SubtleCrypto, token: Located
   } catch {
     return { trust: 'unsupported', errors: ['SIGNATURE_UNSUPPORTED_TIMESTAMP: 无法使用此时间戳签名算法。'] }
   }
-  const chain = await certificateChain(crypto, signer, certificates, roots, material.generatedAtMs / 1000, TSA_PURPOSES, checkRevocation)
+  const chain = await certificateChain(crypto, signer, certificates, roots, material.generatedAtMs / 1000, TSA_PURPOSES, checkRevocation, captureEvidence)
   if (chain.trust !== 'trusted' || requireRevocation && chain.revocation?.status !== 'good') {
     return {
       trust: chain.trust === 'trusted' ? 'untrusted' : chain.trust,
       errors: ['SIGNATURE_TIMESTAMP_TRUST: 时间戳颁发者的证书链未获信任。', ...chain.errors, ...(chain.revocation?.errors ?? [])],
     }
   }
-  return { trust: 'trusted', generatedAtMs: material.generatedAtMs, authority: info.subject, errors: [] }
+  return { trust: 'trusted', generatedAtMs: material.generatedAtMs, authority: info.subject, errors: [], evidence: chain.evidence }
 }
 
 export function preferredOfficeTimestamp(current: OfficeTimestampResult, candidate: OfficeTimestampResult): OfficeTimestampResult {

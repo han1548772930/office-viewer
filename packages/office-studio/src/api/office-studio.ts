@@ -34,7 +34,7 @@ import { createStudioAuxiliaryWorker, defaultAuxiliaryWorkerRequest, disposeStud
 import { registerOfficeChatCommands } from './office-chat-commands.ts'
 import { registerOfficeExternalAccessCommands } from './office-external-access-commands'
 import type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerKind, OfficeAuxiliaryWorkerRequest } from './office-platform-services.ts'
-import type { OfficeSignatureClient, OfficeSignatureCreation } from '../features/signatures/office-signature-types.ts'
+import type { OfficeSignatureArchiveRequest, OfficeSignatureClient, OfficeSignatureCreation } from '../features/signatures/office-signature-types.ts'
 import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
 import { assertOfficeSignatureContentWrite, discardChangedUnsignedSignatureSource, takeOfficeSignatureMutation, withOfficeSignaturePublication, withOfficeSignatureRestorePublication } from '../features/signatures/office-signature-publication.ts'
 import { isConfirmedSyncPublication } from '../features/collaboration/sync-confirmed-publication.ts'
@@ -337,7 +337,8 @@ import { assertNativeProtectionHistoryAccess, assertWorkbookProtectionCapability
 import { WORKBOOK_PROTECTION_PERMISSION_COMMAND, useWorkbookProtectionPermissions, workbookProtectionPermissionCommandInput,
   workbookProtectionPermissionDefaults, workbookProtectionPermissionPatch, type WorkbookProtectionPermissions } from '../features/sheet-protection/workbook-protection-permissions'
 import { assertDocumentPermission, resolveDocumentPermission, permissionTargetsForRange, permissionTargetsForChangedParagraphRevisions,
-  permissionTargetsForChangedTableRowRevisions, validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
+  permissionTargetsForChangedTableFormatRevisions, permissionTargetsForChangedTableRowRevisions,
+  validateDocumentPermissionRules } from '../features/document/permissions/document-permissions.ts'
 import { registerDocumentContentControlCommands } from './document-content-control-commands'
 import { registerDocumentCustomXmlCommands } from './document-custom-xml-commands'
 import { registerDocumentLatexCommands } from './document-latex-commands'
@@ -1159,7 +1160,7 @@ export class OfficeStudio {
       }
     }
   }
-  assertNativeSignatureWriteAllowed(unitId: string, action: 'add' | 'remove'): void {
+  assertNativeSignatureWriteAllowed(unitId: string, action: 'add' | 'remove' | 'archive'): void {
     this.assertAlive()
     if (this.isReadOnly) throw new OfficeSignatureError('PERMISSION_DENIED', '当前工作台只读。')
     this.assertNativeSignatureReadAllowed(unitId)
@@ -1181,6 +1182,10 @@ export class OfficeStudio {
   removeOfficeSignatures(unitId: string, partNames?: readonly string[], options: OfficeSignatureCommandOptions = {}): Promise<OfficeSignatureCommandOutcome> {
     return this.executeCommand(OFFICE_SIGNATURE_COMMANDS.remove, officeSignatureCommandInput({ unitId, partNames }, {
       trustedCertificates: this.signatureTrustedCertificates, ...options }))
+  }
+  archiveOfficeSignature(unitId: string, archive: OfficeSignatureArchiveRequest, options: OfficeSignatureCommandOptions = {}): Promise<OfficeSignatureCommandOutcome> {
+    return this.executeCommand(OFFICE_SIGNATURE_COMMANDS.archive, officeSignatureCommandInput({ unitId, partNames: [archive.partName] }, {
+      trustedCertificates: this.signatureTrustedCertificates, ...options }, undefined, archive))
   }
   /** Signature history changes source provenance only. Every direction
    * rechecks author data, permissions and the content transaction owner. */
@@ -3469,6 +3474,7 @@ export class OfficeStudio {
       assertDocumentPermission(current.permissionRules ?? [], context, reviewProtection?.permission ?? 'edit',
         [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next),
           ...permissionTargetsForChangedParagraphRevisions(current, next), ...permissionTargetsForChangedTableRowRevisions(current, next),
+          ...permissionTargetsForChangedTableFormatRevisions(current, next),
           ...permissionTargetsForChangedNoteRevisions(current, next)])
     }
     assertDocumentReviewProtectionPublication(current, next, reviewProtection, context)

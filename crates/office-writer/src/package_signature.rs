@@ -10,7 +10,9 @@ use std::io::{Cursor, Read, Write};
 use office_io_common::conditional_format_xml;
 use office_io_common::conditional_format_xml::Element;
 use office_io_common::opc_signature;
-use office_io_common::opc_signature::{ArchiveTimestampPreparation, SignatureVerificationPlan, TimestampKind};
+use office_io_common::opc_signature::{
+    ArchiveTimestampPreparation, SignatureVerificationPlan, TimestampKind,
+};
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_parts;
 use office_io_common::opc_signature_parts::ContentTypes;
@@ -127,10 +129,7 @@ impl SignaturePackage {
     }
 
     /// Retain the original parts and a single archive insertion point across the TSA request.
-    pub fn prepare_archive(
-        self,
-        part: String,
-    ) -> Result<PreparedPackageArchiveTimestamp, String> {
+    pub fn prepare_archive(self, part: String) -> Result<PreparedPackageArchiveTimestamp, String> {
         let maximum = self
             .maximum_working
             .saturating_sub(self.retained_bytes())
@@ -522,24 +521,35 @@ impl PreparedPackageArchiveTimestamp {
         response: &[u8],
         nonce: &[u8; TIMESTAMP_NONCE_BYTES],
     ) -> Result<Vec<u8>, String> {
-        let maximum = self.package.maximum_working
+        let maximum = self
+            .package
+            .maximum_working
             .saturating_sub(self.package.retained_bytes())
             .saturating_sub(response.len().saturating_mul(2));
         let token = self.archive.checked_token(response, nonce, maximum)?;
-        let xml = self.package.parts.get_mut(&self.part)
+        let xml = self
+            .package
+            .parts
+            .get_mut(&self.part)
             .ok_or("SIGNATURE_INVALID_OWNER: archive signature part is missing")?;
         self.archive.append(xml, token, maximum)?;
         let reports = self.package.inspect()?;
-        let target = reports.iter().find(|entry| entry.report.part_name == self.part)
+        let target = reports
+            .iter()
+            .find(|entry| entry.report.part_name == self.part)
             .ok_or("SIGNATURE_INVALID_PACKAGE: archive target disappeared from its origin graph")?;
         if !target.report.integrity_valid
             || !target.report.coverage_complete
             || !target.validation_timestamp_problems.is_empty()
-            || !target.validation_timestamps.last().is_some_and(|last| {
-                last.kind == TimestampKind::Archive && last.token == token
-            })
+            || !target
+                .validation_timestamps
+                .last()
+                .is_some_and(|last| last.kind == TimestampKind::Archive && last.token == token)
         {
-            return Err("SIGNATURE_VERIFICATION_FAILED: appended archive timestamp failed native checks".into());
+            return Err(
+                "SIGNATURE_VERIFICATION_FAILED: appended archive timestamp failed native checks"
+                    .into(),
+            );
         }
         drop(reports);
         self.package.finish()
@@ -670,4 +680,4 @@ fn ensure_relationship_content_type(root: &mut Element) -> Result<(), String> {
 
 #[cfg(test)]
 #[path = "package_signature_tests.rs"]
-mod tests;
+pub(crate) mod tests;

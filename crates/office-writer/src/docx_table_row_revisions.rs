@@ -94,22 +94,47 @@ impl Plan {
             return Err(invalid());
         }
         let units = match change.kind {
-            Kind::Insertion if change.row.is_none() && change.before_row_id.is_none()
-                && change.header.is_none() && change.row_style.is_none() => 0,
+            Kind::Insertion
+                if change.row.is_none()
+                    && change.before_row_id.is_none()
+                    && change.header.is_none()
+                    && change.row_style.is_none() =>
+            {
+                0
+            }
             Kind::Deletion => {
                 let row = change.row.as_ref().ok_or_else(invalid)?;
-                let cells = get(row, "cells").as_array().filter(|cells| !cells.is_empty()).ok_or_else(invalid)?;
+                let cells = get(row, "cells")
+                    .as_array()
+                    .filter(|cells| !cells.is_empty())
+                    .ok_or_else(invalid)?;
                 if get(row, "id").as_str() != Some(change.row_id.as_str())
                     || change.header.is_none()
-                    || change.before_row_id.as_deref().is_some_and(|id| id.is_empty() || id == change.row_id)
-                    || change.row_style.as_ref().is_some_and(|style| !style.is_object())
-                    || cells.iter().any(|cell| get(cell, "rowSpan").as_u64().unwrap_or(1) != 1)
+                    || change
+                        .before_row_id
+                        .as_deref()
+                        .is_some_and(|id| id.is_empty() || id == change.row_id)
+                    || change
+                        .row_style
+                        .as_ref()
+                        .is_some_and(|style| !style.is_object())
+                    || cells
+                        .iter()
+                        .any(|cell| get(cell, "rowSpan").as_u64().unwrap_or(1) != 1)
                 {
                     return Err(invalid());
                 }
-                self.deleted.entry(change.table_id.clone()).or_default().push(change.row_id.clone());
-                serde_json::to_vec(row).map_err(|error| ExportError::invalid(error.to_string()))?.len()
-                    + change.row_style.as_ref().map_or(0, |style| style.to_string().len())
+                self.deleted
+                    .entry(change.table_id.clone())
+                    .or_default()
+                    .push(change.row_id.clone());
+                serde_json::to_vec(row)
+                    .map_err(|error| ExportError::invalid(error.to_string()))?
+                    .len()
+                    + change
+                        .row_style
+                        .as_ref()
+                        .map_or(0, |style| style.to_string().len())
             }
             _ => return Err(invalid()),
         };
@@ -136,17 +161,35 @@ impl Plan {
         let Some(ids) = self.deleted.remove(table_id) else {
             return Ok(());
         };
-        self.original_tables.insert(table_id.into(), table_writer::revision_source_data(table, table_id)?);
+        self.original_tables.insert(
+            table_id.into(),
+            table_writer::revision_source_data(table, table_id)?,
+        );
         let planned = self.rows.get_mut(table_id).ok_or_else(invalid)?;
         let header = get(table, "headerRowCount").as_u64().unwrap_or(0) as usize;
-        let source = table.get_mut("rows").and_then(Value::as_array_mut).filter(|rows| !rows.is_empty()).map(mem::take).ok_or_else(invalid)?;
-        let mut styles = table.get_mut("rowStyles").and_then(Value::as_array_mut).map(mem::take).unwrap_or_default().into_iter();
+        let source = table
+            .get_mut("rows")
+            .and_then(Value::as_array_mut)
+            .filter(|rows| !rows.is_empty())
+            .map(mem::take)
+            .ok_or_else(invalid)?;
+        let mut styles = table
+            .get_mut("rowStyles")
+            .and_then(Value::as_array_mut)
+            .map(mem::take)
+            .unwrap_or_default()
+            .into_iter();
         let mut before: HashMap<Option<String>, Vec<ArchivedRow>> = HashMap::new();
         for id in &ids {
             let (_, change) = planned.get_mut(id).ok_or_else(invalid)?;
-            before.entry(change.before_row_id.take()).or_default().push(ArchivedRow {
-                row: change.row.take().ok_or_else(invalid)?, style: change.row_style.take(), header: change.header == Some(true),
-            });
+            before
+                .entry(change.before_row_id.take())
+                .or_default()
+                .push(ArchivedRow {
+                    row: change.row.take().ok_or_else(invalid)?,
+                    style: change.row_style.take(),
+                    header: change.header == Some(true),
+                });
         }
         let mut output = ProjectedRows::default();
         for (index, row) in source.into_iter().enumerate() {
@@ -173,40 +216,73 @@ impl Plan {
     /// Expand before the writer builds positional field, style and control
     /// plans. Live paragraph objects stay in the one projected block tree.
     pub(super) fn expand(&mut self, model: &mut Value) -> Result<(), ExportError> {
-        if self.deleted.is_empty() { return Ok(()); }
+        if self.deleted.is_empty() {
+            return Ok(());
+        }
         if let Some(blocks) = model.get_mut("blocks").and_then(Value::as_array_mut) {
             self.expand_blocks(blocks, 0)?;
         }
-        if let Some(sections) = model.get_mut("sectionHeaderFooters").and_then(Value::as_object_mut) {
+        if let Some(sections) = model
+            .get_mut("sectionHeaderFooters")
+            .and_then(Value::as_object_mut)
+        {
             for section in sections.values_mut() {
-                if let Some(stories) = section.get_mut("storyContent").and_then(Value::as_object_mut) {
+                if let Some(stories) = section
+                    .get_mut("storyContent")
+                    .and_then(Value::as_object_mut)
+                {
                     for story in stories.values_mut() {
-                        if let Some(blocks) = story.get_mut("blocks").and_then(Value::as_array_mut) {
+                        if let Some(blocks) = story.get_mut("blocks").and_then(Value::as_array_mut)
+                        {
                             self.expand_blocks(blocks, 0)?;
                         }
                     }
                 }
             }
         }
-        if !self.deleted.is_empty() { return Err(invalid()); }
+        if !self.deleted.is_empty() {
+            return Err(invalid());
+        }
         Ok(())
     }
 
     fn expand_blocks(&mut self, blocks: &mut [Value], depth: usize) -> Result<(), ExportError> {
-        if depth >= 64 { return Err(invalid()); }
+        if depth >= 64 {
+            return Err(invalid());
+        }
         for block in blocks {
             if get(block, "type").as_str() == Some("table") {
                 let id = get(block, "id").as_str().ok_or_else(invalid)?.to_owned();
-                let table = block.get_mut("metadata").and_then(|meta| meta.get_mut("table")).ok_or_else(invalid)?;
+                let table = block
+                    .get_mut("metadata")
+                    .and_then(|meta| meta.get_mut("table"))
+                    .ok_or_else(invalid)?;
                 self.project(&id, table)?;
-                for row in table.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten() {
-                    for cell in row.get_mut("cells").and_then(Value::as_array_mut).into_iter().flatten() {
-                        if let Some(content) = cell.get_mut("blocks").and_then(Value::as_array_mut) {
+                for row in table
+                    .get_mut("rows")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    for cell in row
+                        .get_mut("cells")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(content) = cell.get_mut("blocks").and_then(Value::as_array_mut)
+                        {
                             self.expand_blocks(content, depth + 1)?;
                         }
-                        if let Some(continuations) = cell.get_mut("style").and_then(|style| style.get_mut("nativeContinuationContent")).and_then(Value::as_object_mut) {
+                        if let Some(continuations) = cell
+                            .get_mut("style")
+                            .and_then(|style| style.get_mut("nativeContinuationContent"))
+                            .and_then(Value::as_object_mut)
+                        {
                             for continuation in continuations.values_mut() {
-                                if let Some(content) = continuation.get_mut("blocks").and_then(Value::as_array_mut) {
+                                if let Some(content) =
+                                    continuation.get_mut("blocks").and_then(Value::as_array_mut)
+                                {
                                     self.expand_blocks(content, depth + 1)?;
                                 }
                             }

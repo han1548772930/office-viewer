@@ -18,7 +18,9 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::package_signature;
-use crate::package_signature::{PreparedPackageArchiveTimestamp, PreparedPackageSignature, SignaturePackage};
+use crate::package_signature::{
+    PreparedPackageArchiveTimestamp, PreparedPackageSignature, SignaturePackage,
+};
 use crate::wasm_api::ExportResult;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -635,12 +637,16 @@ pub struct PackageArchiveTimestampPreparation {
 impl PackageArchiveTimestampPreparation {
     /// The retained size lets the Worker bound the network response while this owner lives.
     pub fn retained_bytes(&self) -> usize {
-        self.prepared.as_ref().map_or(0, |prepared| prepared.retained_bytes())
+        self.prepared
+            .as_ref()
+            .map_or(0, |prepared| prepared.retained_bytes())
     }
 
     pub fn copy_request(&mut self) -> Result<js_sys::Uint8Array, JsValue> {
         if self.prepared.is_none() {
-            return Err(failure("SIGNATURE_INVALID_OWNER: archive preparation was consumed"));
+            return Err(failure(
+                "SIGNATURE_INVALID_OWNER: archive preparation was consumed",
+            ));
         }
         office_wasm_bridge::copy_bytes_out(&self.request, &mut self.transfer)
     }
@@ -650,19 +656,35 @@ impl PackageArchiveTimestampPreparation {
         &mut self,
         reply: js_sys::Uint8Array,
     ) -> Result<ExportResult, JsValue> {
-        let prepared = self.prepared.take()
+        let prepared = self
+            .prepared
+            .take()
             .ok_or_else(|| failure("SIGNATURE_INVALID_OWNER: archive preparation was consumed"))?;
-        self.context.budget.check_input(reply.length() as usize)
+        self.context
+            .budget
+            .check_input(reply.length() as usize)
             .map_err(office_wasm_bridge::error_to_js)?;
-        self.context.budget.check_working(
-            prepared.retained_bytes().saturating_add(reply.length() as usize),
-        ).map_err(office_wasm_bridge::error_to_js)?;
+        self.context
+            .budget
+            .check_working(
+                prepared
+                    .retained_bytes()
+                    .saturating_add(reply.length() as usize),
+            )
+            .map_err(office_wasm_bridge::error_to_js)?;
         let response = office_wasm_bridge::copy_bytes_in(
-            &reply, TIMESTAMP_RESPONSE_LIMIT as u32, &mut self.transfer,
+            &reply,
+            TIMESTAMP_RESPONSE_LIMIT as u32,
+            &mut self.transfer,
         )?;
-        let output = prepared.finish(&response, &self.nonce).map_err(|error| failure(&error))?;
+        let output = prepared
+            .finish(&response, &self.nonce)
+            .map_err(|error| failure(&error))?;
         Ok(ExportResult::from_parts(
-            output, Vec::new(), self.context.clone(), self.transfer.clone(),
+            output,
+            Vec::new(),
+            self.context.clone(),
+            self.transfer.clone(),
         ))
     }
 }
@@ -686,11 +708,14 @@ pub async fn prepare_package_archive_timestamp(
         control_dto_conversions: 2,
         ..Default::default()
     };
-    context.budget
+    context
+        .budget
         .check_input((input.length() as usize).saturating_add(nonce.length() as usize))
         .map_err(office_wasm_bridge::error_to_js)?;
-    let nonce = office_wasm_bridge::copy_bytes_in(&nonce, TIMESTAMP_NONCE_BYTES as u32, &mut transfer)?;
-    let nonce: [u8; TIMESTAMP_NONCE_BYTES] = nonce.as_slice()
+    let nonce =
+        office_wasm_bridge::copy_bytes_in(&nonce, TIMESTAMP_NONCE_BYTES as u32, &mut transfer)?;
+    let nonce: [u8; TIMESTAMP_NONCE_BYTES] = nonce
+        .as_slice()
         .try_into()
         .map_err(|_| failure("SIGNATURE_INVALID_INPUT: invalid archive timestamp nonce size"))?;
     let bytes = input_bytes(&input, &context, &mut transfer).await?;
@@ -700,10 +725,16 @@ pub async fn prepare_package_archive_timestamp(
         context.budget.max_output_bytes as usize,
     )
     .map_err(|error| failure(&error))?;
-    let prepared = package.prepare_archive(options.part_name).map_err(|error| failure(&error))?;
+    let prepared = package
+        .prepare_archive(options.part_name)
+        .map_err(|error| failure(&error))?;
     let request = prepared.request(&nonce).map_err(|error| failure(&error))?;
     Ok(PackageArchiveTimestampPreparation {
-        context, prepared: Some(prepared), nonce, request, transfer,
+        context,
+        prepared: Some(prepared),
+        nonce,
+        request,
+        transfer,
     })
 }
 

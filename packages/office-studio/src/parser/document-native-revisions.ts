@@ -20,6 +20,7 @@ import { documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers, validateD
 import { applyImportedDeletedNotes, importedDeletedNoteReference } from './document-native-note-deletions'
 import { nativeDocumentNoteMoveGroup, pairImportedDocumentNoteMoves, type ImportedNoteMoveSide } from './document-native-note-movements'
 import { importedDocumentTableRows } from './document-native-table-row-revisions'
+import { importedDocumentTableFormats } from './document-native-table-formats'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -36,6 +37,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   if (source.version !== 1 || typeof source.tracking !== 'boolean' || !Array.isArray(source.revisions)) throw new TypeError('原生文档修订数据无效。')
   const structural = applyImportedDocumentParagraphRevisions(model, source.revisions, normalizeRun)
   const tableRows = importedDocumentTableRows(model, source.revisions, normalizeBlock)
+  const tableFormats = importedDocumentTableFormats(model, source.revisions)
   const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
     ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
@@ -82,7 +84,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       if (!structural.promoted.has(native)) unresolved(id, revision, native)
       continue
     }
-    if (tableRows.has(native)) continue
+    if (tableRows.has(native) || tableFormats.has(native)) continue
     const refs = rows(revision.sourceRefs), ref = record(refs[0]), ownerId = string(ref.nodeId) ?? ''
     const owners = sourceOwners.get(sourceKey(ref))
     const target = owners?.length ? owners.length === 1 ? targets.get(owners[0]!) : undefined : hasSource.has(ownerId) ? undefined : targets.get(ownerId)
@@ -260,6 +262,16 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
       proofs.push({ blockId: change.tableId, ownerRefs, sourceRow, ...(cellTexts ? { cellTexts } : {}),
         revision: { ...record(native), sourceAuthorId: change.sourceAuthorId } })
+      storyProofs.set(key, proofs)
+    }
+  }
+  for (const [native, { change, host, ownerRefs }] of tableFormats) {
+    if (seen.has(change.id)) { unresolved(change.id, record(native), native); continue }
+    seen.add(change.id)
+    ;(state.tableFormats ??= []).push(change)
+    if (host?.kind === 'story') {
+      const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
+      proofs.push({ blockId: change.tableId, ownerRefs, revision: { ...record(native), sourceAuthorId: change.sourceAuthorId } })
       storyProofs.set(key, proofs)
     }
   }

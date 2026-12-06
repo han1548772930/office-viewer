@@ -18,6 +18,7 @@ import { getDocumentEntityPermissionObjectId, getDocumentParagraphPermissionObje
 import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
 import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner,
   type DocumentTableRowRevision } from '../model/document-table-row-revisions'
+import { documentTableFormatRevisionOwner, type DocumentTableFormatRevision } from '../model/document-table-format-revisions'
 import { documentRevisionState } from '../model/document-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
@@ -290,6 +291,26 @@ export function permissionTargetsForChangedTableRowRevisions(before: DocumentMod
     if (equivalentModelData(original, retained)) continue
     for (const target of [...(original ? permissionTargetsForTableRowRevision(before, original) : []),
       ...(retained ? permissionTargetsForTableRowRevision(after, retained) : [])]) targets.set(`${target.scope}:${target.id}`, target)
+  }
+  return [...targets.values()]
+}
+
+export function permissionTargetsForTableFormatRevision(model: DocumentModel, change: DocumentTableFormatRevision): DocumentPermissionTarget[] {
+  const owner = documentTableFormatRevisionOwner(model, change.tableId)
+  if (!owner) throw new RangeError('表格属性修订的宿主已失效。')
+  const targets = [change.tableId, ...textTargets({ blocks: [owner.block] }).map(point => point.cellBlockId ?? point.blockId)]
+  return targets.flatMap(id => permissionTargetsForBlock(model, id))
+}
+
+export function permissionTargetsForChangedTableFormatRevisions(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {
+  const old = new Map((documentRevisionState(before).tableFormats ?? []).map(change => [change.id, change]))
+  const current = new Map((documentRevisionState(after).tableFormats ?? []).map(change => [change.id, change]))
+  const targets = new Map<string, DocumentPermissionTarget>()
+  for (const id of new Set([...old.keys(), ...current.keys()])) {
+    const original = old.get(id), retained = current.get(id)
+    if (equivalentModelData(original, retained)) continue
+    for (const target of [...(original ? permissionTargetsForTableFormatRevision(before, original) : []),
+      ...(retained ? permissionTargetsForTableFormatRevision(after, retained) : [])]) targets.set(`${target.scope}:${target.id}`, target)
   }
   return [...targets.values()]
 }

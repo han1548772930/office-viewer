@@ -3,8 +3,9 @@ import { officePluginsFor } from './office-plugins.ts'
 import { OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
 import { createOfficeSignatureClient } from '../features/signatures/office-signature-client.ts'
 import { createStudioAuxiliaryWorker, defaultAuxiliaryWorkerRequest } from './office-auxiliary-worker-service.ts'
-import { isOfficeSignatureVerification } from '../features/signatures/office-signature-material.ts'
-import type { OfficeSignatureClient, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from '../features/signatures/office-signature-types.ts'
+import { isOfficeSignatureVerification, requireTrustedOfficeArchive } from '../features/signatures/office-signature-material.ts'
+import { normalizeOfficeArchiveRequest } from '../features/signatures/office-signature-tsa-request.ts'
+import type { OfficeSignatureArchiveRequest, OfficeSignatureClient, OfficeSignatureCreation, OfficeSignatureOutcome, OfficeSignatureRuntimeOptions } from '../features/signatures/office-signature-types.ts'
 import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
 import { createWasmTaskControl, isWasmTaskMetrics, matchesWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
@@ -26,10 +27,15 @@ export function createStudioSignatureClient(studio: OfficeStudio): OfficeSignatu
     cancelPending?.(new OfficeSignatureError('SIGNATURE_STALE_RESULT', '签名服务已替换或卸载。'))
     client.dispose()
   })
-  const run = async (action: 'inspect' | 'sign' | 'remove', bytes: Uint8Array, creation: OfficeSignatureCreation | undefined,
-    partNames: readonly string[] | undefined, raw: OfficeSignatureRuntimeOptions): Promise<OfficeSignatureOutcome> => {
+  const run = async (action: 'inspect' | 'sign' | 'remove' | 'archive', bytes: Uint8Array, creation: OfficeSignatureCreation | undefined,
+    partNames: readonly string[] | undefined, raw: OfficeSignatureRuntimeOptions, archive?: OfficeSignatureArchiveRequest): Promise<OfficeSignatureOutcome> => {
     current()
-    const reservation = ++generation, options = { ...raw, budget: raw.budget && { ...raw.budget } }
+    const options = { ...raw, budget: raw.budget && { ...raw.budget } }
+    const archivedPartName = archive?.partName
+    if (archivedPartName && !options.trustedTimestampCertificates?.length) {
+      throw new OfficeSignatureError('SIGNATURE_TIMESTAMP_TRUST', '归档时间戳需要提供时间戳颁发者信任锚。')
+    }
+    const reservation = ++generation
     const control = createWasmTaskControl('officeSignature', crypto.randomUUID(), options.unitId, options.baseRevision, options.budget)
     const timeoutMs = options.timeoutMs ?? 120000
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) throw new OfficeSignatureError('SIGNATURE_INVALID_TIMEOUT', '签名超时时间无效。')
@@ -86,8 +92,16 @@ export function createStudioSignatureClient(studio: OfficeStudio): OfficeSignatu
             if (settled) return
             try { guard(); options.onProgress?.(progress); guard() } catch (error) { finish(error) }
           } }
-        const outcome = action === 'inspect' ? await backend.inspect(bytes, runtime)
-          : action === 'sign' ? await backend.sign(bytes, creation!, runtime) : await backend.remove(bytes, partNames, runtime)
+        let outcome: OfficeSignatureOutcome
+        if (archive) {
+          if (typeof backend.archive !== 'function') {
+            throw new OfficeSignatureError('SIGNATURE_ARCHIVE_UNSUPPORTED', '当前签名服务未提供归档时间戳。')
+          }
+          outcome = await backend.archive(bytes, archive, runtime)
+        } else {
+          outcome = action === 'inspect' ? await backend.inspect(bytes, runtime)
+            : action === 'sign' ? await backend.sign(bytes, creation!, runtime) : await backend.remove(bytes, partNames, runtime)
+        }
         if (settled) return
         guard(outcome.context)
         if (!Array.isArray(outcome.signatures) || outcome.signatures.length > 32 || !outcome.signatures.every(isOfficeSignatureVerification)
@@ -99,6 +113,7 @@ export function createStudioSignatureClient(studio: OfficeStudio): OfficeSignatu
             && signature.integrityValid && signature.coverageComplete && signature.cryptographicValid === true)) {
           throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '签名客户端的结果、原包摘要或公钥检查无效。')
         }
+        if (archivedPartName) requireTrustedOfficeArchive(outcome, archivedPartName)
         finish(undefined, outcome)
       }).catch(error => finish(error))
     })
@@ -107,6 +122,7 @@ export function createStudioSignatureClient(studio: OfficeStudio): OfficeSignatu
     inspect: (bytes, options) => run('inspect', bytes, undefined, undefined, options),
     sign: (bytes, creation, options) => run('sign', bytes, creation, undefined, options),
     remove: (bytes, partNames, options) => run('remove', bytes, undefined, partNames, options),
+    archive: async (bytes, request, options) => run('archive', bytes, undefined, undefined, options, normalizeOfficeArchiveRequest(request)),
     dispose() {
       if (disposed) return
       disposed = true; generation++; cancelPending?.(new OfficeSignatureError('SIGNATURE_CANCELLED', '签名服务所有者已关闭。'))

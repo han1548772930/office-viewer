@@ -3,11 +3,12 @@ import { ecdsaCoordinateBytes, sameMaterialBytes, verifyCertificate, verifyOffic
 import type { LocatedOfficeCertificate } from './office-signature-crypto.ts'
 import { signatureMaterialBytes } from './office-signature-material.ts'
 import { officeCertificateSerialKey } from './office-signature-revocation.ts'
-import type { OfficeCertificateRevocationCheck, OfficeRevocationCheck } from './office-signature-revocation.ts'
+import type { OfficeCertificateRevocationCheck, OfficeRevocationCheck, OfficeRevocationEvidence } from './office-signature-revocation.ts'
+import { addOfficeRevocationEvidence, officeRevocationEvidence } from './office-signature-revocation.ts'
 import { OFFICE_OCSP_CERT_ID_HASHES } from './office-signature-types.ts'
 import type { OfficeOcspCertificateStatus, OfficeOcspResponseMaterial } from './office-signature-types.ts'
 
-export interface LocatedOcspResponse { material: OfficeOcspResponseMaterial; bytes: Uint8Array }
+export interface LocatedOcspResponse { material: OfficeOcspResponseMaterial; bytes: Uint8Array; source?: Uint8Array }
 
 const OCSP_SIGNING = '1.3.6.1.5.5.7.3.9'
 const MAX_REVOCATION_AGE_WITHOUT_NEXT_UPDATE = 24 * 60 * 60
@@ -26,7 +27,7 @@ function matchesCertificate(row: OfficeOcspCertificateStatus, child: LocatedOffi
 }
 
 async function validResponder(crypto: SubtleCrypto, signer: LocatedOfficeCertificate, issuer: LocatedOfficeCertificate,
-  producedAt: number, checkResponder?: OfficeRevocationCheck): Promise<boolean> {
+  producedAt: number, checkResponder?: OfficeRevocationCheck, evidence?: OfficeRevocationEvidence): Promise<boolean> {
   const info = signer.material.info, authority = issuer.material.info
   if (producedAt < info.notBefore || producedAt > info.notAfter || producedAt < authority.notBefore || producedAt > authority.notAfter) return false
   if (info.fingerprintSha256 === authority.fingerprintSha256) return true
@@ -36,7 +37,7 @@ async function validResponder(crypto: SubtleCrypto, signer: LocatedOfficeCertifi
       signatureMaterialBytes(issuer.bytes, issuer.material.subjectName))) return false
   if (!await verifyCertificate(crypto, signer, issuer)) return false
   if (info.extensions.ocspNoCheck) return true
-  return (await checkResponder?.([signer, issuer], producedAt))?.status === 'good'
+  return (await checkResponder?.([signer, issuer], producedAt, evidence))?.status === 'good'
 }
 
 function freshAt(row: OfficeOcspCertificateStatus, producedAt: number, time: number): boolean {
@@ -57,17 +58,18 @@ export function createOfficeOcspCheck(crypto: SubtleCrypto, responses: readonly 
       else bySerial.set(row.serialNumber, [{ response, row }])
     }
   }
-  const cache = new WeakMap<LocatedOcspResponse, Map<string, Promise<boolean>>>()
-  const certify = (response: LocatedOcspResponse, issuer: LocatedOfficeCertificate): Promise<boolean> => {
-    const fingerprint = issuer.material.info.fingerprintSha256
-    const known = cache.get(response) ?? new Map<string, Promise<boolean>>()
+  interface AuthorizedResponse { evidence?: OfficeRevocationEvidence }
+  const cache = new WeakMap<LocatedOcspResponse, Map<string, Promise<AuthorizedResponse | undefined>>>()
+  const certify = (response: LocatedOcspResponse, issuer: LocatedOfficeCertificate, capture: boolean): Promise<AuthorizedResponse | undefined> => {
+    const fingerprint = `${issuer.material.info.fingerprintSha256}/${capture}`
+    const known = cache.get(response) ?? new Map<string, Promise<AuthorizedResponse | undefined>>()
     cache.set(response, known)
     const existing = known.get(fingerprint)
     if (existing) return existing
     const { material, bytes } = response
     const result = (async () => {
       const algorithm = material.info.algorithm
-      if (!algorithm || material.info.producedAt > checkedAt) return false
+      if (!algorithm || material.info.producedAt > checkedAt) return undefined
       const candidates = [issuer, ...material.certificates.map(item => ({ material: item, bytes })), ...supportCertificates]
       const distinct = new Map(candidates.map(signer => [signer.material.info.fingerprintSha256, signer]))
       for (const signer of distinct.values()) {
@@ -77,31 +79,38 @@ export function createOfficeOcspCheck(crypto: SubtleCrypto, responses: readonly 
           : material.signatureValue
         if (!value) continue
         try {
+          const evidence = capture ? officeRevocationEvidence([signer]) : undefined
           if (await verifyOfficeSignatureValue(crypto, signer, algorithm, signatureMaterialBytes(bytes, value),
             signatureMaterialBytes(bytes, material.signedResponse))
-            && await validResponder(crypto, signer, issuer, material.info.producedAt, checkResponder)) return true
+            && await validResponder(crypto, signer, issuer, material.info.producedAt, checkResponder, evidence)) return { evidence }
         } catch { /* Check another authorized certificate with the same ResponderID. */ }
       }
-      return false
+      return undefined
     })()
     known.set(fingerprint, result)
     return result
   }
-  return async (child, issuer, asOf) => {
-    let latest: { update: number; produced: number; status: 'good' | 'unknown' } | undefined
+  return async (child, issuer, asOf, evidence) => {
+    let latest: { update: number; produced: number; status: 'good' | 'unknown'; response: LocatedOcspResponse; authorization: AuthorizedResponse } | undefined
     for (const { response, row } of bySerial.get(officeCertificateSerialKey(child.material.info.serialNumber)) ?? []) {
       const info = response.material.info
       if (!matchesCertificate(row, child, issuer)) continue
       const historical = freshAt(row, info.producedAt, asOf)
       const confirmsEarlierRevocation = row.status === 'revoked' && row.revokedAt !== null && row.revokedAt <= asOf
         && (historical || freshAt(row, info.producedAt, checkedAt))
-      if (!(historical || confirmsEarlierRevocation) || !await certify(response, issuer)) continue
+      if (!(historical || confirmsEarlierRevocation)) continue
+      const authorization = await certify(response, issuer, !!evidence)
+      if (!authorization) continue
       if (confirmsEarlierRevocation) return 'revoked'
       if (row.status === 'revoked') continue
       if (!latest || row.thisUpdate > latest.update || row.thisUpdate === latest.update
         && (info.producedAt > latest.produced || info.producedAt === latest.produced && row.status === 'unknown')) {
-        latest = { update: row.thisUpdate, produced: info.producedAt, status: row.status }
+        latest = { update: row.thisUpdate, produced: info.producedAt, status: row.status, response, authorization }
       }
+    }
+    if (latest?.status === 'good' && evidence) {
+      evidence.responses.add(latest.response)
+      if (latest.authorization.evidence) addOfficeRevocationEvidence(evidence, latest.authorization.evidence)
     }
     return latest?.status ?? 'unknown'
   }

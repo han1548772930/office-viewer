@@ -15,6 +15,15 @@ export interface NativeWorkbookWindow {
   showHorizontalScroll?: boolean
   showVerticalScroll?: boolean
   autoFilterDateGrouping?: boolean
+  sheetViews?: NativeWindowSheetView[]
+}
+
+export interface NativeWindowSheetView {
+  sheetId: string
+  zoomPercent?: number
+  zoomToFit?: boolean
+  activeCell?: string
+  ranges?: string[]
 }
 
 export interface NativeWorkbookViews {
@@ -29,7 +38,51 @@ const signedFields = ['xWindow', 'yWindow'] as const
 const unsignedFields = ['windowWidth', 'windowHeight', 'tabRatio'] as const
 const flags = ['minimized', 'showSheetTabs', 'showHorizontalScroll', 'showVerticalScroll', 'autoFilterDateGrouping'] as const
 const sheetFields = ['activeSheetId', 'firstSheetId'] as const
-const windowFields = new Set(['sourceIndex', 'visibility', ...signedFields, ...unsignedFields, ...flags, ...sheetFields])
+const windowFields = new Set(['sourceIndex', 'visibility', 'sheetViews', ...signedFields, ...unsignedFields, ...flags, ...sheetFields])
+
+function windowCell(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(value)) throw new TypeError('窗口选区地址无效。')
+  const index = value.search(/\d/)
+  let column = 0
+  for (const letter of value.slice(0, index)) column = column * 26 + letter.charCodeAt(0) - 64
+  if (column > 16384 || Number(value.slice(index)) > 1048576) throw new RangeError('窗口选区超出工作表。')
+  return value
+}
+
+function windowSheetViews(input: unknown): NativeWindowSheetView[] {
+  if (!Array.isArray(input) || input.length > 256) throw new RangeError('次窗口的工作表视图超过预算。')
+  const ids = new Set<string>()
+  return Array.from({ length: input.length }, (_, index) => {
+    const descriptor = Object.getOwnPropertyDescriptor(input, index)
+    const { sheetId, zoomPercent, zoomToFit, activeCell, ranges, ...rest } = workbookWindowRecord(descriptor && 'value' in descriptor ? descriptor.value : undefined)
+    if (Object.keys(rest).length || typeof sheetId !== 'string' || !sheetId || sheetId.length > 4096 || ids.has(sheetId))
+      throw new TypeError('次窗口工作表视图无效或重复。')
+    ids.add(sheetId)
+    const view: NativeWindowSheetView = { sheetId }
+    if (zoomPercent !== undefined) {
+      if (typeof zoomPercent !== 'number' || !Number.isSafeInteger(zoomPercent) || zoomPercent < 10 || zoomPercent > 400)
+        throw new RangeError('次窗口缩放比例超出范围。')
+      view.zoomPercent = zoomPercent
+    }
+    if (zoomToFit !== undefined) {
+      if (typeof zoomToFit !== 'boolean') throw new TypeError('窗口缩放选项无效。')
+      view.zoomToFit = zoomToFit
+    }
+    if (activeCell !== undefined) view.activeCell = windowCell(activeCell)
+    if (ranges !== undefined) {
+      if (!Array.isArray(ranges) || !ranges.length || ranges.length > 128) throw new RangeError('次窗口选区超出预算。')
+      view.ranges = Array.from({ length: ranges.length }, (_, index) => {
+        const property = Object.getOwnPropertyDescriptor(ranges, index)
+        const item: unknown = property && 'value' in property ? property.value : undefined
+        if (typeof item !== 'string' || item.length > 21) throw new TypeError('次窗口选区无效。')
+        const parts = item.split(':')
+        if (parts.length > 2) throw new TypeError('次窗口选区无效。')
+        return parts.map(windowCell).join(':')
+      })
+    }
+    return view
+  })
+}
 
 function workbookWindowRecord(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)
@@ -85,6 +138,10 @@ export function normalizeNativeWorkbookWindows(input: unknown): NativeWorkbookWi
       }
       window.visibility = value.visibility
     }
+    if (value.sheetViews !== undefined) {
+      if (index === 0) throw new TypeError('主窗口视图随工作表单独保存。')
+      window.sheetViews = windowSheetViews(value.sheetViews)
+    }
     result.push(window)
   }
   return result
@@ -121,6 +178,7 @@ export function bindImportedWorkbookViews(input: unknown, sheets: readonly { id:
   return { ...source, sheetIds: source.sheetIds.map(bind), ...(source.windows && { windows: source.windows.map(window => {
     const bound = { ...window }
     for (const key of sheetFields) if (window[key] !== undefined) bound[key] = bind(window[key])
+    if (window.sheetViews) bound.sheetViews = window.sheetViews.map(view => ({ ...view, sheetId: bind(view.sheetId) }))
     return bound
   }) }) }
 }
