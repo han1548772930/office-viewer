@@ -1023,6 +1023,7 @@ mod tests {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
             native_cell_metadata: None,
             native_workbook_views: None,
+            native_workbook_revisions: None,
             external_links: None,
             native_protection: None,
             native_embedding_anchors: std::collections::BTreeMap::new(),

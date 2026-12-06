@@ -298,7 +298,7 @@ export function textTargets(model: Pick<DocumentModel, 'blocks'>): TextTarget[] 
   return targets
 }
 
-export function blockAtPoint(model: DocumentModel, point: TextTarget): DocumentBlock | undefined {
+export function blockAtPoint(model: Pick<DocumentModel, 'blocks'>, point: TextTarget): DocumentBlock | undefined {
   const block = findDocumentBlock(model, point.blockId)
   if (point.row == null || !block) return block
   const cell = tableForBlock(block)?.rows[point.row]?.cells[point.col ?? 0]

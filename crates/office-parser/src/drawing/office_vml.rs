@@ -32,11 +32,21 @@ pub(crate) struct Projection {
 }
 
 pub(crate) fn templates(root: &Element) -> BTreeMap<&str, &Element> {
-    root.descendants("shapetype")
-        .into_iter()
-        .filter(|node| node.is(NS, "shapetype"))
-        .filter_map(|node| Some((attr(node, "id")?, node)))
-        .collect()
+    let mut templates = BTreeMap::new();
+    let mut nodes = vec![root.children.iter()];
+    while let Some(children) = nodes.last_mut() {
+        if let Some(node) = children.next() {
+            if node.is(NS, "shapetype")
+                && let Some(id) = attr(node, "id")
+            {
+                templates.insert(id, node);
+            }
+            nodes.push(node.children.iter());
+        } else {
+            nodes.pop();
+        }
+    }
+    templates
 }
 
 pub(crate) fn candidate(node: &Element) -> bool {
@@ -474,7 +484,7 @@ pub(crate) fn document_placement(
     }
     let style = style(node, None);
     let wrap = node.children.iter().find(|node| node.is(WORD_NS, "wrap"));
-    let relative = |key, vertical| match style.get(key).copied().unwrap_or("") {
+    let relative = |key: &str, vertical: bool| match style.get(key).copied().unwrap_or("") {
         "page" => 0,
         "margin" => 3,
         "char" | "line" => 2,

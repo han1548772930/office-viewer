@@ -61,7 +61,8 @@ fn edited_part(bytes: &[u8], target: &str, from: &str, to: &str) -> Vec<u8> {
         let mut entry = input.by_index(index).expect("ZIP entry");
         let mut data = Vec::new();
         entry.read_to_end(&mut data).expect("ZIP bytes");
-        if entry.name() == target {
+        let name = entry.name().expect("UTF-8 ZIP entry name");
+        if name == target {
             let xml = String::from_utf8(data).expect("native XML");
             assert!(
                 xml.contains(from),
@@ -70,7 +71,7 @@ fn edited_part(bytes: &[u8], target: &str, from: &str, to: &str) -> Vec<u8> {
             data = xml.replace(from, to).into_bytes();
         }
         output
-            .start_file(entry.name(), SimpleFileOptions::default())
+            .start_file(name, SimpleFileOptions::default())
             .expect("rewritten entry");
         output.write_all(&data).expect("rewritten bytes");
     }

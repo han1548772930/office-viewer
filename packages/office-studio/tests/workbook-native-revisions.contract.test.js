@@ -6,6 +6,7 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { applyWorkbookRevision } from '../src/api/workbook-revision-commands.ts'
 import { workbookReviewRows } from '../src/features/sheet-protection/workbook-revision-review.ts'
 import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 
 test('native revision bindings use model sheet identity, independent of tab order', () => {
   const source = {
@@ -82,7 +83,8 @@ test('a cell format revision is reversible only while its authored format still 
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   const before = { ...defaultCellStyle(), numberFormat: '0.000' }
   const after = { ...defaultCellStyle(), numberFormat: '0.0%' }
-  sheet.cells['0:0'] = { ...createCell(0, 0, 0.25), style: after }
+  sheet.cells['0:0'] = createCell(0, 0, 0.25)
+  setSheetCellStyleProperties(sheet.cells['0:0'], after)
   const value = { value: 0.25, dataType: 'number' }
   workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: sheet.id, nativeId: 4 }],
     restoredStyles: { 1: before, 2: after }, entries: [{ logId: 'session', revisionId: 3, nativeSheetId: 4, address: 'A1',
@@ -99,7 +101,7 @@ test('a cell format revision is reversible only while its authored format still 
   sheet.nativeProtection = { version: 1, flags: { sheet: true, formatCells: true } }
   assert.equal(workbookReviewRows(workbook, access)[0].canReject, false)
   delete sheet.nativeProtection
-  sheet.cells['0:0'].style = { ...after, numberFormat: '0.00' }
+  setSheetCellStyleProperties(sheet.cells['0:0'], { numberFormat: '0.00' })
   assert.equal(workbookReviewRows(workbook, access)[0].canReject, false)
 })
 

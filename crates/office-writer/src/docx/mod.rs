@@ -58,10 +58,10 @@ mod paragraph_format_revisions;
 mod paragraph_revisions;
 #[path = "review/docx_revisions.rs"]
 mod revision_writer;
-#[path = "review/docx_table_row_revisions.rs"]
-mod table_row_revisions;
 #[path = "review/docx_table_format_revisions.rs"]
 mod table_format_revisions;
+#[path = "review/docx_table_row_revisions.rs"]
+mod table_row_revisions;
 #[path = "table/docx_table.rs"]
 mod table_writer;
 use note_writer::{EventScope, NoteBoundary};
@@ -1511,8 +1511,7 @@ impl<'a> WriteContext<'a> {
         let mut properties = String::new();
         let block_type = string(get(block, "type")).unwrap_or_default();
         let code_block = get(get(block, "metadata"), "codeBlock");
-        let is_code_block = string(get(code_block, "source")).is_some();
-        if is_code_block {
+        if get(code_block, "source").as_str().is_some() {
             properties.push_str("<w:pStyle w:val=\"OfficeCodeBlock\"/><w:keepLines/>");
         } else if block_type == "heading" {
             let level = integer(get(block, "level")).unwrap_or(1).clamp(1, 6);
@@ -1720,7 +1719,8 @@ impl<'a> WriteContext<'a> {
         } else {
             paragraph.replacen("</w:p>", &format!("{embedded_object}</w:p>"), 1)
         };
-        if !is_code_block && embed.is_none() {
+        let code_block = get(get(block, "metadata"), "codeBlock");
+        if get(code_block, "source").as_str().is_none() && embed.is_none() {
             return Ok(paragraph);
         }
         let language = string(get(code_block, "language")).unwrap_or_else(|| "plain".to_owned());

@@ -37,7 +37,7 @@ impl Fixture {
                 CreateUnit {
                     protocol_version: PROTOCOL_VERSION,
                     unit_id: Some("doc".into()),
-                    model: json!({"id":"doc","kind":"document","blocks":[]}),
+                    model: json!({"id":"doc","kind":"document","blocks":[],"page":{}}),
                 },
             )
             .expect("create chat document");

@@ -513,7 +513,7 @@ fn same_document_filter_here_selects_the_nearest_signature() {
 
 #[test]
 fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() {
-    const TOKEN: &[u8] = include_bytes!("../fixtures/office-signatures/archive.der");
+    const TOKEN: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/archive.der");
     let token = BASE64_STANDARD.encode(TOKEN);
     let xml = format!(
         r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="s"><SignedInfo><Reference URI="/custom.xml?ContentType=application/xml"/></SignedInfo><SignatureValue>YWJj</SignatureValue><KeyInfo/><Object Id="sealed"><note>archive</note></Object><Object><x:QualifyingProperties xmlns:x="http://uri.etsi.org/01903/v1.3.2#" xmlns:xa="http://uri.etsi.org/01903/v1.4.1#" Target="#s"><x:UnsignedProperties><x:UnsignedSignatureProperties><x:RevocationValues/><xa:ArchiveTimeStamp><x:EncapsulatedTimeStamp>{token}</x:EncapsulatedTimeStamp></xa:ArchiveTimeStamp></x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></Object></Signature>"##
@@ -583,7 +583,7 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
 #[test]
 fn legacy_archive_omits_referenced_objects_and_only_covers_the_defined_unsigned_properties() {
     let token = BASE64_STANDARD.encode(include_bytes!(
-        "../fixtures/office-signatures/archive-legacy.der"
+        "../../tests/fixtures/office-signatures/archive-legacy.der"
     ));
     let xml = format!(
         r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="s"><SignedInfo><Reference URI="#already"/></SignedInfo><SignatureValue>YWJj</SignatureValue><Object Id="already"><already/></Object><Object Id="remains"><remains/></Object><Object><x:QualifyingProperties xmlns:x="http://uri.etsi.org/01903/v1.3.2#" Target="#s"><x:UnsignedProperties><x:UnsignedSignatureProperties><x:CertificateValues/><x:RevocationValues/><extension xmlns="urn:fixture"/><x:ArchiveTimeStamp><x:EncapsulatedTimeStamp>{token}</x:EncapsulatedTimeStamp></x:ArchiveTimeStamp></x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></Object></Signature>"##
@@ -644,7 +644,7 @@ fn hash_data_info_archive_matches_opc_payload_and_signed_info_transforms() {
     const C14N: &str = opc_signature_xml::C14N;
     const PAYLOAD: &str = "/doc.xml?ContentType=application/xml";
     let token = BASE64_STANDARD.encode(include_bytes!(
-        "../fixtures/office-signatures/archive-hash-data.der"
+        "../../tests/fixtures/office-signatures/archive-hash-data.der"
     ));
     let references = [
         PAYLOAD, "#info", "#sign-props", "#data-props", "#value",

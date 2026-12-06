@@ -26,6 +26,8 @@ ripemd = "0.1.3"
 whirlpool = "0.10.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# Harper's tagger uses rand through Burn. Enable the browser backend for this target.
+getrandom = { version = "0.3.4", features = ["wasm_js"] }
 wasm-bindgen = "0.2.130"
 js-sys = "0.3.107"
 wasm-bindgen-futures = "0.4.80"

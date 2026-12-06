@@ -442,8 +442,8 @@ mod tests {
     use super::{decode_file, inspect};
 
     // OpenSSL fixture from an isolated test CA. Only public data is retained.
-    const REVOKED: &[u8] = include_bytes!("../fixtures/office-signatures/revoked.der");
-    const ROOT: &[u8] = include_bytes!("../fixtures/office-signatures/root.der");
+    const REVOKED: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/revoked.der");
+    const ROOT: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/root.der");
 
     #[test]
     fn public_crl_fixture_returns_only_requested_revocations() {

@@ -197,7 +197,7 @@ export function normalizePreviousTableProperties(value: unknown, current: Docume
   if (current.style?.width !== undefined) style.width = current.style.width
   else delete style.width
   const table = { ...current, style }
-  const width = style.width ?? current.columnWidths?.reduce((sum, width) => sum + width, 0) ?? 600
+  const width = style.width ?? (current.columnWidths?.length ? current.columnWidths.reduce((sum, width) => sum + width, 0) : 600)
   const effectiveWidths = documentTableColumnWidths(table, documentTableGrid(table).columnCount, width)
   const source = propertySource(raw.nativeProperties, tableBaseline(table, effectiveWidths))
   if (source) style.nativeProperties = source

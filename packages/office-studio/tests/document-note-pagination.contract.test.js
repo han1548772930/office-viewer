@@ -32,7 +32,7 @@ function fixture(kind, separatorBlocks, noticeBlocks = [], continuationBlocks = 
   value.blocks = [paragraph('reference', 'R')]
   const point = { blockId: 'reference', offset: 1 }
   notes.insertDocumentNote(value, { anchor: point, focus: point }, kind, { noteId: 'note', content: story(noteBlocks) })
-  settings.setDocumentNoteSettings(value, kind, { separator: story(separatorBlocks), continuationNotice: story(noticeBlocks),
+  settings.setDocumentNoteSettings(value, kind, { separator: story(separatorBlocks), ...(noticeBlocks.length ? { continuationNotice: story(noticeBlocks) } : {}),
     continuationSeparator: story(continuationBlocks), ...(kind === 'footnote' ? { columnCount } : {}) })
   return value
 }

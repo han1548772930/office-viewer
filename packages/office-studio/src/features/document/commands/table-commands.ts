@@ -8,6 +8,7 @@ import type { DocumentPermissionContext } from '../permissions/document-permissi
 import { assertDocumentTableMutation, prepareDocumentTableMutation, type DocumentTableMutationTarget } from './table-mutations'
 import type { DocumentTableCommand } from './table-command-types'
 import { documentNeedsRevisionBoundaryJournal, noteDocumentRevisionTableFormat, noteDocumentRevisionTableRowEdit } from '../model/document-revisions'
+import { documentTableContinuationEntries } from '../model/document-table-continuations'
 
 export type { DocumentTableCommand } from './table-command-types'
 
@@ -49,6 +50,16 @@ export function resolveDocumentTableCommandTarget(model: DocumentModel, selectio
   let range = command.range ?? (selected?.blockId === block.id ? {
     startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn,
   } : documentTableWholeRange(grid))
+  const { anchor, focus } = selection
+  if (command.id === 'doc.command.table-delete-rows' && !command.range && !selection.tableSelection
+    && focus.blockId === block.id && anchor.blockId === focus.blockId && anchor.row === focus.row && anchor.col === focus.col
+    && anchor.cellBlockId === focus.cellBlockId && anchor.offset === focus.offset && focus.row !== undefined && focus.col !== undefined) {
+    const owner = grid.storedCell(focus.row, focus.col)
+    const continuation = owner && focus.cellBlockId && documentTableContinuationEntries(owner.cell).find(entry =>
+      findDocumentBlock({ blocks: entry.content.blocks }, focus.cellBlockId!) !== undefined)
+    const row = focus.row + (continuation ? continuation.offset : 0)
+    range = { ...range, startRow: row, endRow: row }
+  }
   if (command.id === 'doc.command.table-set-cell-text') range = { startRow: command.row, endRow: command.row, startColumn: command.column, endColumn: command.column }
   assertDocumentTableRange(grid, range)
   return { blockId: block.id, range: { ...range } }

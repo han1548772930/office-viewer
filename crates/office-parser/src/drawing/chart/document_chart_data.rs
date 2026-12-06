@@ -752,7 +752,7 @@ pub(crate) fn project_workbook(
     )
 }
 
-pub(super) fn formatted_document_chart_data(
+pub(crate) fn formatted_document_chart_data(
     root: &Node,
     workbook: &rxls::Workbook,
     payload: &ChartPayload,

@@ -993,6 +993,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const noteMoves: DocumentNoteMovementRevision[] = []
   if (noteMovement || oldState.noteMoves?.length) {
     const previousRefs = documentNoteReferenceRecords(before), currentRefs = documentNoteReferenceRecords(after)
+    let movingExisting = false
     const consume = (move: DocumentNoteMovementRevision) => {
       const reference = currentRefs.find(entry => entry.kind === move.noteKind && entry.note.id === move.noteId)
       if (!reference?.point || reference.linked) {
@@ -1020,13 +1021,13 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     }
     for (const move of oldState.noteMoves ?? []) {
       documentNoteMovementReference(before, move, previousRefs)
-      if (noteMovement?.noteKind === move.noteKind && noteMovement.noteId === move.noteId && (move.authorId ?? move.author) !== actor.userId) {
-        throw new Error('请先处理其他作者尚待接受的注释移动。')
+      if (noteMovement?.noteKind === move.noteKind && noteMovement.noteId === move.noteId) {
+        if ((move.authorId ?? move.author) !== actor.userId) throw new Error('请先处理其他作者尚待接受的注释移动。')
+        movingExisting = true
       }
       consume(move)
     }
-    if (tracking && noteMovement && !movedInsertion
-      && !noteMoves.some(move => move.noteKind === noteMovement.noteKind && move.noteId === noteMovement.noteId)) {
+    if (tracking && noteMovement && !movedInsertion && !movingExisting) {
       const reference = currentRefs.find(entry => entry.kind === noteMovement.noteKind && entry.note.id === noteMovement.noteId)!
       consume({ ...noteMovement, id: documentId('revision'), blockId: reference.block.id, referenceRunId: reference.run.id,
         author: actor.author || actor.userId, authorId: actor.userId, date })

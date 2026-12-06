@@ -99,8 +99,7 @@ fn element_target(path: &str) -> Result<SameDocument<'_>, String> {
         None
     } else {
         if head.contains(':')
-            || crate::xml_namespaces::validate_qname(quick_xml::name::QName(head.as_bytes()))
-                .is_err()
+            || crate::xml_namespaces::validate_qname(quick_xml::name::QName(head)).is_err()
         {
             return Err(malformed.into());
         }
@@ -338,11 +337,11 @@ pub(super) fn octets<'data>(
     Ok(bytes)
 }
 
-pub(super) struct NodeSet<'a> {
-    pub root: &'a Element,
-    pub node: &'a Element,
-    pub context: &'a CanonicalContext,
-    pub source_document: Option<&'a str>,
+pub(super) struct NodeSet<'xml, 'context> {
+    pub root: &'xml Element,
+    pub node: &'xml Element,
+    pub context: &'context CanonicalContext,
+    pub source_document: Option<&'xml str>,
     pub comments: bool,
 }
 
@@ -378,7 +377,7 @@ fn enclosing_signature<'a>(
 }
 
 pub(super) fn node_set(
-    input: NodeSet<'_>,
+    input: NodeSet<'_, '_>,
     mut transforms: &[Element],
     transform_owner: Option<(&Element, &Element)>,
     default_algorithm: &str,

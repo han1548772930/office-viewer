@@ -167,9 +167,13 @@ impl LinearProgram {
         let source_width = params.variables + 1;
         let scale_for = |row: &[f64]| {
             if params.automatic_scaling {
-                row.iter()
+                let largest = row
+                    .iter()
                     .fold(0.0_f64, |scale, value| scale.max(value.abs()))
-                    .max(f64::MIN_POSITIVE)
+                    .max(f64::MIN_POSITIVE);
+                // Use the leading binary exponent so scaling exact dependent
+                // rows does not introduce additional rounding into their ratios.
+                f64::from_bits(largest.to_bits() & 0x7ff0_0000_0000_0000)
             } else {
                 1.0
             }

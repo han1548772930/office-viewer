@@ -55,7 +55,13 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
   const minimumBody = new Map<number, number>()
   for (const line of [...result.lines, ...(result.auxiliaryContent ?? []).flatMap(content => content.lines)]) {
     if (line.repeatedHeader || !line.glyphs.some(glyph => glyph.note?.role === 'reference' && glyph.note.noteKind === 'footnote')) continue
-    minimumBody.set(line.page, Math.max(minimumBody.get(line.page) ?? 0, line.height))
+    const page = result.pages[line.page]
+    // A later continuous section already starts below the first section on
+    // this physical page. Its note must leave room for both the earlier section
+    // and the line that owns the reference.
+    const section = !line.host && page?.sections.find(section => section.fragment === line.sectionFragment)
+    const height = page && section && section.sectionId !== page.sectionId ? section.y - page.content.y + line.height : line.height
+    minimumBody.set(line.page, Math.max(minimumBody.get(line.page) ?? 0, height))
   }
   // A continuous section can retain an old wide physical page while its next
   // ordinary page uses narrower margins. Include that known continuation

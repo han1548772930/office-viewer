@@ -199,7 +199,7 @@ fn grant(connection: &Connection, access: &ExternalAccess) -> Result<()> {
         let count: u64 = connection.query_row(
             "SELECT count(*) FROM grants WHERE unit_id=?",
             [&access.unit_id],
-            |row| row.get(0),
+            |row| crate::sqlite_numbers::unsigned(row, 0),
         )?;
         if count >= 10_000 {
             return Err(ApiError::new(
@@ -295,7 +295,7 @@ impl Store {
         let count: u64 = transaction.query_row(
             "SELECT count(*) FROM external_access WHERE unit_id=?",
             [unit],
-            |row| row.get(0),
+            |row| crate::sqlite_numbers::unsigned(row, 0),
         )?;
         if count >= 10_000 {
             return Err(ApiError::new(

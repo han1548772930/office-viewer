@@ -787,8 +787,8 @@ mod tests {
 
     const SIGNATURE: &[u8] =
         br#"<SignatureValue xmlns="http://www.w3.org/2000/09/xmldsig#">YWJj</SignatureValue>"#;
-    const OPENSSL_QUERY: &[u8] = include_bytes!("../fixtures/office-signatures/request.tsq");
-    const OPENSSL_RESPONSE: &[u8] = include_bytes!("../fixtures/office-signatures/response.tsr");
+    const OPENSSL_QUERY: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/request.tsq");
+    const OPENSSL_RESPONSE: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/response.tsr");
     const NONCE: [u8; 16] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0xe3, 0xeb, 0x68, 0xe2, 0x1d, 0x5f, 0x41, 0x1a,
     ];
@@ -890,7 +890,7 @@ mod tests {
             "a CMS token with no candidate cannot select a signer"
         );
         let extra = opc_signature_certificate::parse_certificate(include_bytes!(
-            "../fixtures/office-signatures/tsa.der"
+            "../../tests/fixtures/office-signatures/tsa.der"
         ))
         .expect("attached certificate");
         assert!(

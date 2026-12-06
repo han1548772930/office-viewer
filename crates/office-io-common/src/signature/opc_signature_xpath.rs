@@ -435,7 +435,7 @@ fn function<'source>(expression: &'source str, name: &str) -> Option<&'source st
 }
 
 fn ncname(value: &str) -> bool {
-    !value.contains(':') && xml_namespaces::validate_qname(QName(value.as_bytes())).is_ok()
+    !value.contains(':') && xml_namespaces::validate_qname(QName(value)).is_ok()
 }
 
 fn trim(value: &str) -> &str {

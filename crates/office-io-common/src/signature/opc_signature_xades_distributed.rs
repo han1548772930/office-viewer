@@ -32,15 +32,20 @@ impl PropertyDocument<'_> {
     }
 
     pub(crate) fn resolves(self, path: &str, target: PropertyDocument<'_>) -> bool {
+        let same_document = match (self, target) {
+            (Self::Package(left), PropertyDocument::Package(right))
+            | (Self::External(left), PropertyDocument::External(right)) => left == right,
+            _ => false,
+        };
         if path.is_empty() {
-            return self == target;
+            return same_document;
         }
-        if self == target {
+        if same_document {
             return false;
         }
         match target {
-            Self::Package(part) => self.targets_package(path, part),
-            Self::External(uri) => path == uri,
+            PropertyDocument::Package(part) => self.targets_package(path, part),
+            PropertyDocument::External(uri) => path == uri,
         }
     }
 }

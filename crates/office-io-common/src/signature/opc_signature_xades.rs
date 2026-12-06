@@ -811,8 +811,8 @@ mod tests {
     #[test]
     fn xades_retains_offline_certificates_and_ocsp_evidence_for_the_target_signature() {
         let certificate =
-            BASE64_STANDARD.encode(include_bytes!("../fixtures/office-signatures/tsa.der"));
-        let response = include_bytes!("../fixtures/office-signatures/good.ocsp");
+            BASE64_STANDARD.encode(include_bytes!("../../tests/fixtures/office-signatures/tsa.der"));
+        let response = include_bytes!("../../tests/fixtures/office-signatures/good.ocsp");
         let ocsp = BASE64_STANDARD.encode(response);
         let xml = format!(
             r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="signed">
@@ -850,8 +850,8 @@ mod tests {
 
     #[test]
     fn xades_reference_timestamps_cover_the_prescribed_sequence_and_exact_values() {
-        let certificate = include_bytes!("../fixtures/office-signatures/tsa.der");
-        let ocsp = include_bytes!("../fixtures/office-signatures/good.ocsp");
+        let certificate = include_bytes!("../../tests/fixtures/office-signatures/tsa.der");
+        let ocsp = include_bytes!("../../tests/fixtures/office-signatures/good.ocsp");
         let certificate_digest =
             BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(certificate));
         let ocsp_digest = BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(ocsp));

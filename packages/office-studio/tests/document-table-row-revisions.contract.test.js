@@ -79,7 +79,7 @@ test('source refs for another cell or part cannot claim an inserted row', () => 
 for (const story of [false, true]) test(`table properties can be restored after later cell edits (story=${story})`, () => {
   const { model, native } = fixture(story)
   const block = blocksIn(model, story)[0], table = tableForBlock(block)
-  table.style.align = 'center'
+  table.style = { ...table.style, align: 'center' }
   const properties = { before: [{ name: 'w:jc', attributes: { 'w:val': 'right' }, children: [] }],
     after: [{ name: 'w:jc', attributes: { 'w:val': 'center' }, children: [] }] }
   block.metadata.source.details.nativeTableProperties.formatRevision = {

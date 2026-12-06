@@ -24,7 +24,7 @@ pub(super) fn take_source(
         .and_then(|metadata| metadata.as_object_mut()?.remove("nativeWorkbookRevisions"))
         .map(|value| {
             serde_json::from_value(value)
-                .map_err(|error| ExportError::invalid_snapshot(error.to_string()))
+                .map_err(|error| ExportError::invalid(error.to_string()))
         })
         .transpose()
 }
@@ -35,7 +35,7 @@ pub(super) fn sheet_ids(
 ) -> Result<Vec<u32>, ExportError> {
     let mut highest = source
         .highest_reserved_sheet_id()
-        .map_err(ExportError::invalid_snapshot)?;
+        .map_err(ExportError::invalid)?;
     let mut bindings: BTreeMap<_, _> = source
         .sheets
         .iter()
@@ -49,7 +49,7 @@ pub(super) fn sheet_ids(
                 return Ok(id);
             }
             highest = highest.checked_add(1).ok_or_else(|| {
-                ExportError::invalid_snapshot(
+                ExportError::invalid(
                     "XLSX revision history has exhausted native sheet IDs",
                 )
             })?;
@@ -118,9 +118,9 @@ pub(super) fn write(source: WorkbookRevisions, package: &mut Package) -> Result<
     }
     if let Some(strings) = source.shared_strings_xml {
         let root = office_io_common::conditional_format_xml::parse(&strings)
-            .map_err(ExportError::invalid_snapshot)?;
+            .map_err(ExportError::invalid)?;
         if !root.is_main("sst") {
-            return Err(ExportError::invalid_snapshot(
+            return Err(ExportError::invalid(
                 "Invalid XLSX revision shared strings",
             ));
         }

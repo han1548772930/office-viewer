@@ -38,7 +38,7 @@ impl Fixture {
                     CreateUnit {
                         protocol_version: PROTOCOL_VERSION,
                         unit_id: Some(id.into()),
-                        model: json!({"id":id,"kind":"document","blocks":[]}),
+                        model: json!({"id":id,"kind":"document","blocks":[],"page":{}}),
                     },
                 )
                 .expect("create document");
@@ -146,7 +146,7 @@ fn invitation_is_idempotent_document_scoped_and_survives_restart() {
                 CreateUnit {
                     protocol_version: 1,
                     unit_id: Some("escape".into()),
-                    model: json!({"id":"escape","kind":"document","blocks":[]})
+                    model: json!({"id":"escape","kind":"document","blocks":[],"page":{}})
                 }
             )
             .is_err()

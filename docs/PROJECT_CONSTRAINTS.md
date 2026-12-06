@@ -50,6 +50,8 @@
 
 表中 `src/…` 相对 `packages/office-studio`。模型、mutation 和计算内核不依赖 Vue、Pinia、DOM 或组件实例。组件不解析 Office、不写文件、不实现公式引擎；store 不集中全部业务。超过 400 行的 SFC 或混合多项职责的模块要评估按 feature 拆分，不创建空转导出层。
 
+Rust crate 的 `src/lib.rs` 维护公开入口。解析器按 `pipeline`、`document`、`spreadsheet` 和共享格式能力组织，写出器分 `docx`、`xlsx`、`pdf` 与共用封装。计算按文档、表格、图表和绘制职责放置，WASM bridge 分浏览器、内存和协议。第三方声明及 Unicode 数据许可证统一在 [third_party](../third_party) 随来源归档。
+
 - 解析 DTO、领域模型、布局数据和渲染结果分开。持久模型保存内容、结构、作者样式、公式、来源和资源身份；DOM/GPU/Worker/WASM 句柄、指针、lease、未提交输入和面板状态不进入快照。
 - Sheets 采用稀疏格与尺寸/隐藏原因索引；原始值、公式、计算缓存、显示文本分开。Docs 保留独立 story 和真实块结构，不以页面像素或 HTML 代替模型。
 - 配置、视图操作与作者内容分开；视图是否持久化逐字段声明。避免每帧全量克隆和 Proxy 直接 structuredClone。

@@ -71,9 +71,12 @@ test('native document chart refresh resolves workbook-qualified and dynamic name
 
 test('the chart Facade publishes one refresh and rejects a parser response for an old revision', async () => {
   const { chart, model, workbook } = refreshFixture()
-  let release, disposed = 0
+  let parsing = Promise.withResolvers(), disposed = 0
   const studio = new OfficeStudio({ document: model, parserFactory: () => ({
-    parse: () => new Promise(resolve => { release = () => resolve({ kind: 'workbook', model: workbook, fileName: 'Metrics.xlsx' }) }),
+    parse: (file, context) => new Promise(resolve => parsing.resolve(() => resolve({
+      kind: 'workbook', model: { ...workbook, id: context.unitId }, fileName: file.name, size: file.size,
+      format: 'xlsx', parserVersion: 'draft', capabilities: [], diagnostics: [], stats: {},
+    }))),
     dispose: () => { disposed++ },
   }) })
   studio.activateDocument(model.id)
@@ -84,15 +87,18 @@ test('the chart Facade publishes one refresh and rejects a parser response for a
   const file = { name: 'Metrics.xlsx', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }
   try {
     const result = native.refreshDataFromWorkbook(file)
-    release()
+    const publish = await parsing.promise
+    publish()
     assert.equal(await result, true)
     assert.equal(studio.editor.history.units[model.id].undo.length, 1)
     assert.equal(document.getModel().charts[0].data.records[0][1], 0.75)
     studio.undo('document', model.id)
+    parsing = Promise.withResolvers()
     const stale = native.refreshDataFromWorkbook(file)
+    const release = await parsing.promise
     studio.redo('document', model.id)
     release()
-    await assert.rejects(stale, /图表或文档版本已变化/)
+    await assert.rejects(stale, error => error.code === 'PARSE_STALE_RESULT')
     assert.equal(disposed, 2)
   } finally { studio.dispose() }
 })
@@ -155,17 +161,18 @@ test('a changed grid commits via one document transaction and follows edit permi
     const recalculated = recalculateWorkbookFormulas(workbook).workbook
     const edited = readDocumentChartGridWorkbook(chart, recalculated, workbook.activeSheetId, 'en-US')
     const pending = documentChartReplacementPatch(chart, edited)
-    const history = studio.editor.history.units[model.id]
-    assert.equal(history.undo.length, 0)
+    assert.equal(studio.editor.history.units[model.id]?.undo.length ?? 0, 0)
     assert.deepEqual(document.getModel().charts[0].data, chart.data)
     assert.equal(document.executeCommand({ id: 'doc.command.update-chart', chartId: chart.id, patch: pending }, selection).changed, true)
+    const history = studio.editor.history.units[model.id]
     assert.equal(history.undo.length, 1)
     assert.equal(document.getModel().charts[0].data.records[0][1], 1)
     document.undo()
     assert.deepEqual(document.getModel().charts[0].data, chart.data)
     document.redo()
     assert.deepEqual(document.getModel().charts[0].data.cells, edited.data.cells)
-    document.setPermissionRules([{ id: 'no-edit', scope: 'entity', targetId: chart.id, action: 'edit', effect: 'deny' }])
+    document.setPermissionRules([{ id: 'no-edit', scope: 'entity', targetId: chart.id, action: 'edit', effect: 'deny',
+      userIds: [document.getCurrentUserId()] }])
     const baseline = history.undo.length
     assert.throws(() => document.executeCommand({ id: 'doc.command.update-chart', chartId: chart.id, patch: { data: chart.data } }, selection))
     assert.equal(history.undo.length, baseline)

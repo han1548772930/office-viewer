@@ -1,7 +1,8 @@
-import type { DocumentModel } from '../../../domain/model'
+import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { collapsedSelection, documentId, orderedSelection, runText, runsForTarget, textTargets, type DocumentRun, type DocumentSelection } from '../model/document-model'
+import { collapsedSelection, documentId, findDocumentBlock, orderedSelection, runText, runsForTarget, tableForBlock, textTargets, type DocumentRun, type DocumentSelection } from '../model/document-model'
+import { documentTableGrid } from '../model/document-table-grid'
 import { documentParagraphRevisionGroups, documentParagraphRevisionLayout, documentSupportsParagraphRevisions, projectDocumentParagraphRevisions,
   refreshDocumentParagraphRevisionWordCount, type DocumentDeletedParagraphRevision, type DocumentParagraphRevision } from '../model/document-paragraph-revisions'
 import { documentRevisionInlineText, documentRevisionState, documentPendingRevisionCount, documentRevisionTargets, documentRevisionTargetBlock, markDocumentRevisionDecision, rebaseDocumentRevisionsForEdit,
@@ -181,7 +182,12 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     }
     add(change.id, change.rows[0]!, documentDeletedTableParagraphs(change.block))
     const grid = documentTableGrid(tableForBlock(change.block)!)
-    const text = Map.groupBy(change.changes ?? [], child => child.blockId)
+    const text = new Map<string, DocumentTrackedRevision[]>()
+    for (const child of change.changes ?? []) {
+      const group = text.get(child.blockId)
+      if (group) group.push(child)
+      else text.set(child.blockId, [child])
+    }
     const formats = new Map(change.paragraphFormats?.map(format => [format.blockId, format]))
     for (const [row, mark] of change.rows.entries()) {
       const paragraphs = documentArchivedTableParagraphs(documentTablePhysicalRowBlocks(grid, row))

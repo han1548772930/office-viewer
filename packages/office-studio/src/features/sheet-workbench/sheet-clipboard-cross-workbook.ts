@@ -149,9 +149,9 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   clearCellComments(sourceDraft, [location.range]); trimSheetClipboardRangeResources(sourceDraft, [location.range], true, true)
   const themes = planSheetRangeThemeCut(sheet.rangeThemeRules ?? [], targetSheet.rangeThemeRules ?? [], location.range, move.targetRange, false)
   const added = new Set(themes.targetRules.filter(rule => !targetSheet.rangeThemeRules?.some(original => original.id === rule.id)).map(rule => rule.id))
-  const dependencies = Object.fromEntries(themes.targetRules.filter(rule => added.has(rule.id) && source.rangeThemes?.[rule.themeName])
+  const themeDependencies = Object.fromEntries(themes.targetRules.filter(rule => added.has(rule.id) && source.rangeThemes?.[rule.themeName])
     .map(rule => [rule.themeName, source.rangeThemes![rule.themeName]!]))
-  const themeNames = importTableThemeDependencies(targetCandidate, dependencies, false)
+  const themeNames = importTableThemeDependencies(targetCandidate, themeDependencies, false)
   sourceDraft.rangeThemeRules = themes.sourceRules
   targetDraft.rangeThemeRules = themes.targetRules.map(rule => added.has(rule.id) ? { ...rule, themeName: themeNames.get(rule.themeName) ?? rule.themeName } : rule)
   const movedCharts = new Set(snapshot.workbookResources?.charts?.map(chart => chart.id)), movedSlicers = new Set(snapshot.workbookResources?.slicers?.map(slicer => slicer.id))

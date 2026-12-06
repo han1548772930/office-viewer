@@ -18,13 +18,14 @@ const SECOND_SIGNATURE: &str = "_xmlsignatures/other.xml";
 // covers the original SignedInfo, part, signature value and unsigned timestamp.
 // The renewal response additionally covers the exact bytes of the first property.
 const ARCHIVE_XML: &[u8] =
-    include_bytes!("../../../office-io-common/src/fixtures/office-signatures/archive-input.xml");
+    include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/archive-input.xml");
 pub(crate) const ARCHIVE_FIRST: &[u8] =
-    include_bytes!("../../../office-io-common/src/fixtures/office-signatures/archive-first.tsr");
-const ARCHIVE_RENEWAL: &[u8] =
-    include_bytes!("../../../office-io-common/src/fixtures/office-signatures/archive-renewal.tsr");
+    include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/archive-first.tsr");
+const ARCHIVE_RENEWAL: &[u8] = include_bytes!(
+    "../../../office-io-common/tests/fixtures/office-signatures/archive-renewal.tsr"
+);
 const ARCHIVE_TSA: &[u8] =
-    include_bytes!("../../../office-io-common/src/fixtures/office-signatures/archive-tsa.der");
+    include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/archive-tsa.der");
 
 pub(crate) fn archive_input() -> Vec<u8> {
     let types = format!(
@@ -208,13 +209,13 @@ fn archive_rejects_a_different_target_nonce_imprint_or_rejected_tsa_status() {
 #[test]
 fn external_validation_values_are_available_after_reopen_and_bound_by_the_archive() {
     const CRL: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/revoked.der");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/revoked.der");
     const OCSP: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/good.ocsp");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/good.ocsp");
     const ISSUER: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/root.der");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/root.der");
     const RESPONSE: &[u8] = include_bytes!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-evidence.tsr"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-evidence.tsr"
     );
     let original = archive_input();
     let open =
@@ -295,18 +296,19 @@ fn external_validation_values_are_available_after_reopen_and_bound_by_the_archiv
 #[test]
 fn distributed_archive_verifies_and_renews_without_modifying_the_detached_part() {
     const XML: &[u8] = include_bytes!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-distributed.xml"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-distributed.xml"
     );
     const VALUES: &[u8] = include_bytes!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-distributed-properties.xml"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-distributed-properties.xml"
     );
     const RESPONSE: &[u8] = include_bytes!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-distributed-renewal.tsr"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-distributed-renewal.tsr"
     );
     const DETACHED_PART: &str = "_xmlsignatures/validation.xml";
     let open =
         |bytes| SignaturePackage::read(bytes, 4_000_000, 1_000_000).expect("fixture package");
-    let mut package = open(&archive_input());
+    let source = archive_input();
+    let mut package = open(&source);
     package.parts.insert(ARCHIVE_PART.into(), XML.to_vec());
     package.parts.insert(DETACHED_PART.into(), VALUES.to_vec());
     let original = package.finish().expect("zip with signed validation part");
@@ -449,13 +451,14 @@ fn distributed_archive_verifies_and_renews_without_modifying_the_detached_part()
 
 #[test]
 fn v122_archive_recreates_explicit_includes_and_authenticates_detached_signed_properties() {
-    const FIXTURE: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/archive-v122.xml");
+    const FIXTURE: &[u8] = include_bytes!(
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-v122.xml"
+    );
     const VALIDATION: &[u8] = include_bytes!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-v122-properties.xml"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-v122-properties.xml"
     );
     const SIGNED: &[u8] = include_bytes!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-v122-signed.xml"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-v122-signed.xml"
     );
     const VALIDATION_PART: &str = "_xmlsignatures/legacy.xml";
     const SIGNED_PART: &str = "_xmlsignatures/signed.xml";
@@ -576,9 +579,9 @@ fn v122_archive_recreates_explicit_includes_and_authenticates_detached_signed_pr
 fn detached_xades_signed_properties_require_the_explicit_file_and_correct_signature_target() {
     const URI: &str = "https://files.example.invalid/signed-properties.xml";
     const SIGNATURE: &str =
-        include_str!("../../../office-io-common/src/fixtures/office-signatures/archive-v122.xml");
+        include_str!("../../../office-io-common/tests/fixtures/office-signatures/archive-v122.xml");
     const PROPERTIES: &str = include_str!(
-        "../../../office-io-common/src/fixtures/office-signatures/archive-v122-signed.xml"
+        "../../../office-io-common/tests/fixtures/office-signatures/archive-v122-signed.xml"
     );
     let source = SIGNATURE
         .replace(
@@ -761,9 +764,9 @@ fn selected_removal_cannot_remove_an_unrelated_part_or_exceed_output_budget() {
 #[test]
 fn timestamp_response_reopens_with_authenticated_xades_properties() {
     const CERTIFICATE: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/tsa.der");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/tsa.der");
     const RESPONSE: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/response.tsr");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/response.tsr");
     const NONCE: [u8; 16] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0xe3, 0xeb, 0x68, 0xe2, 0x1d, 0x5f, 0x41, 0x1a,
     ];

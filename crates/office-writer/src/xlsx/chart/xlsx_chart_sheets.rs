@@ -287,7 +287,7 @@ pub(super) fn chartsheet_xml(
             &sheet.id,
             true,
         )
-        .map_err(ExportError::invalid_snapshot)?,
+        .map_err(ExportError::invalid)?,
     );
     views.replace_children(|node| node.is_main("sheetView"), window_views);
     let protection = retained_node(sheet, "nativeProtection", "sheetProtection")?

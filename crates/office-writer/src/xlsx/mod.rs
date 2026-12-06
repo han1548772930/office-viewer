@@ -1416,7 +1416,7 @@ fn worksheet_xml(
     for view in office_io_common::workbook_views::secondary_sheet_views(
         windows, views_xml, &sheet.id, false,
     )
-    .map_err(ExportError::invalid_snapshot)?
+    .map_err(ExportError::invalid)?
     {
         out.push_str(&view.render());
     }
@@ -2567,7 +2567,7 @@ fn read_workbook_views(
         .and_then(|metadata| metadata.get("nativeWorkbookViews"))
         .map(|value| {
             serde_json::from_value(value.clone())
-                .map_err(|error| ExportError::invalid_snapshot(error.to_string()))
+                .map_err(|error| ExportError::invalid(error.to_string()))
         })
         .transpose()
 }
@@ -2614,7 +2614,7 @@ fn workbook_xml(workbook: &WorkbookInput, native_sheet_ids: &[u32]) -> Result<St
         out.push_str(
             &views
                 .to_xml(&sheets, active_index)
-                .map_err(ExportError::invalid_snapshot)?,
+                .map_err(ExportError::invalid)?,
         );
     } else {
         out.push_str(&format!("<bookViews><workbookView xWindow=\"0\" yWindow=\"0\" windowWidth=\"24000\" windowHeight=\"12000\" activeTab=\"{}\"/></bookViews>", active_index));
@@ -2948,7 +2948,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let native_sheet_ids = native_revisions.as_ref()
         .map(|source| revisions::sheet_ids(source, &workbook)).transpose()?.unwrap_or_default();
     if let Some(source) = &mut native_revisions {
-        source.apply_review_decisions(&native_sheet_ids).map_err(ExportError::invalid_snapshot)?;
+        source.apply_review_decisions(&native_sheet_ids).map_err(ExportError::invalid)?;
     }
     let sheet_ids = workbook
         .sheets
@@ -3169,7 +3169,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let workbook_views = read_workbook_views(&workbook)?;
     let window_sources = workbook_views
         .as_ref()
-        .map(|views| views.sheet_windows().map_err(ExportError::invalid_snapshot))
+        .map(|views| views.sheet_windows().map_err(ExportError::invalid))
         .transpose()?
         .unwrap_or_default();
     for (index, sheet) in workbook.sheets.iter().enumerate() {
@@ -3494,7 +3494,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     )?;
     let styles = table_theme::append_catalog(&workbook, sparkline::append_indexed_colors(styles, palette)?)?;
     let styles = if let Some(source) = &mut native_revisions {
-        source.project_resources(styles).map_err(ExportError::invalid_snapshot)?
+        source.project_resources(styles).map_err(ExportError::invalid)?
     } else {
         styles
     };

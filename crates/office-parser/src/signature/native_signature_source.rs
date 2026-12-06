@@ -66,7 +66,10 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Option<NativeSignatureInfo>, S
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_owned();
+        let name = entry
+            .name()
+            .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?
+            .into_owned();
         opc_signature_parts::validate_part_name(&name)?;
         if parts.insert(name, Vec::new()).is_some() {
             return Err("SIGNATURE_INVALID_PACKAGE: duplicate package part".into());

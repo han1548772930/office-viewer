@@ -486,10 +486,10 @@ mod tests {
     use der::asn1::OctetStringRef;
     use der::{Decode, Encode};
 
-    const GOOD: &[u8] = include_bytes!("../fixtures/office-signatures/good.ocsp");
-    const REVOKED: &[u8] = include_bytes!("../fixtures/office-signatures/revoked.ocsp");
-    const ISSUER: &[u8] = include_bytes!("../fixtures/office-signatures/root.der");
-    const CHILD: &[u8] = include_bytes!("../fixtures/office-signatures/tsa.der");
+    const GOOD: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/good.ocsp");
+    const REVOKED: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/revoked.ocsp");
+    const ISSUER: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/root.der");
+    const CHILD: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/tsa.der");
 
     #[test]
     fn request_uses_the_validated_certificate_identity_and_one_encoded_nonce() {

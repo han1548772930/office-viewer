@@ -89,7 +89,7 @@ impl Store {
         let newest: u64 = connection.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM chat_messages WHERE unit_id=?",
             [unit],
-            |row| row.get(0),
+            |row| crate::sqlite_numbers::unsigned(row, 0),
         )?;
         let cursor = after.unwrap_or_else(|| newest.saturating_sub(limit));
         if cursor > newest {
@@ -100,9 +100,10 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT data FROM chat_messages WHERE unit_id=? AND sequence>? ORDER BY sequence LIMIT ?",
         )?;
-        let rows = statement.query_map(params![unit, cursor, limit + 1], |row| {
-            row.get::<_, String>(0)
-        })?;
+        let rows = statement.query_map(
+            params![unit, super::revision(cursor)?, super::revision(limit + 1)?],
+            |row| row.get::<_, String>(0),
+        )?;
         let mut messages = Vec::new();
         for row in rows {
             messages.push(serde_json::from_str::<ChatMessage>(&row?)?);
@@ -143,7 +144,7 @@ impl Store {
         let mut sequence: u64 = transaction.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM chat_messages WHERE unit_id=?",
             [unit],
-            |row| row.get(0),
+            |row| crate::sqlite_numbers::unsigned(row, 0),
         )?;
         if sequence + parts.len() as u64 > MAX_MESSAGES {
             return Err(ApiError::new(
@@ -172,7 +173,11 @@ impl Store {
             };
             transaction.execute(
                 "INSERT INTO chat_messages(unit_id,sequence,data) VALUES(?,?,?)",
-                params![unit, sequence, serde_json::to_string(&message)?],
+                params![
+                    unit,
+                    super::revision(sequence)?,
+                    serde_json::to_string(&message)?
+                ],
             )?;
             messages.push(message);
         }

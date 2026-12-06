@@ -41,7 +41,7 @@ fn historical_signature_pair_requires_manage_even_for_retried_restoration() {
     store
         .create_identity("editor", "Editor")
         .expect("create editor");
-    let source = json!({"id":"signed","kind":"document","blocks":[{"id":"p","type":"paragraph","runs":[{"text":"original"}]}],
+    let source = json!({"id":"signed","kind":"document","page":{},"blocks":[{"id":"p","type":"paragraph","runs":[{"text":"original"}]}],
         "nativeSignature":{"partNames":["_xmlsignatures/sig1.xml"],"graphErrors":[],"packageBase64":"AQID"}});
     store
         .create_unit(

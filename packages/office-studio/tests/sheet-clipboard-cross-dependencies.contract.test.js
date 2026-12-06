@@ -7,6 +7,7 @@ import { iterateCrossWorkbookCutPlan } from '../src/features/sheet-workbench/she
 import { crossCutDependencyScopes } from '../src/features/sheet-workbench/sheet-clipboard-cross-dependencies.ts'
 import { assertSheetClipboardWorkbookChangesEditable } from '../src/features/sheet-workbench/sheet-clipboard-permissions.ts'
 import { drainSheetRangePlan } from '../src/features/sheet-workbench/sheet-range-execution.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { getPivotSourceAvailability } from '../src/features/pivot/services/pivot-source-lifecycle.ts'
 import { pivotChartEngineWorkbook } from './fixtures/pivot-chart-engine-fixture.js'
@@ -311,7 +312,7 @@ for (const kind of ['fixed', 'dynamic']) test('portable chart data retains a ' +
 test('a hidden fixed-array anchor cannot disclose its formula through copied visible children', () => {
   const f = arrayBacking('fixed')
   f.data.nativeProtection = { version: 1, flags: { sheet: true } }
-  f.data.cells['1:1'].style.protection = { hidden: true, locked: true }
+  setSheetCellStyleProperties(f.data.cells['1:1'], { protection: { hidden: true, locked: true } })
   const snapshot = portable(copy(f.source, f.location)), encoded = serializePortableSheetClipboard(snapshot)
   assert.doesNotMatch(encoded, /10;20;30/)
   paste(f.target, f.destination, snapshot)
@@ -377,7 +378,9 @@ test('ordinary copy converts date serials and leaves time-only values and author
   const f = fixture()
   f.target.date1904 = true
   const dated = createCell(0, 0, 44600.25), time = createCell(0, 1, .25), text = createCell(0, 2, '44600')
-  dated.style.numberFormat = 'yyyy-mm-dd hh:mm'; time.style.numberFormat = 'hh:mm'; text.style.numberFormat = 'yyyy-mm-dd'
+  setSheetCellStyleProperties(dated, { numberFormat: 'yyyy-mm-dd hh:mm' })
+  setSheetCellStyleProperties(time, { numberFormat: 'hh:mm' })
+  setSheetCellStyleProperties(text, { numberFormat: 'yyyy-mm-dd' })
   f.host.cells = { '0:0': dated, '0:1': time, '0:2': text }
   f.location.range = range(0, 0, 0, 2)
   paste(f.target, f.destination, portable(copy(f.source, f.location)), 'values')

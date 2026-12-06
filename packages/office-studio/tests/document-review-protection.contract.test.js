@@ -4,6 +4,7 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, runText } from '../src/features/document/model/document-model.ts'
+import { setDocumentNoteBodyMarkers } from '../src/features/document/model/document-note-body-marker.ts'
 import { prepareDocumentRevisionCandidate, reconcileDocumentRevisionsAfterEdit, transferDocumentRevisionTextEdits } from '../src/features/document/model/document-revisions.ts'
 import { insertDocumentNote } from '../src/features/document/notes/document-note-editing.ts'
 import { documentModelForStoredBlockHost, applyDocumentBlockHostModel } from '../src/features/document/services/document-block-host.ts'
@@ -106,7 +107,12 @@ test('review-only tracks note-body symbol removal and text while rejecting sourc
   const block = model.footnotes.n.content.blocks[0], word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const marker = { id: 'symbol', offset: 1, noteReferenceCount: 0, source: { version: 1, sourceXml: `<w:footnoteRef xmlns:w="${word}"/>`,
     sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: { w: word } } } }
-  block.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [marker] }
+  const writeSymbol = draft => {
+    const scoped = documentModelForStoredBlockHost(draft, host)
+    setDocumentNoteBodyMarkers(scoped.blocks[0], { version: 1, kind: 'footnote', markers: [cloneModel(marker)] })
+    applyDocumentBlockHostModel(draft, host, scoped, { stored: true })
+  }
+  writeSymbol(model)
   const remove = draft => {
     const scoped = documentModelForStoredBlockHost(draft, host), point = { blockId: block.id, offset: 1 }
     replaceSelectionText(scoped, { anchor: point, focus: point }, '', undefined, { sourceBodyMarkerCounts: { start: 0, end: 1 } })
@@ -126,7 +132,7 @@ test('review-only tracks note-body symbol removal and text while rejecting sourc
     draft => { draft.footnotes.n.content.blocks[0].runs[0].bold = true },
     draft => { draft.footnotes.n.text = 'forged cache' },
   ]) assert.throws(() => commit(model, draft => { remove(draft); malicious(draft) }), /仅允许记录修订/)
-  const inserted = commit(deleted, draft => { draft.footnotes.n.content.blocks[0].metadata.officeNoteBodyMarkers.markers.push(cloneModel(marker)) }).candidate
+  const inserted = commit(deleted, writeSymbol).candidate
   assert.throws(() => commit(inserted, remove, { ...editor, userId: 'other' }), /仅允许记录修订/)
   for (const decision of ['accept', 'reject']) assert.throws(() => resolveDocumentRevisions(deleted, decision, { all: true }, editor), /仅允许记录修订/)
 })

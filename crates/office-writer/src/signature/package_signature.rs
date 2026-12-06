@@ -57,7 +57,10 @@ impl SignaturePackage {
             if entry.is_dir() {
                 continue;
             }
-            let name = entry.name().to_string();
+            let name = entry
+                .name()
+                .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?
+                .into_owned();
             opc_signature_parts::validate_part_name(&name)?;
             if parts.contains_key(&name) {
                 return Err(format!(

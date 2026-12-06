@@ -52,8 +52,7 @@ test('a chart preparation uses its supplied compute owner and retains the docume
     submit: (_task, context) => { inputs.push(context); return { promise: Promise.reject(failure) } }, dispose: () => { disposed++ } }
   const options = [], computer = new DocumentChartSettingsComputer(64 * 1024 * 1024, config => { options.push(config); return client })
   const controller = new AbortController()
-  // Force the actual large-data projection path without changing chart meaning.
-  chart.data.records = Array.from({ length: 100_001 }, (_, index) => [`Region ${index}`, index])
+  chart.type = 'histogram'
   try {
     await assert.rejects(computer.prepare(chart, controller.signal, () => {}, model.id), error => error === failure)
     assert.equal(options.length, 1); assert.equal(options[0].maxPendingTasks, 2)

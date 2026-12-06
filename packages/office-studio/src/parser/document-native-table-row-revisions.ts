@@ -127,7 +127,8 @@ export function importedDocumentTableRows(model: DocumentModel, revisions: reado
     const table = owner && tableForBlock(owner.block)
     if (!owner || !table) continue
     const details = record(record(owner.block.metadata.source).details), nativeTable = record(details.nativeTableProperties)
-    const common = { id, tableId: owner.block.id, author: string(revision.author) ?? '', date: string(revision.date) }
+    const date = string(revision.date)
+    const common = { id, tableId: owner.block.id, author: string(revision.author) ?? '', ...(date === undefined ? {} : { date }) }
     let change: DocumentTableRowRevision, sourceRow: number, cellTexts: unknown[] | undefined, cellRevisions: unknown[] | undefined,
       cellFormats: unknown[] | undefined, structureXml: string | undefined
     if (kind === 'insertion') {

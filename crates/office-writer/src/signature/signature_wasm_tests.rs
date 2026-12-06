@@ -250,7 +250,7 @@ async fn archive_owner_consumes_the_package_and_counts_tsp_copies() {
 #[wasm_bindgen_test(async)]
 async fn revocation_evidence_survives_owner_release_and_counts_ingress() {
     const CRL: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/revoked.der");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/revoked.der");
     let mut control = context();
     control.budget.max_working_bytes = 2_000_000;
     let input = Uint8Array::from(CRL);
@@ -295,7 +295,7 @@ async fn revocation_evidence_survives_owner_release_and_counts_ingress() {
 #[wasm_bindgen_test(async)]
 async fn ocsp_response_owner_returns_independent_material_and_bound_context() {
     const OCSP: &[u8] =
-        include_bytes!("../../../office-io-common/src/fixtures/office-signatures/good.ocsp");
+        include_bytes!("../../../office-io-common/tests/fixtures/office-signatures/good.ocsp");
     let mut control = context();
     control.budget.max_working_bytes = 2_000_000;
     control.budget.max_output_bytes = 32_768;
