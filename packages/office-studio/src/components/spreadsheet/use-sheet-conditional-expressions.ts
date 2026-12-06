@@ -11,6 +11,7 @@ import { ComputeError } from '../../compute/errors.ts'
 import { yieldFormulaHost } from '../../compute/formula-workbook-codec.ts'
 
 interface Context {
+  workerFactory?: () => import('../../compute/client.ts').ComputeWorkerPort
   workbook(): SparklineWorkbookContext; sheet(): ExcelSheetView; geometry(): SpreadsheetGeometry; viewport(): GridViewport
   documentId(): string; modelRevision(): number; historyGeneration(): number | undefined; permissionGeneration(): number | undefined
   userId(): string; region(): string; assertCurrent(): void; canViewCell(row: number, column: number): boolean
@@ -74,6 +75,7 @@ export function useSheetConditionalExpressions(context: Context) {
         await yieldFormulaHost(); check()
         const workbook = await formulaWorkbook(scope, id, check); check()
         source.value = new ConditionalFormatExpressions(workbook, sheet.id, rules, { documentId: id, modelRevision: revision,
+          workerFactory: context.workerFactory,
           signal: task.signal, assertCurrent: check, userId: user, region, customFunctions: scope.customFunctions, canViewCell: context.canViewCell })
       } catch (reason) { if (token === generation && !task.signal.aborted) fail(reason) }
     })()

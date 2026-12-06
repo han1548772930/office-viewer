@@ -6,6 +6,7 @@ const librarySource = fileURLToPath(new URL('../../packages/office-studio/src/in
 const libraryStyles = fileURLToPath(new URL('../../packages/office-studio/src/style.css', import.meta.url))
 
 export default defineConfig({
+  worker: { format: 'es' },
   plugins: [vue()],
   publicDir: fileURLToPath(new URL('../../public', import.meta.url)),
   resolve: {

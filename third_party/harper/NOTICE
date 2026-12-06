@@ -1,0 +1,18 @@
+Harper grammar engine integration
+Upstream: https://github.com/Automattic/harper/tree/v3.0.0
+Dependency: harper-core = 3.0.0 (Apache-2.0), default features disabled.
+The upstream crate is consumed without modification. Its dependency declarations and
+transitive license metadata remain in Cargo metadata/lockfiles; the lockfile is resolved
+by normal Cargo tooling during the project unified verification stage.
+
+Office adaptation: crates/office-compute/src/document_grammar*.rs and the Docs proofing
+Worker. The adapter selects the upstream curated rules, disables duplicate spelling,
+converts Unicode-scalar spans to original UTF-16 offsets, preserves stable rule IDs,
+normalizes insertion/removal suggestions, bounds inputs/outputs, and reports real
+JS/WASM copies. Harper's synchronous rules require Worker termination to cancel.
+This integrates English grammar/style checks; it does not implement multilingual
+LanguageTool compatibility. No ONLYOFFICE or Univer grammar engine code was copied.
+
+User-visible behavior reference:
+https://helpcenter.onlyoffice.com/docs/userguides/plugins/languagetool
+https://api.onlyoffice.com/docs/plugins/samples/language-tool

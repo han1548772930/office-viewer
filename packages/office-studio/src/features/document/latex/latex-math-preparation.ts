@@ -24,7 +24,7 @@ export class DocumentMathPreparation {
   private readonly activeKeys = new Set<string>()
 
   private readonly maximumBytes: number;
-  constructor(maximumBytes = DOCUMENT_MATH_CACHE_BYTES) {
+  constructor(maximumBytes = DOCUMENT_MATH_CACHE_BYTES, private readonly workerFactory?: () => Worker) {
     this.maximumBytes = maximumBytes;
     }
 
@@ -115,7 +115,7 @@ export class DocumentMathPreparation {
   }
   private submit(items: DocumentMathRequestItem[], options: DocumentMathPreparationOptions): Promise<DocumentMathWorkerReply> {
     this.active?.cancel()
-    if (!this.worker) this.worker = new Worker(new URL('./latex-math.worker.ts', import.meta.url), { type: 'module', name: 'office-document-math' })
+    if (!this.worker) this.worker = this.workerFactory?.() ?? new Worker(new URL('./latex-math.worker.ts', import.meta.url), { type: 'module', name: 'office-document-math' })
     const worker = this.worker, requestId = `document-math:${++this.request}`, request: DocumentMathWorkerRequest = {
       protocolVersion: 2, requestId, unitId: options.documentId, baseRevision: options.modelRevision, kind: 'documentMath', items, maximumBytes: 16 * 1024 * 1024 }
     return new Promise((resolve, reject) => {

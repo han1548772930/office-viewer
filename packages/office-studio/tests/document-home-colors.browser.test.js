@@ -192,7 +192,7 @@ beforeEach(async () => {
   page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
-  await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
 }, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 

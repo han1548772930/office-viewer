@@ -1,4 +1,6 @@
-use super::{LinearProgram, LinearProgramParams, LinearProgramStatus};
+use super::{
+    LinearProgram, LinearProgramParams, LinearProgramStatus, resolved_elimination, resolved_product,
+};
 
 fn solve(params: LinearProgramParams, matrix: Vec<f64>, chunk: u32) -> LinearProgram {
     let mut owner =
@@ -107,8 +109,43 @@ fn scaling_cannot_silently_drop_subnormal_coefficients_or_rhs() {
     let mut params = LinearProgramParams::new(1, 0);
     params.precision = 0.0;
     assert!(
-        params.memory().is_err(),
-        "precision must be strictly positive"
+        params.memory().is_ok(),
+        "ONLYOFFICE permits zero constraint tolerance; it does not waive numeric resolution checks"
+    );
+}
+
+#[test]
+fn elimination_retains_a_residual_hidden_by_double_rounding() {
+    // (1+2^-27)*(1-2^-27) rounds to 1 with ordinary multiplication,
+    // but 1 minus the exact product is 2^-54, not an exact zero coefficient.
+    let delta = 2_f64.powi(-27);
+    let result = resolved_elimination(1.0, 1.0 + delta, 1.0 - delta);
+    assert_eq!(
+        result,
+        Some(2_f64.powi(-54)),
+        "fused elimination must preserve the real residual"
+    );
+    assert_eq!(
+        resolved_elimination(2.0, 4.0, 0.5),
+        Some(0.0),
+        "exact dependent rows may cancel"
+    );
+}
+
+#[test]
+fn underflow_and_absorbed_pivot_corrections_are_not_zero_certificates() {
+    assert!(
+        resolved_product(1e-300, 1e-300).is_none(),
+        "nonzero products cannot silently underflow to zero"
+    );
+    assert!(
+        resolved_elimination(1e20, 1.0, 1.0).is_none(),
+        "a correction absorbed by a large coefficient is unresolved"
+    );
+    assert_eq!(
+        resolved_product(0.0, 1e-300),
+        Some(0.0),
+        "authored exact zeros remain valid"
     );
 }
 #[test]

@@ -200,11 +200,12 @@ export class OfficeConversionService {
       return (await this.studio.createDocumentAsync(snapshot, true, { signal: task.signal, current: () => { task.current(); return true } })).id!
     })
   }
-  private async exportModel(model: WorkbookModel | DocumentModel, format: 'xlsx' | 'csv' | 'tsv' | 'docx' | 'pdf', sheetId: string | undefined,
+  private async exportModel(model: WorkbookModel | DocumentModel, format: 'xlsx' | 'xlsb' | 'csv' | 'tsv' | 'docx' | 'pdf', sheetId: string | undefined,
     options: IExchangeOleExportOption, task: ConversionTask, current: () => boolean): Promise<File> {
     if (options.oleAttachmentSource !== undefined && !['original', 'online'].includes(options.oleAttachmentSource)) throw new TypeError('嵌入附件导出来源无效。')
     task.current(); this.assertOutput(model)
-    const author = model.kind === 'workbook' ? this.studio.applyInstanceSheetWatermark(cloneModel(model)) : cloneModel(model)
+    const author = model.kind === 'workbook' && model.nativeSignature?.format !== format
+      ? this.studio.applyInstanceSheetWatermark(cloneModel(model)) : cloneModel(model)
     if (sheetId !== undefined) {
       if (author.kind !== 'workbook' || !author.sheets.some(sheet => sheet.id === sheetId)) throw new OfficeConversionError('SHEET_NOT_FOUND', '导出工作表不存在。')
       author.activeSheetId = sheetId
@@ -225,6 +226,7 @@ export class OfficeConversionService {
       || this.studio.regionalSettings.region.value !== region) throw new OfficeConversionError('CONVERSION_STALE', '导出来源版本已变化。')
     const name = (author.name.replace(/\.[^.]+$/, '') || (author.kind === 'workbook' ? '工作簿' : '文档')) + '.' + format
     const type = format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : format === 'xlsb' ? 'application/vnd.ms-excel.sheet.binary.macroEnabled.12'
       : format === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : format === 'pdf' ? 'application/pdf'
         : format === 'csv' ? 'text/csv;charset=utf-8' : 'text/tab-separated-values;charset=utf-8'
     // File/Blob takes one immutable browser snapshot of the writer-owned bytes.
@@ -250,11 +252,11 @@ export class OfficeConversionService {
     throw new OfficeConversionError('CONVERSION_STALE', '导出依赖在确认协作版本期间持续变化。')
   }
   async exportSheetByUnitId(unitId: string, format: ExchangeFormat = 'xlsx', sheetId?: string, options: IExchangeOleExportOption = {}): Promise<File> {
-    if (!['xlsx', 'csv', 'tsv', 'pdf'].includes(format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '工作簿导出格式无效。')
+    if (!['xlsx', 'xlsb', 'csv', 'tsv', 'pdf'].includes(format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '工作簿导出格式无效。')
     return this.run(options, async task => {
       const capture = await this.confirmedCapture(unitId, task, options.oleAttachmentSource ?? 'original')
       if (capture.model.kind !== 'workbook') throw new OfficeConversionError('EXPORT_KIND_MISMATCH', '文档不是工作簿。')
-      return this.exportModel(capture.model, format as 'xlsx' | 'csv' | 'tsv' | 'pdf', sheetId, options, task, () => { capture.assertAllowed(); return capture.isCurrent() })
+      return this.exportModel(capture.model, format as 'xlsx' | 'xlsb' | 'csv' | 'tsv' | 'pdf', sheetId, options, task, () => { capture.assertAllowed(); return capture.isCurrent() })
     }, unitId)
   }
   async exportDocByUnitId(unitId: string, options: IExchangeOleExportOption = {}): Promise<File> {
@@ -266,17 +268,17 @@ export class OfficeConversionService {
     }, unitId)
   }
   async exportSheetBySnapshot(input: WorkbookInput, format: ExchangeFormat = 'xlsx', sheetId?: string, options: IExchangeOleExportOption = {}): Promise<File> {
-    if (!['xlsx', 'csv', 'tsv', 'pdf'].includes(format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '工作簿导出格式无效。')
+    if (!['xlsx', 'xlsb', 'csv', 'tsv', 'pdf'].includes(format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '工作簿导出格式无效。')
     return this.run(options, async task => {
       const prepared = await prepareWorkbookSheetImageInput({ ...input }, { signal: task.signal, current: () => { task.current(); return true } })
       task.current(); const model = workbookFromInput(prepared)
-      return this.exportModel(model, format as 'xlsx' | 'csv' | 'tsv' | 'pdf', sheetId, options, task, () => !this.studio.isDisposed)
+      return this.exportModel(model, format as 'xlsx' | 'xlsb' | 'csv' | 'tsv' | 'pdf', sheetId, options, task, () => !this.studio.isDisposed)
     })
   }
   async exportDocBySnapshot(input: DocumentInput, options: IExchangeOleExportOption = {}): Promise<File> {
     if (options.format !== undefined && !['docx', 'pdf'].includes(options.format)) throw new OfficeConversionError('EXPORT_FORMAT_UNSUPPORTED', '文档导出格式无效。')
     return this.run(options, async task => {
-      const prepared = await prepareDocumentSnapshotInput(input, { signal: task.signal, current: () => { task.current(); return true } })
+      const prepared = await prepareDocumentSnapshotInput(input, { owner: task, workerFactory: () => this.studio.createAuxiliaryWorker('documentSnapshot', input.id), signal: task.signal, current: () => { task.current(); return true } })
       task.current(); return this.exportModel(documentFromInput(prepared), options.format === 'pdf' ? 'pdf' : 'docx', undefined, options, task, () => !this.studio.isDisposed)
     })
   }
@@ -297,7 +299,7 @@ export class OfficeConversionService {
   }
   async transformDocumentDataToSnapshotJson(input: DocumentInput): Promise<ISnapshotBlockJson> {
     return this.run({}, async task => {
-      const prepared = await prepareDocumentSnapshotInput(input, { signal: task.signal, current: () => { task.current(); return true } })
+      const prepared = await prepareDocumentSnapshotInput(input, { owner: task, workerFactory: () => this.studio.createAuxiliaryWorker('documentSnapshot', input.id), signal: task.signal, current: () => { task.current(); return true } })
       task.current()
       const model = documentFromInput(prepared), portable = await prepareOfficeOleModel(model, 'json',
         this.studio.oleOptions.attachmentIo ?? officeOleServerIo(this.studio, model.id!), undefined, task.signal)
@@ -306,7 +308,7 @@ export class OfficeConversionService {
   }
   async transformSnapshotJsonToDocumentData(input: ISnapshotBlockJsonResponse): Promise<UniverDocumentData> {
     return this.run({}, async task => {
-      const data = snapshotJsonToDocumentData(input), prepared = await prepareDocumentSnapshotInput(data, { signal: task.signal, current: () => { task.current(); return true } })
+      const data = snapshotJsonToDocumentData(input), prepared = await prepareDocumentSnapshotInput(data, { owner: task, workerFactory: () => this.studio.createAuxiliaryWorker('documentSnapshot', data.id), signal: task.signal, current: () => { task.current(); return true } })
       task.current(); documentFromInput(prepared); return prepared as UniverDocumentData
     })
   }

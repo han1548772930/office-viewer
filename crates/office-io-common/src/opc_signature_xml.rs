@@ -34,10 +34,22 @@ pub enum Canonicalization {
 impl Canonicalization {
     pub fn from_algorithm(algorithm: &str) -> Result<Self, String> {
         match algorithm {
-            C14N => Ok(Self::Inclusive { version_11: false, comments: false }),
-            C14N_COMMENTS => Ok(Self::Inclusive { version_11: false, comments: true }),
-            C14N_11 => Ok(Self::Inclusive { version_11: true, comments: false }),
-            C14N_11_COMMENTS => Ok(Self::Inclusive { version_11: true, comments: true }),
+            C14N => Ok(Self::Inclusive {
+                version_11: false,
+                comments: false,
+            }),
+            C14N_COMMENTS => Ok(Self::Inclusive {
+                version_11: false,
+                comments: true,
+            }),
+            C14N_11 => Ok(Self::Inclusive {
+                version_11: true,
+                comments: false,
+            }),
+            C14N_11_COMMENTS => Ok(Self::Inclusive {
+                version_11: true,
+                comments: true,
+            }),
             EXCLUSIVE_C14N => Ok(Self::Exclusive { comments: false }),
             EXCLUSIVE_C14N_COMMENTS => Ok(Self::Exclusive { comments: true }),
             _ => Err(format!("SIGNATURE_UNSUPPORTED_TRANSFORM: {algorithm}")),
@@ -68,7 +80,11 @@ impl CanonicalContext {
                 if prefix != "xml" {
                     next.namespaces.insert(prefix.into(), value.clone());
                 }
-            } else if node.attribute_namespaces.get(name).is_some_and(|ns| ns == XML_NAMESPACE) {
+            } else if node
+                .attribute_namespaces
+                .get(name)
+                .is_some_and(|ns| ns == XML_NAMESPACE)
+            {
                 if name == "xml:base" {
                     next.base_uri = Some(resolve_base(next.base_uri.as_deref(), value)?);
                     next.xml_attributes.insert(name.clone(), value.clone());
@@ -94,12 +110,27 @@ fn resolve_base(parent: Option<&str>, value: &str) -> Result<String, String> {
     // Relative bases are legal. Resolve them against a fixed URI, then retain
     // their original relative/absolute-path nature without any network access.
     let absolute_path = parent.starts_with('/');
-    let base = url::Url::parse(&format!("https://canonical.invalid/{}", parent.trim_start_matches('/')))
+    let base = url::Url::parse(&format!(
+        "https://canonical.invalid/{}",
+        parent.trim_start_matches('/')
+    ))
+    .map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
+    let joined = base
+        .join(value)
         .map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
-    let joined = base.join(value).map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
-    let mut result = if absolute_path { joined.path().to_string() } else { joined.path().trim_start_matches('/').into() };
-    if let Some(query) = joined.query() { result.push('?'); result.push_str(query); }
-    if let Some(fragment) = joined.fragment() { result.push('#'); result.push_str(fragment); }
+    let mut result = if absolute_path {
+        joined.path().to_string()
+    } else {
+        joined.path().trim_start_matches('/').into()
+    };
+    if let Some(query) = joined.query() {
+        result.push('?');
+        result.push_str(query);
+    }
+    if let Some(fragment) = joined.fragment() {
+        result.push('#');
+        result.push_str(fragment);
+    }
     Ok(result)
 }
 
@@ -110,10 +141,17 @@ struct Output {
 
 impl Output {
     fn push(&mut self, value: &str) -> Result<(), String> {
-        if self.text.len().checked_add(value.len()).is_none_or(|size| size > self.maximum) {
+        if self
+            .text
+            .len()
+            .checked_add(value.len())
+            .is_none_or(|size| size > self.maximum)
+        {
             return Err("SIGNATURE_MEMORY_LIMIT: canonical XML exceeds its byte budget".into());
         }
-        self.text.try_reserve(value.len()).map_err(|_| "SIGNATURE_MEMORY_LIMIT: canonical XML allocation failed")?;
+        self.text
+            .try_reserve(value.len())
+            .map_err(|_| "SIGNATURE_MEMORY_LIMIT: canonical XML allocation failed")?;
         self.text.push_str(value);
         Ok(())
     }
@@ -130,8 +168,11 @@ impl Output {
                 '\r' => Some("&#xD;"),
                 _ => None,
             };
-            if let Some(value) = replacement { self.push(value)?; }
-            else { self.push(character.encode_utf8(&mut [0; 4]))?; }
+            if let Some(value) = replacement {
+                self.push(value)?;
+            } else {
+                self.push(character.encode_utf8(&mut [0; 4]))?;
+            }
         }
         Ok(())
     }
@@ -148,8 +189,19 @@ pub fn canonicalize_element(
     maximum: usize,
 ) -> Result<Vec<u8>, String> {
     let mode = Canonicalization::from_algorithm(algorithm)?;
-    let mut output = Output { text: String::new(), maximum: maximum.min(SIGNATURE_XML_LIMIT) };
-    write_element(node, inherited, &BTreeMap::new(), mode, inclusive_prefixes, true, &mut output)?;
+    let mut output = Output {
+        text: String::new(),
+        maximum: maximum.min(SIGNATURE_XML_LIMIT),
+    };
+    write_element(
+        node,
+        inherited,
+        &BTreeMap::new(),
+        mode,
+        inclusive_prefixes,
+        true,
+        &mut output,
+    )?;
     Ok(output.text.into_bytes())
 }
 
@@ -164,44 +216,106 @@ fn write_element(
 ) -> Result<(), String> {
     let context = inherited.descend(node)?;
     let mut scope = context.namespaces.clone();
-    let element_prefix = node.qualified_name.split_once(':').map_or("", |(prefix, _)| prefix);
-    scope.entry(element_prefix.into()).or_insert_with(|| node.namespace.clone());
+    let element_prefix = node
+        .qualified_name
+        .split_once(':')
+        .map_or("", |(prefix, _)| prefix);
+    scope
+        .entry(element_prefix.into())
+        .or_insert_with(|| node.namespace.clone());
     let mut required = BTreeSet::new();
-    if matches!(mode, Canonicalization::Inclusive { .. }) { required.extend(scope.keys().cloned()); }
-    else {
-        required.extend(inclusive_prefixes.iter().map(|prefix| if prefix == "#default" { String::new() } else { prefix.clone() }));
+    if matches!(mode, Canonicalization::Inclusive { .. }) {
+        required.extend(scope.keys().cloned());
+    } else {
+        required.extend(inclusive_prefixes.iter().map(|prefix| {
+            if prefix == "#default" {
+                String::new()
+            } else {
+                prefix.clone()
+            }
+        }));
         required.insert(element_prefix.into());
         for name in node.attrs.keys() {
             if let Some((prefix, _)) = name.split_once(':') {
-                if prefix != "xmlns" && prefix != "xml" { required.insert(prefix.into()); }
+                if prefix != "xmlns" && prefix != "xml" {
+                    required.insert(prefix.into());
+                }
             }
         }
     }
     let mut next_rendered = rendered.clone();
-    output.push("<")?; output.push(&node.qualified_name)?;
+    output.push("<")?;
+    output.push(&node.qualified_name)?;
     for prefix in required {
-        if prefix == "xml" { continue; }
+        if prefix == "xml" {
+            continue;
+        }
         let namespace = scope.get(&prefix).map(String::as_str).unwrap_or("");
         if !namespace.is_empty() && !namespace.contains(':') {
-            return Err("SIGNATURE_INVALID_XML: canonical XML cannot contain relative namespace URIs".into());
+            return Err(
+                "SIGNATURE_INVALID_XML: canonical XML cannot contain relative namespace URIs"
+                    .into(),
+            );
         }
         let prior = rendered.get(&prefix).map(String::as_str).unwrap_or("");
-        if namespace == prior { continue; }
+        if namespace == prior {
+            continue;
+        }
         output.push(" xmlns")?;
-        if !prefix.is_empty() { output.push(":")?; output.push(&prefix)?; }
-        output.push("=\"")?; output.escaped(namespace, true)?; output.push("\"")?;
+        if !prefix.is_empty() {
+            output.push(":")?;
+            output.push(&prefix)?;
+        }
+        output.push("=\"")?;
+        output.escaped(namespace, true)?;
+        output.push("\"")?;
         next_rendered.insert(prefix, namespace.into());
     }
-    let mut attributes = node.attrs.iter().filter(|(name, _)| *name != "xmlns" && !name.starts_with("xmlns:"))
-        .map(|(name, value)| (name.clone(), value.clone(), node.attribute_namespaces.get(name).cloned().unwrap_or_default())).collect::<Vec<_>>();
+    let mut attributes = node
+        .attrs
+        .iter()
+        .filter(|(name, _)| *name != "xmlns" && !name.starts_with("xmlns:"))
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                value.clone(),
+                node.attribute_namespaces
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>();
     if root && matches!(mode, Canonicalization::Inclusive { .. }) {
         for (name, value) in &inherited.xml_attributes {
-            if matches!(mode, Canonicalization::Inclusive { version_11: true, .. }) && name == "xml:id" { continue; }
-            if !node.attrs.contains_key(name) { attributes.push((name.clone(), value.clone(), XML_NAMESPACE.into())); }
+            if matches!(
+                mode,
+                Canonicalization::Inclusive {
+                    version_11: true,
+                    ..
+                }
+            ) && name == "xml:id"
+            {
+                continue;
+            }
+            if !node.attrs.contains_key(name) {
+                attributes.push((name.clone(), value.clone(), XML_NAMESPACE.into()));
+            }
         }
-        if matches!(mode, Canonicalization::Inclusive { version_11: true, .. }) {
-            if let Some(attribute) = attributes.iter_mut().find(|(name, _, _)| name == "xml:base") {
-                if let Some(value) = &context.base_uri { attribute.1 = value.clone(); }
+        if matches!(
+            mode,
+            Canonicalization::Inclusive {
+                version_11: true,
+                ..
+            }
+        ) {
+            if let Some(attribute) = attributes
+                .iter_mut()
+                .find(|(name, _, _)| name == "xml:base")
+            {
+                if let Some(value) = &context.base_uri {
+                    attribute.1 = value.clone();
+                }
             }
         }
     }
@@ -209,57 +323,115 @@ fn write_element(
         (&left.2, left.0.rsplit(':').next()).cmp(&(&right.2, right.0.rsplit(':').next()))
     });
     for (name, value, _) in attributes {
-        output.push(" ")?; output.push(&name)?; output.push("=\"")?; output.escaped(&value, true)?; output.push("\"")?;
+        output.push(" ")?;
+        output.push(&name)?;
+        output.push("=\"")?;
+        output.escaped(&value, true)?;
+        output.push("\"")?;
     }
     output.push(">")?;
     for content in &node.content {
         match content {
             Content::Child(index) => {
-                let child = node.children.get(*index).ok_or("SIGNATURE_INVALID_XML: missing mixed-content child")?;
-                write_element(child, &context, &next_rendered, mode, inclusive_prefixes, false, output)?;
+                let child = node
+                    .children
+                    .get(*index)
+                    .ok_or("SIGNATURE_INVALID_XML: missing mixed-content child")?;
+                write_element(
+                    child,
+                    &context,
+                    &next_rendered,
+                    mode,
+                    inclusive_prefixes,
+                    false,
+                    output,
+                )?;
             }
             Content::Text(text) => output.escaped(text, false)?,
             Content::Comment(comment) if mode.comments() => {
-                output.push("<!--")?; output.push(&comment.replace('\r', "&#xD;"))?; output.push("-->")?;
+                output.push("<!--")?;
+                output.push(&comment.replace('\r', "&#xD;"))?;
+                output.push("-->")?;
             }
             Content::Instruction(instruction) => {
-                output.push("<?")?; output.push(&instruction.replace('\r', "&#xD;"))?; output.push("?>")?;
+                output.push("<?")?;
+                output.push(&instruction.replace('\r', "&#xD;"))?;
+                output.push("?>")?;
             }
-            Content::Comment(_) => {},
+            Content::Comment(_) => {}
         }
     }
-    output.push("</")?; output.push(&node.qualified_name)?; output.push(">")
+    output.push("</")?;
+    output.push(&node.qualified_name)?;
+    output.push(">")
 }
 
 /// Canonicalize a whole XML part, retaining comments and processing
 /// instructions outside its root in their required document order.
-pub fn canonicalize_xml(source: &str, algorithm: &str, inclusive_prefixes: &BTreeSet<String>, maximum: usize) -> Result<Vec<u8>, String> {
+pub fn canonicalize_xml(
+    source: &str,
+    algorithm: &str,
+    inclusive_prefixes: &BTreeSet<String>,
+    maximum: usize,
+) -> Result<Vec<u8>, String> {
     let root = conditional_format_xml::parse(source)?;
     let mode = Canonicalization::from_algorithm(algorithm)?;
-    let bytes = canonicalize_element(&root, &CanonicalContext::default(), algorithm, inclusive_prefixes, maximum)?;
-    let mut output = Output { text: String::new(), maximum: maximum.min(SIGNATURE_XML_LIMIT) };
+    let bytes = canonicalize_element(
+        &root,
+        &CanonicalContext::default(),
+        algorithm,
+        inclusive_prefixes,
+        maximum,
+    )?;
+    let mut output = Output {
+        text: String::new(),
+        maximum: maximum.min(SIGNATURE_XML_LIMIT),
+    };
     let mut reader = Reader::from_str(source);
     let mut depth = 0_usize;
     let mut seen_root = false;
     loop {
-        let event = reader.read_event().map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
+        let event = reader
+            .read_event()
+            .map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
         let outside = depth == 0;
         match event {
-            Event::Start(_) => { if outside { output.push(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)?; seen_root = true; } depth += 1; }
-            Event::Empty(_) if outside => { output.push(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)?; seen_root = true; }
+            Event::Start(_) => {
+                if outside {
+                    output.push(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)?;
+                    seen_root = true;
+                }
+                depth += 1;
+            }
+            Event::Empty(_) if outside => {
+                output.push(std::str::from_utf8(&bytes).map_err(|error| error.to_string())?)?;
+                seen_root = true;
+            }
             Event::End(_) => depth = depth.saturating_sub(1),
             Event::Comment(value) if outside && mode.comments() => {
-                if seen_root { output.push("\n")?; }
-                output.push("<!--")?; output.push(&value.as_ref().replace('\r', "&#xD;"))?; output.push("-->")?;
-                if !seen_root { output.push("\n")?; }
+                if seen_root {
+                    output.push("\n")?;
+                }
+                output.push("<!--")?;
+                output.push(&value.as_ref().replace('\r', "&#xD;"))?;
+                output.push("-->")?;
+                if !seen_root {
+                    output.push("\n")?;
+                }
             }
             Event::PI(value) if outside => {
-                if seen_root { output.push("\n")?; }
-                output.push("<?")?; output.push(&value.as_ref().replace('\r', "&#xD;"))?; output.push("?>")?;
-                if !seen_root { output.push("\n")?; }
+                if seen_root {
+                    output.push("\n")?;
+                }
+                output.push("<?")?;
+                output.push(&value.as_ref().replace('\r', "&#xD;"))?;
+                output.push("?>")?;
+                if !seen_root {
+                    output.push("\n")?;
+                }
             }
             Event::Eof => break,
-            _ => {},
+            _ => {}
         }
     }
     Ok(output.text.into_bytes())

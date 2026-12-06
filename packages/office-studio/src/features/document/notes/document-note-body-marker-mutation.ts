@@ -21,9 +21,9 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
   const targets = documentRevisionTargets(model)
   const location = (anchor: DocumentBodyMarkerAnchor) => {
     const target = targets.get(anchor.blockId), block = target && documentRevisionTargetBlock(model, target)
-    if (!target || !block || target.host?.kind !== 'note' || target.host.noteKind !== request.kind
+    if (!target || !block || target.host?.kind !== 'note'
       || !isDocumentTextBoundary(runText(block.runs), anchor.offset)) {
-      throw new RangeError('正文标记需要位于同类注释正文中的有效文字边界。')
+      throw new RangeError('正文标记需要位于注释正文中的有效文字边界。')
     }
     const { host: _host, ...point } = target
     const caret = { ...point, offset: anchor.offset }
@@ -32,7 +32,7 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
     const references = documentNoteReferenceOffsets(block.runs)
     assertDocumentNoteReferenceBoundaryRank(references, anchor.offset, anchor.noteReferenceCount)
     return { block, references, host: target.host,
-      collection: documentNoteBodyMarkerCollection(block) ?? { version: 1 as const, kind: request.kind, markers: [] } }
+      collection: documentNoteBodyMarkerCollection(block) ?? { version: 1 as const, kind: target.host.noteKind, markers: [] } }
   }
   const source = location(record), destination = request.destination && location(request.destination)
   const anchor = request.destination
@@ -44,6 +44,10 @@ export function editDocumentNoteBodyMarker(model: DocumentModel, request: Docume
   const change = (entry: ReturnType<typeof location>, point: DocumentBodyMarkerAnchor, remove: boolean) => {
     const markers = [...entry.collection.markers], count = markers.length
     if (remove) markers.splice(point.bodyMarkerCount, 1)
+    // ONLYOFFICE's native model distinguishes footnoteRef/endnoteRef from the
+    // main-text reference. Preserve this symbol's source formatting; the target
+    // note owns its generated label and the writer emits its actual Ref kind.
+    // Moving a symbol never converts either note entity or its main-text ID.
     else markers.splice(point.bodyMarkerCount, 0, { ...record.marker, offset: point.offset, noteReferenceCount: point.noteReferenceCount })
     setDocumentNoteBodyMarkers(entry.block, { ...entry.collection, markers })
     delete entry.block.metadata.html

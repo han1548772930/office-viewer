@@ -150,7 +150,7 @@ test('moving an automatic body symbol into another footnote keeps independent na
   assert.deepEqual(plan.model.footnotes.other.content.blocks[0].metadata.officeNoteBodyMarkers.markers, [])
 })
 
-test('a cross-note body symbol checks the destination ACL and does not silently convert note kinds', () => {
+test('a cross-note body symbol checks destination ACL before publishing any source change', () => {
   const before = fixture(), insertion = { blockId: 'p', offset: 0 }
   insertDocumentNote(before, { anchor: insertion, focus: insertion }, 'footnote', { noteId: 'other', text: 'Other note' })
   const destination = before.footnotes.other.content.blocks[0]
@@ -161,6 +161,44 @@ test('a cross-note body symbol checks the destination ACL and does not silently 
   assert.deepEqual(before, snapshot)
   delete before.permissionRules
   insertDocumentNote(before, { anchor: insertion, focus: insertion }, 'endnote', { noteId: 'end', text: 'Endnote' })
+  before.permissionRules = [{ id: 'end-destination', scope: 'entity', targetId: 'endnote:end', action: 'edit', effect: 'deny', userIds: ['author'] }]
+  const endSnapshot = cloneModel(before)
   assert.throws(() => prepareDocumentNoteMutation(before, { type: 'edit-body-marker', kind: 'footnote', noteId: 'n', markerId: 'mark',
-    destination: { blockId: before.endnotes.end.content.blocks[0].id, offset: 0, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor), /同类注释/)
+    destination: { blockId: before.endnotes.end.content.blocks[0].id, offset: 0, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor))
+  assert.deepEqual(before, endSnapshot)
+})
+
+for (const reverse of [false, true]) test(`${reverse ? 'endnote to footnote' : 'footnote to endnote'} symbol movement retains independent kinds and native source`, () => {
+  const before = fixture(), point = { blockId: 'p', offset: 0 }
+  insertDocumentNote(before, { anchor: point, focus: point }, 'endnote', { noteId: 'end', text: 'Endnote' })
+  const foot = block(before), end = before.endnotes.end.content.blocks[0]
+  end.id = 'end-body'
+  const originalSource = { ...source, sourceXml: `<w:${reverse ? 'endnote' : 'footnote'}Ref xmlns:w="${word}"/>` }
+  if (reverse) {
+    foot.metadata.officeNoteBodyMarkers.markers = []
+    end.metadata.officeNoteBodyMarkers = { version: 1, kind: 'endnote', markers: [{ id: 'mark', offset: 1, noteReferenceCount: 0, source: originalSource }] }
+  }
+  const [sourceKind, sourceId, targetKind, targetId, destination] = reverse
+    ? ['endnote', 'end', 'footnote', 'n', foot] : ['footnote', 'n', 'endnote', 'end', end]
+  setDocumentRevisionState(before, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const plan = prepareDocumentNoteMutation(before, { type: 'edit-body-marker', kind: sourceKind, noteId: sourceId, markerId: 'mark',
+    destination: { blockId: destination.id, offset: 2, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor)
+  reconcileDocumentRevisionsAfterEdit(before, plan.model, actor)
+  const changes = documentRevisionState(plan.model).bodyMarkers
+  assert.deepEqual(changes.map(change => [change.kind, change.noteKind, change.noteId]), [
+    ['deletion', sourceKind, sourceId], ['insertion', targetKind, targetId],
+  ])
+  const target = plan.model[`${targetKind}s`][targetId].content.blocks[0]
+  assert.equal(target.metadata.officeNoteBodyMarkers.kind, targetKind)
+  assert.deepEqual(target.metadata.officeNoteBodyMarkers.markers[0].source, originalSource)
+  assert.equal(plan.model.footnotes.n.referenceRunId, before.footnotes.n.referenceRunId)
+  assert.equal(plan.model.endnotes.end.referenceRunId, before.endnotes.end.referenceRunId)
+  const accepted = JSON.parse(JSON.stringify(plan.model))
+  resolveDocumentRevisions(accepted, 'accept', { all: true }, actor)
+  assert.equal(accepted[`${targetKind}s`][targetId].content.blocks[0].metadata.officeNoteBodyMarkers.markers.length, 1)
+  const restored = JSON.parse(JSON.stringify(plan.model))
+  resolveDocumentRevisions(restored, 'reject', { all: true }, actor)
+  assert.deepEqual(restored[`${sourceKind}s`][sourceId].content.blocks[0].metadata.officeNoteBodyMarkers.markers,
+    [{ id: 'mark', offset: 1, noteReferenceCount: 0, source: originalSource }])
+  assert.deepEqual(restored[`${targetKind}s`][targetId].content.blocks[0].metadata.officeNoteBodyMarkers.markers, [])
 })

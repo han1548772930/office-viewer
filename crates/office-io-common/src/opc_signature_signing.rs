@@ -43,57 +43,101 @@ pub struct SignatureTemplate {
     pub certificates: Vec<CertificateInfo>,
 }
 
-fn ds(name: &str) -> Element { Element::new(XMLDSIG_NAMESPACE, name) }
+fn ds(name: &str) -> Element {
+    Element::new(XMLDSIG_NAMESPACE, name)
+}
 
 fn digest_nodes(reference: &mut Element, bytes: &[u8]) {
-    let mut method = ds("DigestMethod"); method.set_attr("Algorithm", opc_signature::SHA256_URI);
+    let mut method = ds("DigestMethod");
+    method.set_attr("Algorithm", opc_signature::SHA256_URI);
     reference.push(method);
-    let mut value = ds("DigestValue"); value.set_text(BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(bytes)));
+    let mut value = ds("DigestValue");
+    value.set_text(BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(bytes)));
     reference.push(value);
 }
 
 fn c14n_transform(reference: &mut Element) {
     let mut transforms = ds("Transforms");
-    let mut transform = ds("Transform"); transform.set_attr("Algorithm", opc_signature_xml::C14N);
-    transforms.push(transform); reference.push(transforms);
+    let mut transform = ds("Transform");
+    transform.set_attr("Algorithm", opc_signature_xml::C14N);
+    transforms.push(transform);
+    reference.push(transforms);
 }
 
 fn canonical(node: &Element, maximum: usize) -> Result<Vec<u8>, String> {
     let mut context = CanonicalContext::default();
-    context.namespaces.insert(String::new(), XMLDSIG_NAMESPACE.into());
-    opc_signature_xml::canonicalize_element(node, &context, opc_signature_xml::C14N, &BTreeSet::new(), maximum)
+    context
+        .namespaces
+        .insert(String::new(), XMLDSIG_NAMESPACE.into());
+    opc_signature_xml::canonicalize_element(
+        node,
+        &context,
+        opc_signature_xml::C14N,
+        &BTreeSet::new(),
+        maximum,
+    )
 }
 
-fn manifest(parts: &BTreeMap<String, Vec<u8>>, content: &ContentTypes, maximum: usize) -> Result<Element, String> {
+fn manifest(
+    parts: &BTreeMap<String, Vec<u8>>,
+    content: &ContentTypes,
+    maximum: usize,
+) -> Result<Element, String> {
     let mut manifest = ds("Manifest");
     for (name, bytes) in parts {
-        if opc_signature_parts::excluded_from_content_signature(name, content)? { continue; }
+        if opc_signature_parts::excluded_from_content_signature(name, content)? {
+            continue;
+        }
         let content_type = content.for_part(name)?;
         let mut reference = ds("Reference");
-        reference.set_attr("URI", format!("{}?ContentType={content_type}", opc_signature_parts::encode_part_uri(name)?));
+        reference.set_attr(
+            "URI",
+            format!(
+                "{}?ContentType={content_type}",
+                opc_signature_parts::encode_part_uri(name)?
+            ),
+        );
         if content_type == opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE {
             opc_signature_parts::relationship_source(name)?;
-            let entries = opc_signature_parts::relationships(opc_signature_parts::part_xml(parts, name)?)?;
-            let selected: BTreeSet<String> = entries.iter()
+            let entries =
+                opc_signature_parts::relationships(opc_signature_parts::part_xml(parts, name)?)?;
+            let selected: BTreeSet<String> = entries
+                .iter()
                 .filter(|entry| opc_signature_parts::relationship_needs_signature(entry))
-                .map(|entry| entry.id.clone()).collect();
-            if selected.is_empty() { continue; }
+                .map(|entry| entry.id.clone())
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
             let mut transforms = ds("Transforms");
             let mut relationship = ds("Transform");
             relationship.set_attr("Algorithm", opc_signature_parts::RELATIONSHIP_TRANSFORM);
             for id in &selected {
-                let mut selector = Element::prefixed(opc_signature_parts::SIGNATURE_NAMESPACE, "mdssi", "RelationshipReference");
+                let mut selector = Element::prefixed(
+                    opc_signature_parts::SIGNATURE_NAMESPACE,
+                    "mdssi",
+                    "RelationshipReference",
+                );
                 selector.set_attr("xmlns:mdssi", opc_signature_parts::SIGNATURE_NAMESPACE);
                 selector.set_attr("SourceId", id);
                 relationship.push(selector);
             }
             transforms.push(relationship);
-            let mut canonical = ds("Transform"); canonical.set_attr("Algorithm", opc_signature_xml::C14N);
-            transforms.push(canonical); reference.push(transforms);
+            let mut canonical = ds("Transform");
+            canonical.set_attr("Algorithm", opc_signature_xml::C14N);
+            transforms.push(canonical);
+            reference.push(transforms);
             let (bytes, _) = opc_signature_parts::relationship_transform(
-                opc_signature_parts::part_xml(parts, name)?, &selected, &BTreeSet::new(), opc_signature_xml::C14N, maximum)?;
+                opc_signature_parts::part_xml(parts, name)?,
+                &selected,
+                &BTreeSet::new(),
+                opc_signature_xml::C14N,
+                maximum,
+            )?;
             digest_nodes(&mut reference, &bytes);
-        } else { digest_nodes(&mut reference, bytes); }
+        } else {
+            digest_nodes(&mut reference, bytes);
+        }
         manifest.push(reference);
         if manifest.children.len() > opc_signature_parts::MAXIMUM_REFERENCES {
             return Err("SIGNATURE_MEMORY_LIMIT: Manifest exceeds its reference budget".into());
@@ -105,45 +149,77 @@ fn manifest(parts: &BTreeMap<String, Vec<u8>>, content: &ContentTypes, maximum: 
     Ok(manifest)
 }
 
-fn package_object(parts: &BTreeMap<String, Vec<u8>>, content: &ContentTypes,
-    options: &SignatureCreationOptions, maximum: usize) -> Result<Element, String>
-{
-    let mut object = ds("Object"); object.set_attr("Id", "idPackageObject");
+fn package_object(
+    parts: &BTreeMap<String, Vec<u8>>,
+    content: &ContentTypes,
+    options: &SignatureCreationOptions,
+    maximum: usize,
+) -> Result<Element, String> {
+    let mut object = ds("Object");
+    object.set_attr("Id", "idPackageObject");
     object.push(manifest(parts, content, maximum)?);
     let mut properties = ds("SignatureProperties");
-    let mut property = ds("SignatureProperty"); property.set_attr("Id", "idSignatureTime");
+    let mut property = ds("SignatureProperty");
+    property.set_attr("Id", "idSignatureTime");
     property.set_attr("Target", "#idPackageSignature");
-    let mut time = Element::prefixed(opc_signature_parts::SIGNATURE_NAMESPACE, "mdssi", "SignatureTime");
+    let mut time = Element::prefixed(
+        opc_signature_parts::SIGNATURE_NAMESPACE,
+        "mdssi",
+        "SignatureTime",
+    );
     time.set_attr("xmlns:mdssi", opc_signature_parts::SIGNATURE_NAMESPACE);
     let mut format = Element::prefixed(opc_signature_parts::SIGNATURE_NAMESPACE, "mdssi", "Format");
-    format.set_text("YYYY-MM-DDThh:mm:ssTZD"); time.push(format);
+    format.set_text("YYYY-MM-DDThh:mm:ssTZD");
+    time.push(format);
     let mut value = Element::prefixed(opc_signature_parts::SIGNATURE_NAMESPACE, "mdssi", "Value");
-    value.set_text(&options.signing_time); time.push(value);
-    property.push(time); properties.push(property); object.push(properties);
+    value.set_text(&options.signing_time);
+    time.push(value);
+    property.push(time);
+    properties.push(property);
+    object.push(properties);
     Ok(object)
 }
 
 fn office_object(options: &SignatureCreationOptions) -> Element {
-    let mut object = ds("Object"); object.set_attr("Id", "idOfficeObject");
+    let mut object = ds("Object");
+    object.set_attr("Id", "idOfficeObject");
     let mut properties = ds("SignatureProperties");
-    let mut property = ds("SignatureProperty"); property.set_attr("Id", "idOfficeV1Details");
+    let mut property = ds("SignatureProperty");
+    property.set_attr("Id", "idOfficeV1Details");
     property.set_attr("Target", "#idPackageSignature");
     let namespace = opc_signature::OFFICE_SIGNATURE_NAMESPACE;
-    let mut details = Element::new(namespace, "SignatureInfoV1"); details.set_attr("xmlns", namespace);
+    let mut details = Element::new(namespace, "SignatureInfoV1");
+    details.set_attr("xmlns", namespace);
     // Only real product metadata is written; desktop device/OS details from the
     // upstream implementation are intentionally not fabricated for a browser.
-    for (name, value) in [("SetupID", options.setup_id.as_str()), ("SignatureText", ""),
-        ("SignatureImage", ""), ("SignatureComments", options.purpose.as_str()),
+    for (name, value) in [
+        ("SetupID", options.setup_id.as_str()),
+        ("SignatureText", ""),
+        ("SignatureImage", ""),
+        ("SignatureComments", options.purpose.as_str()),
         ("ApplicationVersion", "OfficeStudio 1.0"),
-        ("SignatureProviderId", "{00000000-0000-0000-0000-000000000000}"),
-        ("SignatureProviderUrl", ""), ("SignatureProviderDetails", "9"), ("SignatureType", "2")]
-    {
-        let mut child = Element::new(namespace, name); child.set_text(value); details.push(child);
+        (
+            "SignatureProviderId",
+            "{00000000-0000-0000-0000-000000000000}",
+        ),
+        ("SignatureProviderUrl", ""),
+        ("SignatureProviderDetails", "9"),
+        ("SignatureType", "2"),
+    ] {
+        let mut child = Element::new(namespace, name);
+        child.set_text(value);
+        details.push(child);
     }
-    property.push(details); properties.push(property); object.push(properties); object
+    property.push(details);
+    properties.push(property);
+    object.push(properties);
+    object
 }
 
-fn creation_algorithm(certificate: &CertificateInfo, requested: Option<&str>) -> Result<SignatureAlgorithm, String> {
+fn creation_algorithm(
+    certificate: &CertificateInfo,
+    requested: Option<&str>,
+) -> Result<SignatureAlgorithm, String> {
     let uri = requested.unwrap_or(match certificate.public_key_algorithm.as_str() {
         "1.2.840.113549.1.1.1" => opc_signature::RSA_SHA256_URI,
         "1.2.840.10045.2.1" => match certificate.named_curve.as_deref() {
@@ -156,16 +232,24 @@ fn creation_algorithm(certificate: &CertificateInfo, requested: Option<&str>) ->
     });
     let algorithm = SignatureAlgorithm::parse(uri)?;
     if matches!(algorithm.hash.as_str(), "SHA-1" | "SHA-224") {
-        return Err("SIGNATURE_UNSUPPORTED_ALGORITHM: new signatures require SHA-256 or stronger".into());
+        return Err(
+            "SIGNATURE_UNSUPPORTED_ALGORITHM: new signatures require SHA-256 or stronger".into(),
+        );
     }
     let compatible = match certificate.public_key_algorithm.as_str() {
         "1.2.840.113549.1.1.1" => algorithm.name != "ECDSA",
         "1.2.840.10045.2.1" => algorithm.name == "ECDSA",
         _ => false,
     };
-    if !compatible { return Err("SIGNATURE_KEY_MISMATCH: algorithm does not match certificate public key".into()); }
+    if !compatible {
+        return Err(
+            "SIGNATURE_KEY_MISMATCH: algorithm does not match certificate public key".into(),
+        );
+    }
     if !certificate.digital_signature_allowed {
-        return Err("SIGNATURE_INVALID_CERTIFICATE: key usage does not permit a document signature".into());
+        return Err(
+            "SIGNATURE_INVALID_CERTIFICATE: key usage does not permit a document signature".into(),
+        );
     }
     Ok(algorithm)
 }
@@ -173,42 +257,76 @@ fn creation_algorithm(certificate: &CertificateInfo, requested: Option<&str>) ->
 /// Prepare real OPC SignedInfo and X509Data. XML/package bytes are immutable
 /// through signing, and the caller must prove key/certificate matching before
 /// accepting completion. No certificate trust success is assumed here.
-pub fn prepare_template(parts: &BTreeMap<String, Vec<u8>>, certificates: Vec<CertificateInfo>,
-    options: &SignatureCreationOptions, maximum: usize) -> Result<SignatureTemplate, String>
-{
-    if options.signing_time.is_empty() || options.signing_time.len() > 64
-        || !options.signing_time.is_ascii() || options.purpose.len() > 4096 || options.setup_id.len() > 1024
-    { return Err("SIGNATURE_INVALID_INPUT: signature metadata exceeds its budget".into()); }
-    let signer = certificates.first().ok_or("SIGNATURE_INVALID_CERTIFICATE: missing signing certificate")?;
+pub fn prepare_template(
+    parts: &BTreeMap<String, Vec<u8>>,
+    certificates: Vec<CertificateInfo>,
+    options: &SignatureCreationOptions,
+    maximum: usize,
+) -> Result<SignatureTemplate, String> {
+    if options.signing_time.is_empty()
+        || options.signing_time.len() > 64
+        || !options.signing_time.is_ascii()
+        || options.purpose.len() > 4096
+        || options.setup_id.len() > 1024
+    {
+        return Err("SIGNATURE_INVALID_INPUT: signature metadata exceeds its budget".into());
+    }
+    let signer = certificates
+        .first()
+        .ok_or("SIGNATURE_INVALID_CERTIFICATE: missing signing certificate")?;
     let algorithm = creation_algorithm(signer, options.signature_algorithm.as_deref())?;
-    let content = ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
+    let content =
+        ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
     let package = package_object(parts, &content, options, maximum)?;
     let office = office_object(options);
     let mut signed_info = ds("SignedInfo");
-    let mut canonicalization = ds("CanonicalizationMethod"); canonicalization.set_attr("Algorithm", opc_signature_xml::C14N);
+    let mut canonicalization = ds("CanonicalizationMethod");
+    canonicalization.set_attr("Algorithm", opc_signature_xml::C14N);
     signed_info.push(canonicalization);
-    let mut method = ds("SignatureMethod"); method.set_attr("Algorithm", &algorithm.uri); signed_info.push(method);
+    let mut method = ds("SignatureMethod");
+    method.set_attr("Algorithm", &algorithm.uri);
+    signed_info.push(method);
     for object in [&package, &office] {
         let mut reference = ds("Reference");
         reference.set_attr("Type", "http://www.w3.org/2000/09/xmldsig#Object");
-        reference.set_attr("URI", format!("#{}", opc_signature_parts::required_attribute(object, "Id")?));
-        c14n_transform(&mut reference); digest_nodes(&mut reference, &canonical(object, maximum)?);
+        reference.set_attr(
+            "URI",
+            format!(
+                "#{}",
+                opc_signature_parts::required_attribute(object, "Id")?
+            ),
+        );
+        c14n_transform(&mut reference);
+        digest_nodes(&mut reference, &canonical(object, maximum)?);
         signed_info.push(reference);
     }
     let bytes = canonical(&signed_info, maximum)?;
-    let mut root = ds("Signature"); root.set_attr("xmlns", XMLDSIG_NAMESPACE); root.set_attr("Id", "idPackageSignature");
+    let mut root = ds("Signature");
+    root.set_attr("xmlns", XMLDSIG_NAMESPACE);
+    root.set_attr("Id", "idPackageSignature");
     root.push(signed_info);
     root.push(ds("SignatureValue"));
-    let mut key_info = ds("KeyInfo"); let mut data = ds("X509Data");
+    let mut key_info = ds("KeyInfo");
+    let mut data = ds("X509Data");
     for certificate in &certificates {
-        let mut node = ds("X509Certificate"); node.set_text(BASE64_STANDARD.encode(&certificate.der)); data.push(node);
+        let mut node = ds("X509Certificate");
+        node.set_text(BASE64_STANDARD.encode(&certificate.der));
+        data.push(node);
     }
-    key_info.push(data); root.push(key_info); root.push(package); root.push(office);
+    key_info.push(data);
+    root.push(key_info);
+    root.push(package);
+    root.push(office);
     root.validate_fragment()?;
     if root.rendered_size() > maximum {
         return Err("SIGNATURE_MEMORY_LIMIT: XML signature exceeds its byte budget".into());
     }
-    Ok(SignatureTemplate { root, signed_info: bytes, algorithm, certificates })
+    Ok(SignatureTemplate {
+        root,
+        signed_info: bytes,
+        algorithm,
+        certificates,
+    })
 }
 
 impl SignatureTemplate {
@@ -226,14 +344,23 @@ impl SignatureTemplate {
                 _ => return Err("SIGNATURE_UNSUPPORTED_ALGORITHM: unsupported curve".into()),
             };
             if value.len() != coordinate * 2 {
-                return Err("SIGNATURE_INVALID_INPUT: ECDSA SignatureValue is not fixed-width r || s".into());
+                return Err(
+                    "SIGNATURE_INVALID_INPUT: ECDSA SignatureValue is not fixed-width r || s"
+                        .into(),
+                );
             }
         }
-        let index = self.root.children.iter().position(|node| node.is(XMLDSIG_NAMESPACE, "SignatureValue"))
+        let index = self
+            .root
+            .children
+            .iter()
+            .position(|node| node.is(XMLDSIG_NAMESPACE, "SignatureValue"))
             .ok_or("SIGNATURE_INVALID_XML: template lacks SignatureValue")?;
         self.root.children[index].set_text(BASE64_STANDARD.encode(value));
         if self.root.rendered_size() > maximum {
-            return Err("SIGNATURE_MEMORY_LIMIT: completed signature exceeds its byte budget".into());
+            return Err(
+                "SIGNATURE_MEMORY_LIMIT: completed signature exceeds its byte budget".into(),
+            );
         }
         Ok(self.root.render().into_bytes())
     }

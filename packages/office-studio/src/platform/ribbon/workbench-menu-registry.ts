@@ -147,6 +147,15 @@ export class WorkbenchMenuRegistry {
     return config ? { ...config } : undefined
   }
   private itemOverride(item: WorkbenchMenuItem): WorkbenchMenuItem & WorkbenchMenuOverride { return { ...item, ...this.overrides.get(item.id) } }
+  private commandState(item: RibbonItem, commandId = item.commandId ?? item.popupCommandId): RibbonItem {
+    const reasons = [...item.disabledReasons ?? [], ...(commandId ? this.api.getCommandDisabledReasons(commandId) : [])]
+    if (item.disabled) reasons.unshift({ id: 'editor-context', message: item.disabledReason ?? '当前编辑上下文不可执行此操作' })
+    const unique = [...new Map(reasons.map(reason => [JSON.stringify([reason.id, reason.message]), reason])).values()]
+    return { ...item, disabled: item.disabled || unique.length > 0,
+      ...(unique.length ? { disabledReasons: unique, disabledReason: [...new Set(unique.map(reason => reason.message))].join('；') } : {}),
+      ...(item.options ? { options: item.options.map(option => ({ ...option, disabled: option.disabled
+        || this.api.getCommandDisabledReasons(option.commandId ?? commandId ?? '').length > 0 })) } : {}) }
+  }
   private item(item: WorkbenchMenuItem, path: string[], ancestors: string[] = [], depth = 0): RibbonItem {
     if (depth > 64) throw new RangeError('菜单嵌套过深或存在循环挂载。')
     const configured = this.itemOverride(item), itemIds = [...ancestors, item.id]
@@ -157,10 +166,11 @@ export class WorkbenchMenuRegistry {
     })
     const mounted = this.items([[...path, ...itemIds]], true, depth + 1)
     const children = declared || mounted.length ? [...(declared ?? []), ...mounted] : undefined
-    return { id: item.id, title: configured.title, tooltip: configured.tooltip, type: item.groups ? 'menu' : 'button',
+    return this.commandState({ id: item.id, title: configured.title, tooltip: configured.tooltip, type: item.groups ? 'menu' : 'button',
       icon: configured.icon ? this.getComponent(configured.icon) : undefined, order: configured.order, gridLayout: configured.gridLayout,
       hidden: configured.hidden, disabled: configured.disabled, activated: configured.activated,
-      ...(children ? { type: 'menu' as const, children } : { commandId: INVOKE_WORKBENCH_MENU, params: { path: [...path], itemIds } satisfies MenuInvocation }) }
+      ...(children ? { type: 'menu' as const, children } : { commandId: INVOKE_WORKBENCH_MENU, params: { path: [...path], itemIds } satisfies MenuInvocation }) },
+      configured.commandId ?? (typeof configured.action === 'string' ? configured.action : INVOKE_WORKBENCH_MENU))
   }
   private matching(paths: readonly string[][]): MenuMount[] {
     return this.mounts.filter(mount => paths.some(path => mount.path.length <= path.length
@@ -174,8 +184,12 @@ export class WorkbenchMenuRegistry {
     const config = this.overrides.get(item.id)
     const childPath = [...path, item.id], mounted = path.length ? this.items([childPath], true) : []
     const children = item.children?.map(child => this.overrideItem(child, childPath))
-    return { ...item, ...(config ? { ...config, icon: config.icon ? this.getComponent(config.icon) : item.icon } : {}),
-      ...(children || mounted.length ? { type: item.type === 'button' ? 'menu' as const : item.type, children: [...(children ?? []), ...mounted] } : {}) }
+    const reasons = [...item.disabledReasons ?? []]
+    if (item.disabled) reasons.push({ id: 'editor-context', message: item.disabledReason ?? '当前编辑上下文不可执行此操作' })
+    if (config?.disabled) reasons.push({ id: 'menu-configuration', message: config.description ?? '菜单配置已禁用此操作' })
+    return this.commandState({ ...item, ...(config ? { ...config, icon: config.icon ? this.getComponent(config.icon) : item.icon } : {}),
+      disabled: Boolean(item.disabled || config?.disabled), disabledReasons: reasons,
+      ...(children || mounted.length ? { type: item.type === 'button' ? 'menu' as const : item.type, children: [...(children ?? []), ...mounted] } : {}) })
   }
   decorateItems(items: readonly RibbonItem[]): RibbonItem[] { void this.version.value; return items.map(item => this.overrideItem(item)) }
   decorateTabs(tabs: readonly RibbonTab[]): RibbonTab[] {

@@ -9,6 +9,7 @@ import { yieldMailMergeQuery } from './document-mail-merge-query-packet'
 export interface DocumentMailMergeQueryWorkerOptions {
   unitId: string; baseRevision: number; signal?: AbortSignal; assertCurrent(): void
   memoryBudgetBytes?: number; timeoutMs?: number; workerFactory?: () => ComputeWorkerPort
+  wasmModuleUrl?: string
   onMetrics?(metrics: WasmTaskMetrics): void
 }
 let sequence = 0
@@ -41,6 +42,8 @@ export async function queryDocumentMailMergeDataInWorker(data: DocumentMailMerge
   const context = createWasmTaskControl('filter', `mail-merge-query-${++sequence}`, options.unitId, options.baseRevision,
     { maxInputBytes: budget, maxOutputBytes: sourceRows.length * 4, maxWorkingBytes: budget })
   check()
+  const wasmUrl = options.wasmModuleUrl ?? new URL(`${import.meta.env?.BASE_URL ?? '/'}compute/office_compute.js`,
+    typeof location === 'undefined' ? 'http://localhost/' : location.href).href
   const worker = options.workerFactory?.() ?? new Worker(new URL('./document-mail-merge-query.worker.ts', import.meta.url), { type: 'module', name: 'office-mail-merge-query' })
   return new Promise((resolve, reject) => {
     let settled = false, receiving = false
@@ -74,7 +77,7 @@ export async function queryDocumentMailMergeDataInWorker(data: DocumentMailMerge
       })().catch(fail)
     }
     options.signal?.addEventListener('abort', abort, { once: true })
-    try { check(); worker.postMessage({ operation: 'mailMergeQuery', context, query, fields, rowCount: sourceRows.length, values }, formulaValueBufferViews(values).map(view => view.buffer as ArrayBuffer)) }
+    try { check(); worker.postMessage({ operation: 'mailMergeQuery', context, query, fields, rowCount: sourceRows.length, values, wasmUrl }, formulaValueBufferViews(values).map(view => view.buffer as ArrayBuffer)) }
     catch (error) { fail(error) }
   })
 }

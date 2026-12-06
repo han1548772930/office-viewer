@@ -274,7 +274,7 @@ beforeEach(async () => {
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await page.waitForFunction(() => window.documentStoryFixture?.ready())
-  await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
 }, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
@@ -1032,7 +1032,7 @@ for (const reason of ['same-model', 'document-switch', 'readonly', 'story-switch
   if (reason === 'readonly') await expect(storyBridge()).toHaveAttribute('readonly', '')
   if (reason === 'deactivate') {
     await page.evaluate(() => window.documentStoryFixture.show(true))
-    await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
     await openHeader()
   }
 })

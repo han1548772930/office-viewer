@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { queryDocumentMailMergeDataInWorker } from '../src/features/document/services/document-mail-merge-query-worker.ts'
-import { executeDocumentMailMergeQueryPacket } from '../src/features/document/services/document-mail-merge-query-packet.ts'
+import { executeMailMergeRustPacket as executeDocumentMailMergeQueryPacket, loadMailMergeQueryRust } from './helpers/document-mail-merge-rust.js'
+import { executeDocumentMailMergeQueryPacket as executePacket } from '../src/features/document/services/document-mail-merge-query-packet.ts'
+import { encodeFormulaValues } from '../src/compute/formula-value-buffer.ts'
+import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 import { parseDocumentMailMergeQuery, normalizeDocumentMailMergeQuery } from '../src/features/document/services/document-mail-merge-query.ts'
 
 // Deferred drafts: this transport double exercises the production packet
@@ -38,7 +41,11 @@ test('native query transfers packed values and resolves indices to untouched sou
   assert.equal(worker.onmessage, null)
   assert.equal(measured[0].transport.inputTransfers, 4)
   assert.equal(measured[0].transport.outputBytes, 12)
-  assert.equal(measured[0].boundary.inputBytes, 0, 'no unexecuted WASM copy is reported')
+  assert.equal(measured[0].boundary.inputCopies, 6)
+  assert.ok(measured[0].boundary.inputBytes > 0, 'prepared arrays are copied into retained Rust buffers')
+  assert.equal(measured[0].boundary.outputCopies, 1)
+  assert.equal(measured[0].boundary.outputBytes, 12)
+  assert.equal(measured[0].boundary.rustBufferClones, 0)
 })
 
 test('a cancelled native query terminates its Worker and never publishes results', async () => {
@@ -78,4 +85,24 @@ test('hand-built query trees cannot bypass grammar, depth, literal or list budge
   assert.throws(() => normalizeDocumentMailMergeQuery({ table: 'source', order: [], where: {
     kind: 'compare', left: { column: 'Name' }, operator: '=', right: { value: 'x'.repeat(32769) },
   } }), /预算/)
+})
+
+test('cancellation after a Rust slice frees the retained owner and publishes no result', async () => {
+  const loaded = await loadMailMergeQueryRust(), numbers = Array.from({ length: 12_000 }, (_, index) => index)
+  const values = await encodeFormulaValues(numbers, 64 * 1024 * 1024, () => {}, async () => {})
+  const context = createWasmTaskControl('filter', 'cancel-retained-query', 'document', 1,
+    { maxInputBytes: 64 * 1024 * 1024, maxOutputBytes: numbers.length * 4, maxWorkingBytes: 64 * 1024 * 1024 })
+  let created = false, freed = 0, slices = 0
+  const module = { ...loaded.module, create_mail_merge_query(...args) {
+    created = true
+    const owner = loaded.module.create_mail_merge_query(...args)
+    return { step(budget) { slices++; return owner.step(budget) }, progress: () => owner.progress(), finish: () => owner.finish(),
+      free() { freed++; owner.free() } }
+  } }
+  await assert.rejects(executePacket({ operation: 'mailMergeQuery', context, fields: ['Amount'], rowCount: numbers.length, values,
+    query: parseDocumentMailMergeQuery('SELECT * FROM source ORDER BY Amount DESC') }, () => {
+    if (created && slices) throw new Error('cancel after Rust slice')
+  }, { ...loaded, module }), /cancel after Rust slice/)
+  assert.equal(slices, 1, 'cancellation is observed between bounded Rust steps')
+  assert.equal(freed, 1, 'the failure path releases the retained arrays')
 })

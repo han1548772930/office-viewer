@@ -41,21 +41,38 @@ impl SignatureAlgorithm {
     pub fn parse(uri: &str) -> Result<Self, String> {
         let (name, hash, salt_length) = match uri {
             "http://www.w3.org/2000/09/xmldsig#rsa-sha1" => ("RSASSA-PKCS1-v1_5", "SHA-1", None),
-            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha224" => ("RSASSA-PKCS1-v1_5", "SHA-224", None),
+            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha224" => {
+                ("RSASSA-PKCS1-v1_5", "SHA-224", None)
+            }
             RSA_SHA256_URI => ("RSASSA-PKCS1-v1_5", "SHA-256", None),
-            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => ("RSASSA-PKCS1-v1_5", "SHA-384", None),
-            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => ("RSASSA-PKCS1-v1_5", "SHA-512", None),
+            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => {
+                ("RSASSA-PKCS1-v1_5", "SHA-384", None)
+            }
+            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => {
+                ("RSASSA-PKCS1-v1_5", "SHA-512", None)
+            }
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha1" => ("ECDSA", "SHA-1", None),
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha224" => ("ECDSA", "SHA-224", None),
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256" => ("ECDSA", "SHA-256", None),
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384" => ("ECDSA", "SHA-384", None),
             "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512" => ("ECDSA", "SHA-512", None),
-            "http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1" => ("RSA-PSS", "SHA-256", Some(32)),
-            "http://www.w3.org/2007/05/xmldsig-more#sha384-rsa-MGF1" => ("RSA-PSS", "SHA-384", Some(48)),
-            "http://www.w3.org/2007/05/xmldsig-more#sha512-rsa-MGF1" => ("RSA-PSS", "SHA-512", Some(64)),
+            "http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1" => {
+                ("RSA-PSS", "SHA-256", Some(32))
+            }
+            "http://www.w3.org/2007/05/xmldsig-more#sha384-rsa-MGF1" => {
+                ("RSA-PSS", "SHA-384", Some(48))
+            }
+            "http://www.w3.org/2007/05/xmldsig-more#sha512-rsa-MGF1" => {
+                ("RSA-PSS", "SHA-512", Some(64))
+            }
             _ => return Err(format!("SIGNATURE_UNSUPPORTED_ALGORITHM: {uri}")),
         };
-        Ok(Self { uri: uri.into(), name: name.into(), hash: hash.into(), salt_length })
+        Ok(Self {
+            uri: uri.into(),
+            name: name.into(),
+            hash: hash.into(),
+            salt_length,
+        })
     }
 }
 
@@ -98,17 +115,34 @@ pub struct SignatureVerificationPlan {
 }
 
 fn blank_report(part: &str) -> SignatureReport {
-    SignatureReport { part_name: part.into(), signature_id: String::new(), signing_time: None,
-        purpose: None, signature_algorithm: None, integrity_valid: false, coverage_complete: false,
-        references: Vec::new(), unsigned_parts: Vec::new(), unsigned_relationships: Vec::new(),
-        errors: Vec::new() }
+    SignatureReport {
+        part_name: part.into(),
+        signature_id: String::new(),
+        signing_time: None,
+        purpose: None,
+        signature_algorithm: None,
+        integrity_valid: false,
+        coverage_complete: false,
+        references: Vec::new(),
+        unsigned_parts: Vec::new(),
+        unsigned_relationships: Vec::new(),
+        errors: Vec::new(),
+    }
 }
 
 /// Require exactly one child by expanded name rather than a prefix/local-name
 /// lookup. Duplicate SignedInfo, DigestValue or KeyInfo are rejected.
-pub fn one_child<'a>(node: &'a Element, namespace: &str, name: &str) -> Result<&'a Element, String> {
-    let mut children = node.children.iter().filter(|child| child.is(namespace, name));
-    let result = children.next()
+pub fn one_child<'a>(
+    node: &'a Element,
+    namespace: &str,
+    name: &str,
+) -> Result<&'a Element, String> {
+    let mut children = node
+        .children
+        .iter()
+        .filter(|child| child.is(namespace, name));
+    let result = children
+        .next()
         .ok_or_else(|| format!("SIGNATURE_INVALID_XML: {} lacks {name}", node.name))?;
     if children.next().is_some() {
         return Err(format!("SIGNATURE_INVALID_XML: duplicate {name}"));
@@ -116,9 +150,21 @@ pub fn one_child<'a>(node: &'a Element, namespace: &str, name: &str) -> Result<&
     Ok(result)
 }
 
-pub fn optional_child<'a>(node: &'a Element, namespace: &str, name: &str) -> Result<Option<&'a Element>, String> {
-    let count = node.children.iter().filter(|child| child.is(namespace, name)).count();
-    if count == 0 { Ok(None) } else { one_child(node, namespace, name).map(Some) }
+pub fn optional_child<'a>(
+    node: &'a Element,
+    namespace: &str,
+    name: &str,
+) -> Result<Option<&'a Element>, String> {
+    let count = node
+        .children
+        .iter()
+        .filter(|child| child.is(namespace, name))
+        .count();
+    if count == 0 {
+        Ok(None)
+    } else {
+        one_child(node, namespace, name).map(Some)
+    }
 }
 
 /// Decode XML base64 with only XML whitespace removed and a hard byte budget.
@@ -126,13 +172,19 @@ pub fn decode_base64(value: &str, maximum: usize) -> Result<Vec<u8>, String> {
     if value.len() > maximum.saturating_mul(4).saturating_add(1024) {
         return Err("SIGNATURE_MEMORY_LIMIT: base64 input exceeds its budget".into());
     }
-    let compact: String = value.chars().filter(|character| !matches!(character, ' ' | '\t' | '\r' | '\n')).collect();
+    let compact: String = value
+        .chars()
+        .filter(|character| !matches!(character, ' ' | '\t' | '\r' | '\n'))
+        .collect();
     if compact.len().saturating_add(3) / 4 * 3 > maximum.saturating_add(2) {
         return Err("SIGNATURE_MEMORY_LIMIT: decoded input exceeds its budget".into());
     }
-    let result = BASE64_STANDARD.decode(compact)
+    let result = BASE64_STANDARD
+        .decode(compact)
         .map_err(|error| format!("SIGNATURE_INVALID_XML: invalid base64: {error}"))?;
-    if result.len() > maximum { return Err("SIGNATURE_MEMORY_LIMIT: decoded input exceeds its budget".into()); }
+    if result.len() > maximum {
+        return Err("SIGNATURE_MEMORY_LIMIT: decoded input exceeds its budget".into());
+    }
     Ok(result)
 }
 
@@ -141,29 +193,42 @@ fn text_content(node: &Element, output: &mut String) {
         match content {
             Content::Text(text) => output.push_str(text),
             Content::Child(index) => {
-                if let Some(child) = node.children.get(*index) { text_content(child, output); }
-            },
-            _ => {},
+                if let Some(child) = node.children.get(*index) {
+                    text_content(child, output);
+                }
+            }
+            _ => {}
         }
     }
 }
 
-fn id_nodes<'a>(root: &'a Element) -> Result<BTreeMap<String, (&'a Element, CanonicalContext)>, String> {
-    fn visit<'a>(node: &'a Element, inherited: &CanonicalContext,
-        result: &mut BTreeMap<String, (&'a Element, CanonicalContext)>) -> Result<(), String>
-    {
+fn id_nodes<'a>(
+    root: &'a Element,
+) -> Result<BTreeMap<String, (&'a Element, CanonicalContext)>, String> {
+    fn visit<'a>(
+        node: &'a Element,
+        inherited: &CanonicalContext,
+        result: &mut BTreeMap<String, (&'a Element, CanonicalContext)>,
+    ) -> Result<(), String> {
         let id = node.attribute_ns("", "Id");
         let xml_id = node.attribute_ns(opc_signature_xml::XML_NAMESPACE, "id");
         if id.is_some() && xml_id.is_some() && id != xml_id {
             return Err("SIGNATURE_INVALID_XML: ambiguous element Id".into());
         }
         if let Some(id) = id.or(xml_id) {
-            if id.is_empty() || id.len() > 4096 || result.insert(id.into(), (node, inherited.clone())).is_some() {
+            if id.is_empty()
+                || id.len() > 4096
+                || result
+                    .insert(id.into(), (node, inherited.clone()))
+                    .is_some()
+            {
                 return Err("SIGNATURE_INVALID_XML: duplicate or invalid element Id".into());
             }
         }
         let next = inherited.descend(node)?;
-        for child in &node.children { visit(child, &next, result)?; }
+        for child in &node.children {
+            visit(child, &next, result)?;
+        }
         Ok(())
     }
     let mut result = BTreeMap::new();
@@ -175,7 +240,9 @@ fn inclusive_prefixes(transform: &Element) -> Result<BTreeSet<String>, String> {
     let mut prefixes = BTreeSet::new();
     for child in &transform.children {
         if !child.is(opc_signature_xml::EXCLUSIVE_C14N, "InclusiveNamespaces") {
-            return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: unknown canonicalization parameter".into());
+            return Err(
+                "SIGNATURE_UNSUPPORTED_TRANSFORM: unknown canonicalization parameter".into(),
+            );
         }
         let value = opc_signature_parts::required_attribute(child, "PrefixList")?;
         prefixes.extend(value.split_whitespace().map(String::from));
@@ -199,14 +266,21 @@ fn reference_payload<'a>(
 ) -> Result<ReferencePayload<'a>, String> {
     let uri = opc_signature_parts::required_attribute(reference, "URI")?;
     let transforms = optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?;
-    let transforms = transforms.map(|node| node.children.as_slice()).unwrap_or(&[]);
-    if transforms.len() > 4 || transforms.iter().any(|node| !node.is(XMLDSIG_NAMESPACE, "Transform")) {
+    let transforms = transforms
+        .map(|node| node.children.as_slice())
+        .unwrap_or(&[]);
+    if transforms.len() > 4
+        || transforms
+            .iter()
+            .any(|node| !node.is(XMLDSIG_NAMESPACE, "Transform"))
+    {
         return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid transform sequence".into());
     }
     if let Some(id) = uri.strip_prefix('#') {
         // Shorthand same-document references remove comment nodes before
         // transforms. Explicit SignedInfo canonicalization retains its mode.
-        let (node, context) = ids.get(id)
+        let (node, context) = ids
+            .get(id)
             .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
         let mut algorithm = opc_signature_xml::C14N;
         let mut prefixes = BTreeSet::new();
@@ -233,33 +307,52 @@ fn reference_payload<'a>(
             }
         }
         let bytes = if base64 {
-            let mut text = String::new(); text_content(node, &mut text); decode_base64(&text, maximum)?
+            let mut text = String::new();
+            text_content(node, &mut text);
+            decode_base64(&text, maximum)?
         } else {
             opc_signature_xml::canonicalize_element(node, context, algorithm, &prefixes, maximum)?
         };
-        return Ok(ReferencePayload { bytes: Cow::Owned(bytes), part: None, relationships: BTreeSet::new(),
-            authenticated_node: if base64 { None } else { Some(node) } });
+        return Ok(ReferencePayload {
+            bytes: Cow::Owned(bytes),
+            part: None,
+            relationships: BTreeSet::new(),
+            authenticated_node: if base64 { None } else { Some(node) },
+        });
     }
     if !uri.starts_with('/') {
-        return Err("SIGNATURE_EXTERNAL_REFERENCE: only package/local references are supported".into());
+        return Err(
+            "SIGNATURE_EXTERNAL_REFERENCE: only package/local references are supported".into(),
+        );
     }
-    let (part_uri, query) = uri.split_once('?')
+    let (part_uri, query) = uri
+        .split_once('?')
         .ok_or("SIGNATURE_INVALID_XML: OPC reference lacks its content type")?;
-    let expected_type = query.strip_prefix("ContentType=")
+    let expected_type = query
+        .strip_prefix("ContentType=")
         .ok_or("SIGNATURE_INVALID_XML: invalid OPC content-type query")?;
     let part = opc_signature_parts::decode_part_uri(part_uri)?;
     if content_types.for_part(&part)? != expected_type {
         return Err(format!("SIGNATURE_CONTENT_TYPE_CHANGED: {part}"));
     }
-    let source = parts.get(&part).ok_or_else(|| format!("SIGNATURE_MISSING_PART: {part}"))?;
-    if source.len() > maximum { return Err("SIGNATURE_MEMORY_LIMIT: referenced part exceeds its budget".into()); }
+    let source = parts
+        .get(&part)
+        .ok_or_else(|| format!("SIGNATURE_MISSING_PART: {part}"))?;
+    if source.len() > maximum {
+        return Err("SIGNATURE_MEMORY_LIMIT: referenced part exceeds its budget".into());
+    }
     if transforms.is_empty() {
-        return Ok(ReferencePayload { bytes: Cow::Borrowed(source), part: Some(part),
-            relationships: BTreeSet::new(), authenticated_node: None });
+        return Ok(ReferencePayload {
+            bytes: Cow::Borrowed(source),
+            part: Some(part),
+            relationships: BTreeSet::new(),
+            authenticated_node: None,
+        });
     }
     let first = opc_signature_parts::required_attribute(&transforms[0], "Algorithm")?;
     if first == opc_signature_parts::RELATIONSHIP_TRANSFORM {
-        if expected_type != opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE || transforms.len() != 2 {
+        if expected_type != opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE || transforms.len() != 2
+        {
             return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: relationship transform requires a relationship part and C14N".into());
         }
         let algorithm = opc_signature_parts::required_attribute(&transforms[1], "Algorithm")?;
@@ -270,40 +363,94 @@ fn reference_payload<'a>(
         let mut selected_ids = BTreeSet::new();
         let mut selected_types = BTreeSet::new();
         for selector in &transforms[0].children {
-            if selector.is(opc_signature_parts::SIGNATURE_NAMESPACE, "RelationshipReference") {
-                selected_ids.insert(opc_signature_parts::required_attribute(selector, "SourceId")?.into());
-            } else if selector.is(opc_signature_parts::SIGNATURE_NAMESPACE, "RelationshipsGroupReference") {
-                selected_types.insert(opc_signature_parts::required_attribute(selector, "SourceType")?.into());
-            } else { return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid relationship selector".into()); }
+            if selector.is(
+                opc_signature_parts::SIGNATURE_NAMESPACE,
+                "RelationshipReference",
+            ) {
+                selected_ids
+                    .insert(opc_signature_parts::required_attribute(selector, "SourceId")?.into());
+            } else if selector.is(
+                opc_signature_parts::SIGNATURE_NAMESPACE,
+                "RelationshipsGroupReference",
+            ) {
+                selected_types.insert(
+                    opc_signature_parts::required_attribute(selector, "SourceType")?.into(),
+                );
+            } else {
+                return Err(
+                    "SIGNATURE_UNSUPPORTED_TRANSFORM: invalid relationship selector".into(),
+                );
+            }
         }
         let (bytes, relationships) = opc_signature_parts::relationship_transform(
-            opc_signature_parts::part_xml(parts, &part)?, &selected_ids, &selected_types, algorithm, maximum)?;
-        return Ok(ReferencePayload { bytes: Cow::Owned(bytes), part: Some(part), relationships, authenticated_node: None });
+            opc_signature_parts::part_xml(parts, &part)?,
+            &selected_ids,
+            &selected_types,
+            algorithm,
+            maximum,
+        )?;
+        return Ok(ReferencePayload {
+            bytes: Cow::Owned(bytes),
+            part: Some(part),
+            relationships,
+            authenticated_node: None,
+        });
     }
-    if transforms.len() != 1 { return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: unsupported part transform sequence".into()); }
+    if transforms.len() != 1 {
+        return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: unsupported part transform sequence".into());
+    }
     if first == "http://www.w3.org/2000/09/xmldsig#base64" {
-        return Ok(ReferencePayload { bytes: Cow::Owned(decode_base64(opc_signature_parts::part_xml(parts, &part)?, maximum)?),
-            part: Some(part), relationships: BTreeSet::new(), authenticated_node: None });
+        return Ok(ReferencePayload {
+            bytes: Cow::Owned(decode_base64(
+                opc_signature_parts::part_xml(parts, &part)?,
+                maximum,
+            )?),
+            part: Some(part),
+            relationships: BTreeSet::new(),
+            authenticated_node: None,
+        });
     }
-    let bytes = opc_signature_xml::canonicalize_xml(opc_signature_parts::part_xml(parts, &part)?,
-        first, &inclusive_prefixes(&transforms[0])?, maximum)?;
-    Ok(ReferencePayload { bytes: Cow::Owned(bytes), part: Some(part), relationships: BTreeSet::new(), authenticated_node: None })
+    let bytes = opc_signature_xml::canonicalize_xml(
+        opc_signature_parts::part_xml(parts, &part)?,
+        first,
+        &inclusive_prefixes(&transforms[0])?,
+        maximum,
+    )?;
+    Ok(ReferencePayload {
+        bytes: Cow::Owned(bytes),
+        part: Some(part),
+        relationships: BTreeSet::new(),
+        authenticated_node: None,
+    })
 }
 
 fn same_digest(expected: &[u8], actual: &[u8]) -> bool {
-    expected.len() == actual.len() && expected.iter().zip(actual).fold(0_u8, |difference, (left, right)| difference | (left ^ right)) == 0
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(actual)
+            .fold(0_u8, |difference, (left, right)| {
+                difference | (left ^ right)
+            })
+            == 0
 }
 
 fn collect_manifests<'a>(node: &'a Element, result: &mut Vec<&'a Element>) {
-    if node.is(XMLDSIG_NAMESPACE, "Manifest") { result.push(node); }
-    for child in &node.children { collect_manifests(child, result); }
+    if node.is(XMLDSIG_NAMESPACE, "Manifest") {
+        result.push(node);
+    }
+    for child in &node.children {
+        collect_manifests(child, result);
+    }
 }
 
 fn metadata_value(node: &Element, namespace: &str, name: &str) -> Option<String> {
     if node.is(namespace, name) && node.children.is_empty() && node.text.len() <= 4096 {
         return Some(node.text.clone());
     }
-    node.children.iter().find_map(|child| metadata_value(child, namespace, name))
+    node.children
+        .iter()
+        .find_map(|child| metadata_value(child, namespace, name))
 }
 
 fn verify_references<'a>(
@@ -315,9 +462,15 @@ fn verify_references<'a>(
     maximum: usize,
 ) -> Result<(), String> {
     let signed_info = one_child(root, XMLDSIG_NAMESPACE, "SignedInfo")?;
-    let mut pending: Vec<(&Element, &str)> = signed_info.children.iter()
-        .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference")).map(|node| (node, "signedInfo")).collect();
-    if pending.is_empty() { return Err("SIGNATURE_INVALID_XML: SignedInfo lacks references".into()); }
+    let mut pending: Vec<(&Element, &str)> = signed_info
+        .children
+        .iter()
+        .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference"))
+        .map(|node| (node, "signedInfo"))
+        .collect();
+    if pending.is_empty() {
+        return Err("SIGNATURE_INVALID_XML: SignedInfo lacks references".into());
+    }
     let mut covered = BTreeSet::new();
     let mut covered_relationships = BTreeMap::<String, BTreeSet<String>>::new();
     let mut seen_manifests = BTreeSet::new();
@@ -332,8 +485,14 @@ fn verify_references<'a>(
                 return Err("SIGNATURE_INVALID_XML: duplicate reference URI".into());
             }
             let method = one_child(reference, XMLDSIG_NAMESPACE, "DigestMethod")?;
-            let digest = DigestAlgorithm::from_uri(opc_signature_parts::required_attribute(method, "Algorithm")?)?;
-            let expected = decode_base64(&one_child(reference, XMLDSIG_NAMESPACE, "DigestValue")?.text, 128)?;
+            let digest = DigestAlgorithm::from_uri(opc_signature_parts::required_attribute(
+                method,
+                "Algorithm",
+            )?)?;
+            let expected = decode_base64(
+                &one_child(reference, XMLDSIG_NAMESPACE, "DigestValue")?.text,
+                128,
+            )?;
             let payload = reference_payload(reference, parts, content, ids, maximum)?;
             if !same_digest(&expected, &digest.digest(&payload.bytes)) {
                 return Err(format!("SIGNATURE_DIGEST_MISMATCH: {uri}"));
@@ -345,57 +504,100 @@ fn verify_references<'a>(
                 if let Some(part) = payload.part {
                     if content.for_part(&part)? == opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE {
                         let selected = if payload.relationships.is_empty()
-                            && optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?.is_none() {
-                            opc_signature_parts::relationships(opc_signature_parts::part_xml(parts, &part)?)?
-                                .into_iter().map(|entry| entry.id).collect()
-                        } else { payload.relationships };
-                        covered_relationships.entry(part.clone()).or_default().extend(selected);
+                            && optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?.is_none()
+                        {
+                            opc_signature_parts::relationships(opc_signature_parts::part_xml(
+                                parts, &part,
+                            )?)?
+                            .into_iter()
+                            .map(|entry| entry.id)
+                            .collect()
+                        } else {
+                            payload.relationships
+                        };
+                        covered_relationships
+                            .entry(part.clone())
+                            .or_default()
+                            .extend(selected);
                     }
                     covered.insert(part);
                 }
                 if let Some(node) = payload.authenticated_node {
-                    let mut manifests = Vec::new(); collect_manifests(node, &mut manifests);
+                    let mut manifests = Vec::new();
+                    collect_manifests(node, &mut manifests);
                     for manifest in manifests {
                         // Pointer identity is internal to this immutable parsed tree.
                         if seen_manifests.insert(std::ptr::from_ref(manifest)) {
                             for reference in &manifest.children {
                                 if !reference.is(XMLDSIG_NAMESPACE, "Reference") {
-                                    return Err("SIGNATURE_INVALID_XML: invalid Manifest child".into());
+                                    return Err(
+                                        "SIGNATURE_INVALID_XML: invalid Manifest child".into()
+                                    );
                                 }
                                 pending.push((reference, "manifest"));
                             }
                         }
                     }
-                    report.signing_time = report.signing_time.take().or_else(||
-                        metadata_value(node, opc_signature_parts::SIGNATURE_NAMESPACE, "Value"));
-                    report.purpose = report.purpose.take().or_else(||
-                        metadata_value(node, OFFICE_SIGNATURE_NAMESPACE, "SignatureComments"));
+                    report.signing_time = report.signing_time.take().or_else(|| {
+                        metadata_value(node, opc_signature_parts::SIGNATURE_NAMESPACE, "Value")
+                    });
+                    report.purpose = report.purpose.take().or_else(|| {
+                        metadata_value(node, OFFICE_SIGNATURE_NAMESPACE, "SignatureComments")
+                    });
                 }
-                report.references.push(ReferenceReport { uri, scope: scope.into(), digest_valid: true, error: None });
-            },
-            Err(error) => report.references.push(ReferenceReport { uri, scope: scope.into(), digest_valid: false, error: Some(error) }),
+                report.references.push(ReferenceReport {
+                    uri,
+                    scope: scope.into(),
+                    digest_valid: true,
+                    error: None,
+                });
+            }
+            Err(error) => report.references.push(ReferenceReport {
+                uri,
+                scope: scope.into(),
+                digest_valid: false,
+                error: Some(error),
+            }),
         }
     }
     for name in parts.keys() {
-        if opc_signature_parts::excluded_from_content_signature(name, content)? { continue; }
+        if opc_signature_parts::excluded_from_content_signature(name, content)? {
+            continue;
+        }
         if content.for_part(name)? == opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE {
             opc_signature_parts::relationship_source(name)?;
-            for entry in opc_signature_parts::relationships(opc_signature_parts::part_xml(parts, name)?)? {
+            for entry in
+                opc_signature_parts::relationships(opc_signature_parts::part_xml(parts, name)?)?
+            {
                 if opc_signature_parts::relationship_needs_signature(&entry)
-                    && !covered_relationships.get(name).is_some_and(|selected| selected.contains(&entry.id)) {
-                    report.unsigned_relationships.push(format!("{name}#{}", entry.id));
+                    && !covered_relationships
+                        .get(name)
+                        .is_some_and(|selected| selected.contains(&entry.id))
+                {
+                    report
+                        .unsigned_relationships
+                        .push(format!("{name}#{}", entry.id));
                 }
             }
-        } else if !covered.contains(name) { report.unsigned_parts.push(name.clone()); }
+        } else if !covered.contains(name) {
+            report.unsigned_parts.push(name.clone());
+        }
     }
-    report.integrity_valid = report.references.iter().all(|reference| reference.digest_valid);
-    report.coverage_complete = report.unsigned_parts.is_empty() && report.unsigned_relationships.is_empty();
+    report.integrity_valid = report
+        .references
+        .iter()
+        .all(|reference| reference.digest_valid);
+    report.coverage_complete =
+        report.unsigned_parts.is_empty() && report.unsigned_relationships.is_empty();
     Ok(())
 }
 
-fn verification_plan(part: &str, parts: &BTreeMap<String, Vec<u8>>, content: &ContentTypes,
-    maximum: usize) -> Result<SignatureVerificationPlan, String>
-{
+fn verification_plan(
+    part: &str,
+    parts: &BTreeMap<String, Vec<u8>>,
+    content: &ContentTypes,
+    maximum: usize,
+) -> Result<SignatureVerificationPlan, String> {
     let root = conditional_format_xml::parse(opc_signature_parts::part_xml(parts, part)?)?;
     if !root.is(XMLDSIG_NAMESPACE, "Signature") {
         return Err("SIGNATURE_INVALID_XML: root is not XMLDSIG Signature".into());
@@ -403,52 +605,91 @@ fn verification_plan(part: &str, parts: &BTreeMap<String, Vec<u8>>, content: &Co
     let ids = id_nodes(&root)?;
     let signed_info = one_child(&root, XMLDSIG_NAMESPACE, "SignedInfo")?;
     let method = one_child(signed_info, XMLDSIG_NAMESPACE, "CanonicalizationMethod")?;
-    let signed_info_bytes = opc_signature_xml::canonicalize_element(signed_info,
+    let signed_info_bytes = opc_signature_xml::canonicalize_element(
+        signed_info,
         &CanonicalContext::default().descend(&root)?,
-        opc_signature_parts::required_attribute(method, "Algorithm")?, &inclusive_prefixes(method)?, maximum)?;
+        opc_signature_parts::required_attribute(method, "Algorithm")?,
+        &inclusive_prefixes(method)?,
+        maximum,
+    )?;
     let signature_method = one_child(signed_info, XMLDSIG_NAMESPACE, "SignatureMethod")?;
-    let algorithm = SignatureAlgorithm::parse(opc_signature_parts::required_attribute(signature_method, "Algorithm")?)?;
+    let algorithm = SignatureAlgorithm::parse(opc_signature_parts::required_attribute(
+        signature_method,
+        "Algorithm",
+    )?)?;
     if !signature_method.children.is_empty() {
-        return Err("SIGNATURE_UNSUPPORTED_ALGORITHM: unexpected SignatureMethod parameters".into());
+        return Err(
+            "SIGNATURE_UNSUPPORTED_ALGORITHM: unexpected SignatureMethod parameters".into(),
+        );
     }
-    let signature_value = decode_base64(&one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?.text, 16 * 1024)?;
-    if signature_value.is_empty() { return Err("SIGNATURE_INVALID_XML: empty SignatureValue".into()); }
+    let signature_value = decode_base64(
+        &one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?.text,
+        16 * 1024,
+    )?;
+    if signature_value.is_empty() {
+        return Err("SIGNATURE_INVALID_XML: empty SignatureValue".into());
+    }
     let key_info = one_child(&root, XMLDSIG_NAMESPACE, "KeyInfo")?;
     let mut certificates = Vec::new();
     for data in &key_info.children {
-        if !data.is(XMLDSIG_NAMESPACE, "X509Data") { continue; }
+        if !data.is(XMLDSIG_NAMESPACE, "X509Data") {
+            continue;
+        }
         for node in &data.children {
             if node.is(XMLDSIG_NAMESPACE, "X509Certificate") {
                 certificates.push(opc_signature_certificate::parse_certificate(
-                    &decode_base64(&node.text, opc_signature_certificate::CERTIFICATE_BYTE_LIMIT)?)?);
-                if certificates.len() > 32 { return Err("SIGNATURE_MEMORY_LIMIT: certificate chain count exceeds its budget".into()); }
+                    &decode_base64(
+                        &node.text,
+                        opc_signature_certificate::CERTIFICATE_BYTE_LIMIT,
+                    )?,
+                )?);
+                if certificates.len() > 32 {
+                    return Err(
+                        "SIGNATURE_MEMORY_LIMIT: certificate chain count exceeds its budget".into(),
+                    );
+                }
             }
         }
     }
-    if certificates.is_empty() { return Err("SIGNATURE_INVALID_CERTIFICATE: Signature has no X509Certificate".into()); }
+    if certificates.is_empty() {
+        return Err("SIGNATURE_INVALID_CERTIFICATE: Signature has no X509Certificate".into());
+    }
     let mut report = blank_report(part);
     report.signature_id = root.attribute_ns("", "Id").unwrap_or("").into();
     report.signature_algorithm = Some(algorithm);
     verify_references(&root, parts, content, &ids, &mut report, maximum)?;
-    Ok(SignatureVerificationPlan { report, signed_info: signed_info_bytes, signature_value, certificates })
+    Ok(SignatureVerificationPlan {
+        report,
+        signed_info: signed_info_bytes,
+        signature_value,
+        certificates,
+    })
 }
 
 /// Inspect every real/orphan OPC signature. Malformed signatures become an
 /// explicit invalid report, preserving the package and the ability to remove
 /// them. No cryptographic/trust success is inferred from XML/DER parsing.
-pub fn inspect_package(parts: &BTreeMap<String, Vec<u8>>, maximum: usize)
-    -> Result<Vec<SignatureVerificationPlan>, String>
-{
-    let content = ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
+pub fn inspect_package(
+    parts: &BTreeMap<String, Vec<u8>>,
+    maximum: usize,
+) -> Result<Vec<SignatureVerificationPlan>, String> {
+    let content =
+        ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
     let (names, graph_problems) = opc_signature_parts::signature_parts(parts, &content)?;
     let mut result = Vec::new();
     for name in names {
         let mut plan = match verification_plan(&name, parts, &content, maximum) {
             Ok(plan) => plan,
             Err(error) => {
-                let mut report = blank_report(&name); report.errors.push(error);
-                SignatureVerificationPlan { report, signed_info: Vec::new(), signature_value: Vec::new(), certificates: Vec::new() }
-            },
+                let mut report = blank_report(&name);
+                report.errors.push(error);
+                SignatureVerificationPlan {
+                    report,
+                    signed_info: Vec::new(),
+                    signature_value: Vec::new(),
+                    certificates: Vec::new(),
+                }
+            }
         };
         if !graph_problems.is_empty() {
             plan.report.integrity_valid = false;
@@ -457,7 +698,10 @@ pub fn inspect_package(parts: &BTreeMap<String, Vec<u8>>, maximum: usize)
         result.push(plan);
     }
     if result.is_empty() && !graph_problems.is_empty() {
-        return Err(format!("SIGNATURE_INVALID_PACKAGE: {}", graph_problems.join("; ")));
+        return Err(format!(
+            "SIGNATURE_INVALID_PACKAGE: {}",
+            graph_problems.join("; ")
+        ));
     }
     Ok(result)
 }

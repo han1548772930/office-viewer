@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
+import { MailMergeRustTestWorker } from './helpers/document-mail-merge-rust.js'
 import { parseDocumentMailMergeQuery, applyDocumentMailMergeQuery } from '../src/features/document/services/document-mail-merge-query.ts'
 import { readDocumentMailMergeConnectionData } from '../src/features/document/services/document-mail-merge-connection.ts'
 
@@ -9,6 +10,8 @@ const data = { version: 1, fields: ['Name', 'Active', 'Amount', 'Region'], recor
   ['Alice', 1, 12, 'East'], ['Bob', 0, 20, 'West'], ['Cara', 1, 12, 'East'], ['Dana', 1, null, null], ['Eve', 1, 7, 'West'],
 ] }
 const apply = source => applyDocumentMailMergeQuery(data, parseDocumentMailMergeQuery(source), () => {})
+beforeAll(() => vi.stubGlobal('Worker', MailMergeRustTestWorker))
+afterAll(() => vi.unstubAllGlobals())
 
 test('native file query evaluates precedence, nulls, stable ordering and quoted identifiers', async () => {
   const source = 'SELECT * FROM [Sheet 1$] WHERE Active=1 AND (Region IN (\'East\',\'North\') OR Amount BETWEEN 5 AND 10) ORDER BY Amount DESC, Name ASC'
@@ -46,4 +49,16 @@ test('explicit native import applies query before publishing the bounded recipie
     if (++calls > 2) throw new Error('cancelled')
   }), /cancelled/)
   assert.equal(large.records[0][2], 0, 'failed work leaves the original row ordering untouched')
+})
+
+test('Rust query preserves locale accents, typed coercion, scalar LIKE and multiple ordering keys', async () => {
+  const source = { version: 1, fields: ['Name', 'Value'], records: [
+    ['alice', '10'], ['ALICE', '2'], ['álice', 2], ['a😀z', true], ['a👩‍💻z', ''], ['z', null],
+  ] }
+  const run = async sql => (await applyDocumentMailMergeQuery(source, parseDocumentMailMergeQuery(sql), () => {})).records
+  assert.deepEqual(await run("SELECT * FROM source WHERE Name='Alice'"), source.records.slice(0, 2), 'accent collation ignores case but preserves accents')
+  assert.deepEqual(await run("SELECT * FROM source WHERE Value < '2'"), [source.records[0], source.records[3], source.records[4]])
+  assert.deepEqual(await run('SELECT * FROM source WHERE Value < 2'), [source.records[3], source.records[4]])
+  assert.deepEqual(await run("SELECT * FROM source WHERE Name LIKE 'a_z'"), [source.records[3]], 'underscore consumes one Unicode scalar')
+  assert.deepEqual(await run("SELECT * FROM source WHERE Name='Alice' ORDER BY Name DESC, Value DESC"), [source.records[1], source.records[0]])
 })

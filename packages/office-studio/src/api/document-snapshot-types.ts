@@ -19,6 +19,7 @@ export interface UniverDocumentNoteSource extends UniverDocumentBodyData, Univer
  * a second text model. Body/section/story data remain the editable authority. */
 export interface OfficeDocumentSnapshotSource {
   version: 1
+  nativeSignature?: import('../features/signatures/office-signature-source.ts').OfficeSignedPackageSource
   watermark?: DocumentWatermarkModel
   shapes?: DocumentDrawingShapeDTO[]
   charts?: DocumentDrawingChartDTO[]

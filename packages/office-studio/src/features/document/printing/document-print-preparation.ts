@@ -57,6 +57,7 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
       maxWorkingBytes: options.maxWorkingBytes ?? 256 * 1024 * 1024, onProgress: (done, total) => options.onProgress?.('fonts', done, total) })
     await yieldDocumentPrint(options)
     const layout = await prepareDocumentTextLayout(model, createTextMeasurer(host, true), { documentId: model.id ?? 'docs-print', modelRevision: 0,
+      mathWorkerFactory: options.mathWorkerFactory, paginationWorkerFactory: options.paginationWorkerFactory,
       signal: options.signal, deadline, isCurrent: options.isCurrent, fonts }), pages = selectDocumentPrintPages(layout, settings)
     options.onProgress?.('layout', layout.pages.length, layout.pages.length)
     const context = requested.permission ?? { documentId: model.id ?? '', userId: 'local-user' }

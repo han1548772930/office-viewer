@@ -53,7 +53,8 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
     })
     const common = { signal: options.signal, maxWorkingBytes: maximum, current }
     surface = await waitSheetPrint(initializing, common)
-    writer = await OfficePdfWriterClient.create(context, model.name, { signal: options.signal, deadline, check })
+    writer = await OfficePdfWriterClient.create(context, model.name, { signal: options.signal, deadline, check,
+      workerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('pdfWriter')) })
     const userId = options.userId ?? options.watermarkUser?.uid ?? 'local-user'
     if (model.kind === 'workbook') {
       const settings = normalizeSheetPrintSettings(requested.sheetSettings ?? model.printSettings ?? createSheetPrintSettings())
@@ -61,6 +62,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
       // pages; an explicit selector exports that sheet through the same plan.
       if (!requested.sheetSettings) settings.layout = { ...settings.layout, area: options.sheetId === undefined ? 'Workbook' : 'CurrentSheet', subUnitIds: [] }
       sheets = await prepareSheetPrint(model, settings, { ...common, activeSheetId: options.sheetId ?? model.activeSheetId,
+        formulaWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('formulaExpressions')),
         selections: requested.selections, userId, user: options.watermarkUser, locale: options.locale, modelRevision: context.baseRevision,
         chartThemes: options.chartThemes, onProgress: (stage, completed, total) => {
           check(); options.onProgress?.({ stage: 'loading', message: `正在准备 PDF ${stage}（${completed}/${total}）` }); check()
@@ -84,6 +86,8 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
       }
     } else {
       docs = await prepareDocumentPrint(model, { signal: options.signal, deadline, maxWorkingBytes: maximum, isCurrent: current, hostDocument: host,
+        mathWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentMath')),
+        paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
         settings: { ...requested.documentSettings, dpr }, permission: { documentId: model.id ?? context.unitId, userId },
         user: options.watermarkUser, instanceWatermark: options.instanceDocumentWatermark, chartThemes: options.chartThemes,
         onProgress: (stage, completed, total) => { check(); options.onProgress?.({ stage: 'loading', message: `正在准备 PDF ${stage}（${completed}/${total}）` }); check() } })

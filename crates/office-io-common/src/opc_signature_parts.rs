@@ -41,9 +41,13 @@ pub fn validate_part_name(name: &str) -> Result<(), String> {
         || name.ends_with('/')
         || name.contains(['\\', ':', '?', '#'])
         || name.chars().any(char::is_control)
-        || name.split('/').any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
+        || name
+            .split('/')
+            .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
     {
-        return Err(format!("SIGNATURE_INVALID_PACKAGE: ambiguous part name {name:?}"));
+        return Err(format!(
+            "SIGNATURE_INVALID_PACKAGE: ambiguous part name {name:?}"
+        ));
     }
     Ok(())
 }
@@ -62,7 +66,8 @@ pub fn decode_part_uri(uri: &str) -> Result<String, String> {
             cursor += 1;
             continue;
         }
-        let escape = input.get(cursor + 1..cursor + 3)
+        let escape = input
+            .get(cursor + 1..cursor + 3)
             .ok_or("SIGNATURE_INVALID_PACKAGE: truncated URI escape")?;
         let digit = |value: u8| match value {
             b'0'..=b'9' => Some(value - b'0'),
@@ -101,13 +106,15 @@ pub fn encode_part_uri(name: &str) -> Result<String, String> {
 }
 
 pub fn part_xml<'a>(parts: &'a BTreeMap<String, Vec<u8>>, name: &str) -> Result<&'a str, String> {
-    let bytes = parts.get(name)
+    let bytes = parts
+        .get(name)
         .ok_or_else(|| format!("SIGNATURE_MISSING_PART: {name}"))?;
     if bytes.len() > opc_signature_xml::SIGNATURE_XML_LIMIT {
-        return Err(format!("SIGNATURE_MEMORY_LIMIT: XML part exceeds its budget: {name}"));
+        return Err(format!(
+            "SIGNATURE_MEMORY_LIMIT: XML part exceeds its budget: {name}"
+        ));
     }
-    std::str::from_utf8(bytes)
-        .map_err(|error| format!("SIGNATURE_INVALID_XML: {name}: {error}"))
+    std::str::from_utf8(bytes).map_err(|error| format!("SIGNATURE_INVALID_XML: {name}: {error}"))
 }
 
 #[derive(Debug)]
@@ -136,28 +143,48 @@ impl ContentTypes {
                 if extension.contains(['/', '\\', '.', ':'])
                     || defaults.insert(extension, content_type.into()).is_some()
                 {
-                    return Err("SIGNATURE_INVALID_PACKAGE: duplicate or invalid default content type".into());
+                    return Err(
+                        "SIGNATURE_INVALID_PACKAGE: duplicate or invalid default content type"
+                            .into(),
+                    );
                 }
             } else if node.is(CONTENT_TYPES_NAMESPACE, "Override") {
                 let uri = required_attribute(node, "PartName")?;
                 if !uri.starts_with('/') {
-                    return Err("SIGNATURE_INVALID_PACKAGE: content-type override is not absolute".into());
+                    return Err(
+                        "SIGNATURE_INVALID_PACKAGE: content-type override is not absolute".into(),
+                    );
                 }
-                if overrides.insert(decode_part_uri(uri)?, content_type.into()).is_some() {
+                if overrides
+                    .insert(decode_part_uri(uri)?, content_type.into())
+                    .is_some()
+                {
                     return Err("SIGNATURE_INVALID_PACKAGE: duplicate content-type override".into());
                 }
             } else {
                 return Err("SIGNATURE_INVALID_PACKAGE: unsupported content-types child".into());
             }
         }
-        Ok(Self { root, defaults, overrides })
+        Ok(Self {
+            root,
+            defaults,
+            overrides,
+        })
     }
 
     pub fn for_part(&self, name: &str) -> Result<&str, String> {
-        if let Some(value) = self.overrides.get(name) { return Ok(value); }
-        let extension = name.rsplit('/').next().unwrap_or(name)
-            .rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
-        extension.and_then(|extension| self.defaults.get(&extension)).map(String::as_str)
+        if let Some(value) = self.overrides.get(name) {
+            return Ok(value);
+        }
+        let extension = name
+            .rsplit('/')
+            .next()
+            .unwrap_or(name)
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_ascii_lowercase());
+        extension
+            .and_then(|extension| self.defaults.get(&extension))
+            .map(String::as_str)
             .ok_or_else(|| format!("SIGNATURE_INVALID_PACKAGE: untyped part {name}"))
     }
 }
@@ -172,7 +199,8 @@ pub struct Relationship {
 }
 
 pub fn required_attribute<'a>(node: &'a Element, name: &str) -> Result<&'a str, String> {
-    node.attribute_ns("", name).filter(|value| !value.is_empty())
+    node.attribute_ns("", name)
+        .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("SIGNATURE_INVALID_XML: {} lacks {name}", node.name))
 }
 
@@ -198,8 +226,10 @@ pub fn relationships(source: &str) -> Result<Vec<Relationship>, String> {
             _ => return Err("SIGNATURE_INVALID_PACKAGE: invalid TargetMode".into()),
         };
         result.push(Relationship {
-            id: id.into(), kind: required_attribute(node, "Type")?.into(),
-            target: required_attribute(node, "Target")?.into(), external,
+            id: id.into(),
+            kind: required_attribute(node, "Type")?.into(),
+            target: required_attribute(node, "Target")?.into(),
+            external,
         });
         if result.len() > MAXIMUM_REFERENCES {
             return Err("SIGNATURE_MEMORY_LIMIT: relationship count exceeds its budget".into());
@@ -209,7 +239,9 @@ pub fn relationships(source: &str) -> Result<Vec<Relationship>, String> {
 }
 
 pub fn relationships_part(source: &str) -> Result<String, String> {
-    if source.is_empty() { return Ok("_rels/.rels".into()); }
+    if source.is_empty() {
+        return Ok("_rels/.rels".into());
+    }
     validate_part_name(source)?;
     Ok(match source.rsplit_once('/') {
         Some((directory, file)) => format!("{directory}/_rels/{file}.rels"),
@@ -218,16 +250,23 @@ pub fn relationships_part(source: &str) -> Result<String, String> {
 }
 
 pub fn relationship_source(part: &str) -> Result<String, String> {
-    if part == "_rels/.rels" { return Ok(String::new()); }
+    if part == "_rels/.rels" {
+        return Ok(String::new());
+    }
     let (directory, file) = if let Some(file) = part.strip_prefix("_rels/") {
         ("", file)
     } else {
         part.rsplit_once("/_rels/")
             .ok_or("SIGNATURE_INVALID_PACKAGE: invalid relationship part path")?
     };
-    let file = file.strip_suffix(".rels")
+    let file = file
+        .strip_suffix(".rels")
         .ok_or("SIGNATURE_INVALID_PACKAGE: invalid relationship part suffix")?;
-    let result = if directory.is_empty() { file.into() } else { format!("{directory}/{file}") };
+    let result = if directory.is_empty() {
+        file.into()
+    } else {
+        format!("{directory}/{file}")
+    };
     validate_part_name(&result)?;
     Ok(result)
 }
@@ -239,16 +278,27 @@ pub fn resolve_relationship_target(source: &str, target: &str) -> Result<String,
     if target.contains(['\\', '?', ':']) {
         return Err("SIGNATURE_INVALID_PACKAGE: invalid internal relationship target".into());
     }
-    let mut segments = if target.starts_with('/') { Vec::new() }
-        else { source.rsplit_once('/').map(|(directory, _)| directory.split('/').collect())
-            .unwrap_or_default() };
+    let mut segments = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        source
+            .rsplit_once('/')
+            .map(|(directory, _)| directory.split('/').collect())
+            .unwrap_or_default()
+    };
     for segment in target.trim_start_matches('/').split('/') {
         match segment {
-            "." => {},
-            ".." => { if segments.pop().is_none() {
-                return Err("SIGNATURE_INVALID_PACKAGE: relationship escapes package root".into());
-            } },
-            "" => return Err("SIGNATURE_INVALID_PACKAGE: empty relationship target segment".into()),
+            "." => {}
+            ".." => {
+                if segments.pop().is_none() {
+                    return Err(
+                        "SIGNATURE_INVALID_PACKAGE: relationship escapes package root".into(),
+                    );
+                }
+            }
+            "" => {
+                return Err("SIGNATURE_INVALID_PACKAGE: empty relationship target segment".into());
+            }
             value => segments.push(value),
         }
     }
@@ -258,21 +308,31 @@ pub fn resolve_relationship_target(source: &str, target: &str) -> Result<String,
 /// Exclusions follow OPC content semantics rather than directory names. An
 /// ordinary author part placed in docProps/ or _xmlsignatures/ remains covered.
 pub fn excluded_from_content_signature(name: &str, content: &ContentTypes) -> Result<bool, String> {
-    if name == "[Content_Types].xml" { return Ok(true); }
+    if name == "[Content_Types].xml" {
+        return Ok(true);
+    }
     let kind = content.for_part(name)?;
-    Ok(matches!(kind, SIGNATURE_CONTENT_TYPE | ORIGIN_CONTENT_TYPE
-        | "application/vnd.openxmlformats-package.core-properties+xml"
-        | "application/vnd.openxmlformats-officedocument.extended-properties+xml"
-        | "application/vnd.openxmlformats-officedocument.custom-properties+xml"))
+    Ok(matches!(
+        kind,
+        SIGNATURE_CONTENT_TYPE
+            | ORIGIN_CONTENT_TYPE
+            | "application/vnd.openxmlformats-package.core-properties+xml"
+            | "application/vnd.openxmlformats-officedocument.extended-properties+xml"
+            | "application/vnd.openxmlformats-officedocument.custom-properties+xml"
+    ))
 }
 
 pub fn relationship_needs_signature(relationship: &Relationship) -> bool {
-    !matches!(relationship.kind.as_str(), ORIGIN_RELATIONSHIP | SIGNATURE_RELATIONSHIP
-        | "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
-        | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties"
-        | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
-        | "http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties"
-        | "http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties")
+    !matches!(
+        relationship.kind.as_str(),
+        ORIGIN_RELATIONSHIP
+            | SIGNATURE_RELATIONSHIP
+            | "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties"
+            | "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships/extendedProperties"
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties"
+    )
 }
 
 /// Apply OPC RelationshipTransform: select Id/type, sort by Id, and emit
@@ -285,7 +345,8 @@ pub fn relationship_transform(
     maximum: usize,
 ) -> Result<(Vec<u8>, BTreeSet<String>), String> {
     let mut entries = relationships(source)?;
-    entries.retain(|entry| selected_ids.contains(&entry.id) || selected_types.contains(&entry.kind));
+    entries
+        .retain(|entry| selected_ids.contains(&entry.id) || selected_types.contains(&entry.kind));
     let found: BTreeSet<String> = entries.iter().map(|entry| entry.id.clone()).collect();
     if !selected_ids.is_subset(&found) {
         return Err("SIGNATURE_MISSING_RELATIONSHIP: a selected SourceId no longer exists".into());
@@ -298,39 +359,100 @@ pub fn relationship_transform(
         node.set_attr("Id", entry.id);
         node.set_attr("Type", entry.kind);
         node.set_attr("Target", entry.target);
-        node.set_attr("TargetMode", if entry.external { "External" } else { "Internal" });
+        node.set_attr(
+            "TargetMode",
+            if entry.external {
+                "External"
+            } else {
+                "Internal"
+            },
+        );
         root.push(node);
     }
-    Ok((opc_signature_xml::canonicalize_element(&root, &Default::default(), canonicalization,
-        &BTreeSet::new(), maximum)?, found))
+    Ok((
+        opc_signature_xml::canonicalize_element(
+            &root,
+            &Default::default(),
+            canonicalization,
+            &BTreeSet::new(),
+            maximum,
+        )?,
+        found,
+    ))
 }
 
 /// Discover signatures from the OPC origin graph, also returning orphan typed
 /// signature parts so malformed packages cannot conceal existing signatures.
-pub fn signature_parts(parts: &BTreeMap<String, Vec<u8>>, content: &ContentTypes)
-    -> Result<(Vec<String>, Vec<String>), String>
-{
+pub fn signature_parts(
+    parts: &BTreeMap<String, Vec<u8>>,
+    content: &ContentTypes,
+) -> Result<(Vec<String>, Vec<String>), String> {
     let mut found = BTreeSet::new();
+    let mut linked_origins = BTreeSet::new();
     let mut problems = Vec::new();
     let origins = if parts.contains_key("_rels/.rels") {
-        relationships(part_xml(parts, "_rels/.rels")?)?.into_iter()
-            .filter(|entry| entry.kind == ORIGIN_RELATIONSHIP).collect::<Vec<_>>()
-    } else { Vec::new() };
-    if origins.len() > 1 { problems.push("duplicate signature origin relationships".into()); }
+        relationships(part_xml(parts, "_rels/.rels")?)?
+            .into_iter()
+            .filter(|entry| entry.kind == ORIGIN_RELATIONSHIP)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    if origins.len() > 1 {
+        problems.push("duplicate signature origin relationships".into());
+    }
     for origin in origins {
-        if origin.external { problems.push("external signature origin".into()); continue; }
-        let name = resolve_relationship_target("", &origin.target)?;
+        if origin.external {
+            problems.push("external signature origin".into());
+            continue;
+        }
+        let name = match resolve_relationship_target("", &origin.target) {
+            Ok(name) => name,
+            Err(error) => {
+                problems.push(error);
+                continue;
+            }
+        };
         if !parts.contains_key(&name) || content.for_part(&name)? != ORIGIN_CONTENT_TYPE {
             problems.push(format!("invalid signature origin {name}"));
             continue;
         }
+        linked_origins.insert(name.clone());
         let rels = relationships_part(&name)?;
-        if !parts.contains_key(&rels) { continue; }
-        for entry in relationships(part_xml(parts, &rels)?)? {
-            if entry.kind != SIGNATURE_RELATIONSHIP { continue; }
-            if entry.external { problems.push("external signature part".into()); continue; }
-            let target = resolve_relationship_target(&name, &entry.target)?;
-            if !parts.contains_key(&target) || content.for_part(&target)? != SIGNATURE_CONTENT_TYPE {
+        if !parts.contains_key(&rels) {
+            problems.push(format!("signature origin lacks relationships {name}"));
+            continue;
+        }
+        let entries = match part_xml(parts, &rels).and_then(relationships) {
+            Ok(entries) => entries,
+            Err(error) => {
+                problems.push(error);
+                continue;
+            }
+        };
+        if !entries
+            .iter()
+            .any(|entry| entry.kind == SIGNATURE_RELATIONSHIP)
+        {
+            problems.push(format!("signature origin has no signatures {name}"));
+        }
+        for entry in entries {
+            if entry.kind != SIGNATURE_RELATIONSHIP {
+                continue;
+            }
+            if entry.external {
+                problems.push("external signature part".into());
+                continue;
+            }
+            let target = match resolve_relationship_target(&name, &entry.target) {
+                Ok(target) => target,
+                Err(error) => {
+                    problems.push(error);
+                    continue;
+                }
+            };
+            if !parts.contains_key(&target) || content.for_part(&target)? != SIGNATURE_CONTENT_TYPE
+            {
                 problems.push(format!("invalid signature target {target}"));
             } else if !found.insert(target) {
                 problems.push("duplicate signature part relationship".into());
@@ -338,8 +460,14 @@ pub fn signature_parts(parts: &BTreeMap<String, Vec<u8>>, content: &ContentTypes
         }
     }
     for name in parts.keys() {
-        if name == "[Content_Types].xml" { continue; }
-        if content.for_part(name)? == SIGNATURE_CONTENT_TYPE && !found.contains(name) {
+        if name == "[Content_Types].xml" {
+            continue;
+        }
+        let kind = content.for_part(name)?;
+        if kind == ORIGIN_CONTENT_TYPE && !linked_origins.contains(name) {
+            problems.push(format!("orphan signature origin {name}"));
+        }
+        if kind == SIGNATURE_CONTENT_TYPE && !found.contains(name) {
             problems.push(format!("orphan signature part {name}"));
             found.insert(name.clone());
         }

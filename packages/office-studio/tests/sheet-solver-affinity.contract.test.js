@@ -16,7 +16,7 @@ function fixture(formula='=3*A1+2*B1+7') {
 test('affine arithmetic, constant nonlinear coefficients, LET and fixed numeric branches are structurally certified',async()=>{
   for(const formula of ['=3*A1+2*B1+7','=SIN(1)*A1+B1/2','=LET(weight,3,weight*A1+2*B1+7)',
     '=IF(1<2,3*A1+2*B1,2*A1+B1)','=SUM(A1:B1)+AVERAGE(A1:B1)','=SUMPRODUCT(A1:B1,{3,2})']) {
-    assert.deepEqual(await fixture(formula).run(),{proven:true},formula)
+    assert.deepEqual(await fixture(formula).run(),{proven:true,dependencies:[[0,1]]},formula)
   }
 })
 test('finite-probe counterexamples and dynamic dependencies stay unproven',async()=>{
@@ -30,7 +30,7 @@ test('names resolve in the existing owner scope and formula dependencies are fol
   const {book,sheet,run}=fixture('=Profit+2*B1')
   sheet.cells['0:2']={...createCell(0,2,0),formula:'=3*A1'}
   sheet.metadata={localDefinedNames:[{name:'Profit',refersTo:'Plan!C1'}]}
-  assert.deepEqual(await run(),{proven:true})
+  assert.deepEqual(await run(),{proven:true,dependencies:[[0,1]]})
   sheet.cells['0:2'].formula='=IF(A1>100,9999,3*A1)'
   assert.equal((await run()).proven,false)
   sheet.metadata.localDefinedNames[0].refersTo='=Profit'
@@ -42,9 +42,9 @@ test('structured ranges and blank changing cells are included without expanding 
   delete sheet.cells['0:0'];delete sheet.cells['0:1']
   book.tables=[{id:'input-table',sheetId:'s',name:'Inputs',range:{startRow:0,endRow:2,startCol:0,endCol:1},
     showHeaderRow:false,showTotalsRow:false,styleName:'TableStyleMedium2',columns:[{id:'amount',name:'Amount'},{id:'cost',name:'Cost'}]}]
-  assert.deepEqual(await run(),{proven:true})
+  assert.deepEqual(await run(),{proven:true,dependencies:[[1]]})
   sheet.cells['0:3'].formula='=SUM(A:A)'
-  assert.deepEqual(await run(),{proven:true})
+  assert.deepEqual(await run(),{proven:true,dependencies:[[0]]})
   sheet.cells['0:3'].formula='=SUM(A:A)*B1'
   assert.equal((await run()).proven,false)
 })
@@ -67,7 +67,7 @@ test('potential new spill into a blank or range is unproven and large scans yiel
   assert.equal((await run()).proven,false)
   delete sheet.cells['0:2'];let checkpoints=0
   for(let row=1;row<500;row++)sheet.cells[`${row}:2`]=createCell(row,2,1)
-  assert.deepEqual(await run({checkpoint:async()=>{checkpoints++}}),{proven:true});assert.ok(checkpoints>2)
+  assert.deepEqual(await run({checkpoint:async()=>{checkpoints++}}),{proven:true,dependencies:[[0]]});assert.ok(checkpoints>2)
   await assert.rejects(run({checkpoint:async()=>{throw new Error('cancelled')}}),/cancelled/)
   assert.equal((await run({maxWork:10})).proven,false)
 })

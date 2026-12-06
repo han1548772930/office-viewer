@@ -1,0 +1,112 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { Alert, Button, Descriptions, DescriptionsItem, Divider, Empty, Form, FormItem, Input, Select, Space, Spin, Tag, Upload } from 'antdv-next'
+import type { OfficeStudio } from '../../api/office-studio.ts'
+import { officeSignatureStore } from './office-signature-store.ts'
+import { OFFICE_SIGNATURE_KEY_BYTE_LIMIT, officeSignaturePrivateKeyBytes } from './office-signature-key-input.ts'
+
+const props = defineProps<{ studio: OfficeStudio; unitId: string }>()
+const store = officeSignatureStore(props.studio.pinia)
+const model = computed(() => props.studio.getWorkbookModel(props.unitId) ?? props.studio.getDocumentModel(props.unitId))
+const source = computed(() => model.value?.nativeSignature)
+const state = computed(() => store.units[props.unitId])
+const currentReport = computed(() => state.value?.packageSha256 === source.value?.packageSha256)
+const certificate = shallowRef<File>(), privateKey = shallowRef<File>()
+const purpose = ref(''), algorithm = ref('http://www.w3.org/2001/04/xmldsig-more#rsa-sha256')
+const error = ref(''), pending = ref(false), selected = ref<string>()
+let controller: AbortController | undefined, disposed = false
+const busy = computed(() => pending.value || state.value?.busy)
+const permissions = computed(() => {
+  const allowed = (action: 'add' | 'remove') => { try { props.studio.assertNativeSignatureWriteAllowed(props.unitId, action); return true } catch { return false } }
+  return { add: allowed('add'), remove: allowed('remove') }
+})
+const reports = computed(() => currentReport.value ? state.value?.signatures ?? [] : [])
+const report = computed(() => reports.value.find(item => item.partName === selected.value) ?? reports.value[0])
+const labels = { valid: '有效且受信任', invalid: '无效', untrusted: '签名完整，证书未受信任', unsupported: '算法或证书条件暂未支持' }
+const algorithms = [
+  { label: 'RSA / SHA-256', value: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256' },
+  { label: 'RSA-PSS / SHA-256', value: 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1' },
+  { label: 'ECDSA / SHA-256', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256' },
+  { label: 'ECDSA / SHA-384', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha384' },
+  { label: 'ECDSA / SHA-512', value: 'http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512' },
+]
+function choose(file: File, kind: 'certificate' | 'key') {
+  if (!file.size || file.size > OFFICE_SIGNATURE_KEY_BYTE_LIMIT) { error.value = '文件为空或超过 8 MiB。'; return Upload.LIST_IGNORE }
+  if (kind === 'certificate') certificate.value = file; else privateKey.value = file
+  error.value = ''; return Upload.LIST_IGNORE
+}
+async function run(action: 'verify' | 'sign' | 'remove' | 'remove-all') {
+  if (busy.value) return
+  const task = new AbortController(); controller = task; pending.value = true; error.value = ''
+  const unitId = props.unitId, studio = props.studio
+  let raw: Uint8Array | undefined, key: Uint8Array | undefined
+  try {
+    if (action === 'verify') await studio.verifyOfficeSignatures(unitId, { signal: task.signal })
+    else if (action === 'sign') {
+      if (!certificate.value || !privateKey.value) throw new Error('请选择证书和与其匹配的私钥。')
+      studio.assertNativeSignatureWriteAllowed(unitId, 'add')
+      const certificates = new Uint8Array(await certificate.value.arrayBuffer())
+      task.signal.throwIfAborted()
+      raw = new Uint8Array(await privateKey.value.arrayBuffer()); task.signal.throwIfAborted()
+      key = officeSignaturePrivateKeyBytes(raw)
+      await studio.addOfficeSignature(unitId, { certificates, privateKey: key, purpose: purpose.value, signatureAlgorithm: algorithm.value }, { signal: task.signal })
+      if (!disposed) { privateKey.value = undefined; certificate.value = undefined }
+    } else await studio.removeOfficeSignatures(unitId, action === 'remove' && report.value ? [report.value.partName] : undefined, { signal: task.signal })
+  } catch (failure) {
+    if (!disposed && !task.signal.aborted) error.value = failure instanceof Error ? failure.message : String(failure)
+  } finally {
+    key?.fill(0); raw?.fill(0)
+    if (controller === task) { controller = undefined; pending.value = false }
+  }
+}
+onBeforeUnmount(() => { disposed = true; controller?.abort(); privateKey.value = undefined; certificate.value = undefined })
+const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
+</script>
+<template>
+  <div class="office-signature-panel">
+    <Alert v-if="error" type="error" show-icon :title="error" />
+    <Alert v-if="source?.graphErrors.length" type="error" show-icon title="签名关系损坏" :description="source.graphErrors.join('；')" />
+    <Space wrap>
+      <Button :disabled="busy" @click="run('verify')">验证签名</Button>
+      <Button danger :disabled="busy || !permissions.remove || !source || (!source.partNames.length && !source.graphErrors.length)" @click="run('remove-all')">移除全部签名并允许编辑</Button>
+      <Button v-if="pending" @click="controller?.abort()">取消</Button>
+    </Space>
+    <Spin v-if="busy" :tip="state?.progress?.message ?? '正在处理数字签名'" />
+    <Alert v-if="state && !busy && !currentReport" type="info" title="内容或签名来源已变化，请重新验证。" />
+    <Empty v-if="!busy && !reports.length" description="尚无签名验证结果" />
+    <template v-if="reports.length">
+      <Form layout="vertical">
+        <FormItem label="签名" name="signature"><Select v-model:value="selected" :placeholder="reports[0]?.partName" :options="reports.map(item => ({ value: item.partName, label: item.certificates[item.signerCertificateIndex ?? 0]?.subject ?? item.partName }))" /></FormItem>
+      </Form>
+      <template v-if="report">
+        <Tag :color="report.status === 'valid' ? 'success' : report.status === 'invalid' ? 'error' : 'warning'">{{ labels[report.status] }}</Tag>
+        <Descriptions :column="1" size="small" bordered>
+          <DescriptionsItem label="签署目的">{{ report.purpose || '未填写' }}</DescriptionsItem>
+          <DescriptionsItem label="签署时间">{{ report.signingTime || '未提供' }}</DescriptionsItem>
+          <DescriptionsItem label="验证时间">{{ report.verifiedAt }}</DescriptionsItem>
+          <DescriptionsItem label="内容完整性">{{ report.integrityValid && report.coverageComplete ? '引用与内容覆盖检查通过' : '未通过' }}</DescriptionsItem>
+          <DescriptionsItem label="可信时间戳">未验证</DescriptionsItem>
+          <DescriptionsItem label="证书吊销状态">未检查</DescriptionsItem>
+        </Descriptions>
+        <Descriptions v-for="(cert, index) in report.certificates" :key="cert.fingerprintSha256" :title="`证书 ${index + 1}`" :column="1" size="small" bordered>
+          <DescriptionsItem label="主体">{{ cert.subject }}</DescriptionsItem><DescriptionsItem label="颁发者">{{ cert.issuer }}</DescriptionsItem>
+          <DescriptionsItem label="有效期">{{ date(cert.notBefore) }} — {{ date(cert.notAfter) }}</DescriptionsItem>
+          <DescriptionsItem label="SHA-256 指纹">{{ cert.fingerprintSha256 }}</DescriptionsItem>
+        </Descriptions>
+        <Alert v-if="report.errors.length" type="warning" :title="report.errors.join('；')" />
+        <Button danger :disabled="busy || !permissions.remove" @click="run('remove')">移除此签名</Button>
+      </template>
+    </template>
+    <Divider>添加数字签名</Divider>
+    <Form layout="vertical" :disabled="busy || !permissions.add">
+      <FormItem label="证书（DER 或 PEM）" name="certificate"><Upload accept=".cer,.crt,.der,.pem" :file-list="[]" :before-upload="file => choose(file, 'certificate')" :disabled="busy || !permissions.add"><Button :disabled="busy || !permissions.add">选择证书</Button></Upload> {{ certificate?.name }}</FormItem>
+      <FormItem label="私钥（PKCS8）" name="privateKey"><Upload accept=".p8,.pk8,.der,.pem,.key" :file-list="[]" :before-upload="file => choose(file, 'key')" :disabled="busy || !permissions.add"><Button :disabled="busy || !permissions.add">选择私钥</Button></Upload> {{ privateKey?.name }}</FormItem>
+      <FormItem label="签名算法" name="algorithm"><Select v-model:value="algorithm" :options="algorithms" /></FormItem>
+      <FormItem label="签署目的" name="purpose"><Input v-model:value="purpose" :maxlength="2048" /></FormItem>
+      <Button type="primary" :disabled="busy || !permissions.add || !privateKey || !certificate" @click="run('sign')">签署文件</Button>
+    </Form>
+  </div>
+</template>
+<style scoped>
+.office-signature-panel { display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+</style>

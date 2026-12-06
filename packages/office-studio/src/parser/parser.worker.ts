@@ -47,7 +47,10 @@ async function parse(request: ParseRequest): Promise<void> {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', '解析结果的来源或边界统计不匹配')
     }
     progress('normalizing', '正在生成编辑模型')
-    const result = normalizeOfficeEnvelope(envelope)
+    // Use the owner identity while deriving sheet/block/reference IDs too.
+    // Changing only model.id after normalization made reparsing the same signed
+    // package produce a different graph on every call.
+    const result = normalizeOfficeEnvelope(envelope, context.unitId)
     // The imported unit gets the task identity chosen by its owner. Source parts
     // remain in their format provenance; they do not define a second unit ID.
     result.model.id = context.unitId

@@ -30,13 +30,14 @@ import type { OfficeParserClient } from '../services/wasmAdapter.ts'
 import { createStudioWriterClient, disposeStudioWriterClients } from './office-writer-service.ts'
 import type { OfficeWriterClient } from '../services/exportService.ts'
 import { createStudioSignatureClient, disposeStudioSignatureClients } from './office-signature-service.ts'
+import { createStudioAuxiliaryWorker, defaultAuxiliaryWorkerRequest, disposeStudioAuxiliaryWorkers } from './office-auxiliary-worker-service.ts'
+import type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerKind, OfficeAuxiliaryWorkerRequest } from './office-platform-services.ts'
 import type { OfficeSignatureClient, OfficeSignatureCreation } from '../features/signatures/office-signature-types.ts'
 import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
 import { assertOfficeSignatureContentWrite, discardChangedUnsignedSignatureSource, takeOfficeSignatureMutation, withOfficeSignaturePublication } from '../features/signatures/office-signature-publication.ts'
 import type { OfficeSignatureMutation } from '../features/signatures/office-signature-publication.ts'
-import { normalizeOfficeSignedPackageSource, officeSignatureContentEquivalent } from '../features/signatures/office-signature-source.ts'
-import { officeSignatureStore } from '../features/signatures/office-signature-store.ts'
-import { OFFICE_SIGNATURE_COMMANDS, registerOfficeSignatureCommands, captureOfficeSignatureCommandTarget, officeSignatureCommandInput, officeSignatureCommandData, isOfficeSignatureCommand, disposeOfficeSignatureTasks } from './office-signature-commands.ts'
+import { normalizeOfficeSignedPackageSource, officeSignatureContentEquivalent, officeSignatureSourcesEqual } from '../features/signatures/office-signature-source.ts'
+import { OFFICE_SIGNATURE_COMMANDS, registerOfficeSignatureCommands, captureOfficeSignatureCommandTarget, officeSignatureCommandInput, officeSignatureCommandData, isOfficeSignatureCommand, disposeOfficeSignatureTasks, releaseOfficeSignatureCommandInput } from './office-signature-commands.ts'
 import type { OfficeSignatureCommandOptions, OfficeSignatureCommandOutcome } from './office-signature-commands.ts'
 import type { NativeSheetRangeIdentityProvider } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerSheetSolverCommands, sheetSolverCommandInput, SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND } from './sheet-solver-commands.ts'
@@ -55,6 +56,7 @@ import { officeEmbedRuntimeFor, type OfficeEmbedResourceRefUnitProviderRegistrat
 import { prepareDocumentSnapshotInput, type DocumentSnapshotPreparationOptions } from '../features/document/services/document-snapshot-preparation'
 import type { Pinia } from 'pinia'
 import { shallowReactive, shallowRef, watch } from 'vue'
+import { CommandAvailability, OfficeCommandDisabledError, type OfficeCommandDisableReason, type OfficeCommandLockOptions } from '../platform/commands/command-availability.ts'
 import { OfficeRegionalSettings } from '../i18n/regional-settings.ts'
 import type { ChartModel, CellRange, DocumentModel, OfficeKind, PivotAggregation, PivotDateGroupType, PivotDateGroupingMode, PivotFieldArea, PivotFieldFilter, PivotManualGroup, PivotNumberGroup, PivotTableOptions, SheetFilterCriteria, SheetRangeProtectionRule, SheetWorksheetProtectionRule, SheetSortCriterion, SheetSlicerConnections, SlicerTimelineRange, WorkbookModel } from '../domain/model'
 import type { SpreadsheetSheet } from '../domain/model'
@@ -387,6 +389,7 @@ export interface OfficeStudioOptions {
   parserFactory?: OfficeParserFactory
   writerFactory?: OfficeWriterFactory
   signatureFactory?: OfficeSignatureFactory
+  auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
   signatureTrustedCertificates?: readonly Uint8Array[]
   /** Per-instance dictionary assets and spelling Worker boundary. */
@@ -523,6 +526,8 @@ export class OfficeStudio {
   private readonly worksheetZoomToFit = shallowReactive(new Map<string, ReadonlyMap<string, boolean>>())
   private readonly worksheetZoomGuards = new Map<string, Set<() => boolean>>()
   private readonly commands = new Map<string, OfficeCommandHandler<never, unknown>>()
+  private readonly commandAvailabilityRevision = shallowRef(0)
+  private readonly commandAvailability = new CommandAvailability(() => { this.commandAvailabilityRevision.value++ })
   private readonly asynchronousCommands = new Set<string>()
   private readonly workbenchUiOwners = new Map<string, WorkbenchUiOperationHandler>()
   private readonly workbookCreationTasks = new Set<AbortController>()
@@ -578,6 +583,7 @@ export class OfficeStudio {
     if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
     if (options.writerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.writer, options.writerFactory)
     if (options.signatureFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.signatures, options.signatureFactory)
+    if (options.auxiliaryWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.auxiliaryWorker, options.auxiliaryWorkerFactory)
     if (options.computeWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.computeWorker, options.computeWorkerFactory)
     if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
     this.nativeSheetRangeIdentityProvider = options.nativeSheetRangeIdentityProvider
@@ -589,7 +595,7 @@ export class OfficeStudio {
     this.pinia = createPinia()
     this.workbenchTheme = new WorkbenchThemeService(this.pinia, options.theme, options.darkMode)
     this.editor = useEditorStore(this.pinia)
-    this.stopModelSync.push(this.editor.parser.bindParserFactory(() => this.createParserClient()))
+    this.stopModelSync.push(this.editor.parser.bindParserFactory(() => this.createParserClient(), () => this.createAuxiliaryWorker('documentSnapshot')))
     this.sheetFormatPainter = useSheetFormatPainterStore(this.pinia)
     this.sheetSelections = useSheetSelectionStore(this.pinia)
     this.sheetClipboard = useSheetClipboardStore(this.pinia)
@@ -771,7 +777,7 @@ export class OfficeStudio {
     if (!kind) throw new Error('子工作台文档尚未加载。')
     return createOfficeStudioContext(this.authority, kind, unitId, {
       initialize: context => {
-        context.stopModelSync.push(context.editor.parser.bindParserFactory(() => context.createParserClient()))
+        context.stopModelSync.push(context.editor.parser.bindParserFactory(() => context.createParserClient(), () => context.createAuxiliaryWorker('documentSnapshot')))
         context.registerBuiltinCommands()
       },
       settled: context => {
@@ -1291,6 +1297,33 @@ export class OfficeStudio {
     if (!current) throw new Error('同步文档已关闭。')
     const revision = kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId)
     if (revision !== expected.modelRevision || history.generation !== expected.historyGeneration) throw new Error('同步候选的本地版本或宿主已失效。')
+    const signatureCandidate = kind === 'workbook' ? workbookFromInput(synchronizedModelInput(input,
+      current.kind === 'workbook' ? current.activeSheetId : undefined)) : documentFromInput(input)
+    if (signatureCandidate.kind === 'document' && current.kind === 'document') preserveDocumentZoomRatio(signatureCandidate, current)
+    if (!officeSignatureSourcesEqual(current.nativeSignature, signatureCandidate.nativeSignature)
+      && officeSignatureContentEquivalent(current, signatureCandidate)) {
+      // A confirmed remote source is still unverified cryptographically, like a
+      // newly opened signed file. Verification/export reparse the actual bytes.
+      // Admission here only permits the exact unchanged-author candidate.
+      const user = this.currentUserId
+      const publish = () => withOfficeSignaturePublication(this, signatureCandidate, () => {
+        if (expected.localHistory) {
+          this.assertNativeSignatureWriteAllowed(unitId, (signatureCandidate.nativeSignature?.partNames.length ?? 0)
+            > (current.nativeSignature?.partNames.length ?? 0) ? 'add' : 'remove')
+          this.assertContentWriteAllowed(unitId, signatureCandidate)
+        } else this.assertNativeSignatureReadAllowed(unitId)
+        if ((this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId)) !== current || this.currentUserId !== user
+          || this.editor.history.captureSavepoint(unitId).generation !== expected.historyGeneration
+          || (kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId)) !== revision)
+          throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '同步签名发布前文档或身份已改变。')
+        signatureCandidate.modified = this.editor.history.isDirty(unitId)
+        disposeOfficeSignatureTasks(this, unitId)
+        if (signatureCandidate.kind === 'workbook') this.replaceWorkbookModel(unitId, signatureCandidate)
+        else this.replaceDocumentModel(unitId, signatureCandidate)
+      })
+      if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
+      return
+    }
     if (expected.localHistory) this.assertContentWriteAllowed(unitId, input.kind === 'workbook' ? workbookFromInput(synchronizedModelInput(input)) : documentFromInput(input))
     if (kind === 'workbook') {
       const before = this.getWorkbookModel(unitId)!, candidate = workbookFromInput(synchronizedModelInput(input, before.activeSheetId))
@@ -1629,7 +1662,7 @@ export class OfficeStudio {
     this.documentCreationTasks.add(controller); options.signal?.addEventListener('abort', cancel, { once: true })
     if (options.signal?.aborted) controller.abort()
     try {
-      const prepared = await prepareDocumentSnapshotInput(input, { ...options, signal: controller.signal,
+      const prepared = await prepareDocumentSnapshotInput(input, { ...options, owner: options.owner ?? controller, workerFactory: options.workerFactory ?? (() => this.createAuxiliaryWorker('documentSnapshot', input.id)), signal: controller.signal,
         current: () => !this.disposed && (options.current?.() ?? true) })
       this.assertAlive()
       if (controller.signal.aborted) throw new DOMException('文档快照打开已取消。', 'AbortError')
@@ -2586,8 +2619,27 @@ export class OfficeStudio {
     }
   }
 
+  /** Independent causes remain active until their exact lease is disposed. */
+  acquireCommandLock(commandIds: readonly string[], reason: OfficeCommandDisableReason, options?: OfficeCommandLockOptions): Disposable {
+    this.assertAlive()
+    return this.commandAvailability.acquire(commandIds, reason, options)
+  }
+  getCommandDisabledReasons(commandId: string, unitId?: string): readonly OfficeCommandDisableReason[] {
+    void this.commandAvailabilityRevision.value
+    const target = unitId ?? (this.editor.state.activeKind === 'workbook' ? this.activeWorkbookId : this.activeDocumentId)
+    const local = this.commandAvailability.reasons(commandId, target)
+    if (this.authority === this) return local
+    const reasons = new Map<string, OfficeCommandDisableReason>()
+    for (const reason of [...this.authority.getCommandDisabledReasons(commandId, target), ...local]) reasons.set(JSON.stringify([reason.id, reason.message]), reason)
+    return Object.freeze([...reasons.values()])
+  }
+  private assertCommandEnabled(id: string, unitId?: string): void {
+    const reasons = this.getCommandDisabledReasons(id, unitId)
+    if (reasons.length) throw new OfficeCommandDisabledError(id, reasons)
+  }
   executeCommandSync<P, R>(id: string, params: P): R {
     this.assertAlive()
+    this.assertCommandEnabled(id, commandUnitId(params))
     const handler = this.commands.get(id)
     if (!handler) throw new Error(`Unknown command: ${id}`)
     if (this.asynchronousCommands.has(id)) throw new Error(`命令 ${id} 必须通过 executeCommand 异步执行。`)
@@ -2609,6 +2661,7 @@ export class OfficeStudio {
     this.events.emit('BeforeCommandExecute', event)
     if (event.cancel) return false as R
     commandTarget?.assertCurrent()
+    this.assertCommandEnabled(id, commandTarget?.unitId ?? commandUnitId(params))
     const result = (handler as OfficeCommandHandler<P, R>)(params)
     const recheckSelection = this.captureDocumentResultSelection(params, result)
     this.publishObserverEvent('CommandExecuted', () => ({ ...event, ...(params === undefined ? {} : { params: commandObserverPayload(id, params) }) }))
@@ -2618,26 +2671,33 @@ export class OfficeStudio {
 
   executeCommand<P = Record<string, unknown>, R = boolean>(id: string, params?: P, execution?: { cancelled: boolean }): Promise<R> {
     return Promise.resolve().then(async () => {
-      if (execution) execution.cancelled = false
-      this.assertAlive()
-      const handler = this.commands.get(id)
-      if (!handler) throw new Error(`Unknown command: ${id}`)
-      if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
-      const exportTarget = captureOfficeExportCommandTarget(this, id, params)
-      const signatureTarget = captureOfficeSignatureCommandTarget(this, id, params)
+      let exportTarget: ReturnType<typeof captureOfficeExportCommandTarget>
+      let signatureTarget: ReturnType<typeof captureOfficeSignatureCommandTarget>
       try {
+        if (execution) execution.cancelled = false
+        this.assertAlive()
+        this.assertCommandEnabled(id, commandUnitId(params))
+        const handler = this.commands.get(id)
+        if (!handler) throw new Error(`Unknown command: ${id}`)
+        if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
+        exportTarget = captureOfficeExportCommandTarget(this, id, params)
+        signatureTarget = captureOfficeSignatureCommandTarget(this, id, params)
         const commandTarget = this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
           ?? this.captureWorkbookCommandTarget(id, params) ?? exportTarget ?? signatureTarget
         const event: ApiEventMap['BeforeCommandExecute'] = { id, params: isOfficeSignatureCommand(id) ? officeSignatureCommandData(params) : params, unitId: commandTarget?.unitId ?? commandUnitId(params), kind: this.commandKind(id, params) }
         this.events.emit('BeforeCommandExecute', event)
         if (event.cancel) { if (execution) execution.cancelled = true; return false as R }
         commandTarget?.assertCurrent()
+        this.assertCommandEnabled(id, commandTarget?.unitId ?? commandUnitId(params))
         const result = await (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
         const recheckSelection = this.captureDocumentResultSelection(params, result)
         this.publishObserverEvent('CommandExecuted', () => ({ ...event, ...(params === undefined ? {} : { params: commandObserverPayload(id, params) }) }))
         recheckSelection()
         return result
-      } finally { exportTarget?.release(); signatureTarget?.release() }
+      } finally {
+        exportTarget?.release(); signatureTarget?.release()
+        if (isOfficeSignatureCommand(id)) releaseOfficeSignatureCommandInput(params)
+      }
     })
   }
 
@@ -2904,6 +2964,10 @@ export class OfficeStudio {
   createParserClient(): OfficeParserClient { this.assertAlive(); return createStudioParserClient(this) }
   createWriterClient(): OfficeWriterClient { this.assertAlive(); return createStudioWriterClient(this) }
   createSignatureClient(): OfficeSignatureClient { this.assertAlive(); return createStudioSignatureClient(this) }
+  createAuxiliaryWorker(request: OfficeAuxiliaryWorkerRequest | OfficeAuxiliaryWorkerKind, unitId?: string): Worker {
+    this.assertAlive()
+    return createStudioAuxiliaryWorker(this, typeof request === 'string' ? defaultAuxiliaryWorkerRequest(request, unitId) : request)
+  }
   createComputeClient(options?: ComputeClientOptions): OfficeComputeClient { this.assertAlive(); return createStudioComputeClient(this, options) }
 
   workbenchUiHost(unitId: string): WorkbenchUiHost {
@@ -2977,6 +3041,8 @@ export class OfficeStudio {
 
   disposeUnit(id: string): boolean {
     this.assertAlive()
+    this.commandAvailability.clear(id)
+    disposeStudioAuxiliaryWorkers(this, id)
     disposeOfficeSignatureTasks(this, id); disposeStudioSignatureClients(this, id)
     if (this.workbooks.has(id)) {
       disposeSheetFilterPanelEditors(this, id)
@@ -3045,6 +3111,8 @@ export class OfficeStudio {
   }
 
   private disposeWorkbenchContextEditors(): void {
+    disposeStudioAuxiliaryWorkers(this)
+    this.commandAvailability.clear()
     disposeStudioParserClients(this); disposeStudioWriterClients(this); disposeStudioComputeClients(this); disposeStudioSignatureClients(this); disposeOfficeSignatureTasks(this)
     this.editor.parser.cancel()
     disposeSheetFilterPanelEditors(this); disposeSheetFunctionEditors(this)
@@ -3092,6 +3160,8 @@ export class OfficeStudio {
     this.publishObserverEvent('LifeCycleChanged', () => ({ stage: 'disposed' }))
     this.events.clear()
     this.commands.clear()
+    disposeStudioAuxiliaryWorkers(this)
+    this.commandAvailability.clear()
     this.asynchronousCommands.clear()
     this.workbenchUiOwners.clear()
     this.nativeEditableRangeSessions.clear()
@@ -3254,6 +3324,18 @@ export class OfficeStudio {
     if (!before || this.getWorkbookRevision(id) !== expected.modelRevision
       || this.editor.history.captureSavepoint(id).generation !== expected.historyGeneration) throw new Error('关联协作历史的工作簿已失效。')
     const candidate = workbookFromInput(synchronizedModelInput(input, before.activeSheetId))
+    if (!officeSignatureSourcesEqual(before.nativeSignature, candidate.nativeSignature) && officeSignatureContentEquivalent(before, candidate)) {
+      const allowed = (publish: () => void) => withOfficeSignaturePublication(this, candidate, () => {
+        this.assertNativeSignatureWriteAllowed(id, (candidate.nativeSignature?.partNames.length ?? 0)
+          > (before.nativeSignature?.partNames.length ?? 0) ? 'add' : 'remove')
+        publish()
+      })
+      allowed(() => this.assertContentWriteAllowed(id, candidate))
+      candidate.modified = this.editor.history.isDirty(id)
+      const publication = this.prepareWorkbookModelPublication(id, candidate, true)
+      return { check: () => allowed(publication.check), commit: () => allowed(publication.commit),
+        rollback: () => withOfficeSignaturePublication(this, before, publication.rollback) }
+    }
     this.assertContentWriteAllowed(id, candidate)
     assertWorkbookConditionalFormatBudget(candidate.sheets)
     for (const sheet of candidate.sheets) if (!canViewWorksheetProtection(sheet, this.currentUserId)

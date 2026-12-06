@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict'
+import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
+import { chromium, expect } from '@playwright/test'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+
+// Deferred real Canvas/Ant TextArea semantics and keyboard contracts. DOM speech
+// regions do not constitute acceptance with a native screen reader or native IME.
+const route = '/__document-accessibility__'
+const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{display:flex;height:100vh}section{width:50%;height:100%;min-width:0}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { createApp, h, ref, shallowRef } from 'vue'
+import { ConfigProvider, theme } from 'antdv-next'
+import DocumentCanvasViewport from '/packages/office-studio/src/components/document/DocumentCanvasViewport.vue'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createParagraph, collapsedSelection } from '/packages/office-studio/src/features/document/model/document-model'
+const initial=createBlankDocument();initial.id='shared-document'
+initial.blocks=['First paragraph','Hidden paragraph','Third paragraph'].map((text,index)=>({...createParagraph(text),id:'p'+index}))
+const model=shallowRef(initial),selection=ref(collapsedSelection({blockId:'p0',offset:0})),dark=ref(false),view=ref()
+const permission={documentId:initial.id,userId:'reader'}
+window.accessibilityFixture={
+ selection:()=>JSON.parse(JSON.stringify(selection.value)),snapshot:()=>JSON.parse(JSON.stringify(model.value)),
+ select:(id,offset=0)=>{selection.value=collapsedSelection({blockId:id,offset})},
+ deny:id=>{model.value={...model.value,permissionRules:[{id:'hide',scope:'paragraph',targetId:id,action:'view',effect:'deny',userIds:[]}]}},
+ dark:()=>{dark.value=!dark.value}
+}
+createApp({render:()=>h(ConfigProvider,{theme:{algorithm:dark.value?theme.darkAlgorithm:theme.defaultAlgorithm}},()=>[0,1].map(index=>h('section',{'data-owner':index},[
+ h(DocumentCanvasViewport,{ref:index?undefined:view,model:model.value,selection:selection.value,zoom:100,permissionContext:permission,
+  'onUpdate:selection':value=>{selection.value=value}})
+]))) }).mount('#app')
+</script></body></html>`
+
+let server, browser, page, base
+beforeAll(async () => {
+  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'document-accessibility-fixture',
+    configureServer(server) { server.middlewares.use((req, res, next) => {
+      if (req.url?.split('?')[0] !== route) return next()
+      res.setHeader('Content-Type', 'text/html'); res.end(fixture)
+    }) } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  await server.listen(); base = server.resolvedUrls.local[0]
+  browser = await chromium.launch({ headless: true })
+})
+afterAll(async () => { await browser?.close(); await server?.close() })
+beforeEach(async () => { page = await browser.newPage(); await page.goto(new URL(route, base).href); await page.locator('[data-owner="0"]').getByRole('textbox', { name: '文档文字输入', exact: true }).waitFor() })
+afterEach(async () => { await page?.close() })
+
+test('each input bridge describes its own semantic document and only the focused owner announces', async () => {
+  const first = page.locator('[data-owner="0"]'), second = page.locator('[data-owner="1"]')
+  const input = first.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await input.focus()
+  await expect(first.getByRole('status')).toContainText('First paragraph')
+  await expect(second.getByRole('status')).toHaveText('')
+  const one = await input.getAttribute('aria-describedby'), two = await second.getByRole('textbox', { name: '文档文字输入', exact: true }).getAttribute('aria-describedby')
+  assert.ok(one); assert.notEqual(one, two)
+  await expect(page.locator('#' + one)).toContainText('First paragraph')
+  await second.getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
+  await expect(first.getByRole('status')).toHaveText('')
+  await expect(second.getByRole('status')).toContainText('First paragraph')
+  await page.evaluate(() => window.accessibilityFixture.dark())
+  assert.equal(await input.getAttribute('aria-describedby'), one, 'theme changes retain the input association')
+})
+
+test('paragraph movement skips denied content, extends selection and leaves the authored document unchanged', async () => {
+  await page.evaluate(() => window.accessibilityFixture.deny('p1'))
+  const original = await page.evaluate(() => window.accessibilityFixture.snapshot())
+  const first = page.locator('[data-owner="0"]'), input = first.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await input.focus(); await input.press('Control+ArrowDown')
+  await expect.poll(() => page.evaluate(() => window.accessibilityFixture.selection().focus.blockId)).toBe('p2')
+  await expect(first.getByRole('status')).toContainText('Third paragraph')
+  await input.press('Control+Shift+ArrowUp')
+  const selected = await page.evaluate(() => window.accessibilityFixture.selection())
+  assert.equal(selected.anchor.blockId, 'p2'); assert.equal(selected.focus.blockId, 'p0')
+  assert.deepEqual(await page.evaluate(() => window.accessibilityFixture.snapshot()), original)
+  await page.evaluate(() => window.accessibilityFixture.select('p1'))
+  await expect(first.locator('.document-accessibility-mirror')).not.toContainText('Hidden paragraph')
+  await expect(first.getByRole('status')).toHaveText('当前位置无查看权限')
+})
+
+test('the live region remains silent during a composition session and clears on blur', async () => {
+  const first = page.locator('[data-owner="0"]'), input = first.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await input.focus(); await expect(first.getByRole('status')).toContainText('First paragraph')
+  await input.dispatchEvent('compositionstart', { data: '' })
+  await expect(first.getByRole('status')).toHaveText('')
+  await input.dispatchEvent('compositionend', { data: '' })
+  await page.locator('[data-owner="1"]').getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
+  await expect(first.getByRole('status')).toHaveText('')
+})

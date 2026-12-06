@@ -226,7 +226,7 @@ beforeEach(async () => {
   page.on('response', (response) => { if (response.status() >= 400) diagnostics.push(`HTTP ${response.status()}: ${response.url()}`) })
   await page.goto(baseURL)
   try {
-    await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   } catch (cause) {
     const overlay = await page.evaluate(() => document.querySelector('vite-error-overlay')?.shadowRoot?.textContent ?? document.body.innerText)
     throw new Error(`Docs fixture failed to mount.\n${[...errors, ...diagnostics, overlay].join('\n').slice(0, 8000)}`, { cause })
@@ -236,7 +236,7 @@ afterEach(async () => { await page?.close() })
 
 test('a document without optional metadata mounts, follows geometry on same-document updates and preserves explicit orientation', async () => {
   await page.goto(baseURL + '?initialDocument=without-metadata')
-  await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   await expect(page.locator('.document-statusbar')).toBeVisible()
   const initial = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   assert.equal(Object.hasOwn(initial, 'metadata'), false)
@@ -254,7 +254,7 @@ test('a document without optional metadata mounts, follows geometry on same-docu
 
 test('page setup from a document without metadata preserves editing, undo and redo after initialization', async () => {
   await page.goto(baseURL + '?initialDocument=without-metadata')
-  await expect(page.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
@@ -785,7 +785,7 @@ test('a parent-created workbench listens in its frame ownerDocument and cleans u
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   await page.evaluate(() => window.documentToolbarFixture.mountOwnerDocument())
   const frame = page.frameLocator('#fixture-owner-document')
-  await expect(frame.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(frame.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   assert.equal(await frame.locator('.document-workbench').evaluate(element => element.ownerDocument !== window.parent.document), true)
   assert.deepEqual(await page.evaluate(() => window.documentToolbarOwnerFixture.events()), [{ action: 'add', host: 'frame' }])
   await frame.getByRole('tab', { name: /^视\s*图$/ }).click()
@@ -811,7 +811,7 @@ test('frame deactivation exits its native fullscreen and cached activation rebin
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
   await page.evaluate(() => window.documentToolbarFixture.mountOwnerDocument())
   const frame = page.frameLocator('#fixture-owner-document')
-  await expect(frame.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(frame.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   await frame.getByRole('tab', { name: /^视\s*图$/ }).click()
   await frame.getByRole('button', { name: /^全\s*屏$/ }).click()
   await expect(frame.getByRole('button', { name: '退出全屏', exact: true })).toBeVisible()
@@ -825,7 +825,7 @@ test('frame deactivation exits its native fullscreen and cached activation rebin
   await page.evaluate(() => window.documentToolbarOwnerFixture.moveHostIntoPage())
   await page.evaluate(() => window.documentToolbarOwnerFixture.setActive(true))
   const host = page.locator('#fixture-owner-document-host')
-  await expect(host.getByRole('textbox', { name: '文档画布编辑区', exact: true })).toBeVisible()
+  await expect(host.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   assert.equal(await host.locator('.document-workbench').evaluate(element => element.ownerDocument === document), true)
   assert.deepEqual(await page.evaluate(() => window.documentToolbarOwnerFixture.events()), [
     { action: 'add', host: 'frame' }, { action: 'exit', host: 'frame' },

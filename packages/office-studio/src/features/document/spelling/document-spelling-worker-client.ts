@@ -1,17 +1,21 @@
 import { documentSpellingDictionaries, type DocumentSpellingWorkerOptions } from './document-spelling-dictionaries'
 import { DOCUMENT_SPELLING_TASK_TIMEOUT, MAX_DOCUMENT_SPELLING_WORD_BYTES, packDocumentSpellingWords, type DocumentSpellingWorkerRequest, type DocumentSpellingWorkerReply, type DocumentSpellingWorkerMetrics } from './document-spelling-protocol'
+import { createWasmTaskControl, matchesWasmTaskControl } from '../../../platform/wasm/task-protocol'
+import { DOCUMENT_GRAMMAR_BUDGET, DOCUMENT_GRAMMAR_MAX_UNITS, documentGrammarLanguageAvailable, validDocumentGrammarResult, type DocumentGrammarResult, type DocumentGrammarSnapshot } from './document-grammar-protocol'
 
-interface Pending { language: string; type: 'checked' | 'suggestions'; resolve: (reply: DocumentSpellingWorkerReply) => void; reject: (error: unknown) => void }
+interface Pending { language: string; type: 'checked' | 'suggestions' | 'grammar'; resolve: (reply: DocumentSpellingWorkerReply) => void; reject: (error: unknown) => void }
 export interface DocumentSpellingLexicon {
   languages?(): readonly string[]
   has(language: string): boolean
   check(language: string, words: readonly string[], signal?: AbortSignal): Promise<Uint8Array>
   suggest(language: string, word: string, signal?: AbortSignal): Promise<string[]>
+  grammar?(language: string, text: string, snapshot: DocumentGrammarSnapshot, signal?: AbortSignal): Promise<DocumentGrammarResult>
   dispose(): void
 }
 
 type Job = Exclude<DocumentSpellingWorkerRequest, { type: 'cancel' }>
 type Payload = Pick<Extract<Job, { type: 'check' }>, 'type' | 'text' | 'offsets'> | Pick<Extract<Job, { type: 'suggest' }>, 'type' | 'word'>
+  | Pick<Extract<Job, { type: 'grammar' }>, 'type' | 'text' | 'context'>
 const abortError = (signal?: AbortSignal) => signal?.reason ?? new DOMException('拼写检查已取消。', 'AbortError')
 
 export class DocumentSpellingWorker implements DocumentSpellingLexicon {
@@ -43,6 +47,15 @@ export class DocumentSpellingWorker implements DocumentSpellingLexicon {
     if (result.type !== 'suggestions' || !Array.isArray(result.candidates) || result.candidates.length > 16 || result.candidates.some(item => typeof item !== 'string')) throw new TypeError('拼写建议无效。')
     return result.candidates
   }
+  async grammar(language: string, text: string, snapshot: DocumentGrammarSnapshot, signal?: AbortSignal): Promise<DocumentGrammarResult> {
+    if (!documentGrammarLanguageAvailable(language) || !text.length || text.length > DOCUMENT_GRAMMAR_MAX_UNITS) throw new RangeError('语法校对语言或片段长度无效。')
+    const units = new Uint16Array(text.length)
+    for (let i = 0; i < text.length; i++) units[i] = text.charCodeAt(i)
+    const context = createWasmTaskControl('documentGrammar', `grammar:${this.nextId + 1}`, snapshot.unitId, snapshot.revision, DOCUMENT_GRAMMAR_BUDGET)
+    const reply = await this.request(language, { type: 'grammar', text: units, context }, signal, [units.buffer])
+    if (reply.type !== 'grammar' || !matchesWasmTaskControl(reply.context, context) || !validDocumentGrammarResult(reply.result, text.length)) throw new TypeError('语法校对响应上下文无效。')
+    return reply.result
+  }
   dispose(): void { this.closed = true; this.stop(abortError()) }
 
   private start(): Worker {
@@ -69,19 +82,24 @@ export class DocumentSpellingWorker implements DocumentSpellingLexicon {
   private request(language: string, payload: Payload, signal?: AbortSignal, transfers: Transferable[] = []): Promise<DocumentSpellingWorkerReply> {
     if (this.closed || signal?.aborted) return Promise.reject(abortError(signal))
     const source = this.source.get(language)
-    if (!source) return Promise.reject(new Error(`未安装校对词典：${language}`))
+    if (!source && payload.type !== 'grammar') return Promise.reject(new Error(`未安装校对词典：${language}`))
     const worker = this.start(), id = ++this.nextId
     return new Promise((resolve, reject) => {
       const finish = () => { this.pending.delete(id); clearTimeout(timer); signal?.removeEventListener('abort', cancel) }
       const fail = (error: unknown) => { finish(); reject(error) }
-      const cancel = () => { fail(abortError(signal)); worker.postMessage({ type: 'cancel', id } satisfies DocumentSpellingWorkerRequest) }
+      // Harper is synchronous inside WASM. Termination interrupts it immediately and clears its text caches.
+      // A queued spelling cancellation also terminates while grammar is pending, so no stale owner survives.
+      const cancel = () => {
+        if (payload.type === 'grammar' || [...this.pending.values()].some(entry => entry.type === 'grammar')) this.stop(abortError(signal))
+        else { fail(abortError(signal)); worker.postMessage({ type: 'cancel', id } satisfies DocumentSpellingWorkerRequest) }
+      }
       const timer = setTimeout(() => this.stop(new Error('拼写词典请求超时。')), DOCUMENT_SPELLING_TASK_TIMEOUT)
-      this.pending.set(id, { language, type: payload.type === 'check' ? 'checked' : 'suggestions', resolve: data => { finish(); resolve(data) }, reject: fail })
+      this.pending.set(id, { language, type: payload.type === 'check' ? 'checked' : payload.type === 'grammar' ? 'grammar' : 'suggestions', resolve: data => { finish(); resolve(data) }, reject: fail })
       signal?.addEventListener('abort', cancel, { once: true })
       if (signal?.aborted) { cancel(); return }
       try {
-        const job: Job = { ...payload, id, language, aff: new URL(source.aff, globalThis.location?.href ?? this.wasmModuleUrl).href,
-          dic: new URL(source.dic, globalThis.location?.href ?? this.wasmModuleUrl).href, wasmUrl: this.wasmModuleUrl, deadline: Date.now() + DOCUMENT_SPELLING_TASK_TIMEOUT }
+        const job: Job = { ...payload, id, language, aff: source ? new URL(source.aff, globalThis.location?.href ?? this.wasmModuleUrl).href : '',
+          dic: source ? new URL(source.dic, globalThis.location?.href ?? this.wasmModuleUrl).href : '', wasmUrl: this.wasmModuleUrl, deadline: Date.now() + DOCUMENT_SPELLING_TASK_TIMEOUT }
         worker.postMessage(job, transfers)
       } catch (error) { fail(error) }
     })

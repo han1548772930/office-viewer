@@ -2,6 +2,7 @@ import type { SheetWatermarkModel, SheetWatermarkUser } from '../../../domain/sh
 import type { DocumentPermissionContext } from '../permissions/document-permissions'
 import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
 import { assertDocumentWatermarkJson } from '../watermark/document-watermark-model'
+import type { DocumentTextWorkerFactories } from '../layout/document-text-preparation'
 
 export const DOCUMENT_PRINT_COMMAND = 'doc.command.print'
 
@@ -9,7 +10,7 @@ export interface DocumentPrintSettings {
   scope: 'all' | 'pages' | 'current'; startPage: number; endPage: number; currentPage: number
   copies: number; reverse: boolean; color: 'color' | 'grayscale'; dpr: number
 }
-export interface DocumentPrintOptions {
+export interface DocumentPrintOptions extends DocumentTextWorkerFactories {
   signal?: AbortSignal; deadline?: number; isCurrent?: () => boolean; maxWorkingBytes?: number
   permission?: DocumentPermissionContext; user?: SheetWatermarkUser; instanceWatermark?: SheetWatermarkModel | null
   hostDocument?: Document; settings?: Partial<DocumentPrintSettings>; chartThemes?: ChartThemeRegistry

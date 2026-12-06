@@ -43,6 +43,7 @@ function execute(document: FDocument, shape: DocumentDrawingShapeDTO, command: P
 
 export function createDocumentShapeHandleHost(document: FDocument, owner?: DocumentDrawingHost): ShapeHandleHost {
   const host: ShapeHandleHost = {
+    smartArtWorkerFactory: () => document.createAuxiliaryWorker('smartArt'),
     hostType: 1, unitId: document.id, subUnitId: document.id, userId: () => document.getCurrentUserId(),
     capture(){const ownerToken=document.captureDrawingOwner();return {owner:ownerToken,host:cloneModel(owner)}} ,
     assertCurrent(token){if(!token||typeof token!=='object'||typeof Reflect.get(token,'owner')?.assertCurrent!=='function'

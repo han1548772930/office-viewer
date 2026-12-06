@@ -1,4 +1,5 @@
 import { OPEN_SHEET_LEGACY_QUERY_OPERATION } from '../../api/sheet-legacy-query-commands.ts'
+import { OPEN_OFFICE_SIGNATURES } from '../../platform/ribbon/workbench-operations.ts'
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
 import { SHEET_CELL_THREAD_COMMANDS } from '../../api/sheet-cell-thread-commands'
@@ -407,6 +408,8 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           button('sheet.operation.open-native-workbook-protection', '工作簿保护', { icon: BookLock, disabled: !state.hasSheet, showLabel: true }),
           button('sheet.operation.open-native-protection', '工作表保护', { icon: FileLock2, disabled: !state.hasSheet, showLabel: true }),
           button('sheet.operation.open-native-editable-ranges', '允许编辑区域', { icon: KeyRound, disabled: !state.hasSheet || state.nativeEditableRangesAvailable === false, showLabel: true }),
+          // ONLYOFFICE common Protection.js + spreadsheet SignatureSettings.js.
+          button(OPEN_OFFICE_SIGNATURES, '数字签名', { icon: ShieldCheck, disabled: !state.hasSheet, showLabel: true }),
           button('sheet.operation.open-range-protection', '保护范围', { icon: ShieldCheck, params: { mode: 'add' }, disabled: !state.hasSheet || state.rangeProtectionEditable === false, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
           shortcutPanelRibbonItem(tr('shortcut-panel.title', '快捷键面板'), state.shortcutPanelOpen),
           featureSearchRibbonItem(tr('feature-search.title', '搜索功能')),

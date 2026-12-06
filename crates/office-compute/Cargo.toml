@@ -16,6 +16,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 unicode-bidi = { version = "=0.3.18", default-features = false, features = ["std"] }
 harfrust = "=0.16.2"
+harper-core = { version = "=3.0.0", default-features = false }
 sha2 = "0.10.9"
 sha1 = "0.10.6"
 md2 = "0.10.2"

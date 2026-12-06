@@ -66,6 +66,7 @@ pub enum TaskKind {
     ValidationListQuery,
     Layout,
     DocumentSearch,
+    DocumentGrammar,
     DocumentBidi,
     DocumentShaping,
     DrawingmlEffects,

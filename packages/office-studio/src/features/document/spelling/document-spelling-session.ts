@@ -7,6 +7,8 @@ import { DEFAULT_DOCUMENT_SPELLING_OPTIONS, DocumentSpellingIgnores, documentSpe
 import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalLexicon } from './document-spelling-personal-dictionary'
 import { MAX_DOCUMENT_SPELLING_BATCH_WORDS } from './document-spelling-protocol'
 import type { DocumentSpellingLexicon } from './document-spelling-worker-client'
+import { documentGrammarSegments, documentGrammarSegmentsAcrossStories } from './document-grammar-segments'
+import { documentGrammarLanguageAvailable } from './document-grammar-protocol'
 
 export interface DocumentSpellingContext {
   unitId: string; userId: string; revision: number; historyGeneration: number; model: DocumentModel; host?: DocumentAuxiliaryBlockHost; scope?: DocumentSpellingScope
@@ -23,10 +25,17 @@ export interface DocumentSpellingState {
   missingLanguages: readonly string[]
   failedLanguages: readonly { language: string; message: string }[]
   truncated: boolean
+  grammar: DocumentGrammarCoverage
   error?: string
 }
+export interface DocumentGrammarCoverage {
+  checkedSegments: number; skippedSegments: number; truncated: boolean
+  unsupportedLanguages: readonly string[]; failedLanguages: readonly { language: string; message: string }[]
+}
+const EMPTY_GRAMMAR_COVERAGE: DocumentGrammarCoverage = Object.freeze({ checkedSegments: 0, skippedSegments: 0, truncated: false,
+  unsupportedLanguages: Object.freeze([]), failedLanguages: Object.freeze([]) })
 export const EMPTY_DOCUMENT_SPELLING_STATE: DocumentSpellingState = Object.freeze({ status: 'idle', scope: 'current', options: DEFAULT_DOCUMENT_SPELLING_OPTIONS,
-  issues: Object.freeze([]), personalDictionary: EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, availableLanguages: Object.freeze([]), missingLanguages: Object.freeze([]), failedLanguages: Object.freeze([]), truncated: false })
+  issues: Object.freeze([]), personalDictionary: EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, availableLanguages: Object.freeze([]), missingLanguages: Object.freeze([]), failedLanguages: Object.freeze([]), truncated: false, grammar: EMPTY_GRAMMAR_COVERAGE })
 const MAX_ISSUES = 2_000
 const MAX_RESULT_CACHE = 40_000
 const SCAN_INTERVAL = 160
@@ -128,14 +137,19 @@ export class DocumentSpellingSession {
     const issue = this.view.issues.find(item => item.id === id)
     if (!issue || !sameDocumentBlockHost(issue.host, context.host) || this.ignores.has(issue)) throw new Error('该拼写标记已失效，请重新检查。')
     const key = documentSpellingOccurrenceKey(issue)
-    const current = [...documentSpellingWords(context.model, this.options, context.host, context.canView, issue.target)]
-      .some(word => documentSpellingOccurrenceKey(word) === key && word.word === issue.word)
+    const current = issue.kind === 'grammar'
+      ? [...documentGrammarSegments(context.model, this.options, context.host, context.canView, issue.target)]
+        .some(segment => !segment.oversized && segment.language === issue.language && issue.start >= segment.start && issue.end <= segment.end
+          && segment.text.slice(issue.start - segment.start, issue.end - segment.start) === issue.word)
+      : [...documentSpellingWords(context.model, this.options, context.host, context.canView, issue.target)]
+        .some(word => documentSpellingOccurrenceKey(word) === key && word.word === issue.word)
     if (!current) throw new Error('原词或其范围已更改，请重新检查。')
     return issue
   }
   async suggestions(context: DocumentSpellingContext, id: string): Promise<string[]> {
     const issue = this.requireIssue(context, id), generation = this.sequence
     this.suggestion?.abort()
+    if (issue.kind === 'grammar') return [...(issue.replacements ?? [])]
     const controller = new AbortController()
     this.suggestion = controller
     try {
@@ -168,7 +182,8 @@ export class DocumentSpellingSession {
   }
   private publish(state: DocumentSpellingState): void {
     this.view = Object.freeze({ ...state, issues: Object.freeze(state.issues), availableLanguages: Object.freeze([...(this.lexicon.languages?.() ?? state.availableLanguages)]), missingLanguages: Object.freeze(state.missingLanguages),
-      failedLanguages: Object.freeze(state.failedLanguages) })
+      failedLanguages: Object.freeze(state.failedLanguages), grammar: Object.freeze({ ...state.grammar,
+        unsupportedLanguages: Object.freeze([...state.grammar.unsupportedLanguages]), failedLanguages: Object.freeze([...state.grammar.failedLanguages]) }) })
     for (const listener of this.listeners) listener(this.view)
   }
   private async compute(context: DocumentSpellingContext, generation: number, signal: AbortSignal, debounce: boolean,
@@ -219,8 +234,48 @@ export class DocumentSpellingSession {
     }
     if (batch.length && this.isCurrent(context, generation, signal)) await inspect(batch)
     if (!this.isCurrent(context, generation, signal)) return EMPTY_DOCUMENT_SPELLING_STATE
+    const grammar = await this.inspectGrammar(context, generation, signal, options, issues)
+    if (!this.isCurrent(context, generation, signal)) return EMPTY_DOCUMENT_SPELLING_STATE
     this.publish({ status: 'ready', scope: context.scope ?? 'current', options, issues, personalDictionary, availableLanguages: this.view.availableLanguages,
-      missingLanguages: [...missing].sort(), failedLanguages: [...failed].map(([language, message]) => Object.freeze({ language, message })), truncated })
+      missingLanguages: [...missing].sort(), failedLanguages: [...failed].map(([language, message]) => Object.freeze({ language, message })), truncated: truncated || grammar.truncated, grammar })
     return this.isCurrent(context, generation, signal) ? this.view : EMPTY_DOCUMENT_SPELLING_STATE
+  }
+
+  private async inspectGrammar(context: DocumentSpellingContext, generation: number, signal: AbortSignal,
+    options: Readonly<DocumentSpellingOptions>, issues: DocumentSpellingIssue[]): Promise<DocumentGrammarCoverage> {
+    if (options.grammarEnabled === false) return EMPTY_GRAMMAR_COVERAGE
+    const unsupported = new Set<string>(), failed = new Map<string, string>()
+    let checkedSegments = 0, skippedSegments = 0, truncated = false
+    const segments = context.scope === 'all' ? documentGrammarSegmentsAcrossStories(context.model, options, context.canView)
+      : documentGrammarSegments(context.model, options, context.host, context.canView)
+    for (const segment of segments) {
+      if (!this.isCurrent(context, generation, signal)) return EMPTY_GRAMMAR_COVERAGE
+      if (!documentGrammarLanguageAvailable(segment.language) || !this.lexicon.grammar) { unsupported.add(segment.language); continue }
+      if (segment.oversized) { skippedSegments++; continue }
+      if (failed.has(segment.language)) { skippedSegments++; continue }
+      if (issues.length >= MAX_ISSUES) { truncated = true; break }
+      try {
+        const result = await this.lexicon.grammar(segment.language, segment.text, { unitId: context.unitId, revision: context.revision }, signal)
+        if (!this.isCurrent(context, generation, signal)) return EMPTY_GRAMMAR_COVERAGE
+        checkedSegments++; truncated ||= result.truncated
+        for (const diagnostic of result.issues) {
+          // Engine coordinates are original UTF-16; no normalized or reconstructed source is published.
+          const word = segment.text.slice(diagnostic.start, diagnostic.end)
+          const issue: DocumentSpellingIssue = { host: segment.host, target: segment.target, start: segment.start + diagnostic.start,
+            end: segment.start + diagnostic.end, word, key: word.normalize('NFC'), language: segment.language, kind: 'grammar',
+            ruleId: diagnostic.ruleId, category: diagnostic.category, message: diagnostic.message,
+            replacements: Object.freeze([...diagnostic.replacements]), id: '' }
+          if (this.ignores.has(issue)) continue
+          if (issues.length >= MAX_ISSUES) { truncated = true; break }
+          issues.push(issueFor(issue, this.sessionId, generation, issues.length))
+        }
+      } catch (error) {
+        if (!this.isCurrent(context, generation, signal)) return EMPTY_GRAMMAR_COVERAGE
+        failed.set(segment.language, error instanceof Error ? error.message : '语法校对未完成。')
+      }
+      await nextTurn()
+    }
+    return { checkedSegments, skippedSegments, truncated, unsupportedLanguages: [...unsupported].sort(),
+      failedLanguages: [...failed].map(([language, message]) => Object.freeze({ language, message })) }
   }
 }

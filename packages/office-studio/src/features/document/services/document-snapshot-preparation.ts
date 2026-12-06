@@ -12,6 +12,7 @@ import { documentEffectiveSectionSetup } from './document-settings'
 import { documentSectionIds } from './section-header-footer'
 
 export interface DocumentSnapshotPreparationOptions {
+  workerFactory?: () => Worker
   /** Independent previews must not replace the live document-opening worker. */
   owner?: object
   signal?: AbortSignal
@@ -92,7 +93,7 @@ async function normalizeBytes(bytes: ArrayBuffer, unitId: string, options: Docum
     scope.pending = task; options.signal?.addEventListener('abort', abort, { once: true })
     if (options.signal?.aborted) { abort(); return }
     try {
-      const instance = new Worker(new URL('../../../parser/document-snapshot.worker.ts', import.meta.url), { type: 'module', name: 'office-document-snapshot' })
+      const instance = options.workerFactory?.() ?? new Worker(new URL('../../../parser/document-snapshot.worker.ts', import.meta.url), { type: 'module', name: 'office-document-snapshot' })
       scope.worker = instance
       instance.onerror = event => stop(new ParserError('WORKER_FAILED', '文档快照任务异常：' + event.message), scope, task)
       instance.onmessageerror = () => stop(new ParserError('WORKER_MESSAGE_FAILED', '文档快照结果无法传输。'), scope, task)

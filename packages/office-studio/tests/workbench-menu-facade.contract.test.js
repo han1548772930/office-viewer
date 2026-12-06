@@ -17,6 +17,40 @@ function runtime(t) {
 }
 const baseTabs = () => [{ id: 'home', title: '开始', groups: [{ id: 'font', title: '字体', items: [{ id: 'existing', type: 'button', title: '原按钮', commandId: 'original' }] }] }]
 
+test('independent command reasons survive partial release and cannot be enabled by menu configuration', async t => {
+  const { studio, api, registry } = runtime(t)
+  let calls = 0; studio.registerCommand('original', () => { calls++; return true })
+  const unitId = studio.activeWorkbookId
+  const first = api.acquireCommandLock(['original'], { id: 'async', message: '正在处理文件' }, { unitId })
+  const second = api.acquireCommandLock(['original'], { id: 'plugin', message: '插件正在准备资源' }, { unitId })
+  api.updateMenuConfig({ existing: { disabled: false } })
+  const item = () => registry.decorateTabs(baseTabs())[0].groups[0].items[0]
+  assert.equal(item().disabled, true); assert.equal(item().disabledReasons.length, 2)
+  first.dispose(); first.dispose()
+  assert.deepEqual(api.getCommandDisabledReasons('original').map(reason => reason.id), ['plugin'])
+  await assert.rejects(studio.executeCommand('original'), error => error.code === 'COMMAND_DISABLED')
+  assert.throws(() => studio.executeCommandSync('original', {}), error => error.code === 'COMMAND_DISABLED')
+  assert.equal(calls, 0); second.dispose()
+  assert.equal(item().disabled, false); assert.equal(await studio.executeCommand('original'), true)
+  const protectedTab = baseTabs(); protectedTab[0].groups[0].items[0].disabled = true
+  protectedTab[0].groups[0].items[0].disabledReason = '受保护区域'
+  assert.equal(registry.decorateTabs(protectedTab)[0].groups[0].items[0].disabled, true)
+})
+
+test('the dispatch guard rechecks newly acquired locks after BeforeCommand and isolates units', async t => {
+  const { studio, api } = runtime(t)
+  let called = false; studio.registerCommand('locked-on-observer', () => { called = true; return true })
+  const reason = { id: 'input', message: '输入法组合尚未提交' }
+  const foreign = api.acquireCommandLock(['locked-on-observer'], reason, { unitId: 'another-unit' })
+  assert.equal(studio.executeCommandSync('locked-on-observer', {}), true); called = false
+  let lease
+  const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === 'locked-on-observer') lease = api.acquireCommandLock(['locked-on-observer'], reason)
+  })
+  await assert.rejects(studio.executeCommand('locked-on-observer'), error => error.code === 'COMMAND_DISABLED')
+  assert.equal(called, false); listener.dispose(); lease.dispose(); foreign.dispose()
+})
+
 test('menu builders mount complete nested submenus into the real Ribbon model without editing document history', t => {
   const { api, studio, registry } = runtime(t)
   const leaf = api.createMenu({ id: 'custom-leaf', title: '自定义按钮', action: () => {} })

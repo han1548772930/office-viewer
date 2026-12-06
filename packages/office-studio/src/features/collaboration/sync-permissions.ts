@@ -1,4 +1,5 @@
-import type { CellRange } from '../../domain/model.ts'
+import type { CellRange, DocumentModel, WorkbookModel } from '../../domain/model.ts'
+import { hasOfficeSignatures, officeSignatureContentEquivalent, officeSignatureSourcesEqual } from '../signatures/office-signature-source.ts'
 import type { SheetThreadWriteScope } from '../../domain/sheet-cell-threads'
 import { diffSyncModels } from './sync-mutations'
 import { syncAuthorId, syncMoveSource, syncMoveTarget } from './sync-structural-mutations'
@@ -150,6 +151,19 @@ function threadEntryTarget(scope: SheetThreadWriteScope): Targets {
  * authored Office protection against its confirmed version before committing. */
 export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: string, before?: SyncRecord, after?: SyncRecord,
   threadScope?: SheetThreadWriteScope): void {
+  if (before && after) {
+    const old = before as unknown as WorkbookModel | DocumentModel, next = after as unknown as WorkbookModel | DocumentModel
+    const sourceChanged = !officeSignatureSourcesEqual(old.nativeSignature, next.nativeSignature)
+    const signed = hasOfficeSignatures(old) || hasOfficeSignatures(next)
+    if (signed
+      && !officeSignatureContentEquivalent(old, next)) {
+      throw new OfficeServerError('SIGNATURE_CONTENT_LOCKED', '请先单独移除数字签名，再同步作者内容修改。', 403)
+    }
+    if (sourceChanged && signed) {
+      if (!policy.canManage || !policy.capabilities.manage) throw new OfficeServerError('PERMISSION_DENIED', '管理数字签名需要文档管理权限。', 403)
+      if (threadScope) throw new OfficeServerError('PERMISSION_DENIED', '评论操作不能管理数字签名。', 403)
+    }
+  }
   if (policy.ownerUserId === userId) return
   const grants = policy.grants.filter(grant => grant.userId === userId || grant.userId === '*')
   const edit = grants.filter(grant => grant.actions.includes('edit')), comment = grants.filter(grant => grant.actions.includes('comment'))

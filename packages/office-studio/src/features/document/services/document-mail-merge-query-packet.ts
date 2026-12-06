@@ -1,17 +1,22 @@
 import { decodeFormulaValues, formulaValueBufferBytes, readFormulaValueBuffer } from '../../../compute/formula-value-buffer'
-import { isWasmRecord, requireWasmTaskControl, type WasmTaskControl, type WasmTaskMetrics } from '../../../platform/wasm/task-protocol'
-import { applyDocumentMailMergeQuery, normalizeDocumentMailMergeQuery } from './document-mail-merge-query'
-import type { DocumentMailMergeData, DocumentMailMergeValue } from './document-mail-merge-data'
+import type { LoadedComputeWasm, WasmIndexResult, WasmStepper } from '../../../compute/wasm.worker'
+import { isWasmRecord, readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult, requireWasmTaskControl,
+  type WasmTaskControl, type WasmTaskMetrics } from '../../../platform/wasm/task-protocol'
+import { normalizeDocumentMailMergeQuery } from './document-mail-merge-query'
+import type { DocumentMailMergeValue } from './document-mail-merge-data'
+import { prepareMailMergeQueryPlatform } from './document-mail-merge-query-platform'
 
 export interface DocumentMailMergeQueryResult {
   type: 'result'; operation: 'mailMergeQuery'; context: WasmTaskControl; indices: Uint32Array; metrics: WasmTaskMetrics
 }
 export const yieldMailMergeQuery = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
-/** The file-query interpreter is shared with the unit-test entry. The Worker
- * owns decoded temporary rows; only source indices cross the output boundary. */
-export async function executeDocumentMailMergeQueryPacket(packet: unknown, check: () => void): Promise<DocumentMailMergeQueryResult> {
+/** Platform preparation supplies locale ranks; the retained Rust owner alone
+ * evaluates predicates and orders rows. Only independent indices leave Worker. */
+export async function executeDocumentMailMergeQueryPacket(packet: unknown, check: () => void,
+  loaded: LoadedComputeWasm): Promise<DocumentMailMergeQueryResult> {
   const started = performance.now()
+  check()
   if (!isWasmRecord(packet) || packet.operation !== 'mailMergeQuery') throw new TypeError('邮件合并查询消息无效。')
   const context = requireWasmTaskControl(packet.context, 'filter'), query = normalizeDocumentMailMergeQuery(packet.query)
   const fields = packet.fields
@@ -23,31 +28,38 @@ export async function executeDocumentMailMergeQueryPacket(packet: unknown, check
   const inputBytes = formulaValueBufferBytes(values)
   if (inputBytes * 3 + values.values.length * 64 + packet.rowCount * 128 > context.budget.maxWorkingBytes
     || packet.rowCount * 4 > context.budget.maxOutputBytes) throw new RangeError('邮件合并查询超过工作内存预算。')
-  const flat = await decodeFormulaValues(values, check, yieldMailMergeQuery), records: DocumentMailMergeData['records'] = []
+  const yieldAndCheck = async () => { await loaded.module.compute_yield(); check() }
+  const flat = await decodeFormulaValues(values, check, yieldAndCheck)
   let units = fields.join('').length
   for (let index = 0; index < flat.length; index++) {
     const value = flat[index]!
     if (value !== null && typeof value === 'object') throw new TypeError('邮件合并查询不接受公式错误值。')
     units += String(value ?? '').length + 8
     if (units > 2_000_000) throw new RangeError('邮件合并查询来源超过文档预算。')
-    if (index % fields.length === 0) records.push([])
-    records[records.length - 1]!.push(value as DocumentMailMergeValue)
-    if (index % 4096 === 4095) { await yieldMailMergeQuery(); check() }
+    if (index % 4096 === 4095) await yieldAndCheck()
   }
-  const data: DocumentMailMergeData = { version: 1, fields, records }, positions = new Map(records.map((row, index) => [row, index]))
-  const selected = await applyDocumentMailMergeQuery(data, query, check), indices = new Uint32Array(selected.records.length)
-  for (let index = 0; index < indices.length; index++) {
-    const position = positions.get(selected.records[index]!)
-    if (position === undefined) throw new Error('邮件合并查询返回了未知记录。')
-    indices[index] = position
-    if (index % 4096 === 4095) { await yieldMailMergeQuery(); check() }
-  }
-  check()
-  return { type: 'result', operation: 'mailMergeQuery', context, indices, metrics: {
-    elapsedMs: performance.now() - started,
-    // No WASM call or JSON conversion occurs in this interpreter. Typed input
-    // decoding creates JS scalars; it is not advertised as zero-copy parsing.
-    boundary: { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0, rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 },
-    transport: { inputTransfers: 4, inputBytes, outputTransfers: 1, outputBytes: indices.byteLength, structuredResultMessages: 1 },
-  } }
+  const prepared = await prepareMailMergeQueryPlatform(flat as DocumentMailMergeValue[], fields, packet.rowCount, query,
+    inputBytes, context.budget.maxWorkingBytes, yieldAndCheck)
+  const boundaryInputBytes = prepared.numbers.byteLength + prepared.states.byteLength + prepared.textIds.byteLength
+    + prepared.offsets.byteLength + prepared.characters.byteLength + prepared.ranks.byteLength
+  if (boundaryInputBytes > context.budget.maxInputBytes) throw new RangeError('邮件合并查询超过 WASM 输入预算。')
+  let owner: WasmStepper | undefined, result: WasmIndexResult | undefined
+  try {
+    check()
+    owner = loaded.module.create_mail_merge_query(prepared.numbers, prepared.states, prepared.textIds,
+      prepared.offsets, prepared.characters, prepared.ranks, { context, params: prepared.params })
+    while (!owner.step(8192)) await yieldAndCheck()
+    check(); result = owner.finish()
+    const indices = result.copy_indices()
+    requireIndependentOutput(indices, loaded.memory)
+    const metadata = requireMatchingWasmResult(result.metadata(), context), boundary = readBoundaryCopyStats(metadata.transfer)
+    if (metadata.indexLength !== indices.length || metadata.byteLength !== indices.byteLength || indices.length > packet.rowCount
+      || boundary.inputBytes !== boundaryInputBytes || boundary.outputBytes !== indices.byteLength
+      || boundary.rustBufferClones !== 0 || boundary.jsonConversions !== 0) throw new TypeError('邮件合并 Rust 查询结果或复制统计无效。')
+    check()
+    return { type: 'result', operation: 'mailMergeQuery', context, indices, metrics: {
+      elapsedMs: performance.now() - started, boundary,
+      transport: { inputTransfers: 4, inputBytes, outputTransfers: 1, outputBytes: indices.byteLength, structuredResultMessages: 1 },
+    } }
+  } finally { result?.free(); owner?.free() }
 }

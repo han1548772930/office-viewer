@@ -201,6 +201,7 @@ export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: stri
   // Later generated label updates can mutate the same run objects. A hint
   // describes the actual source at its own edit boundary, not the final run.
   const hint = { ...edit, ...(edit.beforeRuns ? { beforeRuns: cloneModel(edit.beforeRuns) } : {}),
+    ...(edit.afterNoteReferences ? { afterNoteReferences: cloneModel(edit.afterNoteReferences) } : {}),
     ...(edit.afterBodyMarkers ? { afterBodyMarkers: cloneModel(edit.afterBodyMarkers) } : {}) }
   edits.push(hint); hints.set(blockId, edits)
   const boundaries = trackedBoundaryEdits.get(model) ?? []
@@ -428,6 +429,39 @@ function outsidePendingInsertions(start: number, end: number, changes: readonly 
   return ranges
 }
 
+/** Inline author attribution is shared by ordinary edits and structural-journal
+ * replay. A CR move must not silently accept text typed earlier or later in
+ * the same transaction, or assign that text to an older insertion's author. */
+function appendDocumentRevisionTextEdit(revisions: DocumentTrackedRevision[], previous: readonly DocumentTrackedRevision[], edit: TextEdit,
+  originals: readonly DocumentRun[], options: { blockId: string; actor: DocumentRevisionActor; date: string;
+    preservesInlineBreaks: boolean; trackableInsertion: boolean | undefined }): DocumentTrackedRevision[] {
+  const { blockId, actor, date, preservesInlineBreaks, trackableInsertion } = options
+  const startRank = edit.startNoteReferenceCount, endRank = edit.endNoteReferenceCount
+  const common = { blockId, author: actor.author || actor.userId, authorId: actor.userId, date,
+    startNoteReferenceCount: startRank, endNoteReferenceCount: startRank,
+    ...(edit.startBodyMarkerCount === undefined ? {} : { startBodyMarkerCount: edit.startBodyMarkerCount, endBodyMarkerCount: edit.startBodyMarkerCount }) }
+  const removals: Array<{ from: number; revision: DocumentTrackedRevision }> = []
+  for (const [start, end] of outsidePendingInsertions(edit.beforeStart, edit.beforeEnd, previous)) {
+    const runs = partitionDocumentContentControlNoteRuns(originals, { startOffset: start, endOffset: end,
+      startNoteReferenceCount: start === edit.beforeStart ? startRank : undefined,
+      endNoteReferenceCount: end === edit.beforeEnd ? endRank : undefined }).selected
+    if (!canTrackDocumentInlineRuns(runs, preservesInlineBreaks)) continue
+    removals.push({ from: start, revision: { ...common, id: documentId('revision'), kind: 'deletion',
+      startOffset: edit.afterStart, endOffset: edit.afterStart, runs: cloneModel(runs) } })
+  }
+  // Earlier source offsets remain earlier when deletions share a current caret.
+  for (const removal of removals.reverse()) {
+    const after = previous.findIndex(change => change.kind === 'deletion' && change.startOffset > removal.from)
+    const next = after < 0 ? -1 : revisions.findIndex(change => change.id === previous[after]!.id)
+    revisions.splice(next < 0 ? revisions.length : next, 0, removal.revision)
+  }
+  if (edit.afterStart < edit.afterEnd && trackableInsertion) {
+    revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd,
+      endNoteReferenceCount: edit.afterEndNoteReferenceCount })
+  }
+  return sortDocumentRevisions(revisions)
+}
+
 export function sortDocumentRevisions(changes: DocumentTrackedRevision[]): DocumentTrackedRevision[] {
   return changes.sort((a, b) => a.startOffset - b.startOffset
     || (a.startNoteReferenceCount ?? 0) - (b.startNoteReferenceCount ?? 0)
@@ -568,7 +602,14 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     if (source) journalSources.set(id, { block: source, host: original?.host })
     if (destination) journalDestinations.set(id, { block: destination, host: current?.host })
   }
-  const journal = replayDocumentRevisionBoundaryJournal(journalSources, journalDestinations, oldState.changes, boundaryEdits)
+  const date = actor.date ?? new Date().toISOString()
+  const journal = replayDocumentRevisionBoundaryJournal(journalSources, journalDestinations, oldState.changes, boundaryEdits,
+    tracking && !reviewOnly ? (blockId, pending, edit, hint) => appendDocumentRevisionTextEdit(
+      rebaseDocumentRevisionsForEdit(sortDocumentRevisions(pending), edit), pending, edit, hint.beforeRuns!, {
+        blockId, actor, date, trackableInsertion: hint.trackableInsertion,
+        preservesInlineBreaks: !journalSources.get(blockId)?.block.metadata.nativeComplexInlineBreak
+          && !journalDestinations.get(blockId)?.block.metadata.nativeComplexInlineBreak,
+      }) : undefined)
   const byBlock = new Map<string, DocumentTrackedRevision[]>()
   for (const change of [...oldState.changes.filter(change => !journal.blocks.has(change.blockId)), ...journal.changes]) {
     const entries = byBlock.get(change.blockId) ?? []
@@ -586,7 +627,6 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const noteTopologyOnly = [...oldTargets].every(([id, target]) => newTargets.has(id) || target.host?.kind === 'note')
     && [...newTargets].every(([id, target]) => oldTargets.has(id) || target.host?.kind === 'note')
   const capture = tracking && (sameTopology || noteTopologyOnly)
-  const date = actor.date ?? new Date().toISOString()
   const changes: DocumentTrackedRevision[] = []
   const markerEdits = new Map<string, TextEdit[]>(), markerBlocks = new Set((oldState.bodyMarkers ?? []).map(change => change.kind === 'insertion' ? change.blockId : change.anchor.blockId))
   for (const change of [...oldState.noteDeletions ?? [], ...deletedNotes]) markerBlocks.add(change.anchor.blockId)
@@ -666,33 +706,11 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         }
         revisions = rebaseDocumentRevisionsForEdit(revisions, edit)
         if (!capture || containsUnverifiedCache || hint && !hint.beforeRuns) continue
-        const common = { blockId, author: actor.author || actor.userId, authorId: actor.userId, date,
-          startNoteReferenceCount: startRank, endNoteReferenceCount: startRank,
-          ...(edit.startBodyMarkerCount === undefined ? {} : { startBodyMarkerCount: edit.startBodyMarkerCount, endBodyMarkerCount: edit.startBodyMarkerCount }) }
-        const removals: Array<{ from: number; revision: DocumentTrackedRevision }> = []
-        for (const [start, end] of outsidePendingInsertions(edit.beforeStart, edit.beforeEnd, oldRevisions)) {
-          const runs = partitionDocumentContentControlNoteRuns(originals, { startOffset: start, endOffset: end,
-            startNoteReferenceCount: start === edit.beforeStart ? startRank : undefined,
-            endNoteReferenceCount: end === edit.beforeEnd ? endRank : undefined }).selected
-          if (!canTrackDocumentInlineRuns(runs, preservesInlineBreaks)) continue
-          removals.push({ from: start, revision: { ...common, id: documentId('revision'), kind: 'deletion',
-            startOffset: edit.afterStart, endOffset: edit.afterStart, runs: cloneModel(runs) } })
-        }
-        // Earlier source offsets remain earlier even when several deletions
-        // collapse to the same current caret (e.g. repeated Backspace).
-        for (const removal of removals.reverse()) {
-          const after = oldRevisions.findIndex(change => change.kind === 'deletion' && change.startOffset > removal.from)
-          const next = after < 0 ? -1 : revisions.findIndex(change => change.id === oldRevisions[after]!.id)
-          revisions.splice(next < 0 ? revisions.length : next, 0, removal.revision)
-        }
         const trackableInsertion = hint ? hint.trackableInsertion
           : canTrackDocumentInlineRuns(sliceRuns(candidate.runs, sourceEdit.afterStart, sourceEdit.afterEnd), preservesInlineBreaks)
         if (reviewOnly && !noteReviewProof && edit.afterStart < edit.afterEnd && !trackableInsertion) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
-        if (edit.afterStart < edit.afterEnd && trackableInsertion) {
-          revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd,
-            endNoteReferenceCount: edit.afterEndNoteReferenceCount })
-        }
-        sortDocumentRevisions(revisions)
+        revisions = appendDocumentRevisionTextEdit(revisions, oldRevisions, edit, originals,
+          { blockId, actor, date, preservesInlineBreaks, trackableInsertion })
       }
     }
     revisions = splitDocumentRevisionsAtBodyMarkers(candidate, revisions)

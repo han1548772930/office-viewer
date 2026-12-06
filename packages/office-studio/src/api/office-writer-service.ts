@@ -91,6 +91,7 @@ export function createStudioWriterClient(studio: OfficeStudio): OfficeWriterClie
           guard()
           const result = await backend.exportModel(kind, model.id ? model : { ...model, id: unitId }, {
             ...options, format, modelRevision: control.baseRevision, budget: { ...control.budget }, signal: controller.signal,
+            auxiliaryWorkers: options.auxiliaryWorkers ?? (kind => studio.createAuxiliaryWorker(kind, unitId)),
             timeoutMs: Math.max(1, deadline - performance.now()), isCurrent: context => { guard(context); return !settled },
             onProgress: progress => {
               if (settled) return

@@ -41,6 +41,11 @@ export function normalizeOfficeSignedPackageSource(value: unknown, maximum = OFF
 export function hasOfficeSignatures(model: WorkbookModel | DocumentModel): boolean {
   return !!model.nativeSignature && (model.nativeSignature.partNames.length > 0 || model.nativeSignature.graphErrors.length > 0)
 }
+export function officeSignatureSourcesEqual(left: OfficeSignedPackageSource | undefined, right: OfficeSignedPackageSource | undefined): boolean {
+  return left === right || !!left && !!right && left.version === right.version && left.format === right.format
+    && left.packageSha256 === right.packageSha256 && left.packageBase64 === right.packageBase64
+    && JSON.stringify(left.partNames) === JSON.stringify(right.partNames) && JSON.stringify(left.graphErrors) === JSON.stringify(right.graphErrors)
+}
 export function officePackageBase64(bytes: Uint8Array): string {
   const chunks: string[] = []
   for (let offset = 0; offset < bytes.byteLength; offset += 24576) {
@@ -86,10 +91,13 @@ export function officeSignatureAuthorData(model: WorkbookModel | DocumentModel):
     const formula = cell && typeof value.formula === 'string' && value.formula.length > 0
     for (const key of Object.keys(value).sort()) {
       if (!path.length && ['nativeSignature', 'id', 'name', 'modified', 'diagnostics', 'wordCount', 'activeSheetId'].includes(key)) continue
+      // Collaboration gives empty comment collections an explicit wire owner.
+      if (path.length === 1 && path[0] === 'sheets' && key === 'cellThreads' && Array.isArray(value[key]) && !value[key].length) continue
+      if (model.kind === 'document' && path.length === 1 && path[0] === 'metadata' && key === 'documentZoomRatio') continue
       if (formula && ['value', 'display', 'cachedDataType', 'dataType'].includes(key)) continue
       output[key] = visit(value[key], [...path, key])
     }
-    return output
+    return model.kind === 'document' && path.length === 1 && path[0] === 'metadata' && !Object.keys(output).length ? undefined : output
   }
   return JSON.stringify(visit(model, []))
 }

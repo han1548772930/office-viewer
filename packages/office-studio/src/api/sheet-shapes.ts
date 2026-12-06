@@ -33,6 +33,7 @@ function readShape(api: OfficeStudio, unitId: string, sheetId: string, shapeId: 
 export function createSheetShapeHandleHost(api: OfficeStudio, unitId: string, sheetId: string): ShapeHandleHost {
   const captures = new WeakSet<() => void>()
   return { hostType: 2, unitId, subUnitId: sheetId, userId: () => api.currentUserId,
+    smartArtWorkerFactory: () => api.createAuxiliaryWorker('smartArt', unitId),
     capture() {
       const workbook = api.getWorkbookModel(unitId), sheet = workbook?.sheets.find(value => value.id === sheetId)
       if (api.isDisposed || !workbook || !sheet) throw new SheetShapeError('SHEET_SHAPE_STALE', '形状所在工作表已关闭。')

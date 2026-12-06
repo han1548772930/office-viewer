@@ -22,6 +22,7 @@ import { exportOfficePdf, type OfficePdfOptions } from './office-pdf-export.ts'
 import { prepareOfficeOleModel, type OfficeOleAttachmentIo } from '../features/attachments/office-ole-io'
 
 export interface ExportOptions {
+  auxiliaryWorkers?: (kind: import('../api/office-platform-services.ts').OfficeAuxiliaryWorkerKind) => Worker
   format?: OfficeExportFormat
   sheetId?: string
   oleAttachmentSource?: 'original' | 'online'

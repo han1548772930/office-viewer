@@ -27,6 +27,8 @@ import { captureDocumentStructuredCanvasTarget, documentStructuredCanvasTargetCu
 import { documentLatexCanvasRequestCurrent, type DocumentLatexCanvasEditRequest } from '../../features/document/controllers/document-latex-canvas'
 import { documentLatexDragAnchor, hitTestDocumentLatex, type DocumentLatexHit } from '../../features/document/layout/document-latex-hit'
 import DocumentStructuredOverlay from './DocumentStructuredOverlay.vue'
+import DocumentAccessibilityMirror from './DocumentAccessibilityMirror.vue'
+import { createDocumentAccessibilityOwnerId, documentAccessibilityState, documentAccessibleParagraphPoint } from '../../features/document/accessibility/document-accessibility'
 import DocumentEmbeddingOverlay from './DocumentEmbeddingOverlay.vue'
 import type { DocumentEmbeddedLayoutFrame } from '../../features/document/layout/document-embedded-layout'
 import { documentTocHeadingPoint } from '../../features/document/toc/document-toc'
@@ -439,7 +441,10 @@ let pendingScrollRestore: { version: number; source: DocumentModel; selection: s
 let pendingContentControlFocus: DocumentContentControlFocusToken | undefined
 let measurer = createTextMeasurer()
 let layoutGeneration = 0
-const textPreparation = new DocumentTextPreparation()
+const textPreparation = new DocumentTextPreparation(undefined, undefined, {
+  ...(props.studio ? { mathWorkerFactory: () => props.studio!.createAuxiliaryWorker('documentMath', props.model.id),
+    paginationWorkerFactory: () => props.studio!.createAuxiliaryWorker('documentPagination', props.model.id) } : {}),
+})
 let layoutController: AbortController | undefined
 let layoutSource: DocumentModel | undefined
 let resourceDocumentId: string | undefined
@@ -626,6 +631,10 @@ const legacyStoryActive = computed(() => !!props.story && !props.host)
 const protectedFormTextInput = computed(() => readOnly.value && !contentControlReadOnly.value && !inspectionActive.value && !legacyStoryActive.value
   && !!props.permissionContext && canInputDocumentProtectedFormText(props.model, props.selection, props.permissionContext, explicitInputControlId(), props.host))
 const bodyTextReadOnly = computed(() => readOnly.value && !protectedFormTextInput.value)
+const accessibilityId = createDocumentAccessibilityOwnerId()
+const accessibilityState = computed(() => legacyStoryActive.value ? undefined : documentAccessibilityState(props.model, editingModel.value, props.selection,
+  { host: props.host, permission: props.permissionContext, readOnly: bodyTextReadOnly.value,
+    page: lineForPoint(editingLayout.value, props.selection.focus)?.page }))
 function clearImageSelection() {
   if (!selectedImageIds.value.length) return
   imageSelectionRequest++; cancelImageGesture(); imageContextPoint.value = undefined; emit('image-selection', undefined)
@@ -2002,6 +2011,12 @@ function move(direction: 'left' | 'right' | 'up' | 'down' | 'home' | 'end', exte
     return
   }
   tableKeyboardCursor = undefined
+  if (byWord && (direction === 'up' || direction === 'down')) {
+    const point = documentAccessibleParagraphPoint(props.model, model, visibleTextTargets.value, props.selection.focus,
+      direction === 'up' ? -1 : 1, props.permissionContext)
+    if (point) select({ anchor: extend ? props.selection.anchor : point, focus: point }, false)
+    return
+  }
   const ordered = orderedSelection(model, props.selection)
   let point = { ...props.selection.focus }
   if (!extend && !selectionCollapsed(props.selection) && (direction === 'left' || direction === 'right')) point = { ...(direction === 'left' ? ordered.start : ordered.end) }
@@ -2288,7 +2303,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle" @wheel="onWheel">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" role="textbox" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" :aria-readonly="bodyTextReadOnly" aria-multiline="true" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
@@ -2338,7 +2353,8 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
       @action="action => emit('hyperlink-popup-action', action)" @hold="emit('hyperlink-popup-hold')" @leave="emit('hyperlink-hover-end')" />
     <DocumentPasteOptions v-if="pasteOptionsMode && pasteOptionsPosition" :mode="pasteOptionsMode" :position="pasteOptionsPosition"
       @change="mode => emit('change-paste-mode', mode)" @dismiss="emit('dismiss-paste-options')" />
-    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
+    <DocumentAccessibilityMirror :id="accessibilityId" :state="accessibilityState" :active="focused && !legacyStoryActive" :composing="composing || storyComposing" />
+    <TextArea :key="bodyBridgeVersion" ref="inputRef" class="document-input-bridge" :aria-describedby="legacyStoryActive ? undefined : accessibilityId" aria-keyshortcuts="Control+ArrowUp Control+ArrowDown Meta+ArrowUp Meta+ArrowDown" :style="inputStyle" :aria-label="host?.kind === 'story' ? host.story.toLowerCase().includes('header') ? '编辑页眉' : '编辑页脚' : '文档文字输入'" :readonly="bodyTextReadOnly" autocapitalize="off" autocomplete="off" spellcheck="false" variant="borderless" @beforeinput="beforeInput" @input="inputFallback" @keydown="keydown" @compositionstart="compositionStart" @compositionupdate="compositionUpdate" @compositionend="compositionEnd" @focus="bodyFocusChanged" @blur="bodyFocusChanged" @copy="copy($event)" @cut="copy($event, true)" @paste="paste" />
     <TextArea v-if="legacyStoryActive && story" :key="`${model.id}:${story.page}:${story.area}:${storyBridgeVersion}`" ref="storyRef" class="document-story-bridge" :style="storyStyle" :aria-label="story.area === 'header' ? '编辑页眉' : '编辑页脚'" :value="storyInputValue" :readonly="readOnly || storyReadonly" :rows="1" :change-on-composing="true" variant="borderless" @keydown="storyKeys" @keyup="syncStorySelection" @select="syncStorySelection" @beforeinput="storyBeforeInput" @compositionstart="storyCompositionStart" @compositionend.capture="captureStoryCompositionEnd" @compositionend="storyCompositionEnd" @change="storyInputChanged" @focus="storyFocusChanged" @blur="storyFocusChanged" />
     <Alert v-if="error" class="canvas-error" type="error" show-icon :message="error" role="alert" />
     <Alert v-if="watermarkCanvas.error.value" class="document-watermark-error" type="error" show-icon closable
@@ -2346,7 +2362,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
     <Alert v-if="shapeRaster.error.value||chartRender.error.value" class="document-shape-error" type="error" show-icon closable :title="shapeRaster.error.value||chartRender.error.value" aria-label="绘图呈现错误" @close="()=>{shapeRaster.error.value='';chartRender.error.value=''}" @pointerdown.stop />
     <Alert v-if="authorWatermarkCanvas.error.value" class="document-author-watermark-error" type="error" show-icon closable
       :title="authorWatermarkCanvas.error.value" aria-label="作者水印显示错误" @close="closeAuthorWatermarkError" @pointerdown.stop />
-    <span class="backend-announcement" aria-live="polite">{{ backend }}</span>
+    <span class="backend-announcement" aria-hidden="true">{{ backend }}</span>
   </div>
 </template>
 

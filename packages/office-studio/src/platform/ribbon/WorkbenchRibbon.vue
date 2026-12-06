@@ -13,7 +13,7 @@ import RibbonOverflowPanel from './RibbonOverflowPanel.vue'
 import FeatureSearchDialog from './FeatureSearchDialog.vue'
 import type { FeatureSearchResult } from './feature-search'
 import ShortcutPanel from './ShortcutPanel.vue'
-import { isWorkbenchUiOperation, OPEN_FEATURE_SEARCH, workbenchUiShortcut, type WorkbenchUiHost, type WorkbenchUiOperation } from './workbench-operations'
+import { isWorkbenchUiOperation, OPEN_FEATURE_SEARCH, OPEN_OFFICE_SIGNATURES, workbenchUiShortcut, type WorkbenchUiHost, type WorkbenchUiOperation } from './workbench-operations'
 import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
@@ -126,6 +126,7 @@ function onTabKeydown(event: KeyboardEvent) {
 }
 
 function openWorkbenchUi(id: WorkbenchUiOperation): boolean {
+  if (id === OPEN_OFFICE_SIGNATURES) return props.uiHost?.execute(id) ?? false
   if (!hostActive || props.hidden) return false
   moreOpen.value = selectorOpen.value = false
   popupScope.close()

@@ -17,6 +17,8 @@ import { rebaseDocumentRevisionsForEdit, splitDocumentRevisionsAtBodyMarkers,
 interface OwnedParagraph { block: DocumentBlock; host?: DocumentAuxiliaryBlockHost }
 interface JournalParagraph { geometry: DocumentRevisionParagraphBoundary; host?: DocumentAuxiliaryBlockHost }
 interface JournalTextEdit { paragraph: DocumentRevisionParagraphBoundary; edit: Parameters<typeof rebaseDocumentRevisionsForEdit>[1] }
+type CaptureTextEdit = (blockId: string, changes: DocumentTrackedRevision[], edit: JournalTextEdit['edit'],
+  hint: DocumentRevisionTextEditHint) => DocumentTrackedRevision[]
 
 const invalid = () => new RangeError('段落修订日志与实际前后文字、引用或正文标记不一致。')
 const sameGeometry = (left: DocumentRevisionParagraphBoundary, right: DocumentRevisionParagraphBoundary) => left.id === right.id
@@ -25,7 +27,7 @@ const sameGeometry = (left: DocumentRevisionParagraphBoundary, right: DocumentRe
 
 /** Only connected structural edits that carry pending text need this replay.
  * Other paragraphs retain the ordinary inline reconciliation path. */
-function journalBlocks(changes: readonly DocumentTrackedRevision[], entries: readonly DocumentRevisionBoundaryEdit[]): Set<string> {
+function journalBlocks(changes: readonly DocumentTrackedRevision[], entries: readonly DocumentRevisionBoundaryEdit[], capture: boolean): Set<string> {
   const parents = new Map<string, string>()
   const root = (id: string): string => {
     let current = id
@@ -40,6 +42,9 @@ function journalBlocks(changes: readonly DocumentTrackedRevision[], entries: rea
     for (const id of ids.slice(1)) parents.set(root(id), root(ids[0]!))
   }
   const selected = new Set(changes.filter(change => parents.has(change.blockId)).map(change => root(change.blockId)))
+  if (capture) for (const entry of entries) {
+    if (entry.kind === 'text' && entry.edit.beforeRuns && parents.has(entry.blockId)) selected.add(root(entry.blockId))
+  }
   return new Set([...parents.keys()].filter(id => selected.has(root(id))))
 }
 
@@ -99,8 +104,9 @@ function withAnchors(change: DocumentTrackedRevision, start: DocumentBodyMarkerA
  * checked against both snapshots, so an unknown write cannot masquerade as a
  * merge and attach a retained deletion to unrelated text or another story. */
 export function replayDocumentRevisionBoundaryJournal(sources: ReadonlyMap<string, OwnedParagraph>, destinations: ReadonlyMap<string, OwnedParagraph>,
-  changes: readonly DocumentTrackedRevision[], entries: readonly DocumentRevisionBoundaryEdit[]): { blocks: Set<string>; changes: DocumentTrackedRevision[] } {
-  const blocks = journalBlocks(changes, entries), working = new Map<string, JournalParagraph>()
+  changes: readonly DocumentTrackedRevision[], entries: readonly DocumentRevisionBoundaryEdit[],
+  capture?: CaptureTextEdit): { blocks: Set<string>; changes: DocumentTrackedRevision[] } {
+  const blocks = journalBlocks(changes, entries, capture !== undefined), working = new Map<string, JournalParagraph>()
   if (!blocks.size) return { blocks, changes: [] }
   for (const id of blocks) {
     const source = sources.get(id)
@@ -119,8 +125,12 @@ export function replayDocumentRevisionBoundaryJournal(sources: ReadonlyMap<strin
       const source = working.get(entry.blockId)
       if (!source) throw invalid()
       const operation = textEdit(source.geometry, entry.edit)
-      if (!sameGeometry(source.geometry, operation.paragraph)) pending = pending.flatMap(change => change.blockId === entry.blockId
-        ? rebaseDocumentRevisionsForEdit([change], operation.edit) : [change])
+      if (!sameGeometry(source.geometry, operation.paragraph)) {
+        const previous = pending.filter(change => change.blockId === entry.blockId)
+        const next = capture && entry.edit.beforeRuns ? capture(entry.blockId, previous, operation.edit, entry.edit)
+          : rebaseDocumentRevisionsForEdit(previous, operation.edit)
+        pending = [...pending.filter(change => change.blockId !== entry.blockId), ...next]
+      }
       working.set(entry.blockId, { ...source, geometry: operation.paragraph })
       continue
     }
@@ -136,7 +146,12 @@ export function replayDocumentRevisionBoundaryJournal(sources: ReadonlyMap<strin
     }
     for (const paragraph of edit.after) {
       const prior = working.get(paragraph.id)
-      if (edit.kind === 'remove' && (!prior || !sameGeometry(prior.geometry, paragraph))
+      // Removing the final block creates a real empty caret paragraph. It has
+      // no source geometry to preserve, but cannot introduce unjournaled text
+      // or claim an existing paragraph from another component.
+      const retainedRemoval = prior ? sameGeometry(prior.geometry, paragraph)
+        : !sources.has(paragraph.id) && !paragraph.text && !paragraph.noteReferences.length && !paragraph.markers.length
+      if (edit.kind === 'remove' && !retainedRemoval
         || prior && !sameDocumentBlockHost(prior.host, owner.host) || edit.kind === 'range' && prior && !sourceIds.has(paragraph.id)) throw invalid()
     }
     pending = pending.flatMap(change => {

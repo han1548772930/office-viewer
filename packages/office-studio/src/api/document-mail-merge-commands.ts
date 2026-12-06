@@ -85,6 +85,6 @@ export function registerDocumentMailMergeCommands(api: OfficeStudio, client: Off
     return readDocumentMailMergeConnectionData(documentMailMergeConnectionInput(connection), input, check,
       (source, options) => importDocumentMailMergeData(source, client, input.unitId, revision, options, check, userId, () => api.createParserClient()),
       (data, query, assertCurrent) => queryDocumentMailMergeDataInWorker(data, query, { unitId: input.unitId, baseRevision: revision,
-        signal: input.signal, memoryBudgetBytes: Math.min(client.memoryBudgetBytes, 64 * 1024 * 1024), assertCurrent }))
+        workerFactory: () => api.createAuxiliaryWorker('documentMailMergeQuery', input.unitId), signal: input.signal, memoryBudgetBytes: Math.min(client.memoryBudgetBytes, 64 * 1024 * 1024), assertCurrent }))
   }, { asynchronous: true })
 }

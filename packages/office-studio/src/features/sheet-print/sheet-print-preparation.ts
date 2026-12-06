@@ -46,6 +46,7 @@ import { ConditionalFormatExpressions, conditionalRuleExpressions, type Conditio
 import { sheetPrintConditionalAreas } from './sheet-print-scene.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
+  formulaWorkerFactory?: () => import('../../compute/client.ts').ComputeWorkerPort
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
   chartStatisticsService?: ChartStatisticsService; slicerMemberQueryService?: SlicerMemberQueryService
   sparklineSamplesService?: SparklineSamplesService; sparklineContext?: SparklineWorkbookContext
@@ -306,6 +307,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
             const available = Math.floor((maximum - residentBytes) * 0.6)
             conditionalReserved = available
             conditionalExpressions = new ConditionalFormatExpressions(workbook, page.sheetId, rules, {
+              workerFactory: options.formulaWorkerFactory,
               documentId: workbook.id ?? page.sheetId, modelRevision: options.modelRevision ?? 0, userId, region: options.locale,
               signal: mediaController.signal, assertCurrent, customFunctions: sparklineContext.customFunctions,
               memoryBudgetBytes: available, retainedBytes: Math.min(16 * 1024 * 1024, Math.floor(available / 8)),

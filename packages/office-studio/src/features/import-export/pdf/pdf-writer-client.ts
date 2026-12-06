@@ -4,7 +4,7 @@ import type { PdfPageGeometry, PdfWriterProgress, PdfWriterRequest } from './pdf
 import { isPdfPageGeometry, isPdfPlainRecord, isPdfWriterProgress } from './pdf-protocol.ts'
 import { pdfTitleInputBytes } from './pdf-title-input.ts'
 
-export interface PdfWriterClientOptions { signal?: AbortSignal; deadline: number; check(): void; onProgress?(pages: number): void }
+export interface PdfWriterClientOptions { signal?: AbortSignal; workerFactory?: () => Worker; deadline: number; check(): void; onProgress?(pages: number): void }
 /** One Worker and one retained WASM stream belong to one export. Cancel,
  * timeout, stale revision and completion all release that same owner. */
 export class OfficePdfWriterClient {
@@ -20,7 +20,7 @@ export class OfficePdfWriterClient {
   private constructor(context: WasmTaskControl, titleBytes: number, options: PdfWriterClientOptions) {
     this.context = context; this.titleBytes = titleBytes; this.options = options
     this.inputBytes = titleBytes
-    this.worker = new Worker(new URL('../../../parser/pdf.worker.ts', import.meta.url), { type: 'module', name: 'office-pdf-writer' })
+    this.worker = options.workerFactory?.() ?? new Worker(new URL('../../../parser/pdf.worker.ts', import.meta.url), { type: 'module', name: 'office-pdf-writer' })
     this.worker.onmessage = ({ data }: MessageEvent<unknown>) => this.accept(data)
     this.worker.onerror = event => this.dispose(new WasmProtocolError('EXPORT_WORKER_FAILED', 'PDF Worker 异常。', event.message))
     this.worker.onmessageerror = () => this.dispose(new WasmProtocolError('EXPORT_MESSAGE_FAILED', 'PDF Worker 结果无法传输。'))

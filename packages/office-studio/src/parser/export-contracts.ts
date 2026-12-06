@@ -2,13 +2,16 @@ import type { DocumentModel, OfficeKind, WorkbookModel } from '../domain/model'
 import type { WasmErrorData, WasmTaskControl, WasmTaskMetrics } from '../platform/wasm/task-protocol.ts'
 
 export type ExportStage = 'loading' | 'writing'
-export type OfficeExportFormat = 'xlsx' | 'csv' | 'tsv' | 'docx' | 'pdf'
+export type OfficeExportFormat = 'xlsx' | 'xlsb' | 'csv' | 'tsv' | 'docx' | 'pdf'
 export interface OfficeWriterOptions { format: OfficeExportFormat; sheetId?: string }
 export interface ExportProgress { stage: ExportStage; message: string }
 export interface ExportWarning { code: string; message: string }
 export interface ExportOutcome {
   bytes: Uint8Array; warnings: ExportWarning[]
   context: WasmTaskControl; metrics: WasmTaskMetrics
+  /** Native signed save: decoding and the independent parser input copy are
+   * outside the JS/WASM boundary; WebCrypto consumes the stated digest input. */
+  sourcePreparation?: { decodedBytes: number; parserCopyBytes: number; hashInputBytes: number }
 }
 export interface ExportRequest {
   type: 'export'

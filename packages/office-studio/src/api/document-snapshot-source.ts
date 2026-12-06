@@ -12,6 +12,7 @@ import type { UniverBodyRecord } from './document-body-style'
 import { normalizeDocumentWatermark } from '../features/document/watermark/document-watermark-model'
 import { documentShapeFieldsFromInput } from './document-shape-input'
 import { normalizeDocumentCompatibility } from '../features/document/model/document-compatibility'
+import { normalizeOfficeSignedPackageSource } from '../features/signatures/office-signature-source.ts'
 
 const SCOPES = ['document', 'section', 'paragraph', 'entity'] as const
 const ACTIONS = ['view', 'edit', 'copy', 'comment', 'print', 'export'] as const
@@ -80,6 +81,7 @@ export function readOfficeDocumentSnapshotSource(value: unknown): OfficeDocument
   for (const key of ['univerDocumentSource', 'univerBodySource', 'univerBodyFirstSectionSource', 'documentEditingBlockHost',
     'documentEditingBlockSourceId', 'documentEditingBlockSourceHost', 'documentEditingContentGeometry', 'documentEditingSectionId', 'documentEditingSectionIds', 'documentEditingPublicSectionId']) if (metadata) delete metadata[key]
   return { version: 1, ...(metadata === undefined ? {} : { metadata }),
+    ...(raw.nativeSignature === undefined ? {} : { nativeSignature: normalizeOfficeSignedPackageSource(raw.nativeSignature) }),
     ...documentShapeFieldsFromInput(raw),
     ...(raw.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(raw.watermark) }),
     ...(raw.permissionRules === undefined ? {} : { permissionRules: permissionRules(raw.permissionRules) }),

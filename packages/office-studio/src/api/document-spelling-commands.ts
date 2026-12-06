@@ -4,7 +4,7 @@ import type { DocumentPoint, TextTarget } from '../features/document/model/docum
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, resolveDocumentPermission } from '../features/document/permissions/document-permissions'
 import { resolveDocumentBlockHost } from '../features/document/services/document-block-host'
 import { assertDocumentTextSelectionEditable } from '../features/document/services/document-text-formatting'
-import { documentSpellingScope, documentSpellingSelection, validDocumentSpellingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions, type DocumentSpellingScope } from '../features/document/spelling/document-spelling-model'
+import { documentSpellingScope, documentSpellingSelection, validDocumentProofingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions, type DocumentSpellingScope } from '../features/document/spelling/document-spelling-model'
 import { DocumentSpellingSession, EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingContext, type DocumentSpellingState } from '../features/document/spelling/document-spelling-session'
 import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
 import { DOCUMENT_SPELLING_ALL_LANGUAGES, DocumentSpellingPersonalDictionary, type DocumentSpellingPersonalDictionaryView, type DocumentSpellingPersonalEntry } from '../features/document/spelling/document-spelling-personal-dictionary'
@@ -36,7 +36,8 @@ function spellingUnit(api: OfficeStudio, unitId: string): Unit {
   const office = spellingOffice(api)
   let unit = office.units.get(unitId)
   if (!unit) {
-    unit = { session: new DocumentSpellingSession(new DocumentSpellingWorker(office.options), userId => office.personal.snapshot(userId)) }
+    unit = { session: new DocumentSpellingSession(new DocumentSpellingWorker({ ...office.options,
+      workerFactory: office.options.workerFactory ?? (() => api.createAuxiliaryWorker('documentSpelling', unitId)) }), userId => office.personal.snapshot(userId)) }
     office.units.set(unitId, unit)
   }
   return unit
@@ -151,6 +152,7 @@ export function registerDocumentSpellingCommands(api: OfficeStudio, options: Doc
   })
   api.registerCommand<DocumentSpellingAddToDictionaryRequest, boolean>(DOCUMENT_SPELLING_COMMANDS.addDictionaryWord, input => {
     const { context, unit } = capture(input)
+    if ('issueId' in input && unit.session.requireIssue(context, input.issueId).kind === 'grammar') throw new TypeError('语法规则不能加入个人拼写词典。')
     // Like ONLYOFFICE's Add to Dictionary, adding a checked occurrence adds the literal word for all languages.
     const entry = 'issueId' in input
       ? { word: unit.session.requireIssue(context, input.issueId).word, language: DOCUMENT_SPELLING_ALL_LANGUAGES } : input.entry
@@ -166,7 +168,7 @@ export function registerDocumentSpellingCommands(api: OfficeStudio, options: Doc
   })
   api.registerCommand<DocumentSpellingCommandRequest & { issueId: string; replacement: string }, DocumentEditorCommandResult>(DOCUMENT_SPELLING_COMMANDS.replace, input => {
     const { context, unit } = capture(input), issue = unit.session.requireIssue(context, input.issueId)
-    if (!validDocumentSpellingReplacement(input.replacement)) throw new TypeError('拼写替换必须是非空的普通文本。')
+    if (!validDocumentProofingReplacement(issue, input.replacement)) throw new TypeError('校对替换包含无效文本或超出长度限制。')
     const selection = documentSpellingSelection(issue)
     if (issue.word === input.replacement) return { changed: false, selection }
     if (!canReplaceDocumentSpellingIssue(api, context, issue)) throw new Error('当前无法编辑这个词。')

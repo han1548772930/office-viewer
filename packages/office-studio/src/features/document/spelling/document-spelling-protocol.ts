@@ -1,11 +1,13 @@
-import type { BoundaryCopyStats } from '../../../platform/wasm/task-protocol'
+import type { BoundaryCopyStats, WasmTaskControl } from '../../../platform/wasm/task-protocol'
+import type { DocumentGrammarResult } from './document-grammar-protocol'
 
 export const MAX_DOCUMENT_SPELLING_BATCH_WORDS = 512
 export const MAX_DOCUMENT_SPELLING_WORD_BYTES = 256
 export const DOCUMENT_SPELLING_TASK_TIMEOUT = 20_000
 export interface PackedDocumentSpellingWords { text: Uint8Array<ArrayBuffer>; offsets: Uint32Array<ArrayBuffer> }
 interface Request { id: number; language: string; aff: string; dic: string; wasmUrl: string; deadline: number }
-export type DocumentSpellingWorkerRequest = (Request & ({ type: 'check' } & PackedDocumentSpellingWords | { type: 'suggest'; word: Uint8Array<ArrayBuffer> })) | { type: 'cancel'; id: number }
+export type DocumentSpellingWorkerRequest = (Request & ({ type: 'check' } & PackedDocumentSpellingWords | { type: 'suggest'; word: Uint8Array<ArrayBuffer> }
+  | { type: 'grammar'; text: Uint16Array<ArrayBuffer>; context: WasmTaskControl })) | { type: 'cancel'; id: number }
 export interface DocumentSpellingWorkerMetrics {
   /** Payload bytes transferred across threads; no JS/WASM memory aliasing. */
   inputBytes: number; outputBytes: number; structuredResultMessages: number
@@ -14,6 +16,7 @@ export interface DocumentSpellingWorkerMetrics {
 }
 export type DocumentSpellingWorkerReply = { id: number; language: string } & (
   { type: 'checked'; flags: Uint8Array<ArrayBuffer>; metrics: DocumentSpellingWorkerMetrics }
+  | { type: 'grammar'; result: DocumentGrammarResult; context: WasmTaskControl; metrics: DocumentSpellingWorkerMetrics }
   | { type: 'suggestions'; candidates: string[]; metrics: DocumentSpellingWorkerMetrics }
   | { type: 'error'; error: string })
 

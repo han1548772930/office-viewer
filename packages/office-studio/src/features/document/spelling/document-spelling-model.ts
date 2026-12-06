@@ -4,19 +4,22 @@ import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlock
 import { blockAtPoint, documentBlockAncestry, sameTarget, textTargets, type DocumentPoint, type DocumentSelection, type TextTarget } from '../model/document-model'
 import { documentModelForBlockHost, documentTextBlockHosts } from '../services/document-block-host'
 import { canonicalDocumentSpellingLanguage, documentProofingForParagraph, spellingLanguageOfWord, type DocumentProofingLanguage } from './document-proofing-language'
+import { validDocumentGrammarReplacement } from './document-grammar-protocol'
 
-export interface DocumentSpellingOptions { enabled: boolean; ignoreUppercase: boolean; ignoreDigits: boolean; defaultLanguage: string }
+export interface DocumentSpellingOptions { enabled: boolean; grammarEnabled?: boolean; ignoreUppercase: boolean; ignoreDigits: boolean; defaultLanguage: string }
 export const DEFAULT_DOCUMENT_SPELLING_OPTIONS: Readonly<DocumentSpellingOptions> = Object.freeze({
-  enabled: true, ignoreUppercase: true, ignoreDigits: true, defaultLanguage: 'en-US',
+  enabled: true, grammarEnabled: true, ignoreUppercase: true, ignoreDigits: true, defaultLanguage: 'en-US',
 })
 export type DocumentSpellingScope = 'current' | 'all'
 export interface DocumentSpellingMatch { host?: DocumentAuxiliaryBlockHost; target: TextTarget; start: number; end: number }
 export interface DocumentSpellingWord extends DocumentSpellingMatch { word: string; key: string; language: string }
-export interface DocumentSpellingIssue extends DocumentSpellingWord { id: string }
+export interface DocumentSpellingIssue extends DocumentSpellingWord {
+  id: string; kind?: 'spelling' | 'grammar'; ruleId?: string; category?: string; message?: string; replacements?: readonly string[]
+}
 
 export function updateDocumentSpellingOptions(base: DocumentSpellingOptions, patch: Partial<DocumentSpellingOptions>): DocumentSpellingOptions {
-  if (!patch || typeof patch !== 'object' || Object.keys(patch).some(key => !Object.hasOwn(base, key))) throw new TypeError('拼写选项无效。')
-  for (const key of ['enabled', 'ignoreUppercase', 'ignoreDigits'] as const) {
+  if (!patch || typeof patch !== 'object' || Object.keys(patch).some(key => !Object.hasOwn(DEFAULT_DOCUMENT_SPELLING_OPTIONS, key))) throw new TypeError('拼写选项无效。')
+  for (const key of ['enabled', 'grammarEnabled', 'ignoreUppercase', 'ignoreDigits'] as const) {
     if (Object.hasOwn(patch, key) && typeof patch[key] !== 'boolean') throw new TypeError('拼写开关无效。')
   }
   const language = patch.defaultLanguage === undefined ? base.defaultLanguage : canonicalDocumentSpellingLanguage(patch.defaultLanguage)
@@ -48,9 +51,13 @@ function isCaps(word: string, language: string): boolean {
 }
 export function documentSpellingOccurrenceKey(word: DocumentSpellingWord): string {
   const { host, target, start, end, language, key } = word
-  return JSON.stringify([host ? documentBlockHostId(host) : '', target.blockId, target.row ?? -1, target.col ?? -1, target.cellBlockId ?? '', start, end, language, key])
+  const issue = word as Partial<DocumentSpellingIssue>
+  return JSON.stringify([host ? documentBlockHostId(host) : '', target.blockId, target.row ?? -1, target.col ?? -1, target.cellBlockId ?? '', start, end, language, key,
+    issue.kind === 'grammar' ? issue.ruleId : ''])
 }
 export function documentSpellingDictionaryKey(word: Pick<DocumentSpellingWord, 'language' | 'key'>): string {
+  const issue = word as Partial<DocumentSpellingIssue>
+  if (issue.kind === 'grammar') return JSON.stringify(['grammar', word.language, issue.ruleId])
   return JSON.stringify([word.language, word.key])
 }
 
@@ -149,4 +156,9 @@ export function documentSpellingCandidates(word: DocumentSpellingWord, values: r
 export function validDocumentSpellingReplacement(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 160 && value.trim() === value && /\p{L}/u.test(value)
     && !/[\p{Cc}\p{Cs}\r\n\u2028\u2029\uFFFC\uFFFD]/u.test(value)
+}
+
+/** Grammar can remove punctuation or whitespace; dictionary entries retain their stricter contract. */
+export function validDocumentProofingReplacement(issue: DocumentSpellingIssue, value: unknown): value is string {
+  return issue.kind === 'grammar' ? validDocumentGrammarReplacement(value) : validDocumentSpellingReplacement(value)
 }

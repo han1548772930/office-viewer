@@ -71,6 +71,7 @@ export function documentToPublicSnapshot(model: DocumentModel, revision = 0): Un
     noteSettings: Object.keys(notes.noteSettings).length ? notes.noteSettings : undefined,
     customXmlParts: model.customXmlParts === undefined ? undefined : cloneModel(model.customXmlParts),
     officeStudio: { version: 1, metadata, ...shapeFields, ...(model.watermark === undefined ? {} : { watermark: normalizeDocumentWatermark(model.watermark) }),
+      ...(model.nativeSignature === undefined ? {} : { nativeSignature: cloneModel(model.nativeSignature) }),
       ...(model.permissionRules === undefined ? {} : { permissionRules: cloneModel(model.permissionRules) }),
       ...(model.comments === undefined ? {} : { comments: cloneModel(model.comments) }) } }
   delete snapshot.text

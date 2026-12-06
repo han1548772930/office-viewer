@@ -7,17 +7,19 @@ import { readFormulaImportSource } from '../formula/formula-import-context.ts'
 import { readFormulaSpillOwner } from '../formula/formula-spill.ts'
 import type { FormulaCellAddress, FormulaEvaluationOptions, FormulaNode } from '../formula/formula-types.ts'
 
-interface Affinity { varying: boolean; numeric: boolean; scalar: boolean }
+interface Affinity { varying: boolean; numeric: boolean; scalar: boolean; dependencies?: bigint }
 interface Scope { sheet: SpreadsheetSheet; address: FormulaCellAddress; lexical: ReadonlyMap<string, Affinity> }
 export interface SolverAffinityOptions extends Pick<FormulaEvaluationOptions, 'canReadCell' | 'canReadRange' | 'customFunctions'> {
   maxWork: number
   checkpoint(): Promise<void>
 }
-export type SolverAffinityResult = { proven: true } | { proven: false; reason: string; cell?: FormulaCellAddress }
+export type SolverAffinityResult = { proven: true; dependencies: number[][] } | { proven: false; reason: string; cell?: FormulaCellAddress }
 class UnprovenAffinity extends Error {}
 const constant: Affinity = { varying: false, numeric: false, scalar: true }
 const numericConstant: Affinity = { varying: false, numeric: true, scalar: true }
 const variable: Affinity = { varying: true, numeric: true, scalar: true }
+// At most 200 variables: one compact bitset per cached dependency certificate.
+const dependencies = (values: readonly Affinity[]) => values.reduce((mask, value) => mask | (value.dependencies ?? 0n), 0n)
 const contains = (range: CellRange, row: number, column: number) => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol
 
 /** A conservative structural certificate over the authoritative formula AST.
@@ -30,6 +32,7 @@ export async function proveSolverAffinity(workbook: WorkbookModel, changing: rea
   const byName = new Map(workbook.sheets.map(sheet => [sheet.name.toLowerCase(), sheet]))
   const key = (address: FormulaCellAddress) => JSON.stringify([address.sheetId, address.row, address.column])
   const variables = new Set(changing.map(key)), cache = new Map<string, Affinity>(), active = new Set<string>()
+  const variableIndices = new Map(changing.map((address, index) => [key(address), index]))
   const custom = new Set(options.customFunctions?.map(entry => entry.name.toUpperCase()))
   const spillCandidates = new Map<string, Array<{ row: number; column: number }>>()
   let work = 0, depth = 0, root: FormulaCellAddress | undefined
@@ -79,7 +82,7 @@ export async function proveSolverAffinity(workbook: WorkbookModel, changing: rea
     const sheet = byId.get(address.sheetId)
     if (!sheet || options.canReadCell?.(sheet, address.row, address.column) === false) return fail('公式依赖不存在或没有读取权限。')
     const identity = key(address)
-    if (variables.has(identity)) return variable
+    if (variables.has(identity)) return { ...variable, dependencies: 1n << BigInt(variableIndices.get(identity)!) }
     const previous = cache.get(identity)
     if (previous) return previous
     if (active.has(identity)) return fail('循环依赖不能作为线性模型的结构证明。')
@@ -122,6 +125,8 @@ export async function proveSolverAffinity(workbook: WorkbookModel, changing: rea
         if (options.canReadRange?.(sheet, range) === false) return fail('公式依赖区域没有读取权限。')
         await checkSpills(sheet, range, scope.address)
         let varying = changing.some(address => address.sheetId === sheet.id && contains(range, address.row, address.column))
+        let referenced = changing.reduce((mask, address, index) => address.sheetId === sheet.id && contains(range, address.row, address.column)
+          ? mask | (1n << BigInt(index)) : mask, 0n)
         for (const id in sheet.cells) {
           await tick()
           const [row, column] = id.split(':').map(Number)
@@ -132,8 +137,9 @@ export async function proveSolverAffinity(workbook: WorkbookModel, changing: rea
           const result = await cell({ sheetId: sheet.id, row: source.row, column: source.col })
           if (result.varying && !result.numeric) return fail('区域内可变结果的数值类型尚未固定。')
           varying ||= result.varying
+          referenced |= result.dependencies ?? 0n
         }
-        return { varying, numeric: false, scalar: range.startRow === range.endRow && range.startCol === range.endCol }
+        return { varying, numeric: false, scalar: range.startRow === range.endRow && range.startCol === range.endCol, dependencies: referenced }
       }
       case 'unary': {
         const operand = await node(value.operand, scope)
@@ -142,17 +148,22 @@ export async function proveSolverAffinity(workbook: WorkbookModel, changing: rea
       case 'binary': {
         if (value.operator === ':') return fail('动态区域端点尚不能证明固定依赖。')
         const left = await node(value.left, scope), right = await node(value.right, scope), varying = left.varying || right.varying
+        if (left.numeric && right.numeric && left.scalar && right.scalar
+          && (value.operator === '-' && JSON.stringify(value.left) === JSON.stringify(value.right)
+            || value.operator === '*' && (value.left.kind === 'literal' && value.left.value === 0
+              || value.right.kind === 'literal' && value.right.value === 0))) return numericConstant
         if (varying && !(['+', '-'].includes(value.operator) || value.operator === '*' && !(left.varying && right.varying)
           || value.operator === '/' && !right.varying
           || value.operator === '^' && value.right.kind === 'literal' && value.right.value === 1)) {
           return fail('运算符依赖可变单元格，尚不能证明全域仿射。')
         }
-        return { varying, numeric: !['&', '=', '<>', '<', '>', '<=', '>='].includes(value.operator), scalar: left.scalar && right.scalar }
+        return { varying, numeric: !['&', '=', '<>', '<', '>', '<=', '>='].includes(value.operator), scalar: left.scalar && right.scalar, dependencies: dependencies([left, right]) }
       }
       case 'array': {
         let varying = false
-        for (const row of value.rows) for (const entry of row) { const result = await node(entry, scope); varying ||= result.varying }
-        return { varying, numeric: false, scalar: value.rows.length === 1 && value.rows[0]?.length === 1 }
+        const entries: Affinity[] = []
+        for (const row of value.rows) for (const entry of row) { const result = await node(entry, scope); varying ||= result.varying; entries.push(result) }
+        return { varying, numeric: false, scalar: value.rows.length === 1 && value.rows[0]?.length === 1, dependencies: dependencies(entries) }
       }
       case 'invocation': case 'spill': return fail('LAMBDA 调用或动态溢出尚没有线性结构证明。')
       case 'function': {
@@ -178,23 +189,25 @@ export async function proveSolverAffinity(workbook: WorkbookModel, changing: rea
           if (args[0]?.varying) return fail('IF 分支条件依赖可变单元格。')
           const branches = args.slice(1)
           if (varying && branches.some(branch => !branch.numeric)) return fail('IF 可变结果的数值类型尚未固定。')
-          return { varying, numeric: branches.length === 2 && branches.every(branch => branch.numeric), scalar: args.every(argument => argument.scalar) }
+          return { varying, numeric: branches.length === 2 && branches.every(branch => branch.numeric), scalar: args.every(argument => argument.scalar), dependencies: dependencies(args) }
         }
         if (varying && !(name === 'SUM' || name === 'AVERAGE' || name === 'SUMPRODUCT' && args.filter(argument => argument.varying).length <= 1)) {
           return fail(`函数 ${name} 依赖可变单元格，尚不能证明全域仿射。`)
         }
         return { varying, numeric: !['AND', 'OR', 'NOT'].includes(name),
-          scalar: ['SUM', 'SUMPRODUCT', 'AVERAGE', 'MIN', 'MAX'].includes(name) || args.every(argument => argument.scalar) }
+          scalar: ['SUM', 'SUMPRODUCT', 'AVERAGE', 'MIN', 'MAX'].includes(name) || args.every(argument => argument.scalar), dependencies: dependencies(args) }
       }
     }
   }
   try {
     await options.checkpoint()
+    const rootDependencies: number[][] = []
     for (root of roots) {
       const result = await cell(root)
       if (!result.scalar) return fail('目标或约束必须有可证明固定的标量结果。')
+      rootDependencies.push(changing.flatMap((_, index) => ((result.dependencies ?? 0n) & (1n << BigInt(index))) !== 0n ? [index] : []))
     }
-    return { proven: true }
+    return { proven: true, dependencies: rootDependencies }
   } catch (error) {
     if (!(error instanceof UnprovenAffinity)) throw error
     return { proven: false, reason: error.message, ...(root ? { cell: { ...root } } : {}) }

@@ -155,106 +155,12 @@ export function parseDocumentMailMergeQuery(source: string): DocumentMailMergeQu
   return normalizeDocumentMailMergeQuery({ table, where, order })
 }
 
-type Truth = boolean | null
-const negate = (value: Truth): Truth => value === null ? null : !value
-
+/** Preserve the public async contract while sharing the sole Worker/Rust query
+ * engine. The import is lazy so parsing native settings does not start a Worker. */
 export async function applyDocumentMailMergeQuery(data: DocumentMailMergeData, query: DocumentMailMergeQuery,
   check: () => void): Promise<DocumentMailMergeData> {
   check()
-  query = normalizeDocumentMailMergeQuery(query)
-  const columns = new Map(data.fields.map((field, index) => [field.toLocaleLowerCase('en-US'), index]))
-  const column = (name: string) => {
-    const index = columns.get(name.toLocaleLowerCase('en-US'))
-    if (index === undefined) throw new RangeError(`邮件合并查询列不存在：${name}`)
-    return index
-  }
-  const bind = (operand: Operand) => 'column' in operand ? { index: column(operand.column) } : operand
-  const value = (operand: ReturnType<typeof bind>, row: DocumentMailMergeData['records'][number]) => 'index' in operand ? row[operand.index]! : operand.value
-  const collator = new Intl.Collator('en-US', { sensitivity: 'accent' })
-  const compare = (left: Exclude<DocumentMailMergeValue, null>, right: Exclude<DocumentMailMergeValue, null>) => {
-    const numeric = typeof left !== 'string' || typeof right !== 'string'
-    if (numeric && String(left).trim() && String(right).trim() && Number.isFinite(Number(left)) && Number.isFinite(Number(right))) return Number(left) - Number(right)
-    return collator.compare(String(left), String(right))
-  }
-  let steps = 0
-  const spend = () => { if (++steps > 20_000_000) throw new RangeError('原生邮件合并查询超过计算预算。') }
-  const like = (left: string, right: string) => {
-    const text = [...left.toLocaleLowerCase('en-US')], mask = [...right.toLocaleLowerCase('en-US')]
-    let at = 0, index = 0, star = -1, retry = 0
-    while (at < text.length) {
-      spend()
-      if (mask[index] === '%') { star = index++; retry = at }
-      else if (mask[index] === '_' || mask[index] === text[at]) { at++; index++ }
-      else if (star >= 0) { index = star + 1; at = ++retry }
-      else return false
-    }
-    while (mask[index] === '%') index++
-    return index === mask.length
-  }
-  type Test = (row: DocumentMailMergeData['records'][number]) => Truth
-  const compile = (predicate: Predicate, depth = 0): Test => {
-    if (depth > 128) throw new RangeError('原生邮件合并条件树超过预算。')
-    if (predicate.kind === 'and' || predicate.kind === 'or') {
-      const left = compile(predicate.left, depth + 1), right = compile(predicate.right, depth + 1)
-      return row => { spend(); const a = left(row), b = right(row); return predicate.kind === 'and'
-        ? a === false || b === false ? false : a === null || b === null ? null : true
-        : a === true || b === true ? true : a === null || b === null ? null : false }
-    }
-    if (predicate.kind === 'not') { const child = compile(predicate.child, depth + 1); return row => negate(child(row)) }
-    const left = bind(predicate.left)
-    if (predicate.kind === 'null') return row => { spend(); return (value(left, row) === null) !== predicate.negate }
-    if (predicate.kind === 'in') {
-      const entries = predicate.values.map(bind)
-      return row => {
-        const current = value(left, row); if (current === null) return null
-        let result: Truth = false
-        for (const entry of entries) { spend(); const other = value(entry, row); if (other === null) result = null; else if (compare(current, other) === 0) { result = true; break } }
-        return predicate.negate ? negate(result) : result
-      }
-    }
-    const right = bind(predicate.right)
-    return row => {
-      spend(); const a = value(left, row), b = value(right, row)
-      if (a === null || b === null) return null
-      if (predicate.operator === 'LIKE') return like(String(a), String(b))
-      const order = compare(a, b)
-      switch (predicate.operator) {
-        case '=': return order === 0
-        case '<>': case '!=': return order !== 0
-        case '>': return order > 0
-        case '<': return order < 0
-        case '>=': return order >= 0
-        case '<=': return order <= 0
-        default: throw new TypeError('原生邮件合并查询比较符无效。')
-      }
-    }
-  }
-  const test = query.where && compile(query.where), orders = query.order.map(item => ({ ...item, index: column(item.column) }))
-  let records: DocumentMailMergeData['records'] = []
-  for (const [index, row] of data.records.entries()) {
-    if (!test || test(row) === true) records.push(row)
-    if (index % 256 === 255) { await new Promise<void>(resolve => setTimeout(resolve, 0)); check() }
-  }
-  if (orders.length) {
-    const compareRows = (a: typeof records[number], b: typeof records[number]) => {
-      for (const order of orders) { spend(); const left = a[order.index]!, right = b[order.index]!
-        const result = left === right ? 0 : left === null ? -1 : right === null ? 1 : compare(left, right)
-        if (result) return order.descending ? -result : result }
-      return 0
-    }
-    // Stable bottom-up merge passes yield between bounded runs.
-    let buffer = new Array<typeof records[number]>(records.length)
-    for (let width = 1; width < records.length; width *= 2) {
-      for (let from = 0; from < records.length; from += width * 2) {
-        const middle = Math.min(from + width, records.length), end = Math.min(from + width * 2, records.length)
-        let a = from, b = middle
-        for (let out = from; out < end; out++) {
-          buffer[out] = b >= end || a < middle && compareRows(records[a]!, records[b]!) <= 0 ? records[a++]! : records[b++]!
-          if (out % 4096 === 4095) { await new Promise<void>(resolve => setTimeout(resolve, 0)); check() }
-        }
-      }
-      const previous = records; records = buffer; buffer = previous
-    }
-  }
-  check(); return { ...data, records }
+  const { queryDocumentMailMergeDataInWorker } = await import('./document-mail-merge-query-worker')
+  check()
+  return queryDocumentMailMergeDataInWorker(data, query, { unitId: 'mail-merge-source', baseRevision: 0, assertCurrent: check })
 }

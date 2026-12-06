@@ -15,6 +15,7 @@ import type { DrawingMLEffectParams } from './drawingml-effect-protocol'
 import type { SparklineSamplesParams } from './sparkline-samples-protocol'
 import type { TextToColumnsParams } from './text-to-columns-protocol.ts'
 import type { RemoveDuplicatesParams } from './remove-duplicates-protocol.ts'
+import type { MailMergeQueryParams } from './mail-merge-query-protocol.ts'
 export interface WasmGoalSeekOwner { state(): unknown; observe(value: number): unknown; stop(): unknown; metadata(): unknown; free(): void }
 export interface WasmLinearProgramOwner { state(): unknown; step(operations: number): unknown; copy_solution(): Float64Array; metadata(): unknown; free(): void }
 export interface WasmTextToColumnsResult {
@@ -77,6 +78,7 @@ export interface ComputeWasmModule {
     control: { context: WasmTaskControl; params: SheetRangeCursorParams }): WasmSheetRangeCursor
   project_sheet_cell_metadata(bytes: Uint8Array,
     control: { context: WasmTaskControl; bindingCount: number; inputBytes: number }): WasmSheetCellMetadataProjection
+  create_document_grammar(language: string): unknown
   create_document_bidi(text: Uint16Array, paragraphs: Uint32Array, directions: Uint8Array,
     control: { context: WasmTaskControl; params: DocumentBidiParams }): WasmStepper<WasmDocumentBidiResult>
   create_document_shaping(text: Uint16Array, segments: Uint32Array, fontBytes: Uint8Array,
@@ -85,6 +87,9 @@ export interface ComputeWasmModule {
     control: { context: WasmTaskControl; params: FormulaNumericParams }): WasmStepper<WasmFormulaNumericResult>
   create_validation_list_query(offsets: Uint32Array, textBytes: Uint8Array, queryBytes: Uint8Array,
     control: { context: WasmTaskControl; params: ValidationListQueryParams }): WasmStepper
+  create_mail_merge_query(numbers: Float64Array, states: Uint8Array, textIds: Uint32Array,
+    offsets: Uint32Array, characters: Uint32Array, ranks: Uint32Array,
+    control: { context: WasmTaskControl; params: MailMergeQueryParams }): WasmStepper
   create_checkbox_cells(ranges: Uint32Array, merges: Uint32Array, positions: Uint32Array, actions: Uint8Array,
     control: { context: WasmTaskControl; params: CheckboxCellsParams }): WasmStepper<WasmCheckboxCellsResult>
   create_numeric_aggregate(values: Float64Array, states: Uint8Array, context: WasmTaskControl): WasmAggregate
@@ -104,8 +109,8 @@ export interface LoadedComputeWasm { module: ComputeWasmModule; memory: WebAssem
 export function isComputeWasmModule(value: unknown): value is ComputeWasmModule {
   return isRecord(value) && ['default', 'compute_protocol_version', 'compute_version', 'compute_yield',
     'create_office_password', 'create_linear_program', 'create_goal_seek', 'create_numeric_aggregate', 'create_numeric_sort', 'create_numeric_filter', 'create_chart_statistics', 'create_text_to_columns', 'create_remove_duplicates',
-    'create_slicer_members', 'create_sparkline_samples', 'create_checkbox_cells', 'create_validation_list_query', 'create_formula_numeric',
-    'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'project_sheet_cell_metadata', 'create_pivot_aggregate_table', 'create_drawingml_effects'].every((key) => typeof value[key] === 'function')
+    'create_slicer_members', 'create_sparkline_samples', 'create_checkbox_cells', 'create_validation_list_query', 'create_mail_merge_query', 'create_formula_numeric',
+    'create_document_grammar', 'create_document_bidi', 'create_document_shaping', 'create_sheet_range_cursor', 'project_sheet_cell_metadata', 'create_pivot_aggregate_table', 'create_drawingml_effects'].every((key) => typeof value[key] === 'function')
 }
 export async function initializeComputeWasm(value: unknown): Promise<LoadedComputeWasm> {
   if (!isComputeWasmModule(value)) throw new ComputeError('COMPUTE_WASM_API_MISSING', 'Rust 计算模块缺少协议 2 接口，请执行 build:compute')

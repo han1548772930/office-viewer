@@ -1,0 +1,36 @@
+ONLYOFFICE digital signature reference and adaptation
+
+Upstream: https://github.com/ONLYOFFICE/core
+Local reference repository: E:/rust_test/onlyoffice-x2t-wasm
+Fixed reference commit: 17bd0351dd86be42e98382086938e18969a4e7ab
+Original copyright and license: see the unchanged LICENSE.txt in this directory
+and the copyright/license headers in the upstream files listed below.
+
+Reference files:
+  core/DesktopEditor/xmlsec/src/src/OOXMLSigner.cpp
+  core/DesktopEditor/xmlsec/src/src/OOXMLVerifier.cpp
+  core/DesktopEditor/xmlsec/src/src/XmlRels.h
+  core/DesktopEditor/xmlsec/src/src/XmlTransform.h
+  core/DesktopEditor/xmlsec/src/src/XmlTransform.cpp
+  core/DesktopEditor/xmlsec/src/src/Certificate_openssl.h
+  core/DesktopEditor/xmlsec/src/src/CertificateCommon.cpp
+
+Workbench reference: ONLYOFFICE/web-apps
+Fixed reference commit: f79972a400c3a696490094961772d1f86fac1b82
+  apps/common/main/lib/controller/Protection.js
+  apps/common/main/lib/view/Protection.js
+
+Adaptation:
+  OPC signature graph discovery, selected relationship transforms, XML
+  canonicalization, package manifests, signature removal and X509 metadata
+  are implemented in Rust under crates/office-io-common and office-writer.
+  The parser retains the signed original OPC package. Writer operations modify
+  signature parts/relationships without rewriting unrelated author parts.
+  Browser cryptography uses WebCrypto in the project-owned signature Worker;
+  OpenSSL, xmlsec binaries and desktop certificate stores are not embedded.
+  Vue/antdv-next replaces the upstream UI and uses the existing OfficeStudio
+  command, permission, history, Facade and plugin service contracts.
+
+Dependencies and their own licenses remain declared in Cargo.toml/Cargo.lock
+and pnpm-lock.yaml. This notice does not change the licenses of those projects.
+Implementation and acceptance status remain in docs/PROJECT_FEATURES.md.

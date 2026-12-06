@@ -84,7 +84,8 @@ async function prepare(snapshot: SyncSnapshot, signal: AbortSignal, current: () 
     const prepared = await prepareWorkbookSheetImageInput(snapshot.model, { signal, current })
     return workbookFromInput(prepared as unknown as WorkbookInput)
   }
-  const prepared = await prepareDocumentSnapshotInput(snapshot.model as unknown as Partial<DocumentModel> & Record<string, unknown>, { signal, current, owner: snapshotOwner })
+  const prepared = await prepareDocumentSnapshotInput(snapshot.model as unknown as Partial<DocumentModel> & Record<string, unknown>, { signal, current, owner: snapshotOwner,
+    workerFactory: props.studio && (() => props.studio!.createAuxiliaryWorker('documentSnapshot', props.unitId)) })
   return documentFromInput(prepared)
 }
 async function load(): Promise<void> {

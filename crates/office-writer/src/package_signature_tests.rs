@@ -1,0 +1,109 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Write};
+
+use office_io_common::opc_signature_parts;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use super::SignaturePackage;
+
+fn input() -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let types = format!(
+        r#"<Types xmlns="{}"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="{}"/><Override PartName="/elsewhere/origin.sigs" ContentType="{}"/><Override PartName="/elsewhere/signature.xml" ContentType="{}"/></Types>"#,
+        opc_signature_parts::CONTENT_TYPES_NAMESPACE,
+        opc_signature_parts::RELATIONSHIPS_CONTENT_TYPE,
+        opc_signature_parts::ORIGIN_CONTENT_TYPE,
+        opc_signature_parts::SIGNATURE_CONTENT_TYPE
+    );
+    let relationships = format!(
+        r#"<Relationships xmlns="{}"><Relationship Id="content" Type="urn:ordinary" Target="docProps/ordinary.xml"/><Relationship Id="broken" Type="{}" Target="missing.sigs"/></Relationships>"#,
+        opc_signature_parts::RELATIONSHIPS_NAMESPACE,
+        opc_signature_parts::ORIGIN_RELATIONSHIP
+    );
+    let entries = BTreeMap::from([
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", relationships.as_bytes()),
+        ("elsewhere/origin.sigs", b"".as_slice()),
+        ("elsewhere/_rels/origin.sigs.rels", b"<broken".as_slice()),
+        (
+            "elsewhere/signature.xml",
+            b"<invalid-signature/>".as_slice(),
+        ),
+        (
+            "_xmlsignatures/ordinary.xml",
+            b"<keep location='signature-directory'/>".as_slice(),
+        ),
+        (
+            "docProps/ordinary.xml",
+            b"<keep>author\r\ntext</keep>".as_slice(),
+        ),
+    ]);
+    for (name, bytes) in entries {
+        zip.start_file(name, SimpleFileOptions::default())
+            .expect("fixture entry must start");
+        zip.write_all(bytes).expect("fixture bytes must write");
+    }
+    zip.finish().expect("fixture ZIP must finish").into_inner()
+}
+
+#[test]
+fn removing_every_signature_recovers_malformed_graph_and_preserves_ordinary_bytes() {
+    let bytes = input();
+    let original = SignaturePackage::read(&bytes, 4_000_000, 1_000_000).expect("fixture must open");
+    let expected = original.parts["docProps/ordinary.xml"].clone();
+    let output = original
+        .remove(None)
+        .expect("explicit remove-all must recover orphan and malformed origins");
+    let reopened =
+        SignaturePackage::read(&output, 4_000_000, 1_000_000).expect("repacked ZIP must open");
+    assert_eq!(
+        reopened.parts["docProps/ordinary.xml"], expected,
+        "unsigned ordinary bytes must not be rewritten"
+    );
+    assert!(
+        reopened.parts.contains_key("_xmlsignatures/ordinary.xml"),
+        "directory membership must never imply signature ownership"
+    );
+    assert!(
+        !reopened.parts.contains_key("elsewhere/origin.sigs"),
+        "orphan typed origin must be removed"
+    );
+    assert!(
+        !reopened
+            .parts
+            .contains_key("elsewhere/_rels/origin.sigs.rels"),
+        "malformed relationships of a removed origin must not survive"
+    );
+    assert!(
+        reopened
+            .inspect()
+            .expect("cleaned package must inspect")
+            .is_empty(),
+        "removed signatures must not reappear on reopen"
+    );
+}
+
+#[test]
+fn selected_removal_cannot_remove_an_unrelated_part_or_exceed_output_budget() {
+    let bytes = input();
+    let selected = BTreeSet::from(["docProps/ordinary.xml".into()]);
+    assert!(
+        SignaturePackage::read(&bytes, 4_000_000, 1_000_000)
+            .expect("fixture opens")
+            .remove(Some(&selected))
+            .is_err(),
+        "an ordinary part cannot be selected as a signature"
+    );
+    assert!(
+        SignaturePackage::read(&bytes, 4_000_000, 32)
+            .expect("input budget is independent of output budget")
+            .remove(None)
+            .is_err(),
+        "output bounds must prevent publication of a partial ZIP"
+    );
+    assert!(
+        SignaturePackage::read(&bytes, bytes.len(), 1_000_000).is_err(),
+        "working budget includes retained input and decompressed parts"
+    );
+}

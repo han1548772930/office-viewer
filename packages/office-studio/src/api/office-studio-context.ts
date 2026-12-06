@@ -1,5 +1,6 @@
 import { createPinia, disposePinia } from 'pinia'
-import { watch } from 'vue'
+import { shallowRef, watch } from 'vue'
+import { CommandAvailability } from '../platform/commands/command-availability.ts'
 import type { OfficeKind, DocumentModel, WorkbookModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
 import { equivalentModelData } from '../platform/commands/model-equivalence'
@@ -65,8 +66,11 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
   const editor = useEditorStore(pinia)
   const commands = new ContextCommands(), asynchronousCommands = new ContextAsyncCommands()
   const releases: Array<() => void> = []
+  const commandAvailabilityRevision = shallowRef(0)
+  const commandAvailability = new CommandAvailability(() => { commandAvailabilityRevision.value++ })
   const local = new Map<PropertyKey, unknown>([
     ['editor', editor], ['workbenchPinia', pinia], ['commands', commands], ['asynchronousCommands', asynchronousCommands],
+    ['commandAvailability', commandAvailability], ['commandAvailabilityRevision', commandAvailabilityRevision],
     ['workbenchUiOwners', new Map()], ['stopModelSync', releases], ['recentDocumentPastes', new Map()],
     ['pendingDocumentInputPublications', new Set<string>()], ['pendingSheetSelection', undefined], ['publishedSheetSelection', undefined],
     ['_activeWorkbookId', kind === 'workbook' ? unitId : owner.activeWorkbookId],

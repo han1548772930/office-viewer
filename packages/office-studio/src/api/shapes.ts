@@ -29,6 +29,7 @@ export interface ShapeHandlePatch {
 /** One host owns permission, placement, revision checks and content history.
  * Reads use current host content coordinates, with a stable local basis. */
 export interface ShapeHandleHost {
+  smartArtWorkerFactory?: () => Worker
   hostType: number; unitId: string; subUnitId: string
   userId(): string
   read(id: string): ShapeRenderInput | null
@@ -137,7 +138,7 @@ export class FShape {
   resetSmartArt(): this { return this.smart({ kind: 'reset' }) }
   async applySmartArtOperationsAsync(operations:readonly (SheetSmartArtOperation|SheetShapePublicRecord)[],options:Pick<SmartArtComputeOptions,'signal'|'memoryBudgetBytes'|'timeoutMs'>={}):Promise<this>{
     assertSheetShapeJson(operations)
-    const token=this.host.capture?.(),shape=required(this.read()).shape,signature=JSON.stringify(shape),userId=this.host.userId(),service=new SheetSmartArtComputeService(),current=()=>{this.host.assertCurrent?.(token);if(this.host.userId()!==userId||JSON.stringify(this.read()?.shape)!==signature)throw new SheetShapeError('SHEET_SHAPE_STALE','SmartArt计算期间作者或宿主已变化。')}
+    const token=this.host.capture?.(),shape=required(this.read()).shape,signature=JSON.stringify(shape),userId=this.host.userId(),service=new SheetSmartArtComputeService(this.host.smartArtWorkerFactory),current=()=>{this.host.assertCurrent?.(token);if(this.host.userId()!==userId||JSON.stringify(this.read()?.shape)!==signature)throw new SheetShapeError('SHEET_SHAPE_STALE','SmartArt计算期间作者或宿主已变化。')}
     try{const result=await service.run(required(shape.shapeData?.smartArt),operations.map(operation=>sheetSmartArtOperationFromPublic(operation,inputOptions)),{...options,documentId:this.unitId,userId,theme:sheetSmartArtThemeFromShape(shape),assertCurrent:current});current();return this.paint({smartArt:result.data})}finally{service.dispose()}
   }
   async replaceSmartArtPresentationImageAsync(id: string, source: string, options: { signal?: AbortSignal } = {}): Promise<this> {

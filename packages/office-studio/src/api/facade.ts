@@ -448,6 +448,17 @@ export type DocumentContentControlPatch = ContentControlPatch
  * Public root facade for the headless OfficeStudio runtime.
  */
 export class FOffice {
+  openSignatures(unitId?: string): boolean { return this.studio.executeCommandSync('office.operation.open-signatures', { unitId }) }
+  verifyOfficeSignatures(unitId: string, options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    return this.studio.verifyOfficeSignatures(unitId, options)
+  }
+  addOfficeSignature(unitId: string, creation: import('../features/signatures/office-signature-types.ts').OfficeSignatureCreation,
+    options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    return this.studio.addOfficeSignature(unitId, creation, options)
+  }
+  removeOfficeSignatures(unitId: string, partNames?: readonly string[], options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    return this.studio.removeOfficeSignatures(unitId, partNames, options)
+  }
   readonly Event = new FEventName()
   readonly Enum = Object.freeze({ SheetTypes: Object.freeze(SHEET_TYPES), SplitDelimiterType: SheetSplitDelimiterType, ChartMoveTargetType: Object.freeze({ NewSheet: 1, ExistingSheet: 2 }), BorderType: SheetBorderTypes, BorderStyleTypes: SheetBorderStyleTypes, Direction: SheetSelectionDirections,
     TableColumnFilterTypeEnum, TableConditionTypeEnum, TableNumberCompareTypeEnum, TableStringCompareTypeEnum, TableDateCompareTypeEnum,
@@ -561,6 +572,11 @@ export class FOffice {
   createMenu(item: IFacadeMenuItem): FMenu { return new FMenu(this.studio, item) }
   createSubmenu(item: IFacadeSubmenuItem): FSubmenu { return new FSubmenu(this.studio, item) }
   updateMenuConfig(config: WorkbenchMenuConfig): this { workbenchMenuRegistryFor(this.studio).updateMenuConfig(config); return this }
+  acquireCommandLock(commandIds: readonly string[], reason: import('../platform/commands/command-availability.ts').OfficeCommandDisableReason,
+    options?: import('../platform/commands/command-availability.ts').OfficeCommandLockOptions): Disposable {
+    return this.studio.acquireCommandLock(commandIds, reason, options)
+  }
+  getCommandDisabledReasons(commandId: string, unitId?: string) { return this.studio.getCommandDisabledReasons(commandId, unitId) }
   setRibbonType(type: RibbonVariant): this { workbenchMenuRegistryFor(this.studio).setRibbonType(type); return this }
   setUIVisible(part: WorkbenchUiPart, visible: boolean): this { workbenchMenuRegistryFor(this.studio).setUIVisible(part, visible); return this }
   isUIVisible(part: WorkbenchUiPart): boolean { return workbenchMenuRegistryFor(this.studio).isUIVisible(part) }
@@ -711,6 +727,17 @@ export class FOffice {
 }
 
 export class FWorkbook {
+  openSignatures(): boolean { this.model(); return this.api.executeCommandSync('office.operation.open-signatures', { unitId: this.id }) }
+  verifySignatures(options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.verifyOfficeSignatures(this.id, options)
+  }
+  addSignature(creation: import('../features/signatures/office-signature-types.ts').OfficeSignatureCreation,
+    options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.addOfficeSignature(this.id, creation, options)
+  }
+  removeSignatures(partNames?: readonly string[], options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.removeOfficeSignatures(this.id, partNames, options)
+  }
   private readonly studio: OfficeStudio
   private released = false
   readonly id: string
@@ -3917,6 +3944,20 @@ export class FSheetTimeline {
 }
 
 export class FDocument {
+  createAuxiliaryWorker(kind: import('./office-platform-services.ts').OfficeAuxiliaryWorkerKind): Worker {
+    this.model(); return this.api.createAuxiliaryWorker(kind, this.id)
+  }
+  openSignatures(): boolean { this.model(); return this.api.executeCommandSync('office.operation.open-signatures', { unitId: this.id }) }
+  verifySignatures(options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.verifyOfficeSignatures(this.id, options)
+  }
+  addSignature(creation: import('../features/signatures/office-signature-types.ts').OfficeSignatureCreation,
+    options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.addOfficeSignature(this.id, creation, options)
+  }
+  removeSignatures(partNames?: readonly string[], options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
+    this.model(); return this.api.removeOfficeSignatures(this.id, partNames, options)
+  }
   getChartThemeRegistry(): ChartThemeRegistry { this.model(); return this.api.chartThemes }
   get isDisposed(): boolean { return this.api.isDisposed || !this.api.hasDocument(this.id) }
   get regionalSettings() { return this.api.regionalSettings }

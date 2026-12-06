@@ -331,6 +331,91 @@ fn inserted_note_revision_cannot_be_written_against_a_reused_run_or_other_note()
 }
 
 #[test]
+fn moved_body_symbols_adopt_the_destination_note_kind_without_changing_source_provenance() {
+    for (from_kind, from_id, to_kind, to_id) in [
+        ("footnote", "foot", "endnote", "end"),
+        ("endnote", "end", "footnote", "foot"),
+    ] {
+        let mut model = fixture();
+        model["metadata"]["documentRevisions"]["changes"] = json!([]);
+        let mut moved = model[format!("{from_kind}s")][from_id]["content"]["blocks"][0]["metadata"]
+            ["officeNoteBodyMarkers"]["markers"]
+            .as_array_mut()
+            .expect("source note body markers")
+            .remove(0);
+        moved["source"]["sourceFormat"]["propertiesXml"] = json!("<w:rPr><w:b/></w:rPr>");
+        let provenance = moved["source"].clone();
+        moved["id"] = json!("moved-symbol");
+        moved["offset"] = json!(8);
+        model[format!("{to_kind}s")][to_id]["content"]["blocks"][0]["metadata"]
+            ["officeNoteBodyMarkers"]["markers"]
+            .as_array_mut()
+            .expect("destination note body markers")
+            .push(moved);
+        model["metadata"]["documentRevisions"]["bodyMarkers"] = json!([
+            { "id": "removed-symbol", "kind": "deletion", "noteKind": from_kind, "noteId": from_id,
+              "markerId": format!("{from_id}-middle"), "author": "Symbol mover",
+              "anchor": { "blockId": format!("{from_id}-body"), "offset": 5,
+                          "noteReferenceCount": 0, "bodyMarkerCount": 0 }, "source": provenance },
+            { "id": "inserted-symbol", "kind": "insertion", "noteKind": to_kind, "noteId": to_id,
+              "markerId": "moved-symbol", "author": "Symbol mover", "blockId": format!("{to_id}-body") }
+        ]);
+        let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+            .expect("cross-kind symbols export through their actual hosts");
+        let original = part(&bytes, &format!("word/{from_kind}s.xml"));
+        let destination = part(&bytes, &format!("word/{to_kind}s.xml"));
+        assert!(
+            original.contains("<w:del "),
+            "the source symbol stays rejectable"
+        );
+        let inserted = destination.find("<w:ins ").expect("destination insertion");
+        let end = destination[inserted..]
+            .find("</w:ins>")
+            .expect("insertion end")
+            + inserted;
+        let fragment = &destination[inserted..end];
+        assert!(
+            fragment.contains(&format!("<w:{to_kind}Ref"))
+                && !fragment.contains(&format!("<w:{from_kind}Ref")),
+            "native symbol follows the destination kind while the source note remains unchanged"
+        );
+        assert!(
+            fragment.contains("<w:b"),
+            "the moved symbol keeps its source text formatting"
+        );
+        let parsed = crate::parse_office_bytes(&bytes, "cross-kind-symbol.docx")
+            .expect("cross-kind note symbols parse from native parts");
+        let envelope = serde_json::to_value(parsed).expect("typed parser DTO");
+        let data = &envelope["payload"]["data"];
+        let mut found = Vec::new();
+        markers(data, &mut found);
+        let marker = found
+            .iter()
+            .find(|marker| marker["id"] == "moved-symbol")
+            .expect("native destination retains the moved symbol identity");
+        assert_eq!(
+            marker["sourceOffset"], 8,
+            "the native marker remains at its authored boundary"
+        );
+        let revisions = data["documentRevisions"]["revisions"]
+            .as_array()
+            .expect("native symbol revisions");
+        assert!(
+            revisions.iter().any(|change| change["kind"] == "insertion"
+                && change["author"] == "Symbol mover"
+                && change["sourceRefs"][0]["story"] == to_kind),
+            "destination review belongs to the target note kind"
+        );
+        assert_eq!(
+            model[format!("{to_kind}s")][to_id]["content"]["blocks"][0]["metadata"]["officeNoteBodyMarkers"]
+                ["markers"][2]["source"]["sourceXml"],
+            source(from_kind)["sourceXml"],
+            "writing never rewrites retained native provenance in place"
+        );
+    }
+}
+
+#[test]
 fn independent_body_symbol_insertions_and_deletions_keep_native_wrappers_and_boundary_proofs() {
     let mut model = fixture();
     model["metadata"]["documentRevisions"]["changes"] = json!([]);

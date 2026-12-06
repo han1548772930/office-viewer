@@ -611,11 +611,11 @@ function normalizeTables(value: unknown, sheets: SpreadsheetSheet[], sourceBudge
   })
 }
 
-export function normalizeWorkbook(envelope: ParseEnvelope): WorkbookModel {
+export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: string): WorkbookModel {
   const data = envelope.payload.data
   assertWorkbookConditionalFormatBudget(data.sheets)
   const formulaCalendarSource = normalizeWorkbookFormulaCalendarSource(data.formulaCalendarSource)
-  const id = text(data.embeddedUnitId, crypto.randomUUID())
+  const id = text(data.embeddedUnitId, fallbackUnitId ?? crypto.randomUUID())
   const reconcileFilters: Array<(workbook: WorkbookModel) => void> = []
   const sheets = array(data.sheets).map((sheet, index) => normalizeSheet(sheet, index, id, reconcileFilters))
   assertWorkbookCellThreadBudget(sheets)

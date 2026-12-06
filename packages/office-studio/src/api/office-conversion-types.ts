@@ -1,7 +1,7 @@
 import type { ExportOptions } from '../services/exportService'
 import type { ImportOptions } from '../services/wasmAdapter'
 
-export const ExchangeFormat = Object.freeze({ XLSX: 'xlsx', CSV: 'csv', TSV: 'tsv', DOCX: 'docx', PDF: 'pdf' } as const)
+export const ExchangeFormat = Object.freeze({ XLSX: 'xlsx', XLSB: 'xlsb', CSV: 'csv', TSV: 'tsv', DOCX: 'docx', PDF: 'pdf' } as const)
 export type ExchangeFormat = typeof ExchangeFormat[keyof typeof ExchangeFormat]
 export const ExchangeDocType = Object.freeze({ MODERN: 'modern', TRADITIONAL: 'traditional' } as const)
 export type ExchangeDocType = typeof ExchangeDocType[keyof typeof ExchangeDocType]

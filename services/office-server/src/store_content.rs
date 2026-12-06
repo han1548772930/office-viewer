@@ -380,6 +380,10 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut original);
         mutations::validate(&original, unit, self.config().max_json_bytes)?;
+        let managing_signatures = crate::signature_permissions::transition(&original_base, &original)?;
+        if managing_signatures {
+            permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
+        }
         let managing_authored_permissions =
             crate::model_permissions::security_state(&original_base)?
                 != crate::model_permissions::security_state(&original)?
@@ -418,6 +422,12 @@ impl Store {
             });
         }
         drop(original);
+        if managing_signatures
+            && (original_base.get("nativeSignature") != latest.model.get("nativeSignature")
+                || !crate::signature_permissions::author_equivalent(&original_base, &latest.model)?)
+        {
+            return Err(ApiError::conflict("Office signatures must be prepared against the current author content and signature set."));
+        }
         let remote = changes(connection, unit, request.base_server_revision, 1001)?;
         if remote.len() > 1000 {
             return Err(ApiError::new(
@@ -443,6 +453,9 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut next);
         mutations::validate(&next, unit, self.config().max_json_bytes)?;
+        if crate::signature_permissions::transition(&latest.model, &next)? {
+            permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
+        }
         if managing_authored_permissions
             && !crate::model_permissions::content_unchanged_except_permissions(
                 &latest.model,
@@ -564,6 +577,9 @@ impl Store {
             ));
         }
         let next = source.model;
+        if crate::signature_permissions::transition(&latest.model, &next)? {
+            permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
+        }
         if crate::model_permissions::security_state(&latest.model)?
             != crate::model_permissions::security_state(&next)?
         {

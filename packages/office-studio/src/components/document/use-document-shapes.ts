@@ -37,7 +37,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   const selectedId=ref<string>(),formatOpen=ref(false),objectsOpen=ref(false),pickerOpen=ref(false),textOpen=ref(false),smartArtOpen=ref(false),toolbarVisible=ref(true),
     error=ref(''),textValue=ref(''),busy=ref(false),target=shallowRef<DocumentShapeCanvasTarget>()
   let disposed=false,applying=false,actor='',controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
-  const smartArtComputer=new SheetSmartArtComputeService()
+  const smartArtComputer=new SheetSmartArtComputeService(() => environment.api()?.createAuxiliaryWorker('smartArt') ?? new Worker(new URL('../../features/sheet-shapes/sheet-smart-art.worker.ts', import.meta.url), { type: 'module' }))
   const selected=computed(()=>environment.source().shapes?.find(shape=>shape.id===selectedId.value)),
     userId=computed(()=>environment.permission().userId),
     viewable=computed(()=> (environment.source().shapes??[]).filter(shape=>resolveDocumentPermission(environment.source().permissionRules??[],environment.permission(),'view',documentShapePermissionTargets(environment.source(),shape.id)).allowed)),

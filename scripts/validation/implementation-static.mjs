@@ -30,7 +30,7 @@ for (const file of files) {
     const value = node.moduleSpecifier
     if (!value || !ts.isStringLiteral(value) || !value.text.startsWith('.')) continue
     references++
-    const target = path.resolve(path.dirname(file), value.text)
+    const target = path.resolve(path.dirname(file), value.text.split(/[?#]/u, 1)[0])
     if (![target, ...['.ts', '.tsx', '.js', '.mjs', '.vue', '/index.ts', '/index.js'].map(extension => target + extension)]
       .some(candidate => fs.existsSync(candidate))) {
       console.error(`${file} missing relative module ${value.text}`); failures++

@@ -677,7 +677,7 @@ function normalizeGlossaryEntries(input: unknown, numbering: unknown): DocumentG
   })
 }
 
-export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
+export function normalizeDocument(envelope: ParseEnvelope, fallbackUnitId?: string): DocumentModel {
   const data = envelope.payload.data
   validateDocumentOfficeSource(data.officeSource, envelope.format)
   if (data.defaultStyle !== undefined && data.officeSource?.resourceErrors?.length) {
@@ -685,7 +685,7 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   }
   const result = createBlankDocument()
   if (data.customXmlParts !== undefined) result.customXmlParts = normalizeDocumentCustomXmlParts(data.customXmlParts)
-  const id = text(data.documentId, crypto.randomUUID())
+  const id = text(data.documentId, fallbackUnitId ?? crypto.randomUUID())
   result.id = id
   result.name = envelope.fileName
   result.blocks = []

@@ -21,6 +21,7 @@ export interface RibbonItem {
   hidden?: boolean
   disabled?: boolean
   disabledReason?: string
+  disabledReasons?: readonly import('../commands/command-availability.ts').OfficeCommandDisableReason[]
   activated?: boolean
   commandId?: string
   subId?: string

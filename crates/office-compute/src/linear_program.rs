@@ -34,7 +34,7 @@ impl LinearProgramParams {
         if !(1..=200).contains(&self.variables)
             || self.constraints > 20_002
             || !self.precision.is_finite()
-            || self.precision <= 0.0
+            || self.precision < 0.0
             || self.precision >= 1.0
         {
             return Err(ComputeError::invalid(
@@ -121,6 +121,21 @@ fn allocated<T: Clone>(count: usize, value: T) -> Result<Vec<T>, ComputeError> {
     })?;
     result.resize(count, value);
     Ok(result)
+}
+
+// Never silently erase a nonzero tableau coefficient through underflow.
+// A lost term can turn a bounded model into a false unboundedness certificate.
+fn resolved_product(left: f64, right: f64) -> Option<f64> {
+    let product = left * right;
+    (product.is_finite() && (product != 0.0 || left == 0.0 || right == 0.0)).then_some(product)
+}
+
+fn resolved_elimination(previous: f64, pivot: f64, factor: f64) -> Option<f64> {
+    let adjustment = resolved_product(pivot, factor)?;
+    // One rounding preserves the residual lost by a separately rounded product
+    // and subtraction. Absorbed nonzero corrections are still unresolved.
+    let result = (-factor).mul_add(pivot, previous);
+    (result.is_finite() && (result != previous || adjustment == 0.0)).then_some(result)
 }
 impl LinearProgram {
     /// Validate before allocating the tableau; the retained input is consumed
@@ -296,11 +311,21 @@ impl LinearProgram {
             if row == pivot.row {
                 continue;
             }
-            let factor = self.at(row, pivot.column) * pivot.inverse;
+            let Some(factor) = resolved_product(self.at(row, pivot.column), pivot.inverse) else {
+                self.status = LinearProgramStatus::NumericLimit;
+                return;
+            };
             for column in 0..width {
                 if column != pivot.column {
-                    let adjustment = self.at(pivot.row, column) * factor;
-                    self.table[row * width + column] -= adjustment;
+                    let Some(updated) = resolved_elimination(
+                        self.at(row, column),
+                        self.at(pivot.row, column),
+                        factor,
+                    ) else {
+                        self.status = LinearProgramStatus::NumericLimit;
+                        return;
+                    };
+                    self.table[row * width + column] = updated;
                 }
             }
             self.table[row * width + pivot.column] = -factor;
@@ -319,7 +344,12 @@ impl LinearProgram {
         }
         for column in 0..width {
             if column != pivot.column {
-                self.table[pivot.row * width + column] *= pivot.inverse;
+                let Some(scaled) = resolved_product(self.at(pivot.row, column), pivot.inverse)
+                else {
+                    self.status = LinearProgramStatus::NumericLimit;
+                    return;
+                };
+                self.table[pivot.row * width + column] = scaled;
             }
         }
         self.table[pivot.row * width + pivot.column] = pivot.inverse;

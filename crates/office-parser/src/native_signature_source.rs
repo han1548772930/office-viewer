@@ -21,23 +21,38 @@ pub struct NativeSignatureInfo {
     pub graph_errors: Vec<String>,
 }
 
-fn read_part(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str, remaining: &mut usize)
-    -> Result<Vec<u8>, String>
-{
-    let mut entry = archive.by_name(name).map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
-    let size = usize::try_from(entry.size()).map_err(|_| "SIGNATURE_MEMORY_LIMIT: metadata part is too large")?;
-    if size > *remaining { return Err("SIGNATURE_MEMORY_LIMIT: signature graph metadata exceeds its budget".into()); }
+fn read_part(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+    remaining: &mut usize,
+) -> Result<Vec<u8>, String> {
+    let mut entry = archive
+        .by_name(name)
+        .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
+    let size = usize::try_from(entry.size())
+        .map_err(|_| "SIGNATURE_MEMORY_LIMIT: metadata part is too large")?;
+    if size > *remaining {
+        return Err("SIGNATURE_MEMORY_LIMIT: signature graph metadata exceeds its budget".into());
+    }
     *remaining -= size;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|error| format!("SIGNATURE_MEMORY_LIMIT: {error}"))?;
-    entry.take(size as u64 + 1).read_to_end(&mut bytes)
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|error| format!("SIGNATURE_MEMORY_LIMIT: {error}"))?;
+    entry
+        .take(size as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
-    if bytes.len() != size { return Err("SIGNATURE_INVALID_PACKAGE: graph metadata size mismatch".into()); }
+    if bytes.len() != size {
+        return Err("SIGNATURE_INVALID_PACKAGE: graph metadata size mismatch".into());
+    }
     Ok(bytes)
 }
 
 pub fn read(bytes: &[u8], format: &str) -> Result<Option<NativeSignatureInfo>, String> {
-    if !matches!(format, "docx" | "xlsx" | "xlsb") { return Ok(None); }
+    if !matches!(format, "docx" | "xlsx" | "xlsb") {
+        return Ok(None);
+    }
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
     if archive.len() > opc_signature_parts::MAXIMUM_REFERENCES {
@@ -45,8 +60,12 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Option<NativeSignatureInfo>, S
     }
     let mut parts = BTreeMap::new();
     for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
-        if entry.is_dir() { continue; }
+        let entry = archive
+            .by_index(index)
+            .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
+        if entry.is_dir() {
+            continue;
+        }
         let name = entry.name().to_owned();
         opc_signature_parts::validate_part_name(&name)?;
         if parts.insert(name, Vec::new()).is_some() {
@@ -55,23 +74,49 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Option<NativeSignatureInfo>, S
     }
     let mut remaining = 16 * 1024 * 1024;
     let content_bytes = read_part(&mut archive, "[Content_Types].xml", &mut remaining)?;
-    let content = ContentTypes::parse(std::str::from_utf8(&content_bytes)
-        .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?)?;
+    let content = ContentTypes::parse(
+        std::str::from_utf8(&content_bytes)
+            .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?,
+    )?;
     parts.insert("[Content_Types].xml".into(), content_bytes);
     let root = if parts.contains_key("_rels/.rels") {
         let bytes = read_part(&mut archive, "_rels/.rels", &mut remaining)?;
-        let entries = opc_signature_parts::relationships(std::str::from_utf8(&bytes)
-            .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?)?;
+        let entries = opc_signature_parts::relationships(
+            std::str::from_utf8(&bytes)
+                .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?,
+        )?;
         parts.insert("_rels/.rels".into(), bytes);
         entries
-    } else { Vec::new() };
-    let has_typed_source = content.overrides.values().chain(content.defaults.values())
-        .any(|kind| matches!(kind.as_str(), opc_signature_parts::SIGNATURE_CONTENT_TYPE | opc_signature_parts::ORIGIN_CONTENT_TYPE));
-    let origins: Vec<_> = root.iter().filter(|entry| entry.kind == opc_signature_parts::ORIGIN_RELATIONSHIP).collect();
-    if !has_typed_source && origins.is_empty() { return Ok(None); }
+    } else {
+        Vec::new()
+    };
+    let has_typed_source = content
+        .overrides
+        .values()
+        .chain(content.defaults.values())
+        .any(|kind| {
+            matches!(
+                kind.as_str(),
+                opc_signature_parts::SIGNATURE_CONTENT_TYPE
+                    | opc_signature_parts::ORIGIN_CONTENT_TYPE
+            )
+        });
+    let origins: Vec<_> = root
+        .iter()
+        .filter(|entry| entry.kind == opc_signature_parts::ORIGIN_RELATIONSHIP)
+        .collect();
+    if !has_typed_source && origins.is_empty() {
+        return Ok(None);
+    }
     for origin in origins {
-        if origin.external { continue; }
-        let name = opc_signature_parts::resolve_relationship_target("", &origin.target)?;
+        if origin.external {
+            continue;
+        }
+        // Discovery records malformed signature links below. Keep the source
+        // available so users can inspect or remove an invalid origin graph.
+        let Ok(name) = opc_signature_parts::resolve_relationship_target("", &origin.target) else {
+            continue;
+        };
         let rels = opc_signature_parts::relationships_part(&name)?;
         if parts.contains_key(&rels) {
             let bytes = read_part(&mut archive, &rels, &mut remaining)?;
@@ -79,5 +124,9 @@ pub fn read(bytes: &[u8], format: &str) -> Result<Option<NativeSignatureInfo>, S
         }
     }
     let (part_names, graph_errors) = opc_signature_parts::signature_parts(&parts, &content)?;
-    Ok(Some(NativeSignatureInfo { version: 1, part_names, graph_errors }))
+    Ok(Some(NativeSignatureInfo {
+        version: 1,
+        part_names,
+        graph_errors,
+    }))
 }

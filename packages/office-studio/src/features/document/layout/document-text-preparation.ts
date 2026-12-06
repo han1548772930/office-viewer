@@ -20,7 +20,11 @@ export interface DocumentPreparationProgress {
   total: number
 }
 
-export interface DocumentTextPreparationOptions {
+export interface DocumentTextWorkerFactories {
+  mathWorkerFactory?: () => Worker
+  paginationWorkerFactory?: () => Worker
+}
+export interface DocumentTextPreparationOptions extends DocumentTextWorkerFactories {
   documentId: string
   modelRevision: number
   signal?: AbortSignal
@@ -147,16 +151,17 @@ export class DocumentTextPreparation {
   private readonly shapes = new Map<string, CachedShape>()
   private readonly pendingShapes = new Map<string, ShapingRequest>()
   private readonly activeShapeKeys = new Set<string>()
-  private readonly math = new DocumentMathPreparation()
+  private readonly math: DocumentMathPreparation
   private fonts?: DocumentLoadedFontSet
   private residentBytes = 0
   private generation = 0
   private disposed = false
   private pagination?: DocumentPaginationClient
   private readonly maximumCacheBytes: number;
-  constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024) {
+  constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024, private readonly workers: DocumentTextWorkerFactories = {}) {
     if (!Number.isSafeInteger(maximumCacheBytes) || maximumCacheBytes <= 0) throw new RangeError('文档文本缓存预算必须是正整数。')
     this.maximumCacheBytes = maximumCacheBytes;
+    this.math = new DocumentMathPreparation(undefined, workers.mathWorkerFactory)
 
     this.client = client ?? new OfficeComputeClient()
     this.ownsClient = !client
@@ -208,10 +213,10 @@ export class DocumentTextPreparation {
   }
   async layoutModel(model: DocumentModel, base: LayoutMeasurer, options: DocumentTextPreparationOptions): Promise<DocumentLayout> {
     this.assertCurrent(options)
-    if (typeof Worker === 'undefined') return this.layout((measurer, scheduling) => layoutDocumentCooperatively(model, measurer, scheduling), base, options)
+    if (!this.workers.paginationWorkerFactory && typeof Worker === 'undefined') return this.layout((measurer, scheduling) => layoutDocumentCooperatively(model, measurer, scheduling), base, options)
     this.pagination?.dispose()
     const ownerCurrent = options.isCurrent
-    const pagination: DocumentPaginationClient = new DocumentPaginationClient({ ...options, isCurrent: (): boolean => !this.disposed && this.pagination === pagination && ownerCurrent?.() !== false })
+    const pagination: DocumentPaginationClient = new DocumentPaginationClient({ ...options, isCurrent: (): boolean => !this.disposed && this.pagination === pagination && ownerCurrent?.() !== false }, this.workers.paginationWorkerFactory)
     this.pagination = pagination
     try {
       await pagination.begin(model, this.measurer(base))
@@ -323,7 +328,7 @@ export class DocumentTextPreparation {
 
 export async function prepareDocumentTextLayout(model: DocumentModel, base: LayoutMeasurer,
   options: DocumentTextPreparationOptions): Promise<DocumentLayout> {
-  const preparation = new DocumentTextPreparation()
+  const preparation = new DocumentTextPreparation(undefined, undefined, options)
   try {
     return await preparation.layoutModel(model, base, options)
   }

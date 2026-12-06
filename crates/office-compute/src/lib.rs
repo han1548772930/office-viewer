@@ -11,6 +11,16 @@ mod checkbox;
 #[cfg(target_arch = "wasm32")]
 mod checkbox_wasm;
 mod document_bidi;
+mod document_grammar;
+#[cfg(target_arch = "wasm32")]
+mod document_grammar_wasm;
+pub use document_grammar::{DocumentGrammar, DocumentGrammarIssue, DocumentGrammarResult};
+#[cfg(target_arch = "wasm32")]
+pub use document_grammar_wasm::{DocumentGrammarOwner, create_document_grammar};
+#[cfg(test)]
+mod document_grammar_tests;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod document_grammar_wasm_tests;
 #[cfg(target_arch = "wasm32")]
 mod document_spelling_wasm;
 #[cfg(target_arch = "wasm32")]
@@ -58,6 +68,10 @@ mod sparkline;
 #[cfg(target_arch = "wasm32")]
 mod sparkline_wasm;
 mod validation_list_query;
+mod mail_merge_query;
+mod mail_merge_query_plan;
+#[cfg(target_arch = "wasm32")]
+mod mail_merge_query_wasm;
 #[cfg(target_arch = "wasm32")]
 mod validation_list_query_wasm;
 #[cfg(target_arch = "wasm32")]
@@ -143,6 +157,10 @@ pub use validation_list_query::{
     ValidationListQuery, ValidationListQueryMemory, ValidationListQueryParams,
     ValidationListQueryResult,
 };
+pub use mail_merge_query::MailMergeQuery;
+pub use mail_merge_query_plan::{MailMergeComparison, MailMergeInstruction, MailMergeOperand, MailMergeOrder, MailMergeQueryMemory, MailMergeQueryParams};
+#[cfg(target_arch = "wasm32")]
+pub use mail_merge_query_wasm::{create_mail_merge_query, TypedMailMergeQuery, TypedMailMergeQueryResult};
 #[cfg(target_arch = "wasm32")]
 pub use validation_list_query_wasm::*;
 #[cfg(target_arch = "wasm32")]
@@ -153,3 +171,5 @@ mod tests;
 
 #[cfg(all(test, target_arch = "wasm32"))]
 mod office_password_wasm_tests;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod mail_merge_query_wasm_tests;

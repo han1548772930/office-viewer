@@ -2,6 +2,7 @@ import { createFormulaExpressionSession } from '../features/formula/formula-engi
 import { sheetFormulaHostPolicy } from '../features/sheet-workbench/sheet-formula-policy.ts'
 import { solverCells, solverReadAddresses } from '../features/sheet-workbench/sheet-solver-model.ts'
 import { proveSolverAffinity } from '../features/sheet-workbench/sheet-solver-affinity.ts'
+import { solverCoefficientResolved } from './solver-coefficient-resolution.ts'
 import { goalSeekTrialCell } from '../features/sheet-workbench/sheet-goal-seek-model.ts'
 import { ComputeError } from './errors.ts'
 import { isRecord } from './protocol.ts'
@@ -13,7 +14,7 @@ import type { LoadedComputeWasm, WasmLinearProgramOwner } from './wasm.worker.ts
 import { readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult, type BoundaryCopyStats, type WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
 class SolverTrialError extends Error {
-  constructor(readonly status: 'invalidValue' | 'nonlinear' | 'linearityUnproven' | 'stopped' | 'timeLimit', message: string) { super(message) }
+  constructor(readonly status: 'invalidValue' | 'nonlinear' | 'linearityUnproven' | 'stopped' | 'timeLimit' | 'numericLimit', message: string) { super(message) }
 }
 export async function calculateSolver(loaded: LoadedComputeWasm, task: SolverTask, context: WasmTaskControl,
   gate: GoalSeekGate, check: () => void, progress: (state: SolverProgress) => void, invoke?: FormulaFunctionInvoker) {
@@ -90,6 +91,14 @@ export async function calculateSolver(loaded: LoadedComputeWasm, task: SolverTas
         customFunctions: task.params.customFunctions, maxWork: solverAffinityWorkBudget(task),
         checkpoint: async () => { await runner.yield(); await checkpoint() } })
       if (!certificate.proven) throw new SolverTrialError('linearityUnproven', certificate.reason)
+      const rowDependencies = [new Set(certificate.dependencies[objectiveIndex])]
+      for (const entry of expressions) {
+        const dependencies = 'index' in entry.right && entry.right.index === entry.left ? new Set<number>()
+          : new Set([...certificate.dependencies[entry.left]!, ...('index' in entry.right ? certificate.dependencies[entry.right.index!]! : [])])
+        rowDependencies.push(dependencies)
+        if (entry.relation === '=') rowDependencies.push(dependencies)
+      }
+      if (options.optimize === 'value') rowDependencies.push(rowDependencies[0]!, rowDependencies[0]!)
       const matrix = new Float64Array((rows + 1) * width)
       for (let row = 0; row <= rows; row += 1) matrix[row * width + n] = baseline[row]!
       const equal = (actual: number, expected: number) => Number.isFinite(actual) && Number.isFinite(expected)
@@ -100,6 +109,9 @@ export async function calculateSolver(loaded: LoadedComputeWasm, task: SolverTas
         const second = await evaluate(input)
         for (let row = 0; row <= rows; row += 1) {
           const coefficient = first[row]! - baseline[row]!
+          if (!solverCoefficientResolved(baseline[row]!, first[row]!, second[row]!, rowDependencies[row]!.has(column))) {
+            throw new SolverTrialError('numericLimit', '目标或约束的常数吸收了变量变化，无法可靠恢复线性系数；请调整公式量级。')
+          }
           if (!Number.isFinite(coefficient) || !equal(second[row]!, baseline[row]! + 2 * coefficient)) throw new SolverTrialError('nonlinear', '目标或约束不满足线性条件。')
           matrix[row * width + column] = coefficient
         }

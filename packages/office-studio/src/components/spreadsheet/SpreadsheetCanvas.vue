@@ -134,6 +134,7 @@ const MAX_SHEET_ROWS = 1_048_576
 const MAX_SHEET_COLUMNS = 16_384
 
 interface SparklineCanvasProps {
+  formulaWorkerFactory?: () => import('../../compute/client.ts').ComputeWorkerPort
   sparklineWorkbookContext?: SparklineWorkbookContext
   sparklineSamplesService?: SparklineSamplesService
   sparklineAssertCurrent?: () => void
@@ -378,6 +379,7 @@ const conditionalStatistics = useSheetConditionalStatistics({
   canViewCell: (row, column) => cellPaintOptions.value.canViewCell(row, column),
 })
 const conditionalExpressions = useSheetConditionalExpressions({
+  workerFactory: () => props.formulaWorkerFactory?.() ?? new Worker(new URL('../../compute/formula-expression-source.worker.ts', import.meta.url), { type: 'module', name: 'office-formula-expressions' }),
   workbook: () => sparklineWorkbookContext.value, sheet: () => props.sheet, geometry: () => geometry.value, viewport: () => viewport.value,
   documentId: () => props.workbookId ?? props.sheet.id, modelRevision: () => props.workbookRevision ?? 0,
   historyGeneration: () => props.workbookHistoryGeneration, permissionGeneration: () => props.sparklinePermissionGeneration,

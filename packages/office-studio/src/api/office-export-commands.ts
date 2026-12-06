@@ -9,6 +9,8 @@ import { captureOfficeEmbedSnapshot } from '../features/embedding/office-embed-r
 import type { OfficeEmbedSnapshotCapture } from '../features/embedding/office-embed-storage'
 import { cloneModel } from '../domain/serialization'
 import { officeOleServerIo } from '../features/attachments/office-ole-online'
+import { exportOfficeSignaturePackage } from '../features/signatures/office-signature-package.ts'
+import { hasOfficeSignatures, officeSignatureContentEquivalent } from '../features/signatures/office-signature-source.ts'
 
 export const OFFICE_EXPORT_COMMANDS = Object.freeze({ model: 'office.command.export-model', pdf: 'office.command.export-pdf' })
 export interface OfficeExportCommandInput { model: WorkbookModel | DocumentModel; options?: ExportOptions }
@@ -58,9 +60,17 @@ export function captureOfficeExportCommandTarget(studio: OfficeStudio, id: strin
   const options: ExportOptions = { ...cloneModel(data), signal, chartThemes, onProgress, isCurrent, attachmentIo, userId: user, locale: data.locale ?? region }
   const source = model.id ? model : { ...model, id: `snapshot-${model.kind}` }
   const format = id === OFFICE_EXPORT_COMMANDS.pdf ? 'pdf' : options.format ?? (model.kind === 'workbook' ? 'xlsx' : 'docx')
-  const effective = source.kind === 'workbook' && (format === 'xlsx' || format === 'pdf')
+  const preserveNative = source.nativeSignature?.format === format
+  if (hasOfficeSignatures(source) && (format === 'xlsx' || format === 'xlsb' || format === 'docx') && !preserveNative)
+    throw new OfficeExportError('SIGNATURE_FORMAT_CHANGE', '请先移除数字签名，再转换 Office 文件格式；也可按原始格式保存。')
+  if (format === 'xlsb' && !preserveNative) throw new OfficeExportError('EXPORT_INVALID_INPUT', 'XLSB 原包已改变，请选择 XLSX 保存。')
+  if (preserveNative && (options.sheetId !== undefined || options.oleAttachmentSource === 'online'))
+    throw new OfficeExportError('SIGNATURE_CONTENT_LOCKED', '保留数字签名需要保存完整原始文件，请先移除签名再改变工作表或附件来源。')
+  const effective = !preserveNative && source.kind === 'workbook' && (format === 'xlsx' || format === 'pdf')
     ? studio.applyInstanceSheetWatermark(studio.workbookWithSheetZoom(source)) : source
   const capture = captureOfficeEmbedSnapshot(studio, effective, 'export', undefined, options.oleAttachmentSource ?? 'original')
+  if (preserveNative && !officeSignatureContentEquivalent(source, capture.model))
+    throw new OfficeExportError('SIGNATURE_CONTENT_LOCKED', '嵌入文档已改变，请移除签名后保存更新内容。')
   const live = model.kind === 'workbook' ? studio.getWorkbookModel(capture.model.id!) : studio.getDocumentModel(capture.model.id!)
   const revision = live ? model.kind === 'workbook' ? studio.getWorkbookRevision(live.id!) : studio.getDocumentRevision(live.id!) : undefined
   if (revision !== undefined && options.modelRevision !== undefined && revision !== options.modelRevision)
@@ -113,6 +123,8 @@ export function registerOfficeExportCommands(studio: OfficeStudio): { dispose():
     try {
       prepared.seal()
       const model = prepared.capture.model, options = prepared.options, check = prepared.assertCurrent
+      const format = id === OFFICE_EXPORT_COMMANDS.pdf ? 'pdf' : options.format ?? (model.kind === 'workbook' ? 'xlsx' : 'docx')
+      if (model.nativeSignature?.format === format) return await exportOfficeSignaturePackage(studio, model, options, check)
       const writer = studio.createWriterClient()
       let result: ExportOutcome
       try {

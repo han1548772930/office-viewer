@@ -13,11 +13,13 @@ export const useParserStore = defineStore('parse-task', () => {
   let controller: AbortController | undefined
   let generation = 0
   let parserFactory: () => OfficeParserClient = createOfficeParserClient, factoryOwner: symbol | undefined
-  function bindParserFactory(factory: () => OfficeParserClient): () => void {
+  let snapshotWorkerFactory: (() => Worker) | undefined
+  const snapshotOwner = {}
+  function bindParserFactory(factory: () => OfficeParserClient, snapshotFactory?: () => Worker): () => void {
     if (typeof factory !== 'function') throw new TypeError('解析器工厂无效。')
     if (controller) cancel()
-    const owner = Symbol('parser-store'); factoryOwner = owner; parserFactory = factory
-    return () => { if (factoryOwner === owner) { cancel(); factoryOwner = undefined; parserFactory = createOfficeParserClient } }
+    const owner = Symbol('parser-store'); factoryOwner = owner; parserFactory = factory; snapshotWorkerFactory = snapshotFactory
+    return () => { if (factoryOwner === owner) { cancel(); factoryOwner = undefined; parserFactory = createOfficeParserClient; snapshotWorkerFactory = undefined } }
   }
   async function parse(file: File): Promise<ImportedOfficeModel | undefined> {
     controller?.abort()
@@ -33,7 +35,7 @@ export const useParserStore = defineStore('parse-task', () => {
       } }
       let result: ImportedOfficeModel
       if (file.name.toLowerCase().endsWith('.office.json')) {
-        const prepared = await openDocumentSnapshotFile(file, options)
+        const prepared = await openDocumentSnapshotFile(file, { ...options, owner: snapshotOwner, workerFactory: snapshotWorkerFactory })
         result = { kind: 'document', model: normalizeDocument(prepared.model), format: 'office-document-snapshot', fileName: file.name,
           size: file.size, parserVersion: 'internal-snapshot-v1', diagnostics: [], stats: { migratedSections: prepared.migratedSections },
           capabilities: ['internal-document-snapshot', 'native-section-geometry'], task: prepared.task }

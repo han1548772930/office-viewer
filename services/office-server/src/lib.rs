@@ -14,6 +14,7 @@ mod structural_mutations;
 mod text_delta;
 pub mod permissions;
 pub mod model_permissions;
+mod signature_permissions;
 pub mod store;
 pub mod jobs;
 pub mod http;

@@ -1,0 +1,99 @@
+use js_sys::{Reflect, Uint8Array};
+use office_wasm_bridge;
+use office_wasm_bridge::{TaskBudget, TaskControl, TaskKind};
+use wasm_bindgen::JsValue;
+use wasm_bindgen_test::wasm_bindgen_test;
+
+use super::{MaterialBuffer, SignatureInspection};
+
+fn context() -> TaskControl {
+    TaskControl {
+        protocol_version: office_wasm_bridge::CONTROL_VERSION,
+        request_id: "signature-material".into(),
+        unit_id: "signed-document".into(),
+        base_revision: 2,
+        kind: TaskKind::OfficeSignature,
+        budget: TaskBudget {
+            max_input_bytes: 4096,
+            max_output_bytes: 4096,
+            max_working_bytes: 16384,
+        },
+    }
+}
+
+#[wasm_bindgen_test]
+fn public_material_copies_are_independent_and_survive_owner_release() {
+    let mut material = MaterialBuffer::default();
+    let span = material
+        .append(&[11, 22, 33], 4096)
+        .expect("bounded public bytes append");
+    assert_eq!(
+        span.byte_length, 3,
+        "material spans cover only the actual public bytes"
+    );
+    let mut owner = SignatureInspection {
+        context: context(),
+        reports: Vec::new(),
+        signatures: Vec::new(),
+        certificates: Vec::new(),
+        material,
+        transfer: Default::default(),
+    };
+    let first = owner.copy_material().expect("public material copy");
+    first.set_index(0, 99);
+    let second = owner
+        .copy_material()
+        .expect("second independent material copy");
+    assert_eq!(
+        second.get_index(0),
+        11,
+        "JS writes must not mutate retained WASM owner data"
+    );
+    let metadata = owner.metadata().expect("typed metadata serializes");
+    let transfer = Reflect::get(&metadata, &JsValue::from_str("transfer")).expect("transfer DTO");
+    assert_eq!(
+        Reflect::get(&transfer, &JsValue::from_str("outputCopies"))
+            .expect("copy counter")
+            .as_f64(),
+        Some(2.0),
+        "each independent copy is counted"
+    );
+    drop(owner);
+    assert_eq!(
+        second.to_vec(),
+        [11, 22, 33],
+        "independent output remains valid after owner release"
+    );
+}
+
+#[wasm_bindgen_test(async)]
+async fn signature_input_rejects_wrong_domain_and_small_budget() {
+    let bytes = Uint8Array::from([1, 2, 3].as_slice());
+    let mut control = context();
+    control.kind = TaskKind::Export;
+    let result = super::inspect_package_signatures(
+        bytes.clone(),
+        office_wasm_bridge::to_control(&control).expect("control DTO"),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "an export domain cannot call the signature binding"
+    );
+    control.kind = TaskKind::OfficeSignature;
+    control.budget.max_input_bytes = 2;
+    let result = super::inspect_package_signatures(
+        bytes.clone(),
+        office_wasm_bridge::to_control(&control).expect("control DTO"),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "input budget is checked before allocating package data"
+    );
+    assert_eq!(
+        bytes.to_vec(),
+        [1, 2, 3],
+        "failed binding must not detach or mutate caller bytes"
+    );
+}
