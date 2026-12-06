@@ -2,6 +2,7 @@ import type { WorkbookModel } from '../../domain/model.ts'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../../domain/sheet-watermark.ts'
 import { normalizeSheetWatermark } from './sheet-watermark-model.ts'
 import { prepareSheetWatermarkOfficeTile, type SheetWatermarkOfficeTile } from './sheet-watermark-raster.ts'
+import type { DocumentTextWorkerFactories } from '../document/layout/document-text-preparation.ts'
 
 export class SheetWatermarkExportError extends Error {
   readonly code: string;
@@ -9,7 +10,7 @@ export class SheetWatermarkExportError extends Error {
     this.code = code;
      this.name = 'SheetWatermarkExportError' }
 }
-export interface SheetWatermarkExportOptions {
+export interface SheetWatermarkExportOptions extends DocumentTextWorkerFactories {
   signal?: AbortSignal; deadline: number; isCurrent?: () => boolean; maxWorkingBytes: number
   user?: SheetWatermarkUser
 }
@@ -80,7 +81,7 @@ export async function prepareSheetWatermarkExport(model: WorkbookModel, options:
   const watermark = normalizeSheetWatermark(model.watermark)
   const authorBytes = new TextEncoder().encode(JSON.stringify(watermark)).byteLength
   if (authorBytes * 4 > options.maxWorkingBytes) throw new SheetWatermarkExportError('WASM_MEMORY_LIMIT', '水印来源超过导出工作内存预算。')
-  const prepared = await prepareSheetWatermarkOfficeTile(watermark, { signal: options.signal, user: options.user,
+  const prepared = await prepareSheetWatermarkOfficeTile(watermark, { ...options, signal: options.signal, user: options.user,
     current: () => { check(options); return true }, maxWorkingBytes: options.maxWorkingBytes })
   check(options)
   const preparedAuthorBytes = new TextEncoder().encode(JSON.stringify(prepared.watermark)).byteLength

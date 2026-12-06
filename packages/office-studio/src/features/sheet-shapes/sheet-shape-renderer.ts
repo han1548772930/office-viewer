@@ -14,6 +14,7 @@ import { applyDrawingMLEffectRaster, drawingMLEffectGraphForList, runRasterSteps
 import { drawingMLEffectSources, drawingMLEffectFills } from './drawingml-effect-model'
 
 export interface SheetShapeRasterOptions {
+  computeClientFactory?: import('./drawingml-effect-raster').DrawingMLEffectRasterOptions['computeClientFactory']
   dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement
   imageSource?(resource: SheetImageResource): CanvasImageSource | undefined
   sourceVersion?: number; connectors?: SheetShapeConnectorContext; geometry?: SheetShapeResolvedGeometry; hostOffset?: { x: number; y: number }
@@ -185,7 +186,7 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
       bitmapEffects.push(bitmap)
       const target = bitmap.getContext('2d'); if (!target) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法准备图片效果。')
       target.drawImage(source, 0, 0, bitmap.width, bitmap.height)
-      yield () => applyDrawingMLEffectRaster(bitmap, picture.effects!, { width: bitmap.width, height: bitmap.height, originX: 0, originY: 0, ratioX: 1, ratioY: 1,
+      yield () => applyDrawingMLEffectRaster(bitmap, picture.effects!, { computeClientFactory: options.computeClientFactory, width: bitmap.width, height: bitmap.height, originX: 0, originY: 0, ratioX: 1, ratioY: 1,
         budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes - pictureBytes, createCanvas: options.createCanvas, signal: options.signal, onMetrics: options.onEffectsMetrics })
       preparedPictures.set(key, bitmap)
     }
@@ -262,7 +263,7 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
     }
     applySheetShapeSurfaceEffects(canvas, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
       rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes }, data.effects)
-    if (graph) yield () => applyDrawingMLEffectRaster(canvas, graph, { width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
+    if (graph) yield () => applyDrawingMLEffectRaster(canvas, graph, { computeClientFactory: options.computeClientFactory, width, height, originX, originY, ratioX: pixelWidth / extentWidth, ratioY: pixelHeight / extentHeight,
       rotation: effectRotation, createCanvas: options.createCanvas, budget: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes * (1 + Object.keys(effectSources).length) - bitmapEffects.reduce((sum, item) => sum + item.width * item.height * 4, 0),
       signal: options.signal, sources: effectSources, onMetrics: options.onEffectsMetrics, paintFill(target, fill) { target.fillStyle = sheetShapeFillStyle(target, fill, width, height, options); target.fillRect(originX, originY, extentWidth, extentHeight) } })
     if (options.signal?.aborted) throw new DOMException('形状准备已取消。', 'AbortError')

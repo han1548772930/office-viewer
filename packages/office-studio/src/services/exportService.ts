@@ -22,6 +22,7 @@ import { exportOfficePdf, type OfficePdfOptions } from './office-pdf-export.ts'
 import { prepareOfficeOleModel, type OfficeOleAttachmentIo } from '../features/attachments/office-ole-io'
 
 export interface ExportOptions {
+  computeClientFactory?: () => import('../compute/client.ts').OfficeComputeClient
   auxiliaryWorkers?: (kind: import('../api/office-platform-services.ts').OfficeAuxiliaryWorkerKind) => Worker
   format?: OfficeExportFormat
   sheetId?: string
@@ -211,7 +212,10 @@ async function exportModel(kind: OfficeKind, model: WorkbookModel | DocumentMode
       checkPreparation()
       options.onProgress?.({ stage: 'loading', message: detached.kind === 'workbook' ? '正在准备工作表图片与水印' : '正在准备文档字体' })
       checkPreparation()
-      const preparationOptions = { signal: controller.signal, deadline: startedAt + timeoutMs,
+      const preparationOptions = { computeClientFactory: options.computeClientFactory,
+        mathWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentMath')),
+        paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
+        signal: controller.signal, deadline: startedAt + timeoutMs,
         isCurrent: () => { checkPreparation(); return true }, maxWorkingBytes: context.budget.maxWorkingBytes }
       if (detached.kind === 'document') {
         const measured = await prepareDocumentCodeTabExport(detached, { ...preparationOptions, requestId })

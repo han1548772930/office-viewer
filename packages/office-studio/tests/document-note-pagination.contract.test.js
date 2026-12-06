@@ -263,13 +263,14 @@ test('oversized rich table and image separators retain every cell paragraph, ima
   }
 })
 
-test('multi-column footnotes keep oversized decorations full-width and skip parity blank pages', () => {
+test('multi-column footnotes flow oversized decorations through physical columns and skip parity blank pages', () => {
   const value = fixture('footnote', paragraphs('SEP', 13), [], [], paragraphs('NOTE', 22), 2)
   value.blocks.push({ ...paragraph('next-section'), type: 'sectionBreak', sectionBreak: { type: 'oddPage' } }, paragraph('after', 'After'))
   const before = copy(value), result = layout.layoutDocument(value, measurer), blank = result.pages.filter(page => page.isParityBlank)
   assert.ok(blank.length)
   for (const page of blank) assert.equal([...result.auxiliaryContent, ...result.noteDecorations].some(content => content.page === page.index), false)
-  for (const content of result.noteDecorations) assert.ok(Math.abs(content.width - result.pages[content.page].content.width) <= 1e-6)
+  for (const content of result.noteDecorations) assert.ok(content.width < result.pages[content.page].content.width)
+  assertCompleteParagraphs(value.noteSettings.footnote.separator.blocks, result.noteDecorations.filter(content => content.kind === 'separator'))
   const note = result.auxiliaryContent.filter(content => content.host.kind === 'note')
   assert.ok(note.some(content => content.lines.some(line => line.column === 1)))
   assert.ok(note.every(content => content.columns.every(column => column.width < result.pages[content.page].content.width)))
@@ -403,6 +404,9 @@ for (const position of ['pageBottom', 'beneathText']) {
     const separators = result.noteDecorations.filter(content => content.kind === 'separator')
     assert.deepEqual(separators.map(item => [item.page, item.sourceNoteId]), [[page.index, 'note'], [page.index, 'second-note']])
     const [firstSeparator, secondSeparator] = separators
+    const continuedColumns = result.noteDecorations.filter(content => content.kind === 'continuationSeparator' && content.sourceNoteId === 'second-note')
+    assert.deepEqual([secondSeparator.x - page.content.x, secondSeparator.width], [0, 82])
+    assert.deepEqual(continuedColumns.map(item => [item.x - page.content.x, item.width]), [[94, 126]])
     const bodyBottom = Math.max(rectEnd(firstReference), rectEnd(secondReference))
     assert.ok(bodyBottom <= firstSeparator.y + 1e-6)
     assert.ok(rectEnd(firstSeparator) <= first[0].y + 1e-6)
@@ -444,6 +448,23 @@ test('an ordinary footnote capacity conflict replays the continuous break withou
   assertCompleteParagraphs(value.footnotes['second-note'].content.blocks, second)
   assert.ok(!result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
   assert.deepEqual(layout.layoutDocument(value, measurer), result)
+  assert.deepEqual(value, before)
+})
+
+test('continuous note bands reflow their exact per-column continuation prefix and suffix before publishing', () => {
+  const { value } = twoContinuousFootnotes(1, 5)
+  value.page.height = 300
+  const current = settings.getDocumentNoteSettings(value, 'footnote')
+  settings.setDocumentNoteSettings(value, 'footnote', { ...current,
+    continuationSeparator: story(exactRows([paragraph('continued-a', 'Continue'), paragraph('continued-b', 'Second')])),
+    continuationNotice: story(exactRows([paragraph('notice-column', 'More')])) })
+  const before = copy(value), result = layout.layoutDocument(value, measurer)
+  assertCompleteParagraphs(value.footnotes.note.content.blocks, noteContent(result, 'note'))
+  assertCompleteParagraphs(value.footnotes['second-note'].content.blocks, noteContent(result, 'second-note'))
+  for (const content of result.auxiliaryContent.filter(item => item.host.kind === 'note')) {
+    for (const line of content.lines) if (line.clip) assert.ok(line.y >= line.clip.y - 1e-6 && line.y + line.height <= rectEnd(line.clip) + 1e-6)
+  }
+  assert.ok(!result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
   assert.deepEqual(value, before)
 })
 

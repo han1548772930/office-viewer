@@ -5,6 +5,8 @@ import { CalculationMode } from '../src/api/formula-public-contract.ts'
 import { createBlankWorkbook } from '../src/domain/model.ts'
 import { assertSyncPolicyChange } from '../src/features/collaboration/sync-permissions.ts'
 import { canonicalSyncContent } from '../src/features/collaboration/sync-content-model.ts'
+import { withConfirmedSyncPublication } from '../src/features/collaboration/sync-confirmed-publication.ts'
+import { SyncUnitSession } from '../src/features/collaboration/sync-unit-session.ts'
 
 const signature = { version: 1, format: 'xlsx', packageBase64: 'AQID', packageSha256: 'a'.repeat(64),
   partNames: ['_xmlsignatures/sig1.xml'], graphErrors: [] }
@@ -42,4 +44,45 @@ test('confirmed remote signature transitions preserve author data and do not add
   studio.applySynchronizedContent(before, expected())
   assert.equal(studio.getWorkbookModel(model.id).nativeSignature, undefined)
   assert.equal(studio.editor.history.units[model.id]?.undo.length ?? 0, 0)
+})
+
+test('authenticated restoration publishes a whole signed version and retires its exact permit', t => {
+  const studio = new OfficeStudio({ initialFormulaComputing: CalculationMode.NO_CALCULATION })
+  t.onTestFinished(() => studio.dispose())
+  const baseline = createBlankWorkbook(); baseline.id = 'restore-signature'; baseline.nativeSignature = signature
+  const model = studio.createWorkbook(baseline, true), current = studio.getSynchronizedContent(model.id)
+  const historical = structuredClone(current)
+  historical.sheets[0].name = 'Historical author'; historical.nativeSignature = { ...signature, packageSha256: 'b'.repeat(64) }
+  const expected = () => ({ modelRevision: studio.getWorkbookRevision(model.id), historyGeneration: studio.editor.history.captureSavepoint(model.id).generation })
+  assert.throws(() => studio.applySynchronizedContent(historical, expected()), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+  withConfirmedSyncPublication(studio, historical, () => {
+    const impostor = structuredClone(historical)
+    assert.throws(() => studio.applySynchronizedContent(impostor, expected()), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+    assert.throws(() => studio.applySynchronizedContent(historical, { ...expected(), localHistory: true }), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+    studio.applySynchronizedContent(historical, expected())
+  })
+  assert.equal(studio.getWorkbookModel(model.id).sheets[0].name, 'Historical author')
+  assert.equal(studio.getWorkbookModel(model.id).nativeSignature.packageSha256, 'b'.repeat(64))
+  historical.sheets[0].name = 'tampered after scope'
+  assert.throws(() => studio.applySynchronizedContent(historical, expected()), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+  assert.equal(studio.editor.history.units[model.id]?.undo.length ?? 0, 0)
+  const unsigned = structuredClone(current); unsigned.nativeSignature = { ...signature, partNames: [] }; unsigned.sheets[0].name = 'Unsigned source'
+  withConfirmedSyncPublication(studio, unsigned, () => studio.applySynchronizedContent(unsigned, expected()))
+  assert.deepEqual(studio.getWorkbookModel(model.id).nativeSignature, unsigned.nativeSignature)
+})
+
+test('a restored signed snapshot cannot carry an unconfirmed author edit through publication', () => {
+  const confirmed = canonicalSyncContent(createBlankWorkbook()); confirmed.nativeSignature = signature
+  let publications = 0
+  const session = new SyncUnitSession({ client: {}, journal: {}, unitId: confirmed.id, userId: 'owner',
+    host: { assertCurrent() {}, read: () => confirmed, publish() { publications++ } },
+    validatePending: (before, after) => assertSyncPolicyChange(policy(true), 'owner', before, after),
+  })
+  // Isolate the session's real optimistic publication boundary from networking.
+  session.confirmed = { protocolVersion: 1, unitId: confirmed.id, revision: 1, timestamp: 1, model: confirmed }
+  session.displayed = confirmed
+  session.pending = [{ transactionId: 'pending', mutations: [{ kind: 'set',
+    path: [{ kind: 'key', value: 'sheets' }, { kind: 'id', value: confirmed.sheets[0].id }, { kind: 'key', value: 'name' }], value: 'unconfirmed edit' }] }]
+  assert.throws(() => session.publish(), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+  assert.equal(publications, 0); session.dispose()
 })

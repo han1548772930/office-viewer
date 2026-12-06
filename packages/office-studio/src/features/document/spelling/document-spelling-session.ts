@@ -8,7 +8,7 @@ import { EMPTY_DOCUMENT_SPELLING_PERSONAL_DICTIONARY, type DocumentSpellingPerso
 import { MAX_DOCUMENT_SPELLING_BATCH_WORDS } from './document-spelling-protocol'
 import type { DocumentSpellingLexicon } from './document-spelling-worker-client'
 import { documentGrammarSegments, documentGrammarSegmentsAcrossStories } from './document-grammar-segments'
-import { documentGrammarLanguageAvailable } from './document-grammar-protocol'
+import { documentGrammarLanguageAvailable, validDocumentGrammarResult } from './document-grammar-protocol'
 
 export interface DocumentSpellingContext {
   unitId: string; userId: string; revision: number; historyGeneration: number; model: DocumentModel; host?: DocumentAuxiliaryBlockHost; scope?: DocumentSpellingScope
@@ -83,6 +83,7 @@ export class DocumentSpellingSession {
   }
   pause(): void {
     this.invalidate(); this.context = undefined; this.personal = undefined
+    this.lexicon.reset?.()
     this.publish({ ...EMPTY_DOCUMENT_SPELLING_STATE, options: this.options })
   }
   dispose(): void {
@@ -97,6 +98,7 @@ export class DocumentSpellingSession {
     this.personal = personal
     let preferences = this.options
     if (this.userId !== context.userId) {
+      this.lexicon.reset?.()
       this.userId = context.userId; this.ignores = new DocumentSpellingIgnores(); this.cache.clear(); preferences = DEFAULT_DOCUMENT_SPELLING_OPTIONS
     }
     this.ignores.useRevision(context.revision)
@@ -126,7 +128,7 @@ export class DocumentSpellingSession {
     const sameUser = this.userId === context.userId
     const options = Object.freeze(updateDocumentSpellingOptions(sameUser ? this.options : DEFAULT_DOCUMENT_SPELLING_OPTIONS, patch))
     if (this.closed || !context.isCurrent()) return Promise.resolve(EMPTY_DOCUMENT_SPELLING_STATE)
-    if (!sameUser) { this.userId = context.userId; this.ignores = new DocumentSpellingIgnores(); this.cache.clear() }
+    if (!sameUser) { this.lexicon.reset?.(); this.userId = context.userId; this.ignores = new DocumentSpellingIgnores(); this.cache.clear() }
     this.publish({ ...EMPTY_DOCUMENT_SPELLING_STATE, options })
     return this.scan(context, { refresh: true })
   }
@@ -255,8 +257,9 @@ export class DocumentSpellingSession {
       if (failed.has(segment.language)) { skippedSegments++; continue }
       if (issues.length >= MAX_ISSUES) { truncated = true; break }
       try {
-        const result = await this.lexicon.grammar(segment.language, segment.text, { unitId: context.unitId, revision: context.revision }, signal)
+        const result = await this.lexicon.grammar(segment.language, segment.text, { unitId: context.unitId, revision: context.revision }, signal, this.ignores.grammarExclusions(segment))
         if (!this.isCurrent(context, generation, signal)) return EMPTY_GRAMMAR_COVERAGE
+        if (!validDocumentGrammarResult(result, segment.text.length)) throw new TypeError('语法校对结果无效。')
         checkedSegments++; truncated ||= result.truncated
         for (const diagnostic of result.issues) {
           // Engine coordinates are original UTF-16; no normalized or reconstructed source is published.

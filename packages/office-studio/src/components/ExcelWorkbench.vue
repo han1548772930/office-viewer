@@ -393,6 +393,16 @@ function createDefaultWorkbook(): ExcelWorkbook {
 
 const workbookViewSource = createWorkbookWorkbenchViewSource()
 const workbook = ref<ExcelWorkbook>(createInitialWorkbookView())
+const canvasComputeClientFactory = computed(() => {
+  const owner = props.studio
+  return owner ? (options?: import('../compute/client.ts').ComputeClientOptions) => owner.createComputeClient(options) : undefined
+})
+const canvasTextWorkerFactories = computed(() => {
+  const owner = props.studio, unitId = workbook.value.id
+  return owner ? { computeClientFactory: canvasComputeClientFactory.value,
+    mathWorkerFactory: () => owner.createAuxiliaryWorker('documentMath', unitId),
+    paginationWorkerFactory: () => owner.createAuxiliaryWorker('documentPagination', unitId) } : undefined
+})
 function createInitialWorkbookView(): ExcelWorkbook {
   const author = props.studioWorkbookModel
   if (author && !workbookViewSource.context(author, props.studio)) throw new TypeError('studioWorkbookModel 必须是指定 Studio 当前持有的工作簿作者模型。')
@@ -5277,6 +5287,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :sheet="activeRenderSheet" :primary-chart="activeChartPage" :ole-files="oleFiles" :sparkline-sheets="availableSheets" :sparkline-metadata="workbook.metadata"
       :sparkline-workbook-context="sparklineSourceHost?.context" :sparkline-samples-service="studio?.sparklineSamplesService"
       :formula-worker-factory="studio ? () => studio!.createAuxiliaryWorker('formulaExpressions', workbook.id) : undefined"
+      :compute-client-factory="canvasComputeClientFactory"
+      :text-worker-factories="canvasTextWorkerFactories"
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
       :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"

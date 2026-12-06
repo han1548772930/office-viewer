@@ -1,4 +1,4 @@
-import { OfficeComputeClient } from '../../compute/client'
+import { OfficeComputeClient, type ComputeClientOptions } from '../../compute/client'
 import type { ComputeMetrics } from '../../compute/protocol'
 import type { DrawingMLEffectGraph, DrawingMLEffect } from '../../domain/drawingml-effects'
 import type { SheetShapeFill } from '../../domain/sheet-shapes'
@@ -7,6 +7,7 @@ import type { ShapeSurfaceOptions } from './sheet-shape-surface-effects'
 import { parseColor } from '../../rendering/geometry'
 
 export interface DrawingMLEffectRasterOptions extends ShapeSurfaceOptions {
+  computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient
   signal?: AbortSignal
   sourceTransform?: 'signatureWhiteRemoval'
   isCurrent?(): boolean
@@ -19,7 +20,8 @@ export interface DrawingMLEffectRasterMetrics {
   presentationCopies: number; presentationBytes: number; canvasWrites: number; canvasWriteBytes: number; compute: ComputeMetrics
 }
 let sequence = 0
-let compute: OfficeComputeClient | undefined, owners = 0
+const defaultComputeFactory = (options?: ComputeClientOptions) => new OfficeComputeClient(options)
+const computers = new WeakMap<typeof defaultComputeFactory, { client: OfficeComputeClient; owners: number }>()
 
 /** Pixel algorithms are exclusively Rust. Canvas supplies glyph/path/fill
  * rasterization and presents the independent result after its owner guard. */
@@ -71,8 +73,11 @@ export async function applyDrawingMLEffectRaster(canvas: HTMLCanvasElement, grap
   // The packed input now owns the transport bytes. Release the readback views
   // before yielding so they do not stay retained alongside the Worker input.
   layers.length = 0
-  const client = compute ??= new OfficeComputeClient({ memoryBudgetBytes: 256 * 1024 * 1024 }), documentId = `drawingml-raster-${++sequence}`
-  owners++
+  const factory = options.computeClientFactory ?? defaultComputeFactory
+  let owner = computers.get(factory)
+  if (!owner) { owner = { client: factory({ memoryBudgetBytes: 256 * 1024 * 1024 }), owners: 0 }; computers.set(factory, owner) }
+  const { client } = owner, documentId = `drawingml-raster-${++sequence}`
+  owner.owners++
   try {
     const result = await client.submit({ kind: 'drawingmlEffects', layers: packed, params: { schemaVersion: 1, width, height,
       shapeWidth: options.width, shapeHeight: options.height, originX: options.originX, originY: options.originY,
@@ -86,7 +91,7 @@ export async function applyDrawingMLEffectRaster(canvas: HTMLCanvasElement, grap
     target.putImageData(output, 0, 0)
     options.onMetrics?.({ canvasReadbacks: layerCount, canvasReadbackBytes: bytes * layerCount, packingCopies: layerCount, packingBytes: bytes * layerCount,
       presentationCopies: 1, presentationBytes: bytes, canvasWrites: 1, canvasWriteBytes: bytes, compute: result.metrics })
-  } finally { client.forgetDocument(documentId); if (--owners === 0) { client.dispose(); compute = undefined } }
+  } finally { client.forgetDocument(documentId); if (--owner.owners === 0) { computers.delete(factory); client.dispose() } }
 }
 
 export function drawingMLEffectGraphForList(list: DrawingMLEffect[]): DrawingMLEffectGraph {

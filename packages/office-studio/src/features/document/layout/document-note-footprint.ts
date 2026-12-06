@@ -21,6 +21,28 @@ export function documentNoteFootprint(layout: Pick<DocumentLayout, 'auxiliaryCon
 }
 
 export type DocumentFootnoteBoundaries = ReadonlyMap<number, ReadonlySet<string>>
+/** Ordinary inherited footnote columns can reserve different body capacities on one page. */
+export interface DocumentFootnoteColumnReservation { readonly sectionId: string; readonly heights: readonly number[] }
+export type DocumentFootnoteColumnReservations = ReadonlyMap<number, DocumentFootnoteColumnReservation>
+export interface DocumentFootnoteColumnDecorationState { readonly separator: 'separator' | 'continuationSeparator'; readonly notice: boolean }
+export type DocumentFootnoteColumnDecorationStates = ReadonlyMap<number, ReadonlyMap<number, DocumentFootnoteColumnDecorationState>>
+export function sameDocumentFootnoteColumnDecorations(left: DocumentFootnoteColumnDecorationStates, right: DocumentFootnoteColumnDecorationStates): boolean {
+  return left.size === right.size && [...left].every(([page, columns]) => {
+    const other = right.get(page)
+    return !!other && columns.size === other.size && [...columns].every(([index, value]) => {
+      const candidate = other.get(index)
+      return !!candidate && value.separator === candidate.separator && value.notice === candidate.notice
+    })
+  })
+}
+
+export function sameDocumentFootnoteColumnReservations(left: DocumentFootnoteColumnReservations, right: DocumentFootnoteColumnReservations): boolean {
+  return left.size === right.size && [...left].every(([page, value]) => {
+    const other = right.get(page)
+    return other?.sectionId === value.sectionId && value.heights.length === other.heights.length
+      && value.heights.every((height, index) => Math.abs(height - other.heights[index]!) <= 1e-6)
+  })
+}
 
 export function sameDocumentFootnoteBoundarySet(left?: ReadonlySet<string>, right?: ReadonlySet<string>): boolean {
   return left === right || !!left && !!right && left.size === right.size && [...left].every(id => right.has(id))

@@ -20,7 +20,7 @@ export interface SheetShapeTextLayout {
   lines: LayoutLine[]; width: number; height: number; contentWidth: number; contentHeight: number; scale: number; offsetX: number; offsetY: number; rotation: number; document?: DocumentModel
   flowWidth: number; flowHeight: number; glyphTransforms: Map<LayoutLine['glyphs'][number], DrawingAffineMatrix>; sourceKey: string
 }
-interface TextRasterOptions { dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal; onEffectsMetrics?: (metrics: DrawingMLEffectRasterMetrics) => void }
+interface TextRasterOptions { computeClientFactory?: import('./drawingml-effect-raster').DrawingMLEffectRasterOptions['computeClientFactory']; dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal; onEffectsMetrics?: (metrics: DrawingMLEffectRasterMetrics) => void }
 function sourceKey(text: SheetShapeText, width: number, height: number): string { return JSON.stringify([text, width, height]) }
 /** Shared Docs block/text/table measurement. Writing directions adapt only
  * the local flow frame and inline advances; they never create another model. */
@@ -151,7 +151,7 @@ export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text
         empty.width = source.width; empty.height = source.height
         try {
           const sources = Object.fromEntries([...drawingMLEffectSources(graph)].map(name => [name, name === 'fill' || name === 'fillLine' ? source : empty]))
-          yield () => applyDrawingMLEffectRaster(source, graph, { width: layout.flowWidth, height: layout.flowHeight, originX: bounds.left, originY: bounds.top, ratioX, ratioY,
+          yield () => applyDrawingMLEffectRaster(source, graph, { computeClientFactory: options.computeClientFactory, width: layout.flowWidth, height: layout.flowHeight, originX: bounds.left, originY: bounds.top, ratioX, ratioY,
             rotation, budget: budget - output!.bytes, createCanvas: options.createCanvas, signal: options.signal, sources, onMetrics: options.onEffectsMetrics,
             paintFill(target, value) { if (!fill) throw new Error('文字效果填充缺少宿主。'); target.fillStyle = fill(target, { ...text, fill: value }, layout.flowWidth, layout.flowHeight); target.fillRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top) } })
         } finally { empty.width = empty.height = 1 }

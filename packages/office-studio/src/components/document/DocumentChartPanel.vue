@@ -16,13 +16,19 @@ import { chartNumber } from '../../features/charts/chart-data'
 import { resolveChartType } from '../../features/charts/chart-catalog'
 import { cloneChartDraftConfig } from '../../features/charts/chart-settings-draft'
 import type { ChartConfig } from '../../features/charts/chart-engine'
+import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
 import DocumentShapePlacementControl from './DocumentShapePlacementControl.vue'
-const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; error?: string; inserting?: boolean }>()
+const props = defineProps<{ open: boolean; chart?: DocumentDrawingChartDTO; disabled?: boolean; error?: string; inserting?: boolean;
+  unitId?: string; computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient }>()
 const emit = defineEmits<{ (event: 'apply', chart: DocumentDrawingChartDTO): void; (event: 'remove'): void; (event: 'close'): void; (event: 'closed'): void }>()
 const draft = ref<DocumentDrawingChartDTO>(), settings = shallowRef<ChartSettingsDraft>(), projection = shallowRef<ChartSettingsProjection>({}), error = ref(''), composing = ref(false), resourceLoading = ref(false), preparing = ref(false), session = ref(0), activeTab = ref('style'),
   row = ref(0), field = ref(0), textValue = ref(''), scalarType = ref<'text'|'number'|'boolean'|'empty'>('text'), numberValue = ref(0), booleanValue = ref(false)
-const computer = new DocumentChartSettingsComputer()
+let computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
 let controller: AbortController | undefined
+watch(() => [props.computeClientFactory, props.unitId], () => {
+  controller?.abort(); computer.dispose(); computer = new DocumentChartSettingsComputer(undefined, props.computeClientFactory)
+  session.value++
+}, { flush: 'sync' })
 const fieldOptions = computed(() => draft.value?.data.fields.map((name, value) => ({ value, label: name || `字段 ${value + 1}` })) ?? []),
   currentValue = computed(() => draft.value?.data.records[row.value]?.[field.value] ?? null), recordCount = computed(() => draft.value?.data.records.length ?? 0),
   controlsDisabled = computed(() => props.disabled || composing.value || resourceLoading.value),
@@ -39,14 +45,14 @@ watch([row,field,currentValue], ([,,value]) => {
   else if (typeof value === 'boolean') booleanValue.value = value
   else textValue.value = value ?? ''
 }, { immediate: true })
-watch(() => [props.open, props.disabled, draft.value?.data, settings.value?.config], () => {
+watch(() => [props.open, props.disabled, props.computeClientFactory, props.unitId, draft.value?.data, settings.value?.config], () => {
   controller?.abort(); preparing.value = false
   const source = draft.value, config = settings.value
   if (!props.open || props.disabled || !source || !config) { projection.value = {}; return }
   const chart = documentChartWithSettings(source, config), signal = new AbortController(), captured = session.value
   controller = signal; projection.value = documentChartSettingsPreview(chart); preparing.value = true
   const current = () => { if (signal.signal.aborted || captured !== session.value || !props.open || draft.value !== source || settings.value !== config) throw new Error('图表数据或设置已变化。') }
-  void computer.prepare(chart, signal.signal, current).then(value => { current(); projection.value = value }).catch(reason => {
+  void computer.prepare(chart, signal.signal, current, props.unitId).then(value => { current(); projection.value = value }).catch(reason => {
     if (!signal.signal.aborted && captured === session.value) projection.value = { ...projection.value, error: reason instanceof Error ? reason.message : String(reason) }
   }).finally(() => { if (controller === signal) preparing.value = false })
 }, { immediate: true, flush:'sync' })

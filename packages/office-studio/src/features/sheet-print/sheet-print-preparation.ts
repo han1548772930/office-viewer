@@ -1,3 +1,4 @@
+import type { DocumentTextWorkerFactories } from '../document/layout/document-text-preparation.ts'
 import type { CellRange, SparklineSpec, WorkbookModel } from '../../domain/model.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { SheetPrintSelection, SheetPrintSettings } from '../../domain/sheet-print.ts'
@@ -45,7 +46,7 @@ import { prepareConditionalFormatStatistics, type ConditionalFormatStatistics } 
 import { ConditionalFormatExpressions, conditionalRuleExpressions, type ConditionalFormatFormulaReader } from '../conditional-formatting/conditional-format-expressions.ts'
 import { sheetPrintConditionalAreas } from './sheet-print-scene.ts'
 
-export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions {
+export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions, DocumentTextWorkerFactories {
   formulaWorkerFactory?: () => import('../../compute/client.ts').ComputeWorkerPort
   activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
   chartStatisticsService?: ChartStatisticsService; slicerMemberQueryService?: SlicerMemberQueryService
@@ -107,7 +108,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
   }
   const selected = (sheetId: string, range: CellRange) => plan.targets.some(target => target.sheetId === sheetId && intersects(target.range, range))
   const budget = (bytes: number) => { if (!Number.isSafeInteger(bytes) || bytes < 0 || residentBytes + bytes > maximum) throw new SheetPrintError('SHEET_PRINT_LIMIT', '字体、图片、图表或水印超过打印内存预算。') }
-  const client = () => localClient ??= new OfficeComputeClient({ memoryBudgetBytes: maximum })
+  const client = () => localClient ??= options.computeClientFactory?.({ memoryBudgetBytes: maximum }) ?? new OfficeComputeClient({ memoryBudgetBytes: maximum })
   const charts = () => {
     if (options.chartStatisticsService) return options.chartStatisticsService
     if (!localCharts) { localCharts = new ChartStatisticsService(client(), { memoryBudgetBytes: maximum }); localCharts.setDocumentRevision(workbook.id!, options.modelRevision ?? 0) }
@@ -212,7 +213,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const { sheetId, shape } of shapes) {
       const model = workbook.sheets.find(sheet => sheet.id === sheetId)!, axes = sheetClipboardObjectAxes(workbook, model), projected = (model.shapes ?? []).map(shape => ({ ...shape, geometry: sheetShapeDrawingGeometry(shape, axes) }))
       const occurrence = readOfficeOleOccurrence(shape.metadata), oleFile = occurrence?.attachmentId ? readOfficeOleResource(workbook).files[occurrence.attachmentId] : undefined
-      const rendered = await prepareSheetPrintShapeAsync(shape, maximum - residentBytes, { oleFile, signal: mediaController.signal, imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
+      const rendered = await prepareSheetPrintShapeAsync(shape, maximum - residentBytes, { computeClientFactory: options.computeClientFactory, oleFile, signal: mediaController.signal, imageSource: resource => sources.get(resourceKey(resource)), connectors: { shapes: projected } }); shapeCanvases.add(rendered.canvas); residentBytes += rendered.bytes
       assertCurrent()
       overlays.set(sheetId, [...overlays.get(sheetId) ?? [], rendered.command]); await yieldSheetPrint(task)
     }
@@ -276,7 +277,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
       if (!model) continue
       let tile = tiles.get(model)
       if (!tile) {
-        const prepared = await prepareSheetWatermarkRasterTile(model, { signal: options.signal, current, user, maxWorkingBytes: Math.max(1, maximum - residentBytes) })
+        const prepared = await prepareSheetWatermarkRasterTile(model, { ...options, signal: options.signal, current, user, maxWorkingBytes: Math.max(1, maximum - residentBytes) })
         tile = prepared.tile
         const bytes = tile.canvas.width * tile.canvas.height * 4
         try { budget(bytes) } catch (error) { tile.canvas.width = tile.canvas.height = 1; throw error }

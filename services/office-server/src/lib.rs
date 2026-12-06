@@ -1,23 +1,26 @@
-pub mod config;
 mod comment_anchors;
-mod history_comparison;
-mod presence_rebase;
+pub mod config;
 mod document_presence_author;
-mod sqlite_numbers;
+pub mod error;
+mod history_comparison;
+pub mod http;
+pub mod jobs;
+pub mod model_permissions;
+pub mod mutations;
+#[cfg(test)]
+mod mutations_tests;
+pub mod permissions;
+mod presence_rebase;
+pub mod protocol;
 mod sheet_axis_identity;
 mod sheet_cell_rebase;
 mod sheet_thread_contract;
-pub mod error;
-pub mod protocol;
-pub mod mutations;
+mod signature_permissions;
+mod sqlite_numbers;
+pub mod store;
+#[cfg(test)]
+mod store_signature_history_tests;
+#[cfg(test)]
+mod store_tests;
 mod structural_mutations;
 mod text_delta;
-pub mod permissions;
-pub mod model_permissions;
-mod signature_permissions;
-pub mod store;
-pub mod jobs;
-pub mod http;
-#[cfg(test)] mod mutations_tests;
-#[cfg(test)] mod store_tests;
-

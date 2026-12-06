@@ -17,6 +17,22 @@ function runtime(t) {
 }
 const baseTabs = () => [{ id: 'home', title: '开始', groups: [{ id: 'font', title: '字体', items: [{ id: 'existing', type: 'button', title: '原按钮', commandId: 'original' }] }] }]
 
+test('child command locks are local while authority locks remain effective after another child closes', t => {
+  const { studio } = runtime(t), id = studio.activeWorkbookId
+  studio.registerCommand('context-lock', () => true)
+  const first = studio.createWorkbenchContext(id), second = studio.createWorkbenchContext(id)
+  const local = first.acquireCommandLock(['context-lock'], { id: 'input', message: '输入准备中' })
+  assert.throws(() => first.executeCommandSync('context-lock', {}), error => error.code === 'COMMAND_DISABLED')
+  assert.equal(second.executeCommandSync('context-lock', {}), true)
+  assert.equal(studio.executeCommandSync('context-lock', {}), true)
+  const global = studio.acquireCommandLock(['context-lock'], { id: 'plugin', message: '插件加载中' })
+  assert.equal(first.getCommandDisabledReasons('context-lock').length, 2)
+  first.dispose(); local.dispose()
+  assert.throws(() => second.executeCommandSync('context-lock', {}), error => error.code === 'COMMAND_DISABLED')
+  assert.equal(studio.getCommandDisabledReasons('context-lock').length, 1)
+  global.dispose(); assert.equal(second.executeCommandSync('context-lock', {}), true); second.dispose()
+})
+
 test('independent command reasons survive partial release and cannot be enabled by menu configuration', async t => {
   const { studio, api, registry } = runtime(t)
   let calls = 0; studio.registerCommand('original', () => { calls++; return true })

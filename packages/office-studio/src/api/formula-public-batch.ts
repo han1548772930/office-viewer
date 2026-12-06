@@ -2,7 +2,7 @@ import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import type { WorkbookModel } from '../domain/model.ts'
 import type { IFormulaStringMap, IFormulaExecuteResultMap, IFormulaExecuteResultItem } from './formula-public-contract.ts'
-import { OfficeComputeClient, type ComputeClientOptions } from '../compute/client.ts'
+import type { OfficeComputeClient, ComputeClientOptions } from '../compute/client.ts'
 import { ComputeError } from '../compute/errors.ts'
 import { isRecord } from '../compute/protocol.ts'
 import { encodeFormulaWorkbook, yieldFormulaHost } from '../compute/formula-workbook-codec.ts'
@@ -38,7 +38,7 @@ export class FormulaPublicBatchService {
     this.studio = studio;
     
     this.memoryBudget = options.memoryBudgetBytes ?? DEFAULT_WASM_TASK_BUDGET.maxWorkingBytes
-    this.compute = new OfficeComputeClient({ ...options, memoryBudgetBytes: this.memoryBudget })
+    this.compute = studio.createComputeClient({ ...options, memoryBudgetBytes: this.memoryBudget })
     this.subscriptions = [studio.events.addEvent('WorkbookDisposed', event => this.compute.forgetDocument(event.workbookId)),
       studio.events.addEvent('ContentChanged', event => { if (event.kind === 'workbook') this.compute.setDocumentRevision(event.unitId, event.modelRevision) }),
       studio.events.addEvent('LifeCycleChanged', event => { if (event.stage === 'disposed') this.dispose() })]

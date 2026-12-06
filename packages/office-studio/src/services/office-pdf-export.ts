@@ -51,7 +51,10 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
       try { if (disposed) throw new WasmProtocolError('CANCELLED', 'PDF 画布所有者已释放。'); check(); return value }
       catch (error) { value.dispose(); throw error }
     })
-    const common = { signal: options.signal, maxWorkingBytes: maximum, current }
+    const common = { computeClientFactory: options.computeClientFactory,
+      mathWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentMath')),
+      paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
+      signal: options.signal, maxWorkingBytes: maximum, current }
     surface = await waitSheetPrint(initializing, common)
     writer = await OfficePdfWriterClient.create(context, model.name, { signal: options.signal, deadline, check,
       workerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('pdfWriter')) })
@@ -86,6 +89,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
       }
     } else {
       docs = await prepareDocumentPrint(model, { signal: options.signal, deadline, maxWorkingBytes: maximum, isCurrent: current, hostDocument: host,
+        computeClientFactory: options.computeClientFactory,
         mathWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentMath')),
         paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
         settings: { ...requested.documentSettings, dpr }, permission: { documentId: model.id ?? context.unitId, userId },

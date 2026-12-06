@@ -8,10 +8,13 @@ import { DocumentChartRenderOwner } from '../../features/document/charts/documen
 import { documentDrawingEffectiveProperties } from '../../features/document/shapes/document-drawing-state'
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
 import type { ChartRenderTheme } from '../../features/charts/chart-theme'
+import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
 
-export function useDocumentChartRender(context: { owner(): unknown; model(): DocumentModel; layout(): DocumentLayout; viewport(): DocumentViewport; permission(): DocumentPermissionContext | undefined; chartThemes?(): ChartThemeRegistry | undefined; renderTheme?(): ChartRenderTheme }) {
+export function useDocumentChartRender(context: { owner(): unknown; model(): DocumentModel; layout(): DocumentLayout; viewport(): DocumentViewport; permission(): DocumentPermissionContext | undefined; chartThemes?(): ChartThemeRegistry | undefined; renderTheme?(): ChartRenderTheme;
+  computeFactory?(): ((options: ComputeClientOptions) => OfficeComputeClient) | undefined }) {
   const version = ref(0), error = ref(''); let mounted = false, active = true
-  const owner = new DocumentChartRenderOwner(() => { version.value++ }, message => { error.value = message })
+  const createOwner = () => new DocumentChartRenderOwner(() => { version.value++ }, message => { error.value = message }, undefined, context.computeFactory?.())
+  let owner = createOwner()
   const sync = () => {
     if (!mounted || !active) return
     const viewport = context.viewport(), scale = viewport.zoom / 100, pages = new Set(context.layout().pages.filter(page => page.y * scale <= viewport.scrollTop + viewport.height + 64
@@ -20,7 +23,8 @@ export function useDocumentChartRender(context: { owner(): unknown; model(): Doc
     owner.sync(model, (model.charts ?? []).filter(chart => ids.has(chart.id)), context.permission(), context.chartThemes?.(), context.renderTheme?.()); version.value++
   }
   watch([context.model, context.layout, context.viewport, context.permission], sync, { flush: 'sync' })
-  watch([context.owner, () => context.chartThemes?.(), () => context.chartThemes?.()?.revision.value ?? 0, () => context.renderTheme?.()], () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
+  watch([context.owner, () => context.computeFactory?.()], () => { owner.dispose(); owner = createOwner(); error.value = ''; sync(); version.value++ }, { flush: 'sync' })
+  watch([() => context.chartThemes?.(), () => context.chartThemes?.()?.revision.value ?? 0, () => context.renderTheme?.()], () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
   const sources = computed(() => { version.value; return owner.sources() })
   const invalidate = () => { owner.clear(); error.value = ''; sync(); version.value++ }
   onMounted(() => { mounted = true; sync() })

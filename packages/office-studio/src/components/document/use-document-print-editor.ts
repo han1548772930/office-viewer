@@ -50,7 +50,7 @@ export function useDocumentPrintEditor(context: { model(): DocumentModel; api():
     busy.value = true; error.value = ''
     try {
       state.api?.assertCanPrint()
-      await printDocumentModel(state.source, { mathWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentMath')), paginationWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentPagination')), settings, signal: task.signal, user, permission, instanceWatermark: instance, chartThemes: state.chartThemes,
+      await printDocumentModel(state.source, { computeClientFactory: state.api && (() => state.api!.createComputeClient()), mathWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentMath')), paginationWorkerFactory: state.api && (() => state.api!.createAuxiliaryWorker('documentPagination')), settings, signal: task.signal, user, permission, instanceWatermark: instance, chartThemes: state.chartThemes,
         isCurrent: () => !task.signal.aborted && current(state),
         onProgress(stage, completed, total) { if (pending.value === state) progress.value = `${({ fonts: '准备字体', layout: '分页', media: '准备图片', render: '绘制页面' })[stage]} ${completed}/${total}` },
         beforePrint() { state.api?.assertCanPrint(); if (pending.value === state) progress.value = '正在打开浏览器打印对话框…' } })

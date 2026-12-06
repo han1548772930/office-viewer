@@ -31,10 +31,12 @@ import { createStudioWriterClient, disposeStudioWriterClients } from './office-w
 import type { OfficeWriterClient } from '../services/exportService.ts'
 import { createStudioSignatureClient, disposeStudioSignatureClients } from './office-signature-service.ts'
 import { createStudioAuxiliaryWorker, defaultAuxiliaryWorkerRequest, disposeStudioAuxiliaryWorkers } from './office-auxiliary-worker-service.ts'
+import { registerOfficeChatCommands } from './office-chat-commands.ts'
 import type { OfficeAuxiliaryWorkerFactory, OfficeAuxiliaryWorkerKind, OfficeAuxiliaryWorkerRequest } from './office-platform-services.ts'
 import type { OfficeSignatureClient, OfficeSignatureCreation } from '../features/signatures/office-signature-types.ts'
 import { OfficeSignatureError } from '../features/signatures/office-signature-types.ts'
-import { assertOfficeSignatureContentWrite, discardChangedUnsignedSignatureSource, takeOfficeSignatureMutation, withOfficeSignaturePublication } from '../features/signatures/office-signature-publication.ts'
+import { assertOfficeSignatureContentWrite, discardChangedUnsignedSignatureSource, takeOfficeSignatureMutation, withOfficeSignaturePublication, withOfficeSignatureRestorePublication } from '../features/signatures/office-signature-publication.ts'
+import { isConfirmedSyncPublication } from '../features/collaboration/sync-confirmed-publication.ts'
 import type { OfficeSignatureMutation } from '../features/signatures/office-signature-publication.ts'
 import { normalizeOfficeSignedPackageSource, officeSignatureContentEquivalent, officeSignatureSourcesEqual } from '../features/signatures/office-signature-source.ts'
 import { OFFICE_SIGNATURE_COMMANDS, registerOfficeSignatureCommands, captureOfficeSignatureCommandTarget, officeSignatureCommandInput, officeSignatureCommandData, isOfficeSignatureCommand, disposeOfficeSignatureTasks, releaseOfficeSignatureCommandInput } from './office-signature-commands.ts'
@@ -1297,10 +1299,23 @@ export class OfficeStudio {
     if (!current) throw new Error('同步文档已关闭。')
     const revision = kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId), history = this.editor.history.captureSavepoint(unitId)
     if (revision !== expected.modelRevision || history.generation !== expected.historyGeneration) throw new Error('同步候选的本地版本或宿主已失效。')
+    const confirmed = !expected.localHistory && isConfirmedSyncPublication(this, input), userId = this.currentUserId
+    const publishCandidate = (candidate: WorkbookModel | DocumentModel, publish: () => void): void => {
+      if (!confirmed) { publish(); return }
+      withOfficeSignatureRestorePublication(this, candidate, () => {
+        this.assertNativeSignatureReadAllowed(unitId)
+        if ((this.getWorkbookModel(unitId) ?? this.getDocumentModel(unitId)) !== current || this.currentUserId !== userId
+          || this.editor.history.captureSavepoint(unitId).generation !== expected.historyGeneration
+          || (kind === 'workbook' ? this.getWorkbookRevision(unitId) : this.getDocumentRevision(unitId)) !== revision)
+          throw new OfficeSignatureError('SIGNATURE_STALE_RESULT', '同步历史发布前文档或身份已改变。')
+        disposeOfficeSignatureTasks(this, unitId)
+        publish()
+      })
+    }
     const signatureCandidate = kind === 'workbook' ? workbookFromInput(synchronizedModelInput(input,
       current.kind === 'workbook' ? current.activeSheetId : undefined)) : documentFromInput(input)
     if (signatureCandidate.kind === 'document' && current.kind === 'document') preserveDocumentZoomRatio(signatureCandidate, current)
-    if (!officeSignatureSourcesEqual(current.nativeSignature, signatureCandidate.nativeSignature)
+    if (!confirmed && !officeSignatureSourcesEqual(current.nativeSignature, signatureCandidate.nativeSignature)
       && officeSignatureContentEquivalent(current, signatureCandidate)) {
       // A confirmed remote source is still unverified cryptographically, like a
       // newly opened signed file. Verification/export reparse the actual bytes.
@@ -1332,7 +1347,7 @@ export class OfficeStudio {
         || !canViewProtectedRanges(sheet, [{ startRow: 0, endRow: 1_048_575, startCol: 0, endCol: 16_383 }], this.currentUserId)) throw new Error('同步快照包含当前用户不可查看的工作表或范围。')
       if (expected.localHistory) { assertNativeWorkbookChanges(before, candidate, true, this.nativeEditableRangeAccess(unitId)); assertNativeProtectionHistoryAccess(this, before, candidate); assertWorkbookProtectionCapabilityChanges(this, before, candidate); assertWorksheetProtectionChanges(before, candidate, this.currentUserId); assertRangeProtectionChanges(before, candidate, this.currentUserId); this.assertChartHostChanges(before, candidate); this.assertSheetCommentChanges(before, candidate) }
       candidate.modified = this.editor.history.isDirty(unitId)
-      const publish = () => this.replaceWorkbookModel(unitId, candidate)
+      const publish = () => publishCandidate(candidate, () => this.replaceWorkbookModel(unitId, candidate))
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
     } else {
       const before = this.getDocumentModel(unitId)!, candidate = documentFromInput(input)
@@ -1341,13 +1356,13 @@ export class OfficeStudio {
       if (candidate.customXmlParts !== undefined) candidate.customXmlParts = validateDocumentCustomXmlParts(candidate.customXmlParts)
       assertDocumentCustomXmlBindings(candidate)
       preserveDocumentZoomRatio(candidate, before); candidate.modified = this.editor.history.isDirty(unitId)
-      const publish = () => {
+      const publish = () => publishCandidate(candidate, () => {
         if (expected.localHistory) this.replaceDocumentHistorySnapshot(unitId, candidate, false)
         else {
           assertDocumentReviewProtectionPublication(before, candidate)
           this.replaceDocumentModel(unitId, candidate)
         }
-      }
+      })
       if (this.editor.history.isApplying) publish(); else this.editor.history.publishDerived(unitId, publish)
     }
   }
@@ -3739,6 +3754,7 @@ export class OfficeStudio {
   private registerBuiltinCommands(): void {
     this.stopModelSync.push(registerOfficeExportCommands(this).dispose)
     this.stopModelSync.push(registerOfficeSignatureCommands(this).dispose)
+    this.stopModelSync.push(registerOfficeChatCommands(this).dispose)
     registerOfficeEmbedCommands(this)
     registerOfficeOleCommands(this)
     this.stopModelSync.push(() => disposeOfficeOleFor(this))

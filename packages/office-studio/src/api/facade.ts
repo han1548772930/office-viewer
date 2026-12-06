@@ -448,6 +448,9 @@ export type DocumentContentControlPatch = ContentControlPatch
  * Public root facade for the headless OfficeStudio runtime.
  */
 export class FOffice {
+  sendChatMessage(unitId: string, text: string): Promise<boolean> { return this.studio.executeCommand('office.operation.send-chat', { unitId, text }) }
+  refreshChatMessages(unitId: string): Promise<boolean> { return this.studio.executeCommand('office.operation.refresh-chat', { unitId }) }
+  loadEarlierChatMessages(unitId: string): Promise<boolean> { return this.studio.executeCommand('office.operation.chat-earlier', { unitId }) }
   openSignatures(unitId?: string): boolean { return this.studio.executeCommandSync('office.operation.open-signatures', { unitId }) }
   verifyOfficeSignatures(unitId: string, options?: import('./office-signature-commands.ts').OfficeSignatureCommandOptions) {
     return this.studio.verifyOfficeSignatures(unitId, options)
@@ -3944,6 +3947,9 @@ export class FSheetTimeline {
 }
 
 export class FDocument {
+  createComputeClient(options?: import('../compute/client.ts').ComputeClientOptions): import('../compute/client.ts').OfficeComputeClient {
+    this.model(); return this.api.createComputeClient(options)
+  }
   createAuxiliaryWorker(kind: import('./office-platform-services.ts').OfficeAuxiliaryWorkerKind): Worker {
     this.model(); return this.api.createAuxiliaryWorker(kind, this.id)
   }

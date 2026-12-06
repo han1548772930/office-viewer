@@ -12,7 +12,8 @@ export interface DocumentSignatureImageMetrics extends DrawingMLEffectRasterMetr
  * then apply the retained Rust luminance/alpha transform. The original image
  * stays available so unchecking the option restores its exact source. */
 export async function removeDocumentSignatureImageBackground(source: HTMLImageElement, image: DocumentImage,
-  options: { signal: AbortSignal; isCurrent(): boolean; memoryBudgetBytes?: number; onMetrics?(metrics: DocumentSignatureImageMetrics): void }): Promise<DocumentImage> {
+  options: { signal: AbortSignal; isCurrent(): boolean; memoryBudgetBytes?: number; onMetrics?(metrics: DocumentSignatureImageMetrics): void;
+    computeClientFactory?: import('../../features/sheet-shapes/drawingml-effect-raster').DrawingMLEffectRasterOptions['computeClientFactory'] }): Promise<DocumentImage> {
   const check = () => { options.signal.throwIfAborted(); if (!options.isCurrent()) throw new DOMException('签名图片所属内容区已变化。', 'AbortError') }
   check()
   if (!Number.isSafeInteger(source.naturalWidth) || !Number.isSafeInteger(source.naturalHeight) || !source.naturalWidth || !source.naturalHeight) throw new TypeError('签名图片尚未正确解码。')
@@ -33,7 +34,7 @@ export async function removeDocumentSignatureImageBackground(source: HTMLImageEl
     canvas.width = width; canvas.height = height
     const context = canvas.getContext('2d'); if (!context) throw new Error('无法创建签名图片处理画布。')
     context.drawImage(source, 0, 0, width, height)
-    await applyDrawingMLEffectRaster(canvas, params.graph, { width, height, originX: 0, originY: 0, ratioX: 1, ratioY: 1,
+    await applyDrawingMLEffectRaster(canvas, params.graph, { computeClientFactory: options.computeClientFactory, width, height, originX: 0, originY: 0, ratioX: 1, ratioY: 1,
       sourceTransform: params.sourceTransform, budget, signal: options.signal, isCurrent: options.isCurrent, onMetrics: value => { metrics = value } })
     check()
     const src = canvas.toDataURL('image/png')

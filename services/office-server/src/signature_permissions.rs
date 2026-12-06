@@ -137,6 +137,19 @@ pub(crate) fn transition(before: &Value, after: &Value) -> Result<bool> {
     Ok(before.get("nativeSignature") != after.get("nativeSignature"))
 }
 
+/// Historical restoration replaces the complete persisted package/model pair.
+/// The caller must load `after` from snapshots and require View, Restore and
+/// Edit itself; ordinary client mutations must continue to use `transition`.
+pub(crate) fn restore_requires_manage(before: &Value, after: &Value) -> Result<bool> {
+    if !signed(before) && !signed(after) {
+        return Ok(false);
+    }
+    Ok(
+        before.get("nativeSignature") != after.get("nativeSignature")
+            || !author_equivalent(before, after)?,
+    )
+}
+
 #[cfg(test)]
 #[path = "signature_permissions_tests.rs"]
 mod tests;

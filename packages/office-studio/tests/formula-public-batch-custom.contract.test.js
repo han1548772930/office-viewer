@@ -4,6 +4,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { createFormulaRecalculationSession, recalculateWorkbookFormulas } from '../src/features/formula/formula-engine.ts'
 import { FormulaCustomFunctionRegistry } from '../src/features/formula/formula-custom-functions.ts'
 import { FormulaPublicBatchService } from '../src/api/formula-public-batch.ts'
+import { OfficeComputeClient } from '../src/compute/client.ts'
 import { encodeFormulaWorkbook, yieldFormulaHost } from '../src/compute/formula-workbook-codec.ts'
 import { encodeFormulaValues, decodeFormulaValues } from '../src/compute/formula-value-buffer.ts'
 import { encodeCustomCall, decodeCustomResult } from '../src/compute/formula-custom-codec.ts'
@@ -167,6 +168,7 @@ function publicFixture() {
   const model = workbook(), registry = new FormulaCustomFunctionRegistry(), events = new EventHub(), owner = {}, revision = 1
   let disposed = false, broker
   const studio = { currentUserId: 'local-user', regionalSettings: { region: { value: 'en-US' } }, events,
+    createComputeClient: options => new OfficeComputeClient(options),
     get isDisposed() { return disposed }, getWorkbookModel: id => id === model.id ? model : undefined,
     getWorkbookRevision: () => revision, getFormulaCustomFunctions: () => registry.capture(),
     editor: { history: { units: { [model.id]: owner }, captureSavepoint: () => ({ revision, generation: 1, unitId: model.id }) } } }

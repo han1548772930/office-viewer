@@ -13,6 +13,7 @@ import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office
 import { officeOleCanvasCommands } from '../../features/attachments/office-ole-canvas'
 
 interface ShapeCanvasContext {
+  computeFactory?(): import('../../features/sheet-shapes/sheet-shape-renderer').SheetShapeRasterOptions['computeClientFactory']
   shapes(): readonly SheetDrawingShapeDTO[]
   scene(): SheetDrawingScene | undefined
   preview(): ReadonlyMap<string, SheetDrawingAffineGeometry>
@@ -66,7 +67,7 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
         const controller = new AbortController(), request = { key, controller, promise: Promise.resolve() }, sourceVersion = ++epoch
         request.promise = rasterQueue.then(async () => {
           if (!active || disposed || controller.signal.aborted) return
-          const raster = await renderSheetShapeRasterAsync(shape, { maxWorkingBytes: 64 * 1024 * 1024 - [...cache.values()].reduce((sum, entry) => sum + entry.raster.bytes, 0),
+          const raster = await renderSheetShapeRasterAsync(shape, { computeClientFactory: context.computeFactory?.(), maxWorkingBytes: 64 * 1024 * 1024 - [...cache.values()].reduce((sum, entry) => sum + entry.raster.bytes, 0),
             imageSource: resource => media.get(resourceKey(resource)), connectors: { shapes }, sourceVersion, signal: controller.signal })
           const current = projected.value.find(item => item.id === shape.id), currentRelations = projected.value.filter(shape => !shape.shapeData?.connector).map(shape => ({ id: shape.id, source: shape.source, geometry: shape.geometry }))
           if (!active || disposed || controller.signal.aborted || pending.get(shape.id) !== request
@@ -127,6 +128,7 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
   }
   function clear() { for (const request of pending.values()) request.controller.abort(); pending.clear(); rasterErrors.clear(); for (const entry of cache.values()) entry.raster.dispose(); cache.clear(); for (const image of media.values()) image.src = ''; media.clear(); if (hitContext) hitContext.canvas.width = hitContext.canvas.height = 1; hitContext = undefined }
   onActivated(() => { active = true; activation.value++; mediaVersion.value++; context.render() })
+  watch(() => context.computeFactory?.(), () => { controller?.abort(); clear(); activation.value++; mediaVersion.value++; context.render() }, { flush: 'sync' })
   onDeactivated(() => { active = false; controller?.abort(); clear() })
   onUnmounted(() => { disposed = true; active = false; controller?.abort(); clear() })
   function borrowRaster(shape: ShapeRenderInput): SheetShapeRaster | undefined {

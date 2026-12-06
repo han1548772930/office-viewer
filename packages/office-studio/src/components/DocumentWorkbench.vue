@@ -212,6 +212,11 @@ const liveDocumentApi = computed(() => {
   return api && !api.isDisposed ? api : undefined
 })
 const chartThemes = computed(() => props.chartThemes ?? props.studio?.chartThemes ?? liveDocumentApi.value?.getChartThemeRegistry())
+const documentComputeClientFactory = computed(() => {
+  const api = liveDocumentApi.value, owner = props.studio
+  return api ? (options?: import('../compute/client.ts').ComputeClientOptions) => api.createComputeClient(options)
+    : owner ? (options?: import('../compute/client.ts').ComputeClientOptions) => owner.createComputeClient(options) : undefined
+})
 const inheritedWorkbenchTheme = inject(WorkbenchThemeKey, undefined)
 const workbenchThemeService = computed(() => props.studio?.workbenchTheme ?? liveDocumentApi.value?.workbenchTheme)
 provide(WorkbenchThemeKey, computed(() => workbenchThemeService.value?.currentTheme.value ?? inheritedWorkbenchTheme?.value))
@@ -339,7 +344,9 @@ const searchInputComposing = ref(false)
 const searchFeedback = shallowRef<Pick<DocumentSearchReplaceResult, 'success' | 'failure'>>()
 const searchActionError = ref('')
 const searchBusy = ref(false), searchProgress = ref<number>(), searchStatus = ref('')
-const documentSearchCompute = new DocumentTextSearchComputeService()
+const documentSearchCompute = new DocumentTextSearchComputeService(() => liveDocumentApi.value?.createAuxiliaryWorker('documentSearch')
+  ?? props.studio?.createAuxiliaryWorker('documentSearch', model.value.id)
+  ?? new Worker(new URL('../features/document/compute/document-text-search.worker.ts', import.meta.url), { type: 'module', name: 'office-document-search' }))
 let searchEpoch = 0, searchAbort: AbortController | undefined, searchSchedule: ReturnType<typeof setTimeout> | undefined
 const searchScopeSelection = shallowRef<DocumentSelection>()
 const searchSelectionHost = shallowRef<DocumentAuxiliaryBlockHost>()
@@ -4493,7 +4500,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
         </div>
       </template>
     </Dropdown>
-    <DocumentSignatureFormDialog v-if="signatureReplacement" v-model:open="modalOpen" :disabled="!pictureReplacementState.available"
+    <DocumentSignatureFormDialog v-if="signatureReplacement" v-model:open="modalOpen" :disabled="!pictureReplacementState.available" :compute-client-factory="documentComputeClientFactory"
       :library="signatureLibrary" :user-id="liveDocumentApi?.getCurrentUserId() ?? permissionUserId"
       :can-clear="!selectedContentControl?.showingPlaceholder" :fonts="documentFontList.families" :error="modalError"
       :is-current="() => !!pictureReplacementRequest && pictureRequestCurrent(pictureReplacementRequest)" :apply="replaceSelectedPicture" :after-close="onInsertModalClosed" />
@@ -4531,7 +4538,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
           :permission-context="{ documentId: mailMergePreview.id, userId: permissionContext.userId, readOnly: true }" />
       </div>
     </Modal>
-    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
+    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
     <DocumentShapePanels :editor="shapeEditor" />
     <DocumentImagePanel :open="imagePanelOpen" :mode="imagePanelMode" :image="imagePanelImage" :editor-key="imagePanelKey" :busy="imagePanelBusy" :error="imagePanelError" :read-only="imagePanelReadOnly"
       @update:open="value => { if (!value) closeImageEditor() }" @apply="applyImageEditor" @source="chooseImageEditor" @closed="closedImageEditor" @composing="value => imagePanelComposing = value" />

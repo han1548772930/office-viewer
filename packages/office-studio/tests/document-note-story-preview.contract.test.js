@@ -31,25 +31,30 @@ function fixture(kind = 'endnote', options = {}) {
     ...(kind === 'footnote' ? { columnCount: 1 } : {}) })
   return value
 }
-function sequence(value, widths) {
+function sequence(value, widths, columns = 1) {
   const base = new DocumentSectionFlow(value).page
   return local => {
     const width = widths[Math.min(local, widths.length - 1)], dy = local * 180
     return { ...base, index: local, y: base.y + dy, width: width + 40, pageNumber: local + 1, sectionPageIndex: local,
-      content: { ...base.content, y: base.content.y + dy, width }, columnCount: 1, columnGap: 0 }
+      content: { ...base.content, y: base.content.y + dy, width }, columnCount: columns, columnGap: columns > 1 ? 20 : 0 }
   }
 }
 function setup(kind = 'endnote', settings = {}) {
-  const value = fixture(kind, settings), frame = sequence(value, settings.widths ?? [80]), committed = [], predicted = []
+  const value = fixture(kind, settings), frame = sequence(value, settings.widths ?? [settings.columns ? 180 : 80], settings.columns ? 2 : 1), committed = [], predicted = []
   const options = { pageFrame: local => { assert.equal(local, committed.length); committed.push(local); return frame(local) },
     previewPageFrame: local => { predicted.push(local); return settings.knownThrough === undefined || local <= settings.knownThrough ? frame(local) : undefined } }
   const flow = new DocumentSectionFlow(value, options), note = createDocumentFlowResult(flow), decorations = createDocumentFlowResult(flow)
   const layout = new DocumentNoteDecorationLayout(value, measurer)
   const append = (target, output, key) => kind === 'footnote' ? appendFootnoteStoryDecoration(layout, target, output, key, 'note')
     : layout.append(target, output, kind, key, 'first', 'note')
-  const pagination = new DocumentNoteStoryPagination([note], (target, key) => append(target, decorations, key))
+  const pagination = new DocumentNoteStoryPagination([note], (target, key) => append(target, decorations, key), settings.columns === true)
   options.beforePageOverflow = target => pagination.beforePageOverflow(target)
   options.onPageStart = target => pagination.onPageStart(target)
+  if (settings.columns) {
+    options.beforeColumnOverflow = target => pagination.beforePageOverflow(target)
+    options.onColumnStart = target => pagination.onPageStart(target)
+  }
+  options.checkpoint = () => pagination.checkpoint(decorations)
   options.previewNextFrame = (target, request) => pagination.previewNextFrame(target, request,
     (branch, key) => append(branch, createDocumentFlowResult(branch), key))
   return { value, flow, note, decorations, pagination, committed, predicted }
@@ -165,5 +170,66 @@ test('an auxiliary predictor cannot bypass additional external page hooks it doe
   flow.beginAuxiliarySegment({ onPageStart: () => {}, previewNextFrame: () => { predictions++; return undefined } })
   const before = structuredClone(flow.pages)
   assert.equal(flow.nextParagraphFrame(), undefined); assert.equal(external, 0); assert.equal(predictions, 0); assert.deepEqual(flow.pages, before)
+  flow.nextColumn(); assert.equal(external, 1)
+})
+
+for (const oversized of [false, true]) test(`footnote column transition predicts the actual notice and separator destination (oversized=${oversized})`, () => {
+  const state = setup('footnote', { columns: true, notice: oversized ? 'N'.repeat(48) : 'N', continuation: oversized ? 'C'.repeat(48) : 'C' })
+  appendDocumentBlocks([paragraph('progress', 'P')], state.flow, state.note, measurer)
+  const next = assertUnchanged(state, () => state.flow.nextParagraphFrame())
+  assert.ok(next)
+  if (oversized) assert.ok(next.page.index > 0)
+  else { assert.equal(next.page.index, 0); assert.equal(next.column.index, 1) }
+  state.flow.nextColumn(); while (state.flow.remainingContentHeight <= 1e-6) state.flow.nextColumn()
+  assert.deepEqual(comparable(next), comparable(state.flow.currentParagraphFrame()))
+  assert.ok(state.decorations.noteDecorations.every(fragment => fragment.width === 80))
+  assert.equal(source(state.note), 'P')
+  for (const [kind, text] of [['continuationNotice', oversized ? 'N'.repeat(48) : 'N'], ['continuationSeparator', oversized ? 'C'.repeat(48) : 'C']]) {
+    assert.equal(state.decorations.noteDecorations.filter(fragment => fragment.kind === kind).map(source).join(''), text)
+  }
+})
+
+test('note progress in an earlier column cannot manufacture decorations after a decoration-only column', () => {
+  const state = setup('footnote', { columns: true, notice: 'N', continuation: 'C' })
+  appendDocumentBlocks([paragraph('progress', 'P')], state.flow, state.note, measurer)
+  state.flow.nextColumn()
+  const published = structuredClone(state.decorations.noteDecorations)
+  const next = assertUnchanged(state, () => state.flow.nextParagraphFrame({ afterContent: false }))
+  state.flow.nextColumn()
+  assert.deepEqual(comparable(next), comparable(state.flow.currentParagraphFrame()))
+  assert.deepEqual(state.decorations.noteDecorations, published)
+})
+
+test('managed column rollback removes continuation publication and replays the same source destination once', () => {
+  const state = setup('footnote', { columns: true, notice: 'N', continuation: 'C' })
+  appendDocumentBlocks([paragraph('progress', 'P')], state.flow, state.note, measurer)
+  const checkpoint = state.flow.checkpoint({ allPages: true }), original = comparable(state.flow.currentParagraphFrame())
+  assert.ok(checkpoint)
+  state.flow.nextColumn()
+  const first = comparable(state.flow.currentParagraphFrame()), decorations = structuredClone(state.decorations.noteDecorations)
+  checkpoint.restore()
+  assert.deepEqual(comparable(state.flow.currentParagraphFrame()), original)
+  assert.equal(state.decorations.noteDecorations.length, 0); assert.equal(state.pagination.noticePages.size, 0)
+  state.flow.nextColumn()
+  assert.deepEqual(comparable(state.flow.currentParagraphFrame()), first)
+  assert.deepEqual(state.decorations.noteDecorations, decorations)
+})
+
+test('a new note anchored in a later body column receives an initial separator without continuing the completed source', () => {
+  const state = setup('footnote', { columns: true, notice: 'N', continuation: 'C' })
+  appendDocumentBlocks([paragraph('complete-note', 'P')], state.flow, state.note, measurer)
+  state.pagination.advanceToNextNote(state.flow, () => state.flow.nextColumn())
+  assert.equal(state.flow.page.index, 0); assert.equal(state.flow.column.index, 1)
+  assert.deepEqual(state.decorations.noteDecorations.map(fragment => fragment.kind), ['separator'])
+  assert.equal(state.decorations.noteDecorations[0].x, state.flow.column.x)
+  assert.equal(source(state.decorations.noteDecorations[0]), 'S')
+  assert.equal(state.pagination.noticePages.size, 0)
+})
+
+test('unknown external column effects cannot be bypassed by a geometric destination or managed checkpoint', () => {
+  const value = fixture(), frame = sequence(value, [180], 2); let external = 0
+  const flow = new DocumentSectionFlow(value, { pageFrame: frame, previewPageFrame: frame, onColumnStart: () => { external++ } })
+  assert.equal(flow.nextParagraphFrame(), undefined); assert.equal(flow.checkpoint(), undefined)
+  assert.equal(external, 0)
   flow.nextColumn(); assert.equal(external, 1)
 })

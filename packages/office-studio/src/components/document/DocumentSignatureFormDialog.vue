@@ -10,6 +10,7 @@ import type { DocumentSignatureLibraryStore } from '../../features/document/stor
 import { removeDocumentSignatureImageBackground } from '../../platform/dom/document-signature-image'
 
 const props = defineProps<{ open: boolean; disabled?: boolean; canClear?: boolean; error?: string
+  computeClientFactory?: Parameters<typeof removeDocumentSignatureImageBackground>[2]['computeClientFactory']
   fonts?: Array<string | { value: string; label?: string }>; isCurrent(): boolean
   library: DocumentSignatureLibraryStore; userId: string
   apply(image: DocumentImage | undefined): boolean; afterClose(): void }>()
@@ -109,7 +110,7 @@ async function changeBackground(enabled: boolean) {
   const current = () => !active.signal.aborted && version === generation && props.open && props.isCurrent() && original === uploadedAsset.value
   let decoded: HTMLImageElement | undefined
   try {
-    const value = await removeDocumentSignatureImageBackground(source, original, { signal: active.signal, isCurrent: current })
+    const value = await removeDocumentSignatureImageBackground(source, original, { computeClientFactory: props.computeClientFactory, signal: active.signal, isCurrent: current })
     const image = decoded = new Image(); image.src = value.src; await image.decode()
     if (!current()) return
     if (preview && preview !== source) preview.src = ''

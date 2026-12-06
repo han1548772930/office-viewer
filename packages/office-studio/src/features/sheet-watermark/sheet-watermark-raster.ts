@@ -4,7 +4,7 @@ import { prepareSheetWatermarkImage, type SheetWatermarkPreparationOptions } fro
 import { decodeSheetImageSource } from '../sheet-images/sheet-image-io.ts'
 import { paintSheetWatermarkImage } from './sheet-watermark-image-paint.ts'
 import { assertSheetWatermarkRichTextLayout, layoutSheetWatermarkRichTextCooperatively, sheetWatermarkRichTextBounds, type SheetWatermarkRichTextLayout } from './sheet-watermark-rich-text-layout.ts'
-import { DocumentTextPreparation } from '../document/layout/document-text-preparation.ts'
+import { DocumentTextPreparation, type DocumentTextWorkerFactories } from '../document/layout/document-text-preparation.ts'
 import { createTextMeasurer } from '../document/layout/document-text-layout.ts'
 import { renderSheetShapeRasterSteps, type SheetShapeRaster, type SheetShapeRasterOptions } from '../sheet-shapes/sheet-shape-renderer.ts'
 import { paintSheetWatermarkRichTextSteps } from './sheet-watermark-rich-text-paint'
@@ -16,6 +16,7 @@ export const SHEET_WATERMARK_RASTER_MAX_PIXELS = 16_777_216
 export const SHEET_WATERMARK_RASTER_MAX_DRAWS = 4096
 export const SHEET_WATERMARK_OFFICE_MAX_PNG_BYTES = 8 * 1024 * 1024
 export interface SheetWatermarkRasterOptions {
+  computeClientFactory?: DocumentTextWorkerFactories['computeClientFactory']
   image?: CanvasImageSource; user?: SheetWatermarkUser; pixelRatio?: number; maxPixels?: number; maxDraws?: number
   createCanvas?: () => HTMLCanvasElement
   richTextLayout?: SheetWatermarkRichTextLayout
@@ -122,7 +123,7 @@ function* sheetWatermarkRasterSteps(raw: SheetWatermarkModel, options: SheetWate
   const rich = model.type === 'text' ? model.config.text?.richText : undefined
   const frame = { left: rich ? -rich.width / 2 : bounds.left, top: rich ? -rich.height / 2 : bounds.top, width: contentWidth, height: contentHeight }
   let contentRaster: SheetShapeRaster | undefined, painted = 0
-  function* drawContent(context: CanvasRenderingContext2D, workingBytes: number, prepared: SheetShapeRasterOptions = {}): Generator<DrawingMLRasterStep, void, void> {
+  function* drawContent(context: CanvasRenderingContext2D, workingBytes: number, prepared: SheetShapeRasterOptions = { computeClientFactory: options.computeClientFactory }): Generator<DrawingMLRasterStep, void, void> {
     if (rich) {
       painted += yield* paintSheetWatermarkRichTextSteps(context, rich, options.richTextLayout!,
         budget(options.maxDraws, SHEET_WATERMARK_RASTER_MAX_DRAWS) - painted, { ...prepared, imageSource: options.imageSource, createCanvas: options.createCanvas,
@@ -141,7 +142,7 @@ function* sheetWatermarkRasterSteps(raw: SheetWatermarkModel, options: SheetWate
       geometry: { width: contentWidth, height: contentHeight, matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } },
       shapeData: { version: 1, fill: config.shape?.fill ?? { kind: 'none' }, stroke: config.shape?.stroke ?? { width: 0, fill: { kind: 'none' } },
         ...(config.shape?.effects ? { effects: config.shape.effects } : {}) } },
-    { dpr: Math.max(.25, ratio), maxWorkingBytes: workingBytes, createCanvas: options.createCanvas, imageSource: options.imageSource, signal: options.signal,
+    { computeClientFactory: options.computeClientFactory, dpr: Math.max(.25, ratio), maxWorkingBytes: workingBytes, createCanvas: options.createCanvas, imageSource: options.imageSource, signal: options.signal,
       paintFills: sheetWatermarkPaintFills(model),
       hostOffset: { x: 0, y: 0 }, effectRotation: config.rotate, clipContentToShape: model.type === 'image',
       contentBounds: { left: bounds.left - frame.left, top: bounds.top - frame.top, right: bounds.right - frame.left, bottom: bounds.bottom - frame.top },
@@ -205,7 +206,7 @@ export function paintSheetWatermarkViewport(canvas: HTMLCanvasElement, tile: She
   } else context.drawImage(tile.canvas, tile.offsetX, tile.offsetY, tile.width, tile.height)
 }
 
-export interface SheetWatermarkOfficeOptions extends SheetWatermarkPreparationOptions { userName?: string; user?: SheetWatermarkUser; maxWorkingBytes?: number }
+export interface SheetWatermarkOfficeOptions extends SheetWatermarkPreparationOptions, DocumentTextWorkerFactories { userName?: string; user?: SheetWatermarkUser; maxWorkingBytes?: number }
 function userFor(options: SheetWatermarkOfficeOptions): SheetWatermarkUser {
   const name = options.userName ?? 'local-user'
   return normalizeSheetWatermarkUser({ name, uid: name, ...normalizeSheetWatermarkUser(options.user ?? {}) })
@@ -286,14 +287,14 @@ async function prepareRaster(raw: SheetWatermarkModel, options: SheetWatermarkOf
     const rich = watermark.type === 'text' ? watermark.config.text?.richText : undefined
     let richTextLayout: SheetWatermarkRichTextLayout | undefined
     if (rich) {
-      const preparation = new DocumentTextPreparation(undefined, textCacheBytes), base = createTextMeasurer(document, true)
+      const preparation = new DocumentTextPreparation(undefined, textCacheBytes, options), base = createTextMeasurer(document, true)
       try {
         richTextLayout = await preparation.layout((measurer, scheduling) => layoutSheetWatermarkRichTextCooperatively(rich, measurer, scheduling), base,
           { documentId: 'watermark-text', modelRevision: 0, signal: options.signal, isCurrent: () => options.current?.() !== false })
       } finally { preparation.dispose(); base.dispose?.() }
     }
     current()
-    tile = await createSheetWatermarkRasterTileAsync(watermark, { image, user, maxPixels, richTextLayout, maxWorkingBytes: canvasWorkingBytes, signal: options.signal,
+    tile = await createSheetWatermarkRasterTileAsync(watermark, { computeClientFactory: options.computeClientFactory, image, user, maxPixels, richTextLayout, maxWorkingBytes: canvasWorkingBytes, signal: options.signal,
       imageSource: resource => paintImages.get(resource.source) })
     current()
     transferred = true
@@ -329,7 +330,7 @@ export class SheetWatermarkRenderCache {
   private viewportKey = ''; private generation = 0; private disposed = false; private error = ''; private viewportError = false
   private changed: () => void;
   private failed: (message: string) => void;
-  constructor(changed: () => void, failed: (message: string) => void = () => {}) {
+  constructor(changed: () => void, failed: (message: string) => void = () => {}, private readonly workers: DocumentTextWorkerFactories = {}) {
     this.changed = changed; this.failed = failed;
     }
   get version(): number { return this.generation }
@@ -340,7 +341,7 @@ export class SheetWatermarkRenderCache {
     this.signature = signature; this.controller?.abort(); this.release(); this.error = ''; this.generation++; this.changed()
     if (!model) return
     const controller = this.controller = new AbortController(), current = () => !this.disposed && this.controller === controller && !controller.signal.aborted
-    void prepareRaster(model, { signal: controller.signal, current, user }).then(prepared => {
+    void prepareRaster(model, { ...this.workers, signal: controller.signal, current, user }).then(prepared => {
       if (!current()) { prepared.tile.canvas.width = prepared.tile.canvas.height = 1; return }
       this.tile = prepared.tile; this.viewportKey = ''; this.generation++; this.changed()
     }).catch((reason: unknown) => { if (current()) { this.error = reason instanceof Error ? reason.message : '水印显示失败。'; this.failed(this.error); this.changed() } })

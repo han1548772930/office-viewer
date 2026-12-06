@@ -45,6 +45,24 @@ function prepared(chart) {
   return { source: chart.data, data: projectChartRecords(chart.data, documentChartRenderInput(chart)), statistics: {}, prepared: true }
 }
 
+test('a chart preparation uses its supplied compute owner and retains the document cancellation identity', async () => {
+  const { chart, model } = fixture(), inputs = [], revisions = [], failure = new Error('factory task cancelled')
+  let disposed = 0
+  const client = { setDocumentRevision: (...args) => { revisions.push(args) },
+    submit: (_task, context) => { inputs.push(context); return { promise: Promise.reject(failure) } }, dispose: () => { disposed++ } }
+  const options = [], computer = new DocumentChartSettingsComputer(64 * 1024 * 1024, config => { options.push(config); return client })
+  const controller = new AbortController()
+  // Force the actual large-data projection path without changing chart meaning.
+  chart.data.records = Array.from({ length: 100_001 }, (_, index) => [`Region ${index}`, index])
+  try {
+    await assert.rejects(computer.prepare(chart, controller.signal, () => {}, model.id), error => error === failure)
+    assert.equal(options.length, 1); assert.equal(options[0].maxPendingTasks, 2)
+    assert.deepEqual(revisions, [[model.id, 1]])
+    assert.equal(inputs[0].documentId, model.id); assert.equal(inputs[0].signal, controller.signal)
+  } finally { computer.dispose() }
+  assert.equal(disposed, 1)
+})
+
 test('Docs chart normalization retains a detached theme name and rejects invalid author values', () => {
   const { chart } = fixture(), normalized = normalizeDocumentCharts([chart])[0]
   assert.equal(normalized.theme, 'night'); assert.notEqual(normalized, chart)

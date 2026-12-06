@@ -1,3 +1,4 @@
+import { OfficeChatSession } from './office-chat-session.ts'
 import { OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
 import type { DocumentModel, WorkbookModel } from '../../domain/model'
@@ -7,6 +8,7 @@ import { IndexedDbSyncJournal, type SyncJournal } from './sync-journal'
 import { SyncUnitSession, type SyncConnectionState } from './sync-unit-session'
 import { OfficeServerError, syncIdentity, syncRecord, type OfficeServerGrant, type OfficeServerPolicy, type SyncRecord, type SyncValue, type SyncSnapshot } from './office-server-protocol'
 import { canonicalSyncContent, synchronizedModelInput } from './sync-content-model'
+import { withConfirmedSyncPublication } from './sync-confirmed-publication.ts'
 import { applySyncMutations, mergeSyncHistory } from './sync-mutations'
 import { useOfficeServerStore } from './office-server-store'
 import { OfficePresenceSession } from './office-presence-session'
@@ -71,6 +73,7 @@ export class OfficeServerPlugin implements Disposable {
   private readonly journal: SyncJournal
   private readonly ownsJournal: boolean
   private readonly units = new Map<string, UnitBinding>()
+  private readonly chats = new Map<string, OfficeChatSession>()
   private readonly sessionOwners = new Set<SyncUnitSession>()
   private readonly linkedHistory = {
     prepare: (ids: readonly string[], label: string) => SyncUnitSession.prepareLinked(ids.map(id => {
@@ -198,7 +201,7 @@ export class OfficeServerPlugin implements Disposable {
         // reauthenticate and recheck current permissions before any submission.
         policy = { protocolVersion: 1, unitId, generation: 0, grants: [], canManage: false,
           ownerUserId: this.studio.currentUserId,
-          capabilities: { view: true, edit: true, copy: true, comment: false, export: false, print: false, manage: false, restore: false } }
+          capabilities: { view: true, edit: true, copy: true, comment: false, chat: false, export: false, print: false, manage: false, restore: false } }
       }
       assertCurrent()
       if (!policy.capabilities.view) throw new OfficeServerError('PERMISSION_DENIED', '没有查看该文档的权限。', 403)
@@ -206,6 +209,7 @@ export class OfficeServerPlugin implements Disposable {
       let authorizationValid = true
       const rejectView = () => {
         authorizationValid = false
+        this.closeChat(unitId)
         if (session && this.units.get(unitId)?.session === session) this.state.blockedViews[unitId] = true
         this.closeEmbeddings(unitId)
         this.studio.notifyContentReadPermissionChanged(unitId)
@@ -217,6 +221,7 @@ export class OfficeServerPlugin implements Disposable {
         if (latest.generation < policy.generation) return
         policy = latest
         authorizationValid = latest.capabilities.view
+        if (!authorizationValid || !latest.capabilities.chat) this.closeChat(unitId)
         if (!authorizationValid) this.closeEmbeddings(unitId)
         const binding = this.units.get(unitId)
         if (binding) binding.policy = latest
@@ -241,7 +246,8 @@ export class OfficeServerPlugin implements Disposable {
         host: { read: () => this.studio.getSynchronizedContent(unitId), assertCurrent,
           publish: candidate => {
             assertCurrent(); publishing = true
-            try { this.studio.applySynchronizedContent(candidate, { modelRevision: this.modelRevision(unitId), historyGeneration: generation }) }
+            try { withConfirmedSyncPublication(this.studio, candidate, () => this.studio.applySynchronizedContent(candidate,
+              { modelRevision: this.modelRevision(unitId), historyGeneration: generation })) }
             finally { publishing = false }
           },
           markSaved: () => { this.studio.editor.markSaved({ kind, ...this.studio.editor.history.captureSavepoint(unitId) }) },
@@ -253,6 +259,7 @@ export class OfficeServerPlugin implements Disposable {
         },
         onEvents: (events, resyncRequired) => {
           const records = events.map(serverEvent)
+          if (resyncRequired || records.some(event => event?.type === 'chat')) void this.chats.get(unitId)?.refresh().catch(() => {})
           if (resyncRequired || records.some(event => event?.type === 'presence' || event?.type === 'permissions' || event?.type === 'revision')) this.units.get(unitId)?.presence.refresh()
           const changed = records.flatMap(event => event?.type === 'embedding' && typeof event.embeddingId === 'string' ? [event.embeddingId] : [])
           if (resyncRequired || changed.length) this.state.markEmbeddingsChanged(unitId, changed, resyncRequired)
@@ -614,6 +621,29 @@ export class OfficeServerPlugin implements Disposable {
     this.state.versions[unitId] = merged.versions; this.state.historyHasMore[unitId] = merged.hasMore
     this.state.jobs[unitId] = jobs; this.state.comments[unitId] = comments
   }
+  /** Chat is scoped to this connection and never enters content undo history. */
+  chat(unitId: string): OfficeChatSession {
+    this.current()
+    const binding = this.units.get(unitId), userId = this.studio.currentUserId
+    const current = () => {
+      this.current()
+      if (!binding || this.units.get(unitId) !== binding || this.studio.currentUserId !== userId)
+        throw new OfficeServerError('CHAT_CLOSED', '聊天的文档连接或用户已改变。')
+      if (!binding.policy.capabilities.view || !binding.policy.capabilities.chat)
+        throw new OfficeServerError('PERMISSION_DENIED', '当前用户没有聊天权限。', 403)
+      if (this.state.blockedViews[unitId]) throw new OfficeServerError('PERMISSION_DENIED', '聊天所属文档的查看权限已失效。', 403)
+    }
+    current()
+    let chat = this.chats.get(unitId)
+    if (!chat) {
+      chat = new OfficeChatSession(this.client, unitId, userId, current, state => { this.state.chat[unitId] = state })
+      this.chats.set(unitId, chat)
+    }
+    return chat
+  }
+  private closeChat(unitId: string): void {
+    this.chats.get(unitId)?.dispose(); this.chats.delete(unitId); delete this.state.chat[unitId]
+  }
   async loadMoreHistory(unitId: string): Promise<void> {
     this.current()
     const pending = this.historyLoads.get(unitId)
@@ -676,7 +706,7 @@ export class OfficeServerPlugin implements Disposable {
   }
   disconnect(unitId: string): void {
     const binding = this.units.get(unitId); if (!binding) return
-    this.closeEmbeddings(unitId)
+    this.closeEmbeddings(unitId); this.closeChat(unitId)
     this.units.delete(unitId); binding.session.dispose(); binding.release(); this.bound.delete(unitId); this.state.clear(unitId)
     const presence = binding.presence.close()
     this.retiringPresence.add(presence)

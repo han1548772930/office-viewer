@@ -119,6 +119,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_checkbox_cells() { throw new Error('Unused checkbox fixture entry') },
     create_validation_list_query() { throw new Error('Unused list-query fixture entry') },
     create_mail_merge_query() { throw new Error('Unused mail-merge query fixture entry') },
+    create_document_grammar() { throw new Error('Unused document-grammar fixture entry') },
     create_formula_numeric() { throw new Error('Unused formula-numeric fixture entry') },
     create_linear_program() { throw new Error('Unused linear program fixture entry') },
     create_goal_seek() { throw new Error('Unused goal-seek fixture entry') },
@@ -137,7 +138,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_validation_list_query: _query, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  for (const binding of ['create_mail_merge_query', 'create_office_password', 'create_linear_program', 'create_goal_seek', 'create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
+  for (const binding of ['create_document_grammar', 'create_mail_merge_query', 'create_office_password', 'create_linear_program', 'create_goal_seek', 'create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
     'create_drawingml_effects', 'create_document_bidi', 'create_document_shaping']) {
     const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
     await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')

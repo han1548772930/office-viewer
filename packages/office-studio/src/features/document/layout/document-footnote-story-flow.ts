@@ -13,6 +13,7 @@ import { createDocumentFlowResult, documentNoteBodyDisplay, documentNoteContentF
 import type { DocumentFootnoteLayoutResult } from './document-footnote-layout'
 import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutPage } from './document-layout-types'
 import { DocumentLayoutReplayJournal } from './document-layout-replay-journal'
+import { publishDocumentFootnoteStoryColumns } from './document-footnote-column-publication'
 
 export interface FootnoteStoryFrame { physical: LayoutPage; frame: DocumentFlowPageFrame; minimumBody: number }
 export interface FootnoteStoryPublication {
@@ -27,9 +28,7 @@ interface FootnoteStoryStream extends FootnoteStoryPublication {
 
 export function appendFootnoteStoryDecoration(decorations: DocumentNoteDecorationLayout, flow: DocumentSectionFlow,
   result: DocumentLayout, key: DocumentNoteDecorationKind, sourceNoteId: string) {
-  flow.beginAuxiliarySegment({})
-  try { return decorations.append(flow, result, 'footnote', key, flow.page.sectionId, sourceNoteId) }
-  finally { flow.endAuxiliarySegment() }
+  return decorations.append(flow, result, 'footnote', key, flow.page.sectionId, sourceNoteId)
 }
 
 /** Oversized separator/notice stories consume the actual shared block flow; no measured tail is discarded. */
@@ -58,13 +57,14 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
       const options: DocumentSectionFlowOptions = { pageFrame: local => provider.read(local), previewPageFrame: local => provider.preview(local), paragraphSpacingHost: 'auxiliary',
         previewPageFrameSequence: () => { const sequence = provider.previewSequence(); return local => sequence(local)?.frame },
         beforePageOverflow: target => pagination?.beforePageOverflow(target), onPageStart: target => pagination?.onPageStart(target),
+        beforeColumnOverflow: target => pagination?.beforePageOverflow(target), onColumnStart: target => pagination?.onPageStart(target),
         previewNextFrame: (target, request) => pagination?.previewNextFrame(target, request, (branch, key) =>
           appendFootnoteStoryDecoration(decorations, branch, createDocumentFlowResult(branch), key, sourceNote.id)),
       }
       const flow = new DocumentSectionFlow(scoped, options)
       const decorationResults = createDocumentFlowResult(flow)
       pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) =>
-        appendFootnoteStoryDecoration(decorations, target, decorationResults, key, sourceNote.id))
+        appendFootnoteStoryDecoration(decorations, target, decorationResults, key, sourceNote.id), true)
       options.checkpoint = () => pagination?.checkpoint(decorationResults)
       const content: LayoutAuxiliaryContent[] = [], journal = new DocumentLayoutReplayJournal(flow, [decorationResults], () => {
         const source = sourceNote.id
@@ -72,13 +72,13 @@ export function layoutDocumentPaginatedFootnotes(model: DocumentModel, bodyFlow:
       })
       current = { flow, frames: provider.frames, first: label, rawNotes, content, decorations: decorationResults, pagination, sourceNote, journal }
       streams.push(current)
-      journal.append(() => pagination!.appendInitialSeparator(flow))
+      journal.append(() => { advanceToDocumentFootnoteReference(flow, reference); pagination!.appendInitialSeparator(flow) })
     }
     const scoped = documentModelForBlockHost(model, { kind: 'note', noteKind: 'footnote', noteId: label.reference.note.id })
     const stream = current
     stream.journal.append(() => {
-      advanceToDocumentFootnoteReference(stream.flow, reference)
       stream.sourceNote.id = label.reference.note.id
+      stream.pagination.advanceToNextNote(stream.flow, () => advanceToDocumentFootnoteReference(stream.flow, reference))
       const note = createDocumentFlowResult(stream.flow)
       // Register before append so a notice sees this source's real progress.
       stream.rawNotes.push(note)
@@ -104,6 +104,8 @@ export function publishDocumentFootnoteStoryPages(stream: FootnoteStoryPublicati
     const prepared = stream.frames.get(pageIndex)!, page = prepared.physical
     const content = stream.content.filter(content => content.page === pageIndex), decorationFragments = decorationContent.filter(content => content.page === pageIndex)
     const local = stream.flow.pages.find(page => page.index === pageIndex)!
+    if (publishDocumentFootnoteStoryColumns(page, local, content, decorationFragments, prepared.minimumBody,
+      stream.first, labels, result, output)) continue
     const used = Math.max(0, ...local.sections.map(section => section.y + section.usedHeight - prepared.frame.content.y))
     const reservation = Math.max(0, Math.min(page.content.height - prepared.minimumBody, used))
     output.reservations.set(pageIndex, reservation)

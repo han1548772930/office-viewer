@@ -21,7 +21,7 @@ export interface SyncChangesetPage {
 }
 export interface SyncVersion { revision: number; timestamp: number; userId?: string | null; label?: string | null }
 export interface SyncVersionPage { protocolVersion: 1; unitId: string; revision: number; versions: SyncVersion[]; hasMore: boolean }
-export const OFFICE_SERVER_ACTIONS = ['view', 'edit', 'copy', 'comment', 'export', 'print', 'manage', 'restore'] as const
+export const OFFICE_SERVER_ACTIONS = ['view', 'edit', 'copy', 'comment', 'chat', 'export', 'print', 'manage', 'restore'] as const
 export type OfficeServerAction = typeof OFFICE_SERVER_ACTIONS[number]
 export type OfficeServerPermissionScope = { kind: 'unit' } | { kind: 'path'; path: SyncPath } | { kind: 'sheet'; sheetId: string }
   | { kind: 'entity'; id: string } | { kind: 'range'; sheetId: string; startRow: number; endRow: number; startColumn: number; endColumn: number }
@@ -205,6 +205,7 @@ export function decodeOfficeServerPolicy(value: unknown): OfficeServerPolicy {
   })
   const rawCapabilities = value.capabilities; syncRecord(rawCapabilities, '权限能力')
   const capabilities = Object.fromEntries(OFFICE_SERVER_ACTIONS.map(action => {
+    if (action === 'chat' && rawCapabilities.chat === undefined) return [action, false]
     if (typeof rawCapabilities[action] !== 'boolean') throw new OfficeServerError('PROTOCOL_INVALID', '权限能力缺少动作。')
     return [action, rawCapabilities[action]]
   })) as Record<OfficeServerAction, boolean>

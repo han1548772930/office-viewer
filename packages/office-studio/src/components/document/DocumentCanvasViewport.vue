@@ -4,6 +4,7 @@ import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted,
 import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import type { OfficeStudio } from '../../api/office-studio'
+import type { ComputeClientOptions } from '../../compute/client'
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 import { readOfficeEmbeddedDocBlock } from '../../features/collaboration/office-server-embedding'
@@ -102,7 +103,7 @@ import {documentShapeCanvasHandles} from '../../features/document/controllers/do
 import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasHandleAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapeGestureGeometry,
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
 import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
-import { DocumentTextPreparation, type DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
+import { DocumentTextPreparation, type DocumentPreparationProgress, type DocumentTextWorkerFactories } from '../../features/document/layout/document-text-preparation'
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
 import { documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
@@ -316,15 +317,25 @@ const composing = ref(false)
 const bodyBridgeVersion = ref(0)
 const focused = ref(false)
 const caretVisible = ref(true)
+const documentWorkerFactories = computed<DocumentTextWorkerFactories | undefined>(() => {
+  const studio = props.studio, unitId = props.model.id
+  return studio ? { computeClientFactory: (options?: ComputeClientOptions) => studio.createComputeClient(options),
+    mathWorkerFactory: () => studio.createAuxiliaryWorker('documentMath', unitId),
+    paginationWorkerFactory: () => studio.createAuxiliaryWorker('documentPagination', unitId) } : undefined
+})
+const chartComputeFactory = computed(() => documentWorkerFactories.value?.computeClientFactory)
 const viewport = ref<DocumentViewport>({ width: 1, height: 1, scrollLeft: 0, scrollTop: 0, zoom: props.zoom })
 const watermarkCanvas = useDocumentWatermarkCanvas({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
   model: () => props.watermark, user: () => props.watermarkUser ?? {}, size: () => viewport.value })
 const authorWatermarkCanvas = useDocumentAuthorWatermark({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  workers: () => documentWorkerFactories.value,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value,
   user: () => props.watermarkUser ?? {}, permission: () => props.permissionContext })
 const shapeRaster = useDocumentShapeRaster({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  computeFactory: () => chartComputeFactory.value,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext })
 const chartRender = useDocumentChartRender({ owner: () => props.watermarkOwner ?? props.model.id ?? props.model,
+  computeFactory: () => chartComputeFactory.value,
   model: () => props.model, layout: () => layout.value, viewport: () => viewport.value, permission: () => props.permissionContext,
   chartThemes: () => props.chartThemes ?? props.studio?.chartThemes, renderTheme: () => documentChartTheme.value })
 const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowRef<DrawingAffineGeometry>()
@@ -441,10 +452,7 @@ let pendingScrollRestore: { version: number; source: DocumentModel; selection: s
 let pendingContentControlFocus: DocumentContentControlFocusToken | undefined
 let measurer = createTextMeasurer()
 let layoutGeneration = 0
-const textPreparation = new DocumentTextPreparation(undefined, undefined, {
-  ...(props.studio ? { mathWorkerFactory: () => props.studio!.createAuxiliaryWorker('documentMath', props.model.id),
-    paginationWorkerFactory: () => props.studio!.createAuxiliaryWorker('documentPagination', props.model.id) } : {}),
-})
+let textPreparation = new DocumentTextPreparation(undefined, undefined, documentWorkerFactories.value)
 let layoutController: AbortController | undefined
 let layoutSource: DocumentModel | undefined
 let resourceDocumentId: string | undefined
@@ -902,6 +910,11 @@ watch(() => props.model.id, () => {
   codeScrollOffsets.value = {}
   clearContentControlHover()
 })
+watch(documentWorkerFactories, workers => {
+  layoutController?.abort(); textPreparation.dispose()
+  textPreparation = new DocumentTextPreparation(undefined, undefined, workers)
+  if (!disposed && active) relayout()
+}, { flush: 'sync' })
 watch(interactionTheme, requestDraw)
 watch(() => props.activeContentControlId, () => {
   if (composing.value && !bodyCompositionCurrent()) cancelBodyComposition(false)

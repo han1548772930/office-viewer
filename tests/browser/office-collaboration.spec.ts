@@ -114,10 +114,36 @@ test('two authenticated browser clients rebase offline cells through a row inser
       const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
       await plugin.replacePermissions(unit, plugin.policy(unit)!.generation, [{
         grantId: 'edit-and-comment', userId: 'fixture-collaborator', scope: { kind: 'unit' },
-        actions: ['view', 'edit', 'comment'], deny: false,
+        actions: ['view', 'edit', 'comment', 'chat'], deny: false,
       }])
     })
     await openBrowserClient(collaborator, serviceURL, collaboratorToken, 'fixture-collaborator', unit)
+    // Chat has its own durable stream. Unicode segmentation and event delivery
+    // must not create content revisions or entries in either editor's undo stack.
+    await owner.evaluate(async () => {
+      const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      await plugin.chat(unit).refresh()
+    })
+    const chatText = '共享消息🙂\n'.repeat(420)
+    const chatResult = await collaborator.evaluate(async text => {
+      const { api, studio, plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      await plugin.chat(unit).refresh()
+      const revision = plugin.session(unit)!.state.serverRevision
+      const undo = studio.editor.history.units[unit]?.undo.length ?? 0
+      await api.sendChatMessage(unit, text)
+      return { revision, afterRevision: plugin.session(unit)!.state.serverRevision,
+        undo, afterUndo: studio.editor.history.units[unit]?.undo.length ?? 0,
+        chunks: plugin.state.chat[unit]!.messages.map(message => message.text) }
+    }, chatText)
+    expect(chatResult.afterRevision).toBe(chatResult.revision)
+    expect(chatResult.afterUndo).toBe(chatResult.undo)
+    expect(chatResult.chunks.length).toBeGreaterThan(1)
+    expect(chatResult.chunks.join('')).toBe(chatText)
+    expect(chatResult.chunks.every(text => text.length <= 2048)).toBe(true)
+    await expect.poll(() => owner.evaluate(() => {
+      const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      return plugin.state.chat[unit]?.messages.map(message => message.text).join('')
+    }), { timeout: 15_000 }).toBe(chatText)
     const copyError = await collaborator.evaluate(() => {
       const { studio, unit } = (window as TestWindow).officeCollaborationClient!
       try {
@@ -206,6 +232,13 @@ test('two authenticated browser clients rebase offline cells through a row inser
       return errors
     })
     expect(deniedErrors).toEqual(['PERMISSION_DENIED', 'PERMISSION_DENIED'])
+    const revokedChat = await collaborator.evaluate(async () => {
+      const { api, plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      let rejected = false
+      try { await api.sendChatMessage(unit, 'revoked message') } catch { rejected = true }
+      return { cleared: plugin.state.chat[unit] === undefined, rejected }
+    })
+    expect(revokedChat).toEqual({ cleared: true, rejected: true })
     await expect.poll(() => owner.evaluate(() => {
       const { api, unit } = (window as TestWindow).officeCollaborationClient!
       const sheet = api.getWorkbook(unit)!.getActiveSheet()!, thread = sheet.getCellThread(10, 5)
@@ -234,6 +267,11 @@ test('two authenticated browser clients rebase offline cells through a row inser
     await start()
     const reconnected = await ownerContext.newPage()
     await openBrowserClient(reconnected, serviceURL, ownerToken, 'fixture-owner', unit)
+    const restoredChat = await reconnected.evaluate(async () => {
+      const { plugin, unit } = (window as TestWindow).officeCollaborationClient!
+      return (await plugin.client.chat(unit)).messages.map(message => message.text).join('')
+    })
+    expect(restoredChat).toBe(chatText)
     await expect.poll(() => compareCells(reconnected)).toEqual(['online owner', 'offline contributor'])
     const restoredComment = await reconnected.evaluate(async () => {
       const { plugin, unit } = (window as TestWindow).officeCollaborationClient!

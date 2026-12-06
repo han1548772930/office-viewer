@@ -4,6 +4,7 @@ import type { OfficeStudio } from '../../api/office-studio'
 import type { SyncConnectionState } from './sync-unit-session'
 import type { OfficeServerComment, OfficeServerJob, OfficeServerPolicy, SyncVersion } from './office-server-protocol'
 import type { OfficePresenceMember } from './office-presence-value'
+import type { OfficeChatState } from './office-chat-session.ts'
 
 export const useOfficeServerStore = defineStore('office-server-connections', () => {
   const connections = shallowReactive<Record<string, SyncConnectionState>>({})
@@ -14,6 +15,7 @@ export const useOfficeServerStore = defineStore('office-server-connections', () 
   const historyHasMore = shallowReactive<Record<string, boolean>>({})
   const historyLoading = shallowReactive<Record<string, boolean>>({})
   const comments = shallowReactive<Record<string, OfficeServerComment[]>>({})
+  const chat = shallowReactive<Record<string, OfficeChatState>>({})
   const presence = shallowReactive<Record<string, OfficePresenceMember[]>>({})
   const embeddingChanges = shallowReactive<Record<string, { reset: number; revisions: ReadonlyMap<string, number> }>>({})
   function setState(value: SyncConnectionState): void { connections[value.unitId] = value }
@@ -27,8 +29,8 @@ export const useOfficeServerStore = defineStore('office-server-connections', () 
     for (const id of changed) revisions.set(id, (revisions.get(id) ?? 0) + 1)
     embeddingChanges[unitId] = { reset: (previous?.reset ?? 0) + (reset ? 1 : 0), revisions }
   }
-  function clear(unitId: string): void { delete connections[unitId]; delete policies[unitId]; delete blockedViews[unitId]; delete jobs[unitId]; delete versions[unitId]; delete comments[unitId]; delete presence[unitId]; delete embeddingChanges[unitId]; delete historyHasMore[unitId]; delete historyLoading[unitId] }
-  return { connections, policies, blockedViews, jobs, versions, comments, presence, embeddingChanges, historyHasMore, historyLoading, setState, setPolicy, markEmbeddingsChanged, clear }
+  function clear(unitId: string): void { delete connections[unitId]; delete policies[unitId]; delete blockedViews[unitId]; delete jobs[unitId]; delete versions[unitId]; delete comments[unitId]; delete chat[unitId]; delete presence[unitId]; delete embeddingChanges[unitId]; delete historyHasMore[unitId]; delete historyLoading[unitId] }
+  return { connections, policies, blockedViews, jobs, versions, comments, chat, presence, embeddingChanges, historyHasMore, historyLoading, setState, setPolicy, markEmbeddingsChanged, clear }
 })
 
 const noMembers: readonly OfficePresenceMember[] = []

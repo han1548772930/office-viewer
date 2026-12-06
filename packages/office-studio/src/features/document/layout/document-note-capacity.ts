@@ -1,5 +1,6 @@
 import type { DocumentNoteLabel } from '../notes/document-note-numbering'
-import { sameDocumentFootnoteBoundarySet, type DocumentFootnoteBoundaries } from './document-note-footprint'
+import { sameDocumentFootnoteBoundarySet, type DocumentFootnoteBoundaries, type DocumentFootnoteColumnReservations, type DocumentFootnoteColumnDecorationStates } from './document-note-footprint'
+import { sameDocumentNoteFrameSet, type DocumentNoteFrameFootprint } from './document-note-geometry'
 
 export interface DocumentNoteCapacityState {
   references: ReadonlyMap<string, number>
@@ -10,6 +11,10 @@ export interface DocumentNoteCapacityState {
   /** Source-note occupancy beyond the reference page; absent for legacy callers. */
   notePages?: ReadonlyMap<string, readonly number[]>
   sharedFootnoteBoundaries?: DocumentFootnoteBoundaries
+  referenceFrames?: ReadonlyMap<string, string>
+  noteFrames?: DocumentNoteFrameFootprint
+  columnReservations?: DocumentFootnoteColumnReservations
+  columnDecorations?: DocumentFootnoteColumnDecorationStates
 }
 export interface DocumentNoteCapacityBacktrack { runId: string; page: number; noteKey: string }
 
@@ -24,6 +29,17 @@ function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCap
   const changed = new Set<number>()
   for (const page of new Set([...left.reservations.keys(), ...right.reservations.keys()]))
     if (Math.abs((left.reservations.get(page) ?? 0) - (right.reservations.get(page) ?? 0)) > 1e-6) changed.add(page)
+  for (const page of new Set([...(left.columnReservations?.keys() ?? []), ...(right.columnReservations?.keys() ?? [])])) {
+    const a = left.columnReservations?.get(page), b = right.columnReservations?.get(page)
+    if (a?.sectionId !== b?.sectionId || a?.heights.length !== b?.heights.length
+      || a?.heights.some((height, index) => Math.abs(height - b!.heights[index]!) > 1e-6)) changed.add(page)
+  }
+  for (const page of new Set([...(left.columnDecorations?.keys() ?? []), ...(right.columnDecorations?.keys() ?? [])])) {
+    const a = left.columnDecorations?.get(page), b = right.columnDecorations?.get(page)
+    if (a?.size !== b?.size || a && [...a].some(([index, value]) => {
+      const other = b?.get(index); return value.separator !== other?.separator || value.notice !== other?.notice
+    })) changed.add(page)
+  }
   for (const [a, b] of [[left.footnoteNotices, right.footnoteNotices], [left.endnoteNotices, right.endnoteNotices]] as const)
     for (const page of new Set([...a, ...b])) if (a.has(page) !== b.has(page)) changed.add(page)
   for (const page of new Set([...left.separators.keys(), ...right.separators.keys()]))
@@ -33,6 +49,19 @@ function pressureBetween(left: DocumentNoteCapacityState, right: DocumentNoteCap
   for (const key of new Set([...left.references.keys(), ...right.references.keys()])) {
     const a = left.references.get(key), b = right.references.get(key)
     if (a !== b) { if (a !== undefined) changed.add(a); if (b !== undefined) changed.add(b) }
+  }
+  for (const key of new Set([...(left.referenceFrames?.keys() ?? []), ...(right.referenceFrames?.keys() ?? [])])) {
+    if (left.referenceFrames?.get(key) === right.referenceFrames?.get(key)) continue
+    const a = left.references.get(key), b = right.references.get(key)
+    if (a !== undefined) changed.add(a)
+    if (b !== undefined) changed.add(b)
+    notes.add(key)
+  }
+  for (const key of new Set([...(left.noteFrames?.keys() ?? []), ...(right.noteFrames?.keys() ?? [])])) {
+    const a = left.noteFrames?.get(key), b = right.noteFrames?.get(key)
+    if (sameDocumentNoteFrameSet(a, b)) continue
+    for (const frame of [...(a ?? []), ...(b ?? [])]) changed.add(frame.page)
+    notes.add(key)
   }
   for (const key of new Set([...(left.notePages?.keys() ?? []), ...(right.notePages?.keys() ?? [])])) {
     const a = new Set(left.notePages?.get(key)), b = new Set(right.notePages?.get(key))
@@ -49,6 +78,9 @@ const snapshot = (state: DocumentNoteCapacityState): DocumentNoteCapacityState =
   reservations: new Map(state.reservations), footnoteNotices: new Set(state.footnoteNotices),
   endnoteNotices: new Set(state.endnoteNotices), separators: new Map(state.separators),
   notePages: new Map([...(state.notePages ?? [])].map(([key, pages]) => [key, [...pages]])),
+  referenceFrames: new Map(state.referenceFrames), noteFrames: new Map([...(state.noteFrames ?? [])].map(([key, frames]) => [key, frames.map(frame => ({ ...frame }))])),
+  columnReservations: new Map([...(state.columnReservations ?? [])].map(([page, value]) => [page, { sectionId: value.sectionId, heights: [...value.heights] }])),
+  columnDecorations: new Map([...(state.columnDecorations ?? [])].map(([page, columns]) => [page, new Map([...columns].map(([index, value]) => [index, { ...value }]))])),
   sharedFootnoteBoundaries: new Map([...(state.sharedFootnoteBoundaries ?? [])].map(([page, ids]) => [page, new Set(ids)])) })
 
 /** Detect actual repeated joint states, then retreat one reachable body
@@ -73,6 +105,9 @@ export class DocumentNoteCapacityBacktracking {
       [...state.footnoteNotices].sort((a, b) => a - b), [...state.endnoteNotices].sort((a, b) => a - b), entries(state.separators),
       entries<string, readonly number[]>(state.notePages ?? new Map()).map(([key, pages]) => [key, [...new Set(pages)].sort((a, b) => a - b)]),
       entries<number, ReadonlySet<string>>(state.sharedFootnoteBoundaries ?? new Map()).map(([page, ids]) => [page, [...ids].sort()]),
+      entries(state.referenceFrames ?? new Map()), entries(state.noteFrames ?? new Map()),
+      entries(state.columnReservations ?? new Map()).map(([page, value]) => [page, value.sectionId, value.heights.map(number)]),
+      entries(state.columnDecorations ?? new Map()).map(([page, columns]) => [page, entries(columns)]),
       entries(labels).map(([key, label]) => [key, label.label, label.number, label.page, label.recognized])])
     const previous = this.seen.get(signature)
     const saved = snapshot(state), longCycle = this.observeLongCycle(signature, saved), pressure = new Set<number>(), affectedNotes = new Set<string>()

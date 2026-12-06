@@ -1,0 +1,13 @@
+﻿ONLYOFFICE chat behavior reference and local adaptation
+
+Reference: ONLYOFFICE/web-apps commit f79972a400c3a696490094961772d1f86fac1b82
+apps/common/main/lib/controller/Chat.js (receive/reset, authenticated identity, 2048 UTF-16 chunk sending)
+apps/common/main/lib/view/Chat.js (plain text, Enter/Shift+Enter, user display)
+Copyright (C) Ascensio System SIA. Original license retained in LICENSE.txt.
+
+Adaptation 2026-12-06: independent Rust/ntex/SQLite unit chat with current View/Chat
+ACL, atomic durable request IDs, bounded paging, Unicode scalar boundaries,
+and event-driven resynchronization. Vue/antdv-next renders escaped plain text.
+The existing command bus, Facade, service identity and instance lifecycle are reused.
+No Backbone, private coauthoring protocol, SDK engine, or GUI asset is included.
+Chat messages stay outside Office content revisions and undo. Tests are deferred.

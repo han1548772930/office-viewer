@@ -380,7 +380,8 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut original);
         mutations::validate(&original, unit, self.config().max_json_bytes)?;
-        let managing_signatures = crate::signature_permissions::transition(&original_base, &original)?;
+        let managing_signatures =
+            crate::signature_permissions::transition(&original_base, &original)?;
         if managing_signatures {
             permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
         }
@@ -426,7 +427,9 @@ impl Store {
             && (original_base.get("nativeSignature") != latest.model.get("nativeSignature")
                 || !crate::signature_permissions::author_equivalent(&original_base, &latest.model)?)
         {
-            return Err(ApiError::conflict("Office signatures must be prepared against the current author content and signature set."));
+            return Err(ApiError::conflict(
+                "Office signatures must be prepared against the current author content and signature set.",
+            ));
         }
         let remote = changes(connection, unit, request.base_server_revision, 1001)?;
         if remote.len() > 1000 {
@@ -560,7 +563,23 @@ impl Store {
         permissions::authorize(&transaction, unit, user, Action::Edit, &Targets::whole())?;
         let latest = snapshot(&transaction, unit, None)?;
         let source = snapshot(&transaction, unit, Some(request.source_revision))?;
+        let requested_base = snapshot(&transaction, unit, Some(request.base_server_revision))?;
         crate::model_permissions::authorize(&source.model, user, &Action::View, &Targets::whole())?;
+        // ONLYOFFICE History.js routes requestRestore separately from author
+        // edits. Restore the persisted source pair, never a caller-supplied model.
+        // Recheck Manage even for a duplicate request after permissions change.
+        if crate::signature_permissions::restore_requires_manage(&latest.model, &source.model)?
+            || crate::signature_permissions::restore_requires_manage(
+                &requested_base.model,
+                &source.model,
+            )?
+            || crate::model_permissions::security_state(&latest.model)?
+                != crate::model_permissions::security_state(&source.model)?
+            || crate::model_permissions::security_state(&requested_base.model)?
+                != crate::model_permissions::security_state(&source.model)?
+        {
+            permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
+        }
         if let Some(old) = prior(
             &transaction,
             unit,
@@ -577,9 +596,6 @@ impl Store {
             ));
         }
         let next = source.model;
-        if crate::signature_permissions::transition(&latest.model, &next)? {
-            permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
-        }
         if crate::model_permissions::security_state(&latest.model)?
             != crate::model_permissions::security_state(&next)?
         {
@@ -737,6 +753,7 @@ fn permission_policy(connection: &Connection, unit: &str, user: &str) -> Result<
         ("edit", Action::Edit),
         ("copy", Action::Copy),
         ("comment", Action::Comment),
+        ("chat", Action::Chat),
         ("export", Action::Export),
         ("print", Action::Print),
         ("manage", Action::Manage),

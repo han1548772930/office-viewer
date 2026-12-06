@@ -1,11 +1,12 @@
 import { computed, onActivated, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
-import { OfficeComputeClient } from '../../compute/client.ts'
+import { OfficeComputeClient, type ComputeClientOptions } from '../../compute/client.ts'
 import { ComputeError } from '../../compute/errors.ts'
 import { conditionalFormatReadsScope, type ConditionalFormatScopeReader } from '../../features/conditional-formatting/conditional-formatting.ts'
 import { prepareConditionalFormatStatistics, type ConditionalFormatStatistics } from '../../features/conditional-formatting/conditional-format-statistics.ts'
 
 interface Context {
+  computeFactory?(): ((options?: ComputeClientOptions) => OfficeComputeClient) | undefined
   sheet(): ExcelSheetView
   documentId(): string
   modelRevision(): number
@@ -29,6 +30,8 @@ export function useSheetConditionalStatistics(context: Context) {
   function sync() {
     clear()
     if (!active.value || disposed) return
+    const factory = context.computeFactory?.()
+    if (factory !== clientFactory) { client?.dispose(); client = undefined; clientFactory = factory }
     const sheet = context.sheet(), cells = sheet.cells, rules = sheet.conditionalFormats,
       documentId = context.documentId(), revision = context.modelRevision(), user = context.userId(),
       history = context.historyGeneration(), permission = context.permissionGeneration(), token = generation,
@@ -48,7 +51,8 @@ export function useSheetConditionalStatistics(context: Context) {
       try {
         const result = await prepareConditionalFormatStatistics(sheet, {
           documentId, modelRevision: revision, signal: task.signal, assertCurrent,
-          canViewCell: context.canViewCell, compute: () => client ??= new OfficeComputeClient({ memoryBudgetBytes: 64 * 1024 * 1024 }),
+          canViewCell: context.canViewCell, compute: () => client ??= factory?.({ memoryBudgetBytes: 64 * 1024 * 1024 })
+            ?? new OfficeComputeClient({ memoryBudgetBytes: 64 * 1024 * 1024 }),
         })
         assertCurrent(); prepared.value = result
       } catch (reason) {
@@ -71,7 +75,8 @@ export function useSheetConditionalStatistics(context: Context) {
     if (token !== generation || owner !== currentOwner) throw new ComputeError('COMPUTE_STALE_RESULT', '条件格式准备已被新的来源替代。')
     assertReady()
   }
-  watch([context.sheet, () => context.sheet().cells, () => context.sheet().conditionalFormats, context.documentId,
+  let clientFactory: ReturnType<NonNullable<Context['computeFactory']>>
+  watch([() => context.computeFactory?.(), context.sheet, () => context.sheet().cells, () => context.sheet().conditionalFormats, context.documentId,
     context.modelRevision, context.historyGeneration, context.permissionGeneration, context.userId, active], sync, { flush: 'sync' })
   onMounted(() => { active.value = true })
   onActivated(() => { active.value = true })

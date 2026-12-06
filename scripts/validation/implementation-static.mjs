@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import ts from 'typescript'
+const { parse: parseSfc } = createRequire(new URL('../../packages/office-studio/package.json', import.meta.url))('vue/compiler-sfc')
 
 // Read-only syntax/reference checks for the implementation phase. No type
 // checking, tests, emitted code, dev server, WASM or frontend build is run.
@@ -14,12 +16,18 @@ function visit(location) {
       if (['node_modules', 'dist', 'target', 'test-results'].includes(entry.name)) continue
       visit(path.join(location, entry.name))
     }
-  } else if (/\.[cm]?[jt]sx?$/u.test(location)) files.push(location)
+  } else if (/\.(?:[cm]?[jt]sx?|vue)$/u.test(location)) files.push(location)
 }
 for (const root of roots) visit(root)
 let failures = 0, references = 0
 for (const file of files) {
-  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+  let content = fs.readFileSync(file, 'utf8')
+  if (file.endsWith('.vue')) {
+    const parsed = parseSfc(content, { filename: file })
+    for (const issue of parsed.errors) { console.error(`${file} ${String(issue)}`); failures++ }
+    content = [parsed.descriptor.script?.content, parsed.descriptor.scriptSetup?.content].filter(Boolean).join('\n')
+  }
+  const source = ts.createSourceFile(file.endsWith('.vue') ? file + '.ts' : file, content, ts.ScriptTarget.Latest, true)
   for (const issue of source.parseDiagnostics) {
     const { line, character } = source.getLineAndCharacterOfPosition(issue.start ?? 0)
     console.error(`${file}:${line + 1}:${character + 1} ${ts.flattenDiagnosticMessageText(issue.messageText, '\n')}`)

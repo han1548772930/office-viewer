@@ -135,6 +135,8 @@ const MAX_SHEET_COLUMNS = 16_384
 
 interface SparklineCanvasProps {
   formulaWorkerFactory?: () => import('../../compute/client.ts').ComputeWorkerPort
+  computeClientFactory?: (options?: import('../../compute/client.ts').ComputeClientOptions) => import('../../compute/client.ts').OfficeComputeClient
+  textWorkerFactories?: import('../../features/document/layout/document-text-preparation').DocumentTextWorkerFactories
   sparklineWorkbookContext?: SparklineWorkbookContext
   sparklineSamplesService?: SparklineSamplesService
   sparklineAssertCurrent?: () => void
@@ -237,6 +239,7 @@ const sparklineRenderContext = computed<SparklineRenderContext>(() => ({ ...spar
   suppressUnprepared: true, suppressUnpreparedHeavy: true, canReadSource: canReadSparklineSource,
 }))
 const watermarkCanvas = useSheetWatermarkCanvas({
+  workers: () => props.textWorkerFactories,
   model: () => props.watermark === undefined ? props.sheet.watermark : props.watermark,
   user: () => ({ name: props.currentUserId ?? 'local-user', uid: props.currentUserId ?? 'local-user', ...props.watermarkUser }),
   size: () => viewport.value,
@@ -373,6 +376,7 @@ const cellPaintOptions = computed<Parameters<typeof createSpreadsheetCellPaint>[
   }
 })
 const conditionalStatistics = useSheetConditionalStatistics({
+  computeFactory: () => props.computeClientFactory,
   sheet: () => props.sheet, documentId: () => props.workbookId ?? props.sheet.id,
   modelRevision: () => props.workbookRevision ?? 0, historyGeneration: () => props.workbookHistoryGeneration,
   permissionGeneration: () => props.sparklinePermissionGeneration, userId: () => props.currentUserId ?? 'local-user',
@@ -886,6 +890,7 @@ const smartArtCanvas = useSheetSmartArtCanvas({ unitId: () => props.workbookId, 
 })
 watch(smartArtCanvas.parent, value => { smartArtChildMode.value = !!value }, { flush: 'sync' })
 const shapeCanvas = useSheetShapeCanvas({ shapes: () => props.sheet.shapes ?? [], scene: () => props.drawingScene,
+  computeFactory: () => props.computeClientFactory,
   preview: () => drawingCanvas.previewGeometry.value, contentPreview: id => smartArtCanvas.contentPreview(id) ?? shapeHandles.preview(id), visible: drawingVisible, render: queueRender,
   oleFiles: () => props.oleFiles ?? {} })
 const imageCanvas = useSheetImageCanvas({

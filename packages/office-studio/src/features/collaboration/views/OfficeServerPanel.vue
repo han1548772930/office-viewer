@@ -11,6 +11,7 @@ import type { OfficePresenceMember } from '../office-presence-value'
 import OfficeServerPermissions from './OfficeServerPermissions.vue'
 import OfficeServerEmbeddings from './OfficeServerEmbeddings.vue'
 import OfficeServerThreads from './OfficeServerThreads.vue'
+import OfficeServerChat from './OfficeServerChat.vue'
 
 const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string; requestedUnitId?: string; requestedUnitType?: 1 | 2 }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; connection: [plugin: OfficeServerPlugin | undefined] }>()
@@ -238,6 +239,10 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <OfficeServerPermissions :key="unitId" :policy="policy" :sheets="permissionSheets" :replace="replacePermissions" />
       </template>
       <template v-if="plugin && policy?.capabilities.view && state.error?.status !== 401 && state.error?.status !== 403">
+        <template v-if="policy.capabilities.chat">
+          <Divider>聊天</Divider>
+          <OfficeServerChat :key="unitId + ':chat'" :plugin="plugin" :unit-id="unitId" :locale="studio.regionalSettings.locale.value" />
+        </template>
         <Divider title-placement="start">嵌入文档</Divider>
         <OfficeServerEmbeddings :key="unitId" :plugin="plugin" :unit-id="unitId" :enabled="open"
           :can-edit="policy.capabilities.edit" :can-copy="policy.capabilities.copy" :generation="embeddingGeneration"

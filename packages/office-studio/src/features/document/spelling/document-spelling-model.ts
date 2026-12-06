@@ -4,7 +4,7 @@ import { documentBlockHostId, sameDocumentBlockHost, type DocumentAuxiliaryBlock
 import { blockAtPoint, documentBlockAncestry, sameTarget, textTargets, type DocumentPoint, type DocumentSelection, type TextTarget } from '../model/document-model'
 import { documentModelForBlockHost, documentTextBlockHosts } from '../services/document-block-host'
 import { canonicalDocumentSpellingLanguage, documentProofingForParagraph, spellingLanguageOfWord, type DocumentProofingLanguage } from './document-proofing-language'
-import { validDocumentGrammarReplacement } from './document-grammar-protocol'
+import { validDocumentGrammarReplacement, type DocumentGrammarExclusions } from './document-grammar-protocol'
 
 export interface DocumentSpellingOptions { enabled: boolean; grammarEnabled?: boolean; ignoreUppercase: boolean; ignoreDigits: boolean; defaultLanguage: string }
 export const DEFAULT_DOCUMENT_SPELLING_OPTIONS: Readonly<DocumentSpellingOptions> = Object.freeze({
@@ -103,7 +103,8 @@ export function documentSpellingSelection(word: DocumentSpellingMatch): Document
   return { anchor: { ...word.target, offset: word.start }, focus: { ...word.target, offset: word.end } }
 }
 export function documentSpellingWordAt<T extends DocumentSpellingWord>(words: readonly T[], point: DocumentPoint, host?: DocumentAuxiliaryBlockHost): T | undefined {
-  return words.find(word => sameDocumentBlockHost(word.host, host) && sameTarget(word.target, point) && word.start <= point.offset && word.end > point.offset)
+  return words.find(word => sameDocumentBlockHost(word.host, host) && sameTarget(word.target, point) && word.start <= point.offset
+    && (word.end > point.offset || (word as Partial<DocumentSpellingIssue>).kind === 'grammar' && word.start === word.end && word.start === point.offset))
 }
 export function documentSpellingScope(model: DocumentModel, host?: DocumentAuxiliaryBlockHost): DocumentModel {
   return host ? documentModelForBlockHost(model, host) : model
@@ -131,13 +132,30 @@ export class DocumentSpellingIgnores {
   private revision = -1
   private readonly once = new Set<string>()
   private readonly all = new Set<string>()
-  useRevision(revision: number): void { if (revision !== this.revision) { this.revision = revision; this.once.clear() } }
+  private readonly grammarOnce = new Map<string, DocumentSpellingIssue>()
+  useRevision(revision: number): void { if (revision !== this.revision) { this.revision = revision; this.once.clear(); this.grammarOnce.clear() } }
   add(word: DocumentSpellingWord, all: boolean): void {
     if (all) this.all.add(documentSpellingDictionaryKey(word))
-    else this.once.add(documentSpellingOccurrenceKey(word))
+    else {
+      const key = documentSpellingOccurrenceKey(word)
+      this.once.add(key)
+      if ((word as DocumentSpellingIssue).kind === 'grammar') this.grammarOnce.set(key, word as DocumentSpellingIssue)
+    }
   }
   has(word: DocumentSpellingWord): boolean {
     return this.all.has(documentSpellingDictionaryKey(word)) || this.once.has(documentSpellingOccurrenceKey(word))
+  }
+  grammarExclusions(segment: DocumentSpellingMatch & { language: string }): DocumentGrammarExclusions {
+    const rules: string[] = [], ranges: Array<{ start: number; end: number; ruleId: string }> = []
+    for (const key of this.all) {
+      const value: unknown = JSON.parse(key)
+      if (Array.isArray(value) && value[0] === 'grammar' && value[1] === segment.language && typeof value[2] === 'string') rules.push(value[2])
+    }
+    for (const issue of this.grammarOnce.values()) if (sameDocumentBlockHost(issue.host, segment.host) && sameTarget(issue.target, segment.target)
+      && issue.language === segment.language && issue.start >= segment.start && issue.end <= segment.end && issue.ruleId) {
+      ranges.push({ start: issue.start - segment.start, end: issue.end - segment.start, ruleId: issue.ruleId })
+    }
+    return { rules, ranges }
   }
 }
 

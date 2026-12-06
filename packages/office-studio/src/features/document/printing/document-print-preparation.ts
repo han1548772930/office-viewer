@@ -57,7 +57,7 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
       maxWorkingBytes: options.maxWorkingBytes ?? 256 * 1024 * 1024, onProgress: (done, total) => options.onProgress?.('fonts', done, total) })
     await yieldDocumentPrint(options)
     const layout = await prepareDocumentTextLayout(model, createTextMeasurer(host, true), { documentId: model.id ?? 'docs-print', modelRevision: 0,
-      mathWorkerFactory: options.mathWorkerFactory, paginationWorkerFactory: options.paginationWorkerFactory,
+      computeClientFactory: options.computeClientFactory, mathWorkerFactory: options.mathWorkerFactory, paginationWorkerFactory: options.paginationWorkerFactory,
       signal: options.signal, deadline, isCurrent: options.isCurrent, fonts }), pages = selectDocumentPrintPages(layout, settings)
     options.onProgress?.('layout', layout.pages.length, layout.pages.length)
     const context = requested.permission ?? { documentId: model.id ?? '', userId: 'local-user' }
@@ -65,11 +65,11 @@ export async function prepareDocumentPrint(input: DocumentModel, requested: Docu
     const maximum = options.maxWorkingBytes ?? 256 * 1024 * 1024
     const selectedIds = new Set(pages.flatMap(page => documentWatermarkRulesForPage(model, page, undefined, layout.pages).map(rule => rule.id)))
     const selectedAuthor = model.watermark ? { version: 1 as const, rules: model.watermark.rules.filter(rule => selectedIds.has(rule.id)) } : undefined
-    author = await prepareDocumentWatermarkRaster({ ...model, watermark: selectedAuthor }, { signal: options.signal, deadline, isCurrent: options.isCurrent,
+    author = await prepareDocumentWatermarkRaster({ ...model, watermark: selectedAuthor }, { ...options, signal: options.signal, deadline, isCurrent: options.isCurrent,
       maxWorkingBytes: maximum, user: requested.user })
     residentBytes += author.residentBytes
     if (requested.instanceWatermark) {
-      const prepared = await prepareSheetWatermarkRasterTile(requested.instanceWatermark, { signal: options.signal, current: options.isCurrent,
+      const prepared = await prepareSheetWatermarkRasterTile(requested.instanceWatermark, { ...options, signal: options.signal, current: options.isCurrent,
         maxWorkingBytes: maximum - residentBytes, user: requested.user })
       instanceTile = prepared.tile; residentBytes += prepared.tile.canvas.width * prepared.tile.canvas.height * 4
     }

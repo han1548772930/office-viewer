@@ -9,6 +9,16 @@ export interface DocumentGrammarDiagnostic {
 }
 export interface DocumentGrammarResult { engine: 'harper-core/3.0.0'; issues: readonly DocumentGrammarDiagnostic[]; truncated: boolean }
 export interface DocumentGrammarSnapshot { unitId: string; revision: number }
+export interface DocumentGrammarExclusions { rules: readonly string[]; ranges: readonly { start: number; end: number; ruleId: string }[] }
+export const EMPTY_DOCUMENT_GRAMMAR_EXCLUSIONS: DocumentGrammarExclusions = Object.freeze({ rules: Object.freeze([]), ranges: Object.freeze([]) })
+
+export function validDocumentGrammarExclusions(value: unknown, length: number): value is DocumentGrammarExclusions {
+  if (!isWasmRecord(value) || !Array.isArray(value.rules) || !Array.isArray(value.ranges) || value.rules.length > 2000 || value.ranges.length > 2000) return false
+  const rule = (id: unknown) => typeof id === 'string' && !!id && id.length < 256
+  return value.rules.every(rule) && value.ranges.every(range => isWasmRecord(range) && rule(range.ruleId)
+    && Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end) && (range.start as number) >= 0
+    && (range.end as number) >= (range.start as number) && (range.end as number) <= length)
+}
 
 export function documentGrammarLanguageAvailable(language: string): boolean { return DOCUMENT_GRAMMAR_LANGUAGES.includes(language) }
 export function validDocumentGrammarReplacement(value: unknown): value is string {

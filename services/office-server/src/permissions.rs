@@ -15,6 +15,7 @@ pub enum Action {
     Edit,
     Copy,
     Comment,
+    Chat,
     Export,
     Print,
     Manage,
@@ -208,6 +209,7 @@ pub fn authorize(
     action: Action,
     targets: &Targets,
 ) -> Result<()> {
+    crate::store::external_access::authorize(connection, unit, user, &action)?;
     let (owner, model): (String, String) = connection
         .query_row(
             "SELECT owner_id,model FROM units WHERE unit_id=?",

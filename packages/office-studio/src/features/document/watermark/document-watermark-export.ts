@@ -39,7 +39,7 @@ export async function prepareDocumentWatermarkExport(model: DocumentModel, optio
   for (const rule of author.rules) {
     assertDocumentWatermarkPreparation(options)
     if (sourceBytes >= options.maxWorkingBytes) throw new DocumentWatermarkPreparationError('WASM_MEMORY_LIMIT', '文档水印来源和派生媒体超过 Office 准备内存预算。')
-    const prepared = await prepareSheetWatermarkOfficeTile(rule.watermark, { signal: options.signal, user: options.user,
+    const prepared = await prepareSheetWatermarkOfficeTile(rule.watermark, { ...options, signal: options.signal, user: options.user,
       current: () => { assertDocumentWatermarkPreparation(options); return true }, maxWorkingBytes: options.maxWorkingBytes - sourceBytes })
     assertDocumentWatermarkPreparation(options)
     rule.watermark = prepared.watermark
@@ -68,7 +68,7 @@ export async function prepareDocumentWatermarkRaster(model: DocumentModel, optio
   try {
     for (const rule of author?.rules ?? []) {
       assertDocumentWatermarkPreparation(options)
-      const prepared = await prepareSheetWatermarkRasterTile(rule.watermark, { signal: options.signal, user: options.user,
+      const prepared = await prepareSheetWatermarkRasterTile(rule.watermark, { ...options, signal: options.signal, user: options.user,
         current: () => { assertDocumentWatermarkPreparation(options); return !disposed }, maxWorkingBytes: options.maxWorkingBytes - residentBytes })
       tiles.set(rule.id, prepared.tile); rule.watermark = prepared.watermark
       residentBytes += prepared.tile.canvas.width * prepared.tile.canvas.height * 4

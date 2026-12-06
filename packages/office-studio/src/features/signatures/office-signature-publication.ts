@@ -16,6 +16,7 @@ interface MutationPlan {
 }
 const prepared = new WeakMap<OfficeSignatureMutation, MutationPlan>()
 const permits = new WeakMap<OfficeStudio, Set<Model>>()
+const restores = new WeakSet<Model>()
 /** @internal Issued only after the command checks the real package/model pair. */
 export function prepareOfficeSignatureMutation(plan: MutationPlan): OfficeSignatureMutation {
   const token: OfficeSignatureMutation = Object.freeze({ signatureMutation: true })
@@ -35,11 +36,20 @@ export function withOfficeSignaturePublication<T>(studio: OfficeStudio, candidat
   const allowed = permits.get(studio) ?? new Set<Model>(); permits.set(studio, allowed); allowed.add(candidate)
   try { return publish() } finally { allowed.delete(candidate); if (!allowed.size) permits.delete(studio) }
 }
+/** An authenticated server snapshot restores its complete author/source pair.
+ * Scope remains synchronous and bound to this candidate; unrelated reentrant
+ * commands still encounter the ordinary content lock. */
+export function withOfficeSignatureRestorePublication<T>(studio: OfficeStudio, candidate: Model, publish: () => T): T {
+  restores.add(candidate)
+  try { return withOfficeSignaturePublication(studio, candidate, publish) }
+  finally { restores.delete(candidate) }
+}
 export function assertOfficeSignatureContentWrite(studio: OfficeStudio, unitId: string, candidate?: Model): void {
   const current = studio.getWorkbookModel(unitId) ?? studio.getDocumentModel(unitId)
   if (!current) return
   const signed = hasOfficeSignatures(current), nextSigned = candidate && hasOfficeSignatures(candidate)
   if (!signed && !nextSigned) return
+  if (candidate && restores.has(candidate) && permits.get(studio)?.has(candidate)) return
   if (candidate && officeSignatureContentEquivalent(current, candidate)) {
     if (JSON.stringify(current.nativeSignature) === JSON.stringify(candidate.nativeSignature) || permits.get(studio)?.has(candidate)) return
   }
@@ -48,6 +58,7 @@ export function assertOfficeSignatureContentWrite(studio: OfficeStudio, unitId: 
 /** Unsigned package bytes can remain available for an exact unedited save.
  * Author editing invalidates that cached source; history retains its old copy. */
 export function discardChangedUnsignedSignatureSource(current: Model | undefined, candidate: Model): void {
+  if (restores.has(candidate)) return
   if (!current || !current.nativeSignature || hasOfficeSignatures(current) || !candidate.nativeSignature) return
   if (!officeSignatureContentEquivalent(current, candidate)) delete candidate.nativeSignature
 }

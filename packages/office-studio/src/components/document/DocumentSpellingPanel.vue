@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import DocumentSpellingDictionary from './DocumentSpellingDictionary.vue'
 import type { DocumentSpellingPersonalEntry } from '../../features/document/spelling/document-spelling-personal-dictionary'
 import { BUNDLED_DOCUMENT_SPELLING_LANGUAGES } from '../../features/document/spelling/document-spelling-dictionaries'
+import { DOCUMENT_GRAMMAR_LANGUAGES } from '../../features/document/spelling/document-grammar-protocol'
 import { validDocumentProofingReplacement, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../../features/document/spelling/document-spelling-model'
 import type { DocumentSpellingState } from '../../features/document/spelling/document-spelling-session'
 
@@ -16,7 +17,7 @@ const { token } = theme.useToken()
 const replacement = ref(''), dictionaryOpen = ref(false)
 watch(() => props.open, visible => { if (!visible) dictionaryOpen.value = false })
 const current = computed(() => props.state.issues.findIndex(item => item.id === props.issue?.id))
-const languages = computed(() => Array.from(new Set([...BUNDLED_DOCUMENT_SPELLING_LANGUAGES, ...props.state.availableLanguages, props.state.options.defaultLanguage, ...props.state.missingLanguages]))
+const languages = computed(() => Array.from(new Set([...BUNDLED_DOCUMENT_SPELLING_LANGUAGES, ...DOCUMENT_GRAMMAR_LANGUAGES, ...props.state.availableLanguages, props.state.options.defaultLanguage, ...props.state.missingLanguages]))
   .filter(language => language !== 'und').map(value => ({ value, label: languageName(value) })))
 function languageName(value: string): string {
   if (value === 'und') return '未指定语言'
@@ -45,7 +46,7 @@ function apply(): void { if (props.issue && props.canReplace && validDocumentPro
 <template>
   <Drawer :open="open" title="拼写与语法" :size="390" :mask="false" destroy-on-hidden @close="emit('update:open', false)">
     <Form layout="vertical" :model="state.options" class="document-spelling-settings">
-      <FormItem label="键入时检查校对"><Switch :checked="state.options.enabled" @update:checked="value => emit('configure', { enabled: value === true })" /></FormItem>
+      <FormItem label="键入时检查"><Switch :checked="state.options.enabled" @update:checked="value => emit('configure', { enabled: value === true })" /></FormItem>
       <FormItem label="检查语法与文风" extra="支持美式、英式、加拿大、澳大利亚和印度英语。"><Switch :checked="state.options.grammarEnabled !== false" :disabled="!state.options.enabled" @update:checked="value => emit('configure', { grammarEnabled: value === true })" /></FormItem>
       <FormItem label="默认校对语言" extra="用于没有指定校对语言的文本。">
         <Select :value="state.options.defaultLanguage" :options="languages" show-search option-filter-prop="label" @update:value="selectLanguage" />
@@ -86,7 +87,7 @@ function apply(): void { if (props.issue && props.canReplace && validDocumentPro
         <div v-else>此处没有替换建议。</div>
         <Form :model="{ replacement }" layout="vertical" @finish="apply">
           <FormItem label="当前文本的校对语言">
-            <Select :value="issue.language" :options="languages" :disabled="!canReplace" show-search option-filter-prop="label" @update:value="setWordLanguage" />
+            <Select :value="issue.language" :options="languages" :disabled="!canReplace || issue.start === issue.end" show-search option-filter-prop="label" @update:value="setWordLanguage" />
           </FormItem>
           <FormItem label="替换为" name="replacement">
             <Input v-model:value="replacement" :disabled="!canReplace" :maxlength="issue.kind === 'grammar' ? 4096 : 160" spellcheck="false" />

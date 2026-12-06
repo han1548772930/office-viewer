@@ -203,6 +203,9 @@ export class SyncUnitSession {
     if (this.displayed && syncEquivalent(this.displayed, model)) return
     this.publishing = true
     try {
+      // A confirmed signed snapshot may be a historical restore. Unconfirmed
+      // local edits must still pass the current policy against that snapshot.
+      if (this.pending.length) this.options.validatePending?.(this.confirmed!.model, model)
       this.options.host.publish(model)
       const actual = this.localContent()
       // Author normalizers may add defaults or reconcile imported resources.

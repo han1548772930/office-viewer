@@ -14,8 +14,6 @@ import { assertDocumentTextSearchScope } from '../compute/document-text-matcher'
 import type { DocumentTextSearchMetrics } from '../compute/document-text-search-protocol'
 import type { WasmTaskBudget } from '../../../platform/wasm/task-protocol'
 
-const defaultSearchCompute = new DocumentTextSearchComputeService()
-
 export type DocumentSearchScope = 'current' | 'body' | 'all'
 
 export interface DocumentContentSearchOptions extends DocumentSearchOptions {
@@ -123,6 +121,7 @@ export interface DocumentContentSearchTaskOptions extends DocumentContentSearchO
   onProgress?: (progress: { processedTargets: number; totalTargets: number; scannedTextUnits: number }) => void
   execution?: 'auto' | 'worker' | 'cooperative'
   computeService?: DocumentTextSearchComputeService
+  workerFactory?: () => Worker
   revision?: number
   budget?: Partial<WasmTaskBudget>
   onMetrics?: (metrics: DocumentTextSearchMetrics) => void
@@ -148,16 +147,17 @@ export async function findDocumentContentMatchesAsync(model: DocumentModel, quer
   const progress = () => { options.onProgress?.({ processedTargets, totalTargets, scannedTextUnits }); assertCurrent() }
   const yieldTask = async () => { progress(); await new Promise<void>(resolve => globalThis.setTimeout(resolve, 0)); assertCurrent(); turnStart = Date.now() }
   progress()
-  const worker = options.execution === 'worker' || options.execution !== 'cooperative' && (typeof Worker !== 'undefined' || !!options.computeService)
+  const worker = options.execution === 'worker' || options.execution !== 'cooperative' && (typeof Worker !== 'undefined' || !!options.computeService || !!options.workerFactory)
   if (worker && totalTargets) {
     const targets = scopes.flatMap(scope => scope.scopes.map(target => ({ scope, target })))
     const possibleMatches = targets.reduce((sum, entry) => sum + Math.floor((entry.target.to - entry.target.from) / Math.max(1, query.length)), 0)
     const rawBudget = Math.min(1000000, Math.floor((options.budget?.maxOutputBytes ?? 16 * 1024 * 1024) / 12), Math.max(1, possibleMatches))
-    const task = await (options.computeService ?? defaultSearchCompute).run(targets.map(entry => entry.target), query, {
+    const compute = options.computeService ?? new DocumentTextSearchComputeService(options.workerFactory)
+    const task = await compute.run(targets.map(entry => entry.target), query, {
       unitId: model.id ?? 'standalone', revision: options.revision, caseSensitive: options.caseSensitive,
       wholeWord: options.wholeWord, locale: options.locale, maxResults: rawBudget, budget: options.budget,
       deadline, signal: options.signal, assertCurrent, onProgress: options.onProgress,
-    })
+    }).finally(() => { if (!options.computeService) compute.dispose() })
     assertCurrent(); turnStart = Date.now()
     for (let index = 0; index < task.ranges.length; index += 3) {
       const [targetIndex, start, end] = task.ranges.subarray(index, index + 3), entry = targets[targetIndex]!

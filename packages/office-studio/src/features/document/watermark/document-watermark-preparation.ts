@@ -6,7 +6,9 @@ export class DocumentWatermarkPreparationError extends Error {
     this.code = code;
      this.name = 'DocumentWatermarkPreparationError' }
 }
-export interface DocumentWatermarkPreparationOptions {
+import type { DocumentTextWorkerFactories } from '../layout/document-text-preparation'
+
+export interface DocumentWatermarkPreparationOptions extends DocumentTextWorkerFactories {
   signal?: AbortSignal; deadline: number; isCurrent?: () => boolean; maxWorkingBytes: number; user?: SheetWatermarkUser
 }
 export function assertDocumentWatermarkPreparation(options: DocumentWatermarkPreparationOptions): void {

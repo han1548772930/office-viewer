@@ -42,7 +42,7 @@ export class DocumentPrintPageRasterOwner {
     assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission)
     const owner = this.shapes = new DocumentShapeRasterOwner(() => {}, () => {}, maximumBytes)
     try {
-      const shapeOptions = { pages, dpr: prepared.settings.dpr, hostDocument: this.host }
+      const shapeOptions = { computeClientFactory: options.computeClientFactory, pages, dpr: prepared.settings.dpr, hostDocument: this.host }
       owner.sync(prepared.model, prepared.layout, viewport, permission, shapeOptions)
       await waitForDocumentPrint(owner.ready(), options)
       assertDocumentPrintTask(options)
@@ -53,7 +53,7 @@ export class DocumentPrintPageRasterOwner {
         remainingBytes = maximumBytes - owner.estimatedBytes
       if (ids.size) {
         if (remainingBytes <= 0) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印图表没有足够的工作内存。')
-        const charts = this.charts = new DocumentChartRenderOwner(() => {}, () => {}, remainingBytes)
+        const charts = this.charts = new DocumentChartRenderOwner(() => {}, () => {}, remainingBytes, options.computeClientFactory)
         charts.sync(prepared.model, (prepared.model.charts ?? []).filter(chart => ids.has(chart.id)), permission, options.chartThemes)
         await waitForDocumentPrint(charts.ready(), options)
         if ([...ids].some(id => !charts.sources().has(id))) throw new DocumentPrintError('DOC_PRINT_CHART_MISSING', '打印页面缺少完整图表场景。')

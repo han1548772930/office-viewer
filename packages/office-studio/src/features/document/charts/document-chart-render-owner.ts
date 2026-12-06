@@ -10,6 +10,7 @@ import { estimateChartDataMemory, estimateChartFinalLayoutMemory } from '../../c
 import { assertChartPreparationMemory } from '../../charts/chart-compute-lifecycle'
 import type { ChartRenderTheme } from '../../charts/chart-theme'
 import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
+import type { OfficeComputeClient, ComputeClientOptions } from '../../../compute/client'
 
 export type DocumentChartRenderSources = ReadonlyMap<string, readonly DrawCommand[]>
 interface ChartRenderEntry { signature: string; commands: DrawCommand[]; estimatedBytes: number }
@@ -38,10 +39,11 @@ export class DocumentChartRenderOwner {
   private readonly changed: () => void;
   private readonly error: (message: string) => void;
   private readonly maximumBytes: number;
-  constructor(changed: () => void, error: (message: string) => void, maximumBytes = 64 * 1024 * 1024) {
+  constructor(changed: () => void, error: (message: string) => void, maximumBytes = 64 * 1024 * 1024,
+    computeFactory?: (options: ComputeClientOptions) => OfficeComputeClient) {
     this.changed = changed; this.error = error; this.maximumBytes = maximumBytes;
 
-    this.computer = new DocumentChartSettingsComputer(maximumBytes)
+    this.computer = new DocumentChartSettingsComputer(maximumBytes, computeFactory)
   }
   sync(model: DocumentModel, charts: readonly DocumentDrawingChartDTO[], permission?: DocumentPermissionContext, themes?: ChartThemeRegistry, renderTheme: ChartRenderTheme = defaultRenderTheme): void {
     if (this.disposed) return
@@ -82,7 +84,7 @@ export class DocumentChartRenderOwner {
       const wanted = this.wanted.get(job.id)
       if (this.disposed || controller.signal.aborted || this.active !== job || job.epoch !== this.epoch || !this.themeCurrent() || wanted?.signature !== job.signature || wanted.userId !== target.userId || !this.viewable(job.id)) throw new Error('文档图表绘制来源已变化。')
     }
-    job.promise = this.computer.prepare(target.chart, controller.signal, current).then(async prepared => {
+    job.promise = this.computer.prepare(target.chart, controller.signal, current, this.model?.id).then(async prepared => {
       current()
       if (!prepared.data) throw new Error('文档图表没有返回当前数据。')
       const input = documentChartRenderInput(target.chart), context = { signal: controller.signal, assertCurrent: current, memoryBudgetBytes: this.maximumBytes },

@@ -2,7 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout } from '../layout/document-layout-types'
 import type { DocumentViewport } from '../rendering/document-scene'
 import { documentLayoutShapes, type DocumentLayoutShape } from '../layout/document-shape-layout'
-import { renderSheetShapeRaster, renderSheetShapeRasterAsync, type SheetShapeRaster } from '../../sheet-shapes/sheet-shape-renderer'
+import { renderSheetShapeRaster, renderSheetShapeRasterAsync, type SheetShapeRaster, type SheetShapeRasterOptions } from '../../sheet-shapes/sheet-shape-renderer'
 import { sheetShapeMediaKey, sheetShapePictureResources } from '../../sheet-shapes/sheet-shape-media'
 import { sameDocumentBlockHost } from '../model/document-block-host'
 import { documentShapePermissionTargets } from './document-shape-permissions'
@@ -11,7 +11,8 @@ import { documentDrawingEffectiveProperties } from './document-drawing-state'
 
 export interface DocumentShapeRasterSource { shape: DocumentLayoutShape; raster: SheetShapeRaster; rank?: number }
 export type DocumentShapeRasterSources = ReadonlyMap<string, DocumentShapeRasterSource>
-export interface DocumentShapeRasterSyncOptions { pages?: ReadonlySet<number>; dpr?: number; hostDocument?: Document }
+export interface DocumentShapeRasterSyncOptions { pages?: ReadonlySet<number>; dpr?: number; hostDocument?: Document;
+  computeClientFactory?: SheetShapeRasterOptions['computeClientFactory'] }
 interface Entry extends DocumentShapeRasterSource { signature: string }
 /** Host-local, bounded Canvas raster owner. Render backends consume the same
  * image commands; the author model and its geometry never become bitmaps. */
@@ -112,7 +113,7 @@ export class DocumentShapeRasterOwner {
           const sourceVersion = ++this.version
           pending.promise = this.rasterQueue.then(async () => {
             if (controller.signal.aborted || this.disposed || generation !== this.generation) return
-            const raster = await renderSheetShapeRasterAsync(projected, { hostOffset: { x: 0, y: 0 }, dpr, signal: controller.signal,
+            const raster = await renderSheetShapeRasterAsync(projected, { computeClientFactory: options.computeClientFactory, hostOffset: { x: 0, y: 0 }, dpr, signal: controller.signal,
               maxWorkingBytes: Math.max(0, this.maximumBytes - this.estimatedBytes - signatureBytes), sourceVersion, connectors: { shapes },
               imageSource: resource => { const image = this.media.get(sheetShapeMediaKey(resource)); return image?.complete && image.naturalWidth ? image : undefined } })
             if (controller.signal.aborted || this.disposed || generation !== this.generation || this.rasterPending.get(shape.key) !== pending) { raster.dispose(); return }

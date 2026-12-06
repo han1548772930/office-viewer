@@ -5,7 +5,7 @@ use harper_core::linting::{LintGroup, LintKind, Suggestion};
 use harper_core::parsers::PlainEnglish;
 use harper_core::spell::FstDictionary;
 use harper_core::{Dialect, Document};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::ComputeError;
@@ -18,6 +18,21 @@ pub const DOCUMENT_GRAMMAR_WORKING_ESTIMATE: usize = 256 * 1024 * 1024;
 pub const DOCUMENT_GRAMMAR_MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_ISSUES: usize = 256;
 const MAX_REPLACEMENT_UNITS: usize = 4096;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DocumentGrammarExclusions {
+    pub(crate) rules: Vec<String>,
+    pub(crate) ranges: Vec<DocumentGrammarIgnoredRange>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DocumentGrammarIgnoredRange {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) rule_id: String,
+}
 
 /// One diagnostic in original authored UTF-16 coordinates, never normalized text coordinates.
 #[derive(Debug, Serialize)]
@@ -75,7 +90,12 @@ impl DocumentGrammar {
             "en-CA" => Dialect::Canadian,
             "en-AU" => Dialect::Australian,
             "en-IN" => Dialect::Indian,
-            _ => return Err(ComputeError::new("DOCUMENT_GRAMMAR_LANGUAGE", "Unsupported grammar language")),
+            _ => {
+                return Err(ComputeError::new(
+                    "DOCUMENT_GRAMMAR_LANGUAGE",
+                    "Unsupported grammar language",
+                ));
+            }
         };
         let dictionary = FstDictionary::curated();
         let mut rules = LintGroup::new_curated(Arc::clone(&dictionary), dialect);
@@ -86,8 +106,33 @@ impl DocumentGrammar {
     /// Check one complete paragraph or sentence chunk. This upstream call is synchronous:
     /// the host must terminate the Worker for in-flight cancellation, never claim soft interruption.
     pub fn check(&mut self, text: &[u16]) -> Result<DocumentGrammarResult, ComputeError> {
+        self.check_excluding(text, &DocumentGrammarExclusions::default())
+    }
+
+    pub(crate) fn check_excluding(
+        &mut self,
+        text: &[u16],
+        exclusions: &DocumentGrammarExclusions,
+    ) -> Result<DocumentGrammarResult, ComputeError> {
         if text.is_empty() || text.len() > DOCUMENT_GRAMMAR_MAX_UNITS {
-            return Err(ComputeError::invalid("Grammar paragraph exceeds the UTF-16 job limit"));
+            return Err(ComputeError::invalid(
+                "Grammar paragraph exceeds the UTF-16 job limit",
+            ));
+        }
+        if exclusions.rules.len() > 2000
+            || exclusions.ranges.len() > 2000
+            || exclusions
+                .rules
+                .iter()
+                .any(|rule| rule.is_empty() || rule.len() > 255)
+            || exclusions.ranges.iter().any(|range| {
+                range.start > range.end
+                    || range.end > text.len()
+                    || range.rule_id.is_empty()
+                    || range.rule_id.len() > 255
+            })
+        {
+            return Err(ComputeError::invalid("Invalid grammar ignore boundaries"));
         }
         let source = String::from_utf16(text)
             .map_err(|_| ComputeError::invalid("Grammar input contains an unpaired surrogate"))?;
@@ -98,42 +143,84 @@ impl DocumentGrammar {
             units.push(units.last().copied().unwrap_or(0) + ch.len_utf16());
         }
         let document = Document::new(&source, &PlainEnglish, self.dictionary.as_ref());
-        let mut result = DocumentGrammarResult { engine: "harper-core/3.0.0", issues: Vec::new(), truncated: false };
+        let mut result = DocumentGrammarResult {
+            engine: "harper-core/3.0.0",
+            issues: Vec::new(),
+            truncated: false,
+        };
         let mut output_bytes = 0;
         for (rule_id, lints) in self.rules.organized_lints(&document) {
+            if exclusions.rules.contains(&rule_id) {
+                continue;
+            }
             for lint in lints {
-                if lint.lint_kind == LintKind::Spelling { continue; }
+                if lint.lint_kind == LintKind::Spelling {
+                    continue;
+                }
                 let start = lint.span.start;
                 let end = lint.span.end;
                 if start > end || end > chars.len() {
-                    return Err(ComputeError::new("DOCUMENT_GRAMMAR_RANGE", "Grammar engine returned an invalid source span"));
+                    return Err(ComputeError::new(
+                        "DOCUMENT_GRAMMAR_RANGE",
+                        "Grammar engine returned an invalid source span",
+                    ));
+                }
+                if exclusions.ranges.iter().any(|range| {
+                    range.rule_id == rule_id
+                        && range.start == units[start]
+                        && range.end == units[end]
+                }) {
+                    continue;
                 }
                 let original: String = chars[start..end].iter().collect();
                 let mut replacements = Vec::new();
                 for suggestion in lint.suggestions.into_iter().take(12) {
                     let replacement = match suggestion {
                         Suggestion::ReplaceWith(value) => value.into_iter().collect::<String>(),
-                        Suggestion::InsertAfter(value) => format!("{original}{}", value.into_iter().collect::<String>()),
+                        Suggestion::InsertAfter(value) => {
+                            format!("{original}{}", value.into_iter().collect::<String>())
+                        }
                         Suggestion::Remove => String::new(),
                     };
-                    if replacement == original || replacement.encode_utf16().count() > MAX_REPLACEMENT_UNITS
-                        || replacement.chars().any(forbidden_replacement_char) || replacements.contains(&replacement) { continue; }
+                    if replacement == original
+                        || replacement.encode_utf16().count() > MAX_REPLACEMENT_UNITS
+                        || replacement.chars().any(forbidden_replacement_char)
+                        || replacements.contains(&replacement)
+                    {
+                        continue;
+                    }
                     replacements.push(replacement);
                 }
                 let category = lint.lint_kind.to_string_key();
-                let bytes = 128 + rule_id.len() + category.len() + lint.message.len()
+                let bytes = 128
+                    + rule_id.len()
+                    + category.len()
+                    + lint.message.len()
                     + replacements.iter().map(String::len).sum::<usize>();
-                if result.issues.len() == MAX_ISSUES || output_bytes + bytes > DOCUMENT_GRAMMAR_MAX_OUTPUT {
+                if result.issues.len() == MAX_ISSUES
+                    || output_bytes + bytes > DOCUMENT_GRAMMAR_MAX_OUTPUT
+                {
                     result.truncated = true;
                     break;
                 }
                 output_bytes += bytes;
-                result.issues.push(DocumentGrammarIssue { start: units[start], end: units[end],
-                    rule_id: rule_id.clone(), category, message: lint.message, replacements, priority: lint.priority });
+                result.issues.push(DocumentGrammarIssue {
+                    start: units[start],
+                    end: units[end],
+                    rule_id: rule_id.clone(),
+                    category,
+                    message: lint.message,
+                    replacements,
+                    priority: lint.priority,
+                });
             }
-            if result.truncated { break; }
+            if result.truncated {
+                break;
+            }
         }
-        result.issues.sort_by(|a, b| (a.start, a.priority, a.end, &a.rule_id).cmp(&(b.start, b.priority, b.end, &b.rule_id)));
+        result.issues.sort_by(|a, b| {
+            (a.start, a.priority, a.end, &a.rule_id).cmp(&(b.start, b.priority, b.end, &b.rule_id))
+        });
         Ok(result)
     }
 }

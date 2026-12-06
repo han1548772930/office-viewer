@@ -249,7 +249,7 @@ export async function prepareDocumentWatermarkPageAnchors(model: DocumentModel, 
     const fonts = await registry.prepare(model, { signal: options.signal, deadline: options.deadline, isCurrent: options.isCurrent, maximumBytes: options.maxWorkingBytes })
     await prepareDocumentOutputFonts(model, { ...options, hostDocument: host, resolveFont: fonts.resolveFont })
     assertDocumentWatermarkPreparation(options)
-    const layout = await prepareDocumentTextLayout(model, createTextMeasurer(host, true), { documentId: model.id ?? 'docs-watermark-export',
+    const layout = await prepareDocumentTextLayout(model, createTextMeasurer(host, true), { ...options, documentId: model.id ?? 'docs-watermark-export',
       modelRevision: 0, signal: options.signal, deadline: options.deadline, isCurrent: options.isCurrent, fonts }), result = documentWatermarkPageAnchors(model, author, layout)
     await new Promise<void>(resolve => setTimeout(resolve, 0)); assertDocumentWatermarkPreparation(options)
     return result

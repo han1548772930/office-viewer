@@ -13,7 +13,7 @@ const props = defineProps<{
 }>()
 
 const actions: Record<OfficeServerAction, string> = {
-  view: '查看', edit: '编辑', copy: '复制', comment: '评论', export: '导出', print: '打印', manage: '管理权限', restore: '恢复版本',
+  view: '查看', edit: '编辑', copy: '复制', comment: '评论', chat: '聊天', export: '导出', print: '打印', manage: '管理权限', restore: '恢复版本',
 }
 const actionOptions = OFFICE_SERVER_ACTIONS.map(value => ({ value, label: actions[value] }))
 const sheetOptions = computed(() => props.sheets.map(sheet => ({ value: sheet.id, label: sheet.name })))

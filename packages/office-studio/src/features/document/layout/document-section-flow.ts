@@ -7,7 +7,7 @@ import { documentImageWrapBands, type DocumentImageObstacle } from './document-i
 import { documentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
 import { documentCompatibilityMode } from '../model/document-compatibility'
 import { documentKeepContentRequirement } from './document-pagination-rules'
-import type { DocumentFootnoteSectionCapacity } from './document-note-footprint'
+import type { DocumentFootnoteSectionCapacity, DocumentFootnoteColumnReservations } from './document-note-footprint'
 import { DOCUMENT_PHYSICAL_FRAME_LIMIT } from './document-frame-replay'
 
 const EPSILON = 1e-6
@@ -18,6 +18,10 @@ export interface DocumentFlowPageFrame extends Pick<LayoutPage, 'index' | 'x' | 
   maximumContentHeight?: number
   columnCount?: number; columnGap?: number
   columnProperties?: DocumentSectionColumn[]
+  /** Derived caps for unequal physical columns; source column widths remain unchanged. */
+  columnHeights?: readonly number[]
+  columnTopOffsets?: readonly number[]
+  maximumColumnContentHeights?: readonly number[]
   /** A trial can narrow section capacity while retaining physical page/margin anchors. */
   sectionFrame?: { x: number; y: number; width: number; height: number }
   /** Internal prepared-note mode, retained with geometry for pure/actual replay. */
@@ -28,6 +32,7 @@ export interface DocumentSectionFlowOptions {
   /** Internal replay starts at the real owner, without replaying earlier pages. */
   initialSectionId?: string
   reservedPageBottom?: ReadonlyMap<number, number>
+  reservedColumnBottom?: DocumentFootnoteColumnReservations
   footnoteSectionCapacity?: ReadonlyMap<number, DocumentFootnoteSectionCapacity>
   splitContinuousFootnotes?: ReadonlySet<string>
   pageFrame?: (localIndex: number) => DocumentFlowPageFrame
@@ -38,6 +43,8 @@ export interface DocumentSectionFlowOptions {
   referencePageFloors?: ReadonlyMap<string, number>
   beforePageOverflow?: (flow: DocumentSectionFlow) => void
   onPageStart?: (flow: DocumentSectionFlow) => void
+  beforeColumnOverflow?: (flow: DocumentSectionFlow) => void
+  onColumnStart?: (flow: DocumentSectionFlow) => void
   previewNextFrame?: DocumentFlowTransitionPreview
   /** Explicit managed hook rollback; unknown external hooks are never replayed. */
   checkpoint?: (scope?: DocumentFlowCheckpointScope) => (() => void) | undefined
@@ -54,6 +61,8 @@ function retainFrame(frame: DocumentFlowPageFrame): DocumentFlowPageFrame {
     orientation: frame.orientation, sectionId: frame.sectionId, pageNumber: frame.pageNumber, pageNumberStart: frame.pageNumberStart,
     sectionPageIndex: frame.sectionPageIndex, isParityBlank: frame.isParityBlank, maximumContentHeight: frame.maximumContentHeight,
     columnCount: frame.columnCount, columnGap: frame.columnGap, columnProperties: frame.columnProperties?.map(column => ({ ...column })),
+    columnHeights: frame.columnHeights && [...frame.columnHeights], maximumColumnContentHeights: frame.maximumColumnContentHeights && [...frame.maximumColumnContentHeights],
+    columnTopOffsets: frame.columnTopOffsets && [...frame.columnTopOffsets],
     sectionFrame: frame.sectionFrame && { ...frame.sectionFrame }, noteStory: frame.noteStory }
 }
 
@@ -84,8 +93,8 @@ export interface DocumentParagraphDestinationRequirement {
 
 export interface DocumentParagraphTailRequirement { height: number; referenceFloor: number }
 
-export interface DocumentParagraphPreviewReplay extends Pick<DocumentSectionFlowOptions, 'beforePageOverflow' | 'onPageStart'> {
-  markContent?: (page: number) => void
+export interface DocumentParagraphPreviewReplay extends Pick<DocumentSectionFlowOptions, 'beforePageOverflow' | 'onPageStart' | 'beforeColumnOverflow' | 'onColumnStart'> {
+  markContent?: (page: number, column: number) => void
   auxiliary?: Pick<DocumentAuxiliaryFlowSegment, 'prefixHeight' | 'reservedBottom'>
 }
 
@@ -133,7 +142,8 @@ export class DocumentSectionFlow {
   private readonly populatedPages = new Set<number>()
   private readonly populatedColumns = new Set<LayoutColumn>()
   private readonly maximumHeights = new Map<number, number>()
-  private readonly frameColumns = new Map<number, { count: number; gap: number; columns?: DocumentSectionColumn[] }>()
+  private readonly frameColumns = new Map<number, { count: number; gap: number; columns?: DocumentSectionColumn[];
+    heights?: readonly number[]; maximumHeights?: readonly number[]; topOffsets?: readonly number[] }>()
   private readonly sectionFrames = new Map<number, { x: number; y: number; width: number; height: number }>()
   private auxiliarySegment?: DocumentAuxiliaryFlowSegment
   private readonly columnInsets: Array<{ left: number; right: number }> = []
@@ -221,15 +231,19 @@ export class DocumentSectionFlow {
   nextParagraphFrame(request: DocumentFlowTransitionRequest = {}): DocumentParagraphDestinationFrame | undefined {
     const next = this.section.columns[this.column.index + 1]
     const knownColumn = () => next ? { page: this.page, column: { ...next, ...this.insetGeometry(this.columnBases.get(next) ?? next) },
-      location: { ...this.location, column: next.index }, fullContentHeight: this.fullPageContentHeight,
+      location: { ...this.location, column: next.index }, fullContentHeight: this.fullColumnContentHeight(this.page, next.index),
       cursor: next.y, obstacles: this.imageObstacles.get(this.page.index) ?? [] } : undefined
-    const unknown = () => { const known = knownColumn(); if (!known) this.unknownPreviews++; return known }
+    const unknown = () => {
+      const known = this.options.beforeColumnOverflow || this.options.onColumnStart ? undefined : knownColumn()
+      if (!known) this.unknownPreviews++
+      return known
+    }
     const auxiliaryTransition = this.auxiliarySegment?.previewNextFrame
-    if (auxiliaryTransition && (this.options.beforePageOverflow || this.options.onPageStart)
+    if (auxiliaryTransition && (this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart)
       || this.options.previewNextFrame && (this.auxiliarySegment?.beforePageOverflow || this.auxiliarySegment?.onPageStart) && !auxiliaryTransition) return unknown()
     const transition = auxiliaryTransition ?? this.options.previewNextFrame
     if (transition) return transition(this, request) ?? unknown()
-    if (this.options.beforePageOverflow || this.options.onPageStart || this.auxiliarySegment?.beforePageOverflow
+    if (this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart || this.auxiliarySegment?.beforePageOverflow
       || this.auxiliarySegment?.onPageStart && !this.auxiliarySegment.previewPrefixHeight || this.pages.length >= 40_000) return unknown()
     return this.previewParagraphTransitions(request, () => ({ onPageStart: target => {
       const predict = this.auxiliarySegment?.previewPrefixHeight, predicted = predict?.(target.page)
@@ -254,7 +268,7 @@ export class DocumentSectionFlow {
    * external allocation. Every stateful hook must explicitly participate. */
   checkpoint(scope: DocumentFlowCheckpointScope = {}): DocumentFlowCheckpoint | undefined {
     const external = this.options.checkpoint?.(scope), auxiliary = this.auxiliarySegment?.checkpoint?.()
-    if ((this.options.beforePageOverflow || this.options.onPageStart || this.options.replayPageFrame || this.options.checkpoint) && !external
+    if ((this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart || this.options.replayPageFrame || this.options.checkpoint) && !external
       || (this.auxiliarySegment?.beforePageOverflow || this.auxiliarySegment?.onPageStart) && !auxiliary) return undefined
     const retainedPages = [...this.pages], pages = (scope.allPages ? this.pages : [this.page]).map(page => ({ page,
       value: { ...page, content: { ...page.content }, sections: [...page.sections] } })),
@@ -292,11 +306,11 @@ export class DocumentSectionFlow {
     const build = (route: readonly number[]): DocumentParagraphDestinationFrame | undefined => {
       if (route.length >= DOCUMENT_PHYSICAL_FRAME_LIMIT) { this.unknownPreviews++; return undefined }
       const replay = createReplay()
-      if (request.afterContent) replay.markContent?.(this.page.index)
+      if (request.afterContent) replay.markContent?.(this.page.index, this.column.index)
       try {
         const branch = this.createPreviewBranch(request.cursor ?? this.cursor, replay)
         const advance = (height = 0) => {
-          if (height > 0) { branch.consume(height); replay.markContent?.(branch.page.index) }
+          if (height > 0) { branch.consume(height); replay.markContent?.(branch.page.index, branch.column.index) }
           branch.nextColumn()
           while (branch.remainingContentHeight <= EPSILON) branch.nextColumn()
         }
@@ -348,11 +362,14 @@ export class DocumentSectionFlow {
       paddingEnd: index + 1 < columnBases.length ? Math.max(0, columnBases[index + 1]!.x - base.x - base.width) : 0 }))
     let previous = page
     const branch = new DocumentSectionFlow(this.model, { ...hooks, initialSectionId: this.config.sectionId,
-      reservedPageBottom: this.options.reservedPageBottom, referencePageFloors: this.options.referencePageFloors,
+      reservedPageBottom: this.options.reservedPageBottom, reservedColumnBottom: this.options.reservedColumnBottom, referencePageFloors: this.options.referencePageFloors,
       paragraphSpacingHost: this.options.paragraphSpacingHost,
       pageFrame: local => {
         if (origin + local >= DOCUMENT_PHYSICAL_FRAME_LIMIT) throw new DocumentFlowPreviewUnavailable()
         if (!local) return { ...page, content: { ...page.content }, columnProperties: properties,
+          columnHeights: section.columns.map(column => column.height),
+          columnTopOffsets: section.columns.map(column => column.y - section.y),
+          maximumColumnContentHeights: section.columns.map(column => source.fullColumnContentHeight(page, column.index)),
           sectionFrame: { x: section.x, y: section.y, width: section.width,
             height: section.height + source.pageReservation(page) + (source.auxiliarySegment?.reservedBottom?.(page) ?? 0) },
           maximumContentHeight: source.pageContentCapacity(page), noteStory: source.noteStoryFrame }
@@ -400,7 +417,7 @@ export class DocumentSectionFlow {
   previewPhysicalPage(index: number): LayoutPage | undefined {
     if (!Number.isSafeInteger(index) || index < 0 || index >= 40_000) throw new RangeError('页面预览索引超出物理页预算。')
     if (index < this.pages.length) return this.pages[index]
-    if (this.options.beforePageOverflow || this.options.onPageStart || this.auxiliarySegment) return undefined
+    if (this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart || this.auxiliarySegment) return undefined
     const retained = this.committedFrames.get(index)
     if (retained?.sectionId === this.config.sectionId) return this.pageGeometry(retained.number, retained.blank, retained.frame)
     if (this.options.pageFrame) {
@@ -422,7 +439,7 @@ export class DocumentSectionFlow {
     return index => {
       if (!Number.isSafeInteger(index) || index < 0 || index >= 40_000) throw new RangeError('页面预览索引超出物理页预算。')
       if (index < pages.length) return pages[index]
-      if (source.options.beforePageOverflow || source.options.onPageStart || source.auxiliarySegment) return undefined
+      if (source.options.beforePageOverflow || source.options.onPageStart || source.options.beforeColumnOverflow || source.options.onColumnStart || source.auxiliarySegment) return undefined
       while (pages.length <= index) {
         if (pages.length >= DOCUMENT_PHYSICAL_FRAME_LIMIT) return undefined
         const local = pages.length, retained = source.committedFrames.get(local), predicted = preview?.(local),
@@ -502,7 +519,10 @@ export class DocumentSectionFlow {
       paragraphSpacingHost: this.options.paragraphSpacingHost,
       pageFrame: local => {
         if (local > 0) throw new DocumentColumnBalanceOverflow()
-        return { ...page, content: { ...page.content }, sectionFrame: { x: section.x, y: section.y, width: section.width, height }, columnProperties: columns, maximumContentHeight: fullHeight }
+        return { ...page, content: { ...page.content }, sectionFrame: { x: section.x, y: section.y, width: section.width, height }, columnProperties: columns,
+          columnHeights: section.columns.map(column => Math.min(height, column.height)),
+          columnTopOffsets: section.columns.map(column => column.y - section.y),
+          maximumColumnContentHeights: section.columns.map(column => this.fullColumnContentHeight(page, column.index)), maximumContentHeight: fullHeight }
       },
       beforePageOverflow: () => { throw new DocumentColumnBalanceOverflow() },
     })
@@ -548,8 +568,20 @@ export class DocumentSectionFlow {
   }
 
   get fullPageContentHeight(): number {
-    return Math.max(0, this.pageContentCapacity(this.page) - (this.auxiliarySegment?.reservedBottom?.(this.page) ?? 0)
-      - (this.auxiliarySegment?.prefixHeight?.(this.page) ?? 0))
+    return this.fullColumnContentHeight(this.page, this.column.index)
+  }
+
+  private fullColumnContentHeight(page: LayoutPage, column: number): number {
+    const columns = this.options.reservedColumnBottom?.get(page.index)
+    const maximum = this.auxiliarySegment ? this.pageContentCapacity(page)
+      : this.frameColumns.get(page.index)?.maximumHeights?.[column]
+        ?? (columns?.sectionId === this.config.sectionId && columns.heights[column] !== undefined
+          ? page.content.height - this.columnReservation(page, column) : this.pageContentCapacity(page))
+    // Decoration measurement deliberately uses an infinite probe frame; only
+    // physical per-column caps must be finite.
+    if (Number.isNaN(maximum) || maximum < 0) throw new RangeError('栏完整内容高度无效。')
+    return Math.max(0, maximum - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0)
+      - (this.auxiliarySegment?.prefixHeight?.(page) ?? 0))
   }
 
   /** Capacity after body footnotes, before this auxiliary story's own decorations. */
@@ -635,7 +667,8 @@ export class DocumentSectionFlow {
   get oversizedRowThreshold(): number | undefined {
     if (this.column.height <= EPSILON) return undefined
     const prefix = this.auxiliarySegment?.prefixHeight?.(this.page) ?? 0
-    return this.atColumnStart && equal(this.column.y, this.page.content.y)
+    const topOffset = this.frameColumns.get(this.page.index)?.topOffsets?.[this.column.index] ?? 0
+    return this.atColumnStart && equal(this.column.y, this.page.content.y + topOffset)
       && equal(this.column.height - prefix, this.fullPageContentHeight) ? this.column.height - prefix : undefined
   }
 
@@ -653,8 +686,15 @@ export class DocumentSectionFlow {
     if (explicit) this.section.hasExplicitColumnBreak = true
     this.column.full = true
     const next = this.section.columns[this.column.index + 1]
-    if (next) { this.column = next; if (this.columnInsets.length) this.applyColumnInsets(next); this.cursor = next.y;
-      this.columnStartReason = explicit ? 'explicit' : 'overflow-column'; return }
+    if (next) {
+      const previous = this.column
+      this.options.beforeColumnOverflow?.(this)
+      if (this.column !== previous) return
+      this.column = next; if (this.columnInsets.length) this.applyColumnInsets(next); this.cursor = next.y
+      this.columnStartReason = explicit ? 'explicit' : 'overflow-column'
+      this.options.onColumnStart?.(this)
+      return
+    }
     const previousPage = this.page
     this.auxiliarySegment?.beforePageOverflow?.(this)
     if (this.page !== previousPage) return
@@ -776,7 +816,8 @@ export class DocumentSectionFlow {
     const reserved = this.pageReservation(page)
     this.maximumHeights.set(page.index, frame?.maximumContentHeight ?? page.content.height - reserved)
     if (frame?.sectionFrame) this.sectionFrames.set(page.index, { ...frame.sectionFrame })
-    if (frame?.columnCount !== undefined || frame?.columnProperties) this.frameColumns.set(page.index, { count: frame.columnProperties?.length ?? frame.columnCount!, gap: frame.columnGap ?? 0, columns: frame.columnProperties })
+    if (frame?.columnCount !== undefined || frame?.columnProperties) this.frameColumns.set(page.index, { count: frame.columnProperties?.length ?? frame.columnCount!, gap: frame.columnGap ?? 0, columns: frame.columnProperties,
+      heights: frame.columnHeights, maximumHeights: frame.maximumColumnContentHeights, topOffsets: frame.columnTopOffsets })
     this.pages.push(page)
     return page
   }
@@ -801,6 +842,14 @@ export class DocumentSectionFlow {
     return reserved
   }
 
+  private columnReservation(page: LayoutPage, column: number): number {
+    const columns = this.options.reservedColumnBottom?.get(page.index)
+    const value = !this.auxiliarySegment && columns?.sectionId === this.config.sectionId ? columns.heights[column] : undefined
+    if (value === undefined) return this.pageReservation(page)
+    if (!Number.isFinite(value) || value < 0 || value > page.content.height) throw new RangeError('脚注栏预留空间必须位于真实页面内容高度内。')
+    return value
+  }
+
   private activatePage(page: LayoutPage): void {
     this.page = page
     this.activateSection(this.createSection(page, this.sectionFrames.get(page.index)?.y ?? page.content.y))
@@ -815,21 +864,26 @@ export class DocumentSectionFlow {
 
   private sectionGeometry(page: LayoutPage, y: number, preview?: DocumentFlowPageFrame): LayoutSection {
     const frame = preview && (preview.columnCount !== undefined || preview.columnProperties)
-      ? { count: preview.columnProperties?.length ?? preview.columnCount!, gap: preview.columnGap ?? 0, columns: preview.columnProperties }
+      ? { count: preview.columnProperties?.length ?? preview.columnCount!, gap: preview.columnGap ?? 0, columns: preview.columnProperties,
+        heights: preview.columnHeights, maximumHeights: preview.maximumColumnContentHeights, topOffsets: preview.columnTopOffsets }
       : this.frameColumns.get(page.index)
     const bounds = preview?.sectionFrame ?? this.sectionFrames.get(page.index) ?? page.content
     const dimensions = this.auxiliarySegment ? [{ width: page.content.width, paddingEnd: 0 }]
       : frame ? documentSectionColumns({ columnCount: frame.count, columnGap: frame.gap, columnProperties: frame.columns }, bounds.width)
         : documentSectionColumns({ columnProperties: this.config.columns }, bounds.width)
-    const reserved = this.pageReservation(page)
-    const height = Math.max(0, bounds.y + bounds.height - reserved - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - y)
+    const available = bounds.y + bounds.height - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - y
     let x = bounds.x
     const columns = dimensions.map((column, index): LayoutColumn => {
-      const result = { index, x, y, width: column.width, height, usedHeight: 0, full: false }
+      const cap = this.auxiliarySegment ? undefined : frame?.heights?.[index]
+      const topOffset = this.auxiliarySegment ? 0 : frame?.topOffsets?.[index] ?? 0
+      if (cap !== undefined && (!Number.isFinite(cap) || cap < 0)) throw new RangeError('派生栏高度无效。')
+      if (!Number.isFinite(topOffset) || topOffset < 0) throw new RangeError('派生栏起点无效。')
+      const height = Math.max(0, Math.min(available - topOffset - this.columnReservation(page, index), cap ?? Infinity))
+      const result = { index, x, y: y + topOffset, width: column.width, height, usedHeight: 0, full: false }
       x += column.width + column.paddingEnd; return result
     })
     return { fragment: this.fragment, sectionId: this.config.sectionId,
-      x: bounds.x, y, width: bounds.width, height, columns, usedHeight: 0,
+      x: bounds.x, y, width: bounds.width, height: Math.max(0, ...columns.map(column => column.height)), columns, usedHeight: 0,
       hasExplicitColumnBreak: false, columnSeparator: this.config.columnSeparator }
   }
 

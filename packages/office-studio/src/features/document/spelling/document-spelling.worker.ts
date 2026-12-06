@@ -1,7 +1,7 @@
 import { loadComputeWasm, type LoadedComputeWasm } from '../../../compute/wasm.worker'
 import { isWasmRecord, isWasmTaskControl, readBoundaryCopyStats, requireIndependentOutput } from '../../../platform/wasm/task-protocol'
 import { MAX_DOCUMENT_SPELLING_BATCH_WORDS, MAX_DOCUMENT_SPELLING_WORD_BYTES, type DocumentSpellingWorkerRequest, type DocumentSpellingWorkerReply } from './document-spelling-protocol'
-import { DOCUMENT_GRAMMAR_BUDGET, DOCUMENT_GRAMMAR_MAX_UNITS, documentGrammarLanguageAvailable, readDocumentGrammarReply } from './document-grammar-protocol'
+import { DOCUMENT_GRAMMAR_BUDGET, DOCUMENT_GRAMMAR_MAX_UNITS, documentGrammarLanguageAvailable, readDocumentGrammarReply, validDocumentGrammarExclusions } from './document-grammar-protocol'
 
 type Job = Exclude<DocumentSpellingWorkerRequest, { type: 'cancel' }>
 interface Dictionary {
@@ -73,7 +73,8 @@ function checkJob(job: Job): void {
     || job.type !== 'grammar' && (!job.aff || !job.dic)) throw new TypeError('拼写 Worker 请求无效。')
   if (job.type === 'grammar') {
     if (!(job.text instanceof Uint16Array) || !job.text.length || job.text.length > DOCUMENT_GRAMMAR_MAX_UNITS
-      || !documentGrammarLanguageAvailable(job.language) || !isWasmTaskControl(job.context) || job.context.kind !== 'documentGrammar'
+      || !documentGrammarLanguageAvailable(job.language) || !validDocumentGrammarExclusions(job.exclusions, job.text.length)
+      || !isWasmTaskControl(job.context) || job.context.kind !== 'documentGrammar'
       || job.context.requestId !== `grammar:${job.id}` || job.context.budget.maxInputBytes !== DOCUMENT_GRAMMAR_BUDGET.maxInputBytes
       || job.context.budget.maxOutputBytes !== DOCUMENT_GRAMMAR_BUDGET.maxOutputBytes
       || job.context.budget.maxWorkingBytes !== DOCUMENT_GRAMMAR_BUDGET.maxWorkingBytes) throw new TypeError('语法 Worker 请求无效。')
@@ -99,7 +100,7 @@ async function perform(job: Job, controller: AbortController): Promise<void> {
         grammar = value as unknown as Grammar; grammarLanguage = job.language
       }
       // This call cannot yield inside Harper. Client cancellation terminates the Worker.
-      const result = readDocumentGrammarReply(grammar.check(job.text, { context: job.context }), job.context, job.text.length)
+      const result = readDocumentGrammarReply(grammar.check(job.text, { context: job.context, exclusions: job.exclusions }), job.context, job.text.length)
       const metrics = { inputBytes: job.text.byteLength, outputBytes: 0, structuredResultMessages: 1,
         dictionaryBoundary: readBoundaryCopyStats(grammar.transfer_stats()) }
       await loaded.module.compute_yield(); current()

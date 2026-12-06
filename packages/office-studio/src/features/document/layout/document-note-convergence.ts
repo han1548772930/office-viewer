@@ -78,12 +78,15 @@ export class DocumentNoteConvergenceBudget {
       const page = state.references.get(key), label = labels.get(key)
       if (!label || page === undefined || !Number.isSafeInteger(page) || page < 0 || page >= 40_000
         || parent !== undefined && !current.has(parent)) continue
-      const occupied = [...new Set([page, ...(state.notePages?.get(key) ?? [])])].sort((a, b) => a - b)
+      const occupied = [...new Set([page, ...(state.notePages?.get(key) ?? []), ...(state.noteFrames?.get(key) ?? []).map(frame => frame.page)])].sort((a, b) => a - b)
       if (occupied.some(index => !Number.isSafeInteger(index) || index < 0 || index >= 40_000
         || !Number.isFinite(state.reservations.get(index) ?? 0) || (state.reservations.get(index) ?? 0) < 0)) continue
       if (!this.arrived.has(key)) { this.arrived.add(key); this.credits++ }
       const signature = JSON.stringify([page, label.label, label.number, label.page, label.recognized,
+        state.referenceFrames?.get(key), state.noteFrames?.get(key),
         occupied.map(index => [index, Math.round((state.reservations.get(index) ?? 0) * 1e6) / 1e6,
+          state.columnReservations?.get(index),
+          [...(state.columnDecorations?.get(index) ?? [])].sort(([a], [b]) => a - b),
           state.footnoteNotices.has(index), state.endnoteNotices.has(index), state.separators.get(index)])])
       current.set(key, signature)
       if (signature !== this.previous.get(key) || parent !== undefined && !stable.has(parent)) continue

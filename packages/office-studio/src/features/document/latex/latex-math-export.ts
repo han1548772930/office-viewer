@@ -8,7 +8,7 @@ import type { LatexFormula } from './latex-types'
 
 /** Rebuild derivations on a detached export candidate. Dormant linked stories
  * and unreferenced notes remain real author content and are included once. */
-export async function prepareDocumentMathExportSources(model: DocumentModel, options: DocumentMathPreparationOptions): Promise<void> {
+export async function prepareDocumentMathExportSources(model: DocumentModel, options: DocumentMathPreparationOptions & { mathWorkerFactory?: () => Worker }): Promise<void> {
   const formulas: { run: InlineRun; formula: LatexFormula }[] = []
   const prepare = (blocks: DocumentModel['blocks']): void => visitDocumentBlocks(blocks, block => {
     for (const run of block.runs) {
@@ -20,7 +20,7 @@ export async function prepareDocumentMathExportSources(model: DocumentModel, opt
   for (const entry of documentStoredBlockHosts(model)) prepare(entry.blocks)
   for (const entry of documentGlossaryEntries(model)) if (entry.nativeIndex === undefined) prepare(entry.blocks)
   if (!formulas.length) return
-  const preparation = new DocumentMathPreparation()
+  const preparation = new DocumentMathPreparation(undefined, options.mathWorkerFactory)
   try {
     preparation.begin()
     for (const { formula } of formulas) preparation.resolve(formula.latex, formula.mode === 'block')

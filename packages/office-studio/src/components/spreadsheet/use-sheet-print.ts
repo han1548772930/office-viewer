@@ -94,6 +94,8 @@ export function useSheetPrint(context: Context) {
       source.id ??= state.host.view.id ?? 'standalone-print'
       const result = await prepareSheetPrint(source, settings.value, { signal: task.signal, current: valid, activeSheetId: state.host.sheetId,
         formulaWorkerFactory: studio && (() => studio.createAuxiliaryWorker('formulaExpressions', source.id)),
+        computeClientFactory: studio && (() => studio.createComputeClient()),
+        mathWorkerFactory: studio && (() => studio.createAuxiliaryWorker('documentMath', source.id)),
         selections: selections(state), userId: state.userId, user: context.user(), locale: state.locale, modelRevision: state.revision ?? 0,
         chartStatisticsService: studio?.chartStatisticsService, slicerMemberQueryService: studio?.slicerMemberQueryService, chartThemes: studio?.chartThemes,
         sparklineSamplesService: studio?.sparklineSamplesService, sparklineContext: state.sparkline.context,

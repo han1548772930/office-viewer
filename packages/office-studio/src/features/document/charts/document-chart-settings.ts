@@ -8,7 +8,7 @@ import { cloneModel } from '../../../domain/serialization'
 import { projectChartRecordsAsync } from '../../charts/chart-record-projection'
 import { prepareChartComputeInputs } from '../../charts/chart-input-preparation'
 import { prepareChartStatisticsTask, decodeChartStatistics } from '../../charts/chart-statistics-compute'
-import { OfficeComputeClient } from '../../../compute/client'
+import { OfficeComputeClient, type ComputeClientOptions } from '../../../compute/client'
 import { ComputeError } from '../../../compute/errors'
 import type { ChartComputePreparationContext } from '../../charts/chart-compute-lifecycle'
 import type { DocumentChartPatch } from './document-chart-patch'
@@ -63,12 +63,13 @@ export class DocumentChartSettingsComputer {
   private generation = 0
   private disposed = false
   private readonly memoryBudgetBytes?: number;
-  constructor(memoryBudgetBytes?: number) {
+  constructor(memoryBudgetBytes?: number, private readonly computeFactory?: (options: ComputeClientOptions) => OfficeComputeClient) {
     this.memoryBudgetBytes = memoryBudgetBytes;
     }
-  async prepare(chart: DocumentDrawingChartDTO, signal: AbortSignal, assertCurrent: () => void): Promise<ChartSettingsProjection> {
+  async prepare(chart: DocumentDrawingChartDTO, signal: AbortSignal, assertCurrent: () => void, documentId = 'document-chart-settings'): Promise<ChartSettingsProjection> {
     if (this.disposed) throw new ComputeError('COMPUTE_DISPOSED', '图表设置计算已释放。')
-    const revision = ++this.generation, documentId = 'document-chart-settings', client = this.client ??= new OfficeComputeClient({ maxPendingTasks: 2, memoryBudgetBytes: this.memoryBudgetBytes }),
+    const computeOptions = { maxPendingTasks: 2, memoryBudgetBytes: this.memoryBudgetBytes }
+    const revision = ++this.generation, client = this.client ??= this.computeFactory?.(computeOptions) ?? new OfficeComputeClient(computeOptions),
       current = () => { if (this.disposed || revision !== this.generation) throw new ComputeError('COMPUTE_STALE_RESULT', '图表设置已变化。'); assertCurrent() }
     client.setDocumentRevision(documentId, revision)
     const context: ChartComputePreparationContext = { signal, assertCurrent: current, memoryBudgetBytes: this.memoryBudgetBytes, runChartTask: async task => {

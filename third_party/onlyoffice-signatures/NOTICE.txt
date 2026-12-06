@@ -19,6 +19,7 @@ Workbench reference: ONLYOFFICE/web-apps
 Fixed reference commit: f79972a400c3a696490094961772d1f86fac1b82
   apps/common/main/lib/controller/Protection.js
   apps/common/main/lib/view/Protection.js
+  apps/common/main/lib/controller/History.js
 
 Adaptation:
   OPC signature graph discovery, selected relationship transforms, XML
@@ -30,6 +31,11 @@ Adaptation:
   OpenSSL, xmlsec binaries and desktop certificate stores are not embedded.
   Vue/antdv-next replaces the upstream UI and uses the existing OfficeStudio
   command, permission, history, Facade and plugin service contracts.
+  Historical restore is a separate authorized service action, as in the
+  upstream History controller. The local Rust service restores its persisted
+  package/model pair and checks Manage for signed transitions. The authenticated
+  synchronization adapter publishes the exact confirmed candidate; ordinary
+  editing and unconfirmed author mutations retain the signed-content lock.
 
 Dependencies and their own licenses remain declared in Cargo.toml/Cargo.lock
 and pnpm-lock.yaml. This notice does not change the licenses of those projects.

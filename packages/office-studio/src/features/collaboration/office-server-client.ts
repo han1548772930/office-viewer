@@ -7,6 +7,7 @@ import { decodeOfficeServerEmbedding, type OfficeServerEmbedding, type OfficeSer
 import type { OfficeOleAttachmentRef } from '../../domain/office-ole-attachment'
 import { officeOleDigest } from '../attachments/office-ole-io'
 import { decodeSyncLinkedChangeset, decodeSyncLinkedRequest, type SyncLinkedChangeset, type SyncLinkedRequest } from './sync-linked-protocol.ts'
+import { assertOfficeChatWrite, decodeOfficeChatPage, type OfficeChatPage, type OfficeChatWrite } from './office-chat-protocol.ts'
 
 export interface OfficeServerClientOptions {
   baseUrl: string
@@ -29,6 +30,18 @@ async function abortableToken(provider: () => string | Promise<string>, signal: 
   } finally { if (abort) signal.removeEventListener('abort', abort) }
 }
 export class OfficeServerClient {
+  async chat(unitId: string, afterSequence?: number, options: OfficeServerRequestOptions = {}): Promise<OfficeChatPage> {
+    if (afterSequence !== undefined) syncInteger(afterSequence)
+    const query = afterSequence === undefined ? '' : `&afterSequence=${afterSequence}`
+    return decodeOfficeChatPage(await this.request(this.unit(unitId) + '/chat?limit=100' + query, 'GET', undefined, options), unitId)
+  }
+  async sendChat(unitId: string, input: OfficeChatWrite, options: OfficeServerRequestOptions = {}): Promise<OfficeChatPage> {
+    assertOfficeChatWrite(input)
+    const page = decodeOfficeChatPage(await this.request(this.unit(unitId) + '/chat', 'POST', { protocolVersion: OFFICE_SERVER_PROTOCOL, ...input }, options), unitId)
+    if (!page.messages.length || page.hasMore || page.messages.some(message => message.requestId !== input.requestId)
+      || page.messages.map(message => message.text).join('') !== input.text) throw new OfficeServerError('PROTOCOL_INVALID', '聊天确认与发送内容不一致。')
+    return page
+  }
   readonly baseUrl: string
   private readonly fetcher: typeof globalThis.fetch
   private readonly active = new Set<AbortController>()

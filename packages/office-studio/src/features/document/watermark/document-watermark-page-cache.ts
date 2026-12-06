@@ -8,6 +8,7 @@ import { sceneOffset } from '../rendering/document-scene'
 import { SheetWatermarkRenderCache } from '../../sheet-watermark/sheet-watermark-raster'
 import { documentWatermarkRulesForPage } from './document-watermark'
 import { documentWatermarkForPage } from './document-watermark-placement'
+import type { DocumentTextWorkerFactories } from '../layout/document-text-preparation'
 
 export interface DocumentPageWatermarkSource { id: string; layer: DocumentWatermarkRule['layer']; source: CanvasImageSource; sourceVersion: number }
 export type DocumentPageWatermarkSources = ReadonlyMap<number, readonly DocumentPageWatermarkSource[]>
@@ -24,7 +25,7 @@ export class DocumentWatermarkPageCache {
   private disposed = false
   private changed: () => void;
   private failed: (message: string) => void;
-  constructor(changed: () => void, failed: (message: string) => void) {
+  constructor(changed: () => void, failed: (message: string) => void, private readonly workers: DocumentTextWorkerFactories = {}) {
     this.changed = changed; this.failed = failed;
     }
   sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, user: SheetWatermarkUser,
@@ -50,7 +51,7 @@ export class DocumentWatermarkPageCache {
       let entry = this.entries.get(key), fresh = false
       if (!entry) {
         fresh = true
-        const created: Entry = { cache: new SheetWatermarkRenderCache(this.changed, message => { created.error = message; this.failed(message) }),
+        const created: Entry = { cache: new SheetWatermarkRenderCache(this.changed, message => { created.error = message; this.failed(message) }, this.workers),
           signature: '', error: '', width: page.width, height: page.height }
         entry = created; this.entries.set(key, entry)
       }

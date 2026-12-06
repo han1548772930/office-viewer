@@ -1,4 +1,4 @@
-import { OfficeComputeClient } from '../../../compute/client'
+import { OfficeComputeClient, type ComputeClientOptions } from '../../../compute/client'
 import { COMPUTE_LIMITS, type ComputeResult } from '../../../compute/protocol'
 import { DOCUMENT_BIDI_UNICODE_VERSION } from '../../../compute/document-bidi-protocol'
 import { DOCUMENT_SHAPING_NO_PATH, documentShapingSegmentStride, type DocumentShapingOutput, type DocumentShapingParams, type DocumentShapingTask } from '../../../compute/document-shaping-protocol'
@@ -21,6 +21,7 @@ export interface DocumentPreparationProgress {
 }
 
 export interface DocumentTextWorkerFactories {
+  computeClientFactory?: (options?: ComputeClientOptions) => OfficeComputeClient
   mathWorkerFactory?: () => Worker
   paginationWorkerFactory?: () => Worker
 }
@@ -163,7 +164,7 @@ export class DocumentTextPreparation {
     this.maximumCacheBytes = maximumCacheBytes;
     this.math = new DocumentMathPreparation(undefined, workers.mathWorkerFactory)
 
-    this.client = client ?? new OfficeComputeClient()
+    this.client = client ?? workers.computeClientFactory?.() ?? new OfficeComputeClient()
     this.ownsClient = !client
   }
   measurer(base: LayoutMeasurer): LayoutMeasurer {
