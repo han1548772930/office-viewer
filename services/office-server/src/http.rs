@@ -73,6 +73,7 @@ fn route(store:&Store,request:Request)->Result<Output> {
         ("GET",["units",unit,"snapshot"])=>output(store.snapshot(unit,user,number(&query,"revision")?)?),
         ("GET",["units",unit,"changesets"])=>output(store.changesets(unit,user,number(&query,"afterRevision")?.unwrap_or(0),limit)?),
         ("POST",["units",unit,"changesets"])=>output(store.commit(unit,user,json_body::<ChangesetRequest>(&request.body)?)?),
+        ("POST",["linked-changesets"])=>output(store.commit_linked(user,json_body::<crate::store::LinkedChangesetRequest>(&request.body)?)?),
         ("GET",["units",unit,"history"])=>output(store.history(unit,user,number(&query,"beforeRevision")?,limit)?),
         ("POST",["units",unit,"restore"])=>output(store.restore(unit,user,json_body::<RestoreRequest>(&request.body)?)?),
         ("GET",["units",unit,"permissions"])=>output(store.permission_grants(unit,user)?),

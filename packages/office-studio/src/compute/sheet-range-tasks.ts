@@ -279,8 +279,9 @@ export function readSheetRangeOutput(value: unknown, task: SheetRangeTask): Shee
     if (value.clipboard !== undefined) validateFormulaSnapshot(value.clipboard)
     if (value.cutSource !== undefined) validateFormulaSnapshot(value.cutSource)
   } catch { return null }
-  if ((task.params.request.operation === 'crossCut') !== (value.cutSource !== undefined)
-    || value.cutSource && (!task.cutSource || (value.cutSource as SheetRangeTask['snapshot']).values.length > task.cutSource.values.length)) return null
+  if ((task.params.request.operation === 'crossCut') !== (value.cutSource !== undefined) || value.cutSource && !task.cutSource) return null
+  const sourceGrowth = value.cutSource ? Math.max(0, (value.cutSource as SheetRangeTask['snapshot']).values.length - task.cutSource!.values.length) : 0
+  if (sourceGrowth + Math.max(0, value.snapshot.values.length - task.params.sourceCells) > task.params.maxNewCells) return null
   if (value.snapshot.values.length > task.params.sourceCells + task.params.maxNewCells) return null
   if ((task.params.request.operation === 'copy' || task.params.request.operation === 'paste' && !!task.params.request.textSize) !== (value.clipboard !== undefined)) return null
   try {

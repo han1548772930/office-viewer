@@ -125,7 +125,10 @@ fn note_revisions_keep_native_ids_interior_repeated_marks_and_authors_after_exte
             "no extra marker may be generated at paragraph start"
         );
         assert!(
-            xml.find("Lead ").unwrap() < xml.find(&mark).unwrap(),
+            xml.find("Lead ").expect("fixture retains the leading text")
+                < xml
+                    .find(&mark)
+                    .expect("fixture retains the reference marker"),
             "first mark stays after ordinary note text"
         );
         assert!(
@@ -190,7 +193,7 @@ fn deleted_text_can_remain_before_a_body_marker_at_the_same_display_offset() {
         .expect("changes");
     changes[0]["startBodyMarkerCount"] = json!(0);
     changes[0]["endBodyMarkerCount"] = json!(0);
-    let bytes =
+    let (bytes, _) =
         office_writer::export_docx_bytes(&model.to_string()).expect("deletion before decoration");
     let xml = part(&bytes, "word/footnotes.xml");
     assert!(
@@ -241,5 +244,140 @@ fn malformed_or_missing_body_marker_geometry_cannot_silently_relocate_to_the_fir
     assert!(
         office_writer::export_docx_bytes(&model.to_string()).is_err(),
         "complete native occurrence evidence requires a current collection"
+    );
+}
+
+#[test]
+fn an_inserted_note_writes_its_reference_as_native_revision_and_keeps_the_whole_note_part() {
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["notes"] = json!([
+        { "id": "insert-foot", "kind": "insertion", "noteKind": "footnote", "noteId": "foot", "blockId": "body",
+            "referenceRunId": "foot-ref", "author": "Nora", "date": "2026-12-05T12:00:00Z" },
+        { "id": "insert-end", "kind": "insertion", "noteKind": "endnote", "noteId": "end", "blockId": "body",
+            "referenceRunId": "end-ref", "author": "Nora", "date": "2026-12-05T12:00:00Z" }
+    ]);
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&model.to_string()).expect("native note insertions");
+    let body = part(&bytes, "word/document.xml");
+    for kind in ["footnote", "endnote"] {
+        let marker = body
+            .find(&format!("<w:{kind}Reference"))
+            .expect("real reference");
+        let before = &body[..marker];
+        let start = before.rfind("<w:ins ").expect("native insertion wrapper");
+        assert!(
+            !body[start..marker].contains("</w:ins>"),
+            "the insertion owns the reference atom"
+        );
+        assert!(
+            body[start..marker].contains("w:author=\"Nora\""),
+            "the note insertion has its own author"
+        );
+        assert!(
+            part(&bytes, &format!("word/{kind}s.xml")).contains("Lead "),
+            "owned note contents remain in the native part"
+        );
+    }
+    let parsed = crate::parse_office_bytes(&bytes, "inserted-notes.docx")
+        .expect("native note insertion reparse");
+    let envelope = serde_json::to_value(parsed).expect("typed DTO");
+    let revisions = envelope["payload"]["data"]["documentRevisions"]["revisions"]
+        .as_array()
+        .expect("native revisions");
+    let insertions = revisions
+        .iter()
+        .filter(|change| change["kind"] == "insertion" && change["author"] == "Nora")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        insertions.len(),
+        2,
+        "both independent note references retain their native revisions"
+    );
+    for change in insertions {
+        assert_eq!(
+            change["sourceRefs"][0]["partName"], "word/document.xml",
+            "revision remains at its real reference owner"
+        );
+        assert_eq!(
+            change["childEnd"]
+                .as_u64()
+                .expect("native revision has an end child boundary")
+                - change["childStart"]
+                    .as_u64()
+                    .expect("native revision has a start child boundary"),
+            1,
+            "the source witness counts exactly one note token"
+        );
+    }
+}
+
+#[test]
+fn inserted_note_revision_cannot_be_written_against_a_reused_run_or_other_note() {
+    for (run, note, block) in [
+        ("missing", "foot", "body"),
+        ("foot-ref", "end", "body"),
+        ("foot-ref", "foot", "other"),
+    ] {
+        let mut model = fixture();
+        model["metadata"]["documentRevisions"]["notes"] = json!([
+            { "id": "note-insertion", "kind": "insertion", "noteKind": "footnote", "noteId": note,
+                "blockId": block, "referenceRunId": run, "author": "Nora" }
+        ]);
+        assert!(
+            office_writer::export_docx_bytes(&model.to_string()).is_err(),
+            "invalid insertion ownership must not disappear on save"
+        );
+    }
+}
+
+#[test]
+fn independent_body_symbol_insertions_and_deletions_keep_native_wrappers_and_boundary_proofs() {
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    model["footnotes"]["foot"]["content"]["blocks"][0]["metadata"]["officeNoteBodyMarkers"]["markers"]
+        .as_array_mut().expect("fixture symbols").remove(0);
+    model["metadata"]["documentRevisions"]["bodyMarkers"] = json!([
+        { "id": "removed-symbol", "kind": "deletion", "noteKind": "footnote", "noteId": "foot", "markerId": "foot-middle",
+            "author": "Symbol author", "anchor": { "blockId": "foot-body", "offset": 5, "noteReferenceCount": 0, "bodyMarkerCount": 0 }, "source": source("footnote") },
+        { "id": "inserted-symbol", "kind": "insertion", "noteKind": "endnote", "noteId": "end", "markerId": "end-middle",
+            "author": "Symbol author", "blockId": "end-body" }
+    ]);
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&model.to_string()).expect("independent symbol revisions");
+    for (kind, tag) in [("footnote", "del"), ("endnote", "ins")] {
+        let xml = part(&bytes, &format!("word/{kind}s.xml"));
+        let start = xml
+            .find(&format!("<w:{tag} "))
+            .expect("native symbol wrapper");
+        let end = xml[start..]
+            .find(&format!("</w:{tag}>"))
+            .expect("closed native wrapper")
+            + start;
+        assert!(
+            xml[start..end].contains(&format!("<w:{kind}Ref")),
+            "wrapper owns the symbol itself"
+        );
+        assert!(
+            !xml[start..end].contains("Lead "),
+            "wrapper must not claim adjacent authored text"
+        );
+    }
+    let parsed = crate::parse_office_bytes(&bytes, "symbols.docx").expect("native symbol parse");
+    let envelope = serde_json::to_value(parsed).expect("typed DTO");
+    let boundaries = envelope["payload"]["data"]["documentRevisions"]["boundaries"]
+        .as_array()
+        .expect("verified boundaries");
+    assert!(
+        boundaries
+            .iter()
+            .any(|boundary| boundary["deletedBodyMarker"]["source"]["version"] == 1),
+        "removed symbol retains recoverable native source"
+    );
+    assert!(
+        boundaries
+            .iter()
+            .any(|boundary| boundary["startBodyMarkerCount"] == 0
+                && boundary["endBodyMarkerCount"] == 1),
+        "inserted symbol advances the independent symbol rank"
     );
 }

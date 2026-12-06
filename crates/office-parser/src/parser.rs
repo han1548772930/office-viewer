@@ -419,12 +419,6 @@ fn parse_document_impl(
     let mut document_revisions =
         document_revisions::read(std::mem::take(&mut review.revisions), revision_settings)
             .map_err(ParseFailure::office_file)?;
-    document_revisions::annotate_boundaries(
-        &mut document_revisions,
-        &source_model,
-        docx_package.as_ref().or(doc_package.as_ref()),
-    )
-    .map_err(ParseFailure::office_file)?;
     let document_author_properties = docx_package
         .as_ref()
         .and_then(document_revisions::author_properties);
@@ -480,6 +474,13 @@ fn parse_document_impl(
                 "Native note references could not be retained: {error}"
             ))
         })?;
+    document_revisions::annotate_boundaries(
+        &mut document_revisions,
+        &source_model,
+        &document,
+        &native_notes.namespaces,
+    )
+    .map_err(ParseFailure::office_file)?;
     crate::document_shapes::restore_markers(&mut document, &source_model, &shape_restoration)
         .map_err(ParseFailure::office_file)?;
     let bookmark_restoration = if let Some(zip) = archive.as_mut().filter(|_| is_docx) {

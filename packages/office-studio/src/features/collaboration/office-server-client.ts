@@ -6,6 +6,7 @@ import { decodeOfficePresenceMember, type OfficePresencePage, type OfficePresenc
 import { decodeOfficeServerEmbedding, type OfficeServerEmbedding, type OfficeServerResolvedEmbedding } from './office-server-embedding'
 import type { OfficeOleAttachmentRef } from '../../domain/office-ole-attachment'
 import { officeOleDigest } from '../attachments/office-ole-io'
+import { decodeSyncLinkedChangeset, decodeSyncLinkedRequest, type SyncLinkedChangeset, type SyncLinkedRequest } from './sync-linked-protocol.ts'
 
 export interface OfficeServerClientOptions {
   baseUrl: string
@@ -104,6 +105,10 @@ export class OfficeServerClient {
   async identity(options?: OfficeServerRequestOptions): Promise<{ userId: string; displayName: string }> {
     const value = await this.request('me', 'GET', undefined, options); syncRecord(value); syncProtocol(value)
     return { userId: syncIdentity(value.userId), displayName: syncString(value.displayName, '用户名称') }
+  }
+  async submitLinked(request: SyncLinkedRequest, options?: OfficeServerRequestOptions): Promise<SyncLinkedChangeset> {
+    const captured = decodeSyncLinkedRequest(cloneSyncValue(request))
+    return decodeSyncLinkedChangeset(await this.request('linked-changesets', 'POST', cloneSyncValue(captured), options), captured)
   }
   async createUnit(model: SyncValue, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
     syncRecord(model, '文档模型')

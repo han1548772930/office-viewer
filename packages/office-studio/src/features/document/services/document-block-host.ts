@@ -17,6 +17,7 @@ import { documentHostContentGeometry } from './document-content-geometry'
 import { documentDrawingStateForHost, mergeDocumentDrawingHostState } from '../shapes/document-drawing-state'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 import { mergeDocumentEmbeddedHostCopies } from './document-embedded-copy'
+import { inheritDocumentRevisionTracking, transferDocumentRevisionTextEdits } from '../model/document-revisions'
 
 export interface DocumentBlockHostView {
   host: DocumentAuxiliaryBlockHost
@@ -156,7 +157,7 @@ function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBloc
     const anchor = comment.anchor.filter(segment => ids.has(segment.blockId))
     if (anchor.length) comments[id] = { ...comment, anchor }
   }
-  return { ...model, blocks, page: { ...documentEffectiveSectionSetup(model, geometry.sectionId).page },
+  const scoped: DocumentModel = { ...model, blocks, page: { ...documentEffectiveSectionSetup(model, geometry.sectionId).page },
     defaultStyle: host.kind === 'story' ? documentStoryDefaultStyle(model) : documentDefaultStyle(model),
     sectionSetup: undefined, sectionHeaderFooters: undefined, footnotes: undefined, endnotes: undefined, noteSettings: undefined, watermark: undefined,
     contentControls: controls, comments, shapes: model.shapes?.filter(shape => sameDocumentBlockHost(shape.placement.host, view.sourceHost)),charts:model.charts?.filter(chart=>sameDocumentBlockHost(chart.placement.host,view.sourceHost)),
@@ -164,6 +165,8 @@ function modelForBlockHostView(model: DocumentModel, host: DocumentAuxiliaryBloc
     metadata: { ...model.metadata, documentEditingBlockHost: { ...host }, documentEditingBlockSourceId: sourceId, documentEditingBlockSourceHost: { ...view.sourceHost }, documentEditingSectionId: view.sectionId,
       documentEditingContentGeometry: geometry, documentEditingPublicSectionId: documentPublicSectionId(model, view.sectionId),
       ...(host.kind === 'noteDecoration' ? { documentEditingSectionIds: documentSectionIds(model) } : {}) } }
+  inheritDocumentRevisionTracking(model, scoped)
+  return scoped
 }
 
 /** Flattened offsets are compatibility queries; actual editing targets remain block/cell coordinates. */
@@ -247,6 +250,7 @@ export function applyDocumentBlockHostModel(model: DocumentModel, host: Document
   if(model.charts!==undefined||scoped.charts?.length)model.charts=[...(model.charts??[]).filter(chart=>!sameDocumentBlockHost(chart.placement.host,previous.sourceHost)),...(scoped.charts??[])]
   mergeDocumentBookmarkHostModel(model, scoped, previous.sourceHost)
   mergeDocumentEmbeddedHostCopies(model, scoped)
+  transferDocumentRevisionTextEdits(scoped, model)
 }
 
 export function cloneDocumentBlockHostModel(model: DocumentModel, host: DocumentAuxiliaryBlockHost): DocumentModel {

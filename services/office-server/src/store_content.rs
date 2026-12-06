@@ -13,6 +13,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub(super) struct StagedChangeset {
+    pub change: Changeset,
+    pub updated: Option<(Value, Value)>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangesetPage {
@@ -314,11 +319,40 @@ impl Store {
             has_more,
         })
     }
+    /// Commit one unit through the same staging boundary as a linked request.
     pub fn commit(&self, unit: &str, user: &str, request: ChangesetRequest) -> Result<Changeset> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        let staged = self.stage_changeset(&transaction, unit, user, &request, false)?;
+        transaction.commit()?;
+        if let Some((before, after)) = &staged.updated {
+            self.advance_presence(&staged.change, before, after);
+        }
+        drop(connection);
+        if staged.updated.is_some() {
+            self.notify(ServerEvent::Revision {
+                unit_id: unit.into(),
+                revision: staged.change.server_revision,
+                transaction_id: staged.change.transaction_id.clone(),
+            });
+        }
+        Ok(staged.change)
+    }
+
+    /// Stage model, history and deduplication writes in the caller's transaction.
+    /// No presence or network observer sees an uncommitted participant.
+    pub(super) fn stage_changeset(
+        &self,
+        connection: &Connection,
+        unit: &str,
+        user: &str,
+        request: &ChangesetRequest,
+        allow_empty: bool,
+    ) -> Result<StagedChangeset> {
         version(request.protocol_version)?;
         id(&request.client_id)?;
         id(&request.transaction_id)?;
-        if request.mutations.is_empty()
+        if (!allow_empty && request.mutations.is_empty())
             || request.mutations.len() > 100000
             || request
                 .label
@@ -326,20 +360,18 @@ impl Store {
                 .is_some_and(|label| label.len() > 1024)
         {
             return Err(ApiError::invalid(
-                "A changeset needs 1–100000 mutations and a bounded label.",
+                "A changeset exceeds mutation/label limits or is empty outside a linked group.",
             ));
         }
         let hash = digest(&serde_json::to_vec(&request)?);
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction()?;
-        Self::active(&transaction, user)?;
-        let latest = snapshot(&transaction, unit, None)?;
+        Self::active(connection, user)?;
+        let latest = snapshot(connection, unit, None)?;
         if request.base_server_revision > latest.revision {
             return Err(ApiError::conflict(
                 "The changeset base revision is newer than the server.",
             ));
         }
-        let original_base = snapshot(&transaction, unit, Some(request.base_server_revision))?.model;
+        let original_base = snapshot(connection, unit, Some(request.base_server_revision))?.model;
         let mut original = original_base.clone();
         let mut prepared = request.mutations.clone();
         for mutation in &mut prepared {
@@ -356,11 +388,14 @@ impl Store {
                     &original,
                 )?;
         if managing_authored_permissions {
-            permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
+            permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
         } else {
-            permissions::authorize(&transaction, unit, user, Action::View, &Targets::whole())?;
+            permissions::authorize(connection, unit, user, Action::View, &Targets::whole())?;
+            if request.mutations.is_empty() {
+                permissions::authorize(connection, unit, user, Action::Edit, &Targets::whole())?;
+            }
             permissions::authorize_mutations(
-                &transaction,
+                connection,
                 unit,
                 user,
                 Action::Edit,
@@ -370,17 +405,20 @@ impl Store {
             )?;
         }
         if let Some(old) = prior(
-            &transaction,
+            connection,
             unit,
             user,
             &request.client_id,
             &request.transaction_id,
             &hash,
         )? {
-            return Ok(old);
+            return Ok(StagedChangeset {
+                change: old,
+                updated: None,
+            });
         }
         drop(original);
-        let remote = changes(&transaction, unit, request.base_server_revision, 1001)?;
+        let remote = changes(connection, unit, request.base_server_revision, 1001)?;
         if remote.len() > 1000 {
             return Err(ApiError::new(
                 409,
@@ -416,7 +454,7 @@ impl Store {
         if crate::model_permissions::security_state(&latest.model)?
             != crate::model_permissions::security_state(&next)?
         {
-            permissions::authorize(&transaction, unit, user, Action::Manage, &Targets::whole())?;
+            permissions::authorize(connection, unit, user, Action::Manage, &Targets::whole())?;
         }
         if crate::model_permissions::locked_content_changed(&latest.model, &next)? {
             return Err(ApiError::new(
@@ -427,7 +465,7 @@ impl Store {
         }
         if !managing_authored_permissions {
             permissions::authorize_mutations(
-                &transaction,
+                connection,
                 unit,
                 user,
                 Action::Edit,
@@ -437,24 +475,12 @@ impl Store {
             )?;
         }
         let change = confirm(
-            &transaction,
-            unit,
-            user,
-            &request,
-            &hash,
-            &latest,
-            &next,
-            applied,
+            connection, unit, user, request, &hash, &latest, &next, applied,
         )?;
-        transaction.commit()?;
-        self.advance_presence(&change, &latest.model, &next);
-        drop(connection);
-        self.notify(ServerEvent::Revision {
-            unit_id: unit.into(),
-            revision: change.server_revision,
-            transaction_id: change.transaction_id.clone(),
-        });
-        Ok(change)
+        Ok(StagedChangeset {
+            change,
+            updated: Some((latest.model, next)),
+        })
     }
     pub fn history(
         &self,

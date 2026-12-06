@@ -82,8 +82,16 @@ fn source(value: &Value) -> Result<NativeSource, ExportError> {
     )
     .map_err(ExportError::invalid)?;
     if !sheet_shape::native::main(&graphic, "graphicData")
-        || !graphic.attribute_ns("", "uri").is_some_and(|uri| matches!(uri, chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS)) {
-        return Err(super::invalid("native Word chart graphical source must be chart graphicData"));
+        || !graphic.attribute_ns("", "uri").is_some_and(|uri| {
+            matches!(
+                uri,
+                chart_native_merge::CHART_NS | chart_native_merge::STRICT_CHART_NS
+            )
+        })
+    {
+        return Err(super::invalid(
+            "native Word chart graphical source must be chart graphicData",
+        ));
     }
     let package: document_drawing_package::Package = serde::Deserialize::deserialize(
         value
@@ -93,11 +101,19 @@ fn source(value: &Value) -> Result<NativeSource, ExportError> {
     .map_err(|error| super::invalid(&error.to_string()))?;
     package.validate().map_err(ExportError::invalid)?;
     let root = chart_index(&package, &graphic)?;
-    if value.get("chartPartName").and_then(Value::as_str).is_some_and(|claimed| {
-        !document_custom_xml::part_name_key(claimed).is_ok_and(|key|
-            document_custom_xml::part_name_key(&package.parts[root].part_name).is_ok_and(|actual| actual == key))
-    }) {
-        return Err(super::invalid("claimed native Word chart differs from the actual graphical target"));
+    if value
+        .get("chartPartName")
+        .and_then(Value::as_str)
+        .is_some_and(|claimed| {
+            !document_custom_xml::part_name_key(claimed).is_ok_and(|key| {
+                document_custom_xml::part_name_key(&package.parts[root].part_name)
+                    .is_ok_and(|actual| actual == key)
+            })
+        })
+    {
+        return Err(super::invalid(
+            "claimed native Word chart differs from the actual graphical target",
+        ));
     }
     let actual = xml::parse(&chart_xml(&package.parts[root])?).map_err(ExportError::invalid)?;
     let declared = xml::parse(

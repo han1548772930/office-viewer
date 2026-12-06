@@ -1,4 +1,4 @@
-import { readFormulaReferenceArea, readFormulaSheetQualifier } from './formula-reference-areas'
+import { readBareFormulaExternalName, readFormulaReferenceArea, readFormulaSheetQualifier } from './formula-reference-areas'
 import { readFormulaStructuredSpecifier } from './formula-structured-references'
 
 export interface FormulaIdentifier {
@@ -99,6 +99,13 @@ function identifierSpans(formula: string): IdentifierSpan[] {
         break
       }
       continue
+    }
+    const externalName = !identifierCharacter(formula[index - 1]) && readBareFormulaExternalName(formula, index)
+    if (externalName) {
+      spans.push({ start: externalName.end - externalName.name.length, end: externalName.end, qualifierStart: index,
+        identifier: { name: externalName.name, kind: formula.slice(externalName.end).trimStart()[0] === '(' ? 'function' : 'name',
+          sheetName: externalName.qualifier, external: true, threeDimensional: false } })
+      index = externalName.end; continue
     }
     // A table token ends immediately before '['. Consume the full specifier
     // before the identifier-boundary guard so captions never become names.

@@ -6,7 +6,8 @@ import { documentImageAtom } from '../images/document-image-atom'
 import { documentImageGroupBox } from './document-image-layout';
 import { documentCodeTabAdvance, type DocumentCodeTabGrid } from '../code-blocks/document-code-tabs'
 import { documentCodeDecimalAnchor, type DocumentCodeDecimalFormat } from '../code-blocks/document-code-decimal'
-import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutRightTabStop, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
+import type { LayoutGlyph, LayoutLine, LayoutMeasurer, LayoutNoteGlyphDisplay, LayoutPositionedNoteGlyphDisplay, LayoutRightTabStop, LayoutTabGlyph, LayoutTabLeader } from './document-layout-types'
+import { insertDocumentBodyMarkerGlyphs } from './document-body-marker-glyphs'
 import { completeDocumentLayout, type DocumentPaginationProgress, type DocumentTextLayoutDisplay } from './document-layout-types'
 import { documentShapeGlyph, documentShapeInlinePrimary } from './document-shape-layout'
 import {documentChartGlyph} from './document-chart-layout'
@@ -95,14 +96,14 @@ function decimalAnchorWidth(glyphs: readonly RawGlyph[], format: DocumentCodeDec
 
 export function wrapRuns(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
-  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'|'drawingGroups'|'charts'> & { leading?: LayoutNoteGlyphDisplay },
+  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups'|'drawingGroups'|'charts'> & { leading?: LayoutNoteGlyphDisplay; bodyLabels?: readonly LayoutPositionedNoteGlyphDisplay[] },
   options: TextWrappingOptions = {}): RawLine[] {
   return completeDocumentLayout(wrapRunSteps(runs, width, measurer, wordWrap, minimumFontHeight, rightTabs, display, options))
 }
 
 export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((line: number) => number), measurer: LayoutMeasurer, wordWrap = false, minimumFontHeight = 14.67,
   rightTabs?: readonly LayoutRightTabStop[] | ((line: number) => readonly LayoutRightTabStop[]),
-  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups' | 'drawingGroups' | 'charts'> & { leading?: LayoutNoteGlyphDisplay },
+  display?: Pick<DocumentTextLayoutDisplay, 'references' | 'shapes' | 'shapeGroups' | 'drawingGroups' | 'charts'> & { leading?: LayoutNoteGlyphDisplay; bodyLabels?: readonly LayoutPositionedNoteGlyphDisplay[] },
   options: TextWrappingOptions = {}): Generator<DocumentPaginationProgress, RawLine[]> {
   let tokens: RawGlyph[] = []
   const resolvedFont = (run: DocumentRun, family?: string) => { const font = runFont(run, 1, family, options.minimumRunFontPoints); return measurer.font?.(font) ?? font }
@@ -196,6 +197,20 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     offset += run.text.length
   }
   if (tracked) yield { phase: 'paragraph-text', completed: textUnits, total: textUnits }
+  if (display?.bodyLabels?.length) {
+    tokens = insertDocumentBodyMarkerGlyphs(tokens, display.bodyLabels, options.paragraphRuns ?? runs, options.sourceOffset ?? 0, textUnits, measurer, (label, source) => {
+      const defaults = createDocumentDefaultStyle().text, offset = label.offset - (options.sourceOffset ?? 0)
+      const run: DocumentRun = { ...defaults, id: `layout:${label.markerId}`, text: '',
+        fontFamily: source?.fontFamily ?? defaults.fontFamily, eastAsiaFontFamily: source?.eastAsiaFontFamily ?? defaults.eastAsiaFontFamily,
+        fontSize: source?.fontSize ?? 10, color: source?.color ?? defaults.color,
+        bold: source?.bold ?? false, italic: source?.italic ?? false, underline: source?.underline ?? false, strike: source?.strike ?? false,
+        verticalAlign: 'superscript', ...label.textStyle,
+        ...(label.revision === 'insertion' ? { underline: true } : label.revision === 'deletion' ? { strike: true } : {}) }
+      const font = resolvedFont(run)
+      return { text: label.label, offset, end: offset, width: measurer.measure(label.label, font), run, font,
+        note: { noteKind: label.noteKind, noteId: label.noteId, role: 'bodyLabel', markerId: label.markerId } }
+    })
+  }
   const fullRuns = options.paragraphRuns ?? runs, projection: Array<{ source: number; length: number; display: number; displayLength: number; replaced: boolean }> = []
   let sourceLength = 0, displayLength = 0
   const rtlSpans: Array<{ start: number; end: number }> = []
@@ -290,6 +305,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     let cut = source.length, painted = prepareLine(cut), paintedWidth = painted.reduce((sum, glyph) => sum + glyph.width, 0)
     if (options.softWrap !== false) while (paintedWidth > availableWidth() && cut > 1 && source.slice(0, cut - 1).some(glyph => glyph.note?.role !== 'bodyLabel')) {
       let boundary = cut - 1
+      while (boundary > 0 && source[boundary - 1]!.note?.role === 'bodyLabel') boundary--
       while (boundary > 0 && documentLineBreakForbidden(source[boundary - 1]!.text, source[boundary]!.text)) boundary--
       if (source[cut - 1]?.text === '\u00ad') {
         // If the added dash itself overflows, prefer an earlier discretionary
@@ -345,6 +361,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
     || /^[\p{L}\p{M}\p{N}_]+$/u.test(token.text) && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u.test(token.text))
   for (let index = 0; index < tokens.length;) {
     const token = tokens[index]!
+    if (token.note?.markerId && token.offset === textUnits) { glyphs.push(token); lineWidth += token.width; index++; continue }
     if (token.text === '\n' || token.text === '\u2028') { commit(token.offset, true); lineStart = token.end; index++; continue }
     if (token.text === '\t' && options.tabSize !== undefined) {
       const grid: DocumentCodeTabGrid = options.codeTabGrid ?? { stepPx: Math.max(1, Math.round(measurer.measure(' '.repeat(options.tabSize), runFont(runs[0] ?? token.run)) * 15)) / 15 }
@@ -392,7 +409,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       continue
     }
     let end = index + 1
-    while (end < tokens.length && (!wordWrap && joinsWord(tokens[end - 1]!) && joinsWord(tokens[end]!)
+    while (end < tokens.length && (tokens[end - 1]!.note?.role === 'bodyLabel' && !['\t', '\n', '\u2028'].includes(tokens[end]!.text) || !wordWrap && joinsWord(tokens[end - 1]!) && joinsWord(tokens[end]!)
       || documentLineBreakForbidden(tokens[end - 1]!.text, tokens[end]!.text))) end++
     const word = tokens.slice(index, end)
     const wordWidth = word.reduce((sum, glyph) => sum + glyph.width, 0)
@@ -400,6 +417,7 @@ export function* wrapRunSteps(runs: readonly DocumentRun[], width: number | ((li
       && !documentLineBreakForbidden(glyphs.at(-1)?.text ?? '', token.text)) commit(token.offset)
     for (const glyph of word) {
       if (options.softWrap !== false && lineWidth > 0 && lineWidth + glyph.width > availableWidth()
+        && glyphs.at(-1)?.note?.role !== 'bodyLabel'
         && !documentLineBreakForbidden(glyphs.at(-1)?.text ?? '', glyph.text)) commit(glyph.offset)
       glyphs.push(glyph); lineWidth += glyph.width
     }

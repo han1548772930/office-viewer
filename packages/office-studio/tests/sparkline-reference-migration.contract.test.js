@@ -8,6 +8,8 @@ import { resolveSparklineSource } from '../src/features/sparkline/sparkline-sour
 import { translateFormulaReferenceAreas } from '../src/features/formula/formula-reference-areas.ts'
 import { captureSheetClipboard, createSheetClipboardPastePlan, applySheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
 import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
+import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { readSparklineSeries } from '../src/features/sparkline/sparkline-read-series.ts'
 
 const X14 = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main', XM = 'http://schemas.microsoft.com/office/excel/2006/main'
 const native = (data = 'Data!A1:C1', date = 'Data!A2:C2') => ({ type: 'line', color: '#246fce', emptyCells: 'gap', axis: 'individual', sourceRange: data,
@@ -68,4 +70,19 @@ test('external numeric slots resolve through their owning catalog and never thro
   assert.equal(result.areas[0].unitId, 'remote')
   scope.externalWorkbooks.push({ ...remoteScope, unitId: 'duplicate' })
   assert.equal(resolveSparklineSource("'[1]Source'!A1:C1", owner.sheets[0], scope).status, 'unresolved')
+})
+
+test('small canvas date samples use the external source date system for mixed ISO and serial dates', () => {
+  const owner = createBlankWorkbook(), remote = createBlankWorkbook()
+  owner.id = 'owner'; owner.sheets[0].name = 'Data'
+  remote.id = 'dates'; remote.name = 'dates.xlsx'; remote.date1904 = true; remote.sheets[0].name = 'Dates'
+  for (const [column, value] of [3, 4, 5].entries()) owner.sheets[0].cells[`0:${column}`] = createCell(0, column, value)
+  for (const [column, value] of ['1904-01-01', 1, 3].entries()) remote.sheets[0].cells[`0:${column}`] = createCell(0, column, value)
+  const sheets = toExcelWorkbookView(owner).sheets
+  const context = { sheets, formulaWorkbook: owner, externalWorkbooks: [{ unitId: 'dates', aliases: ['dates.xlsx'],
+    sheets: toExcelWorkbookView(remote).sheets, formulaWorkbook: remote }] }
+  const spec = native('Data!A1:C1', "'[dates.xlsx]Dates'!A1:C1")
+  const result = readSparklineSeries(spec, sheets[0], context)
+  assert.deepEqual(result.samples, [3, 4, 5])
+  assert.deepEqual([...result.x], [0, 1 / 3, 1])
 })

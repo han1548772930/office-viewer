@@ -8,12 +8,14 @@ import { equivalentModelData } from '../../platform/commands/model-equivalence.t
 /** Validate the actual replacement against current permissions, including a recent-paste restoration. */
 export function assertSheetClipboardWorkbookChangesEditable(
   current: WorkbookModel, candidate: WorkbookModel, userId: string,
+  addedSheets: ReadonlySet<string> = new Set(),
 ): Record<string, CellRange[]> {
-  if (current.id !== candidate.id || current.sheets.length !== candidate.sheets.length
+  if (current.id !== candidate.id || current.sheets.length + addedSheets.size !== candidate.sheets.length
+    || candidate.sheets.some(sheet => !current.sheets.some(before => before.id === sheet.id) && !addedSheets.has(sheet.id))
     || current.sheets.some(sheet => !candidate.sheets.some(next => next.id === sheet.id))) {
     throw new Error('剪贴板候选与当前工作簿结构不一致。')
   }
-  if (!canNativeWorkbookStructure(current) && !equivalentModelData(current.externalLinks, candidate.externalLinks)) {
+  if (!canNativeWorkbookStructure(current) && (addedSheets.size || !equivalentModelData(current.externalLinks, candidate.externalLinks))) {
     throw new Error('工作簿结构已保护，不能修改粘贴所依赖的外部链接。')
   }
   const changed = sheetClipboardWorkbookResourceChangedRanges(current, candidate)

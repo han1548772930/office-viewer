@@ -120,7 +120,42 @@ payload is parsed through its ordinary paste route. This project's independent
 multi-document adaptation prepares all workbook candidates before publishing
 linked local history, retains each document's own stack, and rolls back model,
 revision and selection state on failure. Existing formula-history cache owners
-and collaboration merge adapters are reused. Cross-workbook clipboard reference
-and resource migration, command wiring and server-wide atomic persistence remain
-separate unfinished work; this is not a claim that the SDK provides such a
-multi-document transaction or that the clipboard feature is already complete.
+and collaboration merge adapters are reused. Trusted open-source clipboard
+commands now prepare both Worker candidates, rebind workbook-local external
+slots and migrate formula/name/resource dependencies. Closing a participant,
+discarding a redo branch, history capacity and collaboration ownership changes
+retire unreachable linked steps and older dependent snapshots together. This
+is an independent history adaptation, not a claim that the SDK supplies a
+multi-document transaction. The independent Rust service now stages all members
+in one SQLite transaction; the client journals their pending/immutable requests
+in one IndexedDB transaction and keeps joint retries and conflict recovery.
+Complex cross-book dependencies remain unfinished; behavior, server/browser
+acceptance and file roundtrips are deferred.
+
+Sparkline reference migration also references CSparkline/CSparklineGroup in
+onlyoffice-x2t-wasm/core/OOXML/XlsxFormat/Worksheets/Sparkline.cpp at
+17bd0351dd86be42e98382086938e18969a4e7ab. Member data and the group date axis
+are separate xm:f references. The project adapts both through existing formula
+transforms for clipboard and structural edits, retaining native XML extensions
+and color metadata with the existing @xmldom/xmldom dependency. Copied groups
+receive independent identities; native numeric external slots resolve against
+their owning workbook catalog. No C++ runtime or upstream UI is introduced.
+Hidden table-footer sparklines retained during chart-source import also collect
+their independent date-axis dependency and preserve date-calendar semantics.
+Regression drafts and independent Office roundtrips remain unexecuted.
+
+Cross-workbook chart/pivot dependency references were checked against
+onlyoffice-x2t-wasm at 17bd0351dd86be42e98382086938e18969a4e7ab:
+core/OOXML/XlsxFormat/Chart/ChartSerialize.cpp (CT_StrRef::fromXML/toXML,
+lines 2535-2582) and core/OOXML/XlsxFormat/Pivot/Pivots.cpp
+(CWorksheetSource::toXML/ReadAttributes, lines 6928-7005).
+References, cached values and report relationships are distinct authored data.
+The independent adaptation uses hidden ordinary formula cells with the existing
+external-link catalog, preserves linked reports and owned-pivot owners needed
+by copied or surviving views, and shares cache identity remapping with Slicers.
+Both candidates' positive cell growth shares one admitted Worker budget;
+source reads and workbook-structure permission are rechecked before publication.
+No C++ code or separate runtime is bundled for this adaptation. General foreign
+copy, table-Slicer dependencies, visibility/calendar edge cases and independent
+Office roundtrips still require completion/acceptance. New contract drafts have
+not been executed during the implementation stage.

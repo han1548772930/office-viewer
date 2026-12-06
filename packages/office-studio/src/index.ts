@@ -65,6 +65,7 @@ export { openLocalOfficeEmbedding } from './features/embedding/office-embed-view
 export { captureOfficeEmbedSnapshot } from './features/embedding/office-embed-runtime'
 export type { OfficeEmbeddedAnchor, OfficeEmbeddedSheetTarget, OfficeServerEmbedding } from './features/collaboration/office-server-embedding'
 export { OfficeServerClient, type OfficeServerClientOptions } from './features/collaboration/office-server-client'
+export type { SyncLinkedParticipant, SyncLinkedRequest, SyncLinkedChangeset } from './features/collaboration/sync-linked-protocol'
 export { OfficeHistorySession, type OfficeHistoryRequest, type OfficeHistoryPreview, type OfficeHistoryProgress,
   type OfficeHistorySessionOptions } from './features/history/office-history-session'
 export { prepareOfficeHistoryQuery, type OfficeHistoryQuery, type OfficeHistoryQueryItem } from './features/history/office-history-query'

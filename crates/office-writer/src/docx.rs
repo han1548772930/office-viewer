@@ -38,10 +38,14 @@ mod watermark_writer;
 use text_fields::TextFieldPlan;
 #[path = "docx_block_hosts.rs"]
 mod block_hosts;
+#[path = "docx_body_marker_revisions.rs"]
+mod body_marker_revisions;
 #[path = "docx_bookmarks.rs"]
 mod bookmark_writer;
 #[path = "docx_math.rs"]
 mod math_writer;
+#[path = "docx_note_revisions.rs"]
+mod note_revisions;
 #[path = "docx_notes.rs"]
 mod note_writer;
 #[path = "docx_paragraph_revisions.rs"]
@@ -458,8 +462,11 @@ impl<'a> WriteContext<'a> {
                         .get(&(kind, source_id.clone()))
                         .cloned()
                         .unwrap_or_default();
+                    let reference = note_writer::reference_run(self, run, kind, id, &properties)?;
                     (
-                        note_writer::reference_run(self, run, kind, id, &properties)?,
+                        self.revisions
+                            .notes
+                            .wrap(run, kind, &source_id, reference)?,
                         true,
                     )
                 } else {
@@ -571,6 +578,7 @@ impl<'a> WriteContext<'a> {
     ) -> Result<String, ExportError> {
         let prefix_length = preserved.map_or(0, |paragraph| paragraph.prefix_length);
         let block_id = string(get(block, "id")).unwrap_or_default();
+        self.revisions.notes.validate_block(&block_id, runs)?;
         let annotated = self.text_fields.annotate(&block_id, runs, prefix_length)?;
         let runs = annotated.as_deref().unwrap_or(runs);
         let marks = self
@@ -655,6 +663,7 @@ impl<'a> WriteContext<'a> {
             .map(|events| {
                 events
                     .iter()
+                    .filter(|event| event.deleted_order.is_none())
                     .map(|event| (event.offset, event.rank))
                     .collect::<Vec<_>>()
             })
@@ -674,6 +683,7 @@ impl<'a> WriteContext<'a> {
             }
             Ok(count)
         };
+        let mut marker_order = 0;
         for (order, event) in body_markers.into_iter().flatten().enumerate() {
             let rank = boundary_rank(event.offset, Some(event.rank))?;
             if event.offset < prefix_length {
@@ -690,7 +700,13 @@ impl<'a> WriteContext<'a> {
                 event.xml,
                 EventScope::Marker,
             ));
-            marker_body_order.insert(events.len() - 1, order);
+            if let Some(count) = event.deleted_order {
+                body_rank(event.offset, rank, Some(count), false)?;
+                revision_body_order.insert(events.len() - 1, count);
+            } else {
+                marker_body_order.insert(events.len() - 1, marker_order);
+                marker_order += 1;
+            }
         }
         for event in self
             .bookmarks

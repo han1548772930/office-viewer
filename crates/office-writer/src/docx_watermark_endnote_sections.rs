@@ -66,7 +66,10 @@ impl Plan {
     }
 
     pub fn final_page_geometry(&self) -> Option<[f64; 3]> {
-        let target = self.targets.last().filter(|target| target.index + 1 == self.author_count)?;
+        let target = self
+            .targets
+            .last()
+            .filter(|target| target.index + 1 == self.author_count)?;
         Some([
             f64::from(target.width) / 15.0,
             f64::from(target.height) / 15.0,
@@ -213,8 +216,12 @@ impl Plan {
                     .count();
             validate(&sections[index].node, target)?;
         }
-        if leading_pages != 0 && (self.final_page_geometry().is_none() || !automatic_blanks.is_empty()) {
-            return Err(watermark::invalid("leading endnote pages have no exclusive final section"));
+        if leading_pages != 0
+            && (self.final_page_geometry().is_none() || !automatic_blanks.is_empty())
+        {
+            return Err(watermark::invalid(
+                "leading endnote pages have no exclusive final section",
+            ));
         }
         // The model writer retains the following author break on the closing
         // section. CT_SectPr.type describes that section's start. Blank-page
@@ -541,7 +548,10 @@ fn note_page_carrier(break_before: bool) -> Result<Element, ExportError> {
     let mut paragraph = element("p");
     minimal_spacing(&mut paragraph)?;
     let properties = properties(&mut paragraph)?;
-    properties.push(value("pageBreakBefore", if break_before { "1" } else { "0" }));
+    properties.push(value(
+        "pageBreakBefore",
+        if break_before { "1" } else { "0" },
+    ));
     for name in ["keepLines", "widowControl", "snapToGrid"] {
         properties.push(value(name, "0"));
     }

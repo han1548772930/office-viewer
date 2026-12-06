@@ -10,6 +10,9 @@ mod attachment_creation;
 #[path = "store_sheet_thread_tests.rs"]
 mod sheet_threads;
 
+#[path = "store_linked_changes_tests.rs"]
+mod linked_changes;
+
 struct Fixture { path:std::path::PathBuf, config:Config, store:Option<Store> }
 impl Fixture {
     fn new()->Self {

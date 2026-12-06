@@ -2,6 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import { documentBlockAncestry } from '../model/document-model'
 import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
 import { transformDocumentCommentAnchorsForTextEdit } from '../comments/thread-comments'
 import { applyDocumentBlockHostModel, documentModelForBlockHost } from '../services/document-block-host'
@@ -37,6 +38,13 @@ export function renumberDocumentNotes(model: DocumentModel): void {
               transformContentControlsForBlockEdit(scoped, block.id, offset, end, label.label.length, undefined, true,
                 { projectedNoteReferences: futureNoteReferences, noteReferenceLabelRunId: run.id })
               const sourceNoteReferences = documentNoteReferenceOffsets(block.runs)
+              const rank = sourceNoteReferences.findIndex(reference => reference.runId === run.id)
+              if (rank < 0) throw new RangeError('注释编号更新缺少真实引用序位。')
+              // This is generated label geometry, not new authored text.
+              // Preserve the full reference span: a character diff such as
+              // 10 -> 11 would otherwise put an endpoint inside the atom.
+              noteDocumentRevisionTextEdit(model, block.id, { start: offset, end, text: label.label,
+                sourceNoteRanks: { start: rank, end: rank + 1 }, afterNoteReferences: futureNoteReferences }, true)
               run.text = label.label
               transformDocumentCommentAnchorsForTextEdit(scoped, block.id, offset, end, label.label, Date.now(), sourceNoteReferences)
               for (const ancestor of documentBlockAncestry(scoped, block.id) ?? []) delete ancestor.metadata.html

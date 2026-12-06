@@ -26,6 +26,13 @@ const embeddingGeneration = ref(0)
 const conflictChoice = ref<'remote' | 'local'>()
 const state = computed(() => plugin.value?.state.connections[props.unitId])
 const policy = computed(() => plugin.value?.state.policies[props.unitId])
+const conflictMembers = computed(() => {
+  if (!conflictChoice.value || !state.value) return []
+  return (plugin.value?.session(props.unitId)?.linkedUnitIds() ?? []).map(id => {
+    if (!plugin.value?.policy(id)?.capabilities.view) return id
+    return props.studio.getWorkbookModel(id)?.name ?? props.studio.getDocumentModel(id)?.name ?? id
+  })
+})
 const permissionSheets = computed(() => props.studio.getWorkbookModel(props.unitId)?.sheets.map(({ id, name }) => ({ id, name })) ?? [])
 const versions = computed(() => plugin.value?.state.versions[props.unitId] ?? [])
 const visibleVersions = computed(() => versions.value.slice((versionPage.value - 1) * 10, versionPage.value * 10))
@@ -285,7 +292,10 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
     </template>
     <Divider v-if="plugin" /><Button v-if="plugin" :disabled="busy" @click="disconnectAll">退出服务连接</Button>
     <Modal :open="!!restoreTarget" title="恢复历史版本" ok-text="恢复" cancel-text="取消" :confirm-loading="busy" @ok="run(restore)" @cancel="restoreTarget = undefined"><p>将版本 {{ restoreTarget?.revision }} 的内容保存为新版本，现有版本记录会保留。</p></Modal>
-    <Modal :open="!!conflictChoice" title="处理同步冲突" ok-text="应用" cancel-text="取消" :confirm-loading="busy" @ok="run(resolveConflict)" @cancel="conflictChoice = undefined"><p>{{ conflictChoice === 'remote' ? '采用当前服务端版本。本地内容和未确认事务会先保存在离线恢复记录中。' : '以当前工作台内容生成新的合并事务，服务端版本记录会保留。本地内容和原事务会先保存为恢复记录。' }}</p></Modal>
+    <Modal :open="!!conflictChoice" title="处理同步冲突" ok-text="应用" cancel-text="取消" :confirm-loading="busy" @ok="run(resolveConflict)" @cancel="conflictChoice = undefined">
+      <p>{{ conflictChoice === 'remote' ? '采用当前服务端版本。本地内容和未确认事务会先保存在离线恢复记录中。' : '以当前工作台内容生成新的合并事务，服务端版本记录会保留。本地内容和原事务会先保存为恢复记录。' }}</p>
+      <p v-if="conflictMembers.length > 1">此选择会同时应用到关联文档：{{ conflictMembers.join('、') }}。</p>
+    </Modal>
     <OfficeHistoryViewer v-if="historyTarget" :open="true" :studio="studio" :client="historyTarget.plugin.client" :unit-id="historyTarget.unitId" :source-revision="historyTarget.sourceRevision"
       :from-revision="historyTarget.fromRevision" :job-id="historyTarget.jobId" :versions="versions" :owner="historyTarget.owner" :current="historyCurrent"
       :user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId" :can-copy="policy?.capabilities.copy === true" :locale="studio.regionalSettings.locale.value"

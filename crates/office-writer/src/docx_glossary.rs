@@ -278,7 +278,12 @@ fn author_entry(
         .as_array()
         .ok_or_else(|| ExportError::invalid("Word glossary entry has no content"))?;
     let contents = context.blocks(blocks, None)?;
-    let namespaces = CONTENT_NAMESPACES.replace(WORD_NAMESPACE, word_namespace).replace("Ignorable=\"ov officeNote\"", "Ignorable=\"ov officeNote w14 w15\"");
+    let namespaces = CONTENT_NAMESPACES
+        .replace(WORD_NAMESPACE, word_namespace)
+        .replace(
+            "Ignorable=\"ov officeNote\"",
+            "Ignorable=\"ov officeNote w14 w15\"",
+        );
     let xml = format!(
         r#"<w:docPart {namespaces} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:docPartPr><w:name w:val="{name}"/><w:category><w:name w:val="{category}"/><w:gallery w:val="{gallery}"/></w:category></w:docPartPr><w:docPartBody>{contents}</w:docPartBody></w:docPart>"#
     );

@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
+import { createParagraph, runText } from '../src/features/document/model/document-model.ts'
+import { documentRevisionState, reconcileDocumentRevisionsAfterEdit, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
+import { insertDocumentNote } from '../src/features/document/notes/document-note-editing.ts'
+import { documentModelForStoredBlockHost, applyDocumentBlockHostModel } from '../src/features/document/services/document-block-host.ts'
+import { replaceSelectionText } from '../src/features/document/services/document-text-replacement.ts'
+import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
+import { applyImportedDocumentRevisions } from '../src/parser/document-native-revisions.ts'
+
+const actor = { documentId: 'marker-revisions', userId: 'author', author: 'Mira', date: '2026-12-05T12:00:00Z' }
+const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+const source = { version: 1, sourceXml: `<w:footnoteRef xmlns:w="${word}"/>`, sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: { w: word } } }
+const host = { kind: 'note', noteKind: 'footnote', noteId: 'n' }
+function fixture(markers = [{ id: 'mark', offset: 1, noteReferenceCount: 0, source }]) {
+  const model = createBlankDocument(); model.id = actor.documentId
+  model.blocks = [{ ...createParagraph('Body'), id: 'p' }]
+  const point = { blockId: 'p', offset: 2 }
+  insertDocumentNote(model, { anchor: point, focus: point }, 'footnote', { noteId: 'n', text: 'ABCD' })
+  const block = model.footnotes.n.content.blocks[0]; block.id = 'note-p'
+  block.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: cloneModel(markers) }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  return model
+}
+const block = model => model.footnotes.n.content.blocks[0]
+function edit(before, update) {
+  const after = cloneModel(before); update(after); reconcileDocumentRevisionsAfterEdit(before, after, actor); return after
+}
+function remove(model, start = 0, end = 1) {
+  const scoped = documentModelForStoredBlockHost(model, host), point = { blockId: 'note-p', offset: 1 }
+  replaceSelectionText(scoped, { anchor: point, focus: point }, '', undefined, { sourceBodyMarkerCounts: { start, end } })
+  applyDocumentBlockHostModel(model, host, scoped, { stored: true })
+}
+
+test('a marker-only deletion is independently rejectable, rebases with text, and survives an ordinary snapshot', () => {
+  const original = fixture(), removed = edit(original, remove)
+  assert.equal(runText(block(removed).runs), 'ABCD')
+  assert.equal(documentRevisionState(removed).changes.length, 0)
+  assert.deepEqual(readDocumentReview(removed, actor, true).items.map(item => [item.scope, item.kind]), [['bodyMarker', 'deletion']])
+  const after = edit(removed, draft => {
+    const scoped = documentModelForStoredBlockHost(draft, host), point = { blockId: 'note-p', offset: 0 }
+    replaceSelectionText(scoped, { anchor: point, focus: point }, '🙂')
+    applyDocumentBlockHostModel(draft, host, scoped, { stored: true })
+  })
+  assert.equal(documentRevisionState(after).bodyMarkers[0].anchor.offset, 3)
+  const textOnly = cloneModel(after)
+  resolveDocumentRevisions(textOnly, 'reject', { id: documentRevisionState(textOnly).changes[0].id }, actor)
+  assert.equal(documentRevisionState(textOnly).bodyMarkers[0].anchor.offset, 1, 'review decisions also rebase the pending deleted symbol')
+  const restored = JSON.parse(JSON.stringify(after)), id = documentRevisionState(restored).bodyMarkers[0].id
+  resolveDocumentRevisions(restored, 'reject', { id }, actor)
+  assert.deepEqual(block(restored).metadata.officeNoteBodyMarkers.markers.map(marker => [marker.id, marker.offset]), [['mark', 3]])
+  assert.equal(documentRevisionState(restored).changes.length, 1, 'the unrelated author insertion remains pending')
+  resolveDocumentRevisions(removed, 'accept', { all: true }, actor)
+  assert.deepEqual(block(removed).metadata.officeNoteBodyMarkers.markers, [])
+  assert.deepEqual(block(createDocumentRevisionPreview(after, 'original')).metadata.officeNoteBodyMarkers.markers.map(marker => marker.offset), [1])
+})
+
+test('multiple same-point removals restore source order and a move has independent old/new marker identities', () => {
+  const original = fixture(['a', 'b', 'c'].map(id => ({ id, offset: 1, noteReferenceCount: 0, source })))
+  const removed = edit(original, draft => remove(draft, 0, 2))
+  resolveDocumentRevisions(removed, 'reject', { all: true }, actor)
+  assert.deepEqual(block(removed).metadata.officeNoteBodyMarkers.markers.map(marker => marker.id), ['a', 'b', 'c'])
+  const moved = edit(fixture(), draft => { block(draft).metadata.officeNoteBodyMarkers.markers[0].offset = 3 })
+  assert.deepEqual(documentRevisionState(moved).bodyMarkers.map(change => change.kind), ['deletion', 'insertion'])
+  assert.notEqual(block(moved).metadata.officeNoteBodyMarkers.markers[0].id, 'mark')
+  resolveDocumentRevisions(moved, 'reject', { all: true }, actor)
+  assert.deepEqual(block(moved).metadata.officeNoteBodyMarkers.markers.map(marker => [marker.id, marker.offset]), [['mark', 1]])
+})
+
+test('a newly inserted symbol can be cancelled without recording a phantom deletion', () => {
+  const original = fixture([]), inserted = edit(original, draft => {
+    block(draft).metadata.officeNoteBodyMarkers.markers.push({ id: 'added', offset: 1, noteReferenceCount: 0, source })
+  })
+  assert.equal(documentRevisionState(inserted).bodyMarkers[0].kind, 'insertion')
+  const removed = edit(inserted, remove)
+  assert.deepEqual(documentRevisionState(removed).bodyMarkers ?? [], [])
+})
+
+test('native proof promotes a pure deleted automatic symbol without manufacturing deleted text', () => {
+  const model = fixture([])
+  applyImportedDocumentRevisions(model, { version: 1, tracking: false, revisions: [{ id: 'removed', kind: 'deletion', scope: 'text', author: 'Mira', text: '',
+    sourceRefs: [{ nodeId: 'note-p', partName: 'word/footnotes.xml', story: 'footnote', start: 1, end: 1, offsetEncoding: 'utf-16' }] }],
+    boundaries: [{ id: 'removed', startOffset: 1, endOffset: 1, startNoteReferenceCount: 0, endNoteReferenceCount: 0,
+      startBodyMarkerCount: 0, endBodyMarkerCount: 0, bodyMarkerTotal: 0, deletedBodyMarker: { id: 'mark', source } }] }, () => { throw new Error('No text revision') })
+  assert.equal(documentRevisionState(model).unresolved.length, 0)
+  assert.equal(documentRevisionState(model).bodyMarkers[0].kind, 'deletion')
+  resolveDocumentRevisions(model, 'reject', { all: true }, actor)
+  assert.deepEqual(block(model).metadata.officeNoteBodyMarkers.markers.map(marker => marker.id), ['mark'])
+})

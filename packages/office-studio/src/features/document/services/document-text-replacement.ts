@@ -73,6 +73,7 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
   const { start, end } = orderedSelection(model, selection)
   if (!text && sameTarget(start, end) && start.offset === end.offset
     && controlEdit.sourceNoteRanks?.start === controlEdit.sourceNoteRanks?.end
+    && controlEdit.sourceBodyMarkerCounts?.start === controlEdit.sourceBodyMarkerCounts?.end
     && !insertedRuns?.some(run => run.metadata?.note || run.metadata?.noteReference)) return selection
   const startTargetId = start.cellBlockId ?? start.blockId
   const endTargetId = end.cellBlockId ?? end.blockId

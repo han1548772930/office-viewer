@@ -14,6 +14,7 @@ import { calculatePivotReport, refreshPivotTable } from '../src/features/pivot/s
 import { pivotChartEngineWorkbook } from './fixtures/pivot-chart-engine-fixture.js'
 import { chartResourceFixture } from './fixtures/chart-resource-platform-fixture.js'
 import { EXTERNAL_LINK_PATH_TYPE } from '../src/domain/sheet-external-links.ts'
+import { readSparklineDateAxis } from '../src/features/sparkline/sparkline-date-axis.ts'
 
 // Drafts only. No tests, servers, browsers, Office applications or WASM were run.
 const range = (startRow, endRow, startCol = 0, endCol = startCol) => ({ startRow, endRow, startCol, endCol })
@@ -141,6 +142,23 @@ test('hidden date conversion uses the target calendar without converting ordinar
 test('late hidden author changes invalidate a prepared chart dependency plan', () => {
   const h = hiddenTableFixture(), plan = planChartSourceImport(h.source, h.target, h.capture(), h.options)
   h.hidden.metadata.author = { edited: true }
+  assert.throws(() => assertChartSourceImportSource(h.source, plan, h.options.userId), /已更改/)
+})
+
+test('a hidden totals sparkline imports its independent date axis and preserves unformatted serial dates', () => {
+  const h = hiddenTableFixture(), dates = createBlankSheet('Dates')
+  dates.id = 'sparkline-dates'; dates.cells['0:0'] = createCell(0, 0, 1462); dates.cells['0:1'] = createCell(0, 1, 1463)
+  h.source.sheets.push(dates); h.target.sheets.push(createBlankSheet('Dates')); h.target.date1904 = true
+  h.hidden.sparkline = { type: 'line', color: '#246fce', groupId: 'hidden-group', sourceRange: "'Other'!A1:B1", targetRange: 'B4',
+    officeSource: { version: 1, resolvedColors: { colorSeries: '#246fce' }, groupXml: '<x14:sparklineGroup xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main" dateAxis="1"><xm:f>Dates!$A$1:$B$1</xm:f></x14:sparklineGroup>' } }
+  h.other.cells['0:1'] = createCell(0, 1, 9)
+  const original = cloneModel(h.source), plan = planChartSourceImport(h.source, h.target, h.capture(), h.options)
+  const imported = importedSheet(plan, dates.id), table = plan.tables[0], sparkline = table.totalsRowSource.columns[table.columns[1].id].cell.sparkline
+  assert.ok(imported); assert.notEqual(imported.name, 'Dates')
+  assert.equal(imported.cells['0:0'].value, 0); assert.equal(imported.cells['0:1'].value, 1)
+  assert.ok(readSparklineDateAxis(sparkline).source.includes(imported.name))
+  assert.deepEqual(cloneModel(h.source), original)
+  dates.cells['0:1'].value = 1464
   assert.throws(() => assertChartSourceImportSource(h.source, plan, h.options.userId), /已更改/)
 })
 

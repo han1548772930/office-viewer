@@ -220,9 +220,10 @@ impl Plan {
         let native_id = note.attribute_ns(WORD_NS, "id")?.parse().ok()?;
         let following = note.children.get(count)?;
         if !following.is(WORD_NS, "p")
-            || !following.descendants("t").iter().any(|run| {
-                run.is(WORD_NS, "t") && !run.text.trim().is_empty()
-            })
+            || !following
+                .descendants("t")
+                .iter()
+                .any(|run| run.is(WORD_NS, "t") && !run.text.trim().is_empty())
         {
             return None;
         }
@@ -233,11 +234,17 @@ impl Plan {
             let key = leading_break_key(paragraph, index == 0, native_id)?;
             let source = sources.get(key)?;
             let projection = &source.projection;
-            if source.native_id != native_id || !seen.insert(key)
+            if source.native_id != native_id
+                || !seen.insert(key)
                 || projection.before_page_number + 1 != projection.after_page_number
-                || [projection.page_width, projection.page_height, projection.column_width]
-                    .into_iter().zip(page)
-                    .any(|(actual, expected)| (actual - expected).abs() > PAGE_GEOMETRY_EPSILON)
+                || [
+                    projection.page_width,
+                    projection.page_height,
+                    projection.column_width,
+                ]
+                .into_iter()
+                .zip(page)
+                .any(|(actual, expected)| (actual - expected).abs() > PAGE_GEOMETRY_EPSILON)
             {
                 return None;
             }
@@ -330,20 +337,27 @@ fn is_empty_decoration(note: &Element) -> bool {
     let [paragraph] = note.children.as_slice() else {
         return false;
     };
-    paragraph.is(WORD_NS, "p") && has_only_namespace_attributes(paragraph)
+    paragraph.is(WORD_NS, "p")
+        && has_only_namespace_attributes(paragraph)
         && paragraph.content.is_empty()
 }
 
 fn has_only_namespace_attributes(node: &Element) -> bool {
-    node.attrs.keys().all(|name| name == "xmlns" || name.starts_with("xmlns:"))
+    node.attrs
+        .keys()
+        .all(|name| name == "xmlns" || name.starts_with("xmlns:"))
 }
 
 fn is_body_marker(run: &Element) -> bool {
-    run.is(WORD_NS, "r") && run.attribute_ns(NOTE_EXTENSION_NAMESPACE, "bodyMarker").is_some()
+    run.is(WORD_NS, "r")
+        && run
+            .attribute_ns(NOTE_EXTENSION_NAMESPACE, "bodyMarker")
+            .is_some()
 }
 
 fn leading_break_key(paragraph: &Element, first: bool, id: i64) -> Option<&str> {
-    if !paragraph.is(WORD_NS, "p") || !has_only_namespace_attributes(paragraph)
+    if !paragraph.is(WORD_NS, "p")
+        || !has_only_namespace_attributes(paragraph)
         || !empty_break_paragraph(paragraph)
         || paragraph.content.iter().any(|slot| match slot {
             native::Content::Child(_) => false,
@@ -355,8 +369,12 @@ fn leading_break_key(paragraph: &Element, first: bool, id: i64) -> Option<&str> 
     }
     let mut marker = None;
     for child in &paragraph.children {
-        if child.is(PRIVATE, "source") && marker.is_none()
-            && child.attribute_ns("", "noteId").and_then(|id| id.parse().ok()) == Some(id)
+        if child.is(PRIVATE, "source")
+            && marker.is_none()
+            && child
+                .attribute_ns("", "noteId")
+                .and_then(|id| id.parse().ok())
+                == Some(id)
         {
             marker = Some(child.attribute_ns("", "blockIdHex")?);
         } else if child.is(WORD_NS, "r") {
@@ -378,12 +396,19 @@ fn consume_leading_pages(note: &mut Element, count: usize) -> Result<(), ExportE
     // The label belongs to the first printable note text, not to an empty
     // body carrier. Move existing automatic/custom runs without restyling.
     let marker_runs = note.children[0]
-        .children.iter().filter(|run| is_body_marker(run)).cloned().collect::<Vec<_>>();
+        .children
+        .iter()
+        .filter(|run| is_body_marker(run))
+        .cloned()
+        .collect::<Vec<_>>();
     flow::splice(note, 0, count, Vec::new()).map_err(ExportError::invalid)?;
     if !marker_runs.is_empty() {
         let paragraph = &mut note.children[0];
         let after_properties = usize::from(
-            paragraph.children.first().is_some_and(|node| node.is(WORD_NS, "pPr")),
+            paragraph
+                .children
+                .first()
+                .is_some_and(|node| node.is(WORD_NS, "pPr")),
         );
         flow::splice(paragraph, after_properties, 0, marker_runs).map_err(ExportError::invalid)?;
     }

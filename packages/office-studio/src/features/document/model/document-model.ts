@@ -421,7 +421,8 @@ export function marksAtPoint(model: DocumentModel, point: DocumentPoint): RunPat
   if (patch.metadata) {
     const metadata = { ...patch.metadata }
     clearDocumentImageAtomStyleMetadata(metadata)
-    for (const key of ['note', 'noteReference', 'latexFormula', 'officeStoryRunSourceId']) delete metadata[key]
+    for (const key of ['note', 'noteReference', 'footnoteId', 'endnoteId', 'noteBodyMarker', 'officeNoteBodyMarkerSource',
+      'latexFormula', 'officeStoryRunSourceId']) delete metadata[key]
     if (Object.keys(metadata).length) patch.metadata = metadata
     else delete patch.metadata
   }

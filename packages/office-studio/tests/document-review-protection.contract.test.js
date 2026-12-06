@@ -4,7 +4,9 @@ import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, runText } from '../src/features/document/model/document-model.ts'
-import { prepareDocumentRevisionCandidate, reconcileDocumentRevisionsAfterEdit } from '../src/features/document/model/document-revisions.ts'
+import { prepareDocumentRevisionCandidate, reconcileDocumentRevisionsAfterEdit, transferDocumentRevisionTextEdits } from '../src/features/document/model/document-revisions.ts'
+import { insertDocumentNote } from '../src/features/document/notes/document-note-editing.ts'
+import { documentModelForStoredBlockHost, applyDocumentBlockHostModel } from '../src/features/document/services/document-block-host.ts'
 import { applyAuthorizedDocumentReviewProtection, assertDocumentReviewProtectionPublication, isDocumentReviewOnly,
   nativeDocumentReviewProtection, prepareDocumentReviewProtectionCommit } from '../src/features/document/model/document-review-protection.ts'
 import { readDocumentReview, resolveDocumentRevisions, setDocumentRevisionTracking } from '../src/features/document/services/document-review.ts'
@@ -61,6 +63,72 @@ test('unsafe edits cannot smuggle formatting, paragraph moves or raw protection 
   const cancelled = commit(edited, draft => replaceSelectionText(draft, select(2, 3), '')).candidate
   assert.equal(runText(cancelled.blocks[0].runs), 'A old text')
   assert.deepEqual(readDocumentReview(cancelled, editor, true).items, [])
+})
+
+for (const kind of ['footnote', 'endnote']) test(kind + ' insertion remains a tracked structural edit under review-only protection', () => {
+  const model = fixture()
+  const { candidate, publication } = commit(model, draft => {
+    // The public command prepares a separate plan before it publishes into the
+    // history candidate. Both the exact edit journal and protection proof move.
+    const plan = cloneModel(draft)
+    insertDocumentNote(plan, select(2, 2), kind, { noteId: 'review-note', text: 'Tracked note', customMark: '' })
+    Object.assign(draft, plan)
+    transferDocumentRevisionTextEdits(plan, draft)
+  })
+  const state = readDocumentReview(candidate, editor, true)
+  assert.deepEqual(state.items.map(item => [item.scope, item.kind, item.text, item.editable]),
+    [['note', 'insertion', 'Tracked note', false]])
+  assert.equal(runText(candidate.blocks[0].runs), 'A old text', 'an empty reference still records the structural edit')
+  for (const decision of ['accept', 'reject']) assert.throws(() => resolveDocumentRevisions(candidate, decision, { all: true }, editor), /仅允许记录修订/)
+  assert.doesNotThrow(() => assertDocumentReviewProtectionPublication(candidate, cloneModel(model), publication))
+})
+
+test('the note insertion proof cannot authorize subsequent content edits, settings or a forged persisted proof', () => {
+  const model = fixture(), insert = draft => insertDocumentNote(draft, select(2, 2), 'footnote', { noteId: 'review-note', text: 'Tracked note' })
+  for (const update of [
+    draft => { insert(draft); draft.blocks[0].runs[0].text = 'changed' },
+    draft => { insert(draft); draft.blocks[0].runs[0].bold = true },
+    draft => { insert(draft); draft.footnotes['review-note'].text = 'unsealed' },
+    draft => { insert(draft); draft.metadata.footnoteSettings = { start: 7 } },
+    draft => { insert(draft); const snapshot = cloneModel(draft); Object.assign(snapshot.metadata, { noteInsertionProof: true }); Object.assign(draft, snapshot) },
+  ]) assert.throws(() => commit(model, update), /仅允许记录修订/)
+  for (const options of [{ settings: null }, { sectionId: 'section' }, { suppressEndnotes: false }, { decorationContentControls: {} }]) {
+    assert.throws(() => commit(model, draft => insertDocumentNote(draft, select(2, 2), 'footnote', options)), /仅允许记录修订/)
+  }
+  const plan = cloneModel(model); insert(plan)
+  assert.throws(() => commit(model, draft => Object.assign(draft, cloneModel(plan))), /仅允许记录修订/,
+    'copying persisted content cannot recreate the nonpersistent proof')
+})
+
+test('review-only tracks note-body symbol removal and text while rejecting source/style tampering and other authors pending symbols', () => {
+  const model = fixture(), host = { kind: 'note', noteKind: 'footnote', noteId: 'n' }
+  insertDocumentNote(model, select(2, 2), 'footnote', { noteId: 'n', text: 'AB' })
+  const block = model.footnotes.n.content.blocks[0], word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const marker = { id: 'symbol', offset: 1, noteReferenceCount: 0, source: { version: 1, sourceXml: `<w:footnoteRef xmlns:w="${word}"/>`,
+    sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: { w: word } } } }
+  block.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [marker] }
+  const remove = draft => {
+    const scoped = documentModelForStoredBlockHost(draft, host), point = { blockId: block.id, offset: 1 }
+    replaceSelectionText(scoped, { anchor: point, focus: point }, '', undefined, { sourceBodyMarkerCounts: { start: 0, end: 1 } })
+    applyDocumentBlockHostModel(draft, host, scoped, { stored: true })
+  }
+  const deleted = commit(model, remove).candidate
+  assert.deepEqual(readDocumentReview(deleted, editor, true).items.map(item => [item.scope, item.kind, item.editable]), [['bodyMarker', 'deletion', false]])
+  const changedText = commit(deleted, draft => {
+    const scoped = documentModelForStoredBlockHost(draft, host), point = { blockId: block.id, offset: 0 }
+    replaceSelectionText(scoped, { anchor: point, focus: point }, 'new')
+    applyDocumentBlockHostModel(draft, host, scoped, { stored: true })
+  }).candidate
+  assert.equal(changedText.footnotes.n.text, 'newAB')
+  for (const malicious of [
+    draft => { draft.footnotes.n.customMark = 'changed' },
+    draft => { draft.footnotes.n.content.blocks[0].style.align = 'right' },
+    draft => { draft.footnotes.n.content.blocks[0].runs[0].bold = true },
+    draft => { draft.footnotes.n.text = 'forged cache' },
+  ]) assert.throws(() => commit(model, draft => { remove(draft); malicious(draft) }), /仅允许记录修订/)
+  const inserted = commit(deleted, draft => { draft.footnotes.n.content.blocks[0].metadata.officeNoteBodyMarkers.markers.push(cloneModel(marker)) }).candidate
+  assert.throws(() => commit(inserted, remove, { ...editor, userId: 'other' }), /仅允许记录修订/)
+  for (const decision of ['accept', 'reject']) assert.throws(() => resolveDocumentRevisions(deleted, decision, { all: true }, editor), /仅允许记录修订/)
 })
 
 test('explicitly disabled native mode and view-only permissions remain independent; historical callbacks cannot change the lock', () => {

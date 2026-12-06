@@ -2,17 +2,22 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
-import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
-import { documentRevisionState, reconcileDocumentRevisionsAfterEdit, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
+import { createParagraph, createRun, marksAtPoint, runText } from '../src/features/document/model/document-model.ts'
+import { documentRevisionState, rebaseDocumentRevisionsForEdit, reconcileDocumentRevisionsAfterEdit, setDocumentRevisionState,
+  splitDocumentRevisionsAtBodyMarkers } from '../src/features/document/model/document-revisions.ts'
 import { documentNoteReferenceOffsets } from '../src/features/document/model/document-note-boundary.ts'
 import { createDocumentRevisionPreview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
 import { replaceSelectionText } from '../src/features/document/services/document-text-replacement.ts'
 import { nativeDocumentRevisionBoundaries } from '../src/parser/document-native-revision-boundaries.ts'
 import { applyImportedDocumentRevisions } from '../src/parser/document-native-revisions.ts'
+import { deleteDocumentNote, insertDocumentNote } from '../src/features/document/notes/document-note-editing.ts'
+import { documentRunStyleAt } from '../src/features/document/model/document-run-range.ts'
 
 // Implementation drafts only. Browser and native file acceptance are deferred.
 const actor = { documentId: 'notes', userId: 'author', author: 'Mira', date: '2026-12-05T01:02:00Z' }
 const selection = (start, end = start) => ({ anchor: { blockId: 'p', offset: start }, focus: { blockId: 'p', offset: end } })
+const markerSource = { version: 1, sourceXml: '<w:footnoteRef/>', sourceFormat: { version: 1, propertiesXml: '<w:rPr/>',
+  namespaces: { w: 'http://schemas.openxmlformats.org/wordprocessingml/2006/main' } } }
 function fixture() {
   const model = createBlankDocument(); model.id = actor.documentId
   const block = createParagraph(''); block.id = 'p'
@@ -57,6 +62,94 @@ test('typing explicitly after an empty note produces a rejectable revision and p
   resolveDocumentRevisions(after, 'reject', { id: pending.find(change => change.kind === 'insertion').id }, actor)
   assert.equal(runText(after.blocks[0].runs), 'LR')
   assert.equal(documentRevisionState(after).changes[0].startNoteReferenceCount, 0)
+})
+
+test('removing a zero-width marker rebases pending changes by the removed marker count', () => {
+  const model = createBlankDocument(); model.blocks = [{ ...createParagraph('AB'), id: 'p' }]
+  model.blocks[0].metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [
+    { id: 'first', offset: 1, noteReferenceCount: 0, source: markerSource },
+    { id: 'second', offset: 1, noteReferenceCount: 0, source: markerSource },
+  ] }
+  replaceSelectionText(model, selection(1), '', undefined, { sourceBodyMarkerCounts: { start: 0, end: 1 } })
+  assert.deepEqual(model.blocks[0].metadata.officeNoteBodyMarkers.markers.map(marker => marker.id), ['second'])
+  assert.equal(runText(model.blocks[0].runs), 'AB')
+  const changes = rebaseDocumentRevisionsForEdit([
+    { id: 'middle', kind: 'deletion', blockId: 'p', author: 'Mira', startOffset: 1, endOffset: 1,
+      startBodyMarkerCount: 1, endBodyMarkerCount: 1, runs: [createRun('middle')] },
+    { id: 'after', kind: 'insertion', blockId: 'p', author: 'Mira', startOffset: 1, endOffset: 2,
+      startBodyMarkerCount: 2, endBodyMarkerCount: 2 },
+  ], { beforeStart: 1, beforeEnd: 1, afterStart: 1, afterEnd: 1, startBodyMarkerCount: 0, endBodyMarkerCount: 1,
+    afterEndBodyMarkerCount: 0 })
+  assert.deepEqual(changes.map(change => [change.id, change.startBodyMarkerCount, change.endBodyMarkerCount]),
+    [['middle', 0, 0], ['after', 1, 1]])
+})
+
+test('splitting a pending addition around duplicate decorations preserves every text unit and rejects without removing markers', () => {
+  const model = createBlankDocument(); model.id = actor.documentId
+  const block = { ...createParagraph('A😀B'), id: 'p' }; model.blocks = [block]
+  block.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [
+    { id: 'first', offset: 1, noteReferenceCount: 0, source: markerSource },
+    { id: 'second', offset: 1, noteReferenceCount: 0, source: markerSource },
+  ] }
+  const changes = splitDocumentRevisionsAtBodyMarkers(block, [{ id: 'addition', kind: 'insertion', blockId: 'p', author: 'Mira',
+    startOffset: 0, endOffset: 4 }])
+  assert.deepEqual(changes.map(change => [change.startOffset, change.endOffset, change.startBodyMarkerCount, change.endBodyMarkerCount]),
+    [[0, 1, 0, 0], [1, 4, 2, 2]])
+  assert.equal(changes[0].id, 'addition'); assert.notEqual(changes[1].id, 'addition')
+  setDocumentRevisionState(model, { version: 1, tracking: false, unresolved: [], changes })
+  resolveDocumentRevisions(model, 'reject', { all: true }, actor)
+  assert.equal(runText(model.blocks[0].runs), '')
+  assert.deepEqual(model.blocks[0].metadata.officeNoteBodyMarkers.markers.map(marker => [marker.id, marker.offset]), [['first', 0], ['second', 0]])
+})
+
+test('note insertion transfers its atomic edit journal and rebases pending text through full automatic labels', () => {
+  const before = createBlankDocument(); before.id = actor.documentId
+  before.blocks = [{ ...createParagraph(''), id: 'p', runs: [] }]; before.footnotes = {}
+  for (let number = 1; number <= 10; number++) {
+    const id = 'n' + number, run = { ...createRun(String(number)), id: 'ref-' + id, metadata: { note: { type: 'footnote', noteId: id } } }
+    before.blocks[0].runs.push(run)
+    before.footnotes[id] = { id, text: 'Note ' + number, referenceBlockId: 'p', referenceRunId: run.id }
+  }
+  before.blocks[0].runs.push(createRun('TAIL'))
+  setDocumentRevisionState(before, { version: 1, tracking: false, unresolved: [], changes: [{ id: 'tail', kind: 'insertion',
+    blockId: 'p', author: 'Mira', startOffset: 11, endOffset: 15, startNoteReferenceCount: 10, endNoteReferenceCount: 10 }] })
+  const after = cloneModel(before)
+  insertDocumentNote(after, selection(0), 'footnote', { noteId: 'new-note', text: 'New note' })
+  reconcileDocumentRevisionsAfterEdit(before, after, actor)
+  assert.deepEqual(documentRevisionState(after).changes.map(change => [change.id, change.startOffset, change.endOffset, change.startNoteReferenceCount]),
+    [['tail', 13, 17, 11]])
+  assert.equal(after.blocks[0].runs.find(run => run.id === 'ref-n10').text, '11')
+  resolveDocumentRevisions(after, 'reject', { id: 'tail' }, actor)
+  assert.equal(runText(after.blocks[0].runs), '1234567891011')
+  assert.equal(Object.keys(after.footnotes).length, 11)
+})
+
+test('deleting an empty reference rebases its two sides even when paragraph text is unchanged', () => {
+  const before = fixture()
+  setDocumentRevisionState(before, { version: 1, tracking: false, unresolved: [], changes: [
+    { id: 'left', kind: 'deletion', blockId: 'p', author: 'Mira', startOffset: 1, endOffset: 1,
+      startNoteReferenceCount: 0, endNoteReferenceCount: 0, runs: [createRun('x')] },
+    { id: 'right', kind: 'insertion', blockId: 'p', author: 'Mira', startOffset: 1, endOffset: 2,
+      startNoteReferenceCount: 1, endNoteReferenceCount: 1 },
+  ] })
+  const after = cloneModel(before)
+  deleteDocumentNote(after, 'footnote', 'n')
+  reconcileDocumentRevisionsAfterEdit(before, after, actor)
+  assert.equal(runText(after.blocks[0].runs), 'LR')
+  assert.deepEqual(documentRevisionState(after).changes.map(change => [change.id, change.startNoteReferenceCount, change.endNoteReferenceCount]),
+    [['left', 0, 0], ['right', 0, 0]])
+  resolveDocumentRevisions(after, 'reject', { all: true }, actor)
+  assert.equal(runText(after.blocks[0].runs), 'Lx')
+  assert.equal(after.footnotes.n, undefined)
+})
+
+test('typing and note insertion styles never inherit another note or body marker identity', () => {
+  const model = createBlankDocument(); model.blocks = [{ ...createParagraph('X'), id: 'p' }]
+  model.blocks[0].runs[0].metadata = { note: { type: 'footnote', noteId: 'n' }, footnoteId: 'n', endnoteId: 'e',
+    noteBodyMarker: 'footnote', officeNoteBodyMarkerSource: { version: 1 }, authoredDecoration: 'keep' }
+  for (const style of [marksAtPoint(model, { blockId: 'p', offset: 1 }), documentRunStyleAt(model.blocks[0].runs, 1)]) {
+    assert.deepEqual(style.metadata, { authoredDecoration: 'keep' })
+  }
 })
 
 function nativeFixture() {

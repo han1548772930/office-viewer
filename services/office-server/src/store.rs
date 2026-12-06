@@ -11,6 +11,8 @@ use crate::{config::{Config, now_ms}, error::{ApiError, Result}, permissions::{s
 #[path="store_jobs.rs"] mod job_store;
 #[path="store_resources.rs"] mod resources;
 #[path="store_attachment_creation.rs"] mod attachment_creation;
+#[path="store_linked_changes.rs"] mod linked_changes;
+pub use linked_changes::{LinkedChangeset, LinkedChangesetParticipant, LinkedChangesetRequest};
 pub use attachment_creation::{CreateUnitWithMedia, PreparedMedia};
 pub use crate::comment_anchors::{CommentAnchor, CommentRange};
 pub use resources::{Comment, CommentWrite, Embedding, MediaInfo};

@@ -9,6 +9,9 @@ import { drainSheetRangePlan } from '../features/sheet-workbench/sheet-range-exe
 import { planSheetRangeInWorker, type SheetRangePlanOutcome } from '../features/sheet-workbench/sheet-range-worker-plan.ts'
 import { sheetClipboardChangedValueRanges } from '../features/sheet-workbench/sheet-clipboard-changes.ts'
 import { sheetClipboardLinkTargetName } from '../features/sheet-workbench/sheet-clipboard-external-links.ts'
+import { crossCutDependencyScopes } from '../features/sheet-workbench/sheet-clipboard-cross-dependencies.ts'
+import { sheetClipboardObjectRange } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
+import { chartDrawingWorldBounds } from '../features/charts/chart-drawing-affine.ts'
 
 export function requireSheetClipboardCutSource(api: OfficeStudio, destinationId: string, clipboard: SheetClipboardSnapshot): WorkbookModel {
   const location = clipboard.source, owned = api.sheetClipboard.clipboard
@@ -45,6 +48,7 @@ export function* runCrossWorkbookCut(api: OfficeStudio, destination: WorkbookMod
   const sourceHistory = api.editor.history.captureSavepoint(sourceId), targetHistory = api.editor.history.captureSavepoint(target.unitId)
   const userId = api.currentUserId, region = api.regionalSettings.region.value
   const sourcePermissions = api.getWorkbookProtectionPermissionGeneration(sourceId), targetPermissions = api.getWorkbookProtectionPermissionGeneration(target.unitId)
+  const dependencies = crossCutDependencyScopes(source, clipboard)
   const assertCurrent = () => {
     assertTarget()
     if (api.getWorkbookModel(sourceId) !== source || api.getWorkbookRevision(sourceId) !== sourceRevision
@@ -55,6 +59,22 @@ export function* runCrossWorkbookCut(api: OfficeStudio, destination: WorkbookMod
       || requireSheetClipboardCutSource(api, target.unitId, clipboard) !== source) {
       throw new ComputeError('COMPUTE_STALE_RESULT', '剪切源的内容、历史或权限已改变')
     }
+    for (const scope of [...dependencies.target.values(), ...dependencies.retained.values()]) {
+      api.assertCanViewWorksheet(sourceId, scope.sheetId)
+      api.assertCanViewRange(sourceId, scope.sheetId, scope.range)
+    }
+    for (const id of [...dependencies.reports, ...dependencies.retainedReports]) {
+      const report = source.pivotTables!.find(report => report.id === id)!
+      api.assertCanViewWorksheet(sourceId, report.anchor.subUnitId)
+      api.assertCanViewRange(sourceId, report.anchor.subUnitId, report.outputRange ?? { startRow: report.anchor.row,
+        endRow: report.anchor.row, startCol: report.anchor.col, endCol: report.anchor.col })
+    }
+    for (const id of [...dependencies.ownedCharts, ...dependencies.retainedOwnedCharts]) {
+      const chart = source.charts?.find(chart => chart.id === id)
+      if (!chart?.ownedPivot) throw new Error('关联的独立透视图已改变。')
+      api.assertCanViewWorksheet(sourceId, chart.sheetId)
+      api.assertCanViewRange(sourceId, chart.sheetId, sheetClipboardObjectRange(source, chart.sheetId, chartDrawingWorldBounds(chart)))
+    }
   }
   assertCurrent()
   let plan: CrossWorkbookCutPlan
@@ -62,7 +82,7 @@ export function* runCrossWorkbookCut(api: OfficeStudio, destination: WorkbookMod
     const cells = clipboard.rows.length * clipboard.columns.length
     const outcome = (yield planSheetRangeInWorker(destination, { operation: 'crossCut', target, sourceUnitId: sourceId,
       sourceRevision, sourceHistoryGeneration: sourceHistory.generation }, { ...input, compute, userId, region,
-      revision: targetRevision, assertCurrent, visitedCells: cells, maxNewCells: cells }, clipboard, undefined, source)) as SheetRangePlanOutcome
+      revision: targetRevision, assertCurrent, visitedCells: cells + dependencies.cells, maxNewCells: cells + dependencies.cells }, clipboard, undefined, source)) as SheetRangePlanOutcome
     assertCurrent()
     if (!outcome.cutSource || !outcome.details.crossCut) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '跨簿剪切缺少源候选')
     plan = { source: outcome.cutSource, target: outcome.workbook, ...outcome.details.crossCut }
@@ -87,7 +107,8 @@ export function* runCrossWorkbookCut(api: OfficeStudio, destination: WorkbookMod
   if (changed) {
     api.sheetClipboard.consumeCut(clipboard.id)
     for (const [before, after] of [[source, plan.source], [destination, plan.target]] as const) for (const sheet of after.sheets) {
-      const ranges = sheetClipboardChangedValueRanges(before.sheets.find(item => item.id === sheet.id)!, sheet)
+      const original = before.sheets.find(item => item.id === sheet.id)
+      const ranges = sheetClipboardChangedValueRanges(original ?? { ...sheet, cells: {} }, sheet)
       if (ranges.length) api.publishObserverEvent('SheetValueChanged', () => ({ workbookId: after.id!, sheetId: sheet.id,
         ranges: ranges.map(range => ({ unitId: after.id!, sheetId: sheet.id, startRow: range.startRow, endRow: range.endRow,
           startColumn: range.startCol, endColumn: range.endCol })) }))

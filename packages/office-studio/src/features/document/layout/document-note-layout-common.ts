@@ -1,7 +1,8 @@
 import type { DocumentModel, DocumentStoryContent } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { imageForBlock, tableForBlock, textTargets } from '../model/document-model'
+import { imageForBlock, tableForBlock, textTargets, blockAtPoint } from '../model/document-model'
+import { documentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
 import { migrateDocumentStoryBlocks } from '../model/document-story-blocks'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { documentModelForBlockHost } from '../services/document-block-host'
@@ -15,7 +16,7 @@ import { DocumentSectionFlow } from './document-section-flow'
 import { intersectTableRect, measureDocumentTable, translateTableLine, translateTableRect } from './document-table-measurement'
 import { paragraphGeometry } from './document-paragraph-layout'
 import { paragraphLineHeight, wrapRuns } from './document-text-layout'
-import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect } from './document-layout-types'
+import type { DocumentLayout, DocumentTextLayoutDisplay, LayoutAuxiliaryContent, LayoutMeasurer, LayoutNoteDecoration, LayoutPage, LayoutRect, LayoutPositionedNoteGlyphDisplay } from './document-layout-types'
 import { documentShapeLayoutContext } from './document-shape-layout'
 import { documentFormCombLayoutContext } from './document-form-comb-layout'
 import { documentParagraphDirection } from './document-bidi-line'
@@ -34,7 +35,22 @@ export function documentNoteReferenceDisplay(labels: ReadonlyMap<string, Documen
 
 export function documentNoteBodyDisplay(model: DocumentModel, label: DocumentNoteLabel, references: DocumentTextLayoutDisplay): DocumentTextLayoutDisplay {
   const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: label.reference.kind, noteId: label.reference.note.id }
-  const target = textTargets(documentModelForBlockHost(model, host))[0]
+  const scoped = documentModelForBlockHost(model, host), targets = textTargets(scoped), target = targets[0]
+  const positioned = new Map<string, LayoutPositionedNoteGlyphDisplay[]>()
+  const native = label.reference.note.metadata?.officeNoteSource
+  const layout = native && typeof native === 'object' ? Reflect.get(native, 'bodyMarkerLayout') : undefined
+  let explicit = !!layout && typeof layout === 'object' && Reflect.get(layout, 'version') === 1 && Reflect.get(layout, 'complete') === true
+  for (const point of targets) {
+    const block = blockAtPoint(scoped, point)!, collection = documentNoteBodyMarkerCollection(block)
+    if (!collection) continue
+    explicit = true
+    positioned.set(block.id, label.reference.note.showBodyReference === false ? [] : collection.markers.map(marker => ({
+      noteKind: label.reference.kind, noteId: label.reference.note.id, label: label.label, textStyle: label.reference.note.referenceTextStyle,
+      markerId: marker.id, offset: marker.offset, noteReferenceCount: marker.noteReferenceCount,
+      ...(marker.source.officeReviewMarkup === 'insertion' || marker.source.officeReviewMarkup === 'deletion' ? { revision: marker.source.officeReviewMarkup } : {}),
+    })))
+  }
+  if (explicit) return { ...references, leadingLabels: undefined, positionedNoteLabels: positioned }
   return { ...references, leadingLabels: label.reference.note.showBodyReference === false || !target ? undefined : new Map([
     [target.cellBlockId ?? target.blockId, { noteKind: label.reference.kind, noteId: label.reference.note.id,
       label: label.label, textStyle: label.reference.note.referenceTextStyle }],
@@ -57,7 +73,7 @@ export function documentNoteFirstHeight(model: DocumentModel, label: DocumentNot
   if (block.type === 'divider') return block.style.spaceBefore + 18
   const geometry = paragraphGeometry(block, markers.get(block.id), width, measurer)
   const line = wrapRuns(block.runs, geometry.width, measurer, block.style.wordWrap === true, undefined, undefined,
-    { ...display, leading: display.leadingLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
+    { ...display, leading: display.leadingLabels?.get(block.id), bodyLabels: display.positionedNoteLabels?.get(block.id) }, { direction: documentParagraphDirection(block) })[0]!
   const border = documentParagraphBorderPlan(scoped.blocks, 0, display.paragraphBorderTraditional !== false)
   return border.spaceBefore + border.leading + paragraphLineHeight(Math.max(line.fontHeight, geometry.markerHeight), block.style)
 }

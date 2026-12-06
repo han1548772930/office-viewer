@@ -7,6 +7,7 @@ import { blockAtPoint, collapsedSelection, createRun, documentBlockAncestry, doc
   runText, runsForTarget, sameTarget, sliceRuns, textTargets, type DocumentRun, type DocumentSelection } from '../model/document-model'
 import { documentRunHasNoteReference } from '../model/document-note-reference'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { inheritDocumentRevisionTracking, noteDocumentRevisionTextEdit, transferDocumentRevisionTextEdits } from '../model/document-revisions'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
 import { applyDocumentBlockHostModel, documentModelForBlockHost, documentPointAtBlockHostOffset } from '../services/document-block-host'
@@ -23,6 +24,8 @@ import { reconcileDocumentShapesAfterTextEdit } from '../shapes/document-shape-a
 import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-model'
 import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
 import { documentEmbeddedTextInsertionPoint, reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
+import { isDocumentReviewOnly, DOCUMENT_REVIEW_ONLY_ERROR } from '../model/document-review-protection'
+import { sealDocumentNoteInsertionProof } from '../model/document-note-review-proof'
 
 export function documentSupportsNotes(model: DocumentModel): boolean {
   const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -64,14 +67,18 @@ export function validateDocumentNotePatch(patch: DocumentNotePatch): void {
   if (patch.metadata !== undefined && patch.metadata !== null && (typeof patch.metadata !== 'object' || Array.isArray(patch.metadata))) throw new TypeError('注释元数据无效。')
 }
 
-function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel) => T): T {
-  const candidate = cloneModel(model), result = edit(candidate)
+function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel) => T, noteInsertion = false): T {
+  const candidate = cloneModel(model)
+  inheritDocumentRevisionTracking(model, candidate)
+  const result = edit(candidate)
   if (model.shapes?.length || candidate.shapes?.length) reconcileDocumentShapesAfterTextEdit(model, candidate)
   if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
   reconcileDocumentDrawingOwners(model, candidate)
   reconcileDocumentEmbeddedEdits(model, candidate)
+  if (noteInsertion && isDocumentReviewOnly(model)) sealDocumentNoteInsertionProof(model, candidate)
   for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
   Object.assign(model, candidate)
+  transferDocumentRevisionTextEdits(candidate, model)
   return result
 }
 
@@ -111,6 +118,9 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
   options: DocumentNoteInsertOptions = {}): { selection: DocumentSelection; note: DocumentNote; host: DocumentAuxiliaryBlockHost } {
   assertNoteKind(kind); assertDocumentNoteSerializable(options)
   const { noteId, settings, sectionId, suppressEndnotes, decorationContentControls, ...properties } = options
+  if (isDocumentReviewOnly(model) && [settings, sectionId, suppressEndnotes, decorationContentControls].some(value => value !== undefined)) {
+    throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  }
   if (properties.customMark === null || properties.referenceTextStyle === null || properties.metadata === null) throw new TypeError('插入注释不能使用属性删除参数。')
   validateDocumentNotePatch(properties)
   assertDocumentNoteInsertion(model, selection)
@@ -135,9 +145,14 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
     const sourceNoteReferences = documentNoteReferenceOffsets(block.runs)
     // References are independent entities, including a legitimate empty custom mark.
     const futureRuns = [...sliceRuns(block.runs as DocumentRun[], 0, point.offset), reference, ...sliceRuns(block.runs as DocumentRun[], point.offset)]
+    const referenceRank = sourceNoteReferences.filter(item => item.endOffset < point.offset
+      || item.endOffset === point.offset && item.startOffset < point.offset).length
     transformContentControlsForBlockEdit(candidate, block.id, point.offset, point.offset, reference.text.length, undefined, false,
       { projectedNoteReferences: documentNoteReferenceOffsets(futureRuns) })
     transformDocumentTextFieldsForBlockEdit(block, point.offset, point.offset, reference.text, undefined, candidate, documentNoteReferenceOffsets(futureRuns))
+    noteDocumentRevisionTextEdit(candidate, block.id, { start: point.offset, end: point.offset, text: reference.text,
+      beforeRuns: block.runs, trackableInsertion: false, sourceNoteRanks: { start: referenceRank, end: referenceRank },
+      afterNoteReferences: documentNoteReferenceOffsets(futureRuns) }, true)
     block.runs = futureRuns
     transformDocumentCommentAnchorsForTextEdit(candidate, block.id, point.offset, point.offset, reference.text, Date.now(), sourceNoteReferences)
     for (const ancestor of documentBlockAncestry(candidate, block.id) ?? []) delete ancestor.metadata.html
@@ -150,7 +165,7 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
     validateDocumentContentControlRanges(candidate)
     const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: kind, noteId: id }
     return { note: requireNote(candidate, kind, id), host, selection: collapsedSelection(documentPointAtBlockHostOffset(candidate, host, 0)) }
-  })
+  }, true)
 }
 
 function removeNoteAnchors(candidate: DocumentModel, kind: DocumentNoteKind, note: DocumentNote): void {
@@ -239,11 +254,17 @@ export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
       const length = block.runs[index]!.text.length
       blockTextLock(scoped, block.id, reference.offset, reference.offset + length)
       const sourceNoteReferences = documentNoteReferenceOffsets(block.runs)
+      const referenceRank = sourceNoteReferences.findIndex(item => item.runId === reference.run.id)
+      if (referenceRank < 0) throw new RangeError('删除注释缺少真实引用序位。')
       const futureRuns = block.runs.filter((_run, position) => position !== index)
       if (!futureRuns.length) futureRuns.push(createRun())
       transformContentControlsForBlockEdit(scoped, block.id, reference.offset, reference.offset + length, 0, undefined, false,
-        { projectedNoteReferences: documentNoteReferenceOffsets(futureRuns) })
-      transformDocumentTextFieldsForBlockEdit(block, reference.offset, reference.offset + length, '', undefined, scoped, documentNoteReferenceOffsets(futureRuns))
+        { projectedNoteReferences: documentNoteReferenceOffsets(futureRuns), sourceNoteRanks: { start: referenceRank, end: referenceRank + 1 } })
+      transformDocumentTextFieldsForBlockEdit(block, reference.offset, reference.offset + length, '', undefined, scoped, documentNoteReferenceOffsets(futureRuns),
+        { start: referenceRank, end: referenceRank + 1 })
+      noteDocumentRevisionTextEdit(candidate, block.id, { start: reference.offset, end: reference.offset + length, text: '',
+        beforeRuns: block.runs, trackableInsertion: false, sourceNoteRanks: { start: referenceRank, end: referenceRank + 1 },
+        afterNoteReferences: documentNoteReferenceOffsets(futureRuns) }, true)
       block.runs = futureRuns
       transformDocumentCommentAnchorsForTextEdit(scoped, block.id, reference.offset, reference.offset + length, '', Date.now(), sourceNoteReferences)
       for (const ancestor of documentBlockAncestry(scoped, block.id) ?? []) delete ancestor.metadata.html

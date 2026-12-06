@@ -666,7 +666,9 @@ impl Plan {
                 self.reserve_drawing_ids(&root)?;
                 if path == note_break_projection::ENDNOTES_PART {
                     leading_endnote_pages = exclusive_endnote_geometry.and_then(|page| {
-                        self.note_breaks.leading_pages(&root, page).map(|leading| (page, leading))
+                        self.note_breaks
+                            .leading_pages(&root, page)
+                            .map(|leading| (page, leading))
                     });
                 }
             }

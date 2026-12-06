@@ -25,6 +25,11 @@ import { cloneSheetClipboardWorkbookResources } from './sheet-clipboard-workbook
 import { remapCopiedFormulaTableReferences } from '../formula/formula-table-copy.ts'
 import { sheetClipboardTableCopyContext } from './sheet-clipboard-table-bindings.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
+import { crossCutDateRanges, crossCutDependencyScopes, iterateCrossCutDependencySheets, rebindRetainedCrossCutObjects, remapCrossCutCellCalendar } from './sheet-clipboard-cross-dependencies.ts'
+import { chartSourceDateDelta, remapChartSourceAxisDates, remapChartSourcePivotDates } from '../charts/chart-source-import-dates.ts'
+import { prepareCrossCutPivotDependencies, retainCrossCutPivotDependencies } from './sheet-clipboard-cross-pivots.ts'
+import { refreshPivotSourceWorksheetOutputs } from '../pivot/services/pivot-source-lifecycle.ts'
+import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
 
 export interface CrossWorkbookCutPlan {
   source: WorkbookModel
@@ -59,24 +64,38 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   const sourceCache = yield* iterateExternalWorkbookCache(source, context.userId)
   const targetCache = yield* iterateExternalWorkbookCache(destination, context.userId)
   const references = createCrossWorkbookCutReferences(source, destination, move, sourceCandidate, targetCandidate, sourceCache, targetCache)
+  const dependencyScopes = crossCutDependencyScopes(source, snapshot)
+  const dateRanges = crossCutDateRanges(source), dateDelta = chartSourceDateDelta(source.date1904, destination.date1904)
+  const datedCell = (row: number, col: number) => dateRanges.get(sheet.id)?.some(range => sheetRangeContainsCell(range, row, col)) === true
+  const dependencies = yield* iterateCrossCutDependencySheets(source, targetCandidate, dependencyScopes.target, move, true,
+    references.formula, context.userId, destination.date1904, dateRanges)
+  const dependencyReports = prepareCrossCutPivotDependencies(source, targetCandidate, dependencyScopes.reports, dependencies, move, context.userId, dependencyScopes.ownedCharts)
   let processed = 0
   for (const cell of Object.values(snapshot.cells)) {
     references.cell(cell, sheet.name, true, { ...cell, row: snapshot.rows[cell.row]!, col: snapshot.columns[cell.col]! })
+    remapCrossCutCellCalendar(cell, source, destination, datedCell(snapshot.rows[cell.row]!, snapshot.columns[cell.col]!))
     if (++processed % 1024 === 0) yield processed
   }
   for (const table of snapshot.workbookResources?.tables ?? []) {
     for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
       if (column[key]) column[key] = references.formula(column[key]!, sheet.name, true)
     }
-    for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) references.cell(saved.cell, sheet.name, true)
+    for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) {
+      references.cell(saved.cell, sheet.name, true); remapCrossCutCellCalendar(saved.cell, source, destination, datedCell(saved.cell.row, saved.cell.col))
+    }
   }
   for (const entry of snapshot.embeddings ?? []) rewriteSheetShapeFormulaBindings(entry.shape.shapeData,
     formula => references.formula(formula, sheet.name, true))
+  for (const report of snapshot.workbookResources?.pivotTables ?? []) remapChartSourcePivotDates(report, dateDelta)
+  for (const chart of snapshot.workbookResources?.charts ?? []) {
+    remapChartSourceAxisDates(chart, dateDelta)
+    if (chart.ownedPivot) remapChartSourcePivotDates(chart.ownedPivot, dateDelta)
+  }
   // Rules need the original clipped anchor before rebinding; the destination
   // planner invokes this transform after clipping, then moves that anchor.
   references.finishNames()
   const plan = yield* iterateSheetClipboardPastePlan(targetCandidate, target, snapshot, 'all', context,
-    { source, transformFormula: formula => references.formula(formula, sheet.name, true) })
+    { source, transformFormula: formula => references.formula(formula, sheet.name, true), dependencies, dependencyReports })
   if (!plan.result.accepted) return { ...failed(plan.result.reason ?? 'validation'), result: plan.result }
   references.finishNames()
   // Rule transforms can discover further names/links after the destination
@@ -88,6 +107,8 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   if (targetCandidate.externalLinks) plan.workbookResources = { ...cloneSheetClipboardWorkbookResources(targetCandidate, true),
     ...plan.workbookResources, externalLinks: targetCandidate.externalLinks }
   applySheetClipboardPastePlan(targetCandidate, plan)
+  refreshPivotSourceWorksheetOutputs(destination, targetCandidate, [...dependencyReports.reportIds.values()])
+  synchronizeLinkedPivotChartReports(destination, targetCandidate)
   const tableNames = new Map<string, string>()
   for (const original of snapshot.workbookResources?.tables ?? []) {
     const row = original.range.startRow + move.targetRange.startRow - move.sourceRange.startRow
@@ -163,7 +184,13 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
     for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) if (column[key]) column[key] = references.formula(column[key]!, owner.name, false)
     for (const saved of Object.values(table.totalsRowSource?.columns ?? {})) references.cell(saved.cell, owner.name, false)
   }
+  const retainedDependencies = yield* iterateCrossCutDependencySheets(source, sourceCandidate, dependencyScopes.retained, move, false,
+    references.formula, context.userId, destination.date1904, dateRanges)
+  const retainedReportSheets = retainCrossCutPivotDependencies(source, sourceCandidate, dependencyScopes.retainedReports, dependencyScopes.retainedOwnedCharts)
+  rebindRetainedCrossCutObjects(sourceCandidate, retainedDependencies)
   reconcileSlicerConnectionResources(source, sourceCandidate)
+  refreshPivotSourceWorksheetOutputs(source, sourceCandidate)
+  synchronizeLinkedPivotChartReports(source, sourceCandidate)
   if (sourceDraft.drawingState) {
     const refs = [...sourceDraft.drawingState.rootOrder, ...sourceDraft.drawingState.groups.flatMap(group => group.members)]
     reconcileSheetDrawingState(sourceCandidate, sheet.id, { removedRefs: refs.filter(ref => ref.kind === 'shape' && movedShapes.has(ref.id)
@@ -177,8 +204,10 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
     const cache = yield* iterateExternalWorkbookCache(remote, context.userId), before = owner.externalLinks!.links[slot - 1]!
     owner.externalLinks!.links[slot - 1] = { ...cache, relationshipId: before.relationshipId, relationships: before.relationships }
   }
-  const sourceRanges = assertSheetClipboardWorkbookChangesEditable(source, sourceCandidate, context.userId)
-  const targetRanges = assertSheetClipboardWorkbookChangesEditable(destination, targetCandidate, context.userId)
+  const sourceRanges = assertSheetClipboardWorkbookChangesEditable(source, sourceCandidate, context.userId,
+    new Set([...retainedReportSheets, ...[...retainedDependencies.values()].map(binding => binding.sheetId)]))
+  const targetRanges = assertSheetClipboardWorkbookChangesEditable(destination, targetCandidate, context.userId,
+    new Set([...dependencyReports.sheetIds, ...[...dependencies.values()].map(binding => binding.sheetId)]))
   const issues = [...plan.result.issues]
   for (const [before, after] of [[source, sourceCandidate], [destination, targetCandidate]] as const) for (const owner of before.sheets) {
     const validation = validateSheetRangeChangedValues(owner, after, owner.id, context)

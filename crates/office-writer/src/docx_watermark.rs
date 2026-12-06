@@ -19,20 +19,20 @@ use std::collections::BTreeMap;
 mod conditional_header;
 #[path = "docx_watermark_endnote_sections.rs"]
 mod endnote_sections;
+#[path = "docx_watermark_note_break_projection.rs"]
+mod note_break_projection;
 #[path = "docx_watermark_note_decoration_flow.rs"]
 mod note_decoration_flow;
 #[path = "docx_watermark_note_decoration_projection.rs"]
 mod note_decoration_projection;
-#[path = "docx_watermark_note_break_projection.rs"]
-mod note_break_projection;
 #[path = "docx_watermark_note_reference_source.rs"]
 mod note_reference_source;
-#[path = "docx_watermark_page_flow.rs"]
-mod page_flow;
-#[path = "docx_watermark_package_proof.rs"]
-mod package_proof;
 #[path = "docx_watermark_office_defaults.rs"]
 mod office_defaults;
+#[path = "docx_watermark_package_proof.rs"]
+mod package_proof;
+#[path = "docx_watermark_page_flow.rs"]
+mod page_flow;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -470,10 +470,20 @@ fn invalid(message: &str) -> ExportError {
     ExportError::invalid(format!("DOCX_WATERMARK_INVALID: {message}"))
 }
 fn empty_note_page_flow_source() -> Source {
-    Source { version: 1, author: Author { version: 1, rules: Vec::new() },
-        section_indices: BTreeMap::new(), projections: Vec::new(), story_associations: Vec::new(),
-        physical_layout_sources: BTreeMap::new(), page_flows: Vec::new(),
-        page_flow_dependencies: BTreeMap::new(), unprojected_rules: Vec::new() }
+    Source {
+        version: 1,
+        author: Author {
+            version: 1,
+            rules: Vec::new(),
+        },
+        section_indices: BTreeMap::new(),
+        projections: Vec::new(),
+        story_associations: Vec::new(),
+        physical_layout_sources: BTreeMap::new(),
+        page_flows: Vec::new(),
+        page_flow_dependencies: BTreeMap::new(),
+        unprojected_rules: Vec::new(),
+    }
 }
 impl Plan {
     pub fn new(
@@ -485,8 +495,9 @@ impl Plan {
             Vec::new()
         } else {
             serde_json::from_value::<Vec<note_break_projection::Projection>>(
-                get(model, "officeDocumentNoteBreakProjections").clone())
-                .map_err(|error| invalid(&format!("native note break preparation: {error}")))?
+                get(model, "officeDocumentNoteBreakProjections").clone(),
+            )
+            .map_err(|error| invalid(&format!("native note break preparation: {error}")))?
         };
         if note_break_projections.len() > 4096 {
             return Err(invalid("native note break preparation budget"));
@@ -612,7 +623,9 @@ impl Plan {
         {
             return Err(invalid("physical page anchor budget"));
         }
-        if !plan.note_break_projections.is_empty() && !plan.page_anchors.note_break_projections.is_empty() {
+        if !plan.note_break_projections.is_empty()
+            && !plan.page_anchors.note_break_projections.is_empty()
+        {
             return Err(invalid("native note breaks have two preparation owners"));
         }
         let mut seen_pages = std::collections::BTreeSet::new();
@@ -849,8 +862,13 @@ impl Plan {
         let anchors = std::mem::take(&mut self.page_anchors.anchors);
         let note_breaks = if self.note_break_projections.is_empty() {
             std::mem::take(&mut self.page_anchors.note_break_projections)
-        } else { std::mem::take(&mut self.note_break_projections) };
-        for (block, event) in self.page_flow.note_break_projections(note_breaks, model, context)? {
+        } else {
+            std::mem::take(&mut self.note_break_projections)
+        };
+        for (block, event) in self
+            .page_flow
+            .note_break_projections(note_breaks, model, context)?
+        {
             events.entry(block).or_default().push(event);
         }
         if self.source.is_none() {
@@ -1761,8 +1779,10 @@ impl Plan {
         if let package_proof::Finish::ExceedsBudget { detail } = completion {
             context.warn(
                 office_io_common::document_watermark_package_proof::LIMIT_CODE,
-                format!("{detail}; complete native content and author source remain exported. \
-                    Office package-renaming recovery has no auxiliary proof for this file."),
+                format!(
+                    "{detail}; complete native content and author source remain exported. \
+                    Office package-renaming recovery has no auxiliary proof for this file."
+                ),
             );
         }
         Ok(())

@@ -34,7 +34,7 @@ export function nativeDocumentRevisionBoundaries(block: DocumentBlock, revision:
   const currentNotes = documentNoteReferenceOffsets(block.runs)
   const markers = documentNoteBodyMarkerCollection(block)
   if (witness && (witness.id !== revision.id || witness.startOffset !== source.start || witness.endOffset !== source.end
-    || !markers || witness.bodyMarkerTotal !== markers.markers.length
+    || witness.bodyMarkerTotal !== (markers?.markers.length ?? 0)
     || ['startNoteReferenceCount', 'endNoteReferenceCount', 'startBodyMarkerCount', 'endBodyMarkerCount', 'bodyMarkerTotal']
       .some(key => typeof witness[key] !== 'number' || !Number.isSafeInteger(witness[key]) || Number(witness[key]) < 0))) return undefined
   const rank = (offset: number, child: unknown): number | undefined => {
@@ -61,10 +61,10 @@ export function nativeDocumentRevisionBoundaries(block: DocumentBlock, revision:
       return first === last ? first : undefined
     }
     const startBody = markerRank(startOffset, startRank, 'startBodyMarkerCount'), endBody = markerRank(endOffset, endRank, 'endBodyMarkerCount')
-    if (markers && (startBody === undefined || endBody === undefined || startBody !== endBody)) return undefined
+    if (startBody === undefined || endBody === undefined || startBody > endBody) return undefined
     return { startOffset, endOffset,
       startNoteReferenceCount: assertDocumentNoteReferenceBoundaryRank(currentNotes, startOffset, startRank),
       endNoteReferenceCount: assertDocumentNoteReferenceBoundaryRank(currentNotes, endOffset, endRank),
-      ...(markers ? { startBodyMarkerCount: startBody, endBodyMarkerCount: endBody } : {}) }
+      ...(markers || witness ? { startBodyMarkerCount: startBody, endBodyMarkerCount: endBody } : {}) }
   } catch (error) { if (error instanceof RangeError) return undefined; throw error }
 }

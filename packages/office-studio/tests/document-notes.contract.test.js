@@ -12,6 +12,29 @@ const { documentNoteInsertState } = await vite.ssrLoadModule('/packages/office-s
 const { OfficeStudio, FDocument } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
 afterAll(() => vite.close())
 
+test('note insertion tracking shares the Facade command, one content history and reject/undo/redo', () => {
+  const source = createBlankDocument(); source.id = 'tracked-note-command'
+  source.blocks[0].runs[0].text = 'Body'
+  const studio = new OfficeStudio({ document: source, currentUserId: 'editor' }); studio.activateDocument(source.id)
+  const document = new FDocument(studio, source.id)
+  try {
+    document.setLocalRevisionTracking(true)
+    const point = { blockId: source.blocks[0].id, offset: 2 }
+    document.setInputSelection({ anchor: point, focus: point })
+    const result = document.executeNoteCommand({ type: 'insert', kind: 'footnote', selection: { anchor: point, focus: point },
+      options: { noteId: 'tracked', text: 'Owned note' } })
+    assert.equal(result.changed, true)
+    const item = document.getReviewState().items.find(item => item.scope === 'note')
+    assert.ok(item); assert.equal(studio.editor.history.units[source.id].undo.length, 1)
+    assert.equal(studio.undo('document', source.id), true); assert.equal(document.getModel().footnotes?.tracked, undefined)
+    assert.equal(studio.redo('document', source.id), true); assert.equal(document.getReviewState().items[0].id, item.id)
+    assert.deepEqual(document.resolveRevisions('reject', { id: item.id }).resolved, [item.id])
+    assert.equal(document.getModel().footnotes.tracked, undefined)
+    assert.equal(studio.undo('document', source.id), true); assert.ok(document.getModel().footnotes.tracked)
+    assert.equal(document.getReviewState().items[0].id, item.id)
+  } finally { studio.dispose() }
+})
+
 test('footnote and endnote references, definitions, navigation, and deletion share document state', () => {
   const model = createBlankDocument()
   const paragraph = model.blocks[0]

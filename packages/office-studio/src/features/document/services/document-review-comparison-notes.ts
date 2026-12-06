@@ -1,7 +1,7 @@
 import type { DocumentBlock, DocumentModel, DocumentNote, InlineRun } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { runText, textTargets } from '../model/document-model'
+import { documentId, runText, textTargets } from '../model/document-model'
 import { documentNoteBodyRunsWithoutSourceMarker } from '../model/document-note-body-marker-runs'
 import { documentRunHasNoteReference } from '../model/document-note-reference'
 import { documentNoteReferenceRecords } from '../notes/document-note-references'
@@ -11,6 +11,41 @@ import { compareDocumentComparisonRuns, sameComparisonRuns } from './document-re
 import { documentComparisonNoteProperties } from './document-review-comparison-note-source'
 import { partitionDocumentContentControlNoteRuns } from '../model/content-control-note-boundary'
 import { documentNoteBodyMarkerCollection, type DocumentNoteBodyMarker, type DocumentNoteBodyMarkerCollection } from '../model/document-note-body-marker'
+import { documentNoteRevisionReference, type DocumentNoteInsertionRevision } from '../model/document-note-revisions'
+import { assertDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { documentNotePermissionTargets } from '../permissions/document-note-permissions'
+
+export function compareDocumentNoteInsertions(left: DocumentModel, right: DocumentModel, originals: readonly DocumentNoteInsertionRevision[],
+  incoming: readonly DocumentNoteInsertionRevision[], leftReferences: NoteReferences, rightReferences: NoteReferences,
+  combine: boolean, permission: DocumentPermissionContext): DocumentNoteInsertionRevision[] {
+  const destination = new Map([...leftReferences.notes.values()].map(note => [note.key, note]))
+  const result = combine ? [...originals] : []
+  const authorize = (kind: 'footnote' | 'endnote', id: string) => {
+    const targets = documentNotePermissionTargets(left, kind, id)
+    assertDocumentPermission(left.permissionRules ?? [], permission, 'view', targets)
+    assertDocumentPermission(left.permissionRules ?? [], permission, 'edit', targets)
+  }
+  for (const change of originals) { documentNoteRevisionReference(left, change); if (!combine) authorize(change.noteKind, change.noteId) }
+  if (!combine) return result
+  const references = documentNoteReferenceRecords(left)
+  for (const change of incoming) {
+    documentNoteRevisionReference(right, change)
+    const source = rightReferences.notes.get(rawNoteKey(change.noteKind, change.noteId)), target = source && destination.get(source.key)
+    const reference = target && references.find(reference => reference.kind === target.kind && reference.note.id === target.note.id)
+    if (!reference) throw unsupported()
+    const existing = result.find(item => item.noteKind === reference.kind && item.noteId === reference.note.id)
+    if (existing) {
+      if (existing.author !== change.author || existing.authorId !== change.authorId || existing.date !== change.date) {
+        throw new Error('同一注释插入修订的作者来源冲突，未应用合并。')
+      }
+      continue
+    }
+    authorize(reference.kind, reference.note.id)
+    result.push({ ...change, id: documentId('revision'), noteKind: reference.kind, noteId: reference.note.id,
+      blockId: reference.block.id, referenceRunId: reference.run.id })
+  }
+  return result
+}
 
 interface NoteIdentity { kind: 'footnote' | 'endnote'; note: DocumentNote; key: string }
 interface NoteReferences { notes: Map<string, NoteIdentity>; runs: Map<string, string> }

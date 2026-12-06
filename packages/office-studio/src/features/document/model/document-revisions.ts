@@ -13,6 +13,10 @@ import { compareDocumentNoteBoundaries, documentNoteReferenceOffsetsAfterTextEdi
 import { assertDocumentNoteReferenceBoundaryRank, documentNoteReferenceOffsets, type DocumentNoteReferenceOffset } from './document-note-boundary'
 import { partitionDocumentContentControlNoteRuns } from './content-control-note-boundary'
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from './document-note-body-marker'
+import { documentNoteRevisionDescendants, reconcileDocumentNoteInsertions, type DocumentNoteInsertionRevision } from './document-note-revisions'
+import { consumeDocumentNoteInsertionProof, transferDocumentNoteInsertionProof } from './document-note-review-proof'
+import { reconcileDocumentBodyMarkerRevisions, type DocumentBodyMarkerRevision } from './document-body-marker-revisions'
+import { captureDocumentNoteDeletions, type DocumentNoteDeletionRevision } from './document-note-deletions'
 
 interface DocumentRevisionAnchor {
   id: string
@@ -48,6 +52,9 @@ export interface DocumentRevisionState {
   changes: DocumentTrackedRevision[]
   /** Whole body paragraphs are structural; never feed them through inline offsets. */
   paragraphs?: DocumentParagraphRevision[]
+  notes?: DocumentNoteInsertionRevision[]
+  noteDeletions?: DocumentNoteDeletionRevision[]
+  bodyMarkers?: DocumentBodyMarkerRevision[]
   unresolved: DocumentUnresolvedNativeRevision[]
 }
 export interface DocumentRevisionActor { userId: string; author?: string; date?: string; trackingOverride?: boolean }
@@ -91,14 +98,16 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   const state = model.metadata?.documentRevisions as DocumentRevisionState | undefined
   if (state === undefined) return { version: 1, tracking: false, changes: [], unresolved: [] }
   if (state.version !== 1 || typeof state.tracking !== 'boolean' || !Array.isArray(state.changes) || !Array.isArray(state.unresolved)
-    || state.paragraphs !== undefined && !Array.isArray(state.paragraphs)) {
+    || state.paragraphs !== undefined && !Array.isArray(state.paragraphs) || state.notes !== undefined && !Array.isArray(state.notes)
+    || state.bodyMarkers !== undefined && !Array.isArray(state.bodyMarkers)
+    || state.noteDeletions !== undefined && !Array.isArray(state.noteDeletions)) {
     throw new TypeError('文档修订状态无效。')
   }
   return state
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
-  return state.changes.length + (state.paragraphs?.length ?? 0)
+  return state.changes.length + (state.paragraphs?.length ?? 0) + (state.notes?.length ?? 0) + (state.noteDeletions?.length ?? 0) + (state.bodyMarkers?.length ?? 0)
 }
 
 export function setDocumentRevisionState(model: DocumentModel, state: DocumentRevisionState): void {
@@ -111,6 +120,14 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
   for (const change of state.paragraphs ?? []) if (change.kind === 'deletion') {
     for (const run of change.block.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('修订保留的删除文本超出预算。')
+  }
+  for (const change of state.bodyMarkers ?? []) if (change.kind === 'deletion') {
+    units += JSON.stringify(change.source).length
+    if (units > removedTextLimit) throw new RangeError('修订保留的删除正文标记来源超出预算。')
+  }
+  for (const change of state.noteDeletions ?? []) {
+    units += JSON.stringify(change.archive).length + JSON.stringify(change.reference).length
+    if (units > removedTextLimit) throw new RangeError('修订保留的删除注释及所属资源超出预算。')
   }
   if (state.tracking || documentPendingRevisionCount(state) || state.unresolved.length) {
     model.metadata = { ...model.metadata, documentRevisions: state }
@@ -154,17 +171,40 @@ export function prepareDocumentRevisionCandidate(model: DocumentModel, actor: Do
 
 /** Keep concrete edit ranges through same-character replacements and distinguish
  * derived cache refreshes from the author's edits in the same transaction. */
-export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: string, edit: DocumentRevisionTextEditHint): void {
-  if (model.metadata?.documentRevisions === undefined && !locallyTrackedCandidates.has(model)) return
+export function noteDocumentRevisionTextEdit(model: DocumentModel, blockId: string, edit: DocumentRevisionTextEditHint, preparedOutsideTransaction = false): void {
+  if (!preparedOutsideTransaction && model.metadata?.documentRevisions === undefined && !locallyTrackedCandidates.has(model)) return
   let hints = trackedEditHints.get(model)
   if (!hints) { hints = new Map(); trackedEditHints.set(model, hints) }
   const edits = hints.get(blockId) ?? []
-  edits.push(edit); hints.set(blockId, edits)
+  // Later generated label updates can mutate the same run objects. A hint
+  // describes the actual source at its own edit boundary, not the final run.
+  edits.push({ ...edit, ...(edit.beforeRuns ? { beforeRuns: cloneModel(edit.beforeRuns) } : {}) }); hints.set(blockId, edits)
+}
+
+/** Atomic note planners publish into an existing candidate object. Their
+ * concrete edit journal follows that successful publication, never a failure. */
+export function transferDocumentRevisionTextEdits(source: DocumentModel, destination: DocumentModel): void {
+  transferDocumentNoteInsertionProof(source, destination)
+  const sourceHints = trackedEditHints.get(source)
+  if (!sourceHints || source === destination) return
+  const target = trackedEditHints.get(destination) ?? new Map<string, DocumentRevisionTextEditHint[]>()
+  for (const [blockId, edits] of sourceHints) target.set(blockId, [...(target.get(blockId) ?? []), ...edits])
+  trackedEditHints.set(destination, target); trackedEditHints.delete(source)
+}
+
+export function inheritDocumentRevisionTracking(source: DocumentModel, destination: DocumentModel): void {
+  if (locallyTrackedCandidates.has(source)) locallyTrackedCandidates.add(destination)
 }
 
 /** Accept/reject supplies its own rebase so that a rejected deletion does not
  * become a new tracked insertion and vice versa. */
 export function markDocumentRevisionDecision(model: DocumentModel): void { decidedCandidates.add(model) }
+
+function changesReferenceGeometry(hint: DocumentRevisionTextEditHint): boolean {
+  return hint.sourceNoteRanks?.start !== hint.sourceNoteRanks?.end
+    || hint.beforeRuns !== undefined && hint.afterNoteReferences !== undefined
+      && documentNoteReferenceOffsets(hint.beforeRuns).length !== hint.afterNoteReferences.length
+}
 
 function verifiedEditHints(before: string, after: string, hints?: readonly DocumentRevisionTextEditHint[]): readonly DocumentRevisionTextEditHint[] | undefined {
   if (!hints?.length || (before.length + after.length) * (hints.length - 1) > 8_000_000) return undefined
@@ -173,7 +213,9 @@ function verifiedEditHints(before: string, after: string, hints?: readonly Docum
   for (const hint of hints) {
     const { start, end, text } = hint
     if (start > end || !isDocumentTextBoundary(current, start) || !isDocumentTextBoundary(current, end)) return undefined
-    if (current.slice(start, end) === text) continue
+    if (current.slice(start, end) === text && !changesReferenceGeometry(hint)
+      && hint.sourceBodyMarkerCounts?.start === hint.sourceBodyMarkerCounts?.end
+      && hint.bodyMarkerTotals?.before === hint.bodyMarkerTotals?.after) continue
     current = current.slice(0, start) + text + current.slice(end)
     changed.push(hint)
   }
@@ -402,6 +444,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   assertDocumentReviewProtectionCandidateSettings(before, after)
   const protectionBase = before
   const reviewOnly = isDocumentReviewOnly(protectionBase)
+  const noteInsertionProof = consumeDocumentNoteInsertionProof(before, after)
   const cacheBase = fieldCacheBases.get(after)
   if (reviewOnly && cacheBase) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (cacheBase) { before = cacheBase; fieldCacheBases.delete(after) }
@@ -414,12 +457,30 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (reviewOnly && decidedCandidates.has(after)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (decidedCandidates.has(after) || !reviewOnly && before.metadata?.documentRevisions === undefined
     && after.metadata?.documentRevisions === undefined && actor.trackingOverride !== true) return
-  const oldState = documentRevisionState(before), state = documentRevisionState(after)
+  let oldState = documentRevisionState(before)
+  const state = documentRevisionState(after)
   if (reviewOnly && !equivalentModelData(oldState, state)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   if (!equivalentModelData(oldState.paragraphs ?? [], state.paragraphs ?? [])) throw new Error('整段修订必须通过正式审阅事务修改。')
-  assertPendingParagraphRevisionsSurviveEdit(before, after, oldState.paragraphs ?? [])
+  if (!equivalentModelData(oldState.notes ?? [], state.notes ?? [])) throw new Error('注释实体修订必须通过正式审阅事务修改。')
+  if (!equivalentModelData(oldState.noteDeletions ?? [], state.noteDeletions ?? [])) throw new Error('注释删除修订必须通过正式审阅事务修改。')
+  if (!equivalentModelData(oldState.bodyMarkers ?? [], state.bodyMarkers ?? [])) throw new Error('正文标记修订必须通过正式审阅事务修改。')
   const tracking = reviewOnly || (actor.trackingOverride ?? oldState.tracking)
-  if (!tracking && !oldState.changes.length) return
+  if (!tracking && !oldState.changes.length && !oldState.notes?.length && !oldState.noteDeletions?.length && !oldState.paragraphs?.length && !oldState.bodyMarkers?.length) return
+  const deletedNotes = captureDocumentNoteDeletions(before, after, oldState, tracking, actor)
+  const notes = reconcileDocumentNoteInsertions(before, after, oldState.notes ?? [], tracking, actor)
+  const cancelledBlocks = new Set<string>()
+  for (const change of deletedNotes) for (const id of change.archive.blockIds) cancelledBlocks.add(id)
+  const survivingInsertions = new Set(notes.map(change => JSON.stringify([change.noteKind, change.noteId])))
+  for (const change of oldState.notes ?? []) if (!survivingInsertions.has(JSON.stringify([change.noteKind, change.noteId]))) {
+    for (const id of documentNoteRevisionDescendants(before, change).blocks) cancelledBlocks.add(id)
+  }
+  if (cancelledBlocks.size) oldState = { ...oldState,
+    changes: oldState.changes.filter(change => !cancelledBlocks.has(change.blockId)),
+    paragraphs: oldState.paragraphs?.filter(change => !cancelledBlocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
+    bodyMarkers: oldState.bodyMarkers?.filter(change => !cancelledBlocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
+    noteDeletions: oldState.noteDeletions?.filter(change => !cancelledBlocks.has(change.anchor.blockId)),
+    unresolved: oldState.unresolved.filter(change => !change.blockIds.length || !change.blockIds.every(id => cancelledBlocks.has(id))) }
+  assertPendingParagraphRevisionsSurviveEdit(before, after, oldState.paragraphs ?? [])
   const oldTargets = documentRevisionTargets(before), newTargets = documentRevisionTargets(after)
   const byBlock = new Map<string, DocumentTrackedRevision[]>()
   for (const change of oldState.changes) {
@@ -433,14 +494,18 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     const current = newTargets.get(id)
     return current && sameDocumentBlockHost(target.host, current.host)
   })
-  if (reviewOnly && !sameTopology) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  if (reviewOnly && !sameTopology && !noteInsertionProof) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   const runPairs = new Map<DocumentBlock, DocumentBlock>(), htmlInvalidated = new Set<DocumentBlock>()
-  const capture = tracking && sameTopology
+  const noteTopologyOnly = [...oldTargets].every(([id, target]) => newTargets.has(id) || target.host?.kind === 'note')
+    && [...newTargets].every(([id, target]) => oldTargets.has(id) || target.host?.kind === 'note')
+  const capture = tracking && (sameTopology || noteTopologyOnly)
   const date = actor.date ?? new Date().toISOString()
   const changes: DocumentTrackedRevision[] = []
+  const markerEdits = new Map<string, TextEdit[]>(), markerBlocks = new Set((oldState.bodyMarkers ?? []).map(change => change.kind === 'insertion' ? change.blockId : change.anchor.blockId))
+  for (const change of [...oldState.noteDeletions ?? [], ...deletedNotes]) markerBlocks.add(change.anchor.blockId)
   for (const [blockId, target] of newTargets) {
     const oldTarget = oldTargets.get(blockId)
-    if (!oldTarget || !capture && !byBlock.has(blockId)) continue
+    if (!oldTarget || !capture && !byBlock.has(blockId) && !markerBlocks.has(blockId)) continue
     const previous = documentRevisionTargetBlock(before, oldTarget), candidate = documentRevisionTargetBlock(after, target)
     if (!previous || !candidate) continue
     const oldText = runText(previous.runs), text = runText(candidate.runs)
@@ -450,15 +515,16 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
       startNoteReferenceCount: assertDocumentNoteReferenceBoundaryRank(workingReferences, change.startOffset, change.startNoteReferenceCount),
       endNoteReferenceCount: assertDocumentNoteReferenceBoundaryRank(workingReferences, change.endOffset, change.endNoteReferenceCount) }))
     const blockHints = hints?.get(blockId)
-    if (oldText !== text) {
+    if (oldText !== text || blockHints?.some(hint => changesReferenceGeometry(hint)
+      || hint.sourceBodyMarkerCounts?.start !== hint.sourceBodyMarkerCounts?.end || hint.bodyMarkerTotals?.before !== hint.bodyMarkerTotals?.after)) {
       const preservesInlineBreaks = !previous.metadata.nativeComplexInlineBreak && !candidate.metadata.nativeComplexInlineBreak
-      if (reviewOnly && !preservesInlineBreaks) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+      if (reviewOnly && !preservesInlineBreaks && !noteInsertionProof) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
       const verified = verifiedEditHints(oldText, text, blockHints)
       const edits = verified ? verified.map(({ start, end, text }): TextEdit => ({ beforeStart: start, beforeEnd: end,
         afterStart: start, afterEnd: start + text.length })) : editRanges(oldText, text).reverse()
       // Unknown writes mixed with a derived refresh cannot be attributed safely.
       const containsUnverifiedCache = !verified && blockHints?.some(hint => !hint.beforeRuns)
-      if (reviewOnly) {
+      if (reviewOnly && !noteInsertionProof) {
         if (blockHints?.some(hint => !hint.beforeRuns) || oldState.unresolved.some(revision => revision.blockIds.includes(blockId))) {
           throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         }
@@ -468,7 +534,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         const owner = target.row !== undefined && findDocumentBlock(documentRevisionTargetBlocks(after, target), target.blockId)
         if (owner) htmlInvalidated.add(owner)
       }
-      if (!sameTopology && revisions.length && edits.some(edit => revisions.some(revision =>
+      if (!sameTopology && !verified && revisions.length && edits.some(edit => revisions.some(revision =>
         revision.startOffset <= edit.beforeEnd && revision.endOffset >= edit.beforeStart))) {
         throw new Error('此结构编辑会改变尚待处理的修订。请先处理该修订。')
       }
@@ -487,9 +553,11 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         if (hint?.bodyMarkerTotals && edit.endBodyMarkerCount !== undefined) {
           edit.afterEndBodyMarkerCount = hint.bodyMarkerTotals.after - (hint.bodyMarkerTotals.before - edit.endBodyMarkerCount)
         }
+        const blockEdits = markerEdits.get(blockId) ?? []
+        blockEdits.push(edit); markerEdits.set(blockId, blockEdits)
         const originals = hint?.beforeRuns ?? previous.runs
         const oldRevisions = revisions
-        if (reviewOnly) {
+        if (reviewOnly && !noteInsertionProof) {
           const removed = partitionDocumentContentControlNoteRuns(originals, { startOffset: edit.beforeStart, endOffset: edit.beforeEnd,
             startNoteReferenceCount: startRank, endNoteReferenceCount: endRank }).selected
           if (!canTrackDocumentInlineRuns(removed, preservesInlineBreaks) || edit.beforeStart < edit.beforeEnd && oldRevisions.some(change => change.kind === 'insertion'
@@ -519,7 +587,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
         }
         const trackableInsertion = hint ? hint.trackableInsertion
           : canTrackDocumentInlineRuns(sliceRuns(candidate.runs, sourceEdit.afterStart, sourceEdit.afterEnd), preservesInlineBreaks)
-        if (reviewOnly && edit.afterStart < edit.afterEnd && !trackableInsertion) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+        if (reviewOnly && !noteInsertionProof && edit.afterStart < edit.afterEnd && !trackableInsertion) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
         if (edit.afterStart < edit.afterEnd && trackableInsertion) {
           revisions.push({ ...common, id: documentId('revision'), kind: 'insertion', startOffset: edit.afterStart, endOffset: edit.afterEnd,
             endNoteReferenceCount: edit.afterEndNoteReferenceCount })
@@ -543,7 +611,40 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     }
     changes.push(...revisions)
   }
-  if (reviewOnly) assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated)
-  setDocumentRevisionState(after, { ...state, changes })
+  const ownedMarkerBlocks = new Set(cancelledBlocks)
+  for (const change of notes) if (!(oldState.notes ?? []).some(previous => previous.id === change.id)) {
+    for (const id of documentNoteRevisionDescendants(after, change).blocks) ownedMarkerBlocks.add(id)
+  }
+  const mapAnchor = (point: import('./document-body-marker-revisions').DocumentBodyMarkerAnchor) => {
+    let anchor: DocumentTrackedRevision = { id: '', kind: 'deletion', author: '', runs: [], blockId: point.blockId,
+      startOffset: point.offset, endOffset: point.offset, startNoteReferenceCount: point.noteReferenceCount, endNoteReferenceCount: point.noteReferenceCount,
+      startBodyMarkerCount: point.bodyMarkerCount, endBodyMarkerCount: point.bodyMarkerCount }
+    for (const edit of markerEdits.get(point.blockId) ?? []) anchor = rebaseDocumentRevisionsForEdit([anchor], edit)[0]!
+    return { blockId: point.blockId, offset: anchor.startOffset, noteReferenceCount: anchor.startNoteReferenceCount ?? 0, bodyMarkerCount: anchor.startBodyMarkerCount ?? 0 }
+  }
+  const bodyMarkers = reconcileDocumentBodyMarkerRevisions(before, after, oldState.bodyMarkers ?? [], tracking, { ...actor, protected: reviewOnly }, mapAnchor, ownedMarkerBlocks)
+  const noteDeletions = [...oldState.noteDeletions ?? [], ...deletedNotes].map(change => {
+    const anchor = mapAnchor(change.anchor), target = newTargets.get(anchor.blockId), block = target && documentRevisionTargetBlock(after, target)
+    if (!block || !sameDocumentBlockHost(target?.host, change.host) || !isDocumentTextBoundary(runText(block.runs), anchor.offset)) {
+      throw new RangeError('注释删除修订的恢复宿主不能丢失或换到其他内容区。')
+    }
+    assertDocumentNoteReferenceBoundaryRank(documentNoteReferenceOffsets(block.runs), anchor.offset, anchor.noteReferenceCount)
+    documentNoteBodyMarkerBoundaryCount(documentNoteBodyMarkerCollection(block)?.markers ?? [], anchor.offset, anchor.noteReferenceCount, anchor.bodyMarkerCount, false)
+    return { ...change, anchor }
+  })
+  if (reviewOnly && !noteInsertionProof) {
+    for (const change of oldState.bodyMarkers ?? []) if (change.kind === 'insertion'
+      && (change.authorId ?? change.author) !== actor.userId && !bodyMarkers.some(current => current.id === change.id)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+    const markerPairs = new Map<DocumentBlock, DocumentBlock>()
+    for (const [id, target] of newTargets) {
+      const previousTarget = oldTargets.get(id)
+      if (target.host?.kind !== 'note' || !previousTarget) continue
+      const previous = documentRevisionTargetBlock(before, previousTarget), block = documentRevisionTargetBlock(after, target)
+      if (previous && block && !equivalentModelData(previous.metadata.officeNoteBodyMarkers, block.metadata.officeNoteBodyMarkers)) markerPairs.set(previous, block)
+    }
+    assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated, markerPairs)
+  }
+  setDocumentRevisionState(after, { ...state, changes, paragraphs: oldState.paragraphs, unresolved: oldState.unresolved, notes: notes.length ? notes : undefined,
+    noteDeletions: noteDeletions.length ? noteDeletions : undefined, bodyMarkers: bodyMarkers.length ? bodyMarkers : undefined })
   if (reviewOnly) noteDocumentReviewProtectionReconciled(protectionBase, after)
 }

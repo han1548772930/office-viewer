@@ -31,6 +31,7 @@ import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-executio
 import { pasteSheetClipboardCellComments } from './sheet-clipboard-cell-comments.ts'
 import { clearCellComments } from './sheet-clear-command.ts'
 import { assertWorkbookCellThreadBudget } from '../../domain/sheet-cell-threads.ts'
+import type { ClipboardDependencyBindings } from './sheet-clipboard-cross-dependencies.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -64,7 +65,8 @@ export function createSheetClipboardPastePlan(
 export function* iterateSheetClipboardPastePlan(
   workbook: WorkbookModel, target: SheetClipboardLocation, incoming: SheetClipboardSnapshot, requestedMode: SheetPasteMode,
   context: SheetClipboardPasteContext,
-  foreignCut?: { source: WorkbookModel; transformFormula(formula: string): string },
+  foreignCut?: { source: WorkbookModel; transformFormula(formula: string): string; dependencies?: ClipboardDependencyBindings;
+    dependencyReports?: { reportIds: ReadonlyMap<string, string>; chartIds: ReadonlyMap<string, string>; cacheIds: Map<string, string> } },
 ): Generator<number, SheetClipboardPastePlan> {
   let processed = 0
   assertSheetClipboardSnapshot(incoming)
@@ -231,7 +233,8 @@ export function* iterateSheetClipboardPastePlan(
   if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
   if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
-  pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move, !!foreignCut)
+  pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move, !!foreignCut,
+    foreignCut?.dependencies, foreignCut?.dependencyReports)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   yield processed

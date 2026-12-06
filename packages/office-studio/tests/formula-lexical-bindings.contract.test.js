@@ -32,3 +32,11 @@ test('bound function values are not reported as workbook functions or names', ()
   visitFormulaIdentifiers('=LET(fn,LAMBDA(value,value+tax),fn(amount))+fn(amount)', token => names.push(token.name))
   assert.deepEqual(names, ['LET', 'LAMBDA', 'tax', 'amount', 'fn', 'amount'])
 })
+
+test('bare external names remain foreign even when a local definition or LET parameter uses the same name', () => {
+  const formula = '=LET(amount,1,[2]amount+amount)+[3]fn(amount)', identifiers = []
+  visitFormulaIdentifiers(formula, token => identifiers.push(token))
+  assert.deepEqual(identifiers.filter(token => token.external).map(token => [token.name, token.sheetName]), [['amount', '[2]'], ['fn', '[3]']])
+  assert.equal(mapFormulaIdentifiers(formula, token => token.external || token.kind === 'function' ? undefined : { name: token.name, sheetName: 'Local' }),
+    "=LET(amount,1,[2]amount+amount)+[3]fn('Local'!amount)")
+})

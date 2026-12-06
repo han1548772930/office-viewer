@@ -99,6 +99,29 @@ test('closing a participant retires the applied move and older snapshots, retain
   } finally { history.$dispose() }
 })
 
+test('a synchronous stack observer failure restores retirement on every old participant', () => {
+  const { history, values, changes } = fixture()
+  values.third = ''
+  try {
+    history.executeLinked('old move', changes); history.undo('source')
+    const oldRedo = history.units.source.redo[0], original = { ...values }
+    const next = ['target', 'third'].map(unitId => ({ unitId, prepare() {
+      const before = values[unitId]
+      return { commit() { values[unitId] = 'new branch' }, rollback() { values[unitId] = before } }
+    } }))
+    let failed = false
+    const stop = watch(() => history.units.target.undo.length, length => {
+      if (length && !failed) { failed = true; throw new Error('stack observer failed') }
+    }, { flush: 'sync' })
+    try { assert.throws(() => history.executeLinked('new branch', next), /stack observer failed/) }
+    finally { stop() }
+    assert.deepEqual(values, original)
+    assert.equal(history.units.source.redo[0], oldRedo)
+    assert.equal(history.redo('source'), 'old move', 'the linked association survives rollback, including the participant outside the new edit')
+    assert.equal(values.source, ''); assert.equal(values.target, 'value'); assert.equal(values.third, '')
+  } finally { history.$dispose() }
+})
+
 test('a new branch retires the shared redo and dependent later replays without losing older undo', () => {
   const { history, values, changes } = fixture()
   try {
@@ -124,6 +147,26 @@ test('history capacity retires the move on every owner without blocking later ed
     assert.deepEqual(history.units.source.undo, [])
     assert.equal(history.undo('source'), undefined)
     assert.deepEqual(values, { source: '', target: 'value' })
+  } finally { history.$dispose() }
+})
+
+test('connecting and disconnecting adapters retire related history without changing savepoints', () => {
+  const { history, changes } = fixture()
+  try {
+    history.executeLinked('move', changes)
+    const before = history.captureSavepoint('source')
+    history.discardEntries('source')
+    assert.deepEqual(history.captureSavepoint('source'), before)
+    assert.deepEqual(history.units.target.undo, [])
+    const release = history.bindContentAdapter('source', {
+      capture: () => ({}), restore() {}, prepareRestore: () => ({ commit() {}, rollback() {} }),
+    })
+    history.executeLinked('second move', changes)
+    const next = history.captureSavepoint('target')
+    release()
+    assert.deepEqual(history.captureSavepoint('target'), next)
+    assert.deepEqual(history.units.source.undo, [])
+    assert.deepEqual(history.units.target.undo, [])
   } finally { history.$dispose() }
 })
 

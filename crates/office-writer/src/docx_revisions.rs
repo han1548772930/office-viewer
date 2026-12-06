@@ -6,7 +6,10 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{ExportError, WriteContext, get, paragraph_revisions, xml_attribute};
+use super::{
+    ExportError, WriteContext, body_marker_revisions, get, note_revisions, paragraph_revisions,
+    xml_attribute,
+};
 
 const MAX_REVISIONS: usize = 20_000;
 const MAX_DELETED_UNITS: usize = 2_000_000;
@@ -19,6 +22,10 @@ struct State {
     changes: Vec<Revision>,
     #[serde(default)]
     paragraphs: Vec<paragraph_revisions::ParagraphRevision>,
+    #[serde(default)]
+    notes: Vec<note_revisions::NoteInsertion>,
+    #[serde(default)]
+    body_markers: Vec<body_marker_revisions::Revision>,
     unresolved: Vec<serde::de::IgnoredAny>,
 }
 
@@ -51,6 +58,8 @@ pub(super) struct Plan {
     tracking: bool,
     protection: String,
     pub(super) paragraphs: paragraph_revisions::Plan,
+    pub(super) notes: note_revisions::Plan,
+    pub(super) body_markers: body_marker_revisions::Plan,
     by_block: HashMap<String, Vec<(u32, Revision)>>,
 }
 
@@ -67,7 +76,13 @@ impl Plan {
         }
         let state = State::deserialize(state)
             .map_err(|error| ExportError::invalid(format!("DOCX_REVISION_INVALID: {error}")))?;
-        if state.version != 1 || state.changes.len() + state.paragraphs.len() > MAX_REVISIONS {
+        if state.version != 1
+            || state.changes.len()
+                + state.paragraphs.len()
+                + state.notes.len()
+                + state.body_markers.len()
+                > MAX_REVISIONS
+        {
             return Err(ExportError::invalid(
                 "DOCX_REVISION_INVALID: version or budget",
             ));
@@ -81,6 +96,8 @@ impl Plan {
         let mut ids = HashSet::new();
         let mut units = 0;
         let inline_count = state.changes.len() as u32;
+        let note_start = inline_count + state.paragraphs.len() as u32 * 2 + 1;
+        let marker_start = note_start + state.notes.len() as u32;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -160,6 +177,22 @@ impl Plan {
                 ));
             }
         }
+        for (index, change) in state.notes.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_NOTE_REVISION: duplicated revision identity",
+                ));
+            }
+            plan.notes.add(change, note_start + index as u32)?;
+        }
+        for (index, change) in state.body_markers.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_BODY_MARKER_REVISION: duplicated revision identity",
+                ));
+            }
+            plan.body_markers.add(change, marker_start + index as u32)?;
+        }
         Ok(plan)
     }
 
@@ -180,7 +213,11 @@ impl Plan {
     }
 
     pub(super) fn assert_consumed(&self) -> Result<(), ExportError> {
-        if self.by_block.is_empty() && self.paragraphs.is_consumed() {
+        if self.by_block.is_empty()
+            && self.paragraphs.is_consumed()
+            && self.notes.is_consumed()
+            && self.body_markers.is_consumed()
+        {
             Ok(())
         } else {
             Err(ExportError::invalid(

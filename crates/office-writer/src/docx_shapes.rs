@@ -70,9 +70,15 @@ pub(super) struct Plan {
     carrier_sources: BTreeMap<String, Value>,
 }
 impl Plan {
-    pub(super) fn author(&self, id: &str) -> Option<&Value> { self.authors.get(id) }
-    pub(super) fn chart_author(&self, id: &str) -> Option<&Value> { self.chart_authors.get(id) }
-    pub(super) fn carrier_source(&self, id: &str) -> Option<&Value> { self.carrier_sources.get(id) }
+    pub(super) fn author(&self, id: &str) -> Option<&Value> {
+        self.authors.get(id)
+    }
+    pub(super) fn chart_author(&self, id: &str) -> Option<&Value> {
+        self.chart_authors.get(id)
+    }
+    pub(super) fn carrier_source(&self, id: &str) -> Option<&Value> {
+        self.carrier_sources.get(id)
+    }
 
     pub fn new(model: &Value) -> Result<Self, ExportError> {
         let mut plan = Self {
@@ -176,18 +182,30 @@ impl Plan {
                     .ok_or_else(|| invalid("chart native ID overflow"))?;
             }
         }
-        if let Some(sources) = model.get("metadata").and_then(|metadata| metadata.get("documentDrawingCarrierSources")) {
-            let sources = sources.as_object().filter(|sources| sources.len() <= shapes::MAX_SHAPES)
+        if let Some(sources) = model
+            .get("metadata")
+            .and_then(|metadata| metadata.get("documentDrawingCarrierSources"))
+        {
+            let sources = sources
+                .as_object()
+                .filter(|sources| sources.len() <= shapes::MAX_SHAPES)
                 .ok_or_else(|| invalid("drawing carrier registry is invalid or exceeds budget"))?;
             let mut bytes = 0usize;
             for (id, source) in sources {
-                let xml = source.get("drawingXml").and_then(Value::as_str)
+                let xml = source
+                    .get("drawingXml")
+                    .and_then(Value::as_str)
                     .ok_or_else(|| invalid("drawing carrier has no complete XML"))?;
-                bytes = bytes.checked_add(xml.len()).filter(|bytes| *bytes <= shapes::MAX_BYTES)
+                bytes = bytes
+                    .checked_add(xml.len())
+                    .filter(|bytes| *bytes <= shapes::MAX_BYTES)
                     .ok_or_else(|| invalid("drawing carrier registry exceeds byte budget"))?;
                 if source.get("version").and_then(Value::as_u64) != Some(1)
-                    || source.get("partName").and_then(Value::as_str).is_none() {
-                    return Err(invalid("drawing carrier source version or owner is invalid"));
+                    || source.get("partName").and_then(Value::as_str).is_none()
+                {
+                    return Err(invalid(
+                        "drawing carrier source version or owner is invalid",
+                    ));
                 }
                 plan.carrier_sources.insert(id.clone(), source.clone());
             }
@@ -201,7 +219,9 @@ fn replace_relationships(node: &mut Element, mapping: &BTreeMap<String, String>)
     let names = node
         .attribute_namespaces
         .iter()
-        .filter(|(name, ns)| office_io_common::document_drawing_package::relationship_attribute(ns, name))
+        .filter(|(name, ns)| {
+            office_io_common::document_drawing_package::relationship_attribute(ns, name)
+        })
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
     for name in names {
@@ -541,7 +561,8 @@ fn replay(
     .map_err(ExportError::invalid)?;
     if let Some(package) = source.get("package") {
         let package: office_io_common::document_drawing_package::Package =
-            serde::Deserialize::deserialize(package).map_err(|error| invalid(&error.to_string()))?;
+            serde::Deserialize::deserialize(package)
+                .map_err(|error| invalid(&error.to_string()))?;
         native_package::bind(context, &mut drawing, &package, native_id)?;
         if baseline != &contract::semantic(author)
             || source.get("flattenedGroup").and_then(Value::as_bool) == Some(true)

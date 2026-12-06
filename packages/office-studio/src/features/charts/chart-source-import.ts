@@ -1,4 +1,6 @@
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
+import { readSparklineDateAxis } from '../sparkline/sparkline-date-axis.ts'
+import { resolveSparklineSource, sparklineResolvedAreas } from '../sparkline/sparkline-source.ts'
 import { randomId } from '../../api/model-utils'
 import type { CellRange, ChartModel, PivotTableModel, SheetStyleSource, SheetTableModel, SpreadsheetCell, SpreadsheetSheet, WorkbookModel } from '../../domain/model'
 import { cloneModel } from '../../domain/serialization'
@@ -192,7 +194,23 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
         if (context?.aliasSheetId) addScopeSheet(context.aliasSheetId)
         addFormula(cell.formula, table.sheetId)
       }
-      if (cell.sparkline?.sourceRange) addFormula(cell.sparkline.sourceRange, table.sheetId)
+      if (cell.sparkline) {
+        addFormula(cell.sparkline.sourceRange, table.sheetId)
+        const date = readSparklineDateAxis(cell.sparkline)
+        if (date) {
+          // Hidden totals remain author cells when the row is shown again.
+          // Import the independent native xm:f as well as member data, and
+          // preserve unformatted date serials across 1900/1904 workbooks.
+          addFormula(date.source, table.sheetId)
+          const host = sheetById.get(table.sheetId)!
+          const resolved = resolveSparklineSource(date.source, host, { sheets: source.sheets, metadata: source.metadata,
+            tables: source.tables, formulaWorkbook: source, userId: options.userId, memoryBudgetBytes: budget,
+            canReadSource: (sheet, range) => canViewWorksheetProtection(sheet, options.userId) && canViewProtectedRanges(sheet, [range], options.userId) })
+          if (resolved.status === 'resolved') for (const area of sparklineResolvedAreas(resolved)) {
+            if (!area.unitId || area.unitId === source.id) { addRange(area.sheet.id, area.range); addDateRange(area.sheet.id, area.range) }
+          }
+        }
+      }
       for (const link of [cell.hyperlink, ...(cell.richText ?? []).map(run => run.hyperlink)]) if (typeof link === 'string') {
         const target = parseSheetHyperlinkTarget(link, source)
         if (target?.type === 'internal') addRange(target.sheetId, target.range)

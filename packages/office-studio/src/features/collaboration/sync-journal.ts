@@ -1,13 +1,17 @@
 import { cloneSyncValue, decodeSyncMutation, decodeSyncRequest, decodeSyncSnapshot, OfficeServerError, syncInteger, syncRecord, syncString,
   type SyncMutation, type SyncRecord, type SyncRequest, type SyncSnapshot } from './office-server-protocol'
+import { decodeSyncLinkedRequest, type SyncLinkedRequest } from './sync-linked-protocol'
 
-export interface SyncPendingChange { transactionId: string; mutations: SyncMutation[]; request?: SyncRequest; label?: string }
+export interface SyncLinkedPending { clientId: string; unitIds: string[]; request?: SyncLinkedRequest }
+export interface SyncPendingChange { transactionId: string; mutations: SyncMutation[]; request?: SyncRequest; linked?: SyncLinkedPending; label?: string }
 export interface SyncRecovery { recoveryId: string; timestamp: number; confirmed: SyncSnapshot; pending: SyncPendingChange[]; local: SyncRecord }
 export interface SyncJournalRecord { version: 1; server: string; userId: string; unitId: string; clientId: string; confirmed: SyncSnapshot; pending: SyncPendingChange[]; recoveries?: SyncRecovery[] }
 export interface SyncJournal {
   acquire?(server: string, userId: string, unitId: string): Promise<() => void>
   read(server: string, userId: string, unitId: string): Promise<SyncJournalRecord | undefined>
   write(record: SyncJournalRecord): Promise<void>
+  /** Linked edits must persist every participant before any can be sent. */
+  writeBatch?(records: readonly SyncJournalRecord[]): Promise<void>
   remove(server: string, userId: string, unitId: string): Promise<void>
   dispose(): void
 }
@@ -21,8 +25,20 @@ export function decodeSyncJournal(value: unknown): SyncJournalRecord {
     seen.add(transactionId)
     const request = item.request === undefined ? undefined : decodeSyncRequest(item.request)
     if (request && request.transactionId !== transactionId) throw new OfficeServerError('OFFLINE_INVALID', '离线日志请求身份不匹配。')
+    let linked: SyncLinkedPending | undefined
+    if (item.linked !== undefined) {
+      syncRecord(item.linked)
+      if (request || !Array.isArray(item.linked.unitIds) || item.linked.unitIds.length < 2 || item.linked.unitIds.length > 100) throw new OfficeServerError('OFFLINE_INVALID', '联合日志成员无效或混入单独请求。')
+      const unitIds = item.linked.unitIds.map(id => syncString(id)), clientId = syncString(item.linked.clientId)
+      if (new Set(unitIds).size !== unitIds.length || !unitIds.includes(syncString(value.unitId))) throw new OfficeServerError('OFFLINE_INVALID', '联合日志缺少当前文档或包含重复成员。')
+      const joint = item.linked.request === undefined ? undefined : decodeSyncLinkedRequest(item.linked.request)
+      if (joint && (joint.clientId !== clientId || joint.transactionId !== transactionId || joint.participants.length !== unitIds.length
+        || joint.participants.some((member, index) => member.unitId !== unitIds[index])
+        || joint.participants.find(member => member.unitId === value.unitId)?.clientId !== value.clientId)) throw new OfficeServerError('OFFLINE_INVALID', '联合日志请求与成员身份不同。')
+      linked = { clientId, unitIds, ...(joint ? { request: joint } : {}) }
+    }
     if (item.label !== undefined && typeof item.label !== 'string') throw new OfficeServerError('OFFLINE_INVALID', '离线日志标签无效。')
-    return { transactionId, mutations: item.mutations.map(decodeSyncMutation), ...(request ? { request } : {}), ...(item.label === undefined ? {} : { label: item.label }) }
+    return { transactionId, mutations: item.mutations.map(decodeSyncMutation), ...(request ? { request } : {}), ...(linked ? { linked } : {}), ...(item.label === undefined ? {} : { label: item.label }) }
   })
   const confirmed = decodeSyncSnapshot(value.confirmed), unitId = syncString(value.unitId), clientId = syncString(value.clientId)
   if (confirmed.unitId !== unitId || pending.some(item => item.request && item.request.clientId !== clientId)) throw new OfficeServerError('OFFLINE_INVALID', '离线日志文档或客户端身份不匹配。')
@@ -106,6 +122,22 @@ export class IndexedDbSyncJournal implements SyncJournal {
   async write(record: SyncJournalRecord): Promise<void> {
     const valid = decodeSyncJournal(cloneSyncValue(record, 256 * 1024 * 1024))
     await this.transact('readwrite', store => store.put(valid, this.key(valid.server, valid.userId, valid.unitId)))
+  }
+  async writeBatch(records: readonly SyncJournalRecord[]): Promise<void> {
+    if (!Array.isArray(records) || records.length < 2 || records.length > 100) throw new OfficeServerError('OFFLINE_INVALID', '联合日志需要 2 至 100 个文档。')
+    const valid = records.map(record => decodeSyncJournal(cloneSyncValue(record, 256 * 1024 * 1024))), first = valid[0]!
+    if (valid.some(record => record.server !== first.server || record.userId !== first.userId)
+      || new Set(valid.map(record => record.unitId)).size !== valid.length) throw new OfficeServerError('OFFLINE_IDENTITY', '联合日志必须属于同一服务器和用户，并包含不同文档。')
+    const database = await this.open()
+    if (this.disposed) throw new OfficeServerError('DISPOSED', '离线日志已释放。')
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction('units', 'readwrite'), store = transaction.objectStore('units')
+      transaction.oncomplete = () => resolve()
+      transaction.onabort = () => reject(new OfficeServerError('OFFLINE_WRITE_FAILED', transaction.error?.message ?? '联合离线日志事务失败。'))
+      transaction.onerror = () => { /* The entire group completes or aborts. */ }
+      try { for (const record of valid) store.put(record, this.key(record.server, record.userId, record.unitId)) }
+      catch (error) { transaction.abort(); reject(error) }
+    })
   }
   async remove(server: string, userId: string, unitId: string): Promise<void> { await this.transact('readwrite', store => store.delete(this.key(server, userId, unitId))) }
   dispose(): void { if (this.disposed) return; this.disposed = true; for (const release of this.releases) release(); void this.connection?.then(database => database.close(), () => undefined) }

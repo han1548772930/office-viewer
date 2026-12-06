@@ -138,7 +138,8 @@ export function* measureDocumentParagraphSteps(block: DocumentBlock, list: Parag
   const remaining = baseOffset === 0 ? block.runs as DocumentRun[] : sliceRuns(block.runs as DocumentRun[], baseOffset, runText(block.runs).length, true)
   if (!remaining.length && block.runs.length) remaining.push({ ...block.runs.at(-1)!, text: '' })
   let lines = yield* wrapRunSteps(remaining, index => geometry.width(index + lineIndex), measurer, block.style.wordWrap === true, undefined, pageTab ? rightTabs : undefined,
-    { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined },
+    { ...display, leading: lineIndex === 0 && baseOffset === 0 ? display?.leadingLabels?.get(block.id) : undefined,
+      bodyLabels: display?.positionedNoteLabels?.get(block.id) },
     embeddedHeight === undefined ? wrapping : { ...wrapping, softWrap: false })
   if (embeddedHeight !== undefined) {
     // The label remains one logical source range even when it contains hard

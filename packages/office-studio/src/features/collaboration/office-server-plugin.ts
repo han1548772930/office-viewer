@@ -72,6 +72,13 @@ export class OfficeServerPlugin implements Disposable {
   private readonly ownsJournal: boolean
   private readonly units = new Map<string, UnitBinding>()
   private readonly sessionOwners = new Set<SyncUnitSession>()
+  private readonly linkedHistory = {
+    prepare: (ids: readonly string[], label: string) => SyncUnitSession.prepareLinked(ids.map(id => {
+      const session = this.units.get(id)?.session
+      if (!session) throw new OfficeServerError('SYNC_LINKED_WAIT', '关联文档必须连接同一服务后共同编辑。')
+      return session
+    }), label),
+  }
   private readonly retiringPresence = new Set<Promise<void>>()
   private readonly embeddedViews = new Set<OfficeEmbeddedView>()
   private readonly subscriptions: Disposable[] = []
@@ -230,6 +237,7 @@ export class OfficeServerPlugin implements Disposable {
       }
       let publishing = false
       session = new SyncUnitSession({ client: this.client, journal: this.journal, userId: this.studio.currentUserId, unitId,
+        linkedSession: id => [...this.sessionOwners].find(owner => owner.state.unitId === id && owner.state.status !== 'closed'),
         host: { read: () => this.studio.getSynchronizedContent(unitId), assertCurrent,
           publish: candidate => {
             assertCurrent(); publishing = true
@@ -263,8 +271,9 @@ export class OfficeServerPlugin implements Disposable {
       this.sessionOwners.add(session)
       await session.open(snapshot, options.keepLocal)
       assertCurrent()
-      if (options.resetLocalHistory && oldHistory) { oldHistory.undo.splice(0); oldHistory.redo.splice(0) }
+      if (options.resetLocalHistory && oldHistory) this.studio.editor.history.discardEntries(unitId)
       stopAdapter = this.studio.editor.history.bindContentAdapter(unitId, {
+        linked: this.linkedHistory,
         capture: () => this.studio.getSynchronizedContent(unitId),
         validate: (before, after) => {
           assertCurrent(); syncRecord(before); syncRecord(after)
@@ -318,6 +327,7 @@ export class OfficeServerPlugin implements Disposable {
       this.units.set(unitId, { session, policy, presence, acceptPolicy,
         release: () => { writeGuard.dispose(); outputGuard.dispose(); readGuard.dispose(); protectionGuard?.dispose(); stopAdapter?.() } })
       this.bound.add(unitId)
+      for (const owner of this.sessionOwners) owner.resumeLinked()
       this.updatePresence(unitId)
       this.state.setPolicy(policy); this.notify(() => this.options.onPolicy?.(policy))
       return session

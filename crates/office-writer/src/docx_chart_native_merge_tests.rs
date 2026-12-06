@@ -366,10 +366,7 @@ fn edited_docx_contains_the_preserved_chart_and_its_current_embedded_xlsx() {
             if text.contains("Actual Word edit") {
                 assert!(text.contains("keep-extension"));
                 assert!(text.contains("gradFill"));
-                let relationships = zip_text(
-                    &bytes,
-                    &document_custom_xml::relationship_part(name),
-                );
+                let relationships = zip_text(&bytes, &document_custom_xml::relationship_part(name));
                 let vendor = document_custom_xml::relationships(&relationships)
                     .expect("written chart relationship graph")
                     .into_iter()

@@ -11,7 +11,8 @@ import { applyDocumentBlockHostModel, documentModelForStoredBlockHost, resolveDo
 import { documentSectionIds } from './section-header-footer'
 import { documentComparisonPageProperties } from './document-review-comparison-properties'
 import type { DocumentComparisonMode, DocumentComparisonOptions, DocumentComparisonResult } from './document-review-comparison'
-import { assertDocumentComparisonNotePairs, documentComparisonNoteHostKey, documentComparisonNoteReferences, registerDocumentComparisonNoteScope } from './document-review-comparison-notes'
+import { assertDocumentComparisonNotePairs, compareDocumentNoteInsertions, documentComparisonNoteHostKey, documentComparisonNoteReferences, registerDocumentComparisonNoteScope } from './document-review-comparison-notes'
+import { compareDocumentBodyMarkerRevisions } from './document-review-comparison-markers'
 
 type CompareScope = (candidate: DocumentModel, revised: DocumentModel, mode: DocumentComparisonMode, options: DocumentComparisonOptions,
   permission: DocumentPermissionContext, now: string) => DocumentComparisonResult
@@ -69,7 +70,7 @@ function headerFooterTopology(model: DocumentModel, sections: readonly string[])
 
 function scopedRevisionState(model: DocumentModel, state: DocumentRevisionState): DocumentRevisionState {
   const targets = documentRevisionTargets(model)
-  return { ...state, changes: state.changes.filter(change => targets.has(change.blockId)),
+  return { ...state, notes: undefined, bodyMarkers: undefined, changes: state.changes.filter(change => targets.has(change.blockId)),
     paragraphs: state.paragraphs?.filter(change => targets.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)) }
 }
 
@@ -103,6 +104,14 @@ export function applyDocumentComparisonHosts(candidate: DocumentModel, revised: 
     throw new Error('文档故事区的结构不同，尚不能保存故事区增删修订。')
   }
   const originalState = documentRevisionState(prepared), revisedState = documentRevisionState(sourceDocument)
+  const markerBefore = originalState.bodyMarkers?.length || revisedState.bodyMarkers?.length ? cloneModel(prepared) : undefined
+  if (mode === 'compare' && originalState.bodyMarkers?.length && options.acceptExistingChanges !== true) throw new Error('比较前需要确认接受原稿中已有的正文标记修订。')
+  if (mode === 'compare' && originalState.notes?.length && options.acceptExistingChanges !== true) {
+    throw new Error('比较前需要确认接受原稿中已有的注释插入修订。')
+  }
+  const notes = compareDocumentNoteInsertions(prepared, sourceDocument, originalState.notes ?? [], revisedState.notes ?? [],
+    leftNotes, rightNotes, mode === 'combine', permission)
+  const notesChanged = !equivalentModelData(originalState.notes ?? [], notes)
   let units = 0
   for (const [model, state] of [[prepared, originalState], [sourceDocument, revisedState]] as const) {
     const targets = documentRevisionTargets(model)
@@ -132,14 +141,25 @@ export function applyDocumentComparisonHosts(candidate: DocumentModel, revised: 
     const output = compareScope(target, source, mode, options, permission, now), state = documentRevisionState(target)
     changes.push(...state.changes)
     paragraphs.push(...state.paragraphs ?? [])
-    if (changes.length + paragraphs.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
+    if (changes.length + paragraphs.length + notes.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
     if (output.changed) applyDocumentBlockHostModel(prepared, entry.host, target, { stored: true })
     result.changed ||= output.changed
     result.insertions += output.insertions; result.deletions += output.deletions; result.acceptedExisting += output.acceptedExisting
   }
+  result.changed ||= notesChanged
+  const bodyMarkers = markerBefore ? compareDocumentBodyMarkerRevisions(markerBefore, prepared, sourceDocument,
+    originalState.bodyMarkers ?? [], revisedState.bodyMarkers ?? [], leftNotes, rightNotes, mode === 'combine', permission) : []
+  if (changes.length + paragraphs.length + notes.length + bodyMarkers.length > limits.operations) throw new RangeError('生成的修订超出比较预算。')
+  result.changed ||= !equivalentModelData(originalState.bodyMarkers ?? [], bodyMarkers)
+  result.insertions += bodyMarkers.filter(change => change.kind === 'insertion').length
+  result.deletions += bodyMarkers.filter(change => change.kind === 'deletion').length
+  result.insertions += notes.length
+  if (mode === 'compare') result.acceptedExisting += originalState.notes?.length ?? 0
+  if (mode === 'compare') result.acceptedExisting += originalState.bodyMarkers?.length ?? 0
   if (result.changed) {
     prepared.wordCount = body.wordCount
-    setDocumentRevisionState(prepared, { ...originalState, changes, paragraphs: paragraphs.length ? paragraphs : undefined })
+    setDocumentRevisionState(prepared, { ...originalState, changes, paragraphs: paragraphs.length ? paragraphs : undefined, notes: notes.length ? notes : undefined,
+      bodyMarkers: bodyMarkers.length ? bodyMarkers : undefined })
     Object.assign(candidate, prepared)
     markDocumentRevisionDecision(candidate)
   }

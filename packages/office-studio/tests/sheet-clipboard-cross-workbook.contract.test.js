@@ -6,7 +6,7 @@ import { captureSheetClipboard } from '../src/features/sheet-workbench/sheet-cli
 import { iterateCrossWorkbookCutPlan } from '../src/features/sheet-workbench/sheet-clipboard-cross-workbook.ts'
 import { drainSheetRangePlan } from '../src/features/sheet-workbench/sheet-range-execution.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
-import { workbookExternalLinkTarget } from '../src/domain/sheet-external-links.ts'
+import { EXTERNAL_LINK_PATH_TYPE, workbookExternalLinkTarget } from '../src/domain/sheet-external-links.ts'
 import { readSparklineDateAxis } from '../src/features/sparkline/sparkline-date-axis.ts'
 
 function fixture() {
@@ -75,6 +75,22 @@ test('cross workbook cut migrates sparkline date axes and leaves source inputs l
   assert.equal(moved.sourceRange, 'Destination!C4')
   assert.equal(readSparklineDateAxis(moved).source, "'[1]Source'!D1")
   assert.equal(readSparklineDateAxis(f.sheet.cells['0:1'].sparkline).source, 'Source!D1')
+})
+
+test('authored external slots are rebound once before introducing source links or importing local names', () => {
+  const f = fixture(), link = name => ({ relationshipId: 'rId1', relationships: [{ id: 'rId1', kind: EXTERNAL_LINK_PATH_TYPE, target: name }],
+    sheetNames: ['Remote'], sheets: [{ sheetId: 0, cells: [{ row: 0, col: 0, value: '9', kind: 'n' }] }],
+    definedNames: [{ name: 'amount', refersTo: 'Remote!$A$1' }] })
+  f.source.externalLinks = { links: [link('external.xlsx')] }
+  f.target.externalLinks = { links: [link('unrelated.xlsx')] }
+  f.source.metadata = { definedNames: [{ name: 'amount', refersTo: '=Source!D1' }] }
+  f.sheet.cells['0:1'].formula = "='[1]Remote'!A1+[1]amount+amount+A1"
+  const clipboard = captureSheetClipboard(f.source, f.location, { copyType: 'cut', historyGeneration: 1 })
+  const result = drainSheetRangePlan(iterateCrossWorkbookCutPlan(f.source, f.target, f.destinationLocation, clipboard,
+    { userId: 'local-user', sourceHistoryGeneration: 1 }))
+  assert.equal(result.target.sheets[0].cells['3:3'].formula, "='[2]Remote'!A1+[2]amount+'Destination'!amount+Destination!C4")
+  assert.deepEqual(result.target.externalLinks.links.map(workbookExternalLinkTarget), ['unrelated.xlsx', 'external.xlsx', 'source.xlsx'])
+  assert.equal(result.target.metadata.definedNames[0].refersTo, "='[3]Source'!D1")
 })
 
 test('ordinary clipboard commands publish and undo both workbooks together', t => {

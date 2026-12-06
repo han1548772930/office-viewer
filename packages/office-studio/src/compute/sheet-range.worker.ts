@@ -220,7 +220,10 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
     if (snapshot.values.length > task.params.sourceCells + task.params.maxNewCells) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '范围候选物化单元格超过预计内存预算')
     const clipboardSnapshot = clipboard ? await encodeFormulaWorkbook(clipboardCellsWorkbook(clipboard), context.budget.maxOutputBytes, check, yieldWorker) : undefined
     const sourceSnapshot = sourceCandidate ? await encodeFormulaWorkbook(sourceCandidate, context.budget.maxOutputBytes, check, yieldWorker) : undefined
-    if (sourceSnapshot && sourceSnapshot.values.length > task.cutSource!.values.length) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '剪切源候选物化单元格超过预计内存预算')
+    const sourceGrowth = sourceSnapshot ? Math.max(0, sourceSnapshot.values.length - task.cutSource!.values.length) : 0
+    if (sourceGrowth + Math.max(0, snapshot.values.length - task.params.sourceCells) > task.params.maxNewCells) {
+      throw new ComputeError('COMPUTE_MEMORY_LIMIT', '范围双候选物化单元格超过预计内存预算')
+    }
     const detailsBytes = new TextEncoder().encode(JSON.stringify(details))
     const output: SheetRangeOutput = { kind: 'sheetRange', snapshot, ...(clipboardSnapshot ? { clipboard: clipboardSnapshot } : {}),
       ...(sourceSnapshot ? { cutSource: sourceSnapshot } : {}),

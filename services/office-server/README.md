@@ -44,6 +44,7 @@ HTTP 数据库任务最多 `HTTP_WORKERS × 16`，事件等待任务另限 `HTTP
 | `POST /units` | `{protocolVersion,unitId?,model}` → revision 0 Snapshot |
 | `GET /units/:id/snapshot?revision=N` | Snapshot；省略 revision 读取最新确认内容 |
 | `POST /units/:id/changesets` | ChangesetRequest → 完整 Changeset 确认 |
+| `POST /linked-changesets` | 联合请求 `{protocolVersion,clientId,transactionId,participants:[{unitId,clientId,baseServerRevision,mutations,label?}]}` → `{protocolVersion,clientId,transactionId,changesets}`；2–100 个不同文档在一次 SQLite 事务中确认，组与成员客户端身份分别保留，每份沿用鉴权与重基，整体请求及作者模型受 JSON 预算限制 |
 | `GET /units/:id/changesets?afterRevision=N&limit=100` | `{protocolVersion,unitId,afterRevision,revision,changesets,hasMore}` |
 | `GET /units/:id/history?beforeRevision=N&limit=100` | `{protocolVersion,unitId,revision,versions:[{revision,timestamp,userId?,label?}],hasMore}` |
 | `POST /units/:id/restore` | `{protocolVersion,requestId,clientId,baseServerRevision,sourceRevision}` → 新 Changeset；保留旧历史 |
@@ -67,6 +68,8 @@ HTTP 数据库任务最多 `HTTP_WORKERS × 16`，事件等待任务另限 `HTTP
 | `GET /units/:id/embedding-catalog` | 按父文档返回嵌入关系、来源及版本元数据 |
 | `GET /units/:id/embeddings/:embeddingId` | 按需读取版本快照，实时引用再次校验来源查看权限 |
 | `GET /units/:id/embeddings/:embeddingId/display-targets` | 已授权嵌入关系与可用工作表标识及名称 |
+
+前端跨文档历史接入共同离线队列，要求参与文档属于同一 `OfficeServerPlugin`，自定义 `SyncJournal` 提供 `writeBatch`。初始成员和固定提交请求均批量持久化；先确认各自已有普通编辑，再固化共同请求。未固化时缺少成员会等待其重新连接，已固化请求可由一个在线成员重试全部文档；日志失败必须整组重试。`SyncUnitSession.resolveConflict('local' | 'remote')` 对关联队列共同处理；各文档需要不同合并内容时调用 `resolveLinkedConflict({unitId: choice, ...})`。旧内容与待确认请求共同归档后才切换到新队列。重基后无变更的成员仍参与共同版本确认，并校验编辑权限。以上新增路径及浏览器/服务端草稿尚未执行统一验收。
 
 `capabilities` 包含 view/edit/copy/comment/export/print/manage/restore 八个单元整体判断；范围级规则仍需从 grants 和作者模型逐目标判断。非管理员读取 grants 只返回自己的规则及 `*` 规则。部分隐藏文档不能通过下载整份快照绕过 View；服务目前整份读取按最严格目标拒绝，并未实现受限内容的删减快照协议。
 
@@ -93,4 +96,4 @@ ChangesetRequest 为 `{protocolVersion,clientId,transactionId,baseServerRevision
 
 本批最后只读检查：15个Rust生产模块通过`rustfmt --edition 2024 --emit stdout --config skip_children=true`语法读取；一个前端text delta模块通过TypeScript `createSourceFile`语法读取；本目录模块引用、Markdown本地路径及`git diff --check`检查。源码读取不执行类型、编译或产品逻辑，不代替任何验收。
 
-尚须继续实现/统一验证：完整行列/公式/范围资源与跨域结构并发变换；细粒度 SDT 内联锁的最小范围（目前锁内容采用保守作者检查）；受限内容选择性读取；外部认证/管理员 token 轮换；引用和嵌入关系进入同一内容 changeset 的完整生命周期；跨客户端 UI/重连/恢复/服务崩溃和大样本性能。独立服务入口和路径数量不表示这些能力已经全部验收。当前新测试 0，实际运行验证 0。
+尚须继续实现/统一验证：完整行列/公式/范围资源与跨域结构并发变换；细粒度 SDT 内联锁的最小范围（目前锁内容采用保守作者检查）；受限内容选择性读取；外部认证/管理员 token 轮换；引用和嵌入关系进入同一内容 changeset 的完整生命周期；跨客户端 UI/重连/恢复/服务崩溃和大样本性能。独立服务入口和路径数量不表示这些能力已经全部验收。新增联合事务与离线队列草稿未运行；完整状态以 [项目功能清单](../../docs/PROJECT_FEATURES.md) 为准。

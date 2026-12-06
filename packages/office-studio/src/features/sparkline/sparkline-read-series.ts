@@ -2,7 +2,7 @@ import type { SparklineSpec } from '../../domain/model.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import type { FormulaValue } from '../formula/formula-types.ts'
 import type { SparklineRenderContext } from './sparkline-render.ts'
-import type { SparklinePreparedSamples } from './sparkline-compute-types.ts'
+import type { SparklineExternalWorkbook, SparklinePreparedSamples } from './sparkline-compute-types.ts'
 import { resolveSparklineSource, sparklineResolvedAreas, sparklineSourceReadAreas, type SparklineSourceResolution } from './sparkline-source.ts'
 import { sparklineCellAddress } from './sparkline-reference.ts'
 import { resolveSparklineSettings } from './sparkline-model.ts'
@@ -12,12 +12,12 @@ import { sparklineSourceWorkload } from './sparkline-samples-service.ts'
 import { SPARKLINE_SAMPLES_LIMITS } from '../../compute/sparkline-samples-protocol.ts'
 
 type Ready = Extract<SparklineSourceResolution<ExcelSheetView>, { status: 'resolved' | 'calculated' }>
-function* points(source: Ready): Generator<{ sheet?: ExcelSheetView; row: number; column: number; value?: FormulaValue }> {
+function* points(source: Ready): Generator<{ sheet?: ExcelSheetView; row: number; column: number; value?: FormulaValue; unitId?: string }> {
   if (source.status === 'calculated') {
     for (let row = 0; row < source.rows; row++) for (let column = 0; column < source.columns; column++) yield { row, column, value: source.values[row * source.columns + column] ?? null }
   } else for (const area of sparklineResolvedAreas(source)) {
     for (let row = area.range.startRow; row <= area.range.endRow; row++) for (let column = area.range.startCol; column <= area.range.endCol; column++) {
-      yield { sheet: area.sheet, row, column, value: source.cellValues?.get(`${row}:${column}`) }
+      yield { sheet: area.sheet, row, column, value: source.cellValues?.get(`${row}:${column}`), unitId: area.unitId }
     }
   }
 }
@@ -44,9 +44,20 @@ export function readSparklineSeries(spec: SparklineSpec, sheet: ExcelSheetView, 
   if (dateAxis && dates?.status !== 'resolved' && dates?.status !== 'calculated') return undefined
   const sources = [...sparklineSourceReadAreas(source), ...(dates ? sparklineSourceReadAreas(dates) : [])]
   if (sources.some(area => context.canReadSource?.(area.sheet, area.range, area.unitId) === false)) return undefined
-  const settings = resolveSparklineSettings(spec), date1904 = context.formulaWorkbook?.date1904 === true || context.metadata?.date1904 === true
+  const settings = resolveSparklineSettings(spec), date1904 = context.formulaWorkbook?.date1904 ?? context.metadata?.date1904 === true
+  const dateSystems = new Map<string, boolean>()
+  const pending = [...context.externalWorkbooks ?? []], visited = new Set<SparklineExternalWorkbook>()
+  while (pending.length) {
+    const book = pending.pop()!
+    if (visited.has(book)) continue
+    if (visited.size >= 4096) return undefined
+    visited.add(book)
+    dateSystems.set(book.unitId, book.formulaWorkbook?.date1904 ?? book.metadata?.date1904 === true)
+    pending.push(...book.externalWorkbooks ?? [])
+  }
+  const dateSystem = (unitId: string | undefined) => unitId ? dateSystems.get(unitId) ?? date1904 : date1904
   const datePoints = dates && (dates.status === 'resolved' || dates.status === 'calculated') ? [...points(dates)].map(point =>
-    sparklineDateValue(point.sheet?.cells[sparklineCellAddress(point.row, point.column)], date1904, point.value)) : undefined
+    sparklineDateValue(point.sheet?.cells[sparklineCellAddress(point.row, point.column)], dateSystem(point.unitId), point.value)) : undefined
   const samples: SparklinePreparedSamples['samples'] = [], positions: number[] = [], indices: number[] = []
   let sourceCount = 0, minDate = Infinity, maxDate = -Infinity, min = Infinity, max = -Infinity, numericCount = 0
   for (const point of points(source)) {
@@ -54,7 +65,7 @@ export function readSparklineSeries(spec: SparklineSpec, sheet: ExcelSheetView, 
     if (!settings.containHiddenCells && point.sheet && sparklineSourceHidden(point.sheet, point.row, point.column)) continue
     const date = datePoints?.[index]
     if (datePoints && (date === null || date === undefined)) continue
-    const value = readSparklineSample(point.sheet?.cells[sparklineCellAddress(point.row, point.column)], settings, point.value, date1904)
+    const value = readSparklineSample(point.sheet?.cells[sparklineCellAddress(point.row, point.column)], settings, point.value, dateSystem(point.unitId))
     samples.push(value); indices.push(index)
     if (date !== null && date !== undefined) { positions.push(date); minDate = Math.min(minDate, date); maxDate = Math.max(maxDate, date) }
     if (typeof value === 'number') { min = Math.min(min, value); max = Math.max(max, value); numericCount++ }

@@ -5,7 +5,7 @@ import { disposeSheetCellThreadEditor, registerSheetCellThreadCommands } from '.
 import { assertWorkbookCellThreadBudget, changedSheetCommentRanges, type SheetThreadWriteScope } from '../domain/sheet-cell-threads'
 import { applySheetCellThreadChange, type SheetCellThreadChange } from '../features/sheet-workbench/sheet-cell-thread-edit'
 import type { DocumentSpellingWorkerOptions } from '../features/document/spelling/document-spelling-dictionaries'
-import { reconcileDocumentRevisionsAfterEdit } from '../features/document/model/document-revisions.ts'
+import { reconcileDocumentRevisionsAfterEdit, transferDocumentRevisionTextEdits } from '../features/document/model/document-revisions.ts'
 import { assertDocumentReviewProtectionPublication, nativeDocumentReviewProtection, prepareDocumentReviewProtectionCommit,
   type DocumentReviewProtectionPublication } from '../features/document/model/document-review-protection'
 import { registerDocumentMailMergeCommands } from './document-mail-merge-commands.ts'
@@ -2747,6 +2747,7 @@ export class OfficeStudio {
       : request.type === 'settings' ? '设置注释格式' : '修改注释', model => {
         for (const key of Object.keys(model)) if (!Object.hasOwn(plan.model, key)) Reflect.deleteProperty(model, key)
         Object.assign(model, plan.model)
+        transferDocumentRevisionTextEdits(plan.model, model)
         model.wordCount = textTargets(model).reduce((count, target) => count + runText(runsForTarget(model, target)).replace(/\s/g, '').length, 0)
       })
     const modelRevision = revision + (changed ? 1 : 0)

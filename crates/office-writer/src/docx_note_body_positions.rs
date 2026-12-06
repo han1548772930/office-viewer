@@ -11,6 +11,7 @@ pub(in super::super) struct BodyMarkerEvent {
     pub offset: usize,
     pub rank: usize,
     pub xml: String,
+    pub deleted_order: Option<usize>,
 }
 
 fn invalid(message: &str) -> ExportError {
@@ -34,15 +35,26 @@ pub(super) fn prepare(
         "endnote"
     };
     let mut plan = HashMap::new();
+    let note_id = get(value, "id")
+        .as_str()
+        .ok_or_else(|| invalid("note identity is missing"))?;
     let mut ids = HashSet::new();
     let layout = get(
         get(get(value, "metadata"), "officeNoteSource"),
         "bodyMarkerLayout",
     );
     for paragraph in text_fields::story_paragraphs(blocks)? {
-        let Some(collection) = get(paragraph.block, "metadata").get("officeNoteBodyMarkers") else {
+        let empty = serde_json::json!({ "version": 1, "kind": expected_kind, "markers": [] });
+        let stored = get(paragraph.block, "metadata").get("officeNoteBodyMarkers");
+        let deletions =
+            context
+                .revisions
+                .body_markers
+                .take_deletions(kind, note_id, &paragraph.id)?;
+        if stored.is_none() && deletions.is_empty() {
             continue;
-        };
+        }
+        let collection = stored.unwrap_or(&empty);
         if get(collection, "version").as_u64() != Some(1)
             || get(collection, "kind").as_str() != Some(expected_kind)
         {
@@ -91,7 +103,41 @@ pub(super) fn prepare(
                     .ok_or_else(|| invalid("marker source identity is missing"))?;
             }
             let xml = marker_writer::positioned_body_marker(context, value, kind, source, id)?;
-            events.push(BodyMarkerEvent { offset, rank, xml });
+            let xml = context.revisions.body_markers.wrap_insertion(
+                kind,
+                note_id,
+                &paragraph.id,
+                id,
+                xml,
+            )?;
+            events.push(BodyMarkerEvent {
+                offset,
+                rank,
+                xml,
+                deleted_order: None,
+            });
+        }
+        for deletion in deletions {
+            let anchor = &deletion.anchor;
+            positions.boundary_rank(anchor.offset, Some(anchor.note_reference_count))?;
+            if slice_utf16(&paragraph.text, anchor.offset, anchor.offset).is_none() {
+                return Err(invalid("removed marker splits a UTF-16 scalar"));
+            }
+            let mut visible_note = value.clone();
+            visible_note["showBodyReference"] = Value::Bool(true);
+            let xml = marker_writer::positioned_body_marker(
+                context,
+                &visible_note,
+                kind,
+                &deletion.source,
+                &deletion.marker_id,
+            )?;
+            events.push(BodyMarkerEvent {
+                offset: anchor.offset,
+                rank: anchor.note_reference_count,
+                xml: deletion.wrap(&xml)?,
+                deleted_order: Some(anchor.body_marker_count),
+            });
         }
         if plan.insert(paragraph.id, events).is_some() {
             return Err(invalid("marker paragraph identity repeats"));

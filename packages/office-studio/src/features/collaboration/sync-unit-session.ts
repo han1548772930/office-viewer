@@ -4,6 +4,8 @@ import { applySyncMutations, diffSyncModels, prepareSyncTransaction, rebaseSyncM
 import { withSheetThreadSyncIdentities } from './sync-content-model'
 import { rebaseLiteralSheetCells } from './sync-sheet-cells'
 import { decodeSyncJournal, type SyncJournal, type SyncJournalRecord, type SyncPendingChange, type SyncRecovery } from './sync-journal'
+import { decodeSyncLinkedRequest, type SyncLinkedRequest, type SyncLinkedChangeset } from './sync-linked-protocol'
+import type { HistorySnapshotPublication } from '../../platform/history/history-types'
 
 export type SyncConnectionStatus = 'connecting' | 'ready' | 'syncing' | 'offline' | 'conflict' | 'error' | 'closed'
 export interface SyncConnectionState { status: SyncConnectionStatus; unitId: string; serverRevision: number; pendingCount: number; durable: boolean; error?: OfficeServerError }
@@ -16,6 +18,7 @@ export interface SyncUnitSessionOptions {
   onViewRejected?: () => void
   beforeSynchronize?: () => Promise<void>
   validatePending?: (before: SyncRecord, after: SyncRecord) => void
+  linkedSession?: (unitId: string) => SyncUnitSession | undefined
 }
 function serverError(error: unknown): OfficeServerError {
   return error instanceof OfficeServerError ? error : new OfficeServerError('SYNC_FAILED', error instanceof Error ? error.message : '文档同步失败。')
@@ -26,6 +29,7 @@ function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
 /** One immutable submitted request at a time. Local edits remain separate
  * pending mutations while the acknowledged model advances in revision order. */
 export class SyncUnitSession {
+  private static readonly linkedRequests = new WeakMap<OfficeServerClient, Map<string, Promise<SyncLinkedChangeset>>>()
   private confirmed?: SyncSnapshot
   private pending: SyncPendingChange[] = []
   private recoveries: SyncRecovery[] = []
@@ -39,13 +43,27 @@ export class SyncUnitSession {
   private publishing = false
   private dirtyVersion = 0
   private durableVersion = 0
+  private waitingForLinked = false
+  private recovering = false
+  private linkedPersistenceFailure?: readonly SyncUnitSession[]
   private stateValue: SyncConnectionState
   private readonly options: SyncUnitSessionOptions;
   constructor(options: SyncUnitSessionOptions) {
     this.options = options;
      this.stateValue = { status: 'connecting', unitId: options.unitId, serverRevision: 0, pendingCount: 0, durable: false } }
   get state(): SyncConnectionState { return { ...this.stateValue } }
-  get blocked(): boolean { return ['conflict', 'error', 'closed'].includes(this.stateValue.status) }
+  get blocked(): boolean { return this.recovering || ['conflict', 'error', 'closed'].includes(this.stateValue.status) }
+  /** Includes linked queues reached through another open participant, without
+   * cloning document snapshots for a conflict-dialog membership label. */
+  linkedUnitIds(): readonly string[] {
+    const ids = new Set<string>([this.options.unitId])
+    for (const id of ids) {
+      const session = id === this.options.unitId ? this : this.options.linkedSession?.(id)
+      for (const item of session?.pending ?? []) for (const member of item.linked?.unitIds ?? []) ids.add(member)
+      if (ids.size > 100) throw new OfficeServerError('RESOURCE_LIMIT', '关联队列文档超过共同恢复预算。')
+    }
+    return [...ids]
+  }
   private current(): void {
     if (this.lifetime.signal.aborted) throw new OfficeServerError('DISPOSED', '文档同步已释放。')
     this.options.host.assertCurrent()
@@ -62,11 +80,115 @@ export class SyncUnitSession {
       clientId: this.clientId, confirmed: this.confirmed, pending: this.pending, ...(this.recoveries.length ? { recoveries: this.recoveries } : {}) }, 256 * 1024 * 1024))
   }
   private persist(value = this.record()): Promise<void> {
+    if (this.linkedPersistenceFailure) return Promise.reject(new OfficeServerError('OFFLINE_BATCH_RETRY', '联合日志写入失败，需要共同重试所有参与文档。'))
     const version = ++this.dirtyVersion
-    const task = this.persistence.then(() => this.options.journal.write(value)).then(() => { this.durableVersion = version })
+    const task = this.persistence.then(() => {
+      // A write may already be queued when an earlier joint batch fails.
+      // Recheck at execution, before it could persist one side by itself.
+      if (this.linkedPersistenceFailure) throw new OfficeServerError('OFFLINE_BATCH_RETRY', '联合日志写入失败，需要共同重试所有参与文档。')
+      return this.options.journal.write(value)
+    }).then(() => { this.durableVersion = version })
     // Keep every failure observable to the caller and prevent a rejected promise
     // from disabling later explicit recovery writes.
     this.persistence = task.catch(error => { this.stateChanged('error', serverError(error)) })
+    return task
+  }
+  /** Reserve every owner's persistence chain synchronously. A later ordinary
+   * edit can never overwrite the batch with a record captured before it. */
+  private static persistLinked(sessions: readonly SyncUnitSession[], records = sessions.map(session => session.record()), active: () => boolean = () => true): Promise<void> {
+    const journal = sessions[0]!.options.journal
+    if (!journal.writeBatch) throw new OfficeServerError('OFFLINE_BATCH_UNAVAILABLE', '联合编辑需要支持原子批量写入的离线日志。')
+    const versions = sessions.map(session => ++session.dirtyVersion)
+    const task = Promise.all(sessions.map(session => session.persistence)).then(async () => {
+      if (sessions.some(session => session.linkedPersistenceFailure?.some(owner => !sessions.includes(owner)))) throw new OfficeServerError('OFFLINE_BATCH_RETRY', '联合日志恢复必须包含所有失败的关联文档。')
+      const applied = active()
+      if (applied) await journal.writeBatch!(records)
+      sessions.forEach((session, index) => {
+        if (applied || !session.linkedPersistenceFailure) session.durableVersion = versions[index]!
+        if (applied) session.linkedPersistenceFailure = undefined
+      })
+    })
+    const settled = task.catch(error => {
+      const affected = [...new Set(sessions.flatMap(session => [session, ...(session.linkedPersistenceFailure ?? [])]))]
+      for (const session of affected) { session.linkedPersistenceFailure = affected; session.failed(error) }
+    })
+    for (const session of sessions) session.persistence = settled
+    return task
+  }
+  private static assertLinked(sessions: readonly SyncUnitSession[]): void {
+    const first = sessions[0]
+    if (!first || sessions.length < 2 || sessions.length > 100 || new Set(sessions.map(session => session.options.unitId)).size !== sessions.length) throw new OfficeServerError('SYNC_IDENTITY', '联合编辑需要不同的参与文档。')
+    if (!first.options.journal.writeBatch) throw new OfficeServerError('OFFLINE_BATCH_UNAVAILABLE', '联合编辑需要支持原子批量写入的离线日志。')
+    for (const session of sessions) {
+      session.current()
+      if (!session.confirmed || !session.displayed || session.blocked) throw session.state.error ?? new OfficeServerError('SYNC_LINKED_WAIT', '参与文档尚未准备好共同编辑。')
+      if (session.options.client !== first.options.client || session.options.journal !== first.options.journal || session.options.userId !== first.options.userId) throw new OfficeServerError('SYNC_IDENTITY', '联合编辑必须使用同一服务、身份和离线日志。')
+    }
+    if (new Set(sessions.flatMap(session => [...session.linkedUnitIds()])).size > 100) throw new OfficeServerError('RESOURCE_LIMIT', '新增关联编辑会超过共同恢复文档预算。')
+  }
+  /** Called before model publication; commit runs after every author candidate
+   * validates. Rollback cancels the deferred durable write and restores queues. */
+  static prepareLinked(sessions: readonly SyncUnitSession[], label: string): HistorySnapshotPublication {
+    SyncUnitSession.assertLinked(sessions)
+    for (const session of sessions) session.observe()
+    SyncUnitSession.assertLinked(sessions)
+    if (sessions.some(session => session.pending.length >= 10_000)) throw new OfficeServerError('RESOURCE_LIMIT', '参与文档的离线编辑队列已满。')
+    const previous = sessions.map(session => ({ session, pending: session.pending, displayed: session.displayed }))
+    const transactionId = crypto.randomUUID(), clientId = crypto.randomUUID(), unitIds = sessions.map(session => session.options.unitId)
+    let committed = false
+    return {
+      check: () => SyncUnitSession.assertLinked(sessions),
+      commit: () => {
+        SyncUnitSession.assertLinked(sessions)
+        const candidates = sessions.map(session => {
+          const local = session.localContent(), mutations = diffSyncModels(session.displayed!, local)
+          session.options.validatePending?.(session.displayed!, local)
+          return { session, local, mutations }
+        })
+        if (!candidates.some(candidate => candidate.mutations.length)) return
+        // Empty participants still share the confirmation boundary. A remote
+        // rebase can also turn a previously effective member into a no-op.
+        for (const candidate of candidates) {
+          candidate.session.pending = [...candidate.session.pending, { transactionId, mutations: candidate.mutations, label, linked: { clientId, unitIds } }]
+          candidate.session.displayed = candidate.local
+        }
+        const records = sessions.map(session => session.record())
+        committed = true
+        void SyncUnitSession.persistLinked(sessions, records, () => committed).then(() => {
+          if (!committed) return
+          for (const session of sessions) { if (!session.blocked) session.stateChanged('syncing'); void session.synchronize().catch(error => session.failed(error)) }
+        }).catch(() => { /* The shared persistence chain reports all owners. */ })
+      },
+      rollback: () => {
+        committed = false
+        for (const saved of previous) { saved.session.pending = saved.pending; saved.session.displayed = saved.displayed }
+      },
+    }
+  }
+  private async sealLinked(first: SyncPendingChange): Promise<SyncLinkedRequest | undefined> {
+    if (first.linked!.request) return first.linked!.request
+    const sessions = first.linked!.unitIds.map(id => this.options.linkedSession?.(id))
+    if (sessions.some(session => !session?.confirmed || session.blocked || session.pending[0]?.transactionId !== first.transactionId)) return
+    const owners = sessions as SyncUnitSession[]
+    SyncUnitSession.assertLinked(owners)
+    const participants = owners.map(session => {
+      const item = session.pending[0]!, before = session.confirmed!.model
+      if (!item.linked || item.linked.clientId !== first.linked!.clientId || !syncEquivalent(item.linked.unitIds, first.linked!.unitIds)) throw new OfficeServerError('OFFLINE_IDENTITY', '联合队列成员不一致。')
+      session.options.validatePending?.(before, withSheetThreadSyncIdentities(applySyncMutations(before, item.mutations)))
+      return { unitId: session.options.unitId, clientId: session.clientId, baseServerRevision: session.confirmed!.revision, mutations: item.mutations, ...(item.label ? { label: item.label } : {}) }
+    })
+    const request = decodeSyncLinkedRequest({ protocolVersion: 1, clientId: first.linked!.clientId, transactionId: first.transactionId, participants })
+    for (const session of owners) session.pending[0]!.linked = { ...session.pending[0]!.linked!, request }
+    await SyncUnitSession.persistLinked(owners)
+    return request
+  }
+  private submitLinked(request: SyncLinkedRequest): Promise<SyncLinkedChangeset> {
+    let requests = SyncUnitSession.linkedRequests.get(this.options.client)
+    if (!requests) { requests = new Map(); SyncUnitSession.linkedRequests.set(this.options.client, requests) }
+    const key = JSON.stringify([request.clientId, request.transactionId]), existing = requests.get(key)
+    if (existing) return existing
+    const task = this.options.client.submitLinked(request, { signal: this.lifetime.signal }).finally(() => requests!.delete(key))
+    requests.set(key, task)
     return task
   }
   private localContent(): SyncRecord { return withSheetThreadSyncIdentities(this.options.host.read()) }
@@ -155,7 +277,7 @@ export class SyncUnitSession {
     const acknowledged = changeset.clientId === this.clientId ? this.pending.findIndex(item => item.transactionId === changeset.transactionId) : -1
     let nextPending = this.pending.map(item => ({ ...item }))
     if (acknowledged >= 0) {
-      if (acknowledged !== 0 || !nextPending[0]!.request) throw new OfficeServerError('ACK_IDENTITY', '服务端确认了未发送或乱序的本地事务。', 409)
+      if (acknowledged !== 0 || !nextPending[0]!.request && !nextPending[0]!.linked?.request) throw new OfficeServerError('ACK_IDENTITY', '服务端确认了未发送或乱序的本地事务。', 409)
       if (!syncEquivalent(applySyncMutations(confirmed.model, nextPending[0]!.mutations), applySyncMutations(confirmed.model, changeset.mutations))) throw new OfficeServerError('ACK_CONTENT', '服务端确认与本地重基内容不同。', 409)
       nextPending.shift()
     } else {
@@ -179,7 +301,7 @@ export class SyncUnitSession {
     for (const item of nextPending) optimistic = applySyncMutations(optimistic, item.mutations)
     syncRecord(optimistic)
     this.confirmed = { protocolVersion: 1, unitId: confirmed.unitId, revision: changeset.serverRevision, model, timestamp: changeset.timestamp }
-    this.pending = nextPending.filter(item => item.request || item.mutations.length)
+    this.pending = nextPending.filter(item => item.request || item.linked || item.mutations.length)
   }
   private async readWithViewCheck<T>(request: Promise<T>): Promise<T> {
     try { return await request }
@@ -212,6 +334,7 @@ export class SyncUnitSession {
     if (this.work) return this.work
     if (this.blocked || !this.confirmed) return Promise.reject(this.stateValue.error ?? new OfficeServerError('SYNC_NOT_READY', '文档同步当前不可执行。'))
     this.work = (async () => {
+      this.waitingForLinked = false
       this.current(); await this.persistence
       if (this.blocked) throw this.stateValue.error ?? new OfficeServerError('SYNC_BLOCKED', '同步被阻止。')
       await this.options.beforeSynchronize?.(); this.current()
@@ -220,6 +343,20 @@ export class SyncUnitSession {
         this.current()
         if (this.blocked) throw this.stateValue.error ?? new OfficeServerError('SYNC_BLOCKED', '同步被阻止。')
         const first = this.pending[0]!
+        if (first.linked) {
+          const request = await this.sealLinked(first)
+          if (!request) { this.waitingForLinked = true; this.stateChanged('syncing'); return }
+          await this.persistence; this.current()
+          if (this.blocked) throw this.stateValue.error ?? new OfficeServerError('SYNC_BLOCKED', '联合日志尚未持久化。')
+          const receipt = await this.submitLinked(request)
+          this.current()
+          if (receipt.changesets.some(change => change.userId !== this.options.userId)) throw new OfficeServerError('ACK_IDENTITY', '联合确认的用户身份不匹配。', 409)
+          const acknowledgement = receipt.changesets.find(change => change.unitId === this.options.unitId)!
+          if (acknowledgement.serverRevision === this.confirmed!.revision + 1) { this.accept(acknowledgement); await this.persist(); this.publish() }
+          else await this.pull()
+          if (this.pending[0]?.transactionId === first.transactionId) throw new OfficeServerError('ACK_MISSING', '联合确认未出现在当前文档的持久日志中。', 409)
+          continue
+        }
         if (!first.request && !first.mutations.length) { this.pending.shift(); await this.persist(); continue }
         if (!first.request) {
           const before = this.confirmed!.model
@@ -241,7 +378,7 @@ export class SyncUnitSession {
       if (!this.pending.length) { this.options.host.markSaved?.(); this.stateChanged('ready') }
     })().catch(error => { this.failed(error); throw error }).finally(() => {
       this.work = undefined
-      if (this.pending.length && this.stateValue.status === 'syncing' && !this.lifetime.signal.aborted) queueMicrotask(() => { void this.synchronize().catch(error => this.failed(error)) })
+      if (this.pending.length && !this.waitingForLinked && this.stateValue.status === 'syncing' && !this.lifetime.signal.aborted) queueMicrotask(() => { void this.synchronize().catch(error => this.failed(error)) })
     })
     return this.work
   }
@@ -275,9 +412,40 @@ export class SyncUnitSession {
   async retry(): Promise<void> {
     this.current()
     if (this.stateValue.status === 'conflict') throw this.stateValue.error
+    if (this.linkedPersistenceFailure) {
+      const sessions = this.linkedPersistenceFailure
+      for (const session of sessions) session.current()
+      await SyncUnitSession.persistLinked(sessions)
+      for (const session of sessions) { session.stateChanged('syncing'); session.publish() }
+      const results = await Promise.allSettled(sessions.map(session => session.synchronize()))
+      for (const session of sessions) session.watch()
+      const failure = results.find(result => result.status === 'rejected')
+      if (failure?.status === 'rejected') throw failure.reason
+      return
+    }
     this.stateChanged('syncing'); await this.persist(); this.publish(); await this.synchronize(); this.watch()
   }
-  async flush(): Promise<void> { this.current(); this.observe(); await this.persist(); await this.synchronize() }
+  /** Opening another participant wakes parked queues without a polling loop. */
+  resumeLinked(): void {
+    if (this.waitingForLinked && !this.blocked && !this.work) void this.synchronize().catch(error => this.failed(error))
+  }
+  async flush(): Promise<void> {
+    this.current(); this.observe()
+    for (;;) {
+      await this.persist(); await this.synchronize()
+      if (!this.pending.length) return
+      if (!this.waitingForLinked) continue
+      const first = this.pending[0]!, ids = first.linked?.unitIds ?? []
+      const members = ids.map(id => this.options.linkedSession?.(id))
+      if (members.length < 2 || members.some(member => !member || member.state.status === 'closed')) throw new OfficeServerError('SYNC_LINKED_WAIT', '联合编辑等待参与文档重新连接。', 0, true)
+      const owners = members as SyncUnitSession[], position = () => owners.map(owner => [owner.confirmed?.revision, owner.pending.length])
+      const before = position()
+      const outcomes = await Promise.allSettled(owners.map(owner => owner.synchronize()))
+      const failure = outcomes.find(outcome => outcome.status === 'rejected')
+      if (failure?.status === 'rejected') throw failure.reason
+      if (this.pending[0] === first && !first.linked?.request && syncEquivalent(before, position())) throw new OfficeServerError('SYNC_LINKED_WAIT', '联合编辑正在等待其他关联文档完成同步。', 0, true)
+    }
+  }
   recoverySnapshot(): SyncJournalRecord & { local: SyncRecord } { return { ...this.record(), local: this.localContent() } }
   /** The caller explicitly chooses a merged author. Old immutable requests and
    * local content are archived durably before changing either the live author
@@ -285,6 +453,10 @@ export class SyncUnitSession {
   async resolveConflict(choice: 'remote' | 'local' | SyncRecord): Promise<void> {
     this.current()
     if (this.stateValue.status !== 'conflict' && this.stateValue.status !== 'error') throw new OfficeServerError('SYNC_NOT_CONFLICTED', '当前没有需要合并的同步冲突。')
+    if (this.pending.some(item => item.linked)) {
+      if (typeof choice !== 'string') throw new OfficeServerError('SYNC_LINKED_CHOICES', '联合冲突需要为每个参与文档提供合并内容，请使用 resolveLinkedConflict。')
+      return this.resolveLinkedConflict(choice)
+    }
     if (this.work) await this.work.catch(() => undefined)
     await this.persistence
     const local = this.localContent(), old = this.record(), source = await this.options.client.snapshot(this.options.unitId, undefined, { signal: this.lifetime.signal })
@@ -301,6 +473,66 @@ export class SyncUnitSession {
     this.confirmed = latest; this.pending = pending; this.recoveries = next.recoveries ?? []
     this.publish(); this.stateChanged('syncing')
     await this.synchronize(); this.watch()
+  }
+  /** Resolve the entire connected queue component. Discarding only one side of
+   * a cut would turn a deliberate remote/local choice into document data loss. */
+  async resolveLinkedConflict(choices: 'remote' | 'local' | Readonly<Record<string, 'remote' | 'local' | SyncRecord>>): Promise<void> {
+    this.current()
+    if (this.stateValue.status !== 'conflict' && this.stateValue.status !== 'error') throw new OfficeServerError('SYNC_NOT_CONFLICTED', '当前没有需要合并的同步冲突。')
+    const owners = new Map<string, SyncUnitSession>([[this.options.unitId, this]])
+    for (const session of owners.values()) for (const item of session.pending) for (const id of item.linked?.unitIds ?? []) {
+      const member = this.options.linkedSession?.(id)
+      if (!member?.confirmed || member.state.status === 'closed') throw new OfficeServerError('SYNC_LINKED_WAIT', '请重新连接全部关联文档后共同处理冲突。', 0, true)
+      owners.set(id, member)
+      if (owners.size > 100) throw new OfficeServerError('RESOURCE_LIMIT', '关联冲突文档超过共同恢复预算。')
+    }
+    const sessions = [...owners.values()]
+    if (sessions.length < 2 || !this.options.journal.writeBatch) throw new OfficeServerError('SYNC_LINKED_WAIT', '联合冲突缺少参与文档或原子日志。')
+    for (const session of sessions) {
+      session.current()
+      if (session.recovering || session.options.journal !== this.options.journal || session.options.client !== this.options.client || session.options.userId !== this.options.userId) throw new OfficeServerError('SYNC_IDENTITY', '联合恢复所有者不一致或正在恢复。')
+      if (typeof choices !== 'string' && !Object.hasOwn(choices, session.options.unitId)) throw new OfficeServerError('SYNC_LINKED_CHOICES', '合并内容缺少参与文档。')
+    }
+    for (const session of sessions) session.recovering = true
+    try {
+      await Promise.all(sessions.map(async session => { await session.work?.catch(() => undefined); await session.persistence }))
+      const saved = sessions.map(session => ({ session, old: session.record(), local: session.localContent() }))
+      const snapshots = await Promise.all(sessions.map(session => session.readWithViewCheck(session.options.client.snapshot(session.options.unitId, undefined, { signal: session.lifetime.signal }))))
+      const candidates = saved.map(({ session, old, local }, index) => {
+        session.current()
+        if (!syncEquivalent(local, session.localContent())) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '联合恢复期间本地内容已更改。', 409)
+        const source = snapshots[index]!, latest = { ...source, model: withSheetThreadSyncIdentities(source.model) }
+        const choice = typeof choices === 'string' ? choices : choices[session.options.unitId]!
+        const desired = choice === 'remote' ? latest.model : choice === 'local' ? local : choice
+        if (desired.id !== latest.unitId || desired.kind !== latest.model.kind) throw new OfficeServerError('SYNC_IDENTITY', '联合合并内容身份无效。')
+        const mutations = diffSyncModels(latest.model, desired)
+        if (mutations.length) session.options.validatePending?.(latest.model, desired)
+        const recovery: SyncRecovery = { recoveryId: crypto.randomUUID(), timestamp: Date.now(), confirmed: old.confirmed, pending: old.pending, local }
+        return { session, old, latest, mutations, recovery }
+      })
+      const transactionId = crypto.randomUUID(), clientId = crypto.randomUUID(), unitIds = sessions.map(session => session.options.unitId)
+      const changed = candidates.some(candidate => candidate.mutations.length)
+      const request = changed ? decodeSyncLinkedRequest({ protocolVersion: 1, clientId, transactionId, participants: candidates.map(candidate => ({
+        unitId: candidate.session.options.unitId, clientId: candidate.session.clientId, baseServerRevision: candidate.latest.revision,
+        mutations: candidate.mutations, label: '合并关联文档同步冲突',
+      })) }) : undefined
+      const records = candidates.map(candidate => decodeSyncJournal(cloneSyncValue({ ...candidate.old, confirmed: candidate.latest,
+        pending: changed ? [{ transactionId, mutations: candidate.mutations, label: '合并关联文档同步冲突', linked: { clientId, unitIds, request } }] : [],
+        recoveries: [...(candidate.old.recoveries ?? []), candidate.recovery],
+      }, 256 * 1024 * 1024)))
+      await SyncUnitSession.persistLinked(sessions, records)
+      for (let index = 0; index < sessions.length; index++) {
+        const session = sessions[index]!, record = records[index]!
+        session.current(); session.confirmed = record.confirmed; session.pending = record.pending; session.recoveries = record.recoveries ?? []
+      }
+      for (const session of sessions) session.publish()
+      for (const session of sessions) { session.recovering = false; session.stateChanged('syncing') }
+      const outcomes = await Promise.allSettled(sessions.map(session => session.synchronize()))
+      for (const session of sessions) session.watch()
+      const failure = outcomes.find(outcome => outcome.status === 'rejected')
+      if (failure?.status === 'rejected') throw failure.reason
+    } catch (error) { for (const session of sessions) session.failed(error); throw error }
+    finally { for (const session of sessions) session.recovering = false }
   }
   dispose(): void {
     if (this.lifetime.signal.aborted) return

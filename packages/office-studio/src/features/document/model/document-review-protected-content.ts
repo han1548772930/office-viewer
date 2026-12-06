@@ -2,6 +2,7 @@ import type { DocumentBlock, DocumentModel } from '../../../domain/model'
 import { equivalentModelData } from '../../../platform/commands/model-equivalence'
 import { sliceRuns, type DocumentRun } from './document-model'
 import { DOCUMENT_REVIEW_ONLY_ERROR } from './document-review-protection'
+import { projectDocumentStoryBlocks } from './document-story-blocks'
 
 interface TextSpan { beforeStart: number; beforeEnd: number; afterStart: number; afterEnd: number }
 
@@ -29,8 +30,9 @@ export function assertProtectedDocumentRunSurface(before: readonly DocumentRun[]
   if (!equivalentModelData(runSurface(before, oldOffset), runSurface(after, newOffset))) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
 }
 
-function withoutRenderHtml(value: DocumentBlock['metadata']): object {
+function withoutRenderHtml(value: DocumentBlock['metadata'], markers = false): object {
   const { html: _html, ...metadata } = value ?? {}
+  if (markers) delete metadata.officeNoteBodyMarkers
   return metadata
 }
 
@@ -38,12 +40,13 @@ function withoutRenderHtml(value: DocumentBlock['metadata']): object {
  * paragraph properties. Only the run arrays already checked by the revision
  * engine and removed HTML caches can differ in the body. */
 export function assertProtectedDocumentContent(before: DocumentModel, after: DocumentModel,
-  runPairs: ReadonlyMap<DocumentBlock, DocumentBlock>, htmlInvalidated: ReadonlySet<DocumentBlock>): void {
+  runPairs: ReadonlyMap<DocumentBlock, DocumentBlock>, htmlInvalidated: ReadonlySet<DocumentBlock>,
+  markerPairs: ReadonlyMap<DocumentBlock, DocumentBlock> = new Map()): void {
   const root = ({ metadata, ...model }: DocumentModel) => {
     const { documentRevisions: _revisions, documentReviewProtection: _protection, ...rest } = metadata ?? {}
     return { ...model, metadata: rest }
   }
-  if (!equivalentModelData(root(before), root(after), ['blocks', 'comments', 'permissionRules', 'name', 'modified', 'wordCount'])) {
+  if (!equivalentModelData(root(before), root(after), ['blocks', 'footnotes', 'endnotes', 'comments', 'permissionRules', 'name', 'modified', 'wordCount'])) {
     throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
   }
   const matchingBody = (left: unknown, right: unknown): boolean => {
@@ -52,9 +55,21 @@ export function assertProtectedDocumentContent(before: DocumentModel, after: Doc
     if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(right)) return false
     const previous = left as Record<string, unknown>, next = right as Record<string, unknown>
     const paragraph = runPairs.get(left as DocumentBlock) === right
+    const markers = markerPairs.get(left as DocumentBlock) === right
     const keys = new Set([...Object.keys(previous), ...Object.keys(next)])
     for (const name of keys) {
       if (paragraph && name === 'runs') continue
+      if (name === 'metadata' && markers) {
+        const a = previous.metadata as DocumentBlock['metadata'], b = next.metadata as DocumentBlock['metadata']
+        const source = a?.officeNoteBodyMarkers as { version?: unknown; kind?: unknown } | undefined
+        const current = b?.officeNoteBodyMarkers as { version?: unknown; kind?: unknown } | undefined
+        // An implicit generated leading label is not yet an independent symbol.
+        // Do not let an empty collection silently suppress it under protection.
+        if (source?.version !== 1 || current?.version !== 1 || source.kind !== current.kind) return false
+        const html = htmlInvalidated.has(right as DocumentBlock) && b.html === undefined
+        if (html ? equivalentModelData(withoutRenderHtml(a, true), withoutRenderHtml(b, true))
+          : equivalentModelData({ ...a, officeNoteBodyMarkers: undefined }, { ...b, officeNoteBodyMarkers: undefined })) continue
+      }
       if (name === 'metadata' && htmlInvalidated.has(right as DocumentBlock) && (next.metadata as DocumentBlock['metadata'] | undefined)?.html === undefined) {
         if (equivalentModelData(withoutRenderHtml(previous.metadata as DocumentBlock['metadata']), next.metadata)) continue
       }
@@ -63,4 +78,19 @@ export function assertProtectedDocumentContent(before: DocumentModel, after: Doc
     return true
   }
   if (!matchingBody(before.blocks, after.blocks)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+  for (const kind of ['footnotes', 'endnotes'] as const) {
+    const old = before[kind] ?? {}, current = after[kind] ?? {}
+    if (!equivalentModelData(Object.keys(old).sort(), Object.keys(current).sort())) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+    for (const id of Object.keys(old)) {
+      const previous = old[id]!, next = current[id]!
+      if (equivalentModelData(previous, next)) continue
+      if (!previous.content?.blocks || !next.content?.blocks) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+      const projected = projectDocumentStoryBlocks(next.content, 'display')
+      if (next.text !== projected.text || !equivalentModelData(next.content.runs, projected.content.runs)
+        || !equivalentModelData(next.content.paragraphs, projected.content.paragraphs)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+      if (!equivalentModelData(previous, next, ['text', 'content'])
+        || !equivalentModelData(previous.content, next.content, ['runs', 'paragraphs', 'blocks'])
+        || !matchingBody(previous.content.blocks, next.content.blocks)) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
+    }
+  }
 }

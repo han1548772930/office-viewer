@@ -32,8 +32,14 @@ export type LayoutTabLeader = 'none' | 'dots' | 'dashes' | 'underline' | 'middle
 /** A transient right tab in the wrapped text; right is CSS px from that line's text origin. */
 export interface LayoutRightTabStop { offset: number; right?: number; leader: LayoutTabLeader }
 export interface LayoutTabGlyph { leader: LayoutTabLeader; leaderText: string; leaderWidth: number }
-export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: string; role: 'reference' | 'bodyLabel' }
+export interface LayoutNoteGlyphAddress { noteKind: DocumentNoteKind; noteId: string; role: 'reference' | 'bodyLabel'; markerId?: string }
 export interface LayoutNoteGlyphDisplay { noteKind: DocumentNoteKind; noteId: string; label: string; textStyle?: DocumentDefaultStyle['text'] }
+export interface LayoutPositionedNoteGlyphDisplay extends LayoutNoteGlyphDisplay {
+  markerId: string
+  offset: number
+  noteReferenceCount: number
+  revision?: 'insertion' | 'deletion'
+}
 /** Display replacements retain source run IDs and UTF-16 spans; leading labels have no source characters. */
 export interface DocumentTextLayoutDisplay {
   combControls?: ReadonlyMap<string, readonly import('../../../domain/model').DocumentContentControl[]>
@@ -48,6 +54,7 @@ export interface DocumentTextLayoutDisplay {
   drawingGroups?:ReadonlyMap<string,DocumentShapeLayoutGroup>
   references?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
   leadingLabels?: ReadonlyMap<string, LayoutNoteGlyphDisplay>
+  positionedNoteLabels?: ReadonlyMap<string, readonly LayoutPositionedNoteGlyphDisplay[]>
 }
 export interface LayoutGlyph extends LayoutRect {
   comb?: import('./document-form-comb-layout').DocumentCombGlyph

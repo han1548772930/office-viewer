@@ -10,6 +10,12 @@ import { resolveDocumentStoredBlockHost } from '../features/document/services/do
 import { nativeDocumentRevisionBoundaries } from './document-native-revision-boundaries'
 import { documentNoteBodyRunsWithoutSourceMarker } from '../features/document/model/document-note-body-marker-runs'
 import { partitionDocumentContentControlNoteRuns } from '../features/document/model/content-control-note-boundary'
+import { documentNoteReferenceRecords } from '../features/document/notes/document-note-references'
+import { documentRunHasNoteReference } from '../features/document/model/document-note-reference'
+import type { DocumentNoteInsertionRevision } from '../features/document/model/document-note-revisions'
+import { parsedDocumentTextProjection } from './documentTextProjection'
+import type { DocumentBodyMarkerRevision } from '../features/document/model/document-body-marker-revisions'
+import { documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers, validateDocumentNoteBodyMarkerSource } from '../features/document/model/document-note-body-marker'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -27,6 +33,9 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
     ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
+  const noteReferences = new Map(documentNoteReferenceRecords(model).map(reference => [reference.run.id, reference]))
+  const pendingNotes: Array<{ revision: DocumentNoteInsertionRevision; native: unknown }> = []
+  const pendingMarkers: Array<{ revision: DocumentBodyMarkerRevision; native: unknown }> = []
   const boundaries = new Map<string, Record<string, unknown>>()
   if (source.boundaries !== undefined && !Array.isArray(source.boundaries)) throw new TypeError('原生修订边界证据无效。')
   for (const value of rows(source.boundaries)) {
@@ -71,6 +80,41 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const start = mapped?.startOffset, end = mapped?.endOffset
     let supported: DocumentTrackedRevision | undefined
     const matchesOwner = typeof ref.story === 'string' && (target?.host ? ref.story !== 'body' : ref.story === 'body')
+    if (block && mapped && matchesOwner && target?.host?.kind === 'note' && revision.scope === 'text' && refs.length === 1
+      && ref.offsetEncoding === 'utf-16' && mapped.startOffset === mapped.endOffset
+      && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount) {
+      const common = { id, noteKind: target.host.noteKind, noteId: target.host.noteId,
+        author: string(revision.author) ?? '', date: string(revision.date) }
+      const first = mapped.startBodyMarkerCount, last = mapped.endBodyMarkerCount
+      if (kind === 'insertion' && first !== undefined && last === first + 1
+        && captured === parsedDocumentTextProjection(block).sourceText.slice(Number(ref.start), Number(ref.end))) {
+        const marker = documentNoteBodyMarkerCollection(block)?.markers[first]
+        if (marker) {
+          pendingMarkers.push({ native, revision: { ...common, kind, blockId: block.id, markerId: marker.id } }); continue
+        }
+      }
+      const removed = record(boundaries.get(id)?.deletedBodyMarker), markerSource = record(removed.source)
+      if (kind === 'deletion' && first !== undefined && first === last && Object.keys(markerSource).length
+        && captured === (typeof markerSource.text === 'string' ? markerSource.text : '')) {
+        validateDocumentNoteBodyMarkerSource(markerSource)
+        pendingMarkers.push({ native, revision: { ...common, kind, markerId: string(removed.id) || `removed-body-marker:${id}`,
+          source: markerSource, anchor: { blockId: block.id, offset: mapped.startOffset,
+            noteReferenceCount: mapped.startNoteReferenceCount, bodyMarkerCount: first } } }); continue
+      }
+    }
+    if (block && mapped && matchesOwner && kind === 'insertion' && revision.scope === 'text' && refs.length === 1
+      && ref.offsetEncoding === 'utf-16' && mapped.endNoteReferenceCount === mapped.startNoteReferenceCount + 1
+      && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount
+      && captured === parsedDocumentTextProjection(block).sourceText.slice(Number(ref.start), Number(ref.end))) {
+      const selected = partitionDocumentContentControlNoteRuns(block.runs, mapped).selected
+      const runs = selected.filter(documentRunHasNoteReference), other = selected.filter(run => !documentRunHasNoteReference(run))
+      const reference = runs.length === 1 && noteReferences.get(runs[0]!.id)
+      if (reference && reference.block.id === block.id && !reference.linked && !runText(other) && canTrackDocumentInlineRuns(other, true)) {
+        pendingNotes.push({ native, revision: { id, kind: 'insertion', noteKind: reference.kind, noteId: reference.note.id,
+          blockId: block.id, referenceRunId: reference.run.id, author: string(revision.author) ?? '', date: string(revision.date) } })
+        continue
+      }
+    }
     if (block && !block.metadata.nativeComplexInlineBreak && text !== undefined && revision.scope === 'text' && refs.length === 1 && matchesOwner
       && ref.offsetEncoding === 'utf-16' && typeof start === 'number' && typeof end === 'number' && start <= end
       && isDocumentTextBoundary(text, start) && isDocumentTextBoundary(text, end) && captured?.length) {
@@ -80,9 +124,11 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       catch (error) { if (!(error instanceof RangeError)) throw error }
       if (kind === 'insertion' && start < end && captured === text.slice(start, end)
         && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount
+        && mapped!.startBodyMarkerCount === mapped!.endBodyMarkerCount
         && visibleRuns && canTrackDocumentInlineRuns(partitionDocumentContentControlNoteRuns(visibleRuns, mapped!).selected, true)) {
         supported = { ...anchor, kind }
-      } else if (kind === 'deletion' && start === end && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount) {
+      } else if (kind === 'deletion' && start === end && mapped!.startNoteReferenceCount === mapped!.endNoteReferenceCount
+        && mapped!.startBodyMarkerCount === mapped!.endBodyMarkerCount) {
         const content = rows(revision.content), children = rows(record(content[0]).children)
         if (content.length === 1 && children.length && children.every(value => {
           const run = record(value)
@@ -100,9 +146,38 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     items.push({ revision: supported, native }); pending.set(supported.blockId, items)
   }
   const seen = new Set(structural.paragraphs.map(change => change.id)), storyProofs = new Map<string, unknown[]>()
+  const addStoryProof = (blockId: string, native: unknown) => {
+    const host = targets.get(blockId)?.host
+    if (host?.kind !== 'story' || !hasSource.has(blockId)) return
+    const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
+    const block = documentRevisionTargetBlock(model, targets.get(blockId)!)!
+    proofs.push({ blockId, ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision: native }); storyProofs.set(key, proofs)
+  }
   for (const { host, ...proof } of structural.proofs) {
     const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
     proofs.push(proof); storyProofs.set(key, proofs)
+  }
+  const insertedOwners = new Map<string, number>()
+  const markerOwners = new Map<string, number>()
+  for (const { revision } of pendingMarkers) markerOwners.set(revision.markerId, (markerOwners.get(revision.markerId) ?? 0) + 1)
+  for (const { revision: change, native } of pendingMarkers) {
+    if (seen.has(change.id) || markerOwners.get(change.markerId) !== 1) { unresolved(change.id, record(native), native); continue }
+    seen.add(change.id); (state.bodyMarkers ??= []).push(change)
+    if (change.kind === 'deletion') {
+      const target = targets.get(change.anchor.blockId), block = target && documentRevisionTargetBlock(model, target)
+      if (block && !documentNoteBodyMarkerCollection(block)) setDocumentNoteBodyMarkers(block, { version: 1, kind: change.noteKind, markers: [] })
+      const note = (change.noteKind === 'footnote' ? model.footnotes : model.endnotes)?.[change.noteId]
+      // The deleted symbol itself proves it was visible before deletion. The
+      // explicit empty collection still keeps it absent from the final view.
+      if (note) note.showBodyReference = true
+    }
+  }
+  for (const { revision } of pendingNotes) insertedOwners.set(revision.referenceRunId, (insertedOwners.get(revision.referenceRunId) ?? 0) + 1)
+  for (const { revision: change, native } of pendingNotes) {
+    if (seen.has(change.id) || insertedOwners.get(change.referenceRunId) !== 1) {
+      unresolved(change.id, record(native), native); continue
+    }
+    seen.add(change.id); (state.notes ??= []).push(change); addStoryProof(change.blockId, native)
   }
   for (const blockId of targets.keys()) {
     const entries = pending.get(blockId)
@@ -120,12 +195,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       if (conflicts.has(change) || seen.has(change.id)) unresolved(change.id, record(native.get(change)), native.get(change))
       else {
         seen.add(change.id); state.changes.push(change)
-        const host = targets.get(blockId)?.host
-        if (host?.kind === 'story' && hasSource.has(blockId)) {
-          const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
-          const block = documentRevisionTargetBlock(model, targets.get(blockId)!)!
-          proofs.push({ blockId, ownerRefs: rows(block.metadata.sourceRefs ?? record(block.metadata.source).sourceRefs), revision: native.get(change) }); storyProofs.set(key, proofs)
-        }
+        addStoryProof(blockId, native.get(change))
       }
     }
   }
