@@ -2,6 +2,8 @@
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 use crate::{conditional_format_xml as xml,sheet_shape};
+#[path = "document_shape_text_paint.rs"]
+pub mod text_paint;
 pub const SOURCE_NS:&str="urn:office-studio:document-shapes:1";
 pub const SOURCE_PART:&str="customXml/officeDocumentShapes.xml";
 pub const WORD_NS:&str="http://schemas.openxmlformats.org/wordprocessingml/2006/main";

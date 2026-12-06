@@ -6,6 +6,7 @@
 //! Cryptographic verification and certificate trust are separate platform steps.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_STANDARD, Engine};
@@ -32,6 +33,9 @@ pub use archive::{ArchiveEvidence, ArchiveEvidenceKind, ArchiveTimestampPreparat
 #[path = "opc_signature_transforms.rs"]
 mod transforms;
 use transforms::{NodeSet, SameDocument};
+#[path = "opc_signature_uri.rs"]
+pub(crate) mod uri;
+use uri::XmlBaseIndex;
 
 pub const XMLDSIG_NAMESPACE: &str = "http://www.w3.org/2000/09/xmldsig#";
 pub const OFFICE_SIGNATURE_NAMESPACE: &str = "http://schemas.microsoft.com/office/2006/digsig";
@@ -215,6 +219,19 @@ pub fn decode_base64(value: &str, maximum: usize) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 
+fn verified_element_id(node: &Element) -> Result<Option<&str>, String> {
+    let id = node.attribute_ns("", "Id");
+    let xml_id = node.attribute_ns(opc_signature_xml::XML_NAMESPACE, "id");
+    if id.is_some() && xml_id.is_some() && id != xml_id {
+        return Err("SIGNATURE_INVALID_XML: ambiguous element Id".into());
+    }
+    let id = id.or(xml_id);
+    if id.is_some_and(|id| id.is_empty() || id.len() > EXTERNAL_REFERENCE_URI_LIMIT) {
+        return Err("SIGNATURE_INVALID_XML: invalid element Id".into());
+    }
+    Ok(id)
+}
+
 pub(crate) fn id_nodes<'a>(
     root: &'a Element,
 ) -> Result<BTreeMap<String, (&'a Element, CanonicalContext)>, String> {
@@ -223,20 +240,12 @@ pub(crate) fn id_nodes<'a>(
         inherited: &CanonicalContext,
         result: &mut BTreeMap<String, (&'a Element, CanonicalContext)>,
     ) -> Result<(), String> {
-        let id = node.attribute_ns("", "Id");
-        let xml_id = node.attribute_ns(opc_signature_xml::XML_NAMESPACE, "id");
-        if id.is_some() && xml_id.is_some() && id != xml_id {
-            return Err("SIGNATURE_INVALID_XML: ambiguous element Id".into());
-        }
-        if let Some(id) = id.or(xml_id) {
-            if id.is_empty()
-                || id.len() > 4096
-                || result
-                    .insert(id.into(), (node, inherited.clone()))
-                    .is_some()
-            {
-                return Err("SIGNATURE_INVALID_XML: duplicate or invalid element Id".into());
-            }
+        if let Some(id) = verified_element_id(node)?
+            && result
+                .insert(id.into(), (node, inherited.clone()))
+                .is_some()
+        {
+            return Err("SIGNATURE_INVALID_XML: duplicate element Id".into());
         }
         let next = inherited.descend(node)?;
         for child in &node.children {
@@ -247,6 +256,55 @@ pub(crate) fn id_nodes<'a>(
     let mut result = BTreeMap::new();
     visit(root, &CanonicalContext::default(), &mut result)?;
     Ok(result)
+}
+
+pub(crate) fn detached_id_node<'data>(
+    root: &'data Element,
+    id: &str,
+    maximum: usize,
+) -> Result<Option<(&'data Element, CanonicalContext)>, String> {
+    struct Search<'data> {
+        ids: BTreeSet<&'data str>,
+        parents: Vec<&'data Element>,
+        result: Option<(&'data Element, CanonicalContext)>,
+        remaining: usize,
+    }
+    impl<'data> Search<'data> {
+        fn visit(&mut self, node: &'data Element, target: &str) -> Result<(), String> {
+            if let Some(id) = verified_element_id(node)? {
+                self.remaining = self
+                    .remaining
+                    .checked_sub(32)
+                    .ok_or("SIGNATURE_MEMORY_LIMIT: detached XML ID index exceeds its budget")?;
+                if !self.ids.insert(id) {
+                    return Err("SIGNATURE_INVALID_XML: duplicate element Id".into());
+                }
+                if id == target {
+                    let context = self
+                        .parents
+                        .iter()
+                        .try_fold(CanonicalContext::default(), |context, parent| {
+                            context.descend(parent)
+                        })?;
+                    self.result = Some((node, context));
+                }
+            }
+            self.parents.push(node);
+            for child in &node.children {
+                self.visit(child, target)?;
+            }
+            self.parents.pop();
+            Ok(())
+        }
+    }
+    let mut search = Search {
+        ids: BTreeSet::new(),
+        parents: Vec::new(),
+        result: None,
+        remaining: maximum,
+    };
+    search.visit(root, id)?;
+    Ok(search.result)
 }
 
 pub(crate) fn inclusive_prefixes(transform: &Element) -> Result<BTreeSet<String>, String> {
@@ -286,7 +344,7 @@ pub struct ExternalReferences<'data> {
 pub fn valid_external_reference_uri(uri: &str) -> bool {
     !uri.is_empty()
         && uri.len() <= EXTERNAL_REFERENCE_URI_LIMIT
-        && !uri.starts_with('/')
+        && (!uri.starts_with('/') || uri.starts_with("//"))
         && !uri.contains(['#', '\\'])
         && !uri
             .chars()
@@ -332,13 +390,40 @@ pub(crate) struct ArchiveReferences<'data> {
     maximum: usize,
     signature_part: &'data str,
     document: (&'data Element, &'data str),
+    bases: &'data XmlBaseIndex,
     external: &'data ExternalReferences<'data>,
+    external_work: &'data Cell<usize>,
     distributed: Option<&'data DistributedProperties<'data>>,
 }
 
 impl ArchiveReferences<'_> {
     pub(crate) fn signature_part(&self) -> &str {
         self.signature_part
+    }
+
+    pub(crate) fn resource_location<'uri>(
+        &self,
+        owner: &Element,
+        path: &'uri str,
+    ) -> Result<Cow<'uri, str>, String> {
+        // A root-qualified OPC coverage reference identifies its package part
+        // by an explicit content-type assertion.
+        if path.starts_with('/') && !path.starts_with("//") && path.contains("?ContentType=") {
+            return Ok(Cow::Borrowed(path));
+        }
+        self.bases.resolve(owner, path)
+    }
+
+    fn reference_key(&self, owner: &Element) -> Result<String, String> {
+        let uri = reference_uri(owner)?;
+        if uri.is_empty() || uri.starts_with('#') {
+            return Ok(uri.to_owned());
+        }
+        if let Some((resource, fragment)) = uri.split_once('#') {
+            let resource = self.resource_location(owner, resource)?;
+            return Ok(format!("{resource}#{fragment}"));
+        }
+        self.resource_location(owner, uri).map(Cow::into_owned)
     }
 
     pub(crate) fn qualifying_properties_source(
@@ -366,9 +451,16 @@ impl ArchiveReferences<'_> {
         if !valid_external_reference_uri(uri) {
             return Err(format!("SIGNATURE_UNSUPPORTED_EXTERNAL_REFERENCE: {uri}"));
         }
-        self.external.entries.get(uri).copied().ok_or_else(|| {
+        let bytes = self.external.entries.get(uri).copied().ok_or_else(|| {
             format!("SIGNATURE_EXTERNAL_REFERENCE: missing supplied bytes for {uri}")
-        })
+        })?;
+        let remaining = self
+            .external_work
+            .get()
+            .checked_sub(bytes.len().saturating_add(uri.len()))
+            .ok_or("SIGNATURE_MEMORY_LIMIT: detached reference work exceeds its budget")?;
+        self.external_work.set(remaining);
+        Ok(bytes)
     }
 
     pub(crate) fn working_budget(&self) -> usize {
@@ -390,16 +482,8 @@ impl ArchiveReferences<'_> {
         {
             return Ok(None);
         }
-        if reference
-            .attribute_ns(opc_signature_xml::XML_NAMESPACE, "base")
-            .is_some()
-        {
-            return Err(
-                "SIGNATURE_UNSUPPORTED_XADES_REFERENCE: SignedProperties reference uses XML base"
-                    .into(),
-            );
-        }
         let (location, fragment) = distributed::bare_pointer(uri)?;
+        let location = self.resource_location(reference, location)?;
         let package_location = location
             .split_once("?ContentType=")
             .filter(|(part, _)| distributed::opc_part(self.signature_part, part).is_ok());
@@ -415,8 +499,8 @@ impl ArchiveReferences<'_> {
         } else {
             // Surface an absent detached file as an actionable reference before
             // testing whether its SignedProperties belongs to this signature.
-            self.qualifying_properties_source(location)?;
-            uri.to_owned()
+            self.qualifying_properties_source(&location)?;
+            format!("{location}#{fragment}")
         };
         self.distributed.ok_or("SIGNATURE_INVALID_XADES_REFERENCE: detached SignedProperties has no qualifying reference")?
             .detached_signed_properties(self.signature_part, &path)
@@ -458,7 +542,7 @@ impl ArchiveReferences<'_> {
                 && reference
                     .attribute_ns("", "URI")
                     .and_then(|uri| match transforms::same_document(uri) {
-                        Ok(Some(SameDocument::ById { id, .. })) => self.ids.get(id),
+                        Ok(Some(SameDocument::ById { id, .. })) => self.ids.get(id.as_ref()),
                         _ => None,
                     })
                     .is_some_and(|(target, _)| std::ptr::eq(*target, node))
@@ -512,7 +596,7 @@ impl ArchiveReferences<'_> {
             .iter()
             .filter(|node| node.is(XMLDSIG_NAMESPACE, "Reference"))
         {
-            let uri = reference_uri(reference)?;
+            let uri = self.reference_key(reference)?;
             if !seen.insert(uri) {
                 return Err("SIGNATURE_INVALID_XML: duplicate archive reference URI".into());
             }
@@ -548,13 +632,14 @@ impl ArchiveReferences<'_> {
         if let Some((node, context)) = self.detached_target(reference, uri)? {
             let bytes = transforms::node_set(
                 NodeSet {
+                    root: node,
                     node,
                     context: &context,
                     source_document: None,
                     comments: false,
                 },
                 transforms,
-                None,
+                Some((self.document.0, reference)),
                 algorithm,
                 prefixes,
                 maximum,
@@ -578,28 +663,54 @@ impl ArchiveReferences<'_> {
         prefixes: &BTreeSet<String>,
         maximum: usize,
     ) -> Result<ReferencePayload<'_>, String> {
+        let (root, source) = self.document;
+        let origin = (root, owner);
         let Some(target) = transforms::same_document(uri)? else {
-            if uri.starts_with('/') {
+            let (location, fragment) = uri
+                .split_once('#')
+                .map_or((uri, None), |(location, fragment)| {
+                    (location, Some(fragment))
+                });
+            let location = self.resource_location(owner, location)?;
+            if location.starts_with('/') && !location.starts_with("//") {
+                if fragment.is_some() {
+                    return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: a package coverage reference cannot select a fragment".into());
+                }
                 return package_reference_payload(
-                    uri,
+                    &location,
                     transforms,
                     self.parts,
                     self.content,
+                    origin,
                     maximum,
                 );
             }
-            let source = self.external_octets(uri)?;
+            let source = self.external_octets(&location)?;
+            let bytes = if let Some(fragment) = fragment {
+                let fragment_uri = format!("#{fragment}");
+                Cow::Owned(transforms::external_fragment(
+                    source,
+                    &fragment_uri,
+                    transforms,
+                    origin,
+                    algorithm,
+                    prefixes,
+                    maximum,
+                )?)
+            } else {
+                transforms::octets(Cow::Borrowed(source), transforms, Some(origin), maximum)?
+            };
             return Ok(ReferencePayload {
-                bytes: transforms::octets(Cow::Borrowed(source), transforms, maximum)?,
+                bytes,
                 part: None,
                 relationships: BTreeSet::new(),
                 authenticated_node: None,
             });
         };
-        let (root, source) = self.document;
         let default_context = CanonicalContext::default();
         let input = match target {
             SameDocument::Whole { comments } => NodeSet {
+                root,
                 node: root,
                 context: &default_context,
                 source_document: Some(source),
@@ -608,9 +719,10 @@ impl ArchiveReferences<'_> {
             SameDocument::ById { id, comments } => {
                 let (node, context) = self
                     .ids
-                    .get(id)
+                    .get(id.as_ref())
                     .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
                 NodeSet {
+                    root,
                     node,
                     context,
                     source_document: None,
@@ -624,7 +736,7 @@ impl ArchiveReferences<'_> {
         let bytes = transforms::node_set(
             input,
             transforms,
-            Some((root, owner)),
+            Some(origin),
             algorithm,
             prefixes,
             maximum,
@@ -644,11 +756,16 @@ fn reference_uri(reference: &Element) -> Result<&str, String> {
         .ok_or_else(|| "SIGNATURE_INVALID_XML: Reference lacks URI".into())
 }
 
+pub(crate) fn missing_external_location(error: &str) -> Option<&str> {
+    error.strip_prefix("SIGNATURE_EXTERNAL_REFERENCE: missing supplied bytes for ")
+}
+
 fn package_reference_payload<'a>(
     uri: &str,
     transforms: &[Element],
     parts: &'a BTreeMap<String, Vec<u8>>,
     content_types: &ContentTypes,
+    origin: (&Element, &Element),
     maximum: usize,
 ) -> Result<ReferencePayload<'a>, String> {
     let (part_uri, query) = uri
@@ -722,7 +839,7 @@ fn package_reference_payload<'a>(
             authenticated_node: None,
         });
     }
-    let bytes = transforms::octets(Cow::Borrowed(source), transforms, maximum)?;
+    let bytes = transforms::octets(Cow::Borrowed(source), transforms, Some(origin), maximum)?;
     Ok(ReferencePayload {
         bytes,
         part: transforms::preserves_xml(transforms).then_some(part),
@@ -788,7 +905,7 @@ fn verify_references(
         }
         let uri = reference.attribute_ns("", "URI").unwrap_or("").to_string();
         let checked = (|| {
-            if !seen_references.insert((scope, uri.clone())) {
+            if !seen_references.insert((scope, archive.reference_key(reference)?)) {
                 return Err("SIGNATURE_INVALID_XML: duplicate reference URI".into());
             }
             let method = one_child(reference, XMLDSIG_NAMESPACE, "DigestMethod")?;
@@ -917,6 +1034,7 @@ fn verification_plan(
     parts: &BTreeMap<String, Vec<u8>>,
     content: &ContentTypes,
     external: &ExternalReferences<'_>,
+    external_work: &Cell<usize>,
     maximum: usize,
 ) -> Result<SignatureVerificationPlan, String> {
     let source = opc_signature_parts::part_xml(parts, part)?;
@@ -928,6 +1046,7 @@ fn verification_plan(
         return Err("SIGNATURE_INVALID_XML: root is not XMLDSIG Signature".into());
     }
     let ids = id_nodes(&root)?;
+    let bases = XmlBaseIndex::read(&root, maximum)?;
     let signed_info = one_child(&root, XMLDSIG_NAMESPACE, "SignedInfo")?;
     let method = one_child(signed_info, XMLDSIG_NAMESPACE, "CanonicalizationMethod")?;
     let signed_info_bytes = opc_signature_xml::canonicalize_element(
@@ -1007,7 +1126,9 @@ fn verification_plan(
         maximum,
         signature_part: part,
         document: (&root, source),
+        bases: &bases,
         external,
+        external_work,
         distributed: None,
     };
     let distributed = DistributedProperties::read(&root, Some(&archive));
@@ -1019,26 +1140,18 @@ fn verification_plan(
     report.missing_external_references = distributed
         .missing_external
         .iter()
-        .copied()
-        .map(String::from)
+        .cloned()
         .chain(
             report
                 .references
                 .iter()
-                .filter(|reference| {
+                .filter_map(|reference| {
                     reference
                         .error
-                        .as_ref()
-                        .is_some_and(|error| error.starts_with("SIGNATURE_EXTERNAL_REFERENCE:"))
+                        .as_deref()
+                        .and_then(missing_external_location)
                 })
-                .map(|reference| {
-                    reference
-                        .uri
-                        .split('#')
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned()
-                }),
+                .map(String::from),
         )
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -1140,29 +1253,31 @@ pub fn inspect_package_with_external_references(
         ContentTypes::parse(opc_signature_parts::part_xml(parts, "[Content_Types].xml")?)?;
     let (names, graph_problems) = opc_signature_parts::signature_parts(parts, &content)?;
     let mut result = Vec::new();
+    let external_work = Cell::new(maximum.saturating_mul(8));
     for name in names {
-        let mut plan = match verification_plan(&name, parts, &content, external, maximum) {
-            Ok(plan) => plan,
-            Err(error) => {
-                let mut report = blank_report(&name);
-                report.errors.push(error);
-                SignatureVerificationPlan {
-                    report,
-                    signed_info: Vec::new(),
-                    signature_value: Vec::new(),
-                    certificates: Vec::new(),
-                    signer_indexes: None,
-                    revocation_lists: Vec::new(),
-                    ocsp_responses: Vec::new(),
-                    revocation_problems: Vec::new(),
-                    timestamps: Vec::new(),
-                    timestamp_problems: Vec::new(),
-                    validation_timestamps: Vec::new(),
-                    validation_timestamp_problems: Vec::new(),
-                    timestamp_validation_values: ValidationValues::default(),
+        let mut plan =
+            match verification_plan(&name, parts, &content, external, &external_work, maximum) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    let mut report = blank_report(&name);
+                    report.errors.push(error);
+                    SignatureVerificationPlan {
+                        report,
+                        signed_info: Vec::new(),
+                        signature_value: Vec::new(),
+                        certificates: Vec::new(),
+                        signer_indexes: None,
+                        revocation_lists: Vec::new(),
+                        ocsp_responses: Vec::new(),
+                        revocation_problems: Vec::new(),
+                        timestamps: Vec::new(),
+                        timestamp_problems: Vec::new(),
+                        validation_timestamps: Vec::new(),
+                        validation_timestamp_problems: Vec::new(),
+                        timestamp_validation_values: ValidationValues::default(),
+                    }
                 }
-            }
-        };
+            };
         if !graph_problems.is_empty() {
             plan.report.integrity_valid = false;
             plan.report.errors.extend(graph_problems.iter().cloned());

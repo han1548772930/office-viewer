@@ -2,12 +2,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use duke_pages::parse::ParsedStyleSheet;
 use duke_pages::{BlockDetails, BlockType, DocModel, DocModelMetadata, DocNode, DocumentBlock};
-use duke_pages::{TableNode, TableNodeType, extract_document_blocks};
+use duke_pages::{TableCellContentNode, TableNode, TableNodeType};
 use office_io_common::chart_xml::Node;
 use serde_json::{Value, json};
 
 use crate::document_format_sidecar::Element;
+use crate::document_paragraph_source::{self, ParagraphFormatSources};
 use crate::document_text_fields;
 
 use super::{property, scope, source_child, word, word_attribute, word_child};
@@ -18,10 +20,16 @@ pub(super) struct Index<'a> {
     table: Option<(&'a str, &'a TableNode)>,
     rows: HashMap<usize, &'a duke_pages::revisions::ReviewRow>,
     units: usize,
+    formats: Option<(&'a ParsedStyleSheet, &'a ParagraphFormatSources)>,
+    field_ids: &'a HashMap<String, String>,
 }
 
 impl<'a> Index<'a> {
-    pub(super) fn new(table: Option<(&'a str, &'a TableNode)>) -> Self {
+    pub(super) fn new(
+        table: Option<(&'a str, &'a TableNode)>,
+        formats: Option<(&'a ParsedStyleSheet, &'a ParagraphFormatSources)>,
+        field_ids: &'a HashMap<String, String>,
+    ) -> Self {
         let rows = table
             .and_then(|(_, table)| table.review_rows.as_ref())
             .into_iter()
@@ -32,6 +40,8 @@ impl<'a> Index<'a> {
             table,
             rows,
             units: 0,
+            formats,
+            field_ids,
         }
     }
 
@@ -60,6 +70,9 @@ impl<'a> Index<'a> {
         {
             return None;
         }
+        let formats = self.formats.filter(|(styles, _)| {
+            document_paragraph_source::table_has_no_paragraph_cascade(table, styles)
+        });
         let metadata: DocModelMetadata = serde_json::from_value(json!({
             "sourceParts": 1, "warnings": [], "headerSections": [], "footerSections": [],
             "paragraphStyles": []
@@ -74,10 +87,10 @@ impl<'a> Index<'a> {
                 style.row_span = None;
             }
         }
-        let archive = DocModel {
+        let mut archive = DocModel {
             metadata,
             nodes: vec![DocNode::Table(TableNode {
-                block_id: Some(id),
+                block_id: Some(id.clone()),
                 r#type: TableNodeType::Table,
                 rows: vec![physical_row],
                 style: table.style.clone(),
@@ -86,7 +99,15 @@ impl<'a> Index<'a> {
                 source_text_patches: None,
             })],
         };
-        let mut projected = extract_document_blocks(&archive).blocks.pop()?;
+        let empty_styles;
+        let styles = if let Some((styles, _)) = self.formats {
+            styles
+        } else {
+            empty_styles = ParsedStyleSheet::empty();
+            &empty_styles
+        };
+        let mut document = crate::document_block_extraction::extract_with_resources(&mut archive, None, styles);
+        let projected = document.blocks.last_mut()?;
         if projected.r#type != BlockType::Table {
             return None;
         }
@@ -103,20 +124,24 @@ impl<'a> Index<'a> {
         if cells.len() != source_cells.clone().count() {
             return None;
         }
-        for (cell, (source, actual)) in cells.iter_mut().zip(source_cells) {
+        let DocNode::Table(owned) = archive.nodes.first_mut()? else { return None; };
+        let owned = &mut owned.rows.first_mut()?.cells;
+        if owned.len() != cells.len() { return None; }
+        for ((cell, authored), (source, actual)) in cells.iter_mut().zip(owned).zip(source_cells) {
             let namespaces = scope(source, namespaces);
-            let paragraphs = source
-                .children
-                .iter()
-                .zip(&actual.children)
-                .filter(|(_, node)| word(node, "p"));
-            if cell.children.len() != paragraphs.clone().count() {
-                return None;
-            }
-            for (block, (raw, native)) in cell.children.iter_mut().zip(paragraphs) {
-                paragraph_source(block, raw, native, xml, &namespaces)?;
-            }
+            read_cell_content(cell, &mut authored.nodes, source, actual, xml, &namespaces, formats, self.field_ids)?;
         }
+        let has_fields = native.descendants("fldChar").into_iter().any(|node| word(node, "fldChar"))
+            || native.descendants("fldSimple").into_iter().any(|node| word(node, "fldSimple"));
+        if has_fields {
+            let restored = document_text_fields::restore_table_archive(&mut document, &archive, self.field_ids, &id);
+            if restored.source.is_some() || !restored.warnings.is_empty() { return None; }
+        }
+        let mut projected = document.blocks.pop()?;
+        let cells = if projected.children.first()?.r#type == BlockType::TableHead {
+            &projected.children.first()?.children
+        } else { &projected.children };
+        if has_fields && !cell_scoped_fields(cells) { return None; }
         let cell_texts = cells
             .iter()
             .map(|cell| {
@@ -153,16 +178,83 @@ impl<'a> Index<'a> {
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
+        let cell_formats = cells
+            .iter()
+            .map(|cell| {
+                cell.children.iter().map(|block| {
+            let details = block.details.to_json_value();
+            let proof = &details["officeParagraphFormatRevision"];
+            if proof.is_null() { Value::Null } else {
+                json!({"sourceId":proof["sourceId"],"author":proof["author"],"date":proof["date"],
+                    "sourceAuthorId":proof["sourceAuthorId"],"properties":proof["properties"]})
+            }
+        }).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
         let mut details = projected.details.to_json_value();
         details["rowCount"] = json!(1);
         details["nativeTableProperties"] = json!({"version": 1, "rows": [properties]});
         projected.details = BlockDetails::Raw(details);
         self.units += source.len();
+        let has_nested_tables = native.descendants("tbl").into_iter().any(|node| word(node, "tbl"));
         Some(json!({
             "sourceIndex": index, "beforeIndex": before_index, "marker": marker,
-            "cellTexts": cell_texts, "cellRevisions": cell_revisions, "table": projected
+            "cellTexts": cell_texts, "cellRevisions": cell_revisions, "cellFormats": cell_formats,
+            "structureXml": if has_fields || has_nested_tables { crate::document_native_xml::complete_fragment(xml, raw, namespaces).ok() } else { None },
+            "table": projected
         }))
     }
+}
+
+fn read_cell_content(
+    cell: &mut DocumentBlock,
+    authored: &mut [TableCellContentNode],
+    raw: &Element,
+    native: &Node,
+    xml: &str,
+    namespaces: &BTreeMap<String, String>,
+    formats: Option<(&ParsedStyleSheet, &ParagraphFormatSources)>,
+    field_ids: &HashMap<String, String>,
+) -> Option<()> {
+    let items = raw.children.iter().zip(&native.children).filter(|(_, node)| word(node, "p") || word(node, "tbl"));
+    if cell.children.len() != items.clone().count() || authored.len() != cell.children.len() { return None; }
+    for ((block, author), (raw, native)) in cell.children.iter_mut().zip(authored).zip(items) {
+        match author {
+            TableCellContentNode::Paragraph(author) if word(native, "p") => {
+                author.source_xml = Some(crate::document_native_xml::complete_fragment(xml, raw, namespaces).ok()?);
+                paragraph_source(block, raw, native, xml, namespaces, formats)?;
+            }
+            TableCellContentNode::Table(author) if word(native, "tbl") && block.r#type == BlockType::Table => {
+                let fragment = crate::document_native_xml::complete_fragment(xml, raw, namespaces).ok()?;
+                let nested_scope = scope(raw, namespaces);
+                let mut properties = super::native_properties(&fragment, None, None, None, field_ids).ok()?;
+                if properties["rows"].as_array()?.len() != author.rows.len() { return None; }
+                let nested_formats = formats.filter(|(styles, _)| document_paragraph_source::table_has_no_paragraph_cascade(author, styles));
+                let mut cells = block.children.iter_mut().flat_map(|child| {
+                    if child.r#type == BlockType::TableHead { child.children.iter_mut().collect::<Vec<_>>() } else { vec![child] }
+                });
+                let rows = raw.children.iter().zip(&native.children).filter(|(_, node)| word(node, "tr"));
+                if rows.clone().count() != author.rows.len() { return None; }
+                for (row, (source, actual)) in author.rows.iter_mut().zip(rows) {
+                    let row_scope = scope(source, &nested_scope);
+                    let source_cells = source.children.iter().zip(&actual.children).filter(|(_, node)| word(node, "tc"));
+                    if row.cells.len() != source_cells.clone().count() { return None; }
+                    for (cell, (source, actual)) in row.cells.iter_mut().zip(source_cells) {
+                        let cell_scope = scope(source, &row_scope);
+                        read_cell_content(cells.next()?, &mut cell.nodes, source, actual, xml, &cell_scope, nested_formats, field_ids)?;
+                    }
+                }
+                if cells.next().is_some() { return None; }
+                drop(cells);
+                crate::document_table_merges::restore(block, &mut properties).ok()?;
+                let mut details = block.details.to_json_value();
+                details["nativeTableProperties"] = properties;
+                block.details = BlockDetails::Raw(details);
+            }
+            _ => return None,
+        }
+    }
+    Some(())
 }
 
 fn paragraph_source(
@@ -171,6 +263,7 @@ fn paragraph_source(
     native: &Node,
     xml: &str,
     namespaces: &BTreeMap<String, String>,
+    formats: Option<(&ParsedStyleSheet, &ParagraphFormatSources)>,
 ) -> Option<()> {
     if !matches!(block.details, BlockDetails::Paragraph(_)) {
         return None;
@@ -188,16 +281,46 @@ fn paragraph_source(
             xml,
             &prop_namespaces,
         );
+        if word_child(props, "pPrChange").is_some() {
+            let (styles, sources) = formats?;
+            details["officeParagraphFormatRevision"] =
+                sources.revision(raw, xml, &namespaces, styles).ok()??;
+        }
     }
-    document_text_fields::restore_run_formats(
+    if !native.descendants("fldChar").into_iter().any(|node| word(node, "fldChar"))
+        && !native.descendants("fldSimple").into_iter().any(|node| word(node, "fldSimple")) {
+        document_text_fields::restore_run_formats(
         &mut details,
         &xml[raw.start..raw.end],
         &block.content,
         &namespaces,
     )
     .ok()?;
+    }
     block.details = BlockDetails::Raw(details);
     Some(())
+}
+
+fn cell_scoped_fields(cells: &[DocumentBlock]) -> bool {
+    cells.iter().all(|cell| {
+        let ids = cell.children.iter().map(|block| block.id.as_str()).collect::<std::collections::HashSet<_>>();
+        let inside = |value: &Value| value.as_str().is_some_and(|id| ids.contains(id));
+        cell.children.iter().all(|block| {
+            if block.r#type == BlockType::Table {
+                return block.children.iter().all(|child| {
+                    if child.r#type == BlockType::TableHead { cell_scoped_fields(&child.children) }
+                    else { cell_scoped_fields(std::slice::from_ref(child)) }
+                });
+            }
+            let details = block.details.to_json_value();
+            details.get("nativeFieldSource").is_none() && details["documentTextFields"]["fields"].as_array().into_iter().flatten().all(|field| {
+                let packet = &field["metadata"]["source"]["instructionPacket"];
+                field.get("endBlockId").is_none_or(inside)
+                    && (packet.is_null() || inside(&packet["begin"]["blockId"])
+                        && packet["parts"].as_array().into_iter().flatten().all(|part| inside(&part["blockId"])))
+            })
+        })
+    })
 }
 
 fn ordinary_run(node: &Node, deleted: bool) -> bool {
@@ -211,6 +334,8 @@ fn ordinary_run(node: &Node, deleted: bool) -> bool {
                     "cr",
                     "noBreakHyphen",
                     "softHyphen",
+                    "fldChar",
+                    "instrText",
                 ]
                 .iter()
                 .any(|tag| word(child, tag))
@@ -384,7 +509,34 @@ fn ordinary_property(node: &Node) -> bool {
         && node.children.iter().all(ordinary_property)
 }
 
+fn paragraph_properties(node: &Node) -> bool {
+    let mut formats = 0;
+    node.children.iter().all(|prop| {
+        if !word(prop, "pPrChange") {
+            return ordinary_property(prop);
+        }
+        formats += 1;
+        formats == 1
+            && prop.children.len() == 1
+            && word(&prop.children[0], "pPr")
+            && ordinary_property(&prop.children[0])
+    })
+}
+
 fn ordinary_row(node: &Node) -> bool {
+    let fields = !node.descendants("fldChar").is_empty() || !node.descendants("fldSimple").is_empty();
+    if fields && (!node.descendants("ins").is_empty() || node.descendants("del").len() > 1) {
+        return false;
+    }
+    fn field_content(node: &Node) -> bool {
+        word(node, "fldSimple") && word_attribute(node, "instr").is_some()
+            && node.children.iter().all(|child| ordinary_run(child, false) || field_content(child))
+    }
+    fn field_bookmark(node: &Node) -> bool {
+        (word(node, "bookmarkStart") && word_attribute(node, "name").is_some_and(|name| {
+            name.strip_prefix("office_field_v1_").is_some_and(|suffix| suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        }) || word(node, "bookmarkEnd")) && node.children.is_empty()
+    }
     node.children.iter().all(|child| {
         if word(child, "trPr") {
             return child.children.iter().all(|prop| {
@@ -408,11 +560,19 @@ fn ordinary_row(node: &Node) -> bool {
                                 ))
                     });
                 }
+                if word(item, "tbl") {
+                    return !item.descendants("del").iter().any(|node| word(node, "del"))
+                        && item.children.iter().all(|child| {
+                            if word(child, "tr") { ordinary_row(child) }
+                            else { (word(child, "tblPr") || word(child, "tblGrid")) && ordinary_property(child) }
+                        });
+                }
                 word(item, "p")
                     && item.children.iter().all(|content| {
-                        word(content, "pPr") && ordinary_property(content)
+                        word(content, "pPr") && paragraph_properties(content)
                             || ordinary_run(content, false)
                             || review_wrapper(content).is_some()
+                            || fields && (field_content(content) || field_bookmark(content))
                     })
             })
     })

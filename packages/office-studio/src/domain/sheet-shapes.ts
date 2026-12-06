@@ -59,7 +59,7 @@ export interface SheetShapeEffects {
   scene3d?: { camera: { preset: string; fieldOfView?: number; zoom?: number; rotation?: { latitude?: number; longitude?: number; revolution?: number } }; light: { preset: string; direction: string; rotation?: { latitude?: number; longitude?: number; revolution?: number } }; backdrop?: { anchor: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; up: { x: number; y: number; z: number } } }
   shape3d?: { z?: number; depth?: number; contourWidth?: number; material?: string; extrusionColor?: string; contourColor?: string; topBevel?: { preset?: string; width?: number; height?: number }; bottomBevel?: { preset?: string; width?: number; height?: number } }
 }
-export interface SheetShapeTextRun { text: string; fontFamily?: string; fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; hyperlink?: string; fill?: SheetShapeFill }
+export interface SheetShapeTextRun { text: string; fontFamily?: string; fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; hyperlink?: string; fill?: SheetShapeFill; stroke?: SheetShapeStroke }
 export interface SheetShapeTextWarp { preset: string; adjustments?: Record<string, number> }
 export interface SheetShapeText {
   text: string; runs?: SheetShapeTextRun[]; document?: DocumentModel
@@ -67,6 +67,7 @@ export interface SheetShapeText {
    * shape's local coordinate system. Canvas and Office conversion share it. */
   geometry?: DrawingAffineGeometry
   fontFamily?: string; fontSize?: number; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; color?: string; fill?: SheetShapeFill
+  stroke?: SheetShapeStroke
   align?: 'left' | 'center' | 'right' | 'justify' | 'distributed'; verticalAlign?: 'top' | 'middle' | 'bottom'; direction?: 'horizontal' | 'vertical' | 'vertical270' | 'stacked' | 'eastAsianVertical' | 'mongolianVertical' | 'wordArtVerticalRtl'
   wrap?: boolean; autoFit?: 'none' | 'shrink' | 'resize'; overflow?: 'overflow' | 'clip' | 'ellipsis'; fontScale?: number; lineSpaceReduction?: number
   padding?: { left: number; top: number; right: number; bottom: number }; effects?: SheetShapeEffects

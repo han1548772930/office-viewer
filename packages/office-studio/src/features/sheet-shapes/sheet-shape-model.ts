@@ -100,10 +100,11 @@ function fill(value: unknown): void {
 }
 function arrow(value: unknown): void { object(value, ['kind', 'width', 'length']); member(value.kind, ['none', 'triangle', 'open', 'diamond', 'stealth', 'oval']); for (const field of ['width', 'length']) if (value[field] !== undefined) member(value[field], ['small', 'medium', 'large']) }
 function shapeText(value: unknown): void {
-  object(value, ['text', 'runs', 'document', 'geometry', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'fill', 'align', 'verticalAlign', 'direction', 'wrap', 'autoFit', 'overflow', 'fontScale', 'lineSpaceReduction', 'padding', 'effects', 'warp'])
+  object(value, ['text', 'runs', 'document', 'geometry', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'fill', 'stroke', 'align', 'verticalAlign', 'direction', 'wrap', 'autoFit', 'overflow', 'fontScale', 'lineSpaceReduction', 'padding', 'effects', 'warp'])
   if (value.geometry !== undefined) normalizeDrawingAffineGeometry(value.geometry)
   text(value.text); optional(value, ['fontFamily', 'color'], entry => text(entry, 1024)); optional(value, ['fontSize'], entry => number(entry, .1, 4096)); optional(value, ['bold', 'italic', 'underline', 'strike', 'wrap'], boolean)
   if (value.fill !== undefined) fill(value.fill)
+  if (value.stroke !== undefined) shapeStroke(value.stroke)
   if (value.align !== undefined) member(value.align, ['left', 'center', 'right', 'justify', 'distributed'])
   if (value.verticalAlign !== undefined) member(value.verticalAlign, ['top', 'middle', 'bottom'])
   if (value.direction !== undefined) member(value.direction, ['horizontal', 'vertical', 'vertical270', 'stacked', 'eastAsianVertical', 'mongolianVertical', 'wordArtVerticalRtl'])
@@ -112,7 +113,16 @@ function shapeText(value: unknown): void {
   if (value.document !== undefined) { object(value.document); if (value.document.kind !== 'document' || !Array.isArray(value.document.blocks)) fail('形状富文本缺少文档模型。') }
   if (value.runs !== undefined) {
     array(value.runs, 100000); let content = ''
-    for (const run of value.runs) { object(run, ['text', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'hyperlink', 'fill']); text(run.text); content += run.text; optional(run, ['fontFamily', 'color', 'hyperlink'], entry => text(entry, 4096)); optional(run, ['fontSize'], entry => number(entry, .1, 4096)); optional(run, ['bold', 'italic', 'underline', 'strike'], boolean); if (run.fill !== undefined) fill(run.fill) }
+    for (const run of value.runs) {
+      object(run, ['text', 'fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'hyperlink', 'fill', 'stroke'])
+      text(run.text)
+      content += run.text
+      optional(run, ['fontFamily', 'color', 'hyperlink'], entry => text(entry, 4096))
+      optional(run, ['fontSize'], entry => number(entry, .1, 4096))
+      optional(run, ['bold', 'italic', 'underline', 'strike'], boolean)
+      if (run.fill !== undefined) fill(run.fill)
+      if (run.stroke !== undefined) shapeStroke(run.stroke)
+    }
     if (content !== value.text) fail('形状富文本运行与文本摘要不一致。')
   }
   if (value.effects !== undefined) effects(value.effects)

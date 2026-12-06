@@ -11,6 +11,7 @@ import { numberFormatActionForCommand, sheetNumberFormatActionRanges } from '../
 import { planSheetRangeInWorker, sheetRangeAsyncOptions } from '../features/sheet-workbench/sheet-range-worker-plan.ts'
 import { sheetFormatTaskLabel, sheetFormatTaskWork, type SheetFormatTaskRequest } from '../features/sheet-workbench/sheet-format-task.ts'
 import { SHEET_TEXT_TO_NUMBER_COMMAND } from '../features/sheet-workbench/sheet-text-to-number-command.ts'
+import { OfficeCommandDisabledError } from '../platform/commands/command-availability.ts'
 
 /** Font/layout/number menus, aliases and Facade helpers prepare the same
  * detached Worker candidate, then publish through the ordinary content history. */
@@ -47,6 +48,10 @@ export async function executeSheetFormatAsync(api: OfficeStudio, compute: Office
       || api.editor.history.captureSavepoint(unitId).generation !== history || api.currentUserId !== userId || api.regionalSettings.region.value !== region
       || host && (host.unitId !== unitId || host.sheetId !== sheetId || api.activeWorkbookId !== unitId || api.editor.state.activeKind !== 'workbook'
         || api.getWorkbookModel(unitId)?.activeSheetId !== sheetId || api.workbenchNavigationGeneration !== navigation)) throw new ComputeError('COMPUTE_STALE_RESULT', '格式的内容、历史、用户、区域或宿主已更改')
+    for (const command of [id, `${id}-async`]) {
+      const reasons = api.getCommandDisabledReasons(command, unitId)
+      if (reasons.length) throw new OfficeCommandDisabledError(command, reasons)
+    }
     api.assertCanViewWorksheet(unitId, sheetId); api.assertCanEditWorksheet(unitId, sheetId)
   }
   const assertScope = async () => {

@@ -80,12 +80,73 @@ fn native_color(node: &Element,unresolved: &mut Vec<String>)->Option<(String,f64
         Some((format!("#{raw}"),alpha.clamp(0.0,1.0)))
     }else{unresolved.push("SHEET_SHAPE_NATIVE_THEME_COLOR".into());None}
 }
+
+fn native_percent(node: &Element, name: &str) -> Option<f64> {
+    let raw = node.attribute_ns("", name)?;
+    let (raw, scale) = raw.strip_suffix('%').map_or((raw, 1.0), |raw| (raw, 1000.0));
+    raw.parse::<f64>().ok().map(|value| value * scale).filter(|value| value.is_finite())
+}
+
+fn gradient_rectangle(node: &Element) -> Value {
+    let mut rect = json!({});
+    for (name, side) in [("l", "left"), ("t", "top"), ("r", "right"), ("b", "bottom")] {
+        rect[side] = json!(native_percent(node, name).unwrap_or_default() / 100_000.0);
+    }
+    rect
+}
+
+fn native_gradient(fill: &Element, unresolved: &mut Vec<String>) -> Option<Value> {
+    let list = child(fill, "gsLst")?;
+    if !(2..=256).contains(&list.children.len()) {
+        return None;
+    }
+    let mut stops = Vec::with_capacity(list.children.len());
+    for stop in &list.children {
+        let position = native_percent(stop, "pos")? / 100_000.0;
+        if !main(stop, "gs") || !(0.0..=1.0).contains(&position) {
+            return None;
+        }
+        let (color, opacity) = native_color(stop, unresolved)?;
+        stops.push(json!({"position":position,"color":color,"opacity":opacity}));
+    }
+    let path = child(fill, "path");
+    let mut gradient = json!({
+        "kind": if path.is_some() {"radial"} else {"linear"},
+        "angle": 0.0,
+        "stops": stops,
+        "rotateWithShape": boolean(fill, "rotWithShape", true),
+    });
+    if let Some(linear) = child(fill, "lin") {
+        gradient["scaled"] = json!(boolean(linear, "scaled", false));
+        gradient["angle"] = json!(numeric(linear, "ang", 0.0).ok()? / 60_000.0);
+    }
+    if let Some(path) = path {
+        let kind = path.attribute_ns("", "path").unwrap_or("shape");
+        if !["circle", "rect", "shape"].contains(&kind) {
+            return None;
+        }
+        gradient["path"] = json!(kind);
+        if kind == "rect" {
+            gradient["kind"] = json!("diamond");
+        }
+        if let Some(focus) = child(path, "fillToRect") {
+            gradient["focus"] = gradient_rectangle(focus);
+        }
+    }
+    if let Some(flip) = fill.attribute_ns("", "flip").filter(|value| ["none", "x", "y", "xy"].contains(value)) {
+        gradient["flip"] = json!(flip);
+    }
+    if let Some(tile) = child(fill, "tileRect") {
+        gradient["tileRect"] = gradient_rectangle(tile);
+    }
+    Some(json!({"kind":"gradient","gradient":gradient}))
+}
+
 fn native_fill(node: &Element,resources: &[Resource],unresolved: &mut Vec<String>)->Value{
     if let Some(fill)=child(node,"solidFill"){if let Some((color,opacity))=native_color(fill,unresolved){return json!({"kind":"solid","color":color,"opacity":opacity});}}
     if child(node,"noFill").is_some(){return json!({"kind":"none"});}
-    if let Some(fill)=child(node,"gradFill"){
-        let mut stops=Vec::new();if let Some(list)=child(fill,"gsLst"){for stop in list.children.iter().filter(|n|main(n,"gs")){if let Some((color,opacity))=native_color(stop,unresolved){stops.push(json!({"position":numeric(stop,"pos",0.0).unwrap_or(0.0)/100000.0,"color":color,"opacity":opacity}));}}}
-        if stops.len()>=2{let linear=child(fill,"lin");return json!({"kind":"gradient","gradient":{"kind":if linear.is_some(){"linear"}else{"radial"},"angle":linear.and_then(|n|numeric(n,"ang",0.0).ok()).unwrap_or(0.0)/60000.0,"stops":stops}});}
+    if let Some(fill)=child(node,"gradFill").and_then(|fill| native_gradient(fill, unresolved)) {
+        return fill;
     }
     if let Some(fill)=child(node,"pattFill"){let fg=child(fill,"fgClr").and_then(|n|native_color(n,unresolved));let bg=child(fill,"bgClr").and_then(|n|native_color(n,unresolved));if let(Some(fg),Some(bg))=(fg,bg){return json!({"kind":"pattern","pattern":{"preset":fill.attribute_ns("","prst").unwrap_or("pct50"),"foreground":fg.0,"background":bg.0}});}}
     if let Some(fill)=child(node,"blipFill"){
@@ -99,6 +160,39 @@ fn native_fill(node: &Element,resources: &[Resource],unresolved: &mut Vec<String
         }
     }unresolved.push("SHEET_SHAPE_NATIVE_PAINT_SOURCE".into());json!({"kind":"none"})
 }
+
+fn native_stroke(line: &Element, resources: &[Resource], unresolved: &mut Vec<String>) -> Result<Value, String> {
+    let mut stroke = json!({
+        "fill": native_fill(line, resources, unresolved),
+        "width": numeric(line, "w", 9525.0)? / 9525.0,
+    });
+    if let Some(dash) = child(line, "prstDash").and_then(|node| node.attribute_ns("", "val")) {
+        stroke["dash"] = json!(match dash {
+            "dot" => "roundDot",
+            "dash" => "dash",
+            "dashDot" => "dashDot",
+            "lgDash" => "longDash",
+            "lgDashDot" => "longDashDot",
+            "lgDashDotDot" => "longDashDotDot",
+            "sysDash" => "systemDash",
+            "sysDashDot" => "systemDashDot",
+            "sysDashDotDot" => "systemDashDotDot",
+            _ => "solid",
+        });
+    }
+    if let Some(cap) = line.attribute_ns("", "cap") {
+        stroke["cap"] = json!(match cap {
+            "rnd" => "round",
+            "sq" => "square",
+            _ => "flat",
+        });
+    }
+    if let Some(join) = ["round", "bevel", "miter"].into_iter().find(|name| child(line, name).is_some()) {
+        stroke["join"] = json!(join);
+    }
+    Ok(stroke)
+}
+
 fn text(body: &Element,resources: &[Resource],unresolved: &mut Vec<String>)->Value{
     let mut text=String::new();let mut runs=Vec::new();
     for(index,paragraph)in body.children.iter().filter(|n|main(n,"p")).enumerate(){
@@ -107,6 +201,13 @@ fn text(body: &Element,resources: &[Resource],unresolved: &mut Vec<String>)->Val
             if let Some(props)=child(run,"rPr"){for(key,target)in[("b","bold"),("i","italic")]{if props.attribute_ns("",key).is_some(){value[target]=json!(boolean(props,key,false));}}if props.attribute_ns("","sz").is_some(){value["fontSize"]=json!(numeric(props,"sz",1100.0).unwrap_or(1100.0)/75.0);}for(key,target,off)in[("u","underline","none"),("strike","strike","noStrike")]{if let Some(raw)=props.attribute_ns("",key){value[target]=json!(raw!=off);}}
                 if let Some(font)=child(props,"latin").and_then(|n|n.attribute_ns("","typeface")){value["fontFamily"]=json!(font);}
                 if let Some(fill)=child(props,"solidFill"){if let Some((color,opacity))=native_color(fill,unresolved){value["color"]=json!(if opacity==1.0{color}else{crate::chart_color::rgba(&color).map(|(rgb,_)|crate::chart_color::css_rgba(rgb,opacity)).unwrap_or(color)});}}
+                else if props.children.iter().any(|node| ["gradFill","pattFill","blipFill","noFill"].iter().any(|name|main(node,name))) {value["fill"]=native_fill(props,resources,unresolved);}
+                if let Some(line) = child(props, "ln") {
+                    match native_stroke(line, resources, unresolved) {
+                        Ok(stroke) => value["stroke"] = stroke,
+                        Err(_) => unresolved.push("SHEET_SHAPE_NATIVE_TEXT_OUTLINE_SOURCE".into()),
+                    }
+                }
                 if let Some(link)=child(props,"hlinkClick").and_then(|n|n.attribute_ns(REL_NS,"id")).and_then(|id|resources.iter().find(|r|r.id==id)).and_then(|r|r.target.as_ref()){value["hyperlink"]=json!(link);}
             }runs.push(value);
         }
@@ -117,6 +218,14 @@ fn text(body: &Element,resources: &[Resource],unresolved: &mut Vec<String>)->Val
         value["direction"]=json!(match props.attribute_ns("","vert"){Some("vert")=>"vertical",Some("vert270")=>"vertical270",Some("eaVert")=>"eastAsianVertical",Some("wordArtVert")=>"stacked",Some("mongolianVert")=>"mongolianVertical",Some("wordArtVertRtl")=>"wordArtVerticalRtl",_=>"horizontal"});
         value["padding"]=json!({});for(key,target,default)in[("lIns","left",91440.0),("rIns","right",91440.0),("tIns","top",45720.0),("bIns","bottom",45720.0)]{value["padding"][target]=json!(numeric(props,key,default).unwrap_or(default)/9525.0);}
         value["autoFit"]=json!(if child(props,"spAutoFit").is_some(){"resize"}else if child(props,"normAutofit").is_some(){"shrink"}else{"none"});
+        if let Some(fit) = child(props, "normAutofit") {
+            for (native, model) in [("fontScale", "fontScale"), ("lnSpcReduction", "lineSpaceReduction")] {
+                if let Some(number) = native_percent(fit, native).filter(|number| (0.0..=100_000.0).contains(number)) {
+                    value[model] = json!(number);
+                }
+            }
+        }
+        if let Some(warp)=child(props,"prstTxWarp"){match super::text_warp::read(warp){Ok(warp)=>value["warp"]=warp,Err(_)=>unresolved.push("SHEET_SHAPE_NATIVE_TEXT_WARP_SOURCE".into())}}
     }
     if let Some(props)=body.children.iter().find(|n|main(n,"p")).and_then(|p|child(p,"pPr")){value["align"]=json!(match props.attribute_ns("","algn"){Some("ctr")=>"center",Some("r")=>"right",Some("just")=>"justify",Some("dist")=>"distributed",_=>"left"});}
     value
@@ -185,12 +294,14 @@ pub fn read(anchor:&Element,sheet_id:&str,resources:Vec<Resource>,ids:&BTreeMap<
     let frame=Affine{width:w,height:h,matrix:Matrix{a,b,c,d,e:cx-a*w/2.0-c*h/2.0,f:cy-b*w/2.0-d*h/2.0}};
     let mut unresolved=Vec::new();let source=props.children.iter().find(|n|main(n,"prstGeom")||main(n,"custGeom")).map(geometry).transpose()?.unwrap_or_else(||{unresolved.push("SHEET_SHAPE_NATIVE_GEOMETRY_SOURCE".into());json!({"kind":"preset","preset":"rect"})});
     let mut data=json!({"version":1,"fill":native_fill(props,&resources,&mut unresolved)});
-    if let Some(line)=child(props,"ln"){let mut stroke=json!({"fill":native_fill(line,&resources,&mut unresolved),"width":numeric(line,"w",9525.0)?/9525.0});
-        if let Some(dash)=child(line,"prstDash").and_then(|n|n.attribute_ns("","val")){stroke["dash"]=json!(match dash{"dot"=>"roundDot","dash"=>"dash","dashDot"=>"dashDot","lgDash"=>"longDash","lgDashDot"=>"longDashDot","lgDashDotDot"=>"longDashDotDot","sysDash"=>"systemDash","sysDashDot"=>"systemDashDot","sysDashDotDot"=>"systemDashDotDot",_=>"solid"});}
-        data["stroke"]=stroke;
+    if let Some(line)=child(props,"ln"){
+        data["stroke"] = native_stroke(line, &resources, &mut unresolved)?;
     }else{data["stroke"]=json!({"fill":{"kind":"none"},"width":1});}
     if let Some(body)=child(object,"txBody"){data["text"]=text(body,&resources,&mut unresolved);}
     let nv=child(object,if drawing(object,"sp"){"nvSpPr"}else{"nvCxnSpPr"}).unwrap();let named=child(nv,"cNvPr").unwrap();
+    if child(nv, "cNvSpPr").is_some_and(|props| boolean(props, "txBox", false)) {
+        data["isTextBox"] = json!(true);
+    }
     if drawing(object,"cxnSp"){
         let mut connector=json!({"start":{"x":0,"y":0},"end":{"x":w,"y":h},"routing":"straight"});
         if let Some(nv)=child(nv,"cNvCxnSpPr"){for(key,tag)in[("start","stCxn"),("end","endCxn")]{if let Some(connection)=child(nv,tag){if let Some(target)=connection.attribute_ns("","id").and_then(|id|ids.get(id)){connector[key]["shapeId"]=json!(target);connector[key]["connectionIndex"]=json!(numeric(connection,"idx",0.0)? as u32);}else{unresolved.push("SHEET_SHAPE_NATIVE_CONNECTOR_TARGET".into());}}}}

@@ -1041,6 +1041,11 @@ fn deleted_merge_start_reopens_with_promoted_live_cell_and_nested_text_revisions
             "beforeRowId":"promoted","header":false,"author":"Row reviewer",
             "row":{"id":"old-start","cells":[cell("stable-merged-cell", "😀Original")]},
             "mergeRestarts":["stable-merged-cell"],
+            "paragraphFormats":[{
+                "id":"nested-format","kind":"formatting","blockId":"stable-merged-cell-paragraph",
+                "author":"Format reviewer","sourceAuthorId":"remote-format",
+                "before":{"type":"paragraph","level":0,"style":{"align":"center","keepNext":true},"metadata":{}}
+            }],
             "children":[
                 {"id":"nested-delete","kind":"deletion","blockId":"stable-merged-cell-paragraph",
                  "author":"Text author","sourceAuthorId":"remote-text","startOffset":2,"endOffset":2,
@@ -1094,4 +1099,113 @@ fn deleted_merge_start_reopens_with_promoted_live_cell_and_nested_text_revisions
     );
     assert_eq!(archive["cellRevisions"][0][0][0]["startOffset"], 2);
     assert_eq!(archive["cellRevisions"][0][0][1]["endOffset"], 10);
+    let format = &archive["cellFormats"][0][0];
+    assert_eq!(format["author"], "Format reviewer");
+    assert_eq!(format["sourceAuthorId"], "remote-format");
+    assert_eq!(format["properties"]["before"][0]["name"], "w:keepNext");
+}
+
+#[test]
+fn fully_archived_merge_keeps_both_physical_rows_in_the_docx() {
+    let mut document = model();
+    document["blocks"][0]["metadata"]["table"]["rows"] = json!([
+        {"id":"remaining","cells":[cell("remaining-cell", "Live row")]},
+    ]);
+    document["metadata"]["documentRevisions"] = json!({
+        "version":1, "tracking":true, "changes":[], "unresolved":[], "tableRows":[
+            {"id":"archive-start","kind":"deletion","tableId":"stable-table","rowId":"old-start",
+             "beforeRowId":"remaining","header":false,"author":"Row reviewer",
+             "row":{"id":"old-start","cells":[cell("retired-merge", "Original")]},
+             "mergeRestarts":["retired-merge"]},
+            {"id":"archive-tail","kind":"deletion","tableId":"stable-table","rowId":"old-tail",
+             "beforeRowId":"remaining","header":false,"author":"Row reviewer",
+             "row":{"id":"old-tail","cells":[]},
+             "continuations":[{"ownerCellId":"retired-merge","column":0,"colSpan":1,"detached":true,
+                 "content":{"version":1,"ownerCellId":"retired-merge","rowId":"old-tail","colSpan":1,
+                    "blocks":[{"id":"retired-tail","type":"paragraph","runs":[{"text":"Tail"}]}]}}]}
+        ]
+    });
+    let bytes = export(&document);
+    let reopened = reopen(&bytes);
+    let table = tables(&reopened)[0];
+    let native = &table["details"]["nativeTableProperties"];
+    assert_eq!(native["rows"].as_array().expect("live rows").len(), 1);
+    assert_eq!(native["rows"][0]["cells"][0]["verticalMerge"], Value::Null);
+    let archived = native["deletedRows"].as_array().expect("native archive");
+    let merges = archived.iter().map(|entry| &entry["table"]["details"]["nativeTableProperties"]["rows"][0]["cells"][0]["verticalMerge"]).collect::<Vec<_>>();
+    assert_eq!(merges, vec![&json!("restart"), &json!("continue")]);
+    assert_eq!(archived[0]["cellTexts"], json!([["Original"]]));
+    assert_eq!(archived[1]["cellTexts"], json!([["Tail"]]));
+}
+
+#[test]
+fn whole_deleted_table_round_trips_native_row_marks_in_body_and_header() {
+    for story in [false, true] {
+        let mut document = model();
+        let mut archive = document["blocks"][0].clone();
+        archive["metadata"]["table"]["rows"][0]["cells"][0]["style"]["nativeContinuationContent"] = json!({
+            "1":{"version":1,"ownerCellId":"stable-merged-cell","rowId":"stable-covered","colSpan":1,
+                "blocks":[{"id":"blank-physical-row","type":"paragraph","runs":[{"id":"empty-run","text":""}]}]}
+        });
+        let mut change = json!({
+            "id":"removed-table","kind":"deletion","block":archive,"beforeBlockId":"live-body",
+            "rows":[{"rowId":"stable-first","author":"Table author","sourceAuthorId":"user-first"},
+                    {"rowId":"stable-covered","author":"Different author","sourceAuthorId":"user-last"}]
+        });
+        document["blocks"] =
+            json!([{"id":"live-body","type":"paragraph","runs":[{"text":"Surviving body"}]}]);
+        if story {
+            change["host"] = json!({"kind":"story","sectionId":"first","story":"header"});
+            change["beforeBlockId"] = json!("live-header");
+            document["sectionHeaderFooters"] = json!({"first":{"storyContent":{"header":{"blocks":[
+                {"id":"live-header","type":"paragraph","runs":[{"text":"Surviving header"}]}
+            ]}}}});
+        }
+        document["metadata"]["documentRevisions"] = json!({
+            "version":1, "tracking":true, "changes":[], "unresolved":[], "tableDeletions":[change]
+        });
+        let path = if story {
+            "word/header1.xml"
+        } else {
+            "word/document.xml"
+        };
+        let bytes = export(&document);
+        let xml = part(&bytes, path);
+        assert_eq!(
+            xml.matches("<w:del ").count(),
+            2,
+            "one native physical row marker for each row"
+        );
+        assert!(xml.contains("oouserid=\"user-first\"") && xml.contains("oouserid=\"user-last\""));
+        let parsed = reopen(&bytes);
+        let archived = if story {
+            auxiliary_tables(&parsed)
+                .remove("stable-table")
+                .expect("header table archive")
+        } else {
+            tables(&parsed)[0]
+        };
+        let info = &archived["details"]["nativeTableProperties"];
+        assert_eq!(
+            info["wholeDeletion"]
+                .as_array()
+                .expect("all original row details")
+                .len(),
+            2
+        );
+        assert_eq!(
+            info["wholeDeletion"][1]["marker"]["author"],
+            "Different author"
+        );
+        let revisions = parsed["payload"]["data"]["documentRevisions"]["revisions"]
+            .as_array()
+            .expect("native review records");
+        assert_eq!(
+            revisions
+                .iter()
+                .filter(|revision| revision["scope"] == "table_row")
+                .count(),
+            2
+        );
+    }
 }

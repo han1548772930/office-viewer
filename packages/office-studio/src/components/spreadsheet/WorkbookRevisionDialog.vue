@@ -37,9 +37,9 @@ function cellText(cell?: WorkbookRevisionCell): string {
           <strong>{{ [row.sheetName, row.rowColumn ? axisDescriptions[row.rowColumn.action] : descriptions[row.kind] ?? row.kind, row.address].filter(Boolean).join(' · ') }}</strong>
           <span class="revision-details">{{ [row.author, row.dateTime].filter(Boolean).join(' · ') }}</span>
         </Flex>
-        <Flex v-if="row.before || row.after || row.sheetRename" class="revision-values" align="center" gap="small">
-          <span>{{ row.sheetRename?.previousName ?? cellText(row.before) }}</span>
-          <ArrowRight :size="14" aria-hidden="true" /><span>{{ row.sheetRename?.currentName ?? cellText(row.after) }}</span>
+        <Flex v-if="row.before || row.after || row.sheetRename || row.cellMove" class="revision-values" align="center" gap="small">
+          <span>{{ row.cellMove ? [row.sourceSheetName, row.cellMove.sourceAddress].filter(Boolean).join(' · ') : row.sheetRename?.previousName ?? cellText(row.before) }}</span>
+          <ArrowRight :size="14" aria-hidden="true" /><span>{{ row.cellMove ? [row.sheetName, row.address].filter(Boolean).join(' · ') : row.sheetRename?.currentName ?? cellText(row.after) }}</span>
         </Flex>
         <Flex wrap="wrap" gap="small" align="center">
           <Button v-if="row.canLocate" size="small" @click="emit('locate', row)">

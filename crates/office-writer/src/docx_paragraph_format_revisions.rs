@@ -16,7 +16,7 @@ use crate::ExportError;
 pub(super) struct Revision {
     pub(super) id: String,
     kind: String,
-    block_id: String,
+    pub(super) block_id: String,
     author: String,
     source_author_id: Option<String>,
     date: Option<String>,

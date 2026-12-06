@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
+import { shallowRef } from 'vue'
 
-let server, product, menus
+let server, product, menus, inputLocks
 beforeAll(async () => {
   server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
   product = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
   menus = await server.ssrLoadModule('/packages/office-studio/src/platform/ribbon/workbench-menu-registry.ts')
+  inputLocks = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-workbench/sheet-input-command-locks.ts')
 })
 afterAll(async () => { await server?.close() })
 function runtime(t) {
@@ -65,6 +67,28 @@ test('the dispatch guard rechecks newly acquired locks after BeforeCommand and i
   })
   await assert.rejects(studio.executeCommand('locked-on-observer'), error => error.code === 'COMMAND_DISABLED')
   assert.equal(called, false); listener.dispose(); lease.dispose(); foreign.dispose()
+})
+
+test('a Sheets input session preserves each built-in reason and its workbench owner', t => {
+  const { studio } = runtime(t), unitId = studio.activeWorkbookId
+  const workbench = studio.createWorkbenchContext(unitId), sibling = studio.createWorkbenchContext(unitId)
+  const state = shallowRef({ studio: workbench, unitId, input: 'formula', composing: true })
+  const locks = inputLocks.bindSheetInputCommandLocks(() => state.value)
+  t.onTestFinished(() => { locks.dispose(); sibling.dispose(); workbench.dispose() })
+  const reasons = (id, owner = workbench) => owner.getCommandDisabledReasons(id, unitId).map(reason => reason.id)
+  const font = 'sheet.command.set-font-family', clear = 'sheet.command.clear-format', insert = 'formula-ui.operation.insert-function'
+  assert.deepEqual(reasons(font), ['sheet-formula-edit', 'sheet-input-composition'])
+  assert.deepEqual(reasons(clear), ['sheet-cell-edit'])
+  assert.deepEqual(reasons(font, sibling), [])
+  state.value = { ...state.value, composing: false }
+  assert.deepEqual(reasons(font), ['sheet-formula-edit'])
+  state.value = { ...state.value, input: 'text' }
+  assert.deepEqual(reasons(font), [])
+  assert.deepEqual(reasons(insert), ['sheet-text-edit'])
+  assert.deepEqual(reasons(clear), ['sheet-cell-edit'])
+  locks.dispose()
+  assert.deepEqual(reasons(clear), [])
+  assert.deepEqual(reasons(insert), [])
 })
 
 test('menu builders mount complete nested submenus into the real Ribbon model without editing document history', t => {

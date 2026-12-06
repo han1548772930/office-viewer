@@ -12,12 +12,14 @@ import type { SheetClipboardPermissionEvaluator } from '../sheet-workbench/sheet
 const props = defineProps<{ runtime: OfficeOleRuntime; studio: OfficeStudio }>()
 const emit = defineEmits<{ focus: [] }>()
 const ExcelWorkbench = defineAsyncComponent(() => import('../../components/ExcelWorkbench.vue'))
+const DocumentWorkbench = defineAsyncComponent(() => import('../../components/DocumentWorkbench.vue'))
 const { token } = theme.useToken(), zoom = ref(100)
 const preview = computed(() => props.runtime.previewState.value), loading = computed(() => props.runtime.previewLoading.value)
-const editing = computed(() => preview.value?.kind === 'edit-workbook' ? preview.value : undefined)
-const workbook = computed(() => editing.value?.studio.getWorkbookModel(editing.value.unitId))
+const editing = computed(() => preview.value?.kind === 'edit-workbook' || preview.value?.kind === 'edit-document' ? preview.value : undefined)
+const workbook = computed(() => editing.value?.kind === 'edit-workbook' ? editing.value.studio.getWorkbookModel(editing.value.unitId) : undefined)
+const document = computed(() => editing.value?.kind === 'edit-document' ? editing.value.studio.getDocumentModel(editing.value.unitId) : undefined)
 const workbookView = computed(() => workbook.value && toExcelWorkbookView(workbook.value))
-const editor = ref<{ save(): Promise<void> }>(), failure = ref(''), discardOpen = ref(false)
+const editor = ref<{ save(): void | Promise<void> }>(), failure = ref(''), discardOpen = ref(false)
 const saving = computed(() => props.runtime.previewSaving.value)
 const open = computed({ get: () => !!preview.value || !!loading.value, set: value => { if (!value) close() } })
 const canCopy = computed(() => {
@@ -49,15 +51,15 @@ function close(): void {
   else props.runtime.closePreview()
 }
 
-async function saveWorkbook(): Promise<void> {
+async function save(): Promise<void> {
   const current = editing.value
   if (!current || saving.value) return
   failure.value = ''
   try {
-    await props.studio.executeCommand(OFFICE_OLE_COMMANDS.saveWorkbook, current.target)
-    if (editing.value?.unitId === current.unitId) failure.value = '嵌入工作簿尚未保存。'
+    await props.studio.executeCommand(current.kind === 'edit-document' ? OFFICE_OLE_COMMANDS.saveDocument : OFFICE_OLE_COMMANDS.saveWorkbook, current.target)
+    if (editing.value?.unitId === current.unitId) failure.value = '附件尚未保存。'
   } catch (error) {
-    if (editing.value?.unitId === current.unitId) failure.value = error instanceof Error ? error.message : '嵌入工作簿保存失败。'
+    if (editing.value?.unitId === current.unitId) failure.value = error instanceof Error ? error.message : '附件保存失败。'
   }
 }
 </script>
@@ -68,18 +70,24 @@ async function saveWorkbook(): Promise<void> {
     :destroy-on-hidden="true" :focus-trigger-after-close="false" :after-close="() => emit('focus')" :styles="{ body: { padding: 0 } }">
     <div class="office-ole-preview" :style="{ background: token.colorBgContainer }" data-office-ole-preview data-office-embedding-boundary
       @keydown.stop="keydown" @copy.capture="guardCopy" @cut.capture="guardCopy">
-      <div v-if="loading" class="office-ole-loading" role="status"><Spin /><span>{{ loading.editing ? '正在打开嵌入工作簿…' : '正在读取并准备附件预览…' }}</span><Button @click="close">取消</Button></div>
-      <template v-else-if="editing && workbookView && workbook">
+      <div v-if="loading" class="office-ole-loading" role="status"><Spin /><span>{{ loading.editing ? '正在打开嵌入附件…' : '正在读取并准备附件预览…' }}</span><Button @click="close">取消</Button></div>
+      <template v-else-if="editing">
         <div class="office-ole-preview-controls office-ole-editor-actions">
           <Button size="small" type="primary" :loading="saving" :disabled="!editor" @click="editor?.save()"><template #icon><Save :size="14" /></template>保存到宿主</Button>
           <Button size="small" :disabled="saving" @click="close">关闭</Button>
         </div>
         <Alert v-if="failure" type="error" show-icon :message="failure" />
-        <ExcelWorkbench :key="editing.unitId" ref="editor" class="office-ole-workbench" :model-value="workbookView" :studio-workbook-model="workbook"
+        <ExcelWorkbench v-if="workbookView && workbook" :key="editing.unitId" ref="editor" class="office-ole-workbench" :model-value="workbookView" :studio-workbook-model="workbook"
           :studio="editing.studio" :can-undo="editing.studio.editor.canUndo" :can-redo="editing.studio.editor.canRedo" :clipboard-permission="clipboardPermission"
           @update:model-value="editing.studio.editor.replaceWorkbookFromView($event, editing.studio.regionalSettings.region.value)"
-          @save="saveWorkbook" @undo="editing.studio.undo('workbook', editing.unitId)" @redo="editing.studio.redo('workbook', editing.unitId)"
+          @save="save" @undo="editing.studio.undo('workbook', editing.unitId)" @redo="editing.studio.redo('workbook', editing.unitId)"
           @notify="failure = $event.message" />
+        <DocumentWorkbench v-else-if="document" :key="editing.unitId" ref="editor" class="office-ole-workbench"
+          :model-value="document" :file-name="document.name" :studio="editing.studio" :show-header="false"
+          :permission-user-id="editing.studio.currentUserId" :permission-admin-user-id="editing.studio.permissionAdminUserId"
+          :can-undo="editing.studio.editor.canUndo" :can-redo="editing.studio.editor.canRedo"
+          @update:model-value="editing.studio.editor.replaceDocumentFromView($event)" @save="save"
+          @undo="editing.studio.undo('document', editing.unitId)" @redo="editing.studio.redo('document', editing.unitId)" @notify="failure = $event" />
       </template>
       <template v-else-if="preview?.kind === 'office'">
         <div class="office-ole-preview-controls"><Select v-model:value="zoom" aria-label="附件预览缩放" :options="[50, 75, 100, 125, 150, 200].map(value => ({ value, label: `${value}%` }))" /></div>
@@ -90,7 +98,7 @@ async function saveWorkbook(): Promise<void> {
       <div v-else-if="preview?.kind === 'image'" class="office-ole-image-preview"><img :src="preview.url" :alt="preview.name" /></div>
     </div>
   </Modal>
-  <Modal v-model:open="discardOpen" title="放弃嵌入工作簿的修改？" ok-text="放弃修改" cancel-text="继续编辑"
+  <Modal v-model:open="discardOpen" title="放弃嵌入附件的修改？" ok-text="放弃修改" cancel-text="继续编辑"
     :mask-closable="false" @ok="runtime.closePreview()" />
 </template>
 

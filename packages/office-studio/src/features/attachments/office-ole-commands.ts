@@ -4,8 +4,8 @@ import { OFFICE_OLE_DRAWING, OfficeOleError, normalizeOfficeOleOnlineUnit, offic
   type OfficeOleFile, type OfficeOleOnlineUnit } from '../../domain/office-ole-attachment'
 import { officeOleCarrier, type OfficeOleCarrier, type OfficeOleTarget } from './office-ole-carriers'
 import { readOfficeOleResource, writeOfficeOleResource, type OfficeOleHostModel } from './office-ole-resource'
-import { officeOleUsesFile, officeOleWorkbookPart, replaceOfficeOleWorkbookPart, replaceOfficeOleWorkbookPresentation,
-  type OfficeOleWorkbookPart } from './office-ole-native'
+import { officeOleUsesFile, officeOleEditablePart, replaceOfficeOleEditablePart, replaceOfficeOlePresentation,
+  type OfficeOleEditablePart } from './office-ole-native'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForImage } from '../document/permissions/document-permissions'
 import { assertDocumentImageEditable } from '../document/commands/document-image-commands'
 import { sheetDrawingRefAffectedRanges, removeSheetDrawings } from '../sheet-drawings/sheet-drawing-host'
@@ -15,7 +15,7 @@ import { officeOleFor } from './office-ole-runtime'
 export const OFFICE_OLE_COMMANDS = Object.freeze({ rename: 'ole.command.rename', remove: 'ole.command.remove',
   setOnlineUnit: 'ole.command.set-online-unit', preview: 'ole.operation.preview', download: 'ole.operation.download',
   convert: 'ole.operation.convert-to-online', open: 'ole.operation.open-online', editWorkbook: 'ole.operation.edit-workbook',
-  saveWorkbook: 'ole.operation.save-workbook' } as const)
+  saveWorkbook: 'ole.operation.save-workbook', editDocument: 'ole.operation.edit-document', saveDocument: 'ole.operation.save-document' } as const)
 export function officeOleHost(studio: OfficeStudio, unitId: string): OfficeOleHostModel {
   const model = studio.getWorkbookModel(unitId) ?? studio.getDocumentModel(unitId)
   if (!model || studio.isDisposed) throw new OfficeOleError('OLE_HOST_CLOSED', '附件来源文档已关闭。')
@@ -61,17 +61,18 @@ function commit(studio: OfficeStudio, target: OfficeOleTarget, label: string, up
   }
   return model.kind === 'workbook' ? studio.commitWorkbook(target.unitId, label, change, false) : studio.commitDocument(target.unitId, label, change)
 }
-export function commitOfficeOleWorkbook(studio: OfficeStudio, target: OfficeOleTarget, attachmentId: string,
-  part: OfficeOleWorkbookPart, replacement: OfficeOleFile, preview?: OfficeOleFile): boolean {
-  return commit(studio, target, '保存嵌入工作簿', (model, carrier) => {
+export function commitOfficeOleEditable(studio: OfficeStudio, target: OfficeOleTarget, attachmentId: string,
+  part: OfficeOleEditablePart, replacement: OfficeOleFile, preview?: OfficeOleFile): boolean {
+  return commit(studio, target, part.kind === 'workbook' ? '保存嵌入工作簿' : '保存嵌入文档', (model, carrier) => {
     const resource = readOfficeOleResource(model), original = resource.files[attachmentId]
-    const current = original && officeOleWorkbookPart(carrier, original)
-    if (carrier.occurrence.attachmentId !== attachmentId || !current || current.path !== part.path
-      || current.rawFileId !== part.rawFileId || current.wrapped !== part.wrapped || current.relationshipId !== part.relationshipId)
-      throw new OfficeOleError('OLE_SOURCE_CHANGED', '嵌入工作簿的原生来源已更换。')
+    const current = original && officeOleEditablePart(carrier, original)
+    if (carrier.occurrence.attachmentId !== attachmentId || !current || current.kind !== part.kind || current.path !== part.path
+      || original?.mimeType !== replacement.mimeType || current.rawFileId !== part.rawFileId
+      || current.wrapped !== part.wrapped || current.relationshipId !== part.relationshipId)
+      throw new OfficeOleError('OLE_SOURCE_CHANGED', '附件的原生来源已更换。')
     resource.files[replacement.sha256] = replacement
-    replaceOfficeOleWorkbookPart(carrier, current, attachmentId, replacement.sha256)
-    const obsolete = preview ? replaceOfficeOleWorkbookPresentation(carrier, preview) : []
+    replaceOfficeOleEditablePart(carrier, current, attachmentId, replacement.sha256)
+    const obsolete = preview ? replaceOfficeOlePresentation(carrier, preview) : []
     if (preview && obsolete.length) resource.files[preview.sha256] = preview
     for (const id of [attachmentId, ...obsolete]) if (!officeOleUsesFile(model, id)) delete resource.files[id]
     writeOfficeOleResource(model, resource)
@@ -112,4 +113,6 @@ export function registerOfficeOleCommands(studio: OfficeStudio): void {
   studio.registerCommand(OFFICE_OLE_COMMANDS.open, (input: OfficeOleTarget) => officeOleFor(studio).open(input))
   studio.registerCommand(OFFICE_OLE_COMMANDS.editWorkbook, (input: OfficeOleTarget) => officeOleFor(studio).editWorkbook(input), { asynchronous: true })
   studio.registerCommand(OFFICE_OLE_COMMANDS.saveWorkbook, (input: OfficeOleTarget) => officeOleFor(studio).saveWorkbook(input), { asynchronous: true })
+  studio.registerCommand(OFFICE_OLE_COMMANDS.editDocument, (input: OfficeOleTarget) => officeOleFor(studio).editDocument(input), { asynchronous: true })
+  studio.registerCommand(OFFICE_OLE_COMMANDS.saveDocument, (input: OfficeOleTarget) => officeOleFor(studio).saveDocument(input), { asynchronous: true })
 }

@@ -1859,10 +1859,12 @@ function doubleClick(event: MouseEvent) {
       const carrier = officeOleCarriers(editingModel.value).find(item => item.kind === 'document' && item.imageId === imageHit.blockId)
       if (carrier) {
         const target = { unitId, carrierId: carrier.id }
-        if (officeOleFor(studio).capabilities(target).editWorkbook) {
-          void studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, target).catch(error => {
+        const capabilities = officeOleFor(studio).capabilities(target)
+        const command = capabilities.editDocument ? OFFICE_OLE_COMMANDS.editDocument : capabilities.editWorkbook ? OFFICE_OLE_COMMANDS.editWorkbook : undefined
+        if (command) {
+          void studio.executeCommand(command, target).catch(error => {
             if (!(error instanceof DOMException && error.name === 'AbortError'))
-              emit('notify', error instanceof Error ? error.message : '嵌入工作簿打开失败。')
+              emit('notify', error instanceof Error ? error.message : '嵌入附件打开失败。')
           })
           return
         }

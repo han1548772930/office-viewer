@@ -11,7 +11,9 @@ import { sheetValidationSourceReader } from '../features/sheet-validation/valida
 import { planWorksheetRename } from '../features/sheet-workbench/sheet-worksheet-lifecycle.ts'
 import { planWorkbookAxisStructureCommand, sheetAxisStructureAffectedRange } from '../features/sheet-workbench/sheet-axis-structure-command.ts'
 import { authorizeNativeAxisPlan, nativeCellLocked } from '../features/sheet-protection/sheet-native-capabilities.ts'
-import { assertSheetRangesEditable } from '../features/sheet-workbench/sheet-range-command.ts'
+import { assertSheetRangesEditable, sheetRangesEqual } from '../features/sheet-workbench/sheet-range-command.ts'
+import { applySheetClipboardPastePlan, captureSheetClipboard, createSheetClipboardPastePlan } from '../features/sheet-workbench/sheet-clipboard.ts'
+import { workbookRevisionMoveCanReturn } from '../features/sheet-protection/workbook-revision-move.ts'
 
 export const WORKBOOK_REVISION_COMMANDS = {
   open: 'sheet.operation.open-workbook-revisions',
@@ -35,6 +37,22 @@ export function applyWorkbookRevision(candidate: WorkbookModel, current: Workboo
       const plan = planWorksheetRename(current, entry.sheetId, entry.sheetRename.previousName, userId)
       if (!plan.changed) throw new Error('工作表名称已变化，无法恢复更名前的名称。')
       Object.assign(candidate, plan.workbook)
+      appendWorkbookRevisionDecision(candidate, entry, action, userId)
+      return
+    }
+    if (entry.moveTargets && current.id) {
+      const move = entry.moveTargets
+      const source = current.sheets.find(sheet => sheet.id === move.sourceSheetId)
+      if (!source || !workbookRevisionMoveCanReturn(source, move)) throw new Error('原区域已有其他内容，无法恢复移动前的位置。')
+      const from = { unitId: current.id, sheetId: move.destinationSheetId, range: move.destination }
+      const to = { unitId: current.id, sheetId: move.sourceSheetId, range: move.source }
+      const snapshot = captureSheetClipboard(current, from, { copyType: 'cut', userId })
+      if (!snapshot.source || !sheetRangesEqual(snapshot.source.range, from.range)) throw new Error('修订区域仅覆盖部分合并单元格。')
+      const plan = createSheetClipboardPastePlan(current, to, snapshot, 'all', { userId, region })
+      if (!plan.result.accepted || plan.result.ranges.length !== 1 || !sheetRangesEqual(plan.result.ranges[0]!, to.range)) {
+        throw new Error(plan.result.issues[0]?.message ?? '无法恢复移动前的单元格区域。')
+      }
+      applySheetClipboardPastePlan(candidate, plan)
       appendWorkbookRevisionDecision(candidate, entry, action, userId)
       return
     }

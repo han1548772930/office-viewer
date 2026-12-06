@@ -112,8 +112,8 @@ export function normalizeOfficeOleOnlineUnit(value: unknown): OfficeOleOnlineUni
   return { unitId: identity(input.unitId), type: input.type }
 }
 export function officeOleOfficeType(mimeType: string): 1 | 2 | undefined {
-  if (['application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(mimeType)) return 1
-  if (['application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'].includes(mimeType)) return 2
+  if (['application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.ms-word.document.macroenabled.12'].includes(mimeType)) return 1
+  if (['application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel.sheet.macroenabled.12'].includes(mimeType)) return 2
 }
 export function officeOleNameParts(name: string): { base: string; extension: string } {
   const basename = name.split(/[\\/]/u).at(-1) ?? name, dot = basename.lastIndexOf('.')

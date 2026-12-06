@@ -585,7 +585,14 @@ fn detached_xades_signed_properties_require_the_explicit_file_and_correct_signat
             "/_xmlsignatures/signed.xml?ContentType=application/xml",
             URI,
         )
-        .replace("signed.xml#qualification", &format!("{URI}#qualification"));
+        .replace(
+            &format!(r#"URI="{URI}#signed""#),
+            r#"xml:base="https://files.example.invalid/" URI="signed-properties.xml#signed""#,
+        )
+        .replace(
+            r#"URI="signed.xml#qualification""#,
+            r#"xml:base="https://files.example.invalid/" URI="signed-properties.xml#qualification""#,
+        );
     let mut signature = conditional_format_xml::parse(&source).expect("signature source");
     let signed_info = signature
         .children

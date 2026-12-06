@@ -314,32 +314,102 @@ mod tests {
         let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
         let guid = "{1F412CD0-D3AF-4E6F-B25B-32A25F89C24C}";
-        let headers = format!(r#"<headers xmlns="{ns}" xmlns:r="{rel}" guid="{guid}" revisionId="2"><header guid="{guid}" dateTime="2025-02-01T11:30:00Z" maxSheetId="38" userName="Author" r:id="session"><sheetIdMap><sheetId val="37"/></sheetIdMap></header></headers>"#);
-        let log = format!(r#"<revisions xmlns="{ns}"><rcc rId="1" sId="37"><oc r="C4"><v>3</v></oc><nc r="C4"><v>9</v></nc></rcc><rrc rId="2" sId="37" ref="A2:XFD2" action="deleteRow"><rcc sId="37"><oc r="A2" t="inlineStr"><is><t>old row</t></is></oc></rcc></rrc></revisions>"#);
+        let headers = format!(
+            r#"<headers xmlns="{ns}" xmlns:r="{rel}" guid="{guid}" revisionId="2"><header guid="{guid}" dateTime="2025-02-01T11:30:00Z" maxSheetId="38" userName="Author" r:id="session"><sheetIdMap><sheetId val="37"/></sheetIdMap></header></headers>"#
+        );
+        let log = format!(
+            r#"<revisions xmlns="{ns}"><rcc rId="1" sId="37"><oc r="C4"><v>3</v></oc><nc r="C4"><v>9</v></nc></rcc><rrc rId="2" sId="37" ref="A2:XFD2" action="deleteRow"><rcc sId="37"><oc r="A2" t="inlineStr"><is><t>old row</t></is></oc></rcc></rrc></revisions>"#
+        );
         let mut input = json!({
             "kind":"workbook","sheets":[{"id":"data","name":"Data","cells":{"C3":{"value":9}}}],
             "metadata":{"nativeWorkbookRevisions":{"version":1,"sheets":[{"sheetKey":"data","nativeId":37}],
                 "headers":headers,"logs":[{"relationshipId":"session","xml":log}]}}
         });
         let import = |input: &serde_json::Value| {
-            let (bytes, _) = office_writer::export_xlsx_bytes(&input.to_string()).expect("write history");
-            serde_json::to_value(crate::parse_office_bytes(&bytes, "history.xlsx").expect("reopen history"))
-                .expect("serialize revision catalog")["payload"]["data"].clone()
+            let (bytes, _) =
+                office_writer::export_xlsx_bytes(&input.to_string()).expect("write history");
+            serde_json::to_value(
+                crate::parse_office_bytes(&bytes, "history.xlsx").expect("reopen history"),
+            )
+            .expect("serialize revision catalog")["payload"]["data"]
+                .clone()
         };
         let parsed = import(&input);
         let source = &parsed["nativeWorkbookRevisions"];
-        assert_eq!(source["entries"][0]["currentAddress"], "C3", "older literal cell coordinates follow subsequent deletion");
-        assert_eq!(source["entries"][1]["rowColumn"]["removedCells"][0]["cell"]["value"], "old row", "the native deletion contains typed recovery data");
-        assert_eq!(source["entries"][1]["canReject"], true, "simple deletion has a complete inverse");
+        assert_eq!(
+            source["entries"][0]["currentAddress"], "C3",
+            "older literal cell coordinates follow subsequent deletion"
+        );
+        assert_eq!(
+            source["entries"][1]["rowColumn"]["removedCells"][0]["cell"]["value"], "old row",
+            "the native deletion contains typed recovery data"
+        );
+        assert_eq!(
+            source["entries"][1]["canReject"], true,
+            "simple deletion has a complete inverse"
+        );
 
         input["sheets"][0]["cells"] = json!({"A2":{"value":"old row"},"C4":{"value":9}});
         input["metadata"]["nativeWorkbookRevisions"]["decisions"] = json!([{ "logId":"session","revisionId":2,"action":"reject","actor":"Reviewer",
             "guid":"{1F412CD0-D3AF-4E6F-B25B-32A25F89C24D}","dateTime":"2025-02-01T13:30:00Z" }]);
         let reopened = import(&input);
         let source = &reopened["nativeWorkbookRevisions"];
-        assert_eq!(source["entries"][1]["reviewed"], "reject", "the native conflict points to the original deletion");
-        assert_eq!(source["entries"][2]["rowColumn"]["action"], "insertRow", "the inverse is another native row revision");
-        assert_eq!(source["entries"][0]["currentAddress"], "C4", "the compensating insertion restores the older address");
-        assert!(source["logs"][1]["xml"].as_str().is_some_and(|source| source.contains("<nc r=\"A2\"")), "the native compensating record writes the restored cell");
+        assert_eq!(
+            source["entries"][1]["reviewed"], "reject",
+            "the native conflict points to the original deletion"
+        );
+        assert_eq!(
+            source["entries"][2]["rowColumn"]["action"], "insertRow",
+            "the inverse is another native row revision"
+        );
+        assert_eq!(
+            source["entries"][0]["currentAddress"], "C4",
+            "the compensating insertion restores the older address"
+        );
+        assert!(
+            source["logs"][1]["xml"]
+                .as_str()
+                .is_some_and(|source| source.contains("<nc r=\"A2\"")),
+            "the native compensating record writes the restored cell"
+        );
+    }
+
+    #[test]
+    fn restoring_a_cross_sheet_move_writes_the_native_inverse_with_both_identities() {
+        let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let guid = "{1F412CD0-D3AF-4E6F-B25B-32A25F89C24C}";
+        let headers = format!(
+            r#"<headers xmlns="{ns}" xmlns:r="{rel}" guid="{guid}" revisionId="4"><header guid="{guid}" dateTime="2025-02-01T11:30:00Z" maxSheetId="75" userName="Author" r:id="session"><sheetIdMap><sheetId val="37"/><sheetId val="74"/></sheetIdMap></header></headers>"#
+        );
+        let log = format!(
+            r#"<revisions xmlns="{ns}"><rm rId="4" sheetId="74" sourceSheetId="37" source="A1:B1" destination="C3:D3"/></revisions>"#
+        );
+        let input = json!({"kind":"workbook","sheets":[{"id":"from","name":"Original","cells":{"A1":{"value":12},"B1":{"value":15}}},{"id":"to","name":"Destination","cells":{}}],
+            "metadata":{"nativeWorkbookRevisions":{"version":1,"sheets":[{"sheetKey":"from","nativeId":37},{"sheetKey":"to","nativeId":74}],
+                "headers":headers,"logs":[{"relationshipId":"session","xml":log}],
+                "decisions":[{"logId":"session","revisionId":4,"action":"reject","actor":"Reviewer",
+                    "guid":"{1F412CD0-D3AF-4E6F-B25B-32A25F89C24D}","dateTime":"2025-02-01T13:30:00Z"}]}}});
+        let (bytes, _) =
+            office_writer::export_xlsx_bytes(&input.to_string()).expect("write restored file");
+        let parsed = serde_json::to_value(
+            crate::parse_office_bytes(&bytes, "move.xlsx").expect("read workbook"),
+        )
+        .expect("serialize history");
+        let entries = &parsed["payload"]["data"]["nativeWorkbookRevisions"]["entries"];
+        assert_eq!(
+            entries[0]["reviewed"], "reject",
+            "the native conflict records the original decision"
+        );
+        assert_eq!(
+            entries[1]["nativeSheetId"], 37,
+            "the inverse returns to the original sheet"
+        );
+        assert_eq!(
+            entries[1]["cellMove"]["sourceNativeSheetId"], 74,
+            "the inverse starts on the newer sheet"
+        );
+        assert_eq!(entries[1]["cellMove"]["sourceAddress"], "C3:D3");
+        assert_eq!(entries[1]["address"], "A1:B1");
     }
 }

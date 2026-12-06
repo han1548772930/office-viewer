@@ -30,30 +30,44 @@ fn key(segment: Option<&Segment>) -> Option<&str> {
 }
 
 fn drawing_owner_length(path: &Path) -> usize {
-    let start = if key(path.first()) == Some("sheets") && matches!(path.get(1), Some(Segment::Id(_))) {
-        2
-    } else {
-        0
-    };
+    let start =
+        if key(path.first()) == Some("sheets") && matches!(path.get(1), Some(Segment::Id(_))) {
+            2
+        } else {
+            0
+        };
     match key(path.get(start)) {
         Some("shapes" | "images" | "charts" | "slicers" | "timelines")
-            if matches!(path.get(start + 1), Some(Segment::Id(_))) => start + 2,
-        Some("drawingState") if key(path.get(start + 1)) == Some("groups")
-            && matches!(path.get(start + 2), Some(Segment::Id(_))) => start + 3,
+            if matches!(path.get(start + 1), Some(Segment::Id(_))) =>
+        {
+            start + 2
+        }
+        Some("drawingState")
+            if key(path.get(start + 1)) == Some("groups")
+                && matches!(path.get(start + 2), Some(Segment::Id(_))) =>
+        {
+            start + 3
+        }
         _ => 0,
     }
 }
 
 fn opaque_sync_string(path: &Path) -> bool {
-    if path.iter().any(|part| matches!(key(Some(part)), Some("officeNativeEmbeddedSource" | "officeOleAttachment" | "officeOleAttachments"))) {
+    if path.iter().any(|part| {
+        matches!(
+            key(Some(part)),
+            Some("officeNativeEmbeddedSource" | "officeOleAttachment" | "officeOleAttachments")
+        )
+    }) {
         return true;
     }
     let owner = drawing_owner_length(path);
-    owner > 0 && match key(path.get(owner)) {
-        None | Some("name" | "description" | "text") => false,
-        Some("shapeData") if key(path.last()) == Some("text") => false,
-        Some(_) => true,
-    }
+    owner > 0
+        && match key(path.get(owner)) {
+            None | Some("name" | "description" | "text") => false,
+            Some("shapeData") if key(path.last()) == Some("text") => false,
+            Some(_) => true,
+        }
 }
 
 fn attachment_owner_length(path: &Path) -> Option<usize> {
@@ -63,8 +77,20 @@ fn attachment_owner_length(path: &Path) -> Option<usize> {
             return None;
         }
         match key(Some(part)) {
-            Some("officeNativeEmbeddedSource") if field.is_none() || matches!(key(field), Some("packageFileIds" | "legacyPackageFileIds" | "package")) => Some(index),
-            Some("officeOleAttachment") if field.is_none() || key(field) == Some("attachmentId") => Some(index),
+            Some("officeNativeEmbeddedSource")
+                if field.is_none()
+                    || matches!(
+                        key(field),
+                        Some("packageFileIds" | "legacyPackageFileIds" | "package")
+                    ) =>
+            {
+                Some(index)
+            }
+            Some("officeOleAttachment")
+                if field.is_none() || key(field) == Some("attachmentId") =>
+            {
+                Some(index)
+            }
             _ => None,
         }
     })
@@ -72,9 +98,26 @@ fn attachment_owner_length(path: &Path) -> Option<usize> {
 
 fn overlapping_drawing_edits(left: &Path, right: &Path) -> bool {
     let owner = drawing_owner_length(left);
-    let placement = |part| matches!(key(part), Some("geometry" | "placement" | "frame" | "officeShapeTransform" | "anchor" | "endAnchor" | "transform"));
-    if owner > 0 && placement(left.get(owner)) && placement(right.get(owner))
-        && owner == drawing_owner_length(right) && left[..owner] == right[..owner] {
+    let placement = |part| {
+        matches!(
+            key(part),
+            Some(
+                "geometry"
+                    | "placement"
+                    | "frame"
+                    | "officeShapeTransform"
+                    | "anchor"
+                    | "endAnchor"
+                    | "transform"
+            )
+        )
+    };
+    if owner > 0
+        && placement(left.get(owner))
+        && placement(right.get(owner))
+        && owner == drawing_owner_length(right)
+        && left[..owner] == right[..owner]
+    {
         return true;
     }
     attachment_owner_length(left).is_some_and(|length| {
@@ -527,8 +570,14 @@ pub fn rebase(
                 Vec::new()
             } else {
                 crate::text_delta::rebase(
-                    &local, &remote_text, &output_path,
-                    identity < (changeset.client_id.as_str(), changeset.transaction_id.as_str()),
+                    &local,
+                    &remote_text,
+                    &output_path,
+                    identity
+                        < (
+                            changeset.client_id.as_str(),
+                            changeset.transaction_id.as_str(),
+                        ),
                 )?
             };
             let first=incoming.iter().position(|mutation|matches!(mutation,Mutation::Text{path,..}if crate::structural_mutations::original(path,&own_moves)==text_path)).unwrap();
@@ -550,7 +599,11 @@ pub fn rebase(
             }
             let mut next = Vec::new();
             for mut mutation in incoming {
-                if let Some(changes) = document_revision_replay::merge_created_collection(&mutation, other, local_later)? {
+                if let Some(changes) = document_revision_replay::merge_created_collection(
+                    &mutation,
+                    other,
+                    local_later,
+                )? {
                     next.extend(changes);
                     continue;
                 }
@@ -594,7 +647,9 @@ pub fn rebase(
                     if mutation == *other {
                         continue;
                     }
-                    return Err(ApiError::conflict("Overlapping drawing or attachment changes require a merge."));
+                    return Err(ApiError::conflict(
+                        "Overlapping drawing or attachment changes require a merge.",
+                    ));
                 }
                 if !prefix(a, b) && !prefix(b, a) {
                     next.push(mutation);

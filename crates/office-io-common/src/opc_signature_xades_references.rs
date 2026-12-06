@@ -541,9 +541,6 @@ fn distributed_targets<'tree>(
     for reference in references {
         if !reference.children.is_empty()
             || !reference.text.trim().is_empty()
-            || reference
-                .attribute_ns(opc_signature_xml::XML_NAMESPACE, "base")
-                .is_some()
             || !matches!(
                 reference.attribute_ns("", "referencedData"),
                 None | Some("false" | "0")
@@ -555,24 +552,14 @@ fn distributed_targets<'tree>(
             .attribute_ns("", "URI")
             .ok_or_else(bad_reference)?;
         let (path, id) = distributed::bare_pointer(uri)?;
+        let path = owner.include_location(stamp, reference, path)?;
         let mut matching = None;
         for group in groups
             .iter()
             .filter(|group| std::ptr::eq(owner.object, group.object))
         {
-            if !owner.document.resolves(path, group.document) {
+            if !owner.document.resolves(&path, group.document) {
                 continue;
-            }
-            if !path.is_empty() {
-                let declared_path = group.reference_path.or_else(|| {
-                    owner
-                        .properties
-                        .attribute_ns("", "Target")
-                        .and_then(|target| target.split_once('#').map(|(path, _)| path))
-                });
-                if declared_path != Some(path) {
-                    continue;
-                }
             }
             let siblings = group.signatures.children.iter().take_while(|node| {
                 !std::ptr::eq(owner.signatures, group.signatures)
@@ -699,7 +686,7 @@ fn include_archive_v122(
     let bytes = opc_signature_timestamp::archive_digest(der, |write| {
         let mut remaining = archive.working_budget();
         for (reference, entry) in signed_references.iter().zip(&entries) {
-            let id = include_signature_fragment(entry, group, archive, true)?;
+            let id = include_signature_fragment(entry, token.property, group, archive, true)?;
             if distributed::element_id(reference) != Some(id) {
                 return Err(bad_reference());
             }
@@ -714,7 +701,7 @@ fn include_archive_v122(
             .iter()
             .zip(&entries[signed_references.len()..unsigned_start])
         {
-            let id = include_signature_fragment(entry, group, archive, false)?;
+            let id = include_signature_fragment(entry, token.property, group, archive, false)?;
             let bytes = archive.canonical_target(id, node, node_algorithm, prefixes)?;
             remaining = remaining
                 .checked_sub(bytes.len())
@@ -735,7 +722,7 @@ fn include_archive_v122(
             write(&bytes);
         }
         for (node, entry) in objects.iter().zip(&entries[unsigned_end..]) {
-            let id = include_signature_fragment(entry, group, archive, false)?;
+            let id = include_signature_fragment(entry, token.property, group, archive, false)?;
             let bytes = archive.canonical_target(id, node, node_algorithm, prefixes)?;
             remaining = remaining
                 .checked_sub(bytes.len())
@@ -752,15 +739,13 @@ fn include_archive_v122(
 
 fn include_signature_fragment<'data>(
     entry: &'data Element,
+    stamp: &Element,
     group: &PropertyGroup<'_>,
     archive: &ArchiveReferences<'_>,
     referenced_data: bool,
 ) -> Result<&'data str, String> {
     if !entry.children.is_empty()
         || !entry.text.trim().is_empty()
-        || entry
-            .attribute_ns(opc_signature_xml::XML_NAMESPACE, "base")
-            .is_some()
         || if referenced_data {
             !matches!(entry.attribute_ns("", "referencedData"), Some("true" | "1"))
         } else {
@@ -774,17 +759,14 @@ fn include_signature_fragment<'data>(
     }
     let uri = entry.attribute_ns("", "URI").ok_or_else(bad_reference)?;
     let (path, id) = distributed::bare_pointer(uri)?;
+    let path = group.include_location(Some(stamp), entry, path)?;
     let signature_document = distributed::PropertyDocument::Package(archive.signature_part());
     if group.document == signature_document {
         if !path.is_empty() {
             return Err(bad_reference());
         }
     } else {
-        let declared = group
-            .properties
-            .attribute_ns("", "Target")
-            .and_then(|target| target.split_once('#').map(|(path, _)| path));
-        if declared != Some(path) || !group.document.resolves(path, signature_document) {
+        if !group.document.resolves(&path, signature_document) {
             return Err(bad_reference());
         }
     }

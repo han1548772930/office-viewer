@@ -151,22 +151,23 @@ fn insert_cell(
 /// Rebuild the extracted topology for legacy horizontal merges and promoted
 /// continuations of deleted starts.
 pub(crate) fn restore(table: &mut DocumentBlock, native: &mut Value) -> Result<(), String> {
-    let needs_topology = native
-        .get("rows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .flat_map(|row| {
-            row.get("cells")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        })
-        .any(|cell| {
-            cell.get("horizontalMerge")
-                .is_some_and(|value| !value.is_null())
-                || cell.get("promotedFromDeletedRow").is_some()
-        });
+    let needs_topology = native.get("wholeDeletion").is_some()
+        || native
+            .get("rows")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .flat_map(|row| {
+                row.get("cells")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .any(|cell| {
+                cell.get("horizontalMerge")
+                    .is_some_and(|value| !value.is_null())
+                    || cell.get("promotedFromDeletedRow").is_some()
+            });
     if !needs_topology {
         return Ok(());
     }
@@ -262,7 +263,9 @@ pub(crate) fn restore(table: &mut DocumentBlock, native: &mut Value) -> Result<(
             }
             // Every format-required member tail was handled above. Any final
             // paragraph here is authored and must survive normalization.
-            source["syntheticTail"] = json!(false);
+            if group.members.len() > 1 {
+                source["syntheticTail"] = json!(false);
+            }
             anchor.content = anchor
                 .children
                 .iter()

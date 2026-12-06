@@ -19,6 +19,7 @@ import { paragraphRevisionBlockId, type DocumentParagraphRevision } from '../mod
 import { documentArchivedTableRowBlocks, documentTableRowRevisionBlocks, documentTableRowRevisionOwner,
   type DocumentTableRowRevision } from '../model/document-table-row-revisions'
 import { documentTableFormatRevisionOwner, type DocumentTableFormatRevision } from '../model/document-table-format-revisions'
+import { documentDeletedTableLocation, documentDeletedTableParagraphs, type DocumentDeletedTableRevision } from '../model/document-deleted-tables'
 import { documentRevisionState } from '../model/document-revisions'
 import { documentPublicSectionId } from '../model/document-public-section-id'
 
@@ -296,9 +297,36 @@ export function permissionTargetsForChangedTableRowRevisions(before: DocumentMod
     for (const target of [...(original ? permissionTargetsForTableRowRevision(before, original) : []),
       ...(retained ? permissionTargetsForTableRowRevision(after, retained) : [])]) targets.set(`${target.scope}:${target.id}`, target)
   }
+  const oldTables = new Map((documentRevisionState(before).tableDeletions ?? []).map(change => [change.id, change]))
+  const currentTables = new Map((documentRevisionState(after).tableDeletions ?? []).map(change => [change.id, change]))
+  for (const id of new Set([...oldTables.keys(), ...currentTables.keys()])) {
+    const original = oldTables.get(id), retained = currentTables.get(id)
+    if (equivalentModelData(original, retained)) continue
+    for (const target of [...(original ? permissionTargetsForDeletedTableRevision(before, original) : []),
+      ...(retained ? permissionTargetsForDeletedTableRevision(after, retained) : [])]) targets.set(`${target.scope}:${target.id}`, target)
+  }
   return [...targets.values()]
 }
 
+export function permissionTargetsForDeletedTableRevision(model: DocumentModel, change: DocumentDeletedTableRevision, row?: number): DocumentPermissionTarget[] {
+  const { blocks, at, host } = documentDeletedTableLocation(model, change)
+  const neighbour = blocks[at] ?? blocks[at - 1]
+  const targets = new Map<string, DocumentPermissionTarget>()
+  if (neighbour) for (const target of permissionTargetsForBlock(model, neighbour.id)) {
+    targets.set(`${target.scope}:${target.id}`, target)
+  }
+  const paragraphs = row === undefined ? documentDeletedTableParagraphs(change.block) : documentTableRowRevisionBlocks(change.block, row)
+  for (const { id } of [change.block, ...paragraphs]) {
+    targets.set('paragraph:' + id, { scope: 'paragraph', id })
+    if (host) {
+      const encoded = getDocumentParagraphPermissionObjectId(documentBlockHostId(host), id)
+      targets.set('paragraph:' + encoded, { scope: 'paragraph', id: encoded })
+    }
+  }
+  targets.set('entity:' + change.block.id, { scope: 'entity', id: change.block.id })
+  addHostEntityTarget(targets, host, 'table', change.block.id)
+  return [...targets.values()]
+}
 export function permissionTargetsForTableFormatRevision(model: DocumentModel, change: DocumentTableFormatRevision): DocumentPermissionTarget[] {
   const owner = documentTableFormatRevisionOwner(model, change)
   if (!owner) throw new RangeError('表格属性修订的宿主已失效。')

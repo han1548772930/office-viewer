@@ -63,7 +63,10 @@ pub struct RevisionAxisChange {
 #[derive(Debug, Deserialize, Serialize)]
 #[non_exhaustive]
 #[serde(rename_all = "camelCase")]
-pub struct RevisionAxisInterval { pub start: u32, pub end: u32 }
+pub struct RevisionAxisInterval {
+    pub start: u32,
+    pub end: u32,
+}
 
 impl RevisionAxisChange {
     pub(super) fn without_cells(&self) -> Self {
@@ -181,7 +184,7 @@ fn read_deleted_cells(
     Some(cells)
 }
 
-fn address(source: &str) -> Option<(u32, u32)> {
+pub(super) fn address(source: &str) -> Option<(u32, u32)> {
     if source.len() > 12 {
         return None;
     }
@@ -196,18 +199,41 @@ fn address(source: &str) -> Option<(u32, u32)> {
         .then_some((reference.row, reference.col))
 }
 
-pub(super) fn migrate_interval<'a>(source: &RevisionAxisChange,
-    changes: impl IntoIterator<Item = &'a RevisionAxisChange>) -> Option<RevisionAxisInterval> {
-    let limit = if source.action.is_row() { 1_048_576 } else { 16_384 };
+pub(super) fn migrate_interval<'a>(
+    source: &RevisionAxisChange,
+    changes: impl IntoIterator<Item = &'a RevisionAxisChange>,
+) -> Option<RevisionAxisInterval> {
+    let limit = if source.action.is_row() {
+        1_048_576
+    } else {
+        16_384
+    };
     let mut start = source.start;
-    let mut end = if source.action.is_insert() { source.end } else { start };
-    for change in changes.into_iter().filter(|change| change.action.is_row() == source.action.is_row()) {
-        if end < change.start { continue; }
+    let mut end = if source.action.is_insert() {
+        source.end
+    } else {
+        start
+    };
+    for change in changes
+        .into_iter()
+        .filter(|change| change.action.is_row() == source.action.is_row())
+    {
+        if end < change.start {
+            continue;
+        }
         let count = change.end - change.start + 1;
-        if change.action.is_insert() && start >= change.start { start += count; end += count; }
-        else if !change.action.is_insert() && start > change.end { start -= count; end -= count; }
-        else { return None; }
-        if end >= limit { return None; }
+        if change.action.is_insert() && start >= change.start {
+            start += count;
+            end += count;
+        } else if !change.action.is_insert() && start > change.end {
+            start -= count;
+            end -= count;
+        } else {
+            return None;
+        }
+        if end >= limit {
+            return None;
+        }
     }
     Some(RevisionAxisInterval { start, end })
 }

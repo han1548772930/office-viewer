@@ -23,8 +23,14 @@ const partFiles = new WeakMap<object, { data: string; file: OfficeOleFile }>()
 const packages = [['package', 'packageFileIds'], ['legacyPackage', 'legacyPackageFileIds']] as const
 const HASH = /^[a-f0-9]{64}$/u
 export const OFFICE_OLE_XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+export const OFFICE_OLE_DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const COMPOUND_OBJECT_MIME = 'application/vnd.openxmlformats-officedocument.oleObject'
-export interface OfficeOleWorkbookPart { path: string; rawFileId: string; relationshipId: string; wrapped: boolean }
+const editableFile = {
+  workbook: { mime: OFFICE_OLE_XLSX_MIME, replacement: 'workbookReplacement' },
+  document: { mime: OFFICE_OLE_DOCX_MIME, replacement: 'documentReplacement' },
+} as const
+export type OfficeOleEditableKind = keyof typeof editableFile
+export interface OfficeOleEditablePart { kind: OfficeOleEditableKind; path: string; rawFileId: string; relationshipId: string; wrapped: boolean }
 function record(value: unknown, message: string): Record<string, unknown> {
   const result = oleRecord(value)
   if (!result) throw new OfficeOleError('OLE_INVALID_SOURCE', message)
@@ -121,11 +127,12 @@ export function restoreOfficeOleNativeBytes(model: OfficeOleHostModel, resource:
       }
     }
     restorePublicOfficeOlePartRelationships(source, resource)
-    const replacement = oleRecord(source.workbookReplacement)
-    if (replacement) {
+    for (const { mime, replacement: field } of Object.values(editableFile)) {
+      const replacement = oleRecord(source[field])
+      if (!replacement) continue
       const id = replacement.attachmentId, file = typeof id === 'string' ? resource.files[id] : undefined
-      if (file?.mimeType !== OFFICE_OLE_XLSX_MIME || !file.dataBase64)
-        throw new OfficeOleError('OLE_MISSING_BYTES', '缺少编辑后嵌入工作簿的原始字节。')
+      if (file?.mimeType !== mime || !file.dataBase64)
+        throw new OfficeOleError('OLE_MISSING_BYTES', '缺少编辑后附件的原始字节。')
       replacement.dataBase64 = file.dataBase64
     }
   }
@@ -151,9 +158,10 @@ function resolveTarget(owner: string, target: string): string {
   return partName(parts.join('/'))
 }
 
-export function officeOleWorkbookPart(carrier: OfficeOleCarrier, file: OfficeOleFile): OfficeOleWorkbookPart | undefined {
+export function officeOleEditablePart(carrier: OfficeOleCarrier, file: OfficeOleFile): OfficeOleEditablePart | undefined {
   const source = carrier.nativeSource
-  if (file.mimeType !== OFFICE_OLE_XLSX_MIME || carrier.occurrence.status !== 'ready' || source?.version !== 1
+  const kind = file.mimeType === OFFICE_OLE_XLSX_MIME ? 'workbook' : file.mimeType === OFFICE_OLE_DOCX_MIME ? 'document' : undefined
+  if (kind === undefined || carrier.occurrence.status !== 'ready' || source?.version !== 1
     || source.anchor !== undefined || source.linkedTarget !== undefined || typeof source.objectXml !== 'string') return
   const closure = oleRecord(source.package), references = oleRecord(source.packageFileIds)
   if (!closure || !references || !Array.isArray(closure.parts)) return
@@ -167,18 +175,19 @@ export function officeOleWorkbookPart(carrier: OfficeOleCarrier, file: OfficeOle
   const path = resolveTarget(partName(closure.ownerPart), link.target), rawFileId = references[path]
   if (typeof rawFileId !== 'string' || !HASH.test(rawFileId)) return
   const entry = closure.parts.map(oleRecord).find(part => part && partName(part.partName) === path)
-  if (entry?.contentType === OFFICE_OLE_XLSX_MIME && rawFileId === file.sha256) return { path, rawFileId, relationshipId: link.id, wrapped: false }
-  const replacement = oleRecord(source.workbookReplacement)
+  if (entry?.contentType === editableFile[kind].mime && rawFileId === file.sha256) return { kind, path, rawFileId, relationshipId: link.id, wrapped: false }
+  const replacement = oleRecord(source[editableFile[kind].replacement])
   if (entry?.contentType === COMPOUND_OBJECT_MIME && rawFileId !== file.sha256
     && (!replacement || replacement.attachmentId === file.sha256 && replacement.relationshipId === link.id))
-    return { path, rawFileId, relationshipId: link.id, wrapped: true }
+    return { kind, path, rawFileId, relationshipId: link.id, wrapped: true }
 }
 
-export function replaceOfficeOleWorkbookPart(carrier: OfficeOleCarrier, part: OfficeOleWorkbookPart, beforeId: string, afterId: string): void {
+export function replaceOfficeOleEditablePart(carrier: OfficeOleCarrier, part: OfficeOleEditablePart, beforeId: string, afterId: string): void {
   const source = carrier.nativeSource!
   if (part.wrapped) {
-    source.workbookReplacement = { relationshipId: part.relationshipId, attachmentId: afterId,
-      originalSha256: oleRecord(source.workbookReplacement)?.originalSha256 ?? beforeId }
+    const field = editableFile[part.kind].replacement
+    source[field] = { relationshipId: part.relationshipId, attachmentId: afterId,
+      originalSha256: oleRecord(source[field])?.originalSha256 ?? beforeId }
   } else for (const [field, references] of packages) {
     const closure = oleRecord(source[field]), refs = oleRecord(source[references])
     if (refs?.[part.path] !== beforeId || !Array.isArray(closure?.parts)) continue
@@ -191,15 +200,13 @@ export function replaceOfficeOleWorkbookPart(carrier: OfficeOleCarrier, part: Of
   carrier.metadata[OFFICE_OLE_DRAWING] = { ...carrier.occurrence, attachmentId: afterId }
 }
 
-/** Update existing image relationships for objects displayed as content. */
-export function replaceOfficeOleWorkbookPresentation(carrier: OfficeOleCarrier, preview: OfficeOleFile): string[] {
+function* officeOlePngPresentations(carrier: OfficeOleCarrier) {
   const source = carrier.nativeSource
-  if (!source || typeof source.objectXml !== 'string') return []
+  if (!source || typeof source.objectXml !== 'string') return
   const document = parseOfficeOleXml(source.objectXml)
   const object = carrier.kind === 'sheet' ? document.documentElement
     : document.getElementsByTagNameNS('urn:schemas-microsoft-com:office:office', 'OLEObject').item(0)
-  if ((!object || object.getAttribute('DrawAspect') === 'Icon' || object.getAttribute('dvAspect') === 'DVASPECT_ICON')) return []
-  const replaced = new Set<string>()
+  if (!object || object.getAttribute('DrawAspect') === 'Icon' || object.getAttribute('dvAspect') === 'DVASPECT_ICON') return
   for (const [field, references] of packages) {
     const closure = oleRecord(source[field]), refs = oleRecord(source[references])
     if (!closure || !refs || !Array.isArray(closure.parts)) continue
@@ -211,10 +218,23 @@ export function replaceOfficeOleWorkbookPresentation(carrier: OfficeOleCarrier, 
       if (!part || part.contentType !== 'image/png') continue
       const path = partName(part.partName), id = refs[path]
       if (!imagePaths.has(path) || typeof id !== 'string') continue
-      replaced.add(id)
-      delete part.dataBase64
-      refs[path] = preview.sha256
+      yield { id, part, refs, path }
     }
+  }
+  return [...replaced]
+}
+
+export function officeOleHasPngPresentation(carrier: OfficeOleCarrier): boolean {
+  return !officeOlePngPresentations(carrier).next().done
+}
+
+/** Update existing image relationships for objects displayed as content. */
+export function replaceOfficeOlePresentation(carrier: OfficeOleCarrier, preview: OfficeOleFile): string[] {
+  const replaced = new Set<string>()
+  for (const { id, part, refs, path } of officeOlePngPresentations(carrier)) {
+    replaced.add(id)
+    delete part.dataBase64
+    refs[path] = preview.sha256
   }
   return [...replaced]
 }
@@ -284,8 +304,10 @@ export function publicOfficeOleObjects(model: OfficeOleHostModel, resource: Offi
     const parts = publicPartFiles(source, resource)
     const rawFileId = relation && !relation.external ? parts[resolveTarget(hostPart, relation.target)] ?? null : null
     const nativeSource = cloneModel(source)
-    const replacement = oleRecord(nativeSource.workbookReplacement)
-    if (replacement) delete replacement.dataBase64
+    for (const { replacement: field } of Object.values(editableFile)) {
+      const replacement = oleRecord(nativeSource[field])
+      if (replacement) delete replacement.dataBase64
+    }
     for (const [field] of packages) {
       const value = oleRecord(nativeSource[field])
       if (Array.isArray(value?.parts)) for (const part of value.parts) delete record(part, '附件 OPC part 无效。').dataBase64

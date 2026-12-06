@@ -23,9 +23,11 @@ import { mapDocumentRevisionBlockBoundary, type DocumentRevisionBlockBoundaryEdi
 import { documentNoteRevisionArchivedBlock, documentNoteRevisionArchiveOwners } from './document-note-revision-archives'
 import { replayDocumentRevisionBoundaryJournal } from './document-revision-journal'
 import { captureTrackedDocumentParagraphRemovals } from './document-tracked-paragraph-removals'
-import { documentTableRowRevisionOwner, supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow, validateDocumentArchivedTableText,
+import { documentTableRowRevisionOwner, supportsDocumentTableRowInsertionRevision, validateDocumentArchivedTableRow, validateDocumentArchivedTableRevisions,
   type DocumentTableRowRevision } from './document-table-row-revisions'
 import { reconcileTrackedDocumentTableRows, type DocumentTableRowEdit } from './document-tracked-table-rows'
+import { captureTrackedDocumentDeletedTables, documentDeletedTableLocation, documentDeletedTableRowMarkId, validateDocumentDeletedTableRevision,
+  type DocumentDeletedTableRevision } from './document-deleted-tables'
 import { documentTableFormatKey, reconcileTrackedDocumentTableFormats, validateDocumentTableFormatRevision, type DocumentTableFormatRevision } from './document-table-format-revisions'
 import { documentParagraphFormat, supportsDocumentParagraphFormatRevision, reconcileDocumentParagraphFormats, validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 
@@ -67,6 +69,7 @@ export interface DocumentRevisionState {
   paragraphs?: DocumentParagraphRevision[]
   paragraphFormats?: DocumentParagraphFormatRevision[]
   tableRows?: DocumentTableRowRevision[]
+  tableDeletions?: DocumentDeletedTableRevision[]
   tableFormats?: DocumentTableFormatRevision[]
   notes?: DocumentNoteInsertionRevision[]
   noteDeletions?: DocumentNoteDeletionRevision[]
@@ -127,6 +130,7 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
     || state.bodyMarkers !== undefined && !Array.isArray(state.bodyMarkers)
     || state.paragraphFormats !== undefined && !Array.isArray(state.paragraphFormats)
     || state.tableRows !== undefined && !Array.isArray(state.tableRows)
+    || state.tableDeletions !== undefined && !Array.isArray(state.tableDeletions)
     || state.tableFormats !== undefined && !Array.isArray(state.tableFormats)
     || state.noteDeletions !== undefined && !Array.isArray(state.noteDeletions) || state.noteMoves !== undefined && !Array.isArray(state.noteMoves)) {
     throw new TypeError('文档修订状态无效。')
@@ -164,12 +168,28 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
     if (tableFormats.has(owner) || otherIds.has(change.id) || formatIds.has(change.id)) throw new TypeError('表格属性修订身份或宿主重复。')
     tableFormats.add(owner); otherIds.add(change.id)
   }
+  const deletedTables = new Set<string>()
+  for (const change of state.tableDeletions ?? []) {
+    validateDocumentDeletedTableRevision(change)
+    if (otherIds.has(change.id) || formatIds.has(change.id) || deletedTables.has(change.block.id)
+      || state.tableRows?.some(row => row.tableId === change.block.id) || state.tableFormats?.some(format => format.tableId === change.block.id)) {
+      throw new RangeError('整表修订与当前表格行或其他修订的身份冲突。')
+    }
+    deletedTables.add(change.block.id); otherIds.add(change.id)
+    const nested = [...change.rows.map(row => documentDeletedTableRowMarkId(change, row)), ...(change.changes ?? []).map(item => item.id),
+      ...(change.paragraphFormats ?? []).map(item => item.id)]
+    for (const id of nested) {
+      if (otherIds.has(id) || formatIds.has(id)) throw new RangeError('整表归档的行或内容修订身份已被使用。')
+      otherIds.add(id)
+    }
+  }
   return state
 }
 
 function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState): void {
   const hasChildren = (change: DocumentParagraphRevision | DocumentTableRowRevision) => change.kind === 'deletion' && change.children !== undefined
-  if (!state.paragraphs?.some(hasChildren) && !state.tableRows?.some(hasChildren)) return
+  if (!state.paragraphs?.some(hasChildren) && !state.tableRows?.some(change => hasChildren(change)
+    || change.kind === 'deletion' && change.paragraphFormats !== undefined)) return
   const ids = new Set([state.changes, state.paragraphs, state.paragraphFormats, state.tableRows, state.tableFormats, state.notes, state.noteDeletions,
     state.noteMoves, state.bodyMarkers, state.unresolved].flatMap(items => items?.map(change => change.id) ?? []))
   const liveOwners = new Set(state.changes.map(change => change.blockId))
@@ -181,16 +201,20 @@ function validateDocumentParagraphRevisionArchives(state: DocumentRevisionState)
       ids.add(child.id)
     }
   }
-  for (const row of state.tableRows ?? []) if (row.kind === 'deletion') validateDocumentArchivedTableText(row, ids, liveOwners)
+  const liveFormats = new Set(state.paragraphFormats?.map(change => change.blockId))
+  for (const row of state.tableRows ?? []) if (row.kind === 'deletion') validateDocumentArchivedTableRevisions(row, ids, liveOwners, liveFormats)
 }
 
 export function documentPendingRevisionCount(state: DocumentRevisionState): number {
-  const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'tableRows' | 'tableFormats' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
+  const ownCount = (value: Pick<DocumentRevisionState, 'changes' | 'paragraphs' | 'paragraphFormats' | 'tableRows' | 'tableDeletions' | 'tableFormats' | 'notes' | 'noteDeletions' | 'noteMoves' | 'bodyMarkers'>) =>
     value.changes.length + (value.paragraphs?.length ?? 0) + (value.notes?.length ?? 0) + (value.noteDeletions?.length ?? 0)
       + (value.noteMoves?.length ?? 0) + (value.bodyMarkers?.length ?? 0) + (value.paragraphFormats?.length ?? 0)
       + (value.paragraphs?.reduce((count, change) => count + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
-      + (value.tableRows?.reduce((count, change) => count + 1 + (change.kind === 'deletion' ? change.children?.length ?? 0 : 0), 0) ?? 0)
+      + (value.tableRows?.reduce((count, change) => count + 1 + (change.kind === 'deletion'
+        ? (change.children?.length ?? 0) + (change.paragraphFormats?.length ?? 0) : 0), 0) ?? 0)
       + (value.tableFormats?.length ?? 0)
+      + (value.tableDeletions?.reduce((count, change) => count + change.rows.length + (change.changes?.length ?? 0)
+        + (change.paragraphFormats?.length ?? 0), 0) ?? 0)
   return ownCount(state) + documentNoteRevisionArchiveOwners(state.noteDeletions ?? [])
     .reduce((count, owner) => count + ownCount(owner.deletion.archive.revisions), 0)
 }
@@ -201,6 +225,12 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
     .reduce((count, owner) => count + owner.deletion.archive.revisions.unresolved.length, 0)
   if (documentPendingRevisionCount(state) + unresolved > changeLimit) throw new RangeError('文档修订数量超出预算。')
   let units = 0
+  for (const change of state.tableDeletions ?? []) {
+    validateDocumentDeletedTableRevision(change)
+    documentDeletedTableLocation(model, change)
+    units += JSON.stringify(change).length
+    if (units > removedTextLimit) throw new RangeError('归档整表超出修订预算。')
+  }
   for (const change of state.paragraphFormats ?? []) {
     validateDocumentParagraphFormatRevision(change)
     units += JSON.stringify(change.before).length
@@ -224,6 +254,7 @@ export function setDocumentRevisionState(model: DocumentModel, state: DocumentRe
   for (const change of state.tableRows ?? []) if (change.kind === 'deletion') {
     units += JSON.stringify(change.row).length + (change.rowStyle ? JSON.stringify(change.rowStyle).length : 0)
       + (change.continuations ? JSON.stringify(change.continuations).length : 0)
+      + (change.paragraphFormats ? JSON.stringify(change.paragraphFormats).length : 0)
     for (const child of change.children ?? []) if (child.kind === 'deletion') for (const run of child.runs) units += run.text.length
     if (units > removedTextLimit) throw new RangeError('归档表格行超出修订预算。')
   }
@@ -688,6 +719,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (!equivalentModelData(oldState.paragraphs ?? [], state.paragraphs ?? [])) throw new Error('整段修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.paragraphFormats ?? [], state.paragraphFormats ?? [])) throw new Error('段落格式修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.tableRows ?? [], state.tableRows ?? [])) throw new Error('表格行修订必须通过正式审阅事务修改。')
+  if (!equivalentModelData(oldState.tableDeletions ?? [], state.tableDeletions ?? [])) throw new Error('整表修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.tableFormats ?? [], state.tableFormats ?? [])) throw new Error('表格属性修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.notes ?? [], state.notes ?? [])) throw new Error('注释实体修订必须通过正式审阅事务修改。')
   if (!equivalentModelData(oldState.noteDeletions ?? [], state.noteDeletions ?? [])) throw new Error('注释删除修订必须通过正式审阅事务修改。')
@@ -695,7 +727,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   if (!equivalentModelData(oldState.bodyMarkers ?? [], state.bodyMarkers ?? [])) throw new Error('正文标记修订必须通过正式审阅事务修改。')
   const tracking = reviewOnly || (actor.trackingOverride ?? oldState.tracking)
   if (!tracking && !oldState.changes.length && !oldState.notes?.length && !oldState.noteDeletions?.length && !oldState.noteMoves?.length
-    && !oldState.paragraphs?.length && !oldState.paragraphFormats?.length && !oldState.tableRows?.length && !oldState.tableFormats?.length && !oldState.bodyMarkers?.length) return
+    && !oldState.paragraphs?.length && !oldState.paragraphFormats?.length && !oldState.tableRows?.length && !oldState.tableDeletions?.length
+    && !oldState.tableFormats?.length && !oldState.bodyMarkers?.length) return
   const deletedNotes = captureDocumentNoteDeletions(before, after, oldState, tracking, actor)
   const notes = reconcileDocumentNoteInsertions(before, after, oldState.notes ?? [], tracking, actor)
   const movedInsertion = noteMovement && oldState.notes?.find(change => change.noteKind === noteMovement.noteKind && change.noteId === noteMovement.noteId)
@@ -719,6 +752,8 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const date = actor.date ?? new Date().toISOString()
   const tableFormats = reconcileTrackedDocumentTableFormats(before, after, oldState.tableFormats ?? [], tableFormatEdits, tracking && !reviewOnly, actor, date)
   const tableRows = tracking && !reviewOnly ? reconcileTrackedDocumentTableRows(before, after, oldState, tableRowEdits, actor, date) : oldState.tableRows ?? []
+  const tableDeletions = captureTrackedDocumentDeletedTables(before, after, oldState,
+    tracking && !reviewOnly ? tableRowEdits : [], actor, date)
   for (const change of tableRows) {
     const owner = documentTableRowRevisionOwner(after, change)
     if (!owner) throw new Error('请先处理表格行修订，再移除对应行。')
@@ -730,6 +765,7 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
   const paragraphs = removals?.paragraphs ?? oldState.paragraphs ?? []
   const boundaryEdits = removals?.boundaryEdits ?? recordedBoundaries
   const archivedRowChanges = new Set(tableRows.flatMap(change => change.kind === 'deletion' ? change.children?.map(child => child.id) ?? [] : []))
+  for (const change of tableDeletions) for (const child of change.changes ?? []) archivedRowChanges.add(child.id)
   const liveChanges = removals?.archived.size || archivedRowChanges.size
     ? oldState.changes.filter(change => !removals?.archived.has(change.blockId) && !archivedRowChanges.has(change.id)) : oldState.changes
   assertPendingParagraphRevisionsSurviveEdit(before, after, paragraphs, tracking ? (source, destination, parent) => {
@@ -1027,9 +1063,14 @@ export function reconcileDocumentRevisionsAfterEdit(before: DocumentModel, after
     }
     assertProtectedDocumentContent(protectionBase, after, runPairs, htmlInvalidated, markerPairs, formatPairs)
   }
-  const paragraphFormats = reconcileDocumentParagraphFormats(before, after, oldState.paragraphFormats ?? [], tracking, actor)
+  const archivedRowFormats = new Set(tableRows.flatMap(change => change.kind === 'deletion'
+    ? change.paragraphFormats?.map(format => format.id) ?? [] : []))
+  for (const change of tableDeletions) for (const format of change.paragraphFormats ?? []) archivedRowFormats.add(format.id)
+  const paragraphFormats = reconcileDocumentParagraphFormats(before, after,
+    oldState.paragraphFormats?.filter(change => !archivedRowFormats.has(change.id)) ?? [], tracking, actor)
   setDocumentRevisionState(after, { ...state, changes, paragraphs: paragraphs.length ? [...paragraphs] : undefined, paragraphFormats: paragraphFormats.length ? paragraphFormats : undefined,
     tableRows: tableRows.length ? tableRows : undefined,
+    tableDeletions: tableDeletions.length ? tableDeletions : undefined,
     tableFormats: tableFormats.length ? tableFormats : undefined,
     unresolved: oldState.unresolved, notes: notes.length ? notes : undefined,
     noteDeletions: noteDeletions.length ? noteDeletions : undefined, noteMoves: noteMoves.length ? noteMoves : undefined,

@@ -123,6 +123,9 @@ fn run_properties(run: &Value,base: &Value,resources: &mut Vec<Resource>)->Resul
     if let Some(v)=property("fontSize").and_then(Value::as_f64){out.push_str(&format!(" sz=\"{}\"",(v*75.0).round() as i64));}
     for(key,target,on,off)in[("underline","u","sng","none"),("strike","strike","sngStrike","noStrike")]{if let Some(v)=property(key).and_then(Value::as_bool){out.push_str(&format!(" {target}=\"{}\"",if v{on}else{off}));}}
     out.push('>');
+    if let Some(outline) = property("stroke") {
+        out.push_str(&stroke(Some(outline), None, resources)?);
+    }
     if let Some(value)=property("fill"){out.push_str(&fill(value,resources)?);}else if let Some(value)=property("color").and_then(Value::as_str){out.push_str(&format!("<a:solidFill>{}</a:solidFill>",color(value,1.0)?));}
     if let Some(font)=property("fontFamily").and_then(Value::as_str){for tag in ["latin","ea","cs"]{out.push_str(&format!("<a:{tag} typeface=\"{}\"/>",escape(font)));}}
     if let Some(target)=run.get("hyperlink").and_then(Value::as_str){let id=resource(resources,Resource{id:String::new(),kind:"hyperlink".into(),target:Some(target.into()),mime_type:None,data_base64:None});out.push_str(&format!("<a:hlinkClick r:id=\"{id}\"/>"));}
@@ -135,7 +138,18 @@ pub fn text(value: Option<&Value>,resources: &mut Vec<Resource>,unmapped: &mut V
     let overflow=match string(value,"overflow","overflow"){"clip"=>"clip","ellipsis"=>"ellipsis",_=>"overflow"};
     let mut out=format!("<xdr:txBody><a:bodyPr vert=\"{direction}\" anchor=\"{anchor}\" wrap=\"{}\" vertOverflow=\"{overflow}\"",if flag(value,"wrap",true){"square"}else{"none"});
     for(key,target)in[("left","lIns"),("right","rIns"),("top","tIns"),("bottom","bIns")]{out.push_str(&format!(" {target}=\"{}\"",emu(number(&value["padding"],key,if key=="left"||key=="right"{9.6}else{4.8})?)?));}
-    out.push('>');match string(value,"autoFit","none"){"shrink"=>out.push_str(&format!("<a:normAutofit fontScale=\"{}\" lnSpcReduction=\"{}\"/>",(number(value,"fontScale",1.0)?*100000.0).round() as i64,(number(value,"lineSpaceReduction",0.0)?*100000.0).round() as i64)),"resize"=>out.push_str("<a:spAutoFit/>"),_=>out.push_str("<a:noAutofit/>")};out.push_str("</a:bodyPr><a:lstStyle/>");
+    out.push('>');
+    if let Some(warp)=value.get("warp") {out.push_str(&super::text_warp::write(warp)?);}
+    match string(value, "autoFit", "none") {
+        "shrink" => out.push_str(&format!(
+            "<a:normAutofit fontScale=\"{:.0}\" lnSpcReduction=\"{:.0}\"/>",
+            number(value, "fontScale", 100_000.0)?,
+            number(value, "lineSpaceReduction", 0.0)?,
+        )),
+        "resize" => out.push_str("<a:spAutoFit/>"),
+        _ => out.push_str("<a:noAutofit/>"),
+    }
+    out.push_str("</a:bodyPr><a:lstStyle/>");
     let align=match string(value,"align","left"){"center"=>"ctr","right"=>"r","justify"=>"just","distributed"=>"dist",_=>"l"};
     let fallback=json!([{"text":string(value,"text","")}]);let runs=value.get("runs").and_then(Value::as_array).unwrap_or(fallback.as_array().unwrap());
     out.push_str(&format!("<a:p><a:pPr algn=\"{align}\"/>"));

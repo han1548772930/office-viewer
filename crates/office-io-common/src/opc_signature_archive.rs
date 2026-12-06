@@ -3,6 +3,7 @@
 //! ETSI TS 101 903 v1.4.2 section 8.2.1 and RFC 3161 define the archive imprint
 //! and its transport. ONLYOFFICE XMLSec signs the original OPC package signature.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -21,6 +22,7 @@ use crate::opc_signature_xades::{self, XADES, XADES_141, XADES_NAMESPACES};
 use crate::opc_signature_xades_references::{self, ArchiveToken};
 use crate::opc_signature_xml::{C14N, SIGNATURE_XML_LIMIT};
 
+use super::uri::XmlBaseIndex;
 use super::{ArchiveReferences, ExternalReferences, XMLDSIG_NAMESPACE};
 #[path = "opc_signature_archive_evidence.rs"]
 mod evidence;
@@ -83,6 +85,7 @@ impl ArchiveTimestampPreparation {
             signatures, path, ..
         } = target;
         let ids = super::id_nodes(&root)?;
+        let bases = XmlBaseIndex::read(&root, maximum)?;
         let signature_value = super::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?;
         let archive = ArchiveReferences {
             parts,
@@ -91,7 +94,9 @@ impl ArchiveTimestampPreparation {
             maximum,
             signature_part,
             document: (&root, source),
+            bases: &bases,
             external,
+            external_work: &Cell::new(maximum.saturating_mul(8)),
             distributed: None,
         };
         let distributed = DistributedProperties::read(&root, Some(&archive));
@@ -132,10 +137,19 @@ impl ArchiveTimestampPreparation {
         let mut includes = String::new();
         let mut archive_id = None;
         if groups.iter().any(|group| group.reference_path.is_some()) {
+            let archive_has_base = group.context.base_uri.is_some();
             archive_id = (1..=ids.len().saturating_add(1))
                 .map(|index| format!("office-archive-timestamp-{index}"))
                 .find(|id| !ids.contains_key(id));
             for group in &groups {
+                let uri_path = match group.document {
+                    distributed::PropertyDocument::Package(part)
+                        if part != signature_part && archive_has_base =>
+                    {
+                        std::borrow::Cow::Owned(opc_signature_parts::encode_part_uri(part)?)
+                    }
+                    _ => std::borrow::Cow::Borrowed(group.reference_path.unwrap_or("")),
+                };
                 for existing in &group.signatures.children {
                     if property.children.len() >= 1024 {
                         return Err(
@@ -144,7 +158,7 @@ impl ArchiveTimestampPreparation {
                         );
                     }
                     let id = distributed::element_id(existing).ok_or("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: distributed archive renewal needs identifiers on every covered property")?;
-                    let uri = format!("{}#{id}", group.reference_path.unwrap_or(""));
+                    let uri = format!("{uri_path}#{id}");
                     distributed::bare_pointer(&uri)?;
                     let mut include = Element::new(XADES, "Include");
                     include.set_attr("URI", &uri);

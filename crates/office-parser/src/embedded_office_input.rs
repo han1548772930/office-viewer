@@ -15,25 +15,31 @@ fn invalid(message: &str) -> String {
     format!("OFFICE_NATIVE_EMBED_INVALID: {message}")
 }
 
-fn opc_format(bytes: &[u8]) -> Result<&'static str, String> {
+fn opc_format(bytes: &[u8]) -> Result<(&'static str, &'static str), String> {
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|error| invalid(&error.to_string()))?;
     let names = PackageNames::read(&mut archive)?;
     let main = document_custom_xml::main_part(&mut archive, &names)?;
     let types = ContentTypes::read(&mut archive, &names)?;
     let kind = types.for_part(&main)?;
-    if kind == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
-        || kind == "application/vnd.ms-word.document.macroEnabled.main+xml"
-    {
-        Ok("docx")
-    } else if kind == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
-        || kind == "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
-    {
-        Ok("xlsx")
-    } else {
-        Err(invalid(
+    match kind.as_str() {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml" => Ok((
+            "docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )),
+        "application/vnd.ms-word.document.macroEnabled.main+xml" => {
+            Ok(("docx", "application/vnd.ms-word.document.macroenabled.12"))
+        }
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" => Ok((
+            "xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )),
+        "application/vnd.ms-excel.sheet.macroEnabled.main+xml" => {
+            Ok(("xlsx", "application/vnd.ms-excel.sheet.macroenabled.12"))
+        }
+        _ => Err(invalid(
             "the declared main OPC part is not a supported Office child",
-        ))
+        )),
     }
 }
 
@@ -118,14 +124,13 @@ fn attachment_container(
             return attachment_container(payload.bytes, &payload.name, mime, depth + 1);
         }
     }
-    let office_format = if bytes.starts_with(b"PK\x03\x04") {
+    let office = if bytes.starts_with(b"PK\x03\x04") {
         opc_format(bytes).ok()
     } else {
         None
     };
-    let mime = match office_format {
-        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    let mime = match office {
+        Some((_, mime)) => mime,
         _ if bytes.starts_with(b"%PDF-") => "application/pdf",
         _ if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
         _ if bytes.starts_with(&[0xff, 0xd8, 0xff]) => "image/jpeg",
@@ -140,16 +145,20 @@ fn attachment_container(
         .unwrap_or("attachment.bin")
         .to_owned();
     if name.ends_with(".bin") {
-        if let Some(extension) = office_format {
+        if let Some((extension, mime)) = office {
             name.truncate(name.len() - 3);
-            name.push_str(extension);
+            name.push_str(match mime {
+                "application/vnd.ms-word.document.macroenabled.12" => "docm",
+                "application/vnd.ms-excel.sheet.macroenabled.12" => "xlsm",
+                _ => extension,
+            });
         }
     }
     Ok(AttachmentInput {
         bytes: bytes.to_vec(),
         name,
         mime_type: mime.into(),
-        office_format,
+        office_format: office.map(|(format, _)| format),
     })
 }
 

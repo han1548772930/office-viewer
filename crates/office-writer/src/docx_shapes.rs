@@ -267,8 +267,37 @@ fn word_text(body: &Element) -> String {
                     xml::escape(id)
                 ));
             }
-            out.push_str("<w:r><w:rPr>");
+            out.push_str("<w:r>");
             if let Some(props) = shapes::native::child(run, "rPr") {
+                let mut effects = props
+                    .children
+                    .iter()
+                    .find_map(contract::text_paint::word_fill);
+                let solid = shapes::native::child(props, "solidFill")
+                    .and_then(|fill| shapes::native::child(fill, "srgbClr"));
+                if solid.is_some_and(|color| {
+                    color.children.iter().all(|node| {
+                        shapes::native::main(node, "alpha")
+                            && node.attribute_ns("", "val") == Some("100000")
+                    })
+                }) {
+                    effects = None;
+                }
+                let outline =
+                    shapes::native::child(props, "ln").and_then(contract::text_paint::word_outline);
+                if effects.is_some() || outline.is_some() {
+                    out.push_str("<w:rPr xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" mc:Ignorable=\"w14\">");
+                } else {
+                    out.push_str("<w:rPr>");
+                }
+                if let Some(font) = shapes::native::child(props, "latin")
+                    .and_then(|n| n.attribute_ns("", "typeface"))
+                {
+                    let font = xml::escape(font);
+                    out.push_str(&format!(
+                        "<w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\" w:eastAsia=\"{font}\"/>"
+                    ));
+                }
                 for key in ["b", "i"] {
                     if let Some(value) = props.attribute_ns("", key) {
                         out.push_str(&format!(
@@ -281,19 +310,12 @@ fn word_text(body: &Element) -> String {
                         ));
                     }
                 }
-                for (key, tag, on, off) in
-                    [("u", "u", "single", "none"), ("strike", "strike", "1", "0")]
-                {
-                    if let Some(value) = props.attribute_ns("", key) {
-                        out.push_str(&format!(
-                            "<w:{tag} w:val=\"{}\"/>",
-                            if value == "none" || value == "noStrike" {
-                                off
-                            } else {
-                                on
-                            }
-                        ));
-                    }
+                if let Some(value) = props.attribute_ns("", "strike") {
+                    let flag = u8::from(value != "noStrike");
+                    out.push_str(&format!("<w:strike w:val=\"{flag}\"/>"));
+                }
+                if let Some(rgb) = solid.and_then(|node| node.attribute_ns("", "val")) {
+                    out.push_str(&format!("<w:color w:val=\"{}\"/>", xml::escape(rgb)));
                 }
                 if let Some(size) = props
                     .attribute_ns("", "sz")
@@ -304,25 +326,18 @@ fn word_text(body: &Element) -> String {
                         (size / 50.0).round() as i64
                     ));
                 }
-                if let Some(font) = shapes::native::child(props, "latin")
-                    .and_then(|n| n.attribute_ns("", "typeface"))
-                {
-                    out.push_str(&format!(
-                        "<w:rFonts w:ascii=\"{}\" w:hAnsi=\"{}\" w:eastAsia=\"{}\"/>",
-                        xml::escape(font),
-                        xml::escape(font),
-                        xml::escape(font)
-                    ));
+                if let Some(value) = props.attribute_ns("", "u") {
+                    let underlining = if value == "none" { "none" } else { "single" };
+                    out.push_str(&format!("<w:u w:val=\"{underlining}\"/>"));
                 }
-                if let Some(fill) = shapes::native::child(props, "solidFill") {
-                    if let Some(rgb) = shapes::native::child(fill, "srgbClr")
-                        .and_then(|n| n.attribute_ns("", "val"))
-                    {
-                        out.push_str(&format!("<w:color w:val=\"{}\"/>", xml::escape(rgb)));
-                    }
+                if let Some(outline) = outline {
+                    out.push_str(&outline.render());
                 }
+                if let Some(effects) = effects {
+                    out.push_str(&effects.render());
+                }
+                out.push_str("</w:rPr>");
             }
-            out.push_str("</w:rPr>");
             if let Some(text) = shapes::native::child(run, "t") {
                 for (index, line) in text.text.split('\n').enumerate() {
                     if index > 0 {
@@ -439,6 +454,11 @@ fn to_word_object(node: &Element, nested: bool) -> Result<String, ExportError> {
         let mut props = props.clone();
         props.namespace = contract::WPS_NS.into();
         props.qualified_name = "wps:bodyPr".into();
+        if shapes::native::child(&props, "prstTxWarp")
+            .is_some_and(|warp| warp.attribute_ns("", "prst") != Some("textNoShape"))
+        {
+            props.set_attr("fromWordArt", "1");
+        }
         out.push_str(&props.render());
     } else {
         out.push_str("<wps:bodyPr/>");
@@ -546,8 +566,14 @@ fn replay(
         .get("baseline")
         .ok_or_else(|| invalid("missing current native shape baseline"))?;
     if (source.get("inkMl").and_then(Value::as_bool) == Some(true)
-        || baseline.get("shapeData").and_then(|data| data.get("pathStrokes")).is_some()
-        || author.get("shapeData").and_then(|data| data.get("pathStrokes")).is_some())
+        || baseline
+            .get("shapeData")
+            .and_then(|data| data.get("pathStrokes"))
+            .is_some()
+        || author
+            .get("shapeData")
+            .and_then(|data| data.get("pathStrokes"))
+            .is_some())
         && baseline != &contract::semantic(author)
     {
         return Ok(None);
@@ -782,8 +808,12 @@ pub(super) fn run(
         return Ok(Some(format!("<w:r>{drawing}</w:r>")));
     }
     let mut native = shapes::path_strokes::write(
-        &shape, native_id, &context.shapes.ids, &mut context.shapes.next_id,
-    ).map_err(ExportError::invalid)?;
+        &shape,
+        native_id,
+        &context.shapes.ids,
+        &mut context.shapes.next_id,
+    )
+    .map_err(ExportError::invalid)?;
     if shape
         .placement
         .as_ref()

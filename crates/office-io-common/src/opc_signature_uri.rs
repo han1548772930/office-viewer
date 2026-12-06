@@ -24,13 +24,20 @@ impl<'text> Uri<'text> {
         {
             return Err("SIGNATURE_INVALID_XML: invalid or oversized URI reference".into());
         }
-        let reference = value.split_once('#').map_or(value, |(reference, _)| reference);
-        let (value, query) = reference.split_once('?').map_or((reference, None), |(value, query)| (value, Some(query)));
-        let scheme = value.split_once(':').filter(|(prefix, _)| !prefix.contains('/'));
+        let reference = value
+            .split_once('#')
+            .map_or(value, |(reference, _)| reference);
+        let (value, query) = reference
+            .split_once('?')
+            .map_or((reference, None), |(value, query)| (value, Some(query)));
+        let scheme = value
+            .split_once(':')
+            .filter(|(prefix, _)| !prefix.contains('/'));
         let (scheme, path) = if let Some((scheme, remainder)) = scheme {
             let mut bytes = scheme.bytes();
             if !bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
-                || !bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+                || !bytes
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
             {
                 return Err("SIGNATURE_INVALID_XML: invalid URI scheme".into());
             }
@@ -45,7 +52,12 @@ impl<'text> Uri<'text> {
             }
             None => (None, path),
         };
-        Ok(Self { scheme, authority, path, query })
+        Ok(Self {
+            scheme,
+            authority,
+            path,
+            query,
+        })
     }
 }
 
@@ -56,13 +68,20 @@ pub(crate) fn resolve(parent: Option<&str>, value: &str) -> Result<String, Strin
     let base = Uri::parse(parent.unwrap_or(""))?;
     let inherits_origin = reference.scheme.is_none() && reference.authority.is_none();
     let scheme = reference.scheme.or(base.scheme);
-    let authority = if inherits_origin { base.authority } else { reference.authority };
+    let authority = if inherits_origin {
+        base.authority
+    } else {
+        reference.authority
+    };
     let (path, query) = if inherits_origin && reference.path.is_empty() {
         (Cow::Borrowed(base.path), reference.query.or(base.query))
     } else if !inherits_origin || reference.path.starts_with('/') {
         (Cow::Borrowed(reference.path), reference.query)
     } else {
-        let directory = base.path.rsplit_once('/').map_or("", |(directory, _)| directory);
+        let directory = base
+            .path
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory);
         let merged = if !base.path.contains('/') && base.authority.is_none() {
             reference.path.to_owned()
         } else {
@@ -134,11 +153,20 @@ pub(super) struct XmlBaseIndex {
 impl XmlBaseIndex {
     pub(super) fn read(root: &Element, maximum: usize) -> Result<Self, String> {
         let mut index = Self::default();
-        index.visit(root, None, &mut maximum.min(crate::opc_signature_xml::SIGNATURE_XML_LIMIT))?;
+        index.visit(
+            root,
+            None,
+            &mut maximum.min(crate::opc_signature_xml::SIGNATURE_XML_LIMIT),
+        )?;
         Ok(index)
     }
 
-    fn visit(&mut self, node: &Element, parent: Option<usize>, remaining: &mut usize) -> Result<(), String> {
+    fn visit(
+        &mut self,
+        node: &Element,
+        parent: Option<usize>,
+        remaining: &mut usize,
+    ) -> Result<(), String> {
         let base = if let Some(value) = node.attribute_ns(XML_NAMESPACE, "base") {
             let resolved = resolve(parent.map(|parent| self.values[parent].as_str()), value)?;
             debit(remaining, resolved.len().saturating_add(24))?;
@@ -160,7 +188,11 @@ impl XmlBaseIndex {
         Ok(())
     }
 
-    pub(super) fn resolve<'uri>(&self, owner: &Element, uri: &'uri str) -> Result<Cow<'uri, str>, String> {
+    pub(super) fn resolve<'uri>(
+        &self,
+        owner: &Element,
+        uri: &'uri str,
+    ) -> Result<Cow<'uri, str>, String> {
         if let Some(index) = self.owners.get(&std::ptr::from_ref(owner)) {
             return resolve(Some(&self.values[*index]), uri).map(Cow::Owned);
         }
@@ -169,7 +201,8 @@ impl XmlBaseIndex {
 }
 
 fn debit(remaining: &mut usize, bytes: usize) -> Result<(), String> {
-    *remaining = remaining.checked_sub(bytes)
+    *remaining = remaining
+        .checked_sub(bytes)
         .ok_or("SIGNATURE_MEMORY_LIMIT: XML base index exceeds its budget")?;
     Ok(())
 }

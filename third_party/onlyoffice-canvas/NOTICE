@@ -39,6 +39,9 @@ commands, per-path painting, relative coordinates and arc directions.
 core/MsBinaryFile/Common/Vml/PPTShape/PptFormula.cpp and Common.h: geometry
 guide operators, adjustment references and fixed-point angles.
 core/OOXML/DocxFormat/Logic/Vml.cpp: VML shape, template and attribute reading.
+core/OOXML/Common/SimpleTypes_Vml.h and core/OdfFile/Writer/Converter/VmlShapeTypes2Oox.h:
+legacy type codes and shape presets. ASCOfficeDrawingConverter.cpp in
+core/OOXML/PPTXFormat/DrawingConverter: WordArt text source, CSS and warp mapping.
 (c) Copyright Ascensio System SIA 2010-2023. See the accompanying AGPL-3.0
 license and the original sources for the section 7 terms and legal notices.
 The Rust port uses this project's bounded XML and shape contracts. Guides

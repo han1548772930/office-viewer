@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use zip::ZipArchive;
 
 use crate::document_format_sidecar::{Element, parse_xml, read_xml};
+use crate::document_paragraph_source::ParagraphFormatSources;
 
 #[path = "document_table_deleted_rows.rs"]
 mod deleted_rows;
@@ -150,6 +151,8 @@ fn native_properties(
     xml: &str,
     source: Option<(&str, &TableNode)>,
     styles: Option<&duke_pages::parse::ParsedStyleSheet>,
+    format_sources: Option<&ParagraphFormatSources>,
+    field_ids: &HashMap<String, String>,
 ) -> Result<Value, String> {
     let table = parse_xml(xml)?;
     let native = chart_xml::parse(xml)?;
@@ -159,7 +162,7 @@ fn native_properties(
     let namespaces = scope(&table, &BTreeMap::new());
     let mut rows = Vec::new();
     let mut archived = Vec::new();
-    let mut archives = deleted_rows::Index::new(source);
+    let mut archives = deleted_rows::Index::new(source, styles.zip(format_sources), field_ids);
     let extracted =
         crate::document_native_xml::content_children(&table, &native, "tr", &namespaces);
     for (source_index, (row, native_row, row_scope)) in extracted.into_iter().enumerate() {
@@ -333,6 +336,58 @@ fn native_properties(
         }
     }
     Ok(output)
+}
+
+fn promote_whole_deleted_table(
+    block: &mut DocumentBlock,
+    native: &mut Value,
+    row_count: usize,
+) -> Result<bool, String> {
+    let Some(archives) = native
+        .get_mut("deletedRows")
+        .and_then(Value::as_array_mut)
+        .filter(|rows| row_count > 0 && rows.len() == row_count)
+    else {
+        return Ok(false);
+    };
+    let mut rows = Vec::with_capacity(row_count);
+    let mut marks = Vec::with_capacity(row_count);
+    let mut row_styles = Vec::with_capacity(row_count);
+    let mut columns = 0;
+    for (index, mut archive) in std::mem::take(archives).into_iter().enumerate() {
+        if archive["sourceIndex"].as_u64() != Some(index as u64) || archive["beforeIndex"] != 0 {
+            return Err("A fully deleted table has inconsistent native row positions".into());
+        }
+        let mut row: DocumentBlock =
+            serde_json::from_value(archive["table"].take()).map_err(|error| {
+                format!("A fully deleted table row could not be projected: {error}")
+            })?;
+        let row_details = row.details.to_json_value();
+        columns = columns.max(row_details["columnCount"].as_u64().unwrap_or_default());
+        row_styles.push(row_details["rowStyles"][0].clone());
+        rows.push(row_details["nativeTableProperties"]["rows"][0].clone());
+        for cell in &mut row.children {
+            details(cell).insert("rowIndex".into(), json!(index));
+            if cell.r#type == BlockType::TableHead {
+                for cell in &mut cell.children {
+                    details(cell).insert("rowIndex".into(), json!(index));
+                }
+            }
+        }
+        block.children.extend(row.children);
+        marks.push(archive);
+    }
+    let properties = &mut *native;
+    if let Some(object) = properties.as_object_mut() {
+        object.remove("deletedRows");
+    }
+    properties["rows"] = Value::Array(rows);
+    properties["wholeDeletion"] = Value::Array(marks);
+    let table = details(block);
+    table.insert("rowCount".into(), json!(row_count));
+    table.insert("columnCount".into(), json!(columns));
+    table.insert("rowStyles".into(), Value::Array(row_styles));
+    Ok(true)
 }
 
 fn promote_deleted_merge_starts(rows: &mut [Value], archived: &[Value]) {
@@ -553,8 +608,17 @@ pub(crate) fn restore(
         .collect::<HashMap<_, _>>();
     let mut entries = HashMap::new();
     let mut part_scopes = HashMap::new();
+    let mut format_sources = None;
+    let mut field_ids = HashMap::new();
     if let Some(archive) = archive.as_mut() {
         entries = read_entries(archive)?;
+        if styles.is_some() && tables.values().any(|table| table.review_rows.is_some()) {
+            format_sources = Some(ParagraphFormatSources::read(archive)?);
+        }
+        if tables.values().any(|table| table.review_rows.as_ref().is_some_and(|rows| rows.iter()
+            .any(|row| row.source_xml.contains("fldChar") || row.source_xml.contains("fldSimple")))) {
+            field_ids = crate::document_text_fields::read_identities(archive)?;
+        }
         for address in tables.keys() {
             if !part_scopes.contains_key(&address.part) {
                 part_scopes.insert(
@@ -633,6 +697,8 @@ pub(crate) fn restore(
         used_sources: &mut HashSet<SourceAddress>,
         warnings: &mut Vec<String>,
         styles: Option<&duke_pages::parse::ParsedStyleSheet>,
+        format_sources: Option<&ParagraphFormatSources>,
+        field_ids: &HashMap<String, String>,
     ) -> Result<(), String> {
         for block in blocks {
             let note_id = block.note_id.or(note_id);
@@ -660,17 +726,26 @@ pub(crate) fn restore(
                         complete_namespace(xml, scopes.get(&address.part).unwrap_or(namespaces))?;
                     let identity = native_identity(&xml)?;
                     let mut properties =
-                        native_properties(&xml, Some((&block.id, source)), styles)?;
+                        native_properties(&xml, Some((&block.id, source)), styles, format_sources, field_ids)?;
+                    let archived_table = source.rows.is_empty();
+                    if archived_table {
+                        let archives = source.review_rows.as_ref().map_or(0, Vec::len);
+                        if !promote_whole_deleted_table(block, &mut properties, archives)? {
+                            warnings.push("A completely deleted native table contains unsupported review content; the original source was retained.".into());
+                            continue;
+                        }
+                    }
                     crate::document_table_merges::restore(block, &mut properties)?;
                     details(block).insert("nativeTableProperties".into(), properties);
+                    let row_count = details(block).get("rowCount").and_then(Value::as_u64);
                     if let Some(entry) = identity.key.as_ref().and_then(|key| entries.get(key)) {
                         if !used.insert(entry.key.clone()) {
                             warnings.push("A copied table has a duplicate source key; it keeps native identities rather than reusing the original table ID".into());
                         } else {
                             let topology_matches = identity.topology_signature
                                 == entry.topology_signature
-                                && entry.data["rows"].as_array().map(Vec::len)
-                                    == Some(source.rows.len());
+                                && entry.data["rows"].as_array().map(|rows| rows.len() as u64)
+                                    == row_count;
                             let native_matches = topology_matches
                                 && identity.native_signature == entry.native_signature;
                             // A proven authored table may be resized in Word by
@@ -712,6 +787,9 @@ pub(crate) fn restore(
                             }
                         }
                     }
+                    // Nested archived tables have already been projected from
+                    // the row source and do not exist in the active Duke tree.
+                    if archived_table { continue; }
                 }
             }
             visit(
@@ -725,6 +803,8 @@ pub(crate) fn restore(
                 used_sources,
                 warnings,
                 styles,
+                format_sources,
+                field_ids,
             )?;
         }
         Ok(())
@@ -740,7 +820,16 @@ pub(crate) fn restore(
         &mut used_sources,
         &mut warnings,
         styles,
+        format_sources.as_ref(),
+        &field_ids,
     )?;
+    fn retain_supported_tables(blocks: &mut Vec<DocumentBlock>) {
+        blocks.retain_mut(|block| {
+            retain_supported_tables(&mut block.children);
+            block.r#type != BlockType::Table || block.details.to_json_value()["rowCount"] != 0
+        });
+    }
+    retain_supported_tables(&mut document.blocks);
     if used_sources.len() != tables.len() {
         warnings.push(
             "Some native story tables were not extracted; their source model remains retained"
@@ -775,7 +864,7 @@ mod tests {
         let xml = format!(
             "<w:tbl xmlns:w=\"{WORD_NAMESPACE}\" xmlns:x=\"urn:future\" xmlns:ov=\"{TABLE_SOURCE_NAMESPACE}\"><x:tblPr><x:shd x:fill=\"bad\"/></x:tblPr><w:tblPr><w:shd x:fill=\"bad\" w:fill=\"112233\"/></w:tblPr><x:tr><x:tc/></x:tr><w:tr><x:trPr><x:gridBefore x:val=\"99\"/></x:trPr><w:trPr><w:gridBefore x:val=\"99\" w:val=\"1\"/></w:trPr><x:tc/><w:tc><x:tcPr/><w:tcPr><w:gridSpan x:val=\"99\" w:val=\"2\"/></w:tcPr><w:p x:tableEnd=\"1\"/></w:tc></w:tr></w:tbl>"
         );
-        let properties = native_properties(&xml, None, None).unwrap();
+        let properties = native_properties(&xml, None, None, None, &HashMap::new()).unwrap();
         assert_eq!(properties["backgroundColor"], "112233");
         let rows = properties["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);

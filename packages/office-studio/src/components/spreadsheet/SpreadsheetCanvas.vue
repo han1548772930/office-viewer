@@ -147,7 +147,7 @@ interface SparklineCanvasProps {
 }
 
 type FreehandCanvasProps = { freehandTool?: FreehandTool; freehandStyles?: Record<FreehandStyle['tool'], FreehandStyle> }
-type OleCanvasProps = { canEditOleWorkbook?: (shapeId: string) => boolean }
+type OleCanvasProps = { oleEditorLabel?: (shapeId: string) => string | undefined; canEditOleWorkbook?: (shapeId: string) => boolean }
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'viewport-headers', headers: { width: number; height: number }): void
@@ -196,6 +196,7 @@ const forwardEvent = defineEmits<{
   (event: 'select-drawing', ref?: SheetDrawingRef, additive?: boolean, preserve?: boolean): void
   (event: 'open-embedding', shapeId: string): void
   (event: 'open-ole-workbook', shapeId: string): void
+  (event: 'open-ole-attachment', shapeId: string): void
   (event: 'drawing-command', commandId: string, input: SheetDrawingCommandInput): void
   (event: 'zoom', percent: number): void
   (event: 'viewport-origin', origin: { x: number; y: number }): void
@@ -1009,11 +1010,16 @@ function shapeAction(id: string, extra: Record<string, unknown> = {}): void {
   if (props.readOnly || !shapeId || props.imageInteractionBlocked || composing.value || !canEditWorksheetProtection(props.sheet, props.currentUserId ?? '')) return
   emit('context-command', id, { sheetId: props.sheet.id, shapeId, expectedRevision: props.workbookRevision, ...extra })
 }
+const oleEditorLabel = (shapeId: string) => props.oleEditorLabel?.(shapeId) ?? (props.canEditOleWorkbook?.(shapeId) ? '编辑嵌入工作簿' : undefined)
+const selectedOleEditorLabel = computed(() => drawingMenuShape.value ? oleEditorLabel(drawingMenuShape.value.id) : undefined)
+function openOleEditor(shapeId: string): void {
+  if (props.oleEditorLabel) emit('open-ole-attachment', shapeId)
+  else emit('open-ole-workbook', shapeId)
+}
 const drawingContextMenu = computed(() => ({ selectable: false, items: [
   ...(drawingMenuShape.value && readOfficeEmbeddedSheetDrawing(drawingMenuShape.value.metadata)
     ? [{ key: 'shape:open-embedding', label: '打开嵌入文档' }] : []),
-  ...(drawingMenuShape.value && props.canEditOleWorkbook?.(drawingMenuShape.value.id)
-    ? [{ key: 'shape:open-ole-workbook', label: '编辑嵌入工作簿' }] : []),
+  ...(selectedOleEditorLabel.value ? [{ key: 'shape:open-ole-attachment', label: selectedOleEditorLabel.value }] : []),
   ...(drawingMenuShape.value ? [{ key: 'shape:format', label: '设置形状格式', disabled: !drawingCanvas.editable.value },
     ...(!drawingMenuShape.value.shapeData?.connector && !drawingMenuShape.value.shapeData?.formulaBinding ? [{ key: 'shape:text', label: '编辑文字', disabled: !drawingCanvas.editable.value }] : []),
     { key: 'shape:flipH', label: '水平翻转', disabled: !drawingCanvas.editable.value }, { key: 'shape:flipV', label: '垂直翻转', disabled: !drawingCanvas.editable.value }] : []),
@@ -1027,7 +1033,7 @@ const drawingContextMenu = computed(() => ({ selectable: false, items: [
 function chooseDrawingMenu(key: string): void {
   closeDrawingContextMenu()
   if (key === 'shape:open-embedding' && drawingMenuShape.value) emit('open-embedding', drawingMenuShape.value.id)
-  else if (key === 'shape:open-ole-workbook' && drawingMenuShape.value) emit('open-ole-workbook', drawingMenuShape.value.id)
+  else if (key === 'shape:open-ole-attachment' && drawingMenuShape.value) openOleEditor(drawingMenuShape.value.id)
   else if (key === 'shape:format') shapeAction(SHEET_SHAPE_COMMANDS.format)
   else if (key === 'shape:text') shapeAction(SHEET_SHAPE_COMMANDS.editText)
   else if (key === 'shape:flipH') shapeAction(SHEET_SHAPE_COMMANDS.flip, { flipH: true })
@@ -2365,10 +2371,10 @@ function onDoubleClick(event: MouseEvent) {
     emit('open-embedding', possibleEmbed.id)
     return
   }
-  if (possibleEmbed?.kind === 'shape' && props.canEditOleWorkbook?.(possibleEmbed.id)) {
+  if (possibleEmbed?.kind === 'shape' && oleEditorLabel(possibleEmbed.id)) {
     event.preventDefault()
     event.stopPropagation()
-    emit('open-ole-workbook', possibleEmbed.id)
+    openOleEditor(possibleEmbed.id)
     return
   }
   if (drawingCanvas.enterGroup(p)) { event.preventDefault(); event.stopPropagation(); return }

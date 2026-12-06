@@ -173,7 +173,8 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
   const bitmapEffects: HTMLCanvasElement[] = [], preparedPictures = new Map(options.preparedPictures)
   let complete = false
   try {
-    const fills = [data.fill, data.stroke?.fill, ...data.pathStrokes?.map(pathStroke => pathStroke.fill) ?? [], data.text?.fill, ...data.text?.runs?.map(run => run.fill) ?? [], ...options.paintFills ?? [],
+    const fills = [data.fill, data.stroke?.fill, ...data.pathStrokes?.map(pathStroke => pathStroke.fill) ?? [],
+      data.text?.fill, data.text?.stroke?.fill, ...data.text?.runs?.flatMap(run => [run.fill, run.stroke?.fill]) ?? [], ...options.paintFills ?? [],
       ...drawingMLEffectFills(data.effects?.graph), ...data.effects?.list?.flatMap(effect => drawingMLEffectFills(effect)) ?? [],
       ...drawingMLEffectFills(data.text?.effects?.graph)]
     for (const fill of fills) if (fill?.picture?.effects) {
@@ -241,13 +242,15 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
     }
     if (data.text?.text) {
       const frame = data.text.geometry
+      const textOptions = { ...options, prepared: textLayout, configureStroke: (target: CanvasRenderingContext2D, stroke: SheetShapeStroke, width: number, height: number) =>
+        configureSheetShapeStroke(target, stroke, width, height, options) }
       context.save(); if (frame) context.transform(frame.matrix.a, frame.matrix.b, frame.matrix.c, frame.matrix.d, frame.matrix.e, frame.matrix.f)
       yield* drawSheetShapeTextSteps(context, data.text, textRect, (target, text, w, h) => text.fill ? sheetShapeFillStyle(target, text.fill, w, h, options) : text.color ?? '#000000',
-        { ...options, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes, prepared: textLayout })
+        { ...textOptions, maxWorkingBytes: (options.maxWorkingBytes ?? 64 * 1024 * 1024) - bytes })
       context.restore()
       const children = effectSources.children?.getContext('2d')
       if (children) { children.save(); if (frame) children.transform(frame.matrix.a, frame.matrix.b, frame.matrix.c, frame.matrix.d, frame.matrix.e, frame.matrix.f)
-        yield* drawSheetShapeTextSteps(children, data.text, textRect, (target, text, w, h) => text.fill ? sheetShapeFillStyle(target, text.fill, w, h, options) : text.color ?? '#000000', { ...options, prepared: textLayout })
+        yield* drawSheetShapeTextSteps(children, data.text, textRect, (target, text, w, h) => text.fill ? sheetShapeFillStyle(target, text.fill, w, h, options) : text.color ?? '#000000', textOptions)
         children.restore() }
     }
     if (options.paintContent || options.paintContentSteps) {

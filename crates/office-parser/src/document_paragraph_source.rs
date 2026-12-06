@@ -6,7 +6,8 @@ use std::{
     io::Cursor,
 };
 
-use duke_pages::{BlockDetails, DocModel, DocumentBlock, StructuredDocument};
+use duke_pages::parse::ParsedStyleSheet;
+use duke_pages::{BlockDetails, DocModel, DocumentBlock, StructuredDocument, TableNode};
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
@@ -74,6 +75,62 @@ fn property(
     value
 }
 
+#[derive(Default)]
+pub(crate) struct ParagraphFormatSources {
+    headings: heading_source::Styles,
+    tabs: tab_source::Styles,
+    borders: paragraph_borders::Styles,
+    wrap: crate::document_format_sidecar::ParagraphWordWrap,
+}
+
+impl ParagraphFormatSources {
+    pub(crate) fn read(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Self, String> {
+        Ok(Self {
+            headings: heading_source::Styles::read(archive)?,
+            tabs: tab_source::Styles::read(archive)?,
+            borders: paragraph_borders::Styles::read(archive)?,
+            wrap: crate::document_format_sidecar::read_word_wrap(archive)?,
+        })
+    }
+
+    pub(crate) fn revision(
+        &self,
+        root: &Element,
+        xml: &str,
+        namespaces: &BTreeMap<String, String>,
+        styles: &ParsedStyleSheet,
+    ) -> Result<Option<Value>, String> {
+        paragraph_format_revision_source::read(
+            root,
+            xml,
+            namespaces,
+            styles,
+            &self.headings,
+            &self.tabs,
+            &self.borders,
+            &self.wrap,
+        )
+    }
+}
+
+pub(crate) fn table_has_no_paragraph_cascade(table: &TableNode, styles: &ParsedStyleSheet) -> bool {
+    let style = table
+        .style
+        .as_ref()
+        .and_then(|table| table.source_style_id.as_ref())
+        .or(styles.default_table_style_id.as_ref());
+    style.is_none_or(|id| {
+        !styles.table_paragraph_spacing_by_style_id.contains_key(id)
+            && styles.table_style_by_id.get(id).is_none_or(|style| {
+                style.conditions.values().all(|condition| {
+                    condition.paragraph_align.is_none()
+                        && condition.paragraph_snap_to_grid.is_none()
+                        && condition.paragraph_text_alignment.is_none()
+                })
+            })
+    })
+}
+
 pub(crate) fn restore(
     document: &mut StructuredDocument,
     source: &DocModel,
@@ -81,30 +138,23 @@ pub(crate) fn restore(
     spacing_styles: Option<&duke_pages::parse::ParsedStyleSheet>,
 ) -> Result<Vec<String>, String> {
     let canonical = canonical_scope(source)?;
-    let heading_styles = archive
+    let ParagraphFormatSources {
+        headings: heading_styles,
+        tabs: tab_styles,
+        borders: border_styles,
+        wrap: wrap_styles,
+    } = archive
         .as_mut()
-        .map(|archive| heading_source::Styles::read(archive))
+        .map(|archive| ParagraphFormatSources::read(archive))
         .transpose()?
         .unwrap_or_default();
-    let tab_styles = archive
-        .as_mut()
-        .map(|archive| tab_source::Styles::read(archive))
-        .transpose()?
-        .unwrap_or_default();
-    let border_styles = archive
-        .as_mut()
-        .map(|archive| paragraph_borders::Styles::read(archive))
-        .transpose()?
-        .unwrap_or_default();
-    let wrap_styles = archive
-        .as_mut()
-        .map(|archive| crate::document_format_sidecar::read_word_wrap(archive))
-        .transpose()?
-        .unwrap_or_default();
-    let sources = stories(source)
-        .iter()
-        .flat_map(|story| collect(story).paragraphs)
-        .collect::<HashMap<_, _>>();
+    let mut sources = HashMap::new();
+    let mut tables = HashMap::new();
+    for story in &stories(source) {
+        let nodes = collect(story);
+        sources.extend(nodes.paragraphs);
+        tables.extend(nodes.tables);
+    }
     let mut scopes = HashMap::<String, BTreeMap<String, String>>::new();
     for address in sources.keys() {
         if scopes.contains_key(&address.part) {
@@ -134,6 +184,7 @@ pub(crate) fn restore(
         blocks: &mut [DocumentBlock],
         inherited_note: Option<i64>,
         sources: &HashMap<SourceAddress, &duke_pages::ParagraphNode>,
+        tables: &HashMap<SourceAddress, &TableNode>,
         scopes: &HashMap<String, BTreeMap<String, String>>,
         heading_styles: &heading_source::Styles,
         tab_styles: &tab_source::Styles,
@@ -179,10 +230,25 @@ pub(crate) fn restore(
                                 }
                                 details["sourceFormat"] =
                                     property(properties, "pPr", xml, style_id, &namespaces);
-                                // A table-style paragraph needs its actual conditional table cascade.
-                                // Keep those revisions unresolved until that prior cascade is available.
-                                if !address.node_id.contains("/cell/") {
-                                    if let Some(styles) = spacing_styles {
+                                if properties
+                                    .and_then(|props| props.child("pPrChange"))
+                                    .is_some()
+                                    && let Some(styles) = spacing_styles
+                                {
+                                    let plain_table = address
+                                        .node_id
+                                        .rsplit_once("/row/")
+                                        .filter(|(_, cell)| cell.contains("/cell/"))
+                                        .is_some_and(|(table, _)| {
+                                            let owner = SourceAddress {
+                                                node_id: table.into(),
+                                                ..address.clone()
+                                            };
+                                            tables.get(&owner).is_some_and(|table| {
+                                                table_has_no_paragraph_cascade(table, styles)
+                                            })
+                                        });
+                                    if !address.node_id.contains("/cell/") || plain_table {
                                         match paragraph_format_revision_source::read(&root, xml, &namespaces, styles, heading_styles, tab_styles, border_styles, wrap_styles) {
                                             Ok(Some(value)) => details["officeParagraphFormatRevision"] = value,
                                             Ok(None) => {},
@@ -265,6 +331,7 @@ pub(crate) fn restore(
                 &mut block.children,
                 note_id,
                 sources,
+                tables,
                 scopes,
                 heading_styles,
                 tab_styles,
@@ -280,6 +347,7 @@ pub(crate) fn restore(
         &mut document.blocks,
         None,
         &sources,
+        &tables,
         &scopes,
         &heading_styles,
         &tab_styles,

@@ -116,3 +116,32 @@ test('rejection refuses to remove later content or change a protected range', ()
   assert.equal(entry.canAccept, true)
   assert.equal(entry.canReject, false)
 })
+
+test('a cross-sheet move uses original source permissions and carries references back in one review', () => {
+  const workbook = createBlankWorkbook(), original = workbook.sheets[0]
+  workbook.id ??= 'move-book'
+  original.name = 'Source'
+  const destination = { ...cloneModel(original), id: 'destination', name: 'Destination' }
+  destination.cells['2:2'] = createCell(2, 2, 12)
+  destination.cells['2:3'] = createCell(2, 3, 15)
+  original.cells['8:1'] = { ...createCell(8, 1, null), formula: '=Destination!C3' }
+  workbook.sheets.push(destination)
+  workbook.metadata = { nativeWorkbookRevisions: { version: 1, sheets: [{ sheetKey: original.id, nativeId: 4 }, { sheetKey: destination.id, nativeId: 5 }], entries: [
+    { logId: 'latest', revisionId: 2, kind: 'rm', nativeSheetId: 5, address: 'C3:D3', author: 'Other', dateTime: '', canReject: true,
+      cellMove: { locationsCurrent: true, sourceNativeSheetId: 4, sourceAddress: 'A1:B1', source: { startRow: 0, endRow: 0, startCol: 0, endCol: 1 },
+        destination: { startRow: 2, endRow: 2, startCol: 2, endCol: 3 } } },
+  ] } }
+  const read = { canView: () => true, canEdit: () => true }
+  assert.deepEqual(workbookReviewRows(workbook, { ...read, canView: sheet => sheet.id !== original.id }), [])
+  const [move] = workbookReviewRows(workbook, read)
+  assert.equal(move.canReject, true)
+  const candidate = cloneModel(workbook)
+  applyWorkbookRevision(candidate, workbook, move, 'reject', 'Reviewer', 'zh-CN')
+  assert.equal(candidate.sheets[0].cells['0:0'].value, 12)
+  assert.equal(candidate.sheets[0].cells['0:1'].value, 15)
+  assert.match(candidate.sheets[0].cells['8:1'].formula, /^=(?:'?Source'?!|)A1$/)
+  assert.equal(candidate.sheets[1].cells['2:2']?.value ?? null, null)
+  assert.equal(workbookReviewRows(candidate, read)[0].reviewed, 'reject')
+  original.cells['0:0'] = createCell(0, 0, 'later edit')
+  assert.equal(workbookReviewRows(workbook, read)[0].canReject, false)
+})

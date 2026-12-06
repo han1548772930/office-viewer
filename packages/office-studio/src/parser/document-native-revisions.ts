@@ -19,7 +19,7 @@ import type { DocumentBodyMarkerRevision } from '../features/document/model/docu
 import { documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers, validateDocumentNoteBodyMarkerSource } from '../features/document/model/document-note-body-marker'
 import { applyImportedDeletedNotes, importedDeletedNoteReference } from './document-native-note-deletions'
 import { nativeDocumentNoteMoveGroup, pairImportedDocumentNoteMoves, type ImportedNoteMoveSide } from './document-native-note-movements'
-import { importedDocumentTableRows } from './document-native-table-row-revisions'
+import { importedDocumentTableRows, importedWholeDocumentTables } from './document-native-table-row-revisions'
 import { importedDocumentTableFormats } from './document-native-table-formats'
 
 function record(value: unknown): Record<string, unknown> {
@@ -35,11 +35,14 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   if (input === undefined) return
   const source = record(input)
   if (source.version !== 1 || typeof source.tracking !== 'boolean' || !Array.isArray(source.revisions)) throw new TypeError('原生文档修订数据无效。')
+  const wholeTables = importedWholeDocumentTables(model, source.revisions, normalizeRun, normalizeBlock)
+  const wholeTableMarkers = new Set(wholeTables.flatMap(item => item.native))
   const structural = applyImportedDocumentParagraphRevisions(model, source.revisions, normalizeRun)
   const tableRows = importedDocumentTableRows(model, source.revisions, normalizeRun, normalizeBlock)
   const tableFormats = importedDocumentTableFormats(model, source.revisions)
   const state: DocumentRevisionState = { version: 1, tracking: source.tracking, changes: [], unresolved: [],
-    ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}) }
+    ...(structural.paragraphs.length ? { paragraphs: structural.paragraphs } : {}),
+    ...(wholeTables.length ? { tableDeletions: wholeTables.map(item => item.change) } : {}) }
   const targets = documentRevisionTargets(model), pending = new Map<string, Array<{ revision: DocumentTrackedRevision; native: unknown }>>()
   const noteReferences = new Map(documentNoteReferenceRecords(model).map(reference => [reference.run.id, reference]))
   const pendingNotes: Array<{ revision: DocumentNoteInsertionRevision; native: unknown }> = []
@@ -84,7 +87,7 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       if (!structural.promoted.has(native)) unresolved(id, revision, native)
       continue
     }
-    if (tableRows.has(native) || tableFormats.has(native)) continue
+    if (tableRows.has(native) || tableFormats.has(native) || wholeTableMarkers.has(native)) continue
     const refs = rows(revision.sourceRefs), ref = record(refs[0]), ownerId = string(ref.nodeId) ?? ''
     const owners = sourceOwners.get(sourceKey(ref))
     const target = owners?.length ? owners.length === 1 ? targets.get(owners[0]!) : undefined : hasSource.has(ownerId) ? undefined : targets.get(ownerId)
@@ -254,13 +257,19 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
     proofs.push(proof); storyProofs.set(key, proofs)
   }
-  for (const [native, { change, host, ownerRefs, sourceRow, cellTexts, cellRevisions }] of tableRows) {
+  for (const { change, proofs: source } of wholeTables) if (change.host) {
+    const key = documentBlockHostId(change.host), proofs = storyProofs.get(key) ?? []
+    proofs.push(...source); storyProofs.set(key, proofs)
+  }
+  for (const [native, { change, host, ownerRefs, sourceRow, cellTexts, cellRevisions, cellFormats, structureXml }] of tableRows) {
     if (seen.has(change.id)) { unresolved(change.id, record(native), native); continue }
     seen.add(change.id)
     ;(state.tableRows ??= []).push(change)
     if (host?.kind === 'story') {
       const key = documentBlockHostId(host), proofs = storyProofs.get(key) ?? []
       proofs.push({ blockId: change.tableId, ownerRefs, sourceRow, ...(cellTexts ? { cellTexts } : {}), ...(cellRevisions ? { cellRevisions } : {}),
+        ...(cellFormats ? { cellFormats } : {}),
+        ...(structureXml ? { structureXml } : {}),
         revision: { ...record(native), sourceAuthorId: change.sourceAuthorId } })
       storyProofs.set(key, proofs)
     }

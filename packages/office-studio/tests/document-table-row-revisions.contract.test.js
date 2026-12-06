@@ -6,6 +6,7 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, createRun, createTable, runText, tableForBlock } from '../src/features/document/model/document-model.ts'
 import { documentRevisionState, setDocumentRevisionState } from '../src/features/document/model/document-revisions.ts'
+import { documentParagraphFormat } from '../src/features/document/model/document-paragraph-format-revisions.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
 import { documentRevisionMarkers, documentRevisionOnLine } from '../src/features/document/rendering/document-revision-markers.ts'
 import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
@@ -122,6 +123,151 @@ test('tracking a regular inserted row preserves stable layout and uses one revie
     assert.deepEqual(documentRevisionState(api.getModel()).tableRows, [change])
     studio.executeCommandSync('doc.command.resolve-revisions', { unitId: model.id, decision: 'reject', scope: { id: change.id } })
     assert.deepEqual(tableForBlock(api.getModel().blocks[0]).rows.map(row => row.id), ['row-0', 'row-1', 'row-2'])
+  } finally { studio.dispose() }
+})
+
+for (const story of [false, true]) test(`whole-table deletion is one undoable review decision (story=${story})`, () => {
+  const { model } = fixture(story)
+  const blocks = blocksIn(model, story)
+  blocks.push({ ...createParagraph('Surviving paragraph'), id: 'after-table' })
+  const table = tableForBlock(blocks[0]), anchor = table.rows[0].cells[0]
+  anchor.rowSpan = 2
+  const continuation = table.rows[1].cells.pop().blocks[0]
+  anchor.style.nativeContinuationContent = {
+    1: { version: 1, ownerCellId: anchor.id, rowId: 'row-1', colSpan: 1, blocks: [continuation] },
+  }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  const selection = { anchor: point, focus: point }
+  try {
+    const command = story ? { id: 'doc.command.table-delete-rows', tableId: 'table', host,
+      range: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 } }
+      : { id: 'doc.command.table-delete' }
+    assert.equal(api.executeCommand(command, selection).changed, true)
+    const changed = api.getModel(), [mark] = documentRevisionState(changed).tableDeletions
+    assert.deepEqual(blocksIn(changed, story).map(block => block.id), ['after-table'])
+    assert.deepEqual(mark.rows.map(row => row.rowId), ['row-0', 'row-1', 'row-2'])
+    assert.deepEqual(mark.host, story ? host : undefined)
+    assert.equal(readDocumentReview(changed, actor, true).items.find(item => item.id === mark.id).scope, 'tableDeletion')
+    assert.equal(blocksIn(createDocumentRevisionPreview(changed, 'original'), story)[0].id, 'table')
+    assert.equal(blocksIn(createDocumentRevisionPreview(changed, 'markup'), story)[0].metadata.table.rows[0].cells[0].blocks[0].runs[0].strike, true)
+    assert.equal(blocksIn(createDocumentRevisionPreview(changed, 'final'), story)[0].id, 'after-table')
+    assert.equal(studio.editor.history.units[model.id].undo.length, 1)
+    studio.undo('document', model.id)
+    assert.equal(blocksIn(api.getModel(), story)[0].id, 'table')
+    studio.redo('document', model.id)
+    const accepted = cloneModel(api.getModel())
+    resolveDocumentRevisions(accepted, 'accept', { id: mark.id }, actor)
+    assert.equal(documentRevisionState(accepted).tableDeletions, undefined)
+    assert.equal(blocksIn(accepted, story)[0].id, 'after-table')
+    const rejected = cloneModel(api.getModel())
+    resolveDocumentRevisions(rejected, 'reject', { id: mark.id }, actor)
+    assert.deepEqual(blocksIn(rejected, story).map(block => block.id), ['table', 'after-table'])
+    assert.equal(tableForBlock(blocksIn(rejected, story)[0]).rows[0].cells[0].style.nativeContinuationContent[1].blocks[0].id, continuation.id)
+  } finally { studio.dispose() }
+})
+
+for (const story of [false, true]) test(`native whole-table marks retain all row authors and the physical story position (story=${story})`, () => {
+  const { model, native } = fixture(story)
+  const blocks = blocksIn(model, story), block = blocks[0], ref = block.metadata.sourceRefs[0]
+  blocks.push({ ...createParagraph('Surviving paragraph'), id: 'after-table' })
+  const authors = ['Min', 'Tao', 'Ai']
+  block.metadata.source.details.nativeTableProperties.wholeDeletion = authors.map((author, sourceIndex) => ({
+    sourceIndex, beforeIndex: 0, marker: { sourceId: String(sourceIndex + 1), author, sourceAuthorId: 'source-' + author },
+    cellTexts: [[runText(tableForBlock(block).rows[sourceIndex].cells[0].blocks[0].runs)]],
+  }))
+  native.revisions = authors.map((author, sourceIndex) => ({ id: 'row-revision-' + sourceIndex, kind: 'deletion', scope: 'table_row',
+    sourceId: String(sourceIndex + 1), sourceIndex, author, sourceRefs: [ref],
+    content: [{ type: 'table', blockId: ref.nodeId + '/removed-row/' + sourceIndex, rows: [{ cells: [{}] }] }],
+  }))
+  applyImportedDocumentRevisions(model, native, normalize)
+  const state = documentRevisionState(model), [change] = state.tableDeletions
+  assert.deepEqual(state.unresolved, [])
+  assert.deepEqual(change.rows.map(row => row.author), authors)
+  assert.deepEqual(change.rows.map(row => row.sourceAuthorId), authors.map(author => 'source-' + author))
+  assert.deepEqual(readDocumentReview(model, actor, true).items.filter(item => item.scope === 'tableRow')
+    .map(item => [item.id, item.author]), authors.map((author, index) => ['row-revision-' + index, author]))
+  assert.deepEqual(blocksIn(model, story).map(block => block.id), ['after-table'])
+  if (story) assert.equal(model.sectionHeaderFooters.first.storyContent.header.metadata.officeStoryRevisionSource.revisions.length, 3)
+  resolveDocumentRevisions(model, 'reject', { id: change.id }, actor)
+  assert.deepEqual(blocksIn(model, story).map(block => block.id), ['table', 'after-table'])
+})
+
+test('one row of a deleted native table can be accepted or rejected without deciding other authors', () => {
+  const { model, native } = fixture()
+  const block = model.blocks[0], table = tableForBlock(block), ref = block.metadata.sourceRefs[0]
+  const first = table.rows[0].cells[0], second = table.rows[1].cells.pop().blocks[0], third = table.rows[2].cells.pop().blocks[0]
+  first.rowSpan = 3
+  first.style.nativeContinuationContent = {
+    1: { version: 1, ownerCellId: first.id, rowId: 'row-1', colSpan: 1, blocks: [second] },
+    2: { version: 1, ownerCellId: first.id, rowId: 'row-2', colSpan: 1, blocks: [third] },
+  }
+  const authors = ['First', 'Middle', 'Last']
+  block.metadata.source.details.nativeTableProperties.wholeDeletion = authors.map((author, sourceIndex) => ({
+    sourceIndex, beforeIndex: 0, marker: { sourceId: String(sourceIndex + 1), author, sourceAuthorId: author + '-native' },
+    cellTexts: [[author]],
+  }))
+  native.revisions = authors.map((author, sourceIndex) => ({ id: 'native-row-' + sourceIndex, kind: 'deletion', scope: 'table_row',
+    sourceId: String(sourceIndex + 1), sourceIndex, author, sourceRefs: [ref],
+    content: [{ type: 'table', blockId: ref.nodeId + '/removed-row/' + sourceIndex, rows: [{ cells: [{}] }] }],
+  }))
+  applyImportedDocumentRevisions(model, native, normalize)
+  const accepted = cloneModel(model)
+  assert.deepEqual(resolveDocumentRevisions(accepted, 'accept', { id: 'native-row-0' }, actor).resolved, ['native-row-0'])
+  const pending = documentRevisionState(accepted).tableDeletions[0]
+  assert.deepEqual(pending.rows.map(mark => [mark.id, mark.author]), [['native-row-1', 'Middle'], ['native-row-2', 'Last']])
+  const retained = tableForBlock(pending.block).rows[0].cells[0]
+  assert.equal(retained.blocks[0].id, second.id)
+  assert.equal(retained.style.nativeContinuationContent[1].blocks[0].id, third.id)
+
+  const rejected = cloneModel(model)
+  assert.deepEqual(resolveDocumentRevisions(rejected, 'reject', { id: 'native-row-1' }, actor).resolved, ['native-row-1'])
+  let state = documentRevisionState(rejected), live = tableForBlock(rejected.blocks[0])
+  assert.equal(state.tableDeletions, undefined)
+  assert.deepEqual(state.tableRows.map(mark => [mark.id, mark.beforeRowId, mark.sourceAuthorId]),
+    [['native-row-0', 'row-1', 'First-native'], ['native-row-2', null, 'Last-native']])
+  assert.equal(live.rows[0].cells[0].blocks[0].id, second.id)
+  resolveDocumentRevisions(rejected, 'reject', { id: 'native-row-0' }, actor)
+  resolveDocumentRevisions(rejected, 'reject', { id: 'native-row-2' }, actor)
+  live = tableForBlock(rejected.blocks[0])
+  assert.equal(live.rows[0].cells[0].blocks[0].id, 'cell-p-0')
+  assert.equal(live.rows[0].cells[0].style.nativeContinuationContent[2].blocks[0].id, third.id)
+})
+
+test('adjacent deleted tables retain order when the later table is restored first', () => {
+  const { model } = fixture()
+  const original = model.blocks[0]
+  const later = { ...cloneModel(original), id: 'later-table' }
+  for (const row of tableForBlock(later).rows) {
+    row.id += '-later'
+    for (const cell of row.cells) {
+      cell.id += '-later'
+      for (const block of cell.blocks) {
+        block.id += '-later'
+        for (const run of block.runs) run.id += '-later'
+      }
+    }
+  }
+  model.blocks.unshift({ ...createParagraph('Surviving'), id: 'survivor' })
+  model.blocks.push(later)
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  try {
+    for (const [blockId, cellBlockId] of [['later-table', 'cell-p-0-later'], ['table', 'cell-p-0']]) {
+      const point = { blockId, row: 0, col: 0, cellBlockId, offset: 0 }
+      assert.equal(api.executeCommand({ id: 'doc.command.table-delete' }, { anchor: point, focus: point }).changed, true)
+    }
+    const deleted = cloneModel(api.getModel())
+    const [first, second] = documentRevisionState(deleted).tableDeletions
+    assert.deepEqual([first.block.id, second.block.id], ['table', 'later-table'])
+    resolveDocumentRevisions(deleted, 'reject', { id: second.id }, actor)
+    resolveDocumentRevisions(deleted, 'reject', { id: first.id }, actor)
+    assert.deepEqual(deleted.blocks.map(block => block.id), ['survivor', 'table', 'later-table'])
   } finally { studio.dispose() }
 })
 
@@ -245,6 +391,76 @@ test('tracked deletion promotes the next physical merge cell and rejecting resto
     studio.undo('document', model.id)
     assert.deepEqual(live().rows.map(row => row.id), ['row-1', 'row-2'])
     assert.equal(live().rows[0].cells[0].blocks[0].id, 'cell-p-1')
+  } finally { studio.dispose() }
+})
+
+test('a completely archived merge still supports independent out-of-order row decisions', () => {
+  const { model } = fixture()
+  const table = tableForBlock(model.blocks[0]), first = table.rows[0].cells[0]
+  const second = table.rows[1].cells.pop().blocks[0]
+  first.rowSpan = 2
+  first.style.nativeContinuationContent = { 1: { version: 1, ownerCellId: first.id, rowId: 'row-1', colSpan: 1, blocks: [second] } }
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p-0', offset: 0 }
+  try {
+    assert.equal(api.executeCommand({ id: 'doc.command.table-delete-rows', tableId: 'table',
+      range: { startRow: 0, endRow: 1, startColumn: 0, endColumn: 0 } }, { anchor: point, focus: point }).changed, true)
+    const deleted = api.getModel(), [start, continuation] = documentRevisionState(deleted).tableRows
+    assert.deepEqual(start.mergeRestarts, [first.id])
+    assert.equal(continuation.continuations[0].detached, true)
+    assert.deepEqual(tableForBlock(deleted.blocks[0]).rows.map(row => row.id), ['row-2'])
+
+    const acceptedStart = cloneModel(deleted)
+    resolveDocumentRevisions(acceptedStart, 'accept', { id: start.id }, actor)
+    resolveDocumentRevisions(acceptedStart, 'reject', { id: continuation.id }, actor)
+    const surviving = tableForBlock(acceptedStart.blocks[0]).rows[0].cells[0]
+    assert.equal(surviving.rowSpan, 1)
+    assert.equal(surviving.blocks[0].id, 'cell-p-1')
+
+    const rejected = cloneModel(deleted)
+    resolveDocumentRevisions(rejected, 'reject', { id: continuation.id }, actor)
+    assert.equal(documentRevisionState(rejected).tableRows[0].beforeRowId, 'row-1')
+    resolveDocumentRevisions(rejected, 'reject', { id: start.id }, actor)
+    const restored = tableForBlock(rejected.blocks[0]).rows[0].cells[0]
+    assert.equal(restored.rowSpan, 2)
+    assert.equal(restored.blocks[0].id, 'cell-p-0')
+    assert.equal(restored.style.nativeContinuationContent[1].blocks[0].id, 'cell-p-1')
+  } finally { studio.dispose() }
+})
+
+test('tracked row deletion retains an independently authored paragraph format', () => {
+  const { model } = fixture()
+  const table = tableForBlock(model.blocks[0]), paragraph = table.rows[1].cells[0].blocks[0]
+  const before = documentParagraphFormat(paragraph)
+  paragraph.style.align = 'right'
+  setDocumentRevisionState(model, { version: 1, tracking: true, changes: [], unresolved: [], paragraphFormats: [
+    { id: 'format-review', kind: 'formatting', blockId: paragraph.id, author: 'Previous author', before },
+  ] })
+  const studio = new OfficeStudio({ document: model, currentUserId: actor.userId })
+  studio.activateDocument(model.id)
+  const api = new FDocument(studio, model.id)
+  const point = { blockId: 'table', row: 1, col: 0, cellBlockId: paragraph.id, offset: 0 }
+  try {
+    assert.equal(api.executeCommand({ id: 'doc.command.table-delete-rows' }, { anchor: point, focus: point }).changed, true)
+    const deleted = api.getModel(), state = documentRevisionState(deleted), row = state.tableRows[0]
+    assert.equal(state.paragraphFormats, undefined)
+    assert.equal(row.paragraphFormats[0].author, 'Previous author')
+    assert.equal(readDocumentReview(deleted, actor, true).items.find(item => item.id === 'format-review').scope, 'paragraphFormat')
+
+    const formatFirst = cloneModel(deleted)
+    resolveDocumentRevisions(formatFirst, 'reject', { id: 'format-review' }, actor)
+    resolveDocumentRevisions(formatFirst, 'reject', { id: row.id }, actor)
+    const formatted = tableForBlock(formatFirst.blocks[0]).rows[1].cells[0].blocks[0]
+    assert.equal(formatted.style.align, before.style.align)
+
+    const rowFirst = cloneModel(deleted)
+    resolveDocumentRevisions(rowFirst, 'reject', { id: row.id }, actor)
+    assert.equal(documentRevisionState(rowFirst).paragraphFormats[0].id, 'format-review')
+    resolveDocumentRevisions(rowFirst, 'reject', { id: 'format-review' }, actor)
+    assert.equal(tableForBlock(rowFirst.blocks[0]).rows[1].cells[0].blocks[0].style.align, before.style.align)
   } finally { studio.dispose() }
 })
 

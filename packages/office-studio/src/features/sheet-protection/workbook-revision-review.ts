@@ -6,6 +6,7 @@ import { validateSheetName } from '../sheet-workbench/sheet-workbench.ts'
 import { sheetAxisMaximum, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import { sheetAxisStructureAffectedRange } from '../sheet-workbench/sheet-axis-structure-command.ts'
 import { currentSheetAxisInterval } from '../sheet-workbench/sheet-axis-identities.ts'
+import { workbookReviewMoveRange, workbookRevisionMoveCanReturn, type WorkbookRevisionMove, type WorkbookRevisionMoveTargets } from './workbook-revision-move.ts'
 
 export type WorkbookRevisionAction = 'accept' | 'reject'
 export interface WorkbookRevisionCell {
@@ -33,6 +34,7 @@ export interface WorkbookRevisionEntry {
   after?: WorkbookRevisionCell
   sheetRename?: { previousName: string; currentName: string }
   rowColumn?: WorkbookRevisionAxis
+  cellMove?: WorkbookRevisionMove
   reviewed?: WorkbookRevisionAction
   canReject: boolean
 }
@@ -56,6 +58,8 @@ export interface WorkbookRevisionRow extends WorkbookRevisionEntry {
   canAccept: boolean
   canLocate: boolean
   liveRange?: CellRange
+  sourceSheetName?: string
+  moveTargets?: WorkbookRevisionMoveTargets
 }
 export interface WorkbookReviewAccess {
   canView(sheet: SpreadsheetSheet, range?: CellRange): boolean
@@ -139,29 +143,42 @@ export function workbookReviewRows(workbook: WorkbookModel, access: WorkbookRevi
   const rows: WorkbookRevisionRow[] = []
   for (const entry of source.entries) {
     const sheet = entry.nativeSheetId === undefined ? undefined : sheets.get(bindings.get(entry.nativeSheetId) ?? '')
+    const moved = entry.kind === 'rm' ? entry.cellMove : undefined
+    const movedSource = moved && sheets.get(bindings.get(moved.sourceNativeSheetId) ?? '')
+    const moveSourceRange = moved?.locationsCurrent && movedSource && workbookReviewMoveRange(moved.source) ? currentCellRange(movedSource, moved.source) : undefined
+    const moveDestinationRange = moved?.locationsCurrent && sheet && workbookReviewMoveRange(moved.destination) ? currentCellRange(sheet, moved.destination) : undefined
+    const moveTargets = moveSourceRange && moveDestinationRange && movedSource && sheet ? {
+      sourceSheetId: movedSource.id, source: moveSourceRange, destinationSheetId: sheet.id, destination: moveDestinationRange,
+    } : undefined
     const target = workbookRevisionTarget(entry)
     const axis = workbookRevisionAxisEdit(entry)
     const cellRange = sheet && target ? currentCellRange(sheet, target.range) : undefined
-    const scope = cellRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, false) : undefined)
-    const liveRange = cellRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, true) : undefined)
+    const scope = cellRange ?? moveDestinationRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, false) : undefined)
+    const liveRange = cellRange ?? moveDestinationRange ?? (sheet && axis ? axisRange(sheet, axis, entry.rowColumn?.currentInterval, true) : undefined)
     if (sheet ? !access.canView(sheet, scope) : !workbook.sheets.every(sheet => access.canView(sheet))) continue
+    if (moved && (movedSource ? !access.canView(movedSource, moveSourceRange) : !workbook.sheets.every(sheet => access.canView(sheet)))) continue
     const hideFormula = sheet && (cellRange ? nativeFormulaHidden(workbook, sheet, cellRange.startRow, cellRange.startCol) : !!entry.before?.formula || !!entry.after?.formula)
     const redact = (cell?: WorkbookRevisionCell) => cell && hideFormula && cell.formula
       ? { value: cell.value, dataType: cell.dataType } : cell && { ...cell }
     const decision = decisions.get(entry.revisionId)
     const reviewed = (decision?.logId === entry.logId ? decision.action : undefined) ?? entry.reviewed
     const canAccept = !locked && !reviewed && !!sheet && access.canEdit(sheet, scope)
+      && (!moved || !!movedSource && access.canEdit(movedSource, moveSourceRange))
     const rename = entry.sheetRename
     const canRestoreName = entry.canReject && !!sheet && !!rename && sheet.name === rename.currentName
       && workbook.nativeProtection?.flags.structure !== true && validateSheetName(rename.previousName, workbook.sheets, sheet.id).valid
+    const canRestoreMove = canAccept && entry.canReject && !!moveTargets && !!movedSource && !!sheet
+      && !movedSource.metadata?.officeAxisIdentity && !sheet.metadata?.officeAxisIdentity
+      && workbookRevisionMoveCanReturn(movedSource, moveTargets)
     rows.push({ ...entry, before: redact(entry.before), after: redact(entry.after),
       sheetRename: rename && { ...rename },
       rowColumn: entry.rowColumn && { ...entry.rowColumn,
         currentInterval: entry.rowColumn.currentInterval && { ...entry.rowColumn.currentInterval },
         removedCells: entry.rowColumn.removedCells?.map(value => ({ ...value, cell: { ...value.cell } })) },
-      sheetId: sheet?.id, sheetName: sheet?.name, reviewed, canAccept, liveRange,
+      cellMove: moved && { ...moved, source: { ...moved.source }, destination: { ...moved.destination } },
+      sheetId: sheet?.id, sheetName: sheet?.name, sourceSheetName: movedSource?.name, moveTargets, reviewed, canAccept, liveRange,
       canLocate: !!sheet && sheet.visible !== false && !!liveRange,
-      canReject: canAccept && !!sheet && (canRestoreName || (axis ? canRestoreAxis(entry, sheet, axis, access) : !hideFormula && canRestoreCell(entry, sheet, target))) })
+      canReject: canAccept && !!sheet && (canRestoreName || canRestoreMove || (axis ? canRestoreAxis(entry, sheet, axis, access) : !hideFormula && canRestoreCell(entry, sheet, target))) })
   }
   return rows.reverse()
 }

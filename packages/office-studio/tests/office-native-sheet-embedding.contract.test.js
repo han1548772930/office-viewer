@@ -9,7 +9,7 @@ import { FEmbedHostSurface } from '../src/domain/office-embed.ts'
 import { OFFICE_EMBEDDED_SHEET_DRAWING, readOfficeEmbeddedSheetDrawing } from '../src/domain/office-embedded-anchor.ts'
 import { readOfficeEmbedResource } from '../src/features/embedding/office-embed-model.ts'
 import { readOfficeOleResource } from '../src/features/attachments/office-ole-resource.ts'
-import { OFFICE_OLE_XLSX_MIME, restoreOfficeOleNativeBytes } from '../src/features/attachments/office-ole-native.ts'
+import { OFFICE_OLE_DOCX_MIME, OFFICE_OLE_XLSX_MIME, restoreOfficeOleNativeBytes } from '../src/features/attachments/office-ole-native.ts'
 import { OFFICE_OLE_COMMANDS } from '../src/features/attachments/office-ole-commands.ts'
 import { officeOleFor } from '../src/features/attachments/office-ole-runtime.ts'
 import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
@@ -133,6 +133,55 @@ test('embedded XLSX editing checks the original OLE envelope and current host ed
   t.onTestFinished(() => context.dispose())
   assert.equal(officeOleFor(context).capabilities({ unitId, carrierId: 'direct' }).editWorkbook, false)
   await assert.rejects(context.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, { unitId, carrierId: 'direct' }), error => error.code === 'OLE_READONLY')
+})
+
+test('a DOCX attachment opens an isolated document and commits only its actual native part', async t => {
+  const before = new Uint8Array([80, 75, 3, 4, 3]), after = new Uint8Array([80, 75, 3, 4, 4])
+  const fixture = () => {
+    const native = source(null)
+    delete native.childEnvelope
+    native.program = 'Word.Document.12'
+    native.package.relationships[0].target = '../embeddings/child.docx'
+    native.package.parts[0] = { partName: '/xl/embeddings/child.docx', contentType: OFFICE_OLE_DOCX_MIME,
+      dataBase64: Buffer.from(before).toString('base64'), relationships: [] }
+    native.attachment = { name: 'child.docx', mimeType: OFFICE_OLE_DOCX_MIME, size: before.length,
+      sha256: createHash('sha256').update(before).digest('hex'), dataBase64: Buffer.from(before).toString('base64') }
+    return native
+  }
+  const workbook = normalizeWorkbook(parent([shape('child-a', fixture()), shape('child-b', fixture())]))
+  const studio = new OfficeStudio({ workbook, ole: { convertOffice: async (_file, options) => {
+    return { kind: 'document', model: { ...createBlankDocument(), id: options.unitId } }
+  } }, writerFactory: () => ({
+    async exportModel(kind, model, options) {
+      assert.equal(kind, 'document')
+      assert.equal(options.format, 'docx')
+      assert.equal(model.name, 'Changed Word document')
+      return { bytes: after, warnings: [] }
+    },
+    dispose() {},
+  }) })
+  t.onTestFinished(() => studio.dispose())
+  const unitId = studio.activeWorkbookId, target = { unitId, carrierId: 'child-a' }, runtime = officeOleFor(studio)
+  const portableAttachments = () => {
+    const portable = cloneModel(studio.getWorkbookModel(unitId))
+    restoreOfficeOleNativeBytes(portable, readOfficeOleResource(portable))
+    return portable.sheets[0].shapes.map(shape => shape.metadata[OFFICE_NATIVE_EMBED_SOURCE].package.parts[0].dataBase64)
+  }
+  assert.equal(runtime.capabilities(target).editDocument, true)
+  assert.equal(runtime.capabilities(target).editWorkbook, false)
+  const api = FOffice.newAPI(studio)
+  await api.openEmbeddedDocument(unitId, target.carrierId)
+  const editor = runtime.previewState.value
+  assert.equal(editor.kind, 'edit-document')
+  editor.studio.commitDocument(editor.unitId, 'Edit child', draft => { draft.name = 'Changed Word document' })
+  const oldPart = Buffer.from(before).toString('base64'), newPart = Buffer.from(after).toString('base64')
+  assert.deepEqual(portableAttachments(), [oldPart, oldPart])
+  assert.equal(await api.saveEmbeddedDocument(unitId, target.carrierId), true)
+  assert.deepEqual(portableAttachments(), [newPart, oldPart])
+  studio.undo('workbook', unitId)
+  assert.deepEqual(portableAttachments(), [oldPart, oldPart])
+  studio.redo('workbook', unitId)
+  assert.deepEqual(portableAttachments(), [newPart, oldPart])
 })
 
 function assertNativePackageRetained(model, carrier, expectedPackage) {

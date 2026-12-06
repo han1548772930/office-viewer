@@ -10,7 +10,8 @@ use crate::conditional_format_xml::{self as xml, Element};
 mod review;
 pub use review::{
     Decision, DecisionAction, RevisionAxisAction, RevisionAxisChange, RevisionAxisInterval,
-    RevisionCell, RevisionEntry, RevisionRestoredCell, SheetRename,
+    RevisionCell, RevisionCellMove, RevisionEntry, RevisionRange, RevisionRestoredCell,
+    SheetRename,
 };
 #[path = "workbook_revision_resources.rs"]
 mod resources;

@@ -17,7 +17,7 @@ export function officeExternalReferenceBytes(value: unknown, representation: 'vi
     if (!isWasmRecord(entry)) throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '包外签名引用缺少文件。')
     const { uri, bytes } = entry
     if (typeof uri !== 'string' || !uri || uri.length > OFFICE_EXTERNAL_REFERENCE_URI_LIMIT
-      || uri.startsWith('/') || /[#\\\p{White_Space}\p{Cc}]/u.test(uri)
+      || uri.startsWith('/') && !uri.startsWith('//') || /[#\\\p{White_Space}\p{Cc}]/u.test(uri)
       || encoder.encode(uri).byteLength > OFFICE_EXTERNAL_REFERENCE_URI_LIMIT || seen.has(uri)) {
       throw new OfficeSignatureError('SIGNATURE_INVALID_INPUT', '包外签名引用的 URI 无效或重复。')
     }

@@ -12,6 +12,8 @@ use crate::office_vml_geometry::{self as geometry, NS, attr, child};
 
 #[path = "office_vml_text.rs"]
 mod text;
+#[path = "office_vml_presets.rs"]
+mod presets;
 
 const OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
 const EXCEL_NS: &str = "urn:schemas-microsoft-com:office:excel";
@@ -43,7 +45,6 @@ pub(crate) fn candidate(node: &Element) -> bool {
         )
         && !node.children.iter().any(|child| {
             child.is(NS, "imagedata")
-                || child.is(NS, "textpath")
                 || child.is(NS, "fill")
                     && child.attrs.keys().any(|attribute| {
                         child
@@ -307,9 +308,14 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
     if !candidate(node) {
         return None;
     }
-    let template = attr(node, "type")
-        .and_then(|value| value.strip_prefix('#'))
-        .and_then(|id| templates.get(id).copied());
+    let type_id = attr(node, "type").and_then(|value| value.strip_prefix('#'));
+    let template = type_id.and_then(|id| templates.get(id).copied());
+    let raw_type = node.attribute_ns(OFFICE_NS, "spt")
+        .or_else(|| template.and_then(|node| node.attribute_ns(OFFICE_NS, "spt")))
+        .or_else(|| type_id.and_then(|id| id.strip_prefix("_x0000_t")))
+        .and_then(|value| value.parse::<u16>().ok());
+    let text_path = child(node,"textpath").filter(|path| enabled(attr(path,"on")))
+        .and_then(|path| Some((path, presets::warp(raw_type?)?)));
     let style = style(node, template);
     let floating = style.get("position") == Some(&"absolute");
     let visible =
@@ -358,6 +364,7 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
             .unwrap_or_default();
         let frame = frame(&style, left, top, width, height)?;
         let source = match node.name.as_str() {
+            _ if text_path.is_some() => json!({"kind":"preset","preset":"rect"}),
             "rect" => json!({"kind":"preset","preset":"rect"}),
             "roundrect" => json!({"kind":"preset","preset":"roundRect",
                 "adjustments":{"adj":property("arcsize").and_then(fraction).unwrap_or(0.2) * 50_000.0}}),
@@ -372,7 +379,13 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
                 if size.iter().any(|extent| *extent < 0.000001) {
                     return None;
                 }
-                geometry::project(node, template, origin, size, filled, stroked)?
+                match geometry::project(node, template, origin, size, filled, stroked) {
+                    Some(source) => source,
+                    None if property("path").is_none() && path_element.and_then(|path| attr(path,"v")).is_none() => {
+                        json!({"kind":"preset","preset":presets::shape(raw_type?)?})
+                    }
+                    None => return None,
+                }
             }
         };
         (frame, source)
@@ -381,7 +394,23 @@ pub(crate) fn project(node: &Element, templates: &BTreeMap<&str, &Element>) -> O
         "stroke":stroke(stroke_element,property("strokecolor"),weight,stroked)});
     if let Some(textbox) = child(node, "textbox") {
         paint["text"] = text::project(textbox)?;
-        paint["isTextBox"] = json!(node.name == "rect" || property("type") == Some("#_x0000_t202"));
+        paint["isTextBox"] = json!(node.name == "rect" || raw_type == Some(202));
+    } else if let Some((path, preset)) = text_path {
+        let mut warp = text::project_warp(path, preset, frame.height)?;
+        warp["fill"] = if filled {
+            fill(fill_element, property("fillcolor").or(Some("#ffffff")))
+        } else {
+            json!({"kind":"none"})
+        };
+        if stroked {
+            warp["stroke"] = paint["stroke"].clone();
+        }
+        paint["text"] = warp;
+        paint["isTextBox"] = json!(true);
+        paint["fill"] = json!({"kind":"none"});
+        paint["stroke"]["fill"] = json!({"kind":"none"});
+    } else if child(node,"textpath").is_some_and(|path| enabled(attr(path,"on"))) {
+        return None;
     }
     Some(Projection {
         frame,

@@ -14,7 +14,12 @@ use crate::conditional_format_xml::{self as xml, Element};
 
 #[path = "workbook_revision_axis.rs"]
 mod axis;
-pub use axis::{RevisionAxisAction, RevisionAxisChange, RevisionAxisInterval, RevisionRestoredCell};
+pub use axis::{
+    RevisionAxisAction, RevisionAxisChange, RevisionAxisInterval, RevisionRestoredCell,
+};
+#[path = "workbook_revision_move.rs"]
+mod cells_moved;
+pub use cells_moved::{RevisionCellMove, RevisionRange};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[non_exhaustive]
@@ -44,6 +49,8 @@ pub struct RevisionEntry {
     pub sheet_rename: Option<SheetRename>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row_column: Option<RevisionAxisChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_move: Option<RevisionCellMove>,
     pub reviewed: Option<DecisionAction>,
     pub can_reject: bool,
 }
@@ -159,6 +166,10 @@ impl WorkbookRevisions {
                     && !flag(node, "ra")
                     && node.children.is_empty();
                 let (row_column, reversible_axis) = axis::parse(node, &strings);
+                let cell_move = cells_moved::parse(node);
+                let reversible_move = cell_move
+                    .as_ref()
+                    .is_some_and(|moved| cells_moved::reversible(node, moved));
                 entries.push(RevisionEntry {
                     log_id: log_id.into(),
                     revision_id,
@@ -178,8 +189,12 @@ impl WorkbookRevisions {
                     after,
                     sheet_rename,
                     row_column,
+                    cell_move,
                     reviewed: flag(node, "ua").then_some(DecisionAction::Accept),
-                    can_reject: can_reject || reversible_rename || reversible_axis,
+                    can_reject: can_reject
+                        || reversible_rename
+                        || reversible_axis
+                        || reversible_move,
                 });
             }
         }
@@ -198,6 +213,28 @@ impl WorkbookRevisions {
                 entry.can_reject = false;
                 continue;
             };
+            if entry.kind == "rm" {
+                if let Some(moved) = &mut entry.cell_move {
+                    let current = |sheet| {
+                        !unavailable.contains(&sheet)
+                            && axis_changes.get(&sheet).is_none_or(Vec::is_empty)
+                    };
+                    moved.locations_current =
+                        current(sheet) && current(moved.source_native_sheet_id);
+                    if entry.can_reject {
+                        let can_move = |sheet, range: &RevisionRange| {
+                            !touched
+                                .range((sheet, String::new())..=(sheet, "ZZZ".into()))
+                                .any(|(_, address)| range.contains(address))
+                        };
+                        entry.can_reject = moved.locations_current
+                            && can_move(sheet, &moved.destination)
+                            && can_move(moved.source_native_sheet_id, &moved.source);
+                    }
+                    unavailable.insert(moved.source_native_sheet_id);
+                }
+                unavailable.insert(sheet);
+            }
             let changes = axis_changes.entry(sheet).or_default();
             if entry.kind == "rrc" {
                 entry.can_reject &= changes.is_empty() && !unavailable.contains(&sheet);
@@ -206,14 +243,13 @@ impl WorkbookRevisions {
                 {
                     if !unavailable.contains(&sheet) && changes.len() <= remaining_axis_checks {
                         remaining_axis_checks -= changes.len();
-                        change.current_interval = axis::migrate_interval(change, changes.iter().rev());
+                        change.current_interval =
+                            axis::migrate_interval(change, changes.iter().rev());
                     }
                     changes.push(change.without_cells());
                 } else {
                     unavailable.insert(sheet);
                 }
-            } else if entry.kind == "rm" {
-                unavailable.insert(sheet);
             }
             if entry.kind == "rsnm" {
                 entry.can_reject &= renamed.insert(sheet);
@@ -221,7 +257,9 @@ impl WorkbookRevisions {
             if entry.kind == "rcc" {
                 if !unavailable.contains(&sheet) && changes.len() <= remaining_axis_checks {
                     remaining_axis_checks -= changes.len();
-                    entry.current_address = entry.address.as_deref()
+                    entry.current_address = entry
+                        .address
+                        .as_deref()
                         .and_then(|address| axis::migrate(address, changes.iter().rev()));
                 }
                 let has_formula = entry
@@ -235,7 +273,8 @@ impl WorkbookRevisions {
                 entry.can_reject &= entry.current_address.as_ref().is_some_and(|address| {
                     touched.insert((sheet, address.clone())) && (!has_formula || changes.is_empty())
                 });
-            } else if entry.can_reject && let Some(change) = &entry.row_column
+            } else if entry.can_reject
+                && let Some(change) = &entry.row_column
                 && change.action.is_insert()
                 && touched
                     .range((sheet, String::new())..=(sheet, "ZZZ".into()))
@@ -298,6 +337,13 @@ impl WorkbookRevisions {
                 .native_sheet_id
                 .filter(|id| live_sheets.contains(id))
                 .ok_or("XLSX decision refers to a removed worksheet")?;
+            if entry
+                .cell_move
+                .as_ref()
+                .is_some_and(|record| !live_sheets.contains(&record.source_native_sheet_id))
+            {
+                return Err("XLSX move decision refers to a removed source worksheet".into());
+            }
             if !entry.can_reject || !valid_session(decision) {
                 return Err("XLSX revision has no reversible snapshot or valid reviewer".into());
             }
@@ -411,6 +457,18 @@ fn inverse_session(
         inverse.set_attr("sheetId", sheet.to_string());
         inverse.set_attr("oldName", rename.current_name);
         inverse.set_attr("newName", rename.previous_name);
+    } else if let Some(moved) = &entry.cell_move {
+        inverse.set_attr("sheetId", moved.source_native_sheet_id.to_string());
+        if moved.source_native_sheet_id != sheet {
+            inverse.set_attr("sourceSheetId", sheet.to_string());
+        }
+        inverse.set_attr(
+            "source",
+            original
+                .attribute_ns("", "destination")
+                .ok_or("Missing move destination")?,
+        );
+        inverse.set_attr("destination", &moved.source_address);
     } else if let Some(axis) = &entry.row_column {
         inverse.set_attr("sId", sheet.to_string());
         inverse.set_attr("action", axis.action.inverse());

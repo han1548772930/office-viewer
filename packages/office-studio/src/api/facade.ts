@@ -459,6 +459,12 @@ export class FOffice {
   saveEmbeddedWorkbook(unitId: string, carrierId: string): Promise<boolean> {
     return this.studio.executeCommand(OFFICE_OLE_COMMANDS.saveWorkbook, { unitId, carrierId })
   }
+  openEmbeddedDocument(unitId: string, carrierId: string): Promise<boolean> {
+    return this.studio.executeCommand(OFFICE_OLE_COMMANDS.editDocument, { unitId, carrierId })
+  }
+  saveEmbeddedDocument(unitId: string, carrierId: string): Promise<boolean> {
+    return this.studio.executeCommand(OFFICE_OLE_COMMANDS.saveDocument, { unitId, carrierId })
+  }
   createExternalAccess(unitId: string, create: import('../features/collaboration/office-external-access').OfficeExternalAccessCreate): Promise<import('../features/collaboration/office-external-access').OfficeExternalAccess | false> {
     return this.studio.executeCommand('office.operation.create-external-access', { unitId, create })
   }

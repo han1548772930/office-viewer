@@ -1,5 +1,5 @@
 import type { DocumentModel } from '../../domain/model.ts'
-import type { SheetShapeText, SheetShapeFill } from '../../domain/sheet-shapes.ts'
+import type { SheetShapeText, SheetShapeFill, SheetShapeStroke } from '../../domain/sheet-shapes.ts'
 import type { DrawingAffineMatrix } from '../../domain/drawing-affine.ts'
 import { drawingAffinePoint } from '../../domain/drawing-affine.ts'
 import { measureDocumentBlockCollections } from '../document/layout/document-block-measurement.ts'
@@ -20,7 +20,7 @@ export interface SheetShapeTextLayout {
   lines: LayoutLine[]; width: number; height: number; contentWidth: number; contentHeight: number; scale: number; offsetX: number; offsetY: number; rotation: number; document?: DocumentModel
   flowWidth: number; flowHeight: number; glyphTransforms: Map<LayoutLine['glyphs'][number], DrawingAffineMatrix>; sourceKey: string
 }
-interface TextRasterOptions { computeClientFactory?: import('./drawingml-effect-raster').DrawingMLEffectRasterOptions['computeClientFactory']; dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal; onEffectsMetrics?: (metrics: DrawingMLEffectRasterMetrics) => void }
+interface TextRasterOptions { computeClientFactory?: import('./drawingml-effect-raster').DrawingMLEffectRasterOptions['computeClientFactory']; dpr?: number; maxWorkingBytes?: number; createCanvas?: () => HTMLCanvasElement; effectRotation?: number; prepared?: SheetShapeTextLayout; signal?: AbortSignal; onEffectsMetrics?: (metrics: DrawingMLEffectRasterMetrics) => void; configureStroke?: (context: CanvasRenderingContext2D, stroke: SheetShapeStroke, width: number, height: number) => void }
 function sourceKey(text: SheetShapeText, width: number, height: number): string { return JSON.stringify([text, width, height]) }
 /** Shared Docs block/text/table measurement. Writing directions adapt only
  * the local flow frame and inline advances; they never create another model. */
@@ -43,13 +43,14 @@ export function measureSheetShapeText(text: SheetShapeText, width: number, heigh
   return { lines: measure.lines, width, height, contentWidth, contentHeight: measure.height, scale, offsetX, offsetY, flowWidth, flowHeight, glyphTransforms,
     rotation: text.direction === 'vertical270' ? -Math.PI / 2 : vertical ? Math.PI / 2 : 0, document: text.document, sourceKey: sourceKey(text, width, height) }
 }
-function sourceBounds(layout: SheetShapeTextLayout): ShapeSurfaceBounds {
+function sourceBounds(text: SheetShapeText, layout: SheetShapeTextLayout): ShapeSurfaceBounds {
   let left = 0, top = 0, right = Math.max(1, layout.contentWidth), bottom = Math.max(1, layout.contentHeight)
+  const extent = (text.runs?.reduce((max, run) => Math.max(max, run.stroke?.width ?? 0), text.stroke?.width ?? 0) ?? text.stroke?.width ?? 0) / 2
   for (const line of layout.lines) for (const glyph of line.glyphs) {
     const size = glyph.run.fontSize * 4 / 3, matrix = layout.glyphTransforms.get(glyph), bounds = { left: glyph.x - size / 2, top: line.baseline - size * 1.5,
       right: glyph.x + Math.max(glyph.width, size) + size / 2, bottom: line.baseline + size / 2 }
     for (const [x, y] of [[bounds.left, bounds.top], [bounds.right, bounds.top], [bounds.right, bounds.bottom], [bounds.left, bounds.bottom]]) {
-      const point = matrix ? drawingAffinePoint(matrix, x!, y!) : { x: x!, y: y! }; left = Math.min(left, point.x); top = Math.min(top, point.y); right = Math.max(right, point.x); bottom = Math.max(bottom, point.y)
+      const point = matrix ? drawingAffinePoint(matrix, x!, y!) : { x: x!, y: y! }; left = Math.min(left, point.x - extent); top = Math.min(top, point.y - extent); right = Math.max(right, point.x + extent); bottom = Math.max(bottom, point.y + extent)
     }
   }
   return { left, top, right, bottom }
@@ -57,7 +58,7 @@ function sourceBounds(layout: SheetShapeTextLayout): ShapeSurfaceBounds {
 function textMesh(text: SheetShapeText, layout: SheetShapeTextLayout) {
   const warp = text.warp && text.warp.preset !== 'textNoShape' ? sheetShapeTextWarpMapping(text.warp, layout.flowWidth, layout.flowHeight) : undefined,
     mapping = { point: (x: number, y: number) => { x = x * layout.scale + layout.offsetX; y = y * layout.scale + layout.offsetY; return warp ? warp.point(x, y) : { x, y } } }
-  return sheetShapeTextWarpMesh(mapping, sourceBounds(layout))
+  return sheetShapeTextWarpMesh(mapping, sourceBounds(text, layout))
 }
 function paintedBounds(text: SheetShapeText, layout: SheetShapeTextLayout, rotation: number): ShapeSurfaceBounds {
   const bounds = textMesh(text, layout).bounds, scene = sheetShapeSceneProjection(layout.flowWidth, layout.flowHeight, text.effects),
@@ -93,6 +94,16 @@ export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text
         target.save()
         try {
           const rawFill = glyph.run.metadata?.shapeTextFill, runFill: SheetShapeFill | undefined = rawFill === undefined ? undefined : normalizeSheetShapeData({ version: 1, fill: rawFill }).fill
+          const rawStroke = glyph.run.metadata?.shapeTextStroke
+          const stroke = rawStroke === undefined ? text.stroke : normalizeSheetShapeData({ version: 1, stroke: rawStroke }).stroke
+          const outline = stroke !== undefined && stroke.width > 0 && stroke.fill.kind !== 'none'
+          if (outline) {
+            if (options.configureStroke) options.configureStroke(target, stroke, layout.flowWidth, layout.flowHeight)
+            else {
+              target.lineWidth = stroke.width
+              target.strokeStyle = fill ? fill(target, { ...text, fill: stroke.fill }, layout.flowWidth, layout.flowHeight) : stroke.fill.color ?? glyph.run.color
+            }
+          }
           target.font = glyph.font; target.textBaseline = 'alphabetic'; target.direction = glyph.direction ?? 'ltr'; target.textAlign = 'left'
           target.fillStyle = fill ? fill(target, { ...text, color: glyph.run.color, ...(runFill ? { fill: runFill } : {}) }, layout.flowWidth, layout.flowHeight) : glyph.run.color
           const matrix = layout.glyphTransforms.get(glyph); if (matrix) target.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f)
@@ -111,10 +122,16 @@ export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text
                 default: throw new SheetShapeError('SHEET_SHAPE_GLYPH', '形状文字轮廓命令无效。')
               }
             }
-            target.fill('nonzero'); target.restore()
+            target.fill('nonzero')
+            if (outline) target.stroke()
+            target.restore()
           }
           else if (glyph.latex) { for (const primitive of glyph.latex.primitives) if (primitive.kind === 'text') { target.save(); target.font = primitive.font; target.fillText(primitive.text, glyph.x + primitive.x, baseline - glyph.latex.baseline + primitive.y); target.restore() } }
-          else if (glyph.text !== '\t' && !documentBidiInvisible(glyph.displayText ?? glyph.text)) target.fillText(glyph.displayText ?? glyph.text, glyph.x, baseline)
+          else if (glyph.text !== '\t' && !documentBidiInvisible(glyph.displayText ?? glyph.text)) {
+            const content = glyph.displayText ?? glyph.text
+            target.fillText(content, glyph.x, baseline)
+            if (outline) target.strokeText(content, glyph.x, baseline)
+          }
           if (glyph.run.underline || glyph.run.strike) {
             target.strokeStyle = target.fillStyle; target.lineWidth = Math.max(.5, size / 16)
             for (const y of [glyph.run.underline ? baseline + size * .08 : undefined, glyph.run.strike ? baseline - size * .3 : undefined]) if (y !== undefined) { target.beginPath(); target.moveTo(glyph.x, y); target.lineTo(glyph.x + glyph.width, y); target.stroke() }
@@ -130,7 +147,7 @@ export function* drawSheetShapeTextSteps(context: CanvasRenderingContext2D, text
     if (text.overflow !== 'overflow') { context.beginPath(); context.rect(0, 0, rect.width, rect.height); context.clip() }
     context.translate(padding.left, padding.top); context.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f)
     if (!text.warp && !text.effects || text.warp?.preset === 'textNoShape' && !text.effects) { context.translate(layout.offsetX, layout.offsetY); context.scale(layout.scale, layout.scale); draw(context); return layout }
-    const source = sourceBounds(layout), budget = options.maxWorkingBytes ?? 64 * 1024 * 1024, flat = canvas(source, options, budget)
+    const source = sourceBounds(text, layout), budget = options.maxWorkingBytes ?? 64 * 1024 * 1024, flat = canvas(source, options, budget)
     let output: ReturnType<typeof canvas> | undefined
     try {
       const flatContext = flat.canvas.getContext('2d'); if (!flatContext) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法创建形状文字源位图。')

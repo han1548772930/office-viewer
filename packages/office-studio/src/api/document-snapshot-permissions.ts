@@ -6,7 +6,7 @@ import { DOCUMENT_STORY_KEYS } from '../features/document/model/document-story'
 import { documentModelForBlockHost } from '../features/document/services/document-block-host'
 import { documentSectionIds, resolveSectionHeaderFooter } from '../features/document/services/section-header-footer'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForParagraphRevision, permissionTargetsForTableRowRevision,
-  type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
+  permissionTargetsForDeletedTableRevision, type DocumentPermissionTarget } from '../features/document/permissions/document-permissions'
 import { documentNotePermissionTargets } from '../features/document/permissions/document-note-permissions'
 import { documentWatermarkRuleTargets } from '../features/document/watermark/document-watermark-permissions'
 import { getDocumentSectionPermissionObjectId } from '../features/document/permissions/document-permission-object-id'
@@ -28,6 +28,9 @@ export function assertDocumentSnapshotViewPermission(model: DocumentModel, userI
   }
   for (const revision of documentRevisionState(model).tableRows ?? []) if (revision.kind === 'deletion') {
     for (const target of permissionTargetsForTableRowRevision(model, revision)) add(target)
+  }
+  for (const revision of documentRevisionState(model).tableDeletions ?? []) {
+    for (const target of permissionTargetsForDeletedTableRevision(model, revision)) add(target)
   }
   const hosts = documentStoredBlockHosts(model)
   // Resolved legacy and linked stories may not have their own stored block tree.

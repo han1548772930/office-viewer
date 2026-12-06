@@ -2,10 +2,11 @@
 //!
 //! ETSI TS 101 903 v1.3.2 and v1.4.2 sections 6.3 and 7.1.4.3.1.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::conditional_format_xml::{self, Element};
-use crate::opc_signature::{self, ArchiveReferences, XMLDSIG_NAMESPACE};
+use crate::opc_signature::{self, ArchiveReferences, XMLDSIG_NAMESPACE, uri};
 use crate::opc_signature_parts;
 use crate::opc_signature_xml::{CanonicalContext, XML_NAMESPACE};
 
@@ -54,13 +55,39 @@ pub(crate) struct PropertyGroup<'data> {
     pub reference_path: Option<&'data str>,
 }
 
+impl PropertyGroup<'_> {
+    pub(crate) fn include_location<'path>(
+        &self,
+        stamp: Option<&Element>,
+        entry: &Element,
+        path: &'path str,
+    ) -> Result<Cow<'path, str>, String> {
+        if path.is_empty() || path.starts_with('/') && !path.starts_with("//") {
+            return Ok(Cow::Borrowed(path));
+        }
+        let context = if let Some(stamp) = stamp {
+            self.context.descend(stamp)?.descend(entry)?
+        } else {
+            self.context.descend(entry)?
+        };
+        let base = context.base_uri.as_deref();
+        match (base, self.document) {
+            (None, PropertyDocument::Package(_)) => Ok(Cow::Borrowed(path)),
+            (None, PropertyDocument::External(document)) => {
+                uri::resolve(Some(document), path).map(Cow::Owned)
+            }
+            (Some(base), _) => uri::resolve(Some(base), path).map(Cow::Owned),
+        }
+    }
+}
+
 struct LinkedProperties<'data> {
     object: &'data Element,
     properties: Element,
     context: CanonicalContext,
     part: String,
     external: bool,
-    reference_path: &'data str,
+    reference_path: String,
 }
 
 impl LinkedProperties<'_> {
@@ -77,7 +104,7 @@ impl LinkedProperties<'_> {
 pub(crate) struct DistributedProperties<'data> {
     linked: Vec<LinkedProperties<'data>>,
     pub problems: Vec<String>,
-    pub missing_external: BTreeSet<&'data str>,
+    pub missing_external: BTreeSet<String>,
 }
 
 impl<'data> DistributedProperties<'data> {
@@ -91,12 +118,6 @@ impl<'data> DistributedProperties<'data> {
             return found;
         };
         let mut remaining = archive.working_budget();
-        let has_xml_base = |node: &Element| node.attribute_ns(XML_NAMESPACE, "base").is_some();
-        let signature_base = has_xml_base(signature)
-            || signature
-                .children
-                .iter()
-                .any(|node| node.is(XMLDSIG_NAMESPACE, "SignedInfo") && has_xml_base(node));
         let mut seen = BTreeSet::new();
         let mut owner = None;
         let mut reference_count = 0;
@@ -132,15 +153,8 @@ impl<'data> DistributedProperties<'data> {
                     return found;
                 }
                 let result = (|| {
-                    if !node.children.is_empty()
-                        || !node.text.trim().is_empty()
-                        || signature_base
-                        || has_xml_base(object)
-                        || has_xml_base(node)
-                    {
-                        return Err(unsupported(
-                            "qualifying properties reference transforms or XML base",
-                        ));
+                    if !node.children.is_empty() || !node.text.trim().is_empty() {
+                        return Err(unsupported("qualifying properties reference transforms"));
                     }
                     let (path, id) =
                         bare_pointer(opc_signature_parts::required_attribute(node, "URI")?)?;
@@ -149,12 +163,14 @@ impl<'data> DistributedProperties<'data> {
                             "qualifying properties reference is missing its document URI",
                         ));
                     }
-                    let (part, source, external) = match archive.qualifying_properties_source(path)
+                    let location = archive.resource_location(node, path)?;
+                    let (part, source, external) = match archive
+                        .qualifying_properties_source(&location)
                     {
                         Ok(source) => source,
                         Err(error) => {
-                            if error.starts_with("SIGNATURE_EXTERNAL_REFERENCE:") {
-                                found.missing_external.insert(path);
+                            if let Some(uri) = opc_signature::missing_external_location(&error) {
+                                found.missing_external.insert(uri.to_owned());
                             }
                             return Err(error);
                         }
@@ -169,15 +185,21 @@ impl<'data> DistributedProperties<'data> {
                     remaining = remaining.checked_sub(source.len())
                         .ok_or("SIGNATURE_TIMESTAMP_BUDGET: distributed properties exceed the parsing budget")?;
                     let root = conditional_format_xml::parse(source)?;
-                    let ids = opc_signature::id_nodes(&root)?;
-                    let (properties, context) = ids
-                        .get(id)
-                        .ok_or_else(|| invalid("qualifying properties identifier is missing"))?;
-                    if context.base_uri.is_some() || has_xml_base(properties) {
-                        return Err(unsupported("detached qualifying properties XML base"));
-                    }
+                    let (properties, context) =
+                        opc_signature::detached_id_node(&root, id, archive.working_budget())?
+                            .ok_or_else(|| {
+                                invalid("qualifying properties identifier is missing")
+                            })?;
                     let target = opc_signature_parts::required_attribute(properties, "Target")?;
                     let (target_path, target_id) = bare_pointer(target)?;
+                    let target_base = context.descend(properties)?;
+                    let target_path = if target_path.is_empty()
+                        || target_path.starts_with('/') && !target_path.starts_with("//")
+                    {
+                        Cow::Borrowed(target_path)
+                    } else {
+                        Cow::Owned(uri::resolve(target_base.base_uri.as_deref(), target_path)?)
+                    };
                     let document = if external {
                         PropertyDocument::External(&part)
                     } else {
@@ -187,17 +209,17 @@ impl<'data> DistributedProperties<'data> {
                         || !XADES_NAMESPACES.contains(&properties.namespace.as_str())
                         || target_path.is_empty()
                         || target_id != signature_id
-                        || !document.targets_package(target_path, signature_part)
+                        || !document.targets_package(&target_path, signature_part)
                     {
                         return Err(invalid("distributed properties target another signature"));
                     }
                     Ok(LinkedProperties {
                         object,
-                        properties: (*properties).clone(),
-                        context: context.clone(),
+                        properties: properties.clone(),
+                        context,
                         part,
                         external,
-                        reference_path: path,
+                        reference_path: location.into_owned(),
                     })
                 })();
                 match result {
@@ -310,7 +332,7 @@ impl<'data> DistributedProperties<'data> {
                 &linked.properties,
                 &linked.context,
                 linked.document(),
-                Some(linked.reference_path),
+                Some(&linked.reference_path),
             )?;
         }
         Ok(groups)

@@ -383,7 +383,7 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, iden
     let mut result = FieldRestoration::default();
     let mut retained = Vec::new();
     for story in crate::document_story_source::stories(source) {
-        let mut restored = restore_story(document, &story, identities);
+        let mut restored = restore_story(document, &story, identities, None);
         result.warnings.append(&mut restored.warnings);
         if let Some(source) = restored.source { retained.push(source); }
     }
@@ -392,7 +392,14 @@ pub(crate) fn restore(document: &mut StructuredDocument, source: &DocModel, iden
     result
 }
 
-fn restore_story(document: &mut StructuredDocument, story: &crate::document_story_source::SourceStory<'_>, identities: &HashMap<String, String>) -> FieldRestoration {
+pub(crate) fn restore_table_archive(document: &mut StructuredDocument, source: &DocModel,
+    identities: &HashMap<String, String>, prefix: &str) -> FieldRestoration {
+    let stories = crate::document_story_source::stories(source);
+    restore_story(document, &stories[0], identities, Some(prefix))
+}
+
+fn restore_story(document: &mut StructuredDocument, story: &crate::document_story_source::SourceStory<'_>, identities: &HashMap<String, String>,
+    archive_prefix: Option<&str>) -> FieldRestoration {
     let sources = crate::document_story_source::collect(story).paragraphs;
     if !sources.iter().any(|(_, paragraph)| paragraph.source_xml.as_ref().is_some_and(|xml| xml.contains("fldChar") || xml.contains("fldSimple"))) { return FieldRestoration::default(); }
     let mut blocks = HashMap::new(); collect_blocks(&document.blocks, None, &mut blocks);
@@ -409,7 +416,9 @@ fn restore_story(document: &mut StructuredDocument, story: &crate::document_stor
             source: Some(json!({ "version": 1, "format": "docx", "story": story.story, "partName": story.part, "noteId": story.note_id, "mappingError": error, "paragraphs": retained, "identities": identities })) };
     }
     let prepared: Result<HashMap<String, Value>, String> = (|| {
-        let id_prefix = if story.story == "body" { "word-field-".into() } else { format!("word-field:{}:{}:{}:", story.story, story.part, story.note_id.map(|id| id.to_string()).unwrap_or_default()) };
+        let id_prefix = if let Some(archive) = archive_prefix { format!("word-field:{archive}:") }
+            else if story.story == "body" { "word-field-".into() }
+            else { format!("word-field:{}:{}:{}:", story.story, story.part, story.note_id.map(|id| id.to_string()).unwrap_or_default()) };
         let mut reader = Reader { identities: identities.clone(), id_prefix, ..Reader::default() }; let mut projections = HashMap::new();
         let mut already_hidden = HashMap::new();
         for (index, paragraph) in paragraphs.iter().enumerate() {

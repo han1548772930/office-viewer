@@ -78,7 +78,8 @@ export function documentTableCommandState(model: DocumentModel, selection: Docum
 export function executeDocumentTableCommand(model: DocumentModel, selection: DocumentSelection, command: DocumentTableCommand, permissionContext?: DocumentPermissionContext): DocumentSelection {
   const target = resolveDocumentTableCommandTarget(model, selection, command)
   const plan = prepareDocumentTableMutation(model, selection, command, target, permissionContext ?? { documentId: model.id ?? '', userId: 'local-user' })
-  if (plan.changed && (command.id === 'doc.command.table-insert-row' || command.id === 'doc.command.table-delete-rows')
+  if (plan.changed && (command.id === 'doc.command.table-insert-row' || command.id === 'doc.command.table-delete-rows'
+    || command.id === 'doc.command.table-delete' || command.id === 'doc.command.table-delete-columns')
     && documentNeedsRevisionBoundaryJournal(model)) {
     const source = findDocumentBlock(model, target.blockId), destination = findDocumentBlock(plan.model, target.blockId)
     const previous = source ? tableForBlock(source)?.rows : undefined, rows = destination ? tableForBlock(destination)?.rows : undefined
@@ -87,7 +88,7 @@ export function executeDocumentTableCommand(model: DocumentModel, selection: Doc
       const retained = new Set((inserting ? previous : rows).map(row => row.id))
       noteDocumentRevisionTableRowEdit(model, inserting ? 'insertion' : 'deletion', target.blockId,
         (inserting ? rows : previous).filter(row => !retained.has(row.id)).map(row => row.id))
-    }
+    } else if (previous && !destination) noteDocumentRevisionTableRowEdit(model, 'deletion', target.blockId, previous.map(row => row.id))
   }
   if (plan.changed && tableFormatCommands.has(command.id) && documentNeedsRevisionBoundaryJournal(model)) noteDocumentRevisionTableFormat(model, target.blockId)
   if (plan.changed) Object.assign(model, plan.model)

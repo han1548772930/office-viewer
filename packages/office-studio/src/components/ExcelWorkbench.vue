@@ -13,6 +13,7 @@ import { WORKBOOK_WINDOW_COMMANDS } from '../api/workbook-native-protection-comm
 import { applyWorkbookRevision, listWorkbookRevisionRows, WORKBOOK_REVISION_COMMANDS } from '../api/workbook-revision-commands.ts'
 import { hasWorkbookReview, workbookReviewRows, type WorkbookRevisionAction, type WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
 import WorkbookRevisionDialog from './spreadsheet/WorkbookRevisionDialog.vue'
+import { bindSheetInputCommandLocks } from '../features/sheet-workbench/sheet-input-command-locks.ts'
 
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
@@ -616,6 +617,10 @@ const customNumberFormatOpen = ref(false)
 const numberFormatPreview = ref<SheetNumberFormatPreview>()
 const sheetSidebarWidth = ref(384)
 const workbenchActive = ref(true)
+const sheetInputLocks = bindSheetInputCommandLocks(() => ({ studio: props.studio, unitId: workbook.value.id,
+  input: workbenchActive.value && editingKey.value ? editValue.value.startsWith('=') ? 'formula' : editValue.value ? 'text' : 'empty' : undefined,
+  composing: workbenchActive.value && editComposing.value }))
+onUnmounted(() => sheetInputLocks.dispose())
 watch(() => [props.studio, workbook.value.id, workbenchActive.value], () => {
   workbookWindowViewIndex.value = undefined
 })
@@ -798,17 +803,25 @@ function openDrawingEmbedding(shapeId: string): void {
   if (!workbenchActive.value || !props.studio || !readOfficeEmbeddedSheetDrawing(activeSheet.value?.shapes?.find(shape => shape.id === shapeId)?.metadata)) return
   openEmbeddingShapeId.value = shapeId
 }
-function canEditOleWorkbook(shapeId: string): boolean {
+function oleEditorCommand(shapeId: string) {
   const studio = props.studio, unitId = workbook.value.id
-  return !!(workbenchActive.value && studio && unitId && officeOleFor(studio).capabilities({ unitId, carrierId: shapeId }).editWorkbook)
+  if (!workbenchActive.value || !studio || !unitId) return undefined
+  const capabilities = officeOleFor(studio).capabilities({ unitId, carrierId: shapeId })
+  return capabilities.editDocument ? OFFICE_OLE_COMMANDS.editDocument : capabilities.editWorkbook ? OFFICE_OLE_COMMANDS.editWorkbook : undefined
 }
-function openOleWorkbook(shapeId: string): void {
+function openOleAttachment(shapeId: string): void {
   const studio = props.studio, unitId = workbook.value.id
-  if (!studio || !unitId || !canEditOleWorkbook(shapeId)) return
-  void studio.executeCommand(OFFICE_OLE_COMMANDS.editWorkbook, { unitId, carrierId: shapeId }).catch(error => {
+  const command = oleEditorCommand(shapeId)
+  if (!studio || !unitId || !command) return
+  void studio.executeCommand(command, { unitId, carrierId: shapeId }).catch(error => {
     if (!(error instanceof DOMException && error.name === 'AbortError'))
-      emit('notify', { type: 'error', message: error instanceof Error ? error.message : '嵌入工作簿打开失败。' })
+      emit('notify', { type: 'error', message: error instanceof Error ? error.message : '嵌入附件打开失败。' })
   })
+}
+function oleEditorLabel(shapeId: string): string | undefined {
+  const command = oleEditorCommand(shapeId)
+  return command === OFFICE_OLE_COMMANDS.editDocument ? '编辑嵌入文档'
+    : command === OFFICE_OLE_COMMANDS.editWorkbook ? '编辑嵌入工作簿' : undefined
 }
 function closeDrawingEmbedding(): void {
   openEmbeddingShapeId.value = undefined
@@ -5477,7 +5490,7 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @viewport-origin="sheetViewportOrigin = $event" @zoom="setActiveSheetZoom"
       @viewport-headers="sheetViewportHeaderSize = $event" @chart-page-fit="applyChartPageFit"
-      :can-edit-ole-workbook="canEditOleWorkbook" @open-ole-workbook="openOleWorkbook" @open-embedding="openDrawingEmbedding"
+      :ole-editor-label="oleEditorLabel" @open-ole-attachment="openOleAttachment" @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
       @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { Button, Divider, Form, FormItem, Input, Tooltip, theme, type InputRef } from 'antdv-next'
-import { Check, Download, ExternalLink, Eye, FileSpreadsheet, FileUp, Pencil, Trash2, X } from 'lucide-vue-next'
+import { Check, Download, ExternalLink, Eye, FileSpreadsheet, FileText, FileUp, Pencil, Trash2, X } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio'
 import { officeOleNameParts, officeOleRename } from '../../domain/office-ole-attachment'
 import type { OfficeOleTarget } from './office-ole-carriers'
@@ -23,7 +23,9 @@ const name = computed(() => {
   } catch { return '附件' }
 })
 const online = computed(() => capabilities.value.convert || capabilities.value.open)
-const width = computed(() => (capabilities.value.edit ? 159 : 79) + (online.value ? 36 : 0) + (capabilities.value.editWorkbook ? 36 : 0))
+const editAction = computed(() => capabilities.value.editDocument ? 'editDocument' : capabilities.value.editWorkbook ? 'editWorkbook' : undefined)
+const editLabel = computed(() => editAction.value === 'editDocument' ? '编辑嵌入文档' : '编辑嵌入工作簿')
+const width = computed(() => (capabilities.value.edit ? 159 : 79) + (online.value ? 36 : 0) + (editAction.value ? 36 : 0))
 const renaming = ref(false), composing = ref(false), saving = ref(false), failure = ref(''), busy = ref<string[]>([])
 const renameModel = reactive({ base: '', extension: '' }), input = ref<InputRef>()
 const invalidName = computed(() => { try { officeOleRename(renameModel.base, renameModel.extension); return '' } catch (error) { return error instanceof Error ? error.message : '名称无效。' } })
@@ -58,14 +60,14 @@ function renameKeys(event: KeyboardEvent): void {
     if (!composing.value && !event.isComposing && event.keyCode !== 229) void saveRename()
   } else if (event.key === 'Escape' && !composing.value && !event.isComposing) { event.preventDefault(); cancelRename() }
 }
-async function action(action: 'preview' | 'download' | 'convert' | 'open' | 'remove' | 'editWorkbook'): Promise<void> {
+async function action(action: 'preview' | 'download' | 'convert' | 'open' | 'remove' | 'editWorkbook' | 'editDocument'): Promise<void> {
   if (props.disabled || busy.value.includes(action)) return
   const allowed = action === 'remove' ? capabilities.value.edit : capabilities.value[action]
   if (!allowed) return
   busy.value = [...busy.value, action]
   try { await props.studio.executeCommand(OFFICE_OLE_COMMANDS[action], { ...props.target }) }
   catch (error) { if (!(error instanceof DOMException && error.name === 'AbortError')) emit('notify', error instanceof Error ? error.message : '附件操作失败。') }
-  finally { busy.value = busy.value.filter(value => value !== action); if (action !== 'preview' && action !== 'editWorkbook') emit('focus') }
+  finally { busy.value = busy.value.filter(value => value !== action); if (!['preview', 'editWorkbook', 'editDocument'].includes(action)) emit('focus') }
 }
 watch(() => [props.target.unitId, props.target.carrierId, capabilities.value.edit], () => {
   renaming.value = false; composing.value = false; failure.value = ''
@@ -84,7 +86,7 @@ watch(() => [props.target.unitId, props.target.carrierId, capabilities.value.edi
       <Tooltip title="取消重命名" placement="top"><Button type="text" aria-label="取消附件重命名" :disabled="saving" @click="cancelRename"><X :size="16" /></Button></Tooltip>
     </Form>
     <template v-else>
-      <Tooltip v-if="capabilities.editWorkbook" title="编辑嵌入工作簿" placement="top"><Button type="text" aria-label="编辑嵌入工作簿" :disabled="disabled" :loading="busy.includes('editWorkbook')" @click="action('editWorkbook')"><FileSpreadsheet :size="16" /></Button></Tooltip>
+      <Tooltip v-if="editAction" :title="editLabel" placement="top"><Button type="text" :aria-label="editLabel" :disabled="disabled" :loading="busy.includes(editAction)" @click="action(editAction)"><component :is="editAction === 'editDocument' ? FileText : FileSpreadsheet" :size="16" /></Button></Tooltip>
       <Tooltip :title="capabilities.preview ? '预览' : capabilities.reason || '预览不可用'" placement="top"><Button type="text" aria-label="预览附件" :disabled="disabled || !capabilities.preview" :loading="busy.includes('preview')" @click="action('preview')"><Eye :size="16" /></Button></Tooltip>
       <Tooltip title="下载原文件" placement="top"><Button type="text" aria-label="下载附件原文件" :disabled="disabled || !capabilities.download" :loading="busy.includes('download')" @click="action('download')"><Download :size="16" /></Button></Tooltip>
       <Tooltip v-if="capabilities.convert" title="转换为在线文档" placement="top"><Button type="text" aria-label="转换附件为在线文档" :disabled="disabled" :loading="busy.includes('convert')" @click="action('convert')"><FileUp :size="16" /></Button></Tooltip>

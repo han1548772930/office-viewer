@@ -10,6 +10,7 @@ use crate::office_embed::{EmbeddedAnchor, NAMESPACE as EMBED_NAMESPACE, SHEET_DR
 #[path = "sheet_shape_geometry.rs"] pub mod geometry;
 #[path = "sheet_shape_path_strokes.rs"] pub mod path_strokes;
 #[path = "sheet_shape_paint.rs"] pub mod paint;
+#[path = "sheet_shape_text_warp.rs"] mod text_warp;
 #[path = "sheet_shape_read.rs"] pub mod native;
 #[path = "sheet_shape_group_read.rs"] pub mod native_groups;
 #[path = "sheet_shape_smart_art.rs"]mod smart_art;

@@ -2,7 +2,7 @@ import { OfficeServerError, type SyncMutation, type SyncPath, type SyncValue } f
 import { syncAuthorId, syncMoveSource, syncMoveTarget, syncPathPrefix, syncSamePath } from './sync-structural-mutations'
 
 const revisionRoot: SyncPath = [{ kind: 'key', value: 'metadata' }, { kind: 'key', value: 'documentRevisions' }]
-const revisionCollections = new Set(['changes', 'paragraphs', 'paragraphFormats', 'tableRows', 'tableFormats',
+const revisionCollections = new Set(['changes', 'paragraphs', 'paragraphFormats', 'tableRows', 'tableDeletions', 'tableFormats',
   'notes', 'noteDeletions', 'noteMoves', 'bodyMarkers', 'unresolved'])
 const stories = new Set(['blocks', 'sectionHeaderFooters', 'footnotes', 'endnotes'])
 

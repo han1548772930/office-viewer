@@ -3,11 +3,13 @@ import { cloneModel } from '../../../domain/serialization'
 import { documentEditingBlockHost, documentStoredBlockHosts } from './document-block-host'
 import { createParagraph, findDocumentBlock, tableForBlock, type DocumentCell, type DocumentTable, type DocumentTableContinuationContent, type DocumentTableRow } from './document-model'
 import { supportedRevisionParagraph, validateDeletedParagraphRevisionChildren } from './document-paragraph-revisions'
+import { validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 import type { DocumentTrackedRevision } from './document-revisions'
-import { documentBlockChildContainers } from './document-structural-blocks'
+import { documentBlockChildContainers, visitDocumentBlocks } from './document-structural-blocks'
 import { documentTableGrid } from './document-table-grid'
 import { documentTableCellBlocks, documentTableContinuationEntries } from './document-table-continuations'
 import { rebuildDocumentTableRows } from './document-table-row-structure'
+import { documentTextFieldRanges } from './document-text-fields'
 
 interface DocumentTableRowRevisionAuthor {
   id: string
@@ -22,7 +24,8 @@ interface DocumentTableRowRevisionAuthor {
 export type DocumentTableRowRevision = DocumentTableRowRevisionAuthor & (
   | { kind: 'insertion' }
   | { kind: 'deletion'; row: DocumentTableRow; beforeRowId: string | null; header: boolean; rowStyle?: Record<string, unknown>;
-      continuations?: DocumentTableArchivedContinuation[]; mergeRestarts?: string[]; children?: DocumentTrackedRevision[] }
+      continuations?: DocumentTableArchivedContinuation[]; mergeRestarts?: string[]; children?: DocumentTrackedRevision[];
+      paragraphFormats?: DocumentParagraphFormatRevision[] }
 )
 export type DocumentDeletedTableRowRevision = Extract<DocumentTableRowRevision, { kind: 'deletion' }>
 export interface DocumentTableArchivedContinuation {
@@ -50,14 +53,36 @@ export function documentArchivedTableRowBlocks(change: DocumentDeletedTableRowRe
   return [...change.row.cells.flatMap(cell => documentTableCellBlocks(cell)), ...change.continuations?.flatMap(entry => entry.content?.blocks ?? []) ?? []]
 }
 
-export function validateDocumentArchivedTableText(change: DocumentDeletedTableRowRevision, ids?: Set<string>, active?: ReadonlySet<string>): void {
-  if (change.children === undefined) return
-  if (!Array.isArray(change.children)) throw new TypeError('归档表格行的文字修订无效。')
-  const blocks = new Map(documentArchivedTableRowBlocks(change).map(block => [block.id, block]))
+export function documentArchivedTableParagraphs(blocks: readonly DocumentBlock[]): DocumentBlock[] {
+  const result: DocumentBlock[] = []
+  visitDocumentBlocks(blocks, block => {
+    if (block.type !== 'table') result.push(block)
+  })
+  return result
+}
+
+export function assertDocumentArchivedTableContent(blocks: DocumentBlock[]): void {
+  visitDocumentBlocks(blocks, block => {
+    const table = tableForBlock(block)
+    if (table) { documentTableGrid(table); return }
+    const { documentTextFields: _fields, ...metadata } = block.metadata
+    if (!supportedRevisionParagraph({ ...block, metadata })) {
+      throw new RangeError('归档表格包含无法单独恢复的内容。')
+    }
+  })
+  documentTextFieldRanges({ blocks })
+}
+
+export function validateDocumentArchivedTableRevisions(change: DocumentDeletedTableRowRevision, ids?: Set<string>,
+  activeText?: ReadonlySet<string>, activeFormats?: ReadonlySet<string>): void {
+  if (change.children === undefined && change.paragraphFormats === undefined) return
+  if (change.children !== undefined && !Array.isArray(change.children)
+    || change.paragraphFormats !== undefined && !Array.isArray(change.paragraphFormats)) throw new TypeError('归档表格行的修订无效。')
+  const blocks = new Map(documentArchivedTableParagraphs(documentArchivedTableRowBlocks(change)).map(block => [block.id, block]))
   const grouped = new Map<string, DocumentTrackedRevision[]>()
   const owned = new Set<string>()
-  for (const child of change.children) {
-    if (!child?.id || child.id === change.id || owned.has(child.id) || ids?.has(child.id) || active?.has(child.blockId)) {
+  for (const child of change.children ?? []) {
+    if (!child?.id || child.id === change.id || owned.has(child.id) || ids?.has(child.id) || activeText?.has(child.blockId)) {
       throw new TypeError('归档行内文字修订身份重复或属于当前段落。')
     }
     owned.add(child.id)
@@ -71,17 +96,27 @@ export function validateDocumentArchivedTableText(change: DocumentDeletedTableRo
     if (!block) throw new RangeError('归档行内文字修订缺少真实段落。')
     validateDeletedParagraphRevisionChildren({ ...change, block, children, beforeBlockId: '' })
   }
+  const formatted = new Set<string>()
+  for (const format of change.paragraphFormats ?? []) {
+    validateDocumentParagraphFormatRevision(format)
+    const block = blocks.get(format.blockId)
+    if (format.id === change.id || owned.has(format.id) || ids?.has(format.id)
+      || formatted.has(format.blockId) || activeFormats?.has(format.blockId) || !block || !supportedRevisionParagraph(block)) {
+      throw new TypeError('归档表格行的段落格式修订身份或宿主无效。')
+    }
+    formatted.add(format.blockId); owned.add(format.id); ids?.add(format.id)
+  }
 }
 
 /** A deleted row contributes no active cells until restored in its retained slot. */
 export function validateDocumentArchivedTableRow(table: DocumentTable, at: number, change: DocumentDeletedTableRowRevision) {
   if (change.rowId !== change.row.id || table.rows.some(row => row.id === change.rowId)
     || !Array.isArray(change.row.cells) || change.row.cells.some(cell => cell.rowSpan !== 1)
-    || change.continuations !== undefined && !Array.isArray(change.continuations)
-    || !documentArchivedTableRowBlocks(change).every(supportedRevisionParagraph)) {
+    || change.continuations !== undefined && !Array.isArray(change.continuations)) {
     throw new RangeError('归档表格行的内容或标识无效。')
   }
-  validateDocumentArchivedTableText(change)
+  assertDocumentArchivedTableContent(documentArchivedTableRowBlocks(change))
+  validateDocumentArchivedTableRevisions(change)
   const grid = documentTableGrid(table), coverage = new Map<string, DocumentTableArchivedContinuation>()
   const rowGrid = documentTableGrid({ rows: [{ ...change.row, cells: [...change.row.cells, ...(change.continuations ?? []).map(entry => ({
     id: entry.ownerCellId, columnIndex: entry.column, rowSpan: 1, colSpan: entry.colSpan, blocks: [], style: {},
@@ -186,7 +221,15 @@ export function documentTableRowRevisionBlocks(block: DocumentBlock, row: number
 }
 
 export function supportsDocumentTableRowRevision(block: DocumentBlock, row: number): boolean {
-  return supportsDocumentTableRowInsertionRevision(block, row)
+  const table = tableForBlock(block)
+  if (!table?.rows[row] || table.rows.length < 2) return false
+  try {
+    assertDocumentArchivedTableContent(documentTableRowRevisionBlocks(block, row))
+    return true
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof RangeError)) throw error
+    return false
+  }
 }
 
 /** A tracked insertion can occupy a continuation of an existing merged cell. */

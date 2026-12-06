@@ -342,6 +342,13 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                 let mut r = Element::prefixed(shapes::MAIN_NS, "a", "r");
                 let mut props = Element::prefixed(shapes::MAIN_NS, "a", "rPr");
                 if let Some(style) = run.children.iter().find(|n| n.name == "rPr") {
+                    if let Some(outline) = style
+                        .children
+                        .iter()
+                        .find_map(contract::text_paint::drawing_outline)
+                    {
+                        props.push(outline);
+                    }
                     for (key, target) in [("b", "b"), ("i", "i")] {
                         if let Some(flag) = style.children.iter().find(|n| n.name == key) {
                             props.set_attr(
@@ -396,11 +403,20 @@ fn to_xdr_shape(node: &Element, identity: Option<&Element>) -> Result<Element, S
                         latin.set_attr("typeface", font);
                         props.push(latin);
                     }
-                    if let Some(color) = style
+                    if let Some(fill) = style
                         .children
                         .iter()
-                        .find(|n| n.name == "color")
+                        .find_map(contract::text_paint::drawing_fill)
+                    {
+                        props.push(fill);
+                    } else if let Some(color) = style
+                        .children
+                        .iter()
+                        .find(|n| word(n, "color"))
                         .and_then(|n| n.attribute_ns(&n.namespace, "val"))
+                        .filter(|value| {
+                            value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
                     {
                         let mut fill = Element::prefixed(shapes::MAIN_NS, "a", "solidFill");
                         let mut rgb = Element::prefixed(shapes::MAIN_NS, "a", "srgbClr");
@@ -609,6 +625,11 @@ fn current_placement(drawing: &Element, part: &str, id: u32) -> Result<Value, St
 }
 fn unmapped_word_text(drawing: &Element) -> Vec<String> {
     fn inspect(node: &Element, unmapped: &mut bool) {
+        if contract::text_paint::drawing_fill(node).is_some()
+            || contract::text_paint::drawing_outline(node).is_some()
+        {
+            return;
+        }
         if !word_namespace(&node.namespace)
             || ![
                 "txbxContent",
@@ -1542,6 +1563,12 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
         }
         let source = text(&mut archive, &part)?;
         let mut root = xml::parse(&source)?;
+        let mut vml_templates = BTreeMap::new();
+        for fragment in &selected.fragments {
+            for (id, template) in crate::office_vml::templates(fragment) {
+                vml_templates.entry(id).or_insert(template);
+            }
+        }
         let part_relations = relations(&mut archive, &part)?;
         let mut bookmark_counts = BTreeMap::<String, usize>::new();
         for node in root.descendants("bookmarkStart") {
@@ -1563,6 +1590,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             bookmark_tokens: &mut BTreeMap<String, (String, String)>,
             inherited: &BTreeMap<String, String>,
             in_word_run: bool,
+            vml_templates: &BTreeMap<&str, &Element>,
         ) -> Result<bool, String> {
             let mut scope = inherited.clone();
             for (key, value) in &node.attrs {
@@ -1573,6 +1601,16 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             if document_math::is_equation(node) {
                 return project_equation_marker(node, part, &scope, in_word_run, output);
             }
+            let local_templates = vml_shape_host(node).map(|_| crate::office_vml::templates(node));
+            let combined_templates =
+                local_templates
+                    .filter(|local| !local.is_empty())
+                    .map(|local| {
+                        let mut combined = vml_templates.clone();
+                        combined.extend(local);
+                        combined
+                    });
+            let vml_templates_for_node = combined_templates.as_ref().unwrap_or(vml_templates);
             if let Some(group) =
                 vml_shape_host(node).filter(|shape| crate::office_vml::is_group(shape))
                 && let Some((mut frame, floating)) = crate::office_vml::group_frame(group)
@@ -1590,7 +1628,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 let prefix = format!("office-vml-{part}-{sequence}");
                 if let Some(group) = crate::office_vml::project_group(
                     group,
-                    &crate::office_vml::templates(node),
+                    vml_templates_for_node,
                     &prefix,
                     frame,
                     original.render(),
@@ -1618,8 +1656,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                 }
             }
             if let Some(shape) = vml_shape_host(node)
-                && let Some(projected) =
-                    crate::office_vml::project(shape, &crate::office_vml::templates(node))
+                && let Some(projected) = crate::office_vml::project(shape, vml_templates_for_node)
             {
                 let sequence = output.markers.len();
                 let carrier_id = format!("{part}/vml-{sequence}");
@@ -2127,6 +2164,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                     bookmark_tokens,
                     &scope,
                     is_word_run,
+                    vml_templates,
                 )?;
             }
             Ok(changed)
@@ -2144,6 +2182,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
             &mut bookmark_tokens,
             &BTreeMap::new(),
             false,
+            &vml_templates,
         )? {
             let known = saved
                 .as_ref()

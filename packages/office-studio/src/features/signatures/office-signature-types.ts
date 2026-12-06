@@ -109,7 +109,7 @@ export interface OfficeSignatureProgress {
   total?: number
 }
 export interface OfficeSignatureExternalReference {
-  /** Exact URI written in the signature, matched to bytes supplied by the caller. */
+  /** Resource URI after XML Base resolution, without its fragment. */
   uri: string
   bytes: Uint8Array
 }

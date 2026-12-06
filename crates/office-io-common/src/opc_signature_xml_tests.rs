@@ -84,6 +84,33 @@ fn canonical_11_resolves_xml_base_without_inheriting_xml_id() {
 }
 
 #[test]
+fn canonical_11_preserves_authored_base_on_included_root_and_retains_relative_parents() {
+    let source = r#"<outer xml:base="../notes/"><inner xml:base="../../archive/"/></outer>"#;
+    let root = conditional_format_xml::parse(source).expect("relative base document");
+    let whole = opc_signature_xml::canonicalize_xml(source, C14N_11, &BTreeSet::new(), 4096)
+        .expect("whole document canonicalizes");
+    assert_eq!(
+        whole, br#"<outer xml:base="../notes/"><inner xml:base="../../archive/"></inner></outer>"#,
+        "included bases are serialized verbatim"
+    );
+    let context = CanonicalContext::default()
+        .descend(&root)
+        .expect("parent context");
+    let bytes = opc_signature_xml::canonicalize_element(
+        &root.children[0],
+        &context,
+        C14N_11,
+        &BTreeSet::new(),
+        4096,
+    )
+    .expect("fragment with omitted parent canonicalizes");
+    assert_eq!(
+        bytes, br#"<inner xml:base="../../archive/"></inner>"#,
+        "joining relative bases must retain parent navigation above their own directory"
+    );
+}
+
+#[test]
 fn rejects_external_entities_relative_namespaces_and_output_overflow() {
     assert!(
         opc_signature_xml::canonicalize_xml(

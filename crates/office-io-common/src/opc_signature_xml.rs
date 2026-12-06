@@ -13,6 +13,7 @@ use quick_xml::reader::Reader;
 
 use crate::conditional_format_xml;
 use crate::conditional_format_xml::{Content, Element};
+use crate::opc_signature::uri;
 
 pub const C14N: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
 pub const C14N_COMMENTS: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments";
@@ -95,7 +96,7 @@ impl CanonicalContext {
                 .is_some_and(|ns| ns == XML_NAMESPACE)
             {
                 if name == "xml:base" {
-                    next.base_uri = Some(resolve_base(next.base_uri.as_deref(), value)?);
+                    next.base_uri = Some(uri::resolve(next.base_uri.as_deref(), value)?);
                     next.xml_attributes.insert(name.clone(), value.clone());
                 } else {
                     next.xml_attributes.insert(name.clone(), value.clone());
@@ -104,43 +105,6 @@ impl CanonicalContext {
         }
         Ok(next)
     }
-}
-
-fn resolve_base(parent: Option<&str>, value: &str) -> Result<String, String> {
-    if url::Url::parse(value).is_ok() || parent.is_none() {
-        return Ok(value.into());
-    }
-    let parent = parent.unwrap_or_default();
-    if let Ok(base) = url::Url::parse(parent) {
-        return base.join(value).map(|base| base.into()).map_err(|error| {
-            format!("SIGNATURE_INVALID_XML: xml:base cannot be resolved: {error}")
-        });
-    }
-    // Relative bases are legal. Resolve them against a fixed URI, then retain
-    // their original relative/absolute-path nature without any network access.
-    let absolute_path = parent.starts_with('/');
-    let base = url::Url::parse(&format!(
-        "https://canonical.invalid/{}",
-        parent.trim_start_matches('/')
-    ))
-    .map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
-    let joined = base
-        .join(value)
-        .map_err(|error| format!("SIGNATURE_INVALID_XML: {error}"))?;
-    let mut result = if absolute_path {
-        joined.path().to_string()
-    } else {
-        joined.path().trim_start_matches('/').into()
-    };
-    if let Some(query) = joined.query() {
-        result.push('?');
-        result.push_str(query);
-    }
-    if let Some(fragment) = joined.fragment() {
-        result.push('#');
-        result.push_str(fragment);
-    }
-    Ok(result)
 }
 
 struct Output {
@@ -207,13 +171,28 @@ pub fn canonicalize_element(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ElementExclusion<'data> {
+    Element(&'data Element),
+    Signatures,
+}
+
+impl ElementExclusion<'_> {
+    pub(crate) fn excludes(self, node: &Element) -> bool {
+        match self {
+            Self::Element(excluded) => std::ptr::eq(node, excluded),
+            Self::Signatures => node.is(crate::opc_signature::XMLDSIG_NAMESPACE, "Signature"),
+        }
+    }
+}
+
 pub(crate) fn canonicalize_selection(
     node: &Element,
     inherited: &CanonicalContext,
     algorithm: &str,
     inclusive_prefixes: &BTreeSet<String>,
     maximum: usize,
-    excluded: Option<&Element>,
+    excluded: Option<ElementExclusion<'_>>,
 ) -> Result<Vec<u8>, String> {
     let mode = Canonicalization::from_algorithm(algorithm)?;
     let mut output = Output {
@@ -240,10 +219,10 @@ fn write_element(
     mode: Canonicalization,
     inclusive_prefixes: &BTreeSet<String>,
     root: bool,
-    excluded: Option<&Element>,
+    excluded: Option<ElementExclusion<'_>>,
     output: &mut Output,
 ) -> Result<(), String> {
-    if excluded.is_some_and(|excluded| std::ptr::eq(node, excluded)) {
+    if excluded.is_some_and(|excluded| excluded.excludes(node)) {
         return Ok(());
     }
     let context = inherited.descend(node)?;
@@ -326,7 +305,7 @@ fn write_element(
                     version_11: true,
                     ..
                 }
-            ) && name == "xml:id"
+            ) && matches!(name.as_str(), "xml:id" | "xml:base")
             {
                 continue;
             }
@@ -334,20 +313,18 @@ fn write_element(
                 attributes.push((name.clone(), value.clone(), XML_NAMESPACE.into()));
             }
         }
-        if matches!(
-            mode,
-            Canonicalization::Inclusive {
-                version_11: true,
-                ..
-            }
-        ) {
-            if let Some(attribute) = attributes
-                .iter_mut()
-                .find(|(name, _, _)| name == "xml:base")
-            {
-                if let Some(value) = &context.base_uri {
-                    attribute.1 = value.clone();
+        if inherited.base_uri.is_some()
+            && matches!(
+                mode,
+                Canonicalization::Inclusive {
+                    version_11: true,
+                    ..
                 }
+            )
+        {
+            attributes.retain(|(name, _, _)| name != "xml:base");
+            if let Some(value) = context.base_uri.as_ref().filter(|value| !value.is_empty()) {
+                attributes.push(("xml:base".into(), value.clone(), XML_NAMESPACE.into()));
             }
         }
     }
@@ -420,7 +397,7 @@ pub(crate) fn canonicalize_document(
     algorithm: &str,
     inclusive_prefixes: &BTreeSet<String>,
     maximum: usize,
-    excluded: Option<&Element>,
+    excluded: Option<ElementExclusion<'_>>,
 ) -> Result<Vec<u8>, String> {
     let mode = Canonicalization::from_algorithm(algorithm)?;
     let mut output = Output {

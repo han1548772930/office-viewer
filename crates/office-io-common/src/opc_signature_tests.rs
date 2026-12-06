@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::conditional_format_xml;
@@ -87,7 +88,9 @@ fn xpointer_comments_and_enveloped_document_processing_instructions() {
             maximum: 4096,
             signature_part: "signatures/sig.xml",
             document: (&root, &source),
+            bases: &super::XmlBaseIndex::default(),
             external: &ExternalReferences::default(),
+            external_work: &Cell::new(4096),
             distributed: None,
         };
         let mut report = super::blank_report(archive.signature_part());
@@ -139,7 +142,9 @@ fn external_reference_uses_explicit_bytes_and_ordered_transforms_without_package
             maximum: 4096,
             signature_part: "signatures/sig.xml",
             document: (&root, &xml),
+            bases: &super::XmlBaseIndex::default(),
             external,
+            external_work: &Cell::new(4096),
             distributed: None,
         };
         let mut report = super::blank_report(archive.signature_part());
@@ -184,6 +189,130 @@ fn external_reference_uses_explicit_bytes_and_ordered_transforms_without_package
 }
 
 #[test]
+fn detached_xml_respects_base_and_xpath_without_authenticating_unselected_nodes() {
+    const DOCUMENT: &str = "https://files.example.invalid/sets/proof.xml?revision=7";
+    const XPATH: &str = "http://www.w3.org/TR/1999/REC-xpath-19991116";
+    const FILTER: &str = "http://www.w3.org/2002/06/xmldsig-filter2";
+    const COMMENTS: &str = opc_signature_xml::C14N_COMMENTS;
+    let fixture = format!(
+        r#"<r xmlns="urn:fixture"><section xml:id="proof"><!--retained--><ds:Signature xmlns:ds="{XMLDSIG_NAMESPACE}"><value>omitted</value></ds:Signature><Signature>retained</Signature></section><unsigned>outside</unsigned></r>"#
+    );
+    let expected = br#"<section xmlns="urn:fixture" xml:id="proof"><!--retained--><Signature>retained</Signature></section>"#;
+    let expected_without_comments =
+        br#"<section xmlns="urn:fixture" xml:id="proof"><Signature>retained</Signature></section>"#;
+    let source = |algorithm: &str, predicate: &str, fragment: &str, expected: &[u8]| {
+        let digest = BASE64_STANDARD.encode(DigestAlgorithm::Sha256.digest(expected));
+        format!(
+            r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" xmlns:d="{XMLDSIG_NAMESPACE}" xml:base="https://files.example.invalid/sets/base.xml"><SignedInfo xml:base="sections/"><Reference URI="../proof.xml?revision=7#{fragment}"><Transforms><Transform Algorithm="{algorithm}">{predicate}</Transform><Transform Algorithm="{COMMENTS}"/></Transforms><DigestMethod Algorithm="{}"/><DigestValue>{digest}</DigestValue></Reference></SignedInfo></Signature>"##,
+            opc_signature::SHA256_URI
+        )
+    };
+    let parts = package();
+    let content = ContentTypes::parse(
+        opc_signature_parts::part_xml(&parts, "[Content_Types].xml").expect("fixture types"),
+    )
+    .expect("content types parse");
+    let inspect = |source: &str, file: Option<&str>| {
+        let root = conditional_format_xml::parse(source).expect("reference XML parses");
+        let ids = super::id_nodes(&root).expect("unique signature IDs");
+        let bases = super::XmlBaseIndex::read(&root, 8192).expect("authored XML bases resolve");
+        let external = ExternalReferences::new(file.map(|file| (DOCUMENT, file.as_bytes())))
+            .expect("explicit detached XML binding");
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 8192,
+            signature_part: "signatures/sig.xml",
+            document: (&root, source),
+            bases: &bases,
+            external: &external,
+            external_work: &Cell::new(8192),
+            distributed: None,
+        };
+        let mut report = super::blank_report(archive.signature_part());
+        super::verify_references(&root, &archive, &mut report).expect("reference inspection");
+        report
+    };
+    for (algorithm, predicate, fragment, bytes) in [
+        (
+            XPATH,
+            "<XPath>not(ancestor-or-self::d:Signature)</XPath>".to_owned(),
+            "element(pro%6ff)",
+            expected.as_slice(),
+        ),
+        (
+            FILTER,
+            format!(r#"<XPath xmlns="{FILTER}" Filter="subtract">//d:Signature</XPath>"#),
+            "xpointer(id('proof'))",
+            expected.as_slice(),
+        ),
+        (
+            XPATH,
+            "<XPath>not ( ancestor-or-self :: d:Signature )</XPath>".to_owned(),
+            "proof",
+            expected_without_comments.as_slice(),
+        ),
+    ] {
+        let xml = source(algorithm, &predicate, fragment, bytes);
+        let missing = inspect(&xml, None);
+        assert_eq!(
+            missing.references[0]
+                .error
+                .as_deref()
+                .and_then(super::missing_external_location),
+            Some(DOCUMENT),
+            "the chooser should request the resolved file URI without the fragment"
+        );
+        assert!(
+            inspect(&xml, Some(&fixture)).integrity_valid,
+            "the exact selected subtree matches its digest"
+        );
+        assert!(
+            inspect(
+                &xml,
+                Some(
+                    &fixture
+                        .replace("omitted", "changed")
+                        .replace("outside", "unselected")
+                )
+            )
+            .integrity_valid,
+            "the filter excludes only the XMLDSIG signature and the locator excludes sibling content"
+        );
+        assert!(
+            !inspect(
+                &xml,
+                Some(&fixture.replace("<Signature>retained", "<Signature>changed"))
+            )
+            .integrity_valid,
+            "a same-name element in the author namespace stays signed"
+        );
+        assert!(
+            !inspect(
+                &xml,
+                Some(&fixture.replace("<unsigned>", "<unsigned Id=\"proof\">"))
+            )
+            .integrity_valid,
+            "a duplicate XML ID makes the fragment ambiguous"
+        );
+    }
+    let unsupported = source(
+        XPATH,
+        "<XPath>not(ancestor::d:Signature)</XPath>",
+        "proof",
+        expected_without_comments,
+    );
+    assert!(
+        inspect(&unsupported, Some(&fixture)).references[0]
+            .error
+            .as_ref()
+            .is_some_and(|error| error.starts_with("SIGNATURE_UNSUPPORTED_TRANSFORM:")),
+        "a predicate with different XPath semantics must surface an unsupported diagnostic"
+    );
+}
+
+#[test]
 fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() {
     const TOKEN: &[u8] = include_bytes!("fixtures/office-signatures/archive.der");
     let token = BASE64_STANDARD.encode(TOKEN);
@@ -207,7 +336,9 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
         maximum: 1_000_000,
         signature_part: "signatures/sig.xml",
         document: (&root, &xml),
+        bases: &super::XmlBaseIndex::default(),
         external: &ExternalReferences::default(),
+        external_work: &Cell::new(1_000_000),
         distributed: None,
     };
     let verified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
@@ -234,7 +365,9 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
         maximum: 1_000_000,
         signature_part: "signatures/sig.xml",
         document: (&root, &xml),
+        bases: &super::XmlBaseIndex::default(),
         external: &ExternalReferences::default(),
+        external_work: &Cell::new(1_000_000),
         distributed: None,
     };
     let modified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
@@ -274,7 +407,9 @@ fn legacy_archive_omits_referenced_objects_and_only_covers_the_defined_unsigned_
             maximum: 1_000_000,
             signature_part: "signatures/sig.xml",
             document: (&root, source),
+            bases: &super::XmlBaseIndex::default(),
             external: &ExternalReferences::default(),
+            external_work: &Cell::new(1_000_000),
             distributed: None,
         };
         crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive))
@@ -343,7 +478,9 @@ fn hash_data_info_archive_matches_opc_payload_and_signed_info_transforms() {
             maximum: 1_000_000,
             signature_part: "_xmlsignatures/fixture.xml",
             document: (&root, source),
+            bases: &super::XmlBaseIndex::default(),
             external: &ExternalReferences::default(),
+            external_work: &Cell::new(1_000_000),
             distributed: None,
         };
         crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive))

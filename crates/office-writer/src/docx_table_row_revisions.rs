@@ -31,6 +31,8 @@ pub(super) struct Revision {
     merge_restarts: Option<Vec<String>>,
     #[serde(default)]
     pub(super) children: Vec<revision_writer::Revision>,
+    #[serde(default)]
+    pub(super) paragraph_formats: Vec<super::paragraph_format_revisions::Revision>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +43,8 @@ struct ArchivedContinuation {
     col_span: usize,
     content: Option<Value>,
     native_properties: Option<Value>,
+    #[serde(default)]
+    detached: bool,
 }
 
 #[derive(Deserialize)]
@@ -50,10 +54,83 @@ enum Kind {
     Deletion,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WholeDeletion {
+    pub(super) id: String,
+    kind: Kind,
+    block: Value,
+    before_block_id: Option<String>,
+    after_block_id: Option<String>,
+    host: Option<Story>,
+    pub(super) rows: Vec<WholeRowMark>,
+    #[serde(default)]
+    pub(super) changes: Vec<revision_writer::Revision>,
+    #[serde(default)]
+    pub(super) paragraph_formats: Vec<super::paragraph_format_revisions::Revision>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Story {
+    kind: String,
+    section_id: String,
+    story: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WholeRowMark {
+    row_id: String,
+    author: String,
+    date: Option<String>,
+    source_author_id: Option<String>,
+}
+
+impl WholeDeletion {
+    pub(super) fn take_nested(
+        &mut self,
+        text: &mut Vec<revision_writer::Revision>,
+        formats: &mut Vec<super::paragraph_format_revisions::Revision>,
+    ) -> Result<(), ExportError> {
+        if self.changes.is_empty() && self.paragraph_formats.is_empty() {
+            return Ok(());
+        }
+        let table = get(get(&self.block, "metadata"), "table");
+        let mut blocks = HashSet::new();
+        for group in table_writer::content_groups(table)? {
+            blocks.extend(
+                group
+                    .blocks
+                    .iter()
+                    .filter_map(|block| get(block, "id").as_str()),
+            );
+        }
+        if self
+            .changes
+            .iter()
+            .any(|change| !blocks.contains(change.block_id.as_str()))
+            || self
+                .paragraph_formats
+                .iter()
+                .any(|change| !blocks.contains(change.block_id.as_str()))
+        {
+            return Err(invalid());
+        }
+        text.append(&mut self.changes);
+        formats.append(&mut self.paragraph_formats);
+        Ok(())
+    }
+}
+
 impl Revision {
-    pub(super) fn take_children(&mut self) -> Result<Vec<revision_writer::Revision>, ExportError> {
-        if self.children.is_empty() {
-            return Ok(Vec::new());
+    pub(super) fn take_children(
+        &mut self,
+        text: &mut Vec<revision_writer::Revision>,
+        formats: &mut Vec<super::paragraph_format_revisions::Revision>,
+    ) -> Result<(), ExportError> {
+        if self.children.is_empty() && self.paragraph_formats.is_empty() {
+            return Ok(());
         }
         if !matches!(self.kind, Kind::Deletion) {
             return Err(invalid());
@@ -86,10 +163,16 @@ impl Revision {
             .children
             .iter()
             .any(|child| !blocks.contains(child.block_id.as_str()))
+            || self
+                .paragraph_formats
+                .iter()
+                .any(|format| !blocks.contains(format.block_id.as_str()))
         {
             return Err(invalid());
         }
-        Ok(mem::take(&mut self.children))
+        text.append(&mut self.children);
+        formats.append(&mut self.paragraph_formats);
+        Ok(())
     }
 }
 
@@ -98,6 +181,7 @@ pub(super) struct Plan {
     rows: HashMap<String, HashMap<String, (u32, Revision)>>,
     deleted: HashMap<String, Vec<String>>,
     original_tables: HashMap<String, Value>,
+    whole: Vec<WholeDeletion>,
 }
 
 fn invalid() -> ExportError {
@@ -171,6 +255,92 @@ struct ArchivedRow {
 }
 
 impl Plan {
+    pub(super) fn add_whole(
+        &mut self,
+        start: u32,
+        mut change: WholeDeletion,
+    ) -> Result<usize, ExportError> {
+        let id = get(&change.block, "id")
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(invalid)?
+            .to_owned();
+        let table = get(get(&change.block, "metadata"), "table");
+        let rows = get(table, "rows")
+            .as_array()
+            .filter(|rows| !rows.is_empty() && rows.len() == change.rows.len())
+            .ok_or_else(invalid)?;
+        if !matches!(change.kind, Kind::Deletion)
+            || get(&change.block, "type").as_str() != Some("table")
+            || self.rows.contains_key(&id)
+            || change
+                .before_block_id
+                .as_deref()
+                .into_iter()
+                .chain(change.after_block_id.as_deref())
+                .any(|anchor| anchor.is_empty() || anchor == id)
+            || change.before_block_id.is_some() && change.before_block_id == change.after_block_id
+            || change.host.as_ref().is_some_and(|host| {
+                host.kind != "story"
+                    || host.section_id.is_empty()
+                    || !matches!(
+                        host.story.as_str(),
+                        "header"
+                            | "footer"
+                            | "firstPageHeader"
+                            | "firstPageFooter"
+                            | "evenPageHeader"
+                            | "evenPageFooter"
+                    )
+            })
+        {
+            return Err(invalid());
+        }
+        let mut markers = HashMap::new();
+        for (index, (row, marker)) in rows.iter().zip(mem::take(&mut change.rows)).enumerate() {
+            if get(row, "id").as_str() != Some(marker.row_id.as_str())
+                || marker.row_id.is_empty()
+                || marker.author.len() > 1024
+                || marker.author.chars().any(char::is_control)
+                || !revision_writer::valid_source_author(marker.source_author_id.as_deref())
+                || marker
+                    .date
+                    .as_deref()
+                    .is_some_and(|date| date.len() > 64 || date.chars().any(char::is_control))
+            {
+                return Err(invalid());
+            }
+            let row_id = marker.row_id;
+            let revision = Revision {
+                id: String::new(),
+                table_id: id.clone(),
+                row_id: row_id.clone(),
+                author: marker.author,
+                date: marker.date,
+                source_author_id: marker.source_author_id,
+                kind: Kind::Deletion,
+                row: None,
+                before_row_id: None,
+                header: None,
+                row_style: None,
+                continuations: None,
+                merge_restarts: None,
+                children: Vec::new(),
+                paragraph_formats: Vec::new(),
+            };
+            if markers
+                .insert(row_id, (start + index as u32, revision))
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        let size = change.block.to_string().len();
+        self.rows.insert(id, markers);
+        self.whole.push(change);
+        Ok(size)
+    }
+
     pub(super) fn add(&mut self, id: u32, change: Revision) -> Result<usize, ExportError> {
         if change.table_id.is_empty()
             || change.row_id.is_empty()
@@ -271,7 +441,10 @@ impl Plan {
     }
 
     pub(super) fn is_consumed(&self) -> bool {
-        self.rows.is_empty() && self.deleted.is_empty() && self.original_tables.is_empty()
+        self.rows.is_empty()
+            && self.deleted.is_empty()
+            && self.original_tables.is_empty()
+            && self.whole.is_empty()
     }
 
     pub(super) fn take_original_table(&mut self, table_id: &str) -> Option<Value> {
@@ -342,6 +515,64 @@ impl Plan {
     /// Expand before the writer builds positional field, style and control
     /// plans. Live paragraph objects stay in the one projected block tree.
     pub(super) fn expand(&mut self, model: &mut Value) -> Result<(), ExportError> {
+        let mut restored_after = HashMap::<(Option<(String, String)>, String), String>::new();
+        for change in mem::take(&mut self.whole) {
+            let blocks = if let Some(host) = &change.host {
+                model
+                    .get_mut("sectionHeaderFooters")
+                    .and_then(|sections| sections.get_mut(&host.section_id))
+                    .and_then(|section| section.get_mut("storyContent"))
+                    .and_then(|stories| stories.get_mut(&host.story))
+                    .and_then(|story| story.get_mut("blocks"))
+            } else {
+                model.get_mut("blocks")
+            }
+            .and_then(Value::as_array_mut)
+            .ok_or_else(invalid)?;
+            let id = get(&change.block, "id").as_str().ok_or_else(invalid)?;
+            if blocks
+                .iter()
+                .any(|block| get(block, "id").as_str() == Some(id))
+            {
+                return Err(invalid());
+            }
+            let find = |id: &str| {
+                blocks
+                    .iter()
+                    .position(|block| get(block, "id").as_str() == Some(id))
+            };
+            let before = change.before_block_id.as_deref().and_then(find);
+            let location = change.after_block_id.as_ref().map(|after| {
+                (
+                    change
+                        .host
+                        .as_ref()
+                        .map(|host| (host.section_id.clone(), host.story.clone())),
+                    after.clone(),
+                )
+            });
+            let after = location
+                .as_ref()
+                .and_then(|anchor| restored_after.get(anchor).or(Some(&anchor.1)))
+                .and_then(|anchor| find(anchor));
+            let at = match (before, after) {
+                (Some(before), Some(after)) if before <= after => return Err(invalid()),
+                (Some(before), _) => before,
+                (None, Some(after)) => after + 1,
+                (None, None)
+                    if change.before_block_id.is_none() && change.after_block_id.is_none() =>
+                {
+                    0
+                }
+                _ => return Err(invalid()),
+            };
+            if before.is_none()
+                && let Some(location) = location
+            {
+                restored_after.insert(location, id.to_owned());
+            }
+            blocks.insert(at, change.block);
+        }
         if self.deleted.is_empty() {
             return Ok(());
         }
@@ -605,6 +836,7 @@ fn project_continuations(
                     col_span: columns as usize,
                     content: Some(json!({ "version": 1, "ownerCellId": id, "rowId": row_ids[at], "colSpan": columns, "blocks": live_blocks })),
                     native_properties: live_properties,
+                    detached: false,
                 }));
             } else {
                 cell["style"] = Value::Object(mem::take(native));
@@ -667,8 +899,15 @@ fn project_continuations(
             }
         }
     }
-    if !planned.is_empty() || !output.merge_restarts.is_empty() {
-        return Err(invalid());
+    for id in planned
+        .keys()
+        .chain(output.merge_restarts.keys())
+        .cloned()
+        .collect::<HashSet<_>>()
+    {
+        let entries = planned.remove(&id).unwrap_or_default();
+        let restart = output.merge_restarts.remove(&id);
+        moved.push(project_detached_merge(&row_ids, id, restart, entries)?);
     }
     for (row, cell) in moved {
         let cells = output.rows[row]
@@ -681,4 +920,84 @@ fn project_continuations(
         cells.insert(at, cell);
     }
     Ok(())
+}
+
+fn project_detached_merge(
+    rows: &[String],
+    id: String,
+    restart: Option<(usize, Value)>,
+    mut entries: Vec<(usize, ArchivedContinuation)>,
+) -> Result<(usize, Value), ExportError> {
+    if entries.iter().any(|(_, entry)| !entry.detached) {
+        return Err(invalid());
+    }
+    entries.sort_unstable_by_key(|(row, _)| *row);
+    let (start, mut cell) = if let Some(restart) = restart {
+        restart
+    } else {
+        let (row, entry) = entries.first_mut().ok_or_else(invalid)?;
+        let blocks = if let Some(mut content) = entry.content.take() {
+            if get(&content, "rowId").as_str() != Some(rows[*row].as_str())
+                || get(&content, "ownerCellId").as_str() != Some(id.as_str())
+                || get(&content, "colSpan").as_u64() != Some(entry.col_span as u64)
+            {
+                return Err(invalid());
+            }
+            content
+                .as_object_mut()
+                .and_then(|content| content.remove("blocks"))
+                .filter(Value::is_array)
+                .ok_or_else(invalid)?
+        } else {
+            json!([])
+        };
+        let mut style = json!({});
+        if let Some(properties) = entry.native_properties.take() {
+            style["nativeProperties"] = properties;
+        }
+        let cell = json!({"id":id,"columnIndex":entry.column,"colSpan":entry.col_span,"blocks":blocks,"style":style});
+        let row = *row;
+        entries.remove(0);
+        (row, cell)
+    };
+    let columns = get(&cell, "colSpan").as_u64().ok_or_else(invalid)?;
+    let column = get(&cell, "columnIndex").as_u64().ok_or_else(invalid)?;
+    cell["rowSpan"] = json!(entries.len() + 1);
+    let style = cell
+        .get_mut("style")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(invalid)?;
+    let mut blocks = serde_json::Map::new();
+    let mut properties = serde_json::Map::new();
+    for (offset, (row, entry)) in entries.into_iter().enumerate() {
+        let offset = offset + 1;
+        if row != start + offset
+            || entry.column as u64 != column
+            || entry.col_span as u64 != columns
+        {
+            return Err(invalid());
+        }
+        if let Some(content) = entry.content {
+            if get(&content, "rowId").as_str() != Some(rows[row].as_str())
+                || get(&content, "ownerCellId").as_str() != Some(id.as_str())
+                || get(&content, "colSpan").as_u64() != Some(columns)
+            {
+                return Err(invalid());
+            }
+            blocks.insert(offset.to_string(), content);
+        }
+        if let Some(mut native) = entry.native_properties {
+            native["ownerCellId"] = json!(id);
+            native["rowId"] = json!(rows[row]);
+            native["colSpan"] = json!(columns);
+            properties.insert(offset.to_string(), native);
+        }
+    }
+    if !blocks.is_empty() {
+        style.insert("nativeContinuationContent".into(), Value::Object(blocks));
+    }
+    if !properties.is_empty() {
+        style.insert("nativeContinuations".into(), Value::Object(properties));
+    }
+    Ok((start, cell))
 }

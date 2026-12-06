@@ -28,6 +28,8 @@ struct State {
     #[serde(default)]
     table_rows: Vec<table_row_revisions::Revision>,
     #[serde(default)]
+    table_deletions: Vec<table_row_revisions::WholeDeletion>,
+    #[serde(default)]
     table_formats: Vec<table_format_revisions::Revision>,
     #[serde(default)]
     notes: Vec<note_revisions::NoteInsertion>,
@@ -103,8 +105,19 @@ impl Plan {
                     .sum::<usize>()
                 + state.paragraph_formats.len()
                 + state.table_rows.len()
-                + state.table_rows.iter().map(|change| change.children.len()).sum::<usize>()
+                + state
+                    .table_rows
+                    .iter()
+                    .map(|change| change.children.len() + change.paragraph_formats.len())
+                    .sum::<usize>()
                 + state.table_formats.len()
+                + state
+                    .table_deletions
+                    .iter()
+                    .map(|change| {
+                        change.rows.len() + change.changes.len() + change.paragraph_formats.len()
+                    })
+                    .sum::<usize>()
                 + state.notes.len()
                 + state.note_deletions.len()
                 + state.note_moves.len()
@@ -131,7 +144,10 @@ impl Plan {
             state.changes.extend(change.take_children()?);
         }
         for change in &mut state.table_rows {
-            state.changes.extend(change.take_children()?);
+            change.take_children(&mut state.changes, &mut state.paragraph_formats)?;
+        }
+        for change in &mut state.table_deletions {
+            change.take_nested(&mut state.changes, &mut state.paragraph_formats)?;
         }
         let inline_count = state.changes.len() as u32;
         let note_start = inline_count + state.paragraphs.len() as u32 * 2 + 1;
@@ -141,6 +157,7 @@ impl Plan {
         let format_start = movement_start + state.note_moves.len() as u32 * 4;
         let table_row_start = format_start + state.paragraph_formats.len() as u32;
         let table_format_start = table_row_start + state.table_rows.len() as u32;
+        let mut whole_start = table_format_start + state.table_formats.len() as u32;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -303,6 +320,21 @@ impl Plan {
             if units > MAX_DELETED_UNITS {
                 return Err(ExportError::invalid(
                     "DOCX_TABLE_FORMAT_REVISION: previous property budget",
+                ));
+            }
+        }
+        for change in state.table_deletions {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_TABLE_ROW_REVISION: duplicate identity",
+                ));
+            }
+            let count = change.rows.len() as u32;
+            units += plan.table_rows.add_whole(whole_start, change)?;
+            whole_start += count;
+            if units > MAX_DELETED_UNITS {
+                return Err(ExportError::invalid(
+                    "DOCX_TABLE_ROW_REVISION: archived table budget",
                 ));
             }
         }
