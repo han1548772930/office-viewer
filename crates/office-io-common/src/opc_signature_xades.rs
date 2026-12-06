@@ -9,14 +9,20 @@ use crate::opc_signature_certificate::{self, CertificateInfo, DigestAlgorithm};
 use crate::opc_signature_crl;
 use crate::opc_signature_ocsp;
 use crate::opc_signature_timestamp;
+use crate::opc_signature_xades::distributed::{DistributedProperties, PropertyGroup};
 use crate::opc_signature_xades_references::{self, ArchiveToken, ValidationReferences};
 use crate::opc_signature_xml::{self, CanonicalContext};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use serde::Serialize;
 
+#[path = "opc_signature_xades_distributed.rs"]
+pub(crate) mod distributed;
+
+pub(crate) const XADES_111: &str = "http://uri.etsi.org/01903/v1.1.1#";
+pub(crate) const XADES_122: &str = "http://uri.etsi.org/01903/v1.2.2#";
 pub(crate) const XADES_NAMESPACES: &[&str] = &[
-    "http://uri.etsi.org/01903/v1.1.1#",
-    "http://uri.etsi.org/01903/v1.2.2#",
+    XADES_111,
+    XADES_122,
     "http://uri.etsi.org/01903/v1.3.2#",
     "http://uri.etsi.org/01903/v1.4.1#",
 ];
@@ -163,6 +169,25 @@ pub struct EncapsulatedTimestamp {
     pub token: Vec<u8>,
     pub signed_xml: Vec<u8>,
     pub kind: TimestampKind,
+    pub property_index: usize,
+    pub detached: bool,
+    position: (usize, usize),
+    preceding_stamps: Vec<(usize, usize)>,
+}
+
+impl EncapsulatedTimestamp {
+    /// Return indexes in the already ordered timestamp list covered by this token.
+    pub fn preceding_validation_indexes(&self, preceding: &[EncapsulatedTimestamp]) -> Vec<usize> {
+        preceding
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stamp)| {
+                self.preceding_stamps
+                    .contains(&stamp.position)
+                    .then_some(index)
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -284,60 +309,59 @@ pub(crate) fn read(
     archive: Option<&ArchiveReferences<'_>>,
 ) -> XadesEvidence {
     let mut result = XadesEvidence::default();
-    let Some(id) = root.attribute_ns("", "Id").filter(|id| !id.is_empty()) else {
+    if root.attribute_ns("", "Id").is_none_or(str::is_empty) {
         return result;
-    };
-    let target = format!("#{id}");
-    let mut available = maximum;
-    for object in children(root, XMLDSIG_NAMESPACE, "Object") {
-        for &namespace in XADES_NAMESPACES {
-            for properties in children(object, namespace, "QualifyingProperties") {
-                if properties.attribute_ns("", "Target") != Some(target.as_str()) {
-                    continue;
-                }
-                for unsigned in children(properties, namespace, "UnsignedProperties") {
-                    for signatures in children(unsigned, namespace, "UnsignedSignatureProperties") {
-                        read_properties(
-                            root,
-                            signature_value,
-                            signatures,
-                            namespace,
-                            &mut available,
-                            &mut result,
-                        );
-                        read_values(signatures, namespace, &mut available, &mut result.values);
-                        read_timestamp_values(
-                            signatures,
-                            namespace,
-                            &mut available,
-                            &mut result.tsa_values,
-                        );
-                        result.validation_references.read(signatures, namespace);
-                        let context = CanonicalContext::default()
-                            .descend(root)
-                            .and_then(|context| context.descend(object))
-                            .and_then(|context| context.descend(properties))
-                            .and_then(|context| context.descend(unsigned))
-                            .and_then(|context| context.descend(signatures));
-                        match context {
-                            Ok(context) => read_validation_timestamps(
-                                root,
-                                signature_value,
-                                object,
-                                signatures,
-                                &context,
-                                namespace,
-                                &mut available,
-                                &mut result,
-                                archive,
-                            ),
-                            Err(error) => result.validation_timestamp_problems.push(error),
-                        }
-                    }
-                }
-            }
-        }
     }
+    let distributed = DistributedProperties::read(root, archive);
+    result
+        .validation_timestamp_problems
+        .extend(distributed.problems.iter().cloned());
+    let signature_part = archive.map_or("", ArchiveReferences::signature_part);
+    let groups = match distributed.groups(root, signature_part) {
+        Ok(groups) => groups,
+        Err(error) => {
+            result.validation_timestamp_problems.push(error);
+            return result;
+        }
+    };
+    let mut available = maximum;
+    for (group_index, group) in groups.iter().enumerate() {
+        let signatures = group.signatures;
+        read_properties(
+            root,
+            signature_value,
+            signatures,
+            group.namespace,
+            group.reference_path.is_some(),
+            &mut available,
+            &mut result,
+        );
+        read_values(
+            signatures,
+            group.namespace,
+            &mut available,
+            &mut result.values,
+        );
+        read_timestamp_values(
+            signatures,
+            group.namespace,
+            &mut available,
+            &mut result.tsa_values,
+        );
+        result
+            .validation_references
+            .read(signatures, group.namespace);
+        read_validation_timestamps(
+            root,
+            signature_value,
+            group_index,
+            &groups,
+            &mut available,
+            &mut result,
+            archive,
+        );
+    }
+    order_validation_timestamps(&mut result);
     result.timestamp_problems.sort();
     result.timestamp_problems.dedup();
     for values in [&mut result.values, &mut result.tsa_values] {
@@ -354,10 +378,14 @@ fn read_properties(
     signature_value: &Element,
     signatures: &Element,
     namespace: &'static str,
+    detached: bool,
     available: &mut usize,
     evidence: &mut XadesEvidence,
 ) {
-    for stamp in children(signatures, namespace, "SignatureTimeStamp") {
+    for (property_index, stamp) in signatures.children.iter().enumerate() {
+        if !stamp.is(namespace, "SignatureTimeStamp") {
+            continue;
+        }
         if evidence
             .timestamps
             .len()
@@ -399,6 +427,10 @@ fn read_properties(
                         token,
                         signed_xml: signed_xml.clone(),
                         kind: TimestampKind::Signature,
+                        property_index,
+                        detached,
+                        position: (0, property_index),
+                        preceding_stamps: Vec::new(),
                     });
                 }
                 _ => evidence
@@ -415,6 +447,25 @@ fn read_timestamp_values(
     available: &mut usize,
     result: &mut ValidationValues,
 ) {
+    for (index, node) in signatures.children.iter().enumerate() {
+        if timestamp_validation_target(signatures, namespace, index).is_some() {
+            read_values(node, XADES, available, result);
+            if namespace != XADES {
+                read_values(node, namespace, available, result);
+            }
+        }
+    }
+}
+
+pub(crate) fn timestamp_validation_target(
+    signatures: &Element,
+    namespace: &str,
+    index: usize,
+) -> Option<usize> {
+    let values = signatures.children.get(index)?;
+    if !values.is(XADES_141, "TimeStampValidationData") {
+        return None;
+    }
     let is_stamp = |node: &Element| {
         [
             "SignatureTimeStamp",
@@ -423,31 +474,20 @@ fn read_timestamp_values(
         ]
         .iter()
         .any(|name| node.is(namespace, name))
+            || node.is(XADES, "ArchiveTimeStamp")
             || node.is(XADES_141, "ArchiveTimeStamp")
             || node.is(XADES_141, "ArchiveTimeStampV2")
     };
-    for (index, node) in signatures.children.iter().enumerate() {
-        if !node.is(XADES_141, "TimeStampValidationData") {
-            continue;
-        }
-        let attached = if let Some(uri) = node.attribute_ns("", "URI") {
-            uri.strip_prefix('#')
-                .filter(|id| !id.is_empty())
-                .is_some_and(|id| {
-                    signatures
-                        .children
-                        .iter()
-                        .any(|target| is_stamp(target) && target.attribute_ns("", "Id") == Some(id))
-                })
-        } else {
-            index
-                .checked_sub(1)
-                .and_then(|previous| signatures.children.get(previous))
-                .is_some_and(is_stamp)
-        };
-        if attached {
-            read_values(node, namespace, available, result);
-        }
+    if let Some(uri) = values.attribute_ns("", "URI") {
+        let id = uri.strip_prefix('#').filter(|id| !id.is_empty())?;
+        signatures
+            .children
+            .iter()
+            .position(|target| is_stamp(target) && target.attribute_ns("", "Id") == Some(id))
+    } else {
+        index
+            .checked_sub(1)
+            .filter(|&previous| signatures.children.get(previous).is_some_and(is_stamp))
     }
 }
 
@@ -522,28 +562,28 @@ fn read_values(
 fn read_validation_timestamps(
     root: &Element,
     signature_value: &Element,
-    qualifying_object: &Element,
-    signatures: &Element,
-    context: &CanonicalContext,
-    namespace: &'static str,
+    group_index: usize,
+    groups: &[PropertyGroup<'_>],
     available: &mut usize,
     evidence: &mut XadesEvidence,
     archive: Option<&ArchiveReferences<'_>>,
 ) {
-    for stamp in &signatures.children {
+    let group = &groups[group_index];
+    let namespace = group.namespace;
+    let signatures = group.signatures;
+    let context = &group.context;
+    for (property_index, stamp) in signatures.children.iter().enumerate() {
         let kind = if stamp.is(namespace, "SigAndRefsTimeStamp") {
             TimestampKind::SignatureAndReferences
         } else if stamp.is(namespace, "RefsOnlyTimeStamp") {
             TimestampKind::References
-        } else if stamp.is(XADES_141, "ArchiveTimeStamp")
+        } else if XADES_NAMESPACES
+            .iter()
+            .any(|namespace| stamp.is(namespace, "ArchiveTimeStamp"))
+            || stamp.is(XADES_141, "ArchiveTimeStamp")
             || stamp.is(XADES_141, "ArchiveTimeStampV2")
         {
             TimestampKind::Archive
-        } else if stamp.is(namespace, "ArchiveTimeStamp") {
-            evidence
-                .validation_timestamp_problems
-                .push("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: legacy archive timestamp".into());
-            continue;
         } else {
             continue;
         };
@@ -608,18 +648,24 @@ fn read_validation_timestamps(
                                 opc_signature_xades_references::archive_digest(
                                     root,
                                     signature_value,
-                                    qualifying_object,
-                                    signatures,
-                                    context,
-                                    Some(ArchiveToken { property: stamp, der: &token }),
+                                    group,
+                                    groups,
+                                    Some(ArchiveToken { property: stamp, der: Some(&token) }),
                                     archive,
                                 )
                             })
                     } else {
-                        Ok(xml.clone())
+                        Ok(opc_signature_xades_references::ArchiveDigest {
+                            bytes: xml.clone(),
+                            preceding_stamps: Vec::new(),
+                        })
                     };
-                    let signed_xml = match measured {
-                        Ok(bytes) if bytes.len().saturating_add(token.len()) <= *available => bytes,
+                    let (signed_xml, preceding_stamps) = match measured {
+                        Ok(result)
+                            if result.bytes.len().saturating_add(token.len()) <= *available =>
+                        {
+                            (result.bytes, result.preceding_stamps)
+                        }
                         Ok(_) => {
                             evidence.validation_timestamp_problems.push(
                                 "SIGNATURE_TIMESTAMP_BUDGET: archive digest exceeds budget".into(),
@@ -636,6 +682,10 @@ fn read_validation_timestamps(
                         token,
                         signed_xml,
                         kind,
+                        property_index,
+                        detached: group.reference_path.is_some(),
+                        position: (group_index, property_index),
+                        preceding_stamps,
                     });
                 }
                 _ => evidence
@@ -643,6 +693,24 @@ fn read_validation_timestamps(
                     .push("SIGNATURE_INVALID_XADES_REFERENCE: invalid timestamp value".into()),
             }
         }
+    }
+}
+
+fn order_validation_timestamps(evidence: &mut XadesEvidence) {
+    let mut pending = std::mem::take(&mut evidence.validation_timestamps);
+    while !pending.is_empty() {
+        let next = pending.iter().position(|stamp| {
+            !pending
+                .iter()
+                .any(|other| stamp.preceding_stamps.contains(&other.position))
+        });
+        let Some(index) = next else {
+            evidence.validation_timestamp_problems.push(
+                "SIGNATURE_INVALID_XADES_REFERENCE: archive timestamp dependency cycle".into(),
+            );
+            break;
+        };
+        evidence.validation_timestamps.push(pending.remove(index));
     }
 }
 

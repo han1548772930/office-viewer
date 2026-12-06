@@ -228,6 +228,33 @@ fn inner_response(input: &[u8]) -> Result<AnyRef<'_>, String> {
     AnyRef::from_der(response.as_bytes()).map_err(|_| invalid())
 }
 
+/// Return the RFC 6960 OCSPResponse required by XAdES RevocationValues.
+pub(crate) fn archive_der(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, String> {
+    let basic = inner_response(input)?;
+    let message = AnyRef::from_der(input).map_err(|_| invalid())?;
+    let mut fields = reader(message, Tag::Sequence)?;
+    if fields.peek_tag().map_err(|_| invalid())? == Tag::Enumerated {
+        return Ok(std::borrow::Cow::Borrowed(input));
+    }
+    let kind = BASIC_OCSP.to_der().map_err(|_| invalid())?;
+    let encoded = basic.to_der().map_err(|_| invalid())?;
+    let bytes = OctetStringRef::new(&encoded)
+        .and_then(|value| value.to_der())
+        .map_err(|_| invalid())?;
+    let fields = [kind, bytes].concat();
+    let response_bytes = AnyRef::new(Tag::Sequence, &fields)
+        .and_then(|value| value.to_der())
+        .map_err(|_| invalid())?;
+    let wrapped = AnyRef::new(context(TagNumber::N0, true), &response_bytes)
+        .and_then(|value| value.to_der())
+        .map_err(|_| invalid())?;
+    let response = [b"\x0a\x01\x00".as_slice(), &wrapped].concat();
+    let packet = AnyRef::new(Tag::Sequence, &response)
+        .and_then(|value| value.to_der())
+        .map_err(|_| invalid())?;
+    Ok(packet.into())
+}
+
 fn extensions(value: AnyRef<'_>) -> Result<Option<String>, String> {
     let sequence: AnyRef<'_> = one(value, context(TagNumber::N1, true))?;
     let mut input = reader(sequence, Tag::Sequence)?;

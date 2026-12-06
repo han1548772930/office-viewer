@@ -24,6 +24,15 @@ pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 pub const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 pub const SIGNATURE_XML_LIMIT: usize = 16 * 1024 * 1024;
 
+pub(crate) fn without_comments(algorithm: &str) -> &str {
+    match algorithm {
+        C14N_COMMENTS => C14N,
+        C14N_11_COMMENTS => C14N_11,
+        EXCLUSIVE_C14N_COMMENTS => EXCLUSIVE_C14N,
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Canonicalization {

@@ -85,6 +85,70 @@ fn remove_source(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn document_group_ink_is_a_native_editable_word_content_part() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use office_io_common::conditional_format_xml::parse;
+    use office_io_common::document_drawing_package::{Package, Part, Relationship};
+    use office_io_common::sheet_shape;
+
+    let member = parse(r#"<w14:contentPart xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
+        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:id="rIdInk">
+        <w14:nvContentPartPr><w14:cNvPr id="67" name="Grouped ink"/></w14:nvContentPartPr>
+        <w14:xfrm><a:off x="0" y="0"/><a:ext cx="1143000" cy="762000"/></w14:xfrm>
+        </w14:contentPart>"#).expect("parse Word ink member");
+    let ink = r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions><brush xml:id="pen">
+        <brushProperty name="color" value="#426AF0"/></brush></definitions>
+        <trace brushRef="#pen">0 0, 50 100</trace></ink>"##;
+    let package = Package { version: 1, owner_part: "word/document.xml".into(),
+        relationships: vec![Relationship { id: "rIdInk".into(), kind: format!("{}/customXml", sheet_shape::REL_NS),
+            target: "ink/ink1.xml".into(), external: false }],
+        parts: vec![Part { part_name: "word/ink/ink1.xml".into(), content_type: "application/inkml+xml".into(),
+            data_base64: STANDARD.encode(ink), relationships: Vec::new() }] };
+    let (_, mut shape) = crate::office_ink::project_group_member(&member, &member, &package, "shape".into())
+        .expect("decode Word ink").expect("project supported ink");
+    let mut document = grouped_model();
+    shape.placement = Some(document["shapes"][0]["placement"].clone());
+    let baseline = sheet_shape::semantic(&shape).expect("record projected shape");
+    shape.metadata.as_mut().expect("retain native ink")["officeGroupedInkSource"]["baseline"] = baseline;
+    document["shapes"][0] = json!(shape);
+    let encoded = encode(&document);
+    assert!(text(&encoded, "word/document.xml").contains("w14:contentPart"),
+        "Word group retains a real native ink member");
+    let reopened = payload(&remove_source(&encoded));
+    let shapes = reopened["shapes"].as_array().expect("restore native group shapes");
+    let ink = shapes.iter().find(|shape| shape["name"] == "Grouped ink").expect("restore editable InkML shape");
+    assert_eq!(ink["shapeData"]["stroke"]["fill"]["color"], "#426AF0");
+    assert!(ink["metadata"]["officeGroupedInkSource"]["memberXml"].is_string());
+}
+
+#[test]
+fn document_ink_path_paint_exports_as_editable_word_group() {
+    let mut document = model("inline");
+    let path = |start, end| json!({
+        "width":120,"height":80,"fill":"none","stroke":true,"extrusion":false,
+        "commands":[{"kind":"move","values":start},{"kind":"line","values":end}],
+    });
+    let shape = &mut document["shapes"][0];
+    shape["source"] = json!({"kind":"custom","geometry":{
+        "adjustments":[],"guides":[{"name":"OfficeStudioFreehand","formula":"val 1"}],
+        "handles":[],"connections":[],"textRect":{"left":"l","top":"t","right":"r","bottom":"b"},
+        "paths":[path([5,6],[100,55]),path([30,75],[90,8])],
+    }});
+    shape["shapeData"] = json!({"version":1,"fill":{"kind":"none"},"pathStrokes":[
+        {"width":2,"join":"round","cap":"round","fill":{"kind":"solid","color":"#2845b4"}},
+        {"width":8,"join":"round","cap":"square","fill":{"kind":"solid","color":"#ffcc11","opacity":0.5}},
+    ]});
+    let bytes = encode(&document);
+    let xml = text(&bytes, "word/document.xml");
+    assert!(xml.contains("<wpg:wgp") && xml.contains("2845B4") && xml.contains("FFCC11"),
+        "the editable Word group carries both native paints");
+    let reopened = payload(&bytes);
+    assert_eq!(reopened["shapes"][0]["shapeData"], document["shapes"][0]["shapeData"],
+        "matching Word content restores the original layered ink author");
+}
+
+#[test]
 fn freehand_path_and_page_anchor_survive_native_reopen_without_project_source() {
     let mut document = model("inFrontOfText");
     let shape = &mut document["shapes"][0];

@@ -1,4 +1,5 @@
 import { drawingAffinePoint } from '../../../domain/drawing-affine'
+import { sheetShapePathStroke } from '../../../domain/sheet-shapes'
 import type { DocumentShapeCommand } from '../commands/document-shape-commands'
 import type { LayoutPage } from '../layout/document-layout-types'
 import type { DocumentLayoutShape } from '../layout/document-shape-layout'
@@ -35,11 +36,14 @@ export function documentFreehandTouches(item: DocumentLayoutShape, begin: Freeha
   if (source.kind !== 'custom' || !isFreehandGeometry(source)) return false
   const { matrix, width, height } = item.geometry
   const scale = Math.max(Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d))
-  const radius = tolerance + (item.shape.shapeData?.stroke?.width ?? 1) * scale / 2
-  if (Math.max(begin.x, end.x) + radius < item.x || Math.min(begin.x, end.x) - radius > item.x + item.width
-    || Math.max(begin.y, end.y) + radius < item.y || Math.min(begin.y, end.y) - radius > item.y + item.height) return false
-  for (const path of source.geometry.paths) {
+  const paint = item.shape.shapeData
+  const maxWidth = paint?.stroke?.width ?? paint?.pathStrokes?.reduce((max, stroke) => Math.max(max, stroke.width), 1) ?? 1
+  const maxRadius = tolerance + maxWidth * scale / 2
+  if (Math.max(begin.x, end.x) + maxRadius < item.x || Math.min(begin.x, end.x) - maxRadius > item.x + item.width
+    || Math.max(begin.y, end.y) + maxRadius < item.y || Math.min(begin.y, end.y) - maxRadius > item.y + item.height) return false
+  for (const [index, path] of source.geometry.paths.entries()) {
     if (!path.stroke) continue
+    const radius = tolerance + (sheetShapePathStroke(paint, index)?.width ?? 1) * scale / 2
     const scaleX = width / (path.width ?? width), scaleY = height / (path.height ?? height)
     let previous: FreehandPoint | undefined
     for (const command of path.commands) {

@@ -20,6 +20,8 @@ import { preferredOfficeTimestamp, verifyOfficeTimestamp } from './office-signat
 import type { OfficeTimestampResult } from './office-signature-timestamp.ts'
 import { officeTimestampAuthorityUrl, requestOfficeTimestamp } from './office-signature-tsa-request.ts'
 import { loadOnlineOfficeOcsp, officeOcspResponderUrl } from './office-signature-online-ocsp.ts'
+import { officeArchiveEvidence } from './office-signature-archive-evidence.ts'
+import type { CollectOfficeArchiveEvidence } from './office-signature-archive-evidence.ts'
 
 const scope = self as unknown as { onmessage: ((event: MessageEvent<unknown>) => void) | null; postMessage(message: unknown, transfer?: Transferable[]): void }
 interface Request {
@@ -81,11 +83,11 @@ function certificateRevocationCheck(subtle: SubtleCrypto, lists: LocatedRevocati
   if (!lists.length && !responses.length && !problems.length && !required && !loadOnline) return undefined
   const directCrl = createOfficeRevocationCheck(subtle, lists.filter(list => !list.material.info.indirect), [], checkedAt)
   const ocsp = responses.length ? createOfficeOcspCheck(subtle, responses, certificates, checkedAt, directCrl) : undefined
-  const online: typeof ocsp = loadOnline ? async (child, issuer, time) => {
+  const online: typeof ocsp = loadOnline ? async (child, issuer, time, evidence) => {
     const result = await loadOnline(child, issuer, retained)
     if (typeof result === 'string') { if (!problems.includes(result)) problems.push(result); return 'unknown' }
     const inspectionTime = onlineCurrent && time === checkedAt ? Math.max(time, result.receivedAt) : time
-    return createOfficeOcspCheck(subtle, [result.response], certificates, result.receivedAt, directCrl)(child, issuer, inspectionTime)
+    return createOfficeOcspCheck(subtle, [result.response], certificates, result.receivedAt, directCrl)(child, issuer, inspectionTime, evidence)
   } : undefined
   return createOfficeRevocationCheck(subtle, lists, problems, checkedAt, certificates, ocsp, online)
 }
@@ -94,7 +96,13 @@ async function checkTimestampEvidence(writer: LoadedWasmModule<WriterWasmModule>
   bytes: Uint8Array, context: WasmTaskControl, retained: number, verifiedAt: string, roots: LocatedOfficeCertificate[],
   externalLists: readonly Uint8Array[], externalOcsp: LocatedOcspResponse[], revocationIssuers: LocatedOfficeCertificate[],
   requireRevocation: boolean, workBudget: EvidenceWorkBudget,
-  account: (value: OfficeSignatureEvidenceMetadata) => void, loadOnline?: ReturnType<typeof loadOnlineOfficeOcsp>) {
+  account: (value: OfficeSignatureEvidenceMetadata) => void, loadOnline?: ReturnType<typeof loadOnlineOfficeOcsp>,
+  collect?: CollectOfficeArchiveEvidence, newArchiveEvidence?: {
+    lists: readonly Uint8Array[]
+    responses: LocatedOcspResponse[]
+    issuers: LocatedOfficeCertificate[]
+    online?: ReturnType<typeof loadOnlineOfficeOcsp>
+  }) {
   const failure = (error: string): OfficeTimestampResult => ({
     trust: error.startsWith('SIGNATURE_UNSUPPORTED_') || error.startsWith('SIGNATURE_TIMESTAMP_BUDGET') ? 'unsupported' : 'invalid',
     errors: [error],
@@ -110,22 +118,40 @@ async function checkTimestampEvidence(writer: LoadedWasmModule<WriterWasmModule>
     timestampsExist ? (values?.ocspResponses ?? []).map(range => signatureMaterialBytes(bytes, range)) : [],
     context, retained, account, workBudget)
   const retainedTimestampSources = retained + attachedOcsp.retainedBytes
-  const verify = async (ranges: { token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind?: 'signature' | OfficeSignatureValidationTimestamp['kind'] }): Promise<OfficeTimestampResult> => {
+  const verify = async (ranges: { token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind?: 'signature' | OfficeSignatureValidationTimestamp['kind'];
+    propertyIndex?: number; detached?: boolean }, newlyArchived = false): Promise<OfficeTimestampResult> => {
     const token = await readTimestampEvidence(writer, signatureMaterialBytes(bytes, ranges.token), signatureMaterialBytes(bytes, ranges.signedXml),
       context, retainedTimestampSources, account, workBudget, ranges.kind === 'archive', tsaCertificateInputs)
     if (typeof token === 'string') return failure(token)
     const embedded = token.material.revocationLists.map(range => signatureMaterialBytes(token.bytes, range))
-    const revocationLists = [...externalLists, ...attachedCrls, ...embedded]
-    const supportingCertificates = [...revocationIssuers, ...token.material.certificates.map(material => ({ material, bytes: token.bytes }))]
+    const extra = newlyArchived ? newArchiveEvidence : undefined
+    const revocationLists = [...externalLists, ...attachedCrls, ...embedded, ...extra?.lists ?? []]
+    const supportingCertificates = [...revocationIssuers, ...extra?.issuers ?? [], ...token.material.certificates.map(material => ({ material, bytes: token.bytes }))]
     const revocation = await readRevocationEvidence(writer, revocationLists, context, selectedSerials(supportingCertificates.map(item => item.material)),
       retainedTimestampSources + token.bytes.byteLength, account, workBudget)
     const tokenResponses = token.material.ocspResponses.map(range => signatureMaterialBytes(token.bytes, range))
     const ocsp = await readOcspEvidence(writer, tokenResponses, context, retainedTimestampSources + token.bytes.byteLength + revocation.retainedBytes, account, workBudget)
-    const checkRevocation = certificateRevocationCheck(subtle, revocation.lists, [...externalOcsp, ...attachedOcsp.responses, ...ocsp.responses],
+    const checkRevocation = certificateRevocationCheck(subtle, revocation.lists, [...externalOcsp, ...attachedOcsp.responses, ...ocsp.responses, ...extra?.responses ?? []],
       [...values?.problems ?? [], ...revocation.problems, ...attachedOcsp.problems, ...ocsp.problems],
       Date.parse(verifiedAt) / 1000, supportingCertificates, requireRevocation,
-      retainedTimestampSources + token.bytes.byteLength + revocation.retainedBytes + ocsp.retainedBytes, loadOnline)
-    return verifyOfficeTimestamp(subtle, token, roots, Date.parse(verifiedAt), checkRevocation, requireRevocation)
+      retainedTimestampSources + token.bytes.byteLength + revocation.retainedBytes + ocsp.retainedBytes, extra?.online ?? loadOnline)
+    const result = await verifyOfficeTimestamp(subtle, token, roots, Date.parse(verifiedAt), checkRevocation, requireRevocation, !!collect)
+    if (result.evidence && collect && !ranges.detached) {
+      if (ranges.propertyIndex === undefined) throw new OfficeSignatureError('WASM_PROTOCOL_MISMATCH', '归档验证结果缺少时间戳属性的位置。')
+      const included = new Set(token.material.certificates.slice(0, token.material.embeddedCertificateCount ?? 0)
+        .map(certificate => certificate.info.fingerprintSha256))
+      for (const certificate of result.evidence.certificates) {
+        if (included.has(certificate.material.info.fingerprintSha256)) result.evidence.certificates.delete(certificate)
+      }
+      for (const list of result.evidence.lists) {
+        if (list.source && embedded.includes(list.source)) result.evidence.lists.delete(list)
+      }
+      for (const response of result.evidence.responses) {
+        if (response.source && tokenResponses.includes(response.source)) result.evidence.responses.delete(response)
+      }
+      collect(result.evidence, ranges.propertyIndex)
+    }
+    return result
   }
   let signatureTime: OfficeTimestampResult = { trust: 'notVerified', errors: [] }
   let latestSignatureTime = 0
@@ -137,15 +163,17 @@ async function checkTimestampEvidence(writer: LoadedWasmModule<WriterWasmModule>
   }
 
   const validationTimes: OfficeSignatureValidationTimestamp[] = []
-  let latestEvidenceTime = latestSignatureTime
+  const verifiedTimes: number[] = []
   const problems = [...signature.validationTimestampProblems ?? []]
-  for (const ranges of signature.validationTimestamps ?? []) {
-    let result = await verify(ranges)
-    const previousTime = ranges.kind === 'archive' ? latestEvidenceTime : latestSignatureTime
+  for (const [index, ranges] of (signature.validationTimestamps ?? []).entries()) {
+    const newlyArchived = !!newArchiveEvidence && ranges.kind === 'archive' && ranges === signature.validationTimestamps?.at(-1)
+    let result = await verify(ranges, newlyArchived)
+    const preceding = ranges.precedingValidationIndexes?.map(index => verifiedTimes[index] ?? 0) ?? verifiedTimes
+    const previousTime = ranges.kind === 'archive' ? Math.max(latestSignatureTime, ...preceding) : latestSignatureTime
     if (result.trust === 'trusted' && previousTime && (result.generatedAtMs ?? 0) <= previousTime) {
       result = failure('SIGNATURE_INVALID_XADES_REFERENCE: 时间戳未晚于它覆盖的前序时间戳。')
     }
-    if (result.trust === 'trusted') latestEvidenceTime = Math.max(latestEvidenceTime, result.generatedAtMs ?? 0)
+    verifiedTimes[index] = result.trust === 'trusted' ? result.generatedAtMs ?? 0 : 0
     if (result.trust === 'notVerified') continue
     validationTimes.push({ kind: ranges.kind, trust: result.trust, errors: result.errors,
       ...(result.trust === 'trusted' && result.generatedAtMs !== undefined
@@ -198,7 +226,7 @@ async function run(request: Request): Promise<void> {
       } finally { owner.free() }
       progress({ stage: 'certificates', message: '正在读取配置的证书', completed: index + 1, total: rootInput.length })
     }
-    const inspectSignatures = async (bytes: Uint8Array, archivePreflight?: string) => {
+    const inspectSignatures = async (bytes: Uint8Array, archive?: { partName: string; collect?: CollectOfficeArchiveEvidence }) => {
       progress({ stage: 'references', message: '正在检查签名引用及未签内容' })
       const owner = await writer.module.inspect_package_signatures(bytes, context)
       if (!isSignatureWasmInspection(owner)) throw new OfficeSignatureError('WASM_API_MISSING', '签名检查结果缺少所有权接口。')
@@ -226,26 +254,36 @@ async function run(request: Request): Promise<void> {
       const retainedInputs = retained + supplied.retainedBytes + suppliedOcsp.retainedBytes
       progress({ stage: 'verifying', message: '正在校验证书公钥、签名值及证书链', completed: 0, total: metadata.reports.length })
       for (let index = 0; index < metadata.reports.length; index++) {
+        const partName = metadata.reports[index]!.partName
+        const archiveTarget = partName === archive?.partName ? archive : undefined
+        const collect = archiveTarget?.collect
+        const offline = !!archiveTarget && !collect
+        const externalOcsp = offline ? [] : suppliedOcsp.responses
+        const externalRevocation = offline ? [] : supplied.lists
+        const issuers = offline ? [] : revocationIssuers
+        const online = offline ? undefined : loadOnline
         const signature = metadata.signatures[index]!
         const embedded = (signature.revocationLists ?? []).map(range => signatureMaterialBytes(publicMaterial.bytes, range))
         const evidence = await readRevocationEvidence(writer, embedded, context, serials, retainedInputs, account, workBudget)
         const embeddedOcsp = (signature.ocspResponses ?? []).map(range => signatureMaterialBytes(publicMaterial.bytes, range))
         const ocsp = await readOcspEvidence(writer, embeddedOcsp, context, retainedInputs + evidence.retainedBytes, account, workBudget)
-        const allResponses = [...suppliedOcsp.responses, ...ocsp.responses]
-        const supportingCertificates = [...revocationIssuers, ...signature.certificates.map(material => ({ material, bytes: publicMaterial.bytes }))]
-        const evidenceProblems = [...(signature.revocationProblems ?? []), ...supplied.problems, ...evidence.problems, ...suppliedOcsp.problems, ...ocsp.problems]
+        const allResponses = [...externalOcsp, ...ocsp.responses]
+        const supportingCertificates = [...issuers, ...signature.certificates.map(material => ({ material, bytes: publicMaterial.bytes }))]
+        const evidenceProblems = [...(signature.revocationProblems ?? []), ...evidence.problems, ...ocsp.problems,
+          ...(offline ? [] : [...supplied.problems, ...suppliedOcsp.problems])]
         const retainedEvidence = retainedInputs + evidence.retainedBytes + ocsp.retainedBytes
-        const checkRevocation = certificateRevocationCheck(subtle, [...supplied.lists, ...evidence.lists], allResponses,
+        const checkRevocation = certificateRevocationCheck(subtle, [...externalRevocation, ...evidence.lists], allResponses,
           evidenceProblems, Date.parse(verifiedAt) / 1000, supportingCertificates, !!request.requireRevocation,
-          retainedEvidence, loadOnline, request.action === 'sign' || request.action === 'archive' || request.verificationTime === undefined)
+          retainedEvidence, online, request.action === 'sign' || request.action === 'archive' || request.verificationTime === undefined)
         const timestamp = await checkTimestampEvidence(writer, subtle, signature, publicMaterial.bytes, context,
           retainedEvidence, verifiedAt, timestampRoots,
-          [...externalLists, ...embedded], allResponses, supportingCertificates, !!request.requireRevocation, workBudget, account, loadOnline)
+          offline ? embedded : [...externalLists, ...embedded], allResponses, supportingCertificates, !!request.requireRevocation, workBudget, account, online, collect,
+          offline ? { lists: externalLists, responses: suppliedOcsp.responses, issuers: revocationIssuers, online: loadOnline } : undefined)
         const report = await verifyOfficeSignatureReport(subtle, metadata.reports[index]!, signature, publicMaterial.bytes, roots, verifiedAt,
-          checkRevocation, request.requireRevocation, timestamp.signatureTime)
+          checkRevocation, request.requireRevocation, timestamp.signatureTime, collect)
         if (timestamp.validationTimes.length) report.validationTimestamps = timestamp.validationTimes
         report.errors = [...new Set([...report.errors, ...timestamp.validationProblems, ...timestamp.validationTimes.flatMap(stamp => stamp.errors)])]
-        if (report.partName === archivePreflight && (timestamp.validationProblems.length
+        if (collect && (timestamp.validationProblems.length
           || timestamp.validationTimes.some(stamp => stamp.trust !== 'trusted'))) {
           throw new OfficeSignatureError('SIGNATURE_ARCHIVE_PREREQUISITE', '所选签名的已有长期验证时间戳未通过验证。')
         }
@@ -313,20 +351,23 @@ async function run(request: Request): Promise<void> {
       } finally { owner.free() }
     } else if (request.action === 'archive') {
       const partName = request.archivePartName!
-      archiveBaseline = await inspectSignatures(bytes, partName)
+      const evidence = officeArchiveEvidence()
+      archiveBaseline = await inspectSignatures(bytes, { partName, collect: evidence.collect })
       const target = archiveBaseline.find(signature => signature.partName === partName)
       if (!target?.integrityValid || !target.coverageComplete || target.cryptographicValid !== true
         || target.timestampTrust !== 'trusted' || target.revocation === 'revoked' || request.requireRevocation && target.revocation !== 'good') {
         throw new OfficeSignatureError('SIGNATURE_ARCHIVE_PREREQUISITE', '归档要求签名完整、吊销状态符合设置，并含有可信的签名时间戳。')
       }
       const retained = totalBytes([...new Set([request.bytes, ...certificateBuffers, ...request.revocationLists, ...request.ocspResponses,
+        ...evidence.sources.map(source => source.buffer as ArrayBuffer),
         ...[...roots, ...timestampRoots, ...revocationIssuers].map(item => item.bytes.buffer as ArrayBuffer)])])
       const maxWorkingBytes = context.budget.maxWorkingBytes - retained
       if (maxWorkingBytes <= 0) throw new OfficeSignatureError('SIGNATURE_MEMORY_LIMIT', '归档没有可用的工作内存预算。')
       const archiveContext = { ...context, budget: { ...context.budget, maxWorkingBytes } }
       progress({ stage: 'references', message: '正在计算归档时间戳摘要' })
       const nonce = crypto.getRandomValues(new Uint8Array(16))
-      const owner = await writer.module.prepare_package_archive_timestamp(bytes, nonce, archiveContext, { partName })
+      const owner = await writer.module.prepare_package_archive_timestamp(bytes, nonce, archiveContext,
+        { partName, evidence: evidence.descriptors }, evidence.sources)
       if (!isSignatureWasmArchivePreparation(owner)) throw new OfficeSignatureError('WASM_API_MISSING', '归档准备结果缺少所有权接口。')
       try {
         const query = owner.copy_request()
@@ -352,14 +393,14 @@ async function run(request: Request): Promise<void> {
       try { const output = exportedBytes(owner, writer, context); aggregateBoundary(boundary, output.boundary); bytes = output.bytes }
       finally { owner.free() }
     }
-    const signatures = await inspectSignatures(bytes)
+    const signatures = await inspectSignatures(bytes, archivedPartName ? { partName: archivedPartName } : undefined)
     if (archiveBaseline && archivedPartName) {
       requireTrustedOfficeArchive({ signatures, archivedPartName }, archivedPartName)
       const before = archiveBaseline.find(signature => signature.partName === archivedPartName)!
       const after = signatures.find(signature => signature.partName === archivedPartName)!
       const previousStamps = before.validationTimestamps ?? []
       const currentStamps = after.validationTimestamps ?? []
-      if (after.revocation === 'revoked' || request.requireRevocation && after.revocation !== 'good'
+      if (after.revocation === 'revoked' || (request.requireRevocation || before.revocation === 'good') && after.revocation !== 'good'
         || currentStamps.length !== previousStamps.length + 1
         || previousStamps.some((stamp, index) => {
           const current = currentStamps[index]

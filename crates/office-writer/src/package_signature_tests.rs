@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Write};
 
-use office_io_common::opc_signature::TimestampKind;
+use office_io_common::opc_signature::{ArchiveEvidence, ArchiveEvidenceKind, TimestampKind};
 use office_io_common::opc_signature_parts;
 use office_io_common::opc_signature_signing::SignatureCreationOptions;
 use zip::ZipWriter;
@@ -199,6 +199,248 @@ fn archive_rejects_a_different_target_nonce_imprint_or_rejected_tsa_status() {
     assert!(
         rejected.starts_with("SIGNATURE_TIMESTAMP_REJECTED:"),
         "{rejected}"
+    );
+}
+
+#[test]
+fn external_validation_values_are_available_after_reopen_and_bound_by_the_archive() {
+    const CRL: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/revoked.der");
+    const OCSP: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/good.ocsp");
+    const ISSUER: &[u8] =
+        include_bytes!("../../office-io-common/src/fixtures/office-signatures/root.der");
+    const RESPONSE: &[u8] = include_bytes!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-evidence.tsr"
+    );
+    let original = archive_input();
+    let open =
+        |bytes| SignaturePackage::read(bytes, 4_000_000, 1_000_000).expect("archive package");
+    let values = [
+        ArchiveEvidence::new(None, ArchiveEvidenceKind::Crl, CRL),
+        ArchiveEvidence::new(None, ArchiveEvidenceKind::Ocsp, OCSP),
+        ArchiveEvidence::new(Some(0), ArchiveEvidenceKind::Certificate, ISSUER),
+    ];
+    let total = CRL.len() + OCSP.len() + ISSUER.len();
+    let prepared = open(&original)
+        .prepare_archive_with_evidence(ARCHIVE_PART.into(), &values, total)
+        .expect("authenticated signer and TSA evidence can enter the unsigned properties");
+    let bytes = prepared
+        .finish(RESPONSE, &[4; 16])
+        .expect("the independent TSA covered all three values");
+    let mut reopened = open(&bytes);
+    let plans = reopened.inspect().expect("archived package parses");
+    let chosen = plans
+        .iter()
+        .find(|plan| plan.report.part_name == ARCHIVE_PART)
+        .expect("selected signature");
+    assert_eq!(
+        chosen.revocation_lists,
+        [CRL],
+        "external CRL is now available offline"
+    );
+    assert_eq!(
+        chosen.ocsp_responses,
+        [OCSP],
+        "external OCSP response is now available offline"
+    );
+    assert_eq!(
+        chosen.timestamp_validation_values.certificates[0].der, ISSUER,
+        "timestamp evidence is associated with its original timestamp"
+    );
+    assert_eq!(chosen.validation_timestamps.len(), 1);
+    assert_eq!(
+        chosen.timestamps.len(),
+        1,
+        "the original signature timestamp is retained"
+    );
+    let previous_other = &open(&original).parts[SECOND_SIGNATURE].clone();
+    assert_eq!(
+        &reopened.parts[SECOND_SIGNATURE], previous_other,
+        "other signature bytes are unchanged"
+    );
+    assert!(
+        open(&original)
+            .prepare_archive(ARCHIVE_PART.into())
+            .expect("unmodified original")
+            .finish(RESPONSE, &[4; 16])
+            .is_err(),
+        "a correct nonce cannot bypass omitted archival evidence"
+    );
+
+    let xml = std::str::from_utf8(&reopened.parts[ARCHIVE_PART]).expect("signature XML");
+    let changed = xml.replacen("EncapsulatedCRLValue>", "EncapsulatedCRLValue>AA", 1);
+    reopened
+        .parts
+        .insert(ARCHIVE_PART.into(), changed.into_bytes());
+    let plans = reopened.inspect().expect("tampering remains inspectable");
+    let changed = plans
+        .iter()
+        .find(|plan| plan.report.part_name == ARCHIVE_PART)
+        .expect("selected signature");
+    assert!(
+        changed.report.integrity_valid,
+        "signed data was left unchanged"
+    );
+    assert!(
+        changed.validation_timestamps.is_empty()
+            && !changed.validation_timestamp_problems.is_empty(),
+        "modifying only unsigned evidence invalidates the archive token"
+    );
+}
+
+#[test]
+fn distributed_archive_verifies_and_renews_without_modifying_the_detached_part() {
+    const XML: &[u8] = include_bytes!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-distributed.xml"
+    );
+    const VALUES: &[u8] = include_bytes!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-distributed-properties.xml"
+    );
+    const RESPONSE: &[u8] = include_bytes!(
+        "../../office-io-common/src/fixtures/office-signatures/archive-distributed-renewal.tsr"
+    );
+    const DETACHED_PART: &str = "_xmlsignatures/validation.xml";
+    let open =
+        |bytes| SignaturePackage::read(bytes, 4_000_000, 1_000_000).expect("fixture package");
+    let mut package = open(&archive_input());
+    package.parts.insert(ARCHIVE_PART.into(), XML.to_vec());
+    package.parts.insert(DETACHED_PART.into(), VALUES.to_vec());
+    let original = package.finish().expect("zip with signed validation part");
+    let inspected = open(&original)
+        .inspect()
+        .expect("distributed archive inspection");
+    let before = inspected
+        .iter()
+        .find(|plan| plan.report.part_name == ARCHIVE_PART)
+        .expect("primary signature");
+    assert!(
+        before.report.integrity_valid && before.report.coverage_complete,
+        "the signature authenticates both author and detached XML"
+    );
+    assert_eq!(
+        before.validation_timestamps.len(),
+        1,
+        "the first timestamp covers the exact qualified values"
+    );
+    assert!(
+        before.validation_timestamp_problems.is_empty(),
+        "all Include targets resolve"
+    );
+    assert_eq!(
+        before.revocation_lists.len(),
+        1,
+        "detached validation values remain available to the verifier"
+    );
+    let mut legacy = open(&original);
+    let legacy_xml = std::str::from_utf8(XML)
+        .expect("UTF-8 source")
+        .replace("xa:ArchiveTimeStamp", "x:ArchiveTimeStamp");
+    legacy
+        .parts
+        .insert(ARCHIVE_PART.into(), legacy_xml.into_bytes());
+    let legacy_plans = legacy
+        .inspect()
+        .expect("v1.3.2 distributed archive inspection");
+    let legacy_target = legacy_plans
+        .iter()
+        .find(|plan| plan.report.part_name == ARCHIVE_PART)
+        .expect("primary legacy signature");
+    assert_eq!(
+        legacy_target.validation_timestamps.len(),
+        1,
+        "v1.3.2 Include covers the same properties when no extra ds:Object is directly referenced"
+    );
+
+    let renewed = open(&original)
+        .prepare_archive(ARCHIVE_PART.into())
+        .expect("distributed renewal imprint")
+        .finish(RESPONSE, &[13; 16])
+        .expect("independent response covers both property containers");
+    let reopened = open(&renewed);
+    assert_eq!(
+        reopened.parts[DETACHED_PART], VALUES,
+        "the signed validation part is byte-identical"
+    );
+    let inspected = reopened.inspect().expect("renewed file reopens");
+    let after = inspected
+        .iter()
+        .find(|plan| plan.report.part_name == ARCHIVE_PART)
+        .expect("primary signature survives");
+    assert_eq!(
+        after.validation_timestamps.len(),
+        2,
+        "both archive imprints remain valid"
+    );
+    assert_eq!(
+        after.validation_timestamps[0].token,
+        before.validation_timestamps[0].token
+    );
+    assert_eq!(
+        after.validation_timestamps[0].signed_xml,
+        before.validation_timestamps[0].signed_xml
+    );
+    let output = std::str::from_utf8(&reopened.parts[ARCHIVE_PART]).expect("UTF-8 signature");
+    assert!(
+        output.contains(r#"URI="validation.xml#revocation""#),
+        "the renewal explicitly covers detached values"
+    );
+    assert!(
+        output.contains(r#"Id="office-archive-timestamp-1""#),
+        "the new stamp is identifiable by later renewals"
+    );
+
+    for changed in [
+        std::str::from_utf8(XML)
+            .expect("UTF-8 source")
+            .replace("validation.xml#revocation", "validation.xml#certificates"),
+        std::str::from_utf8(XML)
+            .expect("UTF-8 source")
+            .replace("validation.xml#revocation", "external.xml#revocation"),
+        std::str::from_utf8(XML)
+            .expect("UTF-8 source")
+            .replace("validation.xml#revocation", "validation.xml#proof"),
+    ] {
+        let mut invalid = open(&original);
+        invalid
+            .parts
+            .insert(ARCHIVE_PART.into(), changed.into_bytes());
+        let plans = invalid
+            .inspect()
+            .expect("invalid archive remains inspectable");
+        let target = plans
+            .iter()
+            .find(|plan| plan.report.part_name == ARCHIVE_PART)
+            .expect("primary signature");
+        assert!(
+            target.report.integrity_valid && target.validation_timestamps.is_empty(),
+            "invalid Include cannot establish trust"
+        );
+        assert!(
+            invalid.prepare_archive(ARCHIVE_PART.into()).is_err(),
+            "invalid previous imprint prevents a new TSA request"
+        );
+    }
+    let mut invalid = open(&original);
+    let changed = std::str::from_utf8(VALUES)
+        .expect("UTF-8 validation part")
+        .replace(
+            "selected.xml#distributed-fixture",
+            "other.xml#distributed-fixture",
+        );
+    invalid
+        .parts
+        .insert(DETACHED_PART.into(), changed.into_bytes());
+    let plans = invalid
+        .inspect()
+        .expect("unauthorized target remains inspectable");
+    let target = plans
+        .iter()
+        .find(|plan| plan.report.part_name == ARCHIVE_PART)
+        .expect("primary signature");
+    assert!(
+        !target.report.integrity_valid && target.validation_timestamps.is_empty(),
+        "sidecar cannot be rebound to the other signature"
     );
 }
 

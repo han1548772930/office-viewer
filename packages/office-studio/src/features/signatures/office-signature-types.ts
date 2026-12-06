@@ -194,9 +194,10 @@ export interface OfficeSignatureMaterial {
   revocationLists?: OfficeSignatureByteSpan[]
   ocspResponses?: OfficeSignatureByteSpan[]
   revocationProblems?: string[]
-  timestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind?: 'signature' }>
+  timestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind?: 'signature'; propertyIndex?: number; detached?: boolean }>
   timestampProblems?: string[]
-  validationTimestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind: OfficeSignatureValidationTimestampKind }>
+  validationTimestamps?: Array<{ token: OfficeSignatureByteSpan; signedXml: OfficeSignatureByteSpan; kind: OfficeSignatureValidationTimestampKind;
+    propertyIndex?: number; detached?: boolean; precedingValidationIndexes?: number[] }>
   validationTimestampProblems?: string[]
   timestampValidationValues?: {
     certificates: OfficeSignatureByteSpan[]
@@ -262,6 +263,7 @@ export interface OfficeTimestampMaterial {
   ecdsaSignatures: OfficeRevocationListMaterial['ecdsaSignatures']
   signerIndex: number
   certificates: OfficeCertificateMaterial[]
+  embeddedCertificateCount?: number
   revocationLists: OfficeSignatureByteSpan[]
   ocspResponses: OfficeSignatureByteSpan[]
 }

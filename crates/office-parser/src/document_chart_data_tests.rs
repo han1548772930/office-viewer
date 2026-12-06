@@ -41,6 +41,27 @@ fn real_embedded_workbook_wins_over_cache_and_qualified_external_links_use_cache
 }
 
 #[test]
+fn native_number_formats_follow_actual_projected_data_coordinates() {
+    let model = json!({
+        "kind":"workbook","name":"Data","date1904":true,"sheets":[{
+            "id":"data","name":"Data","visible":true,"rowCount":4,"columnCount":2,
+            "cells":{"1:0":{"value":1,"style":{"numberFormat":"yyyy-mm-dd"}},
+                     "1:1":{"value":0.5,"style":{"numberFormat":"0.00%"}}}
+        }]
+    });
+    let (bytes, _) = office_writer::export_xlsx_bytes(&model.to_string()).expect("editable chart workbook");
+    let workbook = rxls::Workbook::open(&bytes).expect("embedded workbook is valid");
+    let source = source("lineChart", "<c:ser><c:cat><c:numRef><c:f>Data!$A$2</c:f></c:numRef></c:cat><c:val><c:numRef><c:f>Data!$B$2</c:f></c:numRef></c:val></c:ser>");
+    let root = chart_xml::parse(&source).expect("chart source");
+    let payload = crate::native_chart::read(0, &source, &HashMap::new()).expect("native chart kind").payload;
+    let projected = project(&root, Some(&workbook), &payload).expect("real chart data bindings");
+    let data = formatted_document_chart_data(&root, &workbook, &payload, &projected).expect("formatted projection");
+    assert_eq!(data["cells"], json!({"1:0":{"numberFormat":"yyyy-mm-dd"},"1:1":{"numberFormat":"0.00%"}}));
+    assert_eq!(data["formattedRecords"][0][1], json!("50.00%"));
+    assert_eq!(projected.records[0], [json!(1.0), json!(0.5)]);
+}
+
+#[test]
 fn multi_level_cache_parent_spans_and_leaf_gaps_keep_independent_fields() {
     let source = source("lineChart", &format!("<c:ser><c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val=\"3\"/><c:lvl><c:pt idx=\"0\"><c:v>A</c:v></c:pt><c:pt idx=\"2\"><c:v>C</c:v></c:pt></c:lvl><c:lvl><c:pt idx=\"0\"><c:v>North</c:v></c:pt><c:pt idx=\"2\"><c:v>South</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>{}</c:ser>", cache("val", true, &["1", "2", "3"])));
     let value = projection(&source, None);

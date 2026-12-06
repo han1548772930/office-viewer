@@ -43,6 +43,8 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
         content: &content,
         ids: &ids,
         maximum: 1_000_000,
+        signature_part: "signatures/sig.xml",
+        distributed: None,
     };
     let verified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
     assert_eq!(
@@ -66,6 +68,8 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
         content: &content,
         ids: &ids,
         maximum: 1_000_000,
+        signature_part: "signatures/sig.xml",
+        distributed: None,
     };
     let modified = crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive));
     assert!(
@@ -75,6 +79,129 @@ fn xades_archive_verifies_package_reference_and_preceding_unsigned_properties() 
     assert!(
         !modified.validation_timestamp_problems.is_empty(),
         "imprint mismatch is surfaced"
+    );
+}
+
+#[test]
+fn legacy_archive_omits_referenced_objects_and_only_covers_the_defined_unsigned_properties() {
+    let token = BASE64_STANDARD.encode(include_bytes!(
+        "fixtures/office-signatures/archive-legacy.der"
+    ));
+    let xml = format!(
+        r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="s"><SignedInfo><Reference URI="#already"/></SignedInfo><SignatureValue>YWJj</SignatureValue><Object Id="already"><already/></Object><Object Id="remains"><remains/></Object><Object><x:QualifyingProperties xmlns:x="http://uri.etsi.org/01903/v1.3.2#" Target="#s"><x:UnsignedProperties><x:UnsignedSignatureProperties><x:CertificateValues/><x:RevocationValues/><extension xmlns="urn:fixture"/><x:ArchiveTimeStamp><x:EncapsulatedTimeStamp>{token}</x:EncapsulatedTimeStamp></x:ArchiveTimeStamp></x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></Object></Signature>"##
+    );
+    let parts = BTreeMap::new();
+    let content = ContentTypes::parse(&format!(
+        r#"<Types xmlns="{}"/>"#,
+        opc_signature_parts::CONTENT_TYPES_NAMESPACE,
+    ))
+    .expect("fixture types");
+    let read = |source: &str| {
+        let root = conditional_format_xml::parse(source).expect("fixture XML");
+        let ids = super::id_nodes(&root).expect("fixture Ids are unique");
+        let value = opc_signature::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")
+            .expect("signature has a value");
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 1_000_000,
+            signature_part: "signatures/sig.xml",
+            distributed: None,
+        };
+        crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive))
+    };
+    assert_eq!(
+        read(&xml).validation_timestamps.len(),
+        1,
+        "the independent legacy imprint matches"
+    );
+    assert_eq!(
+        read(&xml.replace("<extension ", "<anotherExtension "))
+            .validation_timestamps
+            .len(),
+        1,
+        "an extension outside the v1.3.2 list does not enter the legacy imprint"
+    );
+    for modified in [
+        xml.replace("<already/>", "<changed/>"),
+        xml.replace("<remains/>", "<changed/>"),
+    ] {
+        let verification = read(&modified);
+        assert!(
+            verification.validation_timestamps.is_empty()
+                && !verification.validation_timestamp_problems.is_empty(),
+            "changes in either directly referenced or supplemental objects invalidate the legacy imprint"
+        );
+    }
+}
+
+#[test]
+fn hash_data_info_archive_matches_opc_payload_and_signed_info_transforms() {
+    const XADES: &str = "http://uri.etsi.org/01903/v1.1.1#";
+    const C14N: &str = opc_signature_xml::C14N;
+    const PAYLOAD: &str = "/doc.xml?ContentType=application/xml";
+    let token = BASE64_STANDARD.encode(include_bytes!(
+        "fixtures/office-signatures/archive-hash-data.der"
+    ));
+    let references = [
+        PAYLOAD, "#info", "#sign-props", "#data-props", "#value",
+        "#certificate-refs", "#revocation-refs", "#certificate-values", "#revocation-values",
+    ].map(|uri| {
+        if uri == "#value" {
+            format!(r#"<x:HashDataInfo uri="{uri}"><Transforms><Transform Algorithm="{XMLDSIG_NAMESPACE}base64"/></Transforms></x:HashDataInfo>"#)
+        } else {
+            format!(r#"<x:HashDataInfo uri="{uri}"/>"#)
+        }
+    }).concat();
+    let xml = format!(
+        r##"<Signature xmlns="{XMLDSIG_NAMESPACE}" Id="s"><SignedInfo Id="info"><CanonicalizationMethod Algorithm="{C14N}"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI="{PAYLOAD}"/></SignedInfo><SignatureValue Id="value">YWJj</SignatureValue><Object><x:QualifyingProperties xmlns:x="{XADES}" Target="#s"><x:SignedProperties><x:SignedSignatureProperties Id="sign-props"/><x:SignedDataObjectProperties Id="data-props"/></x:SignedProperties><x:UnsignedProperties><x:UnsignedSignatureProperties><x:CompleteCertificateRefs Id="certificate-refs"/><x:CompleteRevocationRefs Id="revocation-refs"/><x:CertificateValues Id="certificate-values"/><x:RevocationValues Id="revocation-values"/><x:ArchiveTimeStamp>{references}<x:EncapsulatedTimeStamp>{token}</x:EncapsulatedTimeStamp></x:ArchiveTimeStamp></x:UnsignedSignatureProperties></x:UnsignedProperties></x:QualifyingProperties></Object></Signature>"##
+    );
+    let content = ContentTypes::parse(&format!(
+        r#"<Types xmlns="{}"><Default Extension="xml" ContentType="application/xml"/></Types>"#,
+        opc_signature_parts::CONTENT_TYPES_NAMESPACE,
+    ))
+    .expect("fixture content types");
+    let read = |source: &str, data: &[u8]| {
+        let root = conditional_format_xml::parse(source).expect("fixture XML");
+        let ids = super::id_nodes(&root).expect("distinct fixture Ids");
+        let value = opc_signature::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")
+            .expect("fixture signature value");
+        let parts = BTreeMap::from([("doc.xml".into(), data.to_vec())]);
+        let archive = ArchiveReferences {
+            parts: &parts,
+            content: &content,
+            ids: &ids,
+            maximum: 1_000_000,
+            signature_part: "_xmlsignatures/fixture.xml",
+            distributed: None,
+        };
+        crate::opc_signature_xades::read(&root, value, 1_000_000, Some(&archive))
+    };
+    let verified = read(&xml, b"<doc/>");
+    assert_eq!(
+        verified.validation_timestamps.len(),
+        1,
+        "the independent early profile imprint matches"
+    );
+    assert!(
+        verified.validation_timestamp_problems.is_empty(),
+        "all listed signed and unsigned targets are present"
+    );
+    for modified in [
+        xml.replace("uri=\"#info\"/", "uri=\"#value\"/"),
+        xml.replace("uri=\"#certificate-values\"/", "uri=\"#revocation-values\"/"),
+        xml.replace(&format!("{XMLDSIG_NAMESPACE}base64"), C14N),
+        xml.replace(r#"<x:HashDataInfo uri="/doc.xml?ContentType=application/xml"/>"#,
+            &format!(r#"<x:HashDataInfo uri="{PAYLOAD}"><Transforms><Transform Algorithm="{C14N}"/></Transforms></x:HashDataInfo>"#)),
+    ] {
+        let result = read(&modified, b"<doc/>");
+        assert!(result.validation_timestamps.is_empty() && !result.validation_timestamp_problems.is_empty(),
+            "modified transform, duplicated target or mismatched SignedInfo cannot validate");
+    }
+    assert!(
+        read(&xml, b"<changed/>").validation_timestamps.is_empty(),
+        "the archive also covers OPC document octets"
     );
 }
 

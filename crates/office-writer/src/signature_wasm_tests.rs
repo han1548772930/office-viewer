@@ -118,6 +118,7 @@ async fn archive_owner_consumes_the_package_and_counts_tsp_copies() {
         nonce,
         dto,
         office_wasm_bridge::to_control(&options).expect("archive DTO"),
+        None,
     )
     .await
     .expect("signed part and request are retained");
@@ -175,6 +176,7 @@ async fn archive_owner_consumes_the_package_and_counts_tsp_copies() {
         Uint8Array::from([1; 16].as_slice()),
         office_wasm_bridge::to_control(&control).expect("signature task DTO"),
         office_wasm_bridge::to_control(&options).expect("ordinary part DTO"),
+        None,
     )
     .await;
     assert!(

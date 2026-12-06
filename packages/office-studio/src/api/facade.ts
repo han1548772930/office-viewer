@@ -24,6 +24,8 @@ import type { NativeEditableRangeChange } from '../features/sheet-protection/nat
 import type { NativeSheetEditableRange } from '../domain/sheet-native-editable-ranges.ts'
 import type { NativeWorkbookProtection } from '../domain/workbook-native-protection.ts'
 import { WORKBOOK_NATIVE_PROTECTION_COMMANDS, WORKBOOK_WINDOW_COMMANDS, type WorkbookWindowsInput } from './workbook-native-protection-commands.ts'
+import { WORKBOOK_REVISION_COMMANDS, type WorkbookRevisionInput } from './workbook-revision-commands.ts'
+import type { WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
 import type { NativeWorkbookWindow } from '../domain/workbook-views.ts'
 import { workbookWindows } from '../features/sheet-protection/workbook-window-settings.ts'
 import { SHEET_GOAL_SEEK_COMMAND, bindSheetGoalSeekRuntime } from './sheet-goal-seek-commands.ts'
@@ -817,6 +819,14 @@ export class FWorkbook {
   }
   unprotectRevisions(password = ''): Promise<boolean> {
     this.model(); return this.api.executeCommand(WORKBOOK_NATIVE_PROTECTION_COMMANDS.unprotect, withSheetProtectionPassword({ unitId: this.id, target: 'revisions' }, password))
+  }
+  getNativeWorkbookRevisions(): WorkbookRevisionRow[] {
+    this.model()
+    return this.api.executeCommandSync<{ unitId: string }, WorkbookRevisionRow[]>(WORKBOOK_REVISION_COMMANDS.list, { unitId: this.id })
+  }
+  reviewNativeWorkbookRevision(input: Omit<WorkbookRevisionInput, 'unitId'>): boolean {
+    this.model()
+    return this.api.executeCommandSync<WorkbookRevisionInput, boolean>(WORKBOOK_REVISION_COMMANDS.decide, { ...input, unitId: this.id })
   }
   async insertChartSheet(info: ChartInfo, options: { name?: string; index?: number } = {}): Promise<FWorksheet> {
     this.model()

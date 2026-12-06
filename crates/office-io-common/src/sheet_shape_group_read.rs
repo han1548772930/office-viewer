@@ -131,6 +131,21 @@ fn chart_frame(
     anchor_extent: Option<(f64, f64)>,
 ) -> Result<Affine, String> {
     let transform = child(node, "xfrm").ok_or_else(|| invalid("native chart has no transform"))?;
+    member_frame(transform, parent, anchor_extent)
+}
+
+pub fn ink_frame(part: &Element) -> Result<Affine, String> {
+    let transform = part.children.iter().find(|node| {
+        node.name == "xfrm" && (node.namespace == part.namespace || main(node, "xfrm"))
+    }).ok_or_else(|| invalid("group ink has no transform"))?;
+    member_frame(transform, &identity(), None)
+}
+
+fn member_frame(
+    transform: &Element,
+    parent: &Matrix,
+    anchor_extent: Option<(f64, f64)>,
+) -> Result<Affine, String> {
     let (x, y) = vector(transform, "off", "x", "y")?;
     let (mut width, mut height) = vector(transform, "ext", "cx", "cy")?;
     // Excel stores direct absolute chart frames with a zero local extent.
@@ -247,6 +262,7 @@ pub fn supported(group: &Element) -> bool {
                 || drawing(node, "sp")
                 || drawing(node, "cxnSp")
                 || drawing(node, "pic")
+                || native::grouped_ink_part(node).is_some()
                 || drawing(node, "graphicFrame")
                     && (!node.descendants("chart").is_empty()
                         || !node.descendants("relIds").is_empty())
@@ -325,7 +341,9 @@ pub fn read_with_embedded_shapes(
                 )?);
                 continue;
             }
-            if !drawing(node, "sp")
+            let ink = native::grouped_ink_part(node);
+            if ink.is_none()
+                && !drawing(node, "sp")
                 && !drawing(node, "cxnSp")
                 && !drawing(node, "pic")
                 && !drawing(node, "graphicFrame")
@@ -334,7 +352,13 @@ pub fn read_with_embedded_shapes(
             }
             let mut holder = Element::prefixed(DRAWING_NS, "xdr", "absoluteAnchor");
             holder.push(node.clone());
-            let native_id = if drawing(node, "pic") || drawing(node, "graphicFrame") {
+            let native_id = if let Some(ink) = ink {
+                native::ink_identity(ink)
+                    .and_then(|identity| identity.attribute_ns("", "id"))
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .filter(|id| *id > 0)
+                    .ok_or_else(|| invalid("native group ink has no identity"))?
+            } else if drawing(node, "pic") || drawing(node, "graphicFrame") {
                 node.descendants("cNvPr")
                     .first()
                     .and_then(|node| node.attribute_ns("", "id"))
@@ -363,6 +387,13 @@ pub fn read_with_embedded_shapes(
                 shape.placement = Some(
                     json!({"kind":"none","left":m.a*frame.width/2.0+m.c*frame.height/2.0+m.e-width/2.0,"top":m.b*frame.width/2.0+m.d*frame.height/2.0+m.f-height/2.0,"width":width,"height":height}),
                 );
+                if ink.is_some() {
+                    let baseline = semantic(&shape)?;
+                    if let Some(source) = shape.metadata.as_mut()
+                        .and_then(|metadata| metadata.get_mut("officeGroupedInkSource")) {
+                        source["baseline"] = baseline;
+                    }
+                }
                 *bytes = bytes.saturating_add(
                     serde_json::to_vec(&shape)
                         .map_err(|error| invalid(&error.to_string()))?
@@ -374,6 +405,9 @@ pub fn read_with_embedded_shapes(
                 members.push(json!({"kind":"shape","id":shape.id}));
                 out.shapes.push(shape);
                 continue;
+            }
+            if ink.is_some() {
+                return Err(invalid("group ink content part requires a typed projection"));
             }
             if drawing(node, "graphicFrame") {
                 let id = ids

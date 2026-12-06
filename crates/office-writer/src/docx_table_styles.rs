@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::super::{WriteContext, get, source_xml};
+use super::super::table_format_revisions;
 use crate::ExportError;
 
 #[path = "docx_table_positioning.rs"]
@@ -421,7 +422,7 @@ pub(super) fn table(
     };
     let previous = revision.previous_style(style);
     let previous = table_properties(context, &previous, width, column_widths)?;
-    revision.properties(numeric, &current, &previous)
+    revision.properties(numeric, &current, &previous, "tblPr")
 }
 
 fn table_properties(
@@ -520,11 +521,27 @@ pub(super) fn row(
     row: &Value,
     index: usize,
     header_rows: usize,
+    revision: Option<(u32, table_format_revisions::Revision)>,
 ) -> Result<String, ExportError> {
     let legacy = get(table, "rowStyles")
         .as_array()
         .and_then(|rows| rows.get(index))
         .unwrap_or(&Value::Null);
+    let is_header = index < header_rows;
+    let current = row_properties(context, row, legacy, is_header)?;
+    let Some((numeric, revision)) = revision else {
+        return Ok(current);
+    };
+    let previous = row_properties(context, &revision.previous_row(row), &Value::Null, is_header)?;
+    revision.properties(numeric, &current, &previous, "trPr")
+}
+
+fn row_properties(
+    context: &mut WriteContext<'_>,
+    row: &Value,
+    legacy: &Value,
+    is_header: bool,
+) -> Result<String, ExportError> {
     let height = match number(row, "height", true)? {
         Some(height) => Some(height),
         None => match number(legacy, "height", true)? {
@@ -575,8 +592,8 @@ pub(super) fn row(
             ),
             (
                 "tblHeader",
-                format!("<w:tblHeader w:val=\"{}\"/>", u8::from(index < header_rows)),
-                json!(index < header_rows),
+                format!("<w:tblHeader w:val=\"{}\"/>", u8::from(is_header)),
+                json!(is_header),
                 false,
             ),
             // This domain's grid is completely covered; legacy omissions cannot be
@@ -590,6 +607,35 @@ pub(super) fn row(
 }
 
 pub(super) fn cell(
+    context: &mut WriteContext<'_>,
+    table: &Value,
+    cell: &Value,
+    width: i64,
+    span: usize,
+    row_span: usize,
+    continuation: bool,
+    row_index: usize,
+    revision: Option<(u32, table_format_revisions::Revision)>,
+) -> Result<String, ExportError> {
+    let current =
+        cell_properties(context, table, cell, width, span, row_span, continuation, row_index)?;
+    let Some((numeric, revision)) = revision else {
+        return Ok(current);
+    };
+    let previous = cell_properties(
+        context,
+        table,
+        &revision.previous_cell(cell),
+        width,
+        span,
+        row_span,
+        false,
+        row_index,
+    )?;
+    revision.properties(numeric, &current, &previous, "tcPr")
+}
+
+fn cell_properties(
     context: &mut WriteContext<'_>,
     table: &Value,
     cell: &Value,

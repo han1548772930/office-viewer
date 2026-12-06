@@ -493,6 +493,8 @@ pub struct WorkbookPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_workbook_views: Option<office_io_common::workbook_views::WorkbookViews>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_workbook_revisions: Option<office_io_common::workbook_revisions::WorkbookRevisions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub external_links: Option<office_io_common::sheet_external_links::ExternalLinks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_protection: Option<office_io_common::workbook_native_protection::WorkbookProtection>,

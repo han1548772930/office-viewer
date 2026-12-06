@@ -1,5 +1,6 @@
 mod docx;
 mod delimited;
+mod drawing_group_ink;
 mod error;
 mod embedded_office_package;
 mod embedded_ole_workbook;

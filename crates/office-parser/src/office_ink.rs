@@ -181,9 +181,17 @@ fn geometry_source(
     fill: &str,
     stroke: bool,
 ) -> Value {
+    custom_geometry(vec![geometry_path(width, height, commands, fill, stroke)])
+}
+
+fn geometry_path(width: f64, height: f64, commands: Vec<Value>, fill: &str, stroke: bool) -> Value {
+    json!({"width":width,"height":height,"commands":commands,"fill":fill,"stroke":stroke,"extrusion":false})
+}
+
+fn custom_geometry(paths: Vec<Value>) -> Value {
     json!({"kind":"custom","geometry":{"adjustments":[],"guides":[{"name":"OfficeStudioFreehand","formula":"val 1"}],
         "handles":[],"connections":[],"textRect":{"left":"l","top":"t","right":"r","bottom":"b"},
-        "paths":[{"width":width,"height":height,"commands":commands,"fill":fill,"stroke":stroke,"extrusion":false}]}})
+        "paths":paths}})
 }
 
 fn child<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {
@@ -191,15 +199,7 @@ fn child<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {
 }
 
 pub(crate) fn content_part(element: &Element) -> bool {
-    element.name == "contentPart"
-        && matches!(
-            element.namespace.as_str(),
-            "http://schemas.microsoft.com/office/word/2010/wordprocessingInk"
-                | "http://schemas.microsoft.com/office/drawing/2010/main"
-                | "http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing"
-                | "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
-                | "http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing"
-        )
+    shapes::native::ink_content_part(element)
 }
 
 pub(crate) fn sheet_content_part(anchor: &Element) -> Option<&Element> {
@@ -215,6 +215,81 @@ pub(crate) fn sheet_identity(anchor: &Element) -> Option<u32> {
         .find(|node| shapes::native::drawing_identity(node))
         .and_then(|node| attr(node, "id")?.parse::<u32>().ok())
         .filter(|id| *id != 0)
+}
+
+pub(crate) fn group_parts(group: &Element) -> impl Iterator<Item = (&Element, &Element)> {
+    fn collect<'a>(group: &'a Element, members: &mut Vec<(&'a Element, &'a Element)>) {
+        for child in &group.children {
+            if let Some(part) = shapes::native::grouped_ink_part(child) {
+                members.push((child, part));
+            } else if shapes::native::drawing(child, "grpSp")
+                || child.is(office_io_common::document_shape::WPG_NS, "grpSp")
+            {
+                collect(child, members);
+            }
+        }
+    }
+    let mut members = Vec::new();
+    collect(group, &mut members);
+    members.into_iter()
+}
+
+pub(crate) fn read_group_members(
+    group: &Element,
+    ids: &BTreeMap<String, String>,
+    mut dependencies: impl FnMut(&Element) -> Result<Package, String>,
+) -> Result<BTreeMap<u32, Shape>, String> {
+    let mut shapes = BTreeMap::new();
+    for (member, part) in group_parts(group) {
+        let id = shapes::native::ink_identity(part)
+            .and_then(|identity| attr(identity, "id"))
+            .ok_or("Group ink has no native identity")?;
+        let author = ids
+            .get(id)
+            .cloned()
+            .ok_or("Group ink has no model identity")?;
+        let assets = dependencies(member)?;
+        let (id, shape) = project_group_member(member, part, &assets, author)?
+            .ok_or("Group ink references an unsupported content part")?;
+        if shapes.insert(id, shape).is_some() {
+            return Err("Duplicate group ink identity".into());
+        }
+    }
+    Ok(shapes)
+}
+
+pub(crate) fn project_group_member(
+    member: &Element,
+    part: &Element,
+    package: &Package,
+    author_id: String,
+) -> Result<Option<(u32, Shape)>, String> {
+    let Some(identity) = shapes::native::ink_identity(part) else {
+        return Ok(None);
+    };
+    let id = attr(identity, "id")
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|id| *id > 0)
+        .ok_or("Invalid native group ink identity")?;
+    let geometry = shapes::native_groups::ink_frame(part)?;
+    let Some((source, paint)) = project(part, package, geometry.width, geometry.height)? else {
+        return Ok(None);
+    };
+    let mut retained = member.clone();
+    if let Some((prefix, _)) = part.qualified_name.split_once(':') {
+        retained.set_attr(&format!("xmlns:{prefix}"), part.namespace.clone());
+    }
+    let shape = serde_json::from_value(json!({
+        "id":author_id,"geometry":geometry,"source":source,"shapeData":paint,
+        "name":attr(identity,"name"),"description":attr(identity,"descr"),
+        "visible":!attr(identity,"hidden").is_some_and(|value| matches!(value,"1" | "true")),
+        "selectable":!part.descendants("contentPartLocks").iter()
+            .any(|locks| attr(locks,"noSelect").is_some_and(|value| matches!(value,"1" | "true"))),
+        "metadata":{"officeGroupedInkSource":{"version":1,"memberXml":retained.render(),
+            "nativeId":id,"package":package}},
+    }))
+    .map_err(|error| format!("Invalid group ink projection: {error}"))?;
+    Ok(Some((id, shape)))
 }
 
 pub(crate) fn project_sheet(
@@ -564,6 +639,11 @@ impl Brush {
             rectangle,
         }
     }
+
+    fn paint(&self) -> Value {
+        json!({"width":self.width,"join":"round","cap":if self.rectangle {"square"} else {"round"},
+            "fill":{"kind":"solid","color":self.color,"opacity":self.opacity}})
+    }
 }
 
 struct Stroke {
@@ -679,13 +759,13 @@ pub(crate) fn project(
     let mut budget = MAX_POINTS;
     collect_strokes(&root, None, None, &definitions, &mut strokes, &mut budget)
         .ok_or("Invalid or oversized InkML trace")?;
-    let Some(first) = strokes.first() else {
-        return Ok(None);
-    };
-    if strokes.iter().any(|stroke| stroke.brush != first.brush) {
+    if strokes.is_empty() {
         return Ok(None);
     }
-    let brush = &first.brush;
+    Ok(Some(project_strokes(&strokes, width, height)))
+}
+
+fn project_strokes(strokes: &[Stroke], width: f64, height: f64) -> (Value, Value) {
     let mut bounds = [
         f64::INFINITY,
         f64::INFINITY,
@@ -699,7 +779,11 @@ pub(crate) fn project(
         bounds[3] = bounds[3].max(point[1]);
     }
     const VIEWPORT: f64 = 100_000.0;
-    let margin = (brush.width / 2.0 / width.min(height).max(1.0)).clamp(0.0, 0.2) * VIEWPORT;
+    let max_width = strokes
+        .iter()
+        .map(|stroke| stroke.brush.width)
+        .fold(0.0, f64::max);
+    let margin = (max_width / 2.0 / width.min(height).max(1.0)).clamp(0.0, 0.2) * VIEWPORT;
     let point = |value, start, end| {
         if start == end {
             VIEWPORT / 2.0
@@ -707,22 +791,33 @@ pub(crate) fn project(
             margin + (value - start) / (end - start) * (VIEWPORT - 2.0 * margin)
         }
     };
-    let mut commands = Vec::new();
-    for stroke in &strokes {
-        for (index, [x, y]) in stroke.points.iter().copied().enumerate() {
-            let x = point(x, bounds[0], bounds[2]);
-            let y = point(y, bounds[1], bounds[3]);
-            commands.push(json!({"kind":if index == 0 { "move" } else { "line" }, "values":[x,y]}));
-            if stroke.points.len() == 1 {
-                commands.push(json!({"kind":"line","values":[x + 0.01,y]}));
+    let mut paths = Vec::new();
+    let mut paints = Vec::new();
+    for layer in
+        strokes.chunk_by(|left, right| left.brush == right.brush && left.brush.opacity == 1.0)
+    {
+        let brush = &layer[0].brush;
+        let mut commands = Vec::new();
+        for stroke in layer {
+            for (index, [x, y]) in stroke.points.iter().copied().enumerate() {
+                let x = point(x, bounds[0], bounds[2]);
+                let y = point(y, bounds[1], bounds[3]);
+                commands
+                    .push(json!({"kind":if index == 0 { "move" } else { "line" }, "values":[x,y]}));
+                if stroke.points.len() == 1 {
+                    commands.push(json!({"kind":"line","values":[x + 0.01,y]}));
+                }
             }
         }
+        paths.push(geometry_path(VIEWPORT, VIEWPORT, commands, "none", true));
+        paints.push(brush.paint());
     }
-    let geometry = geometry_source(VIEWPORT, VIEWPORT, commands, "none", true);
-    let paint = json!({"version":1,"fill":{"kind":"none"},"stroke":{"width":brush.width,"join":"round",
-        "cap":if brush.rectangle {"square"} else {"round"},
-        "fill":{"kind":"solid","color":brush.color,"opacity":brush.opacity}}});
-    Ok(Some((geometry, paint)))
+    let paint = if paints.len() == 1 {
+        json!({"version":1,"fill":{"kind":"none"},"stroke":paints.pop()})
+    } else {
+        json!({"version":1,"fill":{"kind":"none"},"pathStrokes":paints})
+    };
+    (custom_geometry(paths), paint)
 }
 
 #[cfg(test)]

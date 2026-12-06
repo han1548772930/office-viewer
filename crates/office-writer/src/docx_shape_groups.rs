@@ -677,6 +677,19 @@ fn emit(
         let shape: shapes::Shape = serde_json::from_value(author.clone())
             .map_err(|error| super::invalid(&error.to_string()))?;
         let native_id = context.shapes.ids[child];
+        if let Some((mut member, source)) = crate::drawing_group_ink::replay(
+            &shape, native_id, crate::drawing_group_ink::Host::Document,
+        )? {
+            super::native_package::bind(context, &mut member, &source, native_id)?;
+            objects.insert(child.clone(), member.render());
+            let mut author = author;
+            for key in ["officeShapeGeometry", "officeShapeTransform", "officeShapeUnmapped", "officeSmartArtShapes"] {
+                author.as_object_mut().unwrap().remove(key);
+            }
+            authors.push(author);
+            child_ids.insert(child.clone(), native_id);
+            continue;
+        }
         let replayed = if shape
             .shape_data
             .as_ref()
@@ -760,8 +773,9 @@ fn emit(
             }
             continue;
         }
-        let mut native =
-            shapes::write(&shape, native_id, &context.shapes.ids).map_err(ExportError::invalid)?;
+        let mut native = shapes::path_strokes::write(
+            &shape, native_id, &context.shapes.ids, &mut context.shapes.next_id,
+        ).map_err(ExportError::invalid)?;
         let mut anchor = xml::parse(&native.anchor).map_err(ExportError::invalid)?;
         bind(context, &mut anchor, &mut native.resources, native_id)?;
         let body = anchor

@@ -10,6 +10,9 @@ import SheetNativeProtectionDialog from './spreadsheet/SheetNativeProtectionDial
 import SheetWorkbookWindowsDialog from './spreadsheet/SheetWorkbookWindowsDialog.vue'
 import SheetWorkbookWindowView from './spreadsheet/SheetWorkbookWindowView.vue'
 import { WORKBOOK_WINDOW_COMMANDS } from '../api/workbook-native-protection-commands.ts'
+import { applyWorkbookRevision, WORKBOOK_REVISION_COMMANDS } from '../api/workbook-revision-commands.ts'
+import { hasWorkbookReview, workbookRevisionTarget, workbookReviewRows, type WorkbookRevisionAction, type WorkbookRevisionRow } from '../features/sheet-protection/workbook-revision-review.ts'
+import WorkbookRevisionDialog from './spreadsheet/WorkbookRevisionDialog.vue'
 
 import { computed, defineAsyncComponent, inject, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, provide, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import type { CSSProperties } from 'vue'
@@ -576,6 +579,8 @@ const validationPanelInitialType = ref<'checkbox' | 'list' | 'date' | 'time' | u
 const nativeProtectionOpen = ref(false)
 const nativeProtectionScope = ref<'sheet' | 'workbook'>('sheet')
 const workbookWindowsOpen = ref(false)
+const workbookReviewOpen = ref(false)
+const workbookReviewError = ref('')
 const workbookWindowViewIndex = ref<number>()
 interface NativeRangeEditRequest {
   key: string; unitId: string; sheetId: string; user: string; studio?: OfficeStudio
@@ -1666,6 +1671,55 @@ const standaloneProtectionContext: SheetProtectionStandaloneContext = {
     return current()
   },
 }
+const workbookRevisions = computed<WorkbookRevisionRow[]>(() => {
+  if (!workbookReviewOpen.value || !workbenchActive.value) return []
+  const studio = props.studio, unitId = workbook.value.id
+  if (studio && unitId) {
+    try { return studio.executeCommandSync(WORKBOOK_REVISION_COMMANDS.list, { unitId }) } catch { return [] }
+  }
+  const model = applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
+  const broad = { startRow: 0, startCol: 0, endRow: 1_048_575, endCol: 16_383 }
+  return workbookReviewRows(model, {
+    canView: (sheet, range) => canViewWorksheetProtection(sheet, userId.value) && canViewProtectedRanges(sheet, [range ?? broad], userId.value),
+    canEdit: (sheet, range) => canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [range ?? broad], userId.value),
+  })
+})
+watch(() => [props.studio, workbook.value.id, userId.value, workbenchActive.value], () => {
+  workbookReviewOpen.value = false
+  workbookReviewError.value = ''
+})
+function locateWorkbookRevision(row: WorkbookRevisionRow) {
+  const current = workbookRevisions.value.find(entry => entry.logId === row.logId && entry.revisionId === row.revisionId)
+  if (!current?.canLocate || !current.sheetId || !current.address) return
+  activateSheet(current.sheetId)
+  if (activeSheetId.value === current.sheetId) {
+    selectCell(current.address, false, true)
+    workbookReviewOpen.value = false
+  }
+}
+function reviewWorkbookRevision(row: WorkbookRevisionRow, action: WorkbookRevisionAction) {
+  workbookReviewError.value = ''
+  const studio = props.studio, unitId = workbook.value.id
+  try {
+    if (!workbenchActive.value || !workbookReviewOpen.value) return
+    if (studio && unitId) {
+      studio.executeCommandSync(WORKBOOK_REVISION_COMMANDS.decide, { unitId, logId: row.logId,
+        revisionId: row.revisionId, action, expectedRevision: studio.getWorkbookRevision(unitId) })
+      return
+    }
+    const original = workbook.value
+    const actor = userId.value
+    const model = applyExcelWorkbookView(createBlankWorkbook(), original, officeRegion.value)
+    const entry = workbookRevisions.value.find(item => item.logId === row.logId && item.revisionId === row.revisionId)
+    if (!entry) return
+    const candidate = cloneModel(model)
+    applyWorkbookRevision(candidate, model, entry, action, actor, officeRegion.value)
+    assertNativeWorkbookChanges(model, candidate, false, nativeRangeAccess())
+    const sameTarget = () => !props.studio && workbookReviewOpen.value && workbenchActive.value && userId.value === actor
+    standaloneProtectionContext.commit(candidate, { current: () => sameTarget() && workbook.value === original, sameTarget })
+    if (action === 'reject' && workbookRevisionTarget(entry)) standaloneFormulas.schedule()
+  } catch (error) { workbookReviewError.value = error instanceof Error ? error.message : '修订裁决失败。' }
+}
 const canCreateRangeProtection = computed(() => {
   const sheet = activeSheet.value
   if (props.studio && !workbook.value.id || !sheet || !canQuickFormatSelection.value || !workbookProtectionPermissions.value.createProtect) return false
@@ -2168,6 +2222,7 @@ const ribbonTranslator = computed(() => createRibbonTranslator(officeLocale.valu
 // ONLYOFFICE SDK WorksheetView updates its selection overlay during the
 // pointer gesture and publishes the selection details when that gesture ends.
 const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => selecting.value && previous ? previous : createSheetRibbon({
+  workbookReviewAvailable: hasWorkbookReview(workbook.value),
   freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
   cellNote: cellNoteAccess.value,
   cellThread: cellThreadAccess.value,
@@ -4889,6 +4944,13 @@ async function executeRibbon(commandId: string, params?: unknown) {
     if (activeSheet.value && workbenchActive.value && !editComposing.value && finishEdit()) workbookWindowsOpen.value = true
     return
   }
+  if (commandId === WORKBOOK_REVISION_COMMANDS.open) {
+    if (!workbenchActive.value || editComposing.value || !finishEdit()) return
+    const studio = props.studio, unitId = workbook.value.id
+    if (studio && unitId) studio.executeCommandSync(commandId, { unitId })
+    else workbookReviewOpen.value = hasWorkbookReview(workbook.value)
+    return
+  }
   if (commandId === 'sheet.operation.open-native-protection' || commandId === 'sheet.operation.open-native-workbook-protection') {
     if (activeSheet.value && !contextReadOnly.value && finishEdit()) {
       nativeProtectionScope.value = commandId === 'sheet.operation.open-native-workbook-protection' ? 'workbook' : 'sheet'
@@ -5579,6 +5641,8 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
       @changed="refreshWorksheetProtection" @unlocked="resumeNativeRangeEdit = nativeEditableDialog?.request"
       @update:open="open => { if (!open) nativeEditableDialog = undefined }" @closed="afterNativeEditableRangeDialogClose" />
     <SheetNativeProtectionDialog v-if="activeSheet" v-model:open="nativeProtectionOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'" :sheet-id="activeSheet.id" :scope="nativeProtectionScope" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext" @applied="refreshWorksheetProtection" @restore-focus="restoreProtectionFocus" />
+    <WorkbookRevisionDialog v-model:open="workbookReviewOpen" :rows="workbookRevisions" :error="workbookReviewError"
+      @review="reviewWorkbookRevision" @locate="locateWorkbookRevision" @closed="restoreProtectionFocus" />
     <SheetWorkbookWindowsDialog v-if="activeSheet" v-model:open="workbookWindowsOpen" :studio="studio" :unit-id="workbook.id ?? 'standalone-workbook'"
       :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standaloneProtectionContext"
       :can-open-window="!windowView" @view="openWorkbookWindowView"

@@ -13,6 +13,9 @@ import { permissionTargetsForBlock,type DocumentPermissionTarget } from '../perm
 import {reconcileDocumentDrawingOwners} from '../shapes/document-drawing-state'
 
 export const DOCUMENT_CHART_ATOM='\uFFFC'
+export const DOCUMENT_CHART_MAX_FIELDS = 1000
+export const DOCUMENT_CHART_MAX_ROWS = 250000
+export const DOCUMENT_CHART_MAX_CELLS = 2000000
 export function documentChartAtom(run:Pick<InlineRun,'id'|'text'|'metadata'>):DocumentChartAtom|undefined{
   const property=run.metadata&&Object.getOwnPropertyDescriptor(run.metadata,'chartAtom');if(!property)return undefined
   if(!property.enumerable||!('value'in property))throw new TypeError('文档图表引用必须是普通数据。')
@@ -27,9 +30,22 @@ export function documentChartPlaceholderIndex(model:DocumentModel){const output=
 }
 export function normalizeDocumentChartData(value:unknown):DocumentChartData{
   assertSheetShapeJson(value);if(!value||typeof value!=='object'||Array.isArray(value))throw new TypeError('图表数据源无效。')
-  const data=value as DocumentChartData;if(Object.keys(value).some(key=>!['fields','records','formattedRecords','date1904'].includes(key))||!Array.isArray(data.fields)||!data.fields.length||data.fields.length>1000||data.fields.some(field=>typeof field!=='string'||field.length>32768)||!Array.isArray(data.records)||data.records.length>250000||data.records.length*data.fields.length>2000000)throw new RangeError('图表数据源超出预算或字段无效。')
+  const data=value as DocumentChartData;if(Object.keys(value).some(key=>!['fields','records','formattedRecords','cells','date1904'].includes(key))||!Array.isArray(data.fields)||!data.fields.length||data.fields.length>DOCUMENT_CHART_MAX_FIELDS||data.fields.some(field=>typeof field!=='string'||field.length>32768)||!Array.isArray(data.records)||data.records.length>DOCUMENT_CHART_MAX_ROWS||data.records.length*data.fields.length>DOCUMENT_CHART_MAX_CELLS)throw new RangeError('图表数据源超出预算或字段无效。')
   for(const row of data.records)if(!Array.isArray(row)||row.length!==data.fields.length||row.some(value=>value!==null&&typeof value!=='string'&&typeof value!=='boolean'&&typeof value!=='number'))throw new TypeError('图表数据单元格必须为标量。')
   if(data.formattedRecords!==undefined&&(!Array.isArray(data.formattedRecords)||data.formattedRecords.length!==data.records.length||data.formattedRecords.some(row=>!Array.isArray(row)||row.length!==data.fields.length||row.some(value=>value!==null&&typeof value!=='string'))))throw new TypeError('图表显示文本与原始值维度不一致。')
+  if (data.cells !== undefined) {
+    if (!data.cells || typeof data.cells !== 'object' || Array.isArray(data.cells)) throw new TypeError('图表单元格设置无效。')
+    for (const [key, cell] of Object.entries(data.cells)) {
+      const match = /^(0|[1-9]\d*):(0|[1-9]\d*)$/.exec(key)
+      if (!match || Number(match[1]) > data.records.length || Number(match[2]) >= data.fields.length || !cell || typeof cell !== 'object'
+        || Array.isArray(cell) || Object.keys(cell).some(field => !['numberFormat', 'formula', 'cachedDataType'].includes(field))
+        || cell.numberFormat !== undefined && (typeof cell.numberFormat !== 'string' || !cell.numberFormat || cell.numberFormat.length > 4096)
+        || cell.formula !== undefined && (typeof cell.formula !== 'string' || !cell.formula.startsWith('=') || cell.formula.length < 2 || cell.formula.length > 32768)
+        || cell.cachedDataType !== undefined && (!cell.formula || !['string', 'number', 'boolean', 'error'].includes(cell.cachedDataType))) {
+        throw new TypeError('图表单元格格式或公式无效。')
+      }
+    }
+  }
   if(data.date1904!==undefined&&typeof data.date1904!=='boolean')throw new TypeError('图表日期系统无效。')
   return JSON.parse(JSON.stringify(data)) as DocumentChartData
 }

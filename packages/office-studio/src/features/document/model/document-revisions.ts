@@ -26,7 +26,7 @@ import { captureTrackedDocumentParagraphRemovals } from './document-tracked-para
 import { documentTableRowRevisionOwner, supportsDocumentTableRowRevision, validateDocumentArchivedTableRow,
   type DocumentTableRowRevision } from './document-table-row-revisions'
 import { reconcileTrackedDocumentTableRows, type DocumentTableRowEdit } from './document-tracked-table-rows'
-import { documentTableRevisionStyleFields, reconcileTrackedDocumentTableFormats, type DocumentTableFormatRevision } from './document-table-format-revisions'
+import { documentTableFormatKey, reconcileTrackedDocumentTableFormats, validateDocumentTableFormatRevision, type DocumentTableFormatRevision } from './document-table-format-revisions'
 import { documentParagraphFormat, supportsDocumentParagraphFormatRevision, reconcileDocumentParagraphFormats, validateDocumentParagraphFormatRevision, type DocumentParagraphFormatRevision } from './document-paragraph-format-revisions'
 
 interface DocumentRevisionAnchor {
@@ -156,11 +156,10 @@ export function documentRevisionState(model: Pick<DocumentModel, 'metadata'>): D
   }
   const tableFormats = new Set<string>()
   for (const change of state.tableFormats ?? []) {
-    if (!change?.id || change.kind !== 'formatting' || !change.tableId || typeof change.author !== 'string'
-      || !change.before || typeof change.before !== 'object' || Array.isArray(change.before)
-      || Object.keys(change.before).some(key => !(documentTableRevisionStyleFields as readonly string[]).includes(key))
-      || tableFormats.has(change.tableId) || otherIds.has(change.id) || formatIds.has(change.id)) throw new TypeError('表格属性修订无效。')
-    tableFormats.add(change.tableId); otherIds.add(change.id)
+    validateDocumentTableFormatRevision(change)
+    const owner = documentTableFormatKey(change)
+    if (tableFormats.has(owner) || otherIds.has(change.id) || formatIds.has(change.id)) throw new TypeError('表格属性修订身份或宿主重复。')
+    tableFormats.add(owner); otherIds.add(change.id)
   }
   return state
 }

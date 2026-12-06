@@ -46,8 +46,89 @@ fn sheet_ink_reopens_from_native_opc_and_resizes_as_drawingml() {
     assert!(drawing.contains("custGeom"));
     assert!(!drawing.contains("contentPart"));
     assert_eq!(payload(&edited)["sheets"][0]["shapes"][0]["geometry"]["width"], 180.0);
+
+    let mixed_ink = r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions>
+        <brush xml:id="red"><brushProperty name="color" value="#DD0000"/></brush>
+        <brush xml:id="marker"><brushProperty name="color" value="#00AA66"/>
+            <brushProperty name="width" value="3" units="mm"/>
+            <brushProperty name="transparency" value="128"/>
+            <brushProperty name="tip" value="rectangle"/></brush>
+        </definitions><traceGroup brushRef="#red"><trace>1 2, 21 12</trace>
+            <trace brushRef="#marker">5 9, 15 22</trace><trace>9 10, 19 23</trace>
+        </traceGroup></ink>"##;
+    let mut package = package;
+    package.parts[0].data_base64 = STANDARD.encode(mixed_ink);
+    let shape = crate::office_ink::project_sheet(&anchor, &package, 67, "s", "shape-a".into(), None)
+        .expect("project mixed brush ink").expect("supported content part");
+    let style = shape.shape_data.as_ref().expect("stroke paint");
+    assert_eq!(style["pathStrokes"][0]["fill"]["color"], "#DD0000");
+    assert_eq!(style["pathStrokes"][1]["fill"]["color"], "#00AA66");
+    assert_eq!(style["pathStrokes"][1]["cap"], "square");
+    assert_eq!(style["pathStrokes"][2]["fill"]["color"], "#DD0000");
+    workbook["sheets"][0]["shapes"] = json!([shape]);
+    let encoded = encode(&workbook);
+    assert!(text(&encoded, "xl/drawings/drawing1.xml").contains("contentPart"), "untouched ink keeps its InkML asset");
+    workbook["sheets"][0]["shapes"][0]["geometry"]["width"] = json!(190.0);
+    let encoded = encode(&workbook);
+    let drawing = text(&encoded, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains("grpSp") && drawing.contains("DD0000") && drawing.contains("00AA66"),
+        "edited InkML exports separately styled editable DrawingML strokes");
+    let reopened = payload(&encoded);
+    assert_eq!(reopened["sheets"][0]["shapes"][0]["shapeData"],
+        workbook["sheets"][0]["shapes"][0]["shapeData"], "reopening our native projection restores the layered author shape");
 }
 fn grouped_model()->Value{let mut model=model();let mut second=model["sheets"][0]["shapes"][0].clone();second["id"]=json!("shape-b");second["geometry"]["matrix"]["e"]=json!(220);model["sheets"][0]["shapes"].as_array_mut().unwrap().push(second);let frame=json!({"width":340,"height":120,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":32,"f":48}});model["sheets"][0]["drawingState"]=json!({"version":1,"revision":4,"rootOrder":[{"kind":"group","id":"outer"}],"groups":[{"id":"inner","members":[{"kind":"shape","id":"shape-a"}],"frame":frame},{"id":"outer","members":[{"kind":"group","id":"inner"},{"kind":"shape","id":"shape-b"}],"frame":frame}]});model}
+
+#[test]
+fn sheet_group_ink_prefers_its_native_ink_choice_and_keeps_the_fallback() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use office_io_common::conditional_format_xml::parse;
+    use office_io_common::document_drawing_package::{Package, Part, Relationship};
+
+    let wrapper = parse(r#"<mc:AlternateContent
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+        xmlns:xdr14="http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing"
+        xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <mc:Choice Requires="xdr14"><xdr14:contentPart r:id="rIdInk">
+            <xdr14:nvContentPartPr><xdr14:cNvPr id="67" name="Native ink"/></xdr14:nvContentPartPr>
+            <xdr14:xfrm><a:off x="304800" y="457200"/><a:ext cx="1143000" cy="762000"/></xdr14:xfrm>
+        </xdr14:contentPart></mc:Choice>
+        <mc:Fallback><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="67" name="Fallback"/><xdr:cNvSpPr/></xdr:nvSpPr>
+            <xdr:spPr><a:xfrm><a:off x="304800" y="457200"/><a:ext cx="1143000" cy="762000"/></a:xfrm>
+            <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp></mc:Fallback>
+        </mc:AlternateContent>"#).expect("parse original group member");
+    let ink = r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions><brush xml:id="pen">
+        <brushProperty name="color" value="#217D4A"/></brush></definitions>
+        <trace brushRef="#pen">0 0, 50 100</trace></ink>"##;
+    let package = Package { version: 1, owner_part: "xl/drawings/drawing1.xml".into(),
+        relationships: vec![Relationship { id: "rIdInk".into(), kind: format!("{}/customXml", contract::REL_NS),
+            target: "../ink/ink1.xml".into(), external: false }],
+        parts: vec![Part { part_name: "xl/ink/ink1.xml".into(), content_type: "application/inkml+xml".into(),
+            data_base64: STANDARD.encode(ink), relationships: Vec::new() }] };
+    let part = contract::native::grouped_ink_part(&wrapper).expect("locate the active ink member");
+    let (_, mut shape) = crate::office_ink::project_group_member(&wrapper, part, &package, "shape-a".into())
+        .expect("decode an embedded trace").expect("project supported ink");
+    shape.sheet_id = Some("s".into());
+    let baseline = contract::semantic(&shape).expect("record projected shape");
+    shape.metadata.as_mut().expect("retain native ink")["officeGroupedInkSource"]["baseline"] = baseline;
+    let mut model = grouped_model();
+    model["sheets"][0]["shapes"][0] = json!(shape);
+    let encoded = encode(&model);
+    let drawing = text(&encoded, "xl/drawings/drawing1.xml");
+    assert!(drawing.contains("contentPart") && drawing.contains("Fallback"),
+        "native grouped ink must keep both the InkML relationship and Office fallback");
+
+    let reopened = payload(&remove_source(&encoded));
+    let sheet = &reopened["sheets"][0];
+    let shapes = sheet["shapes"].as_array().expect("restore native group shapes");
+    let ink = shapes.iter().find(|shape| shape["name"] == "Native ink").expect("find editable ink");
+    assert_eq!(ink["shapeData"]["stroke"]["fill"]["color"], "#217D4A");
+    assert_eq!(ink["geometry"]["matrix"]["e"], 32.0);
+    assert_eq!(ink["geometry"]["matrix"]["f"], 48.0);
+    assert_eq!(sheet["drawingState"]["groups"].as_array().expect("restore nested groups").len(), 2);
+}
 fn smart_art_model()->Value{
     let mut model=model();let text_a=json!({"text":"Child A"});let text_b=json!({"text":"Child B"});
     let child=|id:&str,name:&str,x:f64|json!({"id":id,"sheetId":"s","name":name,"source":{"kind":"preset","preset":"roundRect"},"geometry":{"width":100,"height":80,"matrix":{"a":1,"b":0,"c":0,"d":1,"e":x,"f":30}},"shapeData":{"version":1,"fill":{"kind":"solid","color":"#00AAFF"},"text":{"text":name}}});

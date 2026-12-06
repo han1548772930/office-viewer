@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { webcrypto } from 'node:crypto'
 import { test } from 'vitest'
-import { createOfficeRevocationCheck } from '../src/features/signatures/office-signature-revocation.ts'
+import { createOfficeRevocationCheck, officeRevocationEvidence } from '../src/features/signatures/office-signature-revocation.ts'
 import { createOfficeOcspCheck } from '../src/features/signatures/office-signature-ocsp.ts'
 import { requestOfficeOcsp } from '../src/features/signatures/office-signature-online-ocsp.ts'
 import { verifyOfficeTimestamp } from '../src/features/signatures/office-signature-timestamp.ts'
 import { requestOfficeTimestamp } from '../src/features/signatures/office-signature-tsa-request.ts'
 import { OFFICE_CRL_ALL_REASONS } from '../src/features/signatures/office-signature-types.ts'
+import { officeArchiveEvidence } from '../src/features/signatures/office-signature-archive-evidence.ts'
 
 const subtle = webcrypto.subtle
 const rsa = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
@@ -88,6 +89,9 @@ test('issuer authentication, complete coverage, historical compromise and delta 
   assert.equal((await createOfficeRevocationCheck(subtle, [revoked])([child, issuer], 75)).status, 'revoked')
   assert.equal((await createOfficeRevocationCheck(subtle, [revoked])([child, issuer], 130)).status, 'unknown')
   assert.equal((await createOfficeRevocationCheck(subtle, [hold, delta])([child, issuer], 110)).status, 'good')
+  const evidence = officeRevocationEvidence()
+  assert.equal((await createOfficeRevocationCheck(subtle, [unrelated, hold, delta])([child, issuer], 110, evidence)).status, 'good')
+  assert.deepEqual([...evidence.lists], [hold, delta], 'archive capture retains the selected authenticated base and delta CRL')
   assert.equal((await createOfficeRevocationCheck(subtle, [revoked, delta])([child, issuer], 110)).status, 'revoked')
   assert.equal((await createOfficeRevocationCheck(subtle, [delta])([child, issuer], 110)).status, 'unknown')
 })
@@ -168,6 +172,16 @@ test('OCSP good requires the matched issuer digests and signed interval, and aut
   assert.equal(await createOfficeOcspCheck(subtle, [valid], [], 75)(child, issuer, 75), 'unknown')
   const ocsp = createOfficeOcspCheck(subtle, [valid], [], 100)
   assert.equal((await createOfficeRevocationCheck(subtle, [], [], 100, [], ocsp)([child, issuer], 100)).status, 'good')
+  valid.source = Uint8Array.of(1, 2)
+  const selected = officeRevocationEvidence()
+  const mixed = createOfficeOcspCheck(subtle, [tampered, wrongIssuer, valid], [], 100)
+  assert.equal(await mixed(child, issuer, 100, selected), 'good')
+  assert.deepEqual([...selected.responses], [valid], 'archive capture only sees the authenticated applicable responder bytes')
+  const archive = officeArchiveEvidence()
+  archive.collect(selected, 2)
+  archive.collect(selected, 2)
+  assert.deepEqual(archive.descriptors, [{ kind: 'certificate', timestampIndex: 2 }, { kind: 'ocsp', timestampIndex: 2 }])
+  assert.equal(archive.sources[1], valid.source, 'the Worker retains the verified input without a JS buffer copy')
   const revoked = await revocationList(key, 'Fixture CA', { entriesScanned: 1,
     revoked: [{ serialNumber: '04', revokedAt: 85, invalidityDate: null, reason: 1, issuerNames: [] }] })
   assert.equal((await createOfficeRevocationCheck(subtle, [revoked], [], 100, [], ocsp)([child, issuer], 100)).status, 'revoked')

@@ -470,7 +470,9 @@ fn to_xdr_group(node: &Element, identity: Option<&Element>) -> Result<Element, S
     properties.qualified_name = "xdr:grpSpPr".into();
     group.push(properties);
     for child in &node.children {
-        if child.is(contract::WPS_NS, "wsp") {
+        if crate::office_ink::content_part(child) {
+            group.push(node.detached_child(child));
+        } else if child.is(contract::WPS_NS, "wsp") {
             group.push(to_xdr_shape(child, None)?);
         } else if child.namespace == contract::WPG_NS
             && ["wgp", "grpSp"].contains(&child.name.as_str())
@@ -743,6 +745,7 @@ fn current_group(
     previous: Option<&contract::GroupProjection>,
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     theme_xml: Option<&String>,
+    relationships: &[opc::CustomXmlRelationship],
 ) -> Result<shapes::native_groups::GroupRead, String> {
     let source = drawing
         .descendants("wgp")
@@ -771,7 +774,9 @@ fn current_group(
         ids.entry(native_id.to_string())
             .or_insert_with(|| format!("office-shape-{part}-{native_id}"));
     }
-    let mut embedded = BTreeMap::new();
+    let mut embedded = crate::office_ink::read_group_members(&source, &ids, |member| {
+        package(archive, part, member, relationships)
+    })?;
     for frame in source
         .descendants("graphicFrame")
         .into_iter()
@@ -845,6 +850,11 @@ fn current_group(
         placement["anchor"]["runId"] = json!(format!("office-shape-run-{part}-{native_id}"));
         shape.placement = Some(placement);
         let baseline = shapes::semantic(shape)?;
+        if let Some(source) = shape.metadata.as_mut()
+            .and_then(|metadata| metadata.get_mut("officeGroupedInkSource"))
+        {
+            source["baseline"] = baseline.clone();
+        }
         if let Some(source) = shape
             .metadata
             .as_mut()
@@ -1231,7 +1241,8 @@ fn supported_word_group(node: &Element) -> bool {
         return false;
     }
     node.children.iter().all(|child| {
-        child.is(contract::WPS_NS, "wsp")
+        crate::office_ink::content_part(child)
+            || child.is(contract::WPS_NS, "wsp")
             || (child.name == "pic" && graphic_uri(&child.namespace, "picture"))
             || child.namespace == contract::WPG_NS
                 && match child.name.as_str() {
@@ -1765,6 +1776,7 @@ pub(crate) fn prepare(bytes: &[u8]) -> Result<Restoration, String> {
                             previous,
                             archive,
                             theme_xml,
+                            relations,
                         ) {
                             Ok(group) => Some(group),
                             Err(error) => {

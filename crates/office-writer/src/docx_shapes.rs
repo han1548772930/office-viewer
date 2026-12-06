@@ -384,7 +384,8 @@ fn to_word_object(node: &Element, nested: bool) -> Result<String, ExportError> {
                 || shapes::native::drawing(child, "grpSp")
             {
                 out.push_str(&to_word_object(child, true)?);
-            } else if child.is(contract::WPS_NS, "wsp")
+            } else if shapes::native::ink_content_part(child)
+                || child.is(contract::WPS_NS, "wsp")
                 || child.namespace == contract::WPG_NS
                     && ["grpSp", "graphicFrame"].contains(&child.name.as_str())
                 || child.is(
@@ -544,7 +545,9 @@ fn replay(
     let baseline = source
         .get("baseline")
         .ok_or_else(|| invalid("missing current native shape baseline"))?;
-    if source.get("inkMl").and_then(Value::as_bool) == Some(true)
+    if (source.get("inkMl").and_then(Value::as_bool) == Some(true)
+        || baseline.get("shapeData").and_then(|data| data.get("pathStrokes")).is_some()
+        || author.get("shapeData").and_then(|data| data.get("pathStrokes")).is_some())
         && baseline != &contract::semantic(author)
     {
         return Ok(None);
@@ -778,8 +781,9 @@ pub(super) fn run(
         }
         return Ok(Some(format!("<w:r>{drawing}</w:r>")));
     }
-    let mut native =
-        shapes::write(&shape, native_id, &context.shapes.ids).map_err(ExportError::invalid)?;
+    let mut native = shapes::path_strokes::write(
+        &shape, native_id, &context.shapes.ids, &mut context.shapes.next_id,
+    ).map_err(ExportError::invalid)?;
     if shape
         .placement
         .as_ref()

@@ -503,6 +503,14 @@ pub(super) fn revision_source_data(table: &Value, id: &str) -> Result<Value, Exp
     Ok(data(table, id, &grid(table)?))
 }
 
+fn grid_properties(widths: &[i64]) -> String {
+    let columns = widths
+        .iter()
+        .map(|width| format!("<w:gridCol w:w=\"{width}\"/>"))
+        .collect::<String>();
+    format!("<w:tblGrid>{columns}</w:tblGrid>")
+}
+
 pub(super) fn write(
     context: &mut WriteContext<'_>,
     block: &Value,
@@ -583,19 +591,21 @@ pub(super) fn write(
     context.tables.depth += 1;
     let result = (|| {
         let properties = styles::table(context, table, width, &widths, &id)?;
-        let columns = widths
-            .iter()
-            .map(|width| format!("<w:gridCol w:w=\"{width}\"/>"))
-            .collect::<String>();
+        let mut grid_xml = grid_properties(&widths);
+        if let Some((numeric, revision)) = context.revisions.table_formats.take_grid(&id) {
+            let previous = self::widths(&revision.previous_grid(), grid.column_count, available)?;
+            grid_xml = revision.properties(numeric, &grid_xml, &grid_properties(&previous), "tblGrid")?;
+        }
         let mut row_contents = Vec::with_capacity(grid.rows.len());
         for (row_index, cells) in grid.rows.iter().enumerate() {
             let mut contents = String::new();
             contents.push_str("<w:tr>");
-            let properties = styles::row(context, table, &rows[row_index], row_index, header_rows)?;
             let row_id = get(&rows[row_index], "id")
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{id}-row-{row_index}"));
+            let row_revision = context.revisions.table_formats.take_row(&id, &row_id);
+            let properties = styles::row(context, table, &rows[row_index], row_index, header_rows, row_revision)?;
             contents.push_str(
                 &context
                     .revisions
@@ -607,6 +617,13 @@ pub(super) fn write(
                     .iter()
                     .sum::<i64>();
                 let continuation = anchor.row != row_index;
+                let cell_id = get(anchor.cell, "id")
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{id}-cell-{}", anchor.cell_index));
+                let cell_revision = (!continuation)
+                    .then(|| context.revisions.table_formats.take_cell(&id, &row_id, &cell_id))
+                    .flatten();
                 let properties = styles::cell(
                     context,
                     table,
@@ -616,6 +633,7 @@ pub(super) fn write(
                     anchor.row_span,
                     continuation,
                     row_index,
+                    cell_revision,
                 )?;
                 let cell_start = contents.len();
                 contents.push_str(&format!("<w:tc>{properties}"));
@@ -627,10 +645,6 @@ pub(super) fn write(
                 } else {
                     cell_blocks(anchor.cell)
                 };
-                let cell_id = get(anchor.cell, "id")
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{id}-cell-{}", anchor.cell_index));
                 if let Some(retained) =
                     context
                         .retained_story_cells
@@ -656,7 +670,7 @@ pub(super) fn write(
         }
         let contents = super::control_writer::wrap_rows(context, &id, rows, &row_contents)?;
         let result = format!(
-            "<w:tbl xmlns:w=\"{WORD_NAMESPACE}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ov=\"{TABLE_SOURCE_NAMESPACE}\" mc:Ignorable=\"ov\" ov:key=\"{key}\">{properties}<w:tblGrid>{columns}</w:tblGrid>{contents}</w:tbl>"
+            "<w:tbl xmlns:w=\"{WORD_NAMESPACE}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ov=\"{TABLE_SOURCE_NAMESPACE}\" mc:Ignorable=\"ov\" ov:key=\"{key}\">{properties}{grid_xml}{contents}</w:tbl>"
         );
         let identity = native_identity(&result).map_err(ExportError::invalid)?;
         let source_data = context

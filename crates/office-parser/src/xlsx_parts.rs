@@ -28,6 +28,7 @@ pub(crate) struct WorkbookParts {
     pub(crate) sheets: Vec<WorksheetPart>,
     pub(crate) chart_sheets: Vec<WorksheetPart>,
     pub(crate) custom_xml: Vec<String>,
+    pub(crate) relationships: BTreeMap<String, Relationship>,
 }
 pub(crate) struct Relationship {
     pub(crate) id: String,
@@ -73,7 +74,7 @@ pub(crate) fn workbook_parts<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Res
         let part = WorksheetPart { name, path, office_sheet_id, workbook_index, visible };
         if rel.kind == "chartsheet" { chart_sheets.push(part); } else { sheets.push(part); }
     }
-    Ok(WorkbookParts { workbook_path, sheets, chart_sheets, custom_xml: custom_xml.into_iter().collect() })
+    Ok(WorkbookParts { workbook_path, sheets, chart_sheets, custom_xml: custom_xml.into_iter().collect(), relationships: rels })
 }
 
 pub(crate) fn required_xml_part<R: Read + Seek>(archive: &mut ZipArchive<R>, path: &str) -> Result<String, String> {

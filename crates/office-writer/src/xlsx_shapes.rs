@@ -337,13 +337,6 @@ fn replay_ink(
     package: &mut Package,
     owner: &str,
 ) -> Result<Option<contract::NativeShape>, ExportError> {
-    let Some(source) = shape
-        .metadata
-        .as_ref()
-        .and_then(|metadata| metadata.get("officeSheetInkSource"))
-    else {
-        return Ok(None);
-    };
     let grouped = sheet
         .drawing_state
         .as_ref()
@@ -353,7 +346,25 @@ fn replay_ink(
         .filter_map(|group| group["members"].as_array())
         .flatten()
         .any(|item| item["kind"] == "shape" && item["id"].as_str() == Some(shape.id.as_str()));
-    if grouped || source["baseline"] != contract::semantic(shape).map_err(ExportError::invalid)? {
+    if grouped {
+        use crate::drawing_group_ink::{self, Host};
+        let Some((member, source)) = drawing_group_ink::replay(shape, native_id, Host::Workbook)? else {
+            return Ok(None);
+        };
+        let frame = &shape.geometry;
+        let mut anchor = xml::parse(
+            &contract::geometry::anchor(shape, &member.render(), frame).map_err(ExportError::invalid)?
+        ).map_err(ExportError::invalid)?;
+        package.materialize_drawing_dependencies(
+            owner, &mut anchor, &source,
+            &format!("xl/nativeObjects/ink/{owner}/{native_id}"),
+            &format!("rIdInk{native_id}"),
+        )?;
+        return Ok(Some(contract::NativeShape { anchor: anchor.render(), resources: Vec::new(), unmapped: Vec::new() }));
+    }
+    let Some(source) = shape.metadata.as_ref().and_then(|metadata| metadata.get("officeSheetInkSource"))
+    else { return Ok(None); };
+    if source["baseline"] != contract::semantic(shape).map_err(ExportError::invalid)? {
         return Ok(None);
     }
     let invalid = |message| ExportError::invalid(contract::invalid(message));
@@ -536,7 +547,8 @@ pub(super) fn write_sheet(
             }
             office_io_common::sheet_image::write(&image, native_id).map_err(ExportError::invalid)?
         } else {
-            contract::write(shape, native_id, &ids).map_err(ExportError::invalid)?
+            contract::path_strokes::write(shape, native_id, &ids, &mut allocation)
+                .map_err(ExportError::invalid)?
         };
         let mut anchor = xml::parse(&native.anchor).map_err(ExportError::invalid)?;
         let mapping = write_resources(package, path, native_id, &mut native.resources)?;

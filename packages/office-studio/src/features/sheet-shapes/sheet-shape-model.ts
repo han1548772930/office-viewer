@@ -201,14 +201,22 @@ function smartArtInstruction(value: unknown): void {
   }
   optional(value, ['text'], text); array(value.children, 10000); value.children.forEach(smartArtInstruction)
 }
+function shapeStroke(value: unknown): void {
+  object(value, ['fill', 'width', 'dash', 'join', 'cap', 'startArrow', 'endArrow'])
+  fill(value.fill); number(value.width, 0, 10000)
+  if (value.dash !== undefined) member(value.dash, ['solid', 'roundDot', 'squareDot', 'dash', 'dashDot', 'longDash', 'longDashDot', 'longDashDotDot', 'systemDash', 'systemDashDot', 'systemDashDotDot'])
+  if (value.join !== undefined) member(value.join, ['miter', 'round', 'bevel'])
+  if (value.cap !== undefined) member(value.cap, ['flat', 'round', 'square'])
+  optional(value, ['startArrow', 'endArrow'], arrow)
+}
+
 function shapeData(value: unknown, allowSmartArt = true): void {
-  object(value, ['version', 'fill', 'stroke', 'text', 'effects', 'connector', 'formulaBinding', 'smartArt', 'sketch', 'quickStyleId', 'isTextBox']); if (value.version !== 1) fail('未知形状数据版本。')
+  object(value, ['version', 'fill', 'stroke', 'pathStrokes', 'text', 'effects', 'connector', 'formulaBinding', 'smartArt', 'sketch', 'quickStyleId', 'isTextBox']); if (value.version !== 1) fail('未知形状数据版本。')
   if (value.fill !== undefined) fill(value.fill)
-  if (value.stroke !== undefined) {
-    object(value.stroke, ['fill', 'width', 'dash', 'join', 'cap', 'startArrow', 'endArrow']); fill(value.stroke.fill); number(value.stroke.width, 0, 10000)
-    if (value.stroke.dash !== undefined) member(value.stroke.dash, ['solid', 'roundDot', 'squareDot', 'dash', 'dashDot', 'longDash', 'longDashDot', 'longDashDotDot', 'systemDash', 'systemDashDot', 'systemDashDotDot'])
-    if (value.stroke.join !== undefined) member(value.stroke.join, ['miter', 'round', 'bevel']); if (value.stroke.cap !== undefined) member(value.stroke.cap, ['flat', 'round', 'square'])
-    optional(value.stroke, ['startArrow', 'endArrow'], arrow)
+  if (value.stroke !== undefined) shapeStroke(value.stroke)
+  if (value.pathStrokes !== undefined) {
+    array(value.pathStrokes, 1024)
+    value.pathStrokes.forEach(shapeStroke)
   }
   if (value.text !== undefined) shapeText(value.text); if (value.effects !== undefined) effects(value.effects)
   if (value.connector !== undefined) {

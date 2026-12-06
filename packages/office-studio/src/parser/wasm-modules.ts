@@ -29,6 +29,10 @@ export interface SignatureWasmArchivePreparation {
   finish_archive_timestamp(response: Uint8Array): WriterWasmResult
   free(): void
 }
+export interface SignatureWasmArchiveEvidence {
+  kind: 'certificate' | 'crl' | 'ocsp'
+  timestampIndex?: number
+}
 export interface SignatureWasmPrivateKey {
   copy_key(): Uint8Array
   metadata(): unknown
@@ -64,7 +68,8 @@ export interface WriterWasmModule {
   prepare_package_signature(bytes: Uint8Array, certificates: Uint8Array, context: WasmTaskControl,
     options: { signingTime: string; purpose: string; setupId: string; signatureAlgorithm?: string; timestamped?: boolean }): Promise<SignatureWasmPreparation>
   prepare_package_archive_timestamp(bytes: Uint8Array, nonce: Uint8Array, context: WasmTaskControl,
-    options: { partName: string }): Promise<SignatureWasmArchivePreparation>
+    options: { partName: string; evidence?: readonly SignatureWasmArchiveEvidence[] },
+    sources?: readonly Uint8Array[]): Promise<SignatureWasmArchivePreparation>
   remove_package_signatures(bytes: Uint8Array, context: WasmTaskControl, options: { partNames: string[] | null }): Promise<WriterWasmResult>
 }
 export interface LoadedWasmModule<T> { module: T; memory: WebAssembly.Memory }

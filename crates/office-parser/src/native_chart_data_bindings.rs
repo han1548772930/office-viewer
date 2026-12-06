@@ -114,3 +114,63 @@ pub(super) fn project(root: &Node, workbook: &rxls::Workbook, payload: &ChartPay
     }
     Ok(result)
 }
+
+/// Read the current formats through the same coordinates as the chart values.
+pub(super) fn formatted_data(
+    root: &Node,
+    workbook: &rxls::Workbook,
+    payload: &ChartPayload,
+    projected: &Projection,
+) -> Result<serde_json::Map<String, Value>, String> {
+    let bindings = project(root, workbook, payload, projected)?;
+    let mut cells = serde_json::Map::new();
+    let mut displayed = Vec::new();
+    for binding in bindings {
+        let Some(sheet) = workbook.sheets.iter().find(|sheet| sheet.name == binding.source_sheet_name)
+        else {
+            continue;
+        };
+        for step in 0..binding.count {
+            let target_row = binding.target_start_row + step;
+            if target_row > projected.records.len() || binding.field_index >= projected.fields.len() {
+                continue;
+            }
+            let source_row = binding.source_start_row + step as u32 * binding.source_row_step;
+            let source_column =
+                binding.source_start_col as usize + step * binding.source_col_step as usize;
+            let Ok(source_column) = u16::try_from(source_column) else {
+                continue;
+            };
+            let Some(pattern) = sheet
+                .resolved_cell_style(source_row, source_column)
+                .and_then(|style| style.num_fmt)
+                .filter(|pattern| !pattern.is_empty() && !pattern.eq_ignore_ascii_case("General"))
+            else {
+                continue;
+            };
+            if pattern.encode_utf16().count() > 4096 {
+                continue;
+            }
+            let key = format!("{target_row}:{}", binding.field_index);
+            cells.insert(key, json!({"numberFormat":pattern}));
+            if target_row != 0
+                && let Some(text) = sheet.formatted(source_row, source_column)
+                && text.encode_utf16().count() <= 32768
+            {
+                displayed.push((target_row - 1, binding.field_index, text));
+            }
+        }
+    }
+    let mut data = serde_json::Map::new();
+    if !cells.is_empty() {
+        data.insert("cells".to_owned(), Value::Object(cells));
+    }
+    if !displayed.is_empty() {
+        let mut rows = vec![vec![Value::Null; projected.fields.len()]; projected.records.len()];
+        for (row, field, text) in displayed {
+            rows[row][field] = json!(text);
+        }
+        data.insert("formattedRecords".to_owned(), json!(rows));
+    }
+    Ok(data)
+}

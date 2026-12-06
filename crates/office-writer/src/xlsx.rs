@@ -55,6 +55,8 @@ mod outline;
 mod pivot;
 #[path = "xlsx_print.rs"]
 mod print;
+#[path = "xlsx_revisions.rs"]
+mod revisions;
 #[path = "xlsx_rich_links.rs"]
 mod rich_links;
 #[path = "xlsx_shapes.rs"]
@@ -2570,7 +2572,7 @@ fn read_workbook_views(
         .transpose()
 }
 
-fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
+fn workbook_xml(workbook: &WorkbookInput, native_sheet_ids: &[u32]) -> Result<String, ExportError> {
     let sheet_names = safe_sheet_names(workbook.sheets.iter().map(|sheet| sheet.name.as_str()));
     let active_index = workbook
         .active_sheet_id
@@ -2636,7 +2638,7 @@ fn workbook_xml(workbook: &WorkbookInput) -> Result<String, ExportError> {
         out.push_str(&format!(
             "<sheet name=\"{}\" sheetId=\"{}\" state=\"{}\" r:id=\"rIdSheet{}\"/>",
             esc(name),
-            index + 1,
+            revisions::output_sheet_id(native_sheet_ids, index),
             visibility,
             index + 1
         ));
@@ -2788,6 +2790,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     let renamed_sheets = sheet_names_projection::prepare(&mut snapshot)?;
     let mut workbook: WorkbookInput = serde_json::from_value(snapshot)
         .map_err(|error| ExportError::invalid(format!("workbook JSON is invalid: {error}")))?;
+    let native_revisions = revisions::take_source(&mut workbook)?;
     validate_rich_font_scripts(&workbook)?;
     cell_notes::validate(&workbook)?;
     for sheet in &mut workbook.sheets {
@@ -2899,7 +2902,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     chart_sheets::prepare_drawing_order(&mut workbook);
     table::prepare_identities(&mut workbook.tables, &[])?;
     formula_calendar::future::prepare(&mut workbook)?;
-    let formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
+    let mut formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     calculated_columns::prepare(&mut workbook, &mut warnings)?;
     let native_cell_metadata = cell_metadata::prepare(&mut workbook, package)?;
     let cell_image_bodies = images::prepare_cells(&mut workbook)?;
@@ -2914,7 +2917,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         cell_bodies: cell_image_bodies,
         ..Default::default()
     };
-    let prepared_print = print::prepare(&mut workbook, &mut warnings)?;
+    let mut prepared_print = print::prepare(&mut workbook, &mut warnings)?;
     print::write_resources(&mut workbook, package)?;
     add_unsupported_warnings(&workbook, &mut warnings);
     let mut registry = StyleRegistry::new();
@@ -2942,6 +2945,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         watermark.write_media(package)?;
     }
     data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
+    let native_sheet_ids = native_revisions.as_ref()
+        .map(|source| revisions::sheet_ids(source, &workbook)).transpose()?.unwrap_or_default();
     let sheet_ids = workbook
         .sheets
         .iter()
@@ -3547,11 +3552,32 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             }
         }
     }
+    if !native_sheet_ids.is_empty() {
+        let bind = |id| revisions::bind_projection_id(&native_sheet_ids, id);
+        for entry in &mut shape_source.projections { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut shape_source.groups { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut shape_source.retained_anchors { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut image_source.projections { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut image_source.backgrounds { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut image_source.cell_bodies { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut watermark_projections { bind(&mut entry.office_sheet_id)?; }
+        if let Some(print) = &mut prepared_print {
+            print.bind_sheet_ids(&native_sheet_ids)?;
+        }
+        if let Some(calendar) = &mut formula_calendar_source {
+            for sheet in &mut calendar.sheets { bind(&mut sheet.office_sheet_id)?; }
+            for sheet in &mut calendar.helpers { bind(&mut sheet.office_sheet_id)?; }
+        }
+    }
     package.add_xml(
         "xl/workbook.xml",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
-        workbook_xml(&workbook)?,
+        workbook_xml(&workbook, &native_sheet_ids)?,
     )?;
+    if let Some(mut source) = native_revisions {
+        source.apply_review_decisions(&native_sheet_ids).map_err(ExportError::invalid_snapshot)?;
+        revisions::write(source, package)?;
+    }
     package.add_xml(
         "docProps/core.xml",
         "application/vnd.openxmlformats-package.core-properties+xml",
@@ -3624,7 +3650,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         )?;
     }
     embedded_snapshots::write(&workbook, &sheet_names, package)?;
-    xml_data::write(&workbook, package)?;
+    xml_data::write(&workbook, &native_sheet_ids, package)?;
     Ok(warnings)
 }
 
@@ -3863,7 +3889,7 @@ mod tests {
             r#"{"sheets":[{"id":"sheet-1","name":"Quarter/1"}],"metadata":{"localDefinedNames":[{"sheet":"Quarter/1","name":"LocalTotal","refersTo":"A1"}]}}"#,
         )
         .unwrap();
-        let xml = workbook_xml(&workbook).unwrap();
+        let xml = workbook_xml(&workbook, &[]).unwrap();
 
         assert!(xml.contains("<sheet name=\"Quarter_1\""));
         assert!(

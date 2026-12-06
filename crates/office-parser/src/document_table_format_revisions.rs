@@ -1,4 +1,4 @@
-//! Interpret the prior direct table properties independently of live cells.
+//! Interpret prior native table properties independently of live content.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,12 +11,33 @@ use crate::document_native_xml;
 
 use super::{property, scope, source_child, table_positioning, word, word_attribute, word_child};
 
+fn revision_tag(node: &Node) -> bool {
+    node.name.ends_with("Change")
+        || matches!(
+            node.name.as_str(),
+            "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge"
+        )
+}
+
 fn properties(node: &Node) -> Vec<Value> {
     node.children
         .iter()
-        .filter(|node| !word(node, "tblPrChange"))
-        .map(|node| json!({"name": format!("w:{}", node.name), "attributes": node.attrs.iter().map(|(name,value)| (format!("w:{name}"), value)).collect::<BTreeMap<_,_>>(),
-            "children": properties(node)}))
+        .filter(|node| !revision_tag(node))
+        .map(|node| {
+            let mut value = json!({"name": format!("w:{}", node.name)});
+            if !node.attrs.is_empty() {
+                value["attributes"] = json!(node
+                    .attrs
+                    .iter()
+                    .map(|(name, value)| (format!("w:{name}"), value))
+                    .collect::<BTreeMap<_, _>>());
+            }
+            let children = properties(node);
+            if !children.is_empty() {
+                value["children"] = json!(children);
+            }
+            value
+        })
         .collect()
 }
 
@@ -24,34 +45,32 @@ fn source_only(node: &Node) -> bool {
     node.namespace.as_deref().is_some_and(|namespace| {
         office_io_common::document_content_controls::word(node, &node.name)
             && node.expanded_attrs.keys().all(|key| key == namespace)
-    }) && !node.name.ends_with("Change")
-        && !matches!(
-            node.name.as_str(),
-            "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge"
-        )
+    }) && !revision_tag(node)
         && node.children.iter().all(source_only)
 }
 
+// ONLYOFFICE x2t 17bd0351, DocxFormat/Logic/TableProperty.cpp CTrPrChange/
+// CTcPrChange/CTblPrChange, keeps the complete prior property element.
 pub(super) fn read(
+    tag: &str,
     raw: &Element,
     actual: &Node,
     xml: &str,
     namespaces: &BTreeMap<String, String>,
     styles: &ParsedStyleSheet,
     current: &mut Value,
+    row_marker: Option<&Element>,
 ) -> Result<Option<Value>, String> {
-    // ONLYOFFICE x2t 17bd0351, Logic/TableProperty.cpp CTblPrChange, reads a
-    // separate complete tblPr together with the native review author.
+    let change_tag = format!("{tag}Change");
     let mut changes = actual
         .children
         .iter()
-        .filter(|child| word(child, "tblPrChange"));
-    let (Some(change), Some(source)) = (changes.next(), source_child(raw, actual, "tblPrChange"))
-    else {
+        .filter(|child| word(child, &change_tag));
+    let (Some(change), Some(source)) = (changes.next(), source_child(raw, actual, &change_tag)) else {
         return Ok(None);
     };
     let Some((prior, prior_source)) =
-        word_child(change, "tblPr").zip(source_child(source, change, "tblPr"))
+        word_child(change, tag).zip(source_child(source, change, tag))
     else {
         return Ok(None);
     };
@@ -75,36 +94,29 @@ pub(super) fn read(
         || !prior
             .children
             .iter()
-            .chain(
-                actual
-                    .children
-                    .iter()
-                    .filter(|node| !word(node, "tblPrChange")),
-            )
             .all(source_only)
+        || raw.children.iter().zip(&actual.children).any(|(offset, node)| {
+            offset.start != source.start
+                && row_marker.is_none_or(|marker| marker.start != offset.start)
+                && !source_only(node)
+        })
     {
         return Ok(None);
     }
     let before = properties(prior);
     let after = properties(actual);
+    let managed: &[&str] = match tag {
+        "tblPr" => &["w:jc", "w:tblInd", "w:tblLayout", "w:tblCellMar", "w:tblBorders", "w:shd",
+            "w:tblpPr", "w:tblOverlap"],
+        "trPr" => &["w:trHeight", "w:cantSplit"],
+        "tcPr" => &["w:tcBorders", "w:shd", "w:tcMar", "w:vAlign"],
+        "tblGrid" => &["w:gridCol"],
+        _ => return Ok(None),
+    };
     let independent = |entries: &[Value]| {
         entries
             .iter()
-            .filter(|value| {
-                !matches!(
-                    value["name"].as_str(),
-                    Some(
-                        "w:jc"
-                            | "w:tblInd"
-                            | "w:tblLayout"
-                            | "w:tblCellMar"
-                            | "w:tblBorders"
-                            | "w:shd"
-                            | "w:tblpPr"
-                            | "w:tblOverlap"
-                    )
-                )
-            })
+            .filter(|value| value["name"].as_str().is_none_or(|name| !managed.contains(&name)))
             .cloned()
             .collect::<Vec<_>>()
     };
@@ -113,9 +125,55 @@ pub(super) fn read(
     }
     let properties_scope = scope(raw, namespaces);
     let prior_scope = scope(source, &properties_scope);
-    let prior_xml = document_native_xml::complete_fragment(xml, prior_source, &prior_scope)?;
+    let prior = if tag == "tblGrid" {
+        let widths = |grid: &Node| -> Option<Vec<u32>> {
+            grid.children.iter().filter(|node| word(node, "gridCol")).map(|col| {
+                word_attribute(col, "w")?.parse::<u32>().ok().filter(|width| *width > 0 && *width <= i32::MAX as u32)
+            }).collect()
+        };
+        let Some((old, new)) = widths(prior).zip(widths(actual)) else { return Ok(None); };
+        if old.is_empty() || old.len() > 512 || old.len() != new.len() {
+            return Ok(None);
+        }
+        json!({"columnWidthsTwips":old})
+    } else {
+        let prior_xml = document_native_xml::complete_fragment(xml, prior_source, &prior_scope)?;
+        previous_properties(tag, prior, prior_source, xml, &prior_scope, &prior_xml, styles)
+    };
+    let mut excluded = vec![source];
+    excluded.extend(row_marker);
+    excluded.sort_by_key(|offset| offset.start);
+    let mut offset = raw.start;
+    let mut clean = String::new();
+    for element in excluded {
+        clean.push_str(&xml[offset..element.start]);
+        offset = element.end;
+    }
+    clean.push_str(&xml[offset..raw.end]);
+    current["propertiesXml"] = json!(clean);
+    Ok(Some(json!({
+        "version": 1, "sourceId": id, "author": word_attribute(change, "author"),
+        "date": word_attribute(change, "date"), "sourceAuthorId": source_author,
+        "properties": { "before": before, "after": after }, "prior": prior
+    })))
+}
+
+fn previous_properties(
+    tag: &str,
+    prior: &Node,
+    prior_source: &Element,
+    xml: &str,
+    prior_scope: &BTreeMap<String, String>,
+    prior_xml: &str,
+    styles: &ParsedStyleSheet,
+) -> Value {
+    let props = match tag {
+        "tblPr" => format!("{prior_xml}<w:tr><w:tc><w:p/></w:tc></w:tr>"),
+        "trPr" => format!("<w:tr>{prior_xml}<w:tc><w:p/></w:tc></w:tr>"),
+        _ => format!("<w:tr><w:tc>{prior_xml}<w:p/></w:tc></w:tr>"),
+    };
     let table = format!(
-        r#"<w:tbl xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{prior_xml}<w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#
+        r#"<w:tbl xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{props}</w:tbl>"#
     );
     let parts = HashMap::new();
     let binary_assets = HashMap::new();
@@ -128,18 +186,12 @@ pub(super) fn read(
         warnings: Default::default(),
     };
     let previous = parse::parse_table(&table, &context);
-    let clean = format!(
-        "{}{}",
-        &xml[raw.start..source.start],
-        &xml[source.end..raw.end]
-    );
-    current["propertiesXml"] = json!(clean);
-    Ok(Some(json!({
-        "version": 1, "sourceId": id, "author": word_attribute(change, "author"),
-        "date": word_attribute(change, "date"), "sourceAuthorId": source_author,
-        "properties": { "before": before, "after": after },
-        "prior": { "nativeProperties": property(Some(prior_source), "tblPr", xml, &prior_scope),
+    let native = property(Some(prior_source), tag, xml, prior_scope);
+    match tag {
+        "tblPr" => json!({ "nativeProperties": native,
             "style": previous.style, "backgroundColor": word_child(prior, "shd").and_then(|node| word_attribute(node, "fill")),
-            "positioning": table_positioning::read(prior) }
-    })))
+            "positioning": table_positioning::read(prior) }),
+        "trPr" => json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.style.as_ref())}),
+        _ => json!({"nativeProperties":native,"style":previous.rows.first().and_then(|row| row.cells.first()).and_then(|cell| cell.style.as_ref())}),
+    }
 }

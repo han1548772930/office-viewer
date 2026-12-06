@@ -176,6 +176,15 @@ pub(super) fn read(
         })?;
     let projected = data::project(&root, workbook.as_ref(), &payload)?;
     let mut diagnostics = payload.unsupported_reasons.clone();
+    let formatted = workbook.as_ref().and_then(|book| {
+        match data::formatted_document_chart_data(&root, book, &payload, &projected) {
+            Ok(formatted) => Some(formatted),
+            Err(reason) => {
+                diagnostics.push(reason);
+                None
+            }
+        }
+    });
     // A literal/cache is fully owned by the document's editable data model.
     diagnostics.retain(|reason| reason != "CHART_LITERAL_OR_UNBOUND_SERIES");
     diagnostics.extend(projected.diagnostics);
@@ -199,6 +208,9 @@ pub(super) fn read(
         "options":projected.options,"legend":{"visible":payload.legend,"position":payload.legend_position.unwrap_or_else(|| "bottom".into()),"font":payload.legend_font},
         "categoryField":projected.category_field,"valueFields":projected.value_fields,"seriesToCategory":projected.series_to_category,"xAxis":payload.x_axis,"yAxis":payload.y_axis,"revision":0,
         "metadata":{"officeDocumentChartSource":{"version":1,"graphicDataXml":graphic.render(),"package":package,"chartPartName":chart_part_name,"themeXml":theme_xml,"themeOverrideXml":local_theme,"nativeChartXml":source,"unresolved":diagnostics}}});
+    if let (Some(data), Some(formatted)) = (author["data"].as_object_mut(), formatted) {
+        data.extend(formatted);
+    }
     for key in ["xAxis", "yAxis"] {
         if author.get(key).is_some_and(Value::is_null) {
             author.as_object_mut().unwrap().remove(key);

@@ -114,6 +114,7 @@ mod workbook_reader;
 #[path = "sparkline_parts.rs"]
 mod xlsx_color_resources;
 mod xlsx_parts;
+mod workbook_revisions;
 mod spreadsheetml;
 mod xml_data;
 mod xml_data_currency;

@@ -2,6 +2,7 @@ import type { DocumentModel } from '../../../domain/model'
 import type { DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { drawingAffineBounds, drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine } from '../../../domain/drawing-affine'
 import { cloneModel } from '../../../domain/serialization'
+import { sheetShapePathStroke } from '../../../domain/sheet-shapes'
 import type { DocumentSelection } from '../model/document-model'
 import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model/document-block-host'
 import { sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
@@ -59,7 +60,9 @@ export function documentShapeAtPoint(sources: DocumentShapeRasterSources, x: num
       for (const [index, path] of (raster.geometry?.paths ?? []).entries()) {
         const outline = raster.hitPaths?.[index] ?? sheetShapeCanvasPath(path.commands)
         if (path.fill !== 'none' && shape.shape.shapeData?.fill?.kind !== 'none' && context.isPointInPath(outline,point.x,point.y,path.fill === 'evenodd' ? 'evenodd' : 'nonzero')) return shape
-        context.lineWidth = Math.max(8,shape.shape.shapeData?.stroke?.width ?? 1)
+        const stroke = sheetShapePathStroke(shape.shape.shapeData, index)
+        context.lineWidth = Math.max(8, stroke?.width ?? 1)
+        context.lineCap = stroke?.cap === 'round' || stroke?.cap === 'square' ? stroke.cap : 'butt'
         if (path.stroke && context.isPointInStroke(outline,point.x,point.y)) return shape
       }
       const rect = raster.geometry?.textRect

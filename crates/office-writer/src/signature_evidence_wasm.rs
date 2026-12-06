@@ -38,6 +38,7 @@ struct Timestamp {
     ecdsa_signatures: Vec<EcdsaSignatureSpan>,
     signer_index: usize,
     certificates: Vec<CertificateMaterial>,
+    embedded_certificate_count: usize,
     revocation_lists: Vec<ByteSpan>,
     ocsp_responses: Vec<ByteSpan>,
 }
@@ -324,6 +325,7 @@ pub async fn inspect_signature_timestamp(
         ecdsa_signatures,
         signer_index: timestamp.signer_index,
         certificates,
+        embedded_certificate_count: timestamp.embedded_certificate_count,
         revocation_lists,
         ocsp_responses,
     };

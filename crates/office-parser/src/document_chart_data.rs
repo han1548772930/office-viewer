@@ -266,6 +266,15 @@ pub(crate) fn project_workbook(source: &str, workbook: &rxls::Workbook, payload:
         "diagnostics": projected.diagnostics }))
 }
 
+pub(super) fn formatted_document_chart_data(
+    root: &Node,
+    workbook: &rxls::Workbook,
+    payload: &ChartPayload,
+    projected: &Projection,
+) -> Result<serde_json::Map<String, Value>, String> {
+    bindings::formatted_data(root, workbook, payload, projected)
+}
+
 #[cfg(test)]
 #[path = "document_chart_data_tests.rs"]
 mod tests;

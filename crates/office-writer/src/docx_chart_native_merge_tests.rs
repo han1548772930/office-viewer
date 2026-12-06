@@ -229,6 +229,46 @@ fn edited_data_updates_native_cache_and_the_active_real_workbook() {
 }
 
 #[test]
+fn native_chart_workbook_contains_grid_formula_types_and_number_formats() {
+    let mut current = author();
+    current["data"] = json!({
+        "fields":["Date","Amount"],
+        "records":[[1,0.5],[null,null],[3,true]],
+        "formattedRecords":[["1904-01-02","50.00%"],[null,null],["1904-01-04",null]],
+        "date1904":true,
+        "cells":{
+            "1:0":{"numberFormat":"yyyy-mm-dd"},
+            "1:1":{"formula":"=1/2","cachedDataType":"number","numberFormat":"0.00%"},
+            "3:1":{"formula":"=TRUE()","cachedDataType":"boolean"}
+        }
+    });
+    let binary = workbook(&projection(&current));
+    let cells = zip_text(&binary, "xl/worksheets/sheet1.xml");
+    let styles = zip_text(&binary, "xl/styles.xml");
+    let properties = zip_text(&binary, "xl/workbook.xml");
+    assert!(
+        properties.contains("date1904=\"1\""),
+        "the raw serial date system is retained"
+    );
+    assert!(
+        cells.contains("<f>1/2</f><v>0.5</v>"),
+        "the edit keeps both a real Excel formula and its numeric cache"
+    );
+    assert!(
+        cells.contains("<c r=\"B4\" t=\"b\"><f>TRUE()</f><v>1</v></c>"),
+        "formula cache remains a native boolean"
+    );
+    assert!(
+        !cells.contains("<c r=\"B3\""),
+        "an empty data record stays sparse"
+    );
+    assert!(
+        styles.contains("formatCode=\"yyyy-mm-dd\"") && styles.contains("formatCode=\"0.00%\""),
+        "Excel receives native number formats"
+    );
+}
+
+#[test]
 fn untouched_replay_keeps_exact_native_package_and_chart_xml() {
     let source = foreign_source();
     let replayed = super::replay(&source).expect("valid unchanged source");

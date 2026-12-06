@@ -234,7 +234,7 @@ const watermarkUser = computed(() => {
   const userId = liveDocumentApi.value?.getCurrentUserId() ?? props.permissionUserId
   return { name: userId, uid: userId, ...props.watermarkUser }
 })
-const { locale: officeLocale, direction: officeDirection, componentLocale } = provideWorkbenchRegionalSettings(() => liveDocumentApi.value?.regionalSettings)
+const { locale: officeLocale, region: officeRegion, direction: officeDirection, componentLocale } = provideWorkbenchRegionalSettings(() => liveDocumentApi.value?.regionalSettings ?? props.studio?.regionalSettings)
 const documentTranslator = computed(() => createRibbonTranslator(officeLocale.value, 'doc'))
 function t(key: string, fallback = key): string { return documentTranslator.value(key, fallback) }
 const emit = defineEmits<{
@@ -2848,11 +2848,25 @@ const freehandEditable = computed(() => shapeEditor.canInsert.value && !document
 const freehandStyle = computed(() => freehandTool.value === 'pen' || freehandTool.value === 'highlighter'
   ? freehandStyles.value[freehandTool.value] : undefined)
 watch([() => model.value.id, editingHost, freehandEditable], () => { freehandTool.value = 'select' })
-const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),permission:()=>permissionContext.value,
+const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentChartEditor({source:()=>model.value,model:()=>editingModel.value,selection:()=>selection.value,host:()=>editingHost.value,session:()=>captureInputSession(),beginSession:()=>captureInputSession(model.value),permission:()=>permissionContext.value,
+  assertHostAccess: action => {
+    const unitId = model.value.id, studio = props.studio, api = liveDocumentApi.value
+    if (unitId) studio?.assertContentReadAllowed(unitId)
+    if (action === 'copy') {
+      if (api) api.assertCanCopyContent()
+      else if (unitId) studio?.assertCanCopyContent(unitId)
+    } else if (action === 'print') {
+      if (api) api.assertCanPrint()
+      else if (unitId) studio?.assertCanPrintDocument(unitId)
+    } else if (action === 'export') {
+      if (api) api.assertCanExport()
+      else if (unitId) studio?.assertCanExportDocument(unitId)
+    }
+  },
   inactive:()=>!inputStateActive.value||documentInputComposing.value||legacyStoryActive.value,execute,focus:()=>canvasRef.value?.focus()})
 const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError,
   apply:applyChartEditor,remove:removeChartEditor,close:closeChartEditor,closed:closedChartEditor}=chartEditor
-const chartEditorDisabled=computed(()=>!chartEditor.current())
+const chartEditorDisabled=computed(()=>!chartPanelOpen.value||!chartEditor.current())
 function onDrawingSelection(refs:DocumentDrawingRef[]){selectedDrawingRefs.value=refs;if(refs.length){selectedImageId.value=undefined;shapeEditor.select()}}
 function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=captureInputSession();if(request.source!==model.value||JSON.stringify(request.selection)!==JSON.stringify(selection.value)||!sameDocumentBlockHost(request.host,editingHost.value)||!inputStateActive.value||documentInputComposing.value
   ||liveDocumentApi.value&&(!request.session?.valid||!session?.valid||request.session.generation!==session.generation||request.session.modelRevision!==session.modelRevision||!sameDocumentInputLocation(request.session.location,session.location)))return
@@ -4562,7 +4576,10 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
           :permission-context="{ documentId: mailMergePreview.id, userId: permissionContext.userId, readOnly: true }" />
       </div>
     </Modal>
-    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
+    <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory"
+      :inserting="chartInserting" :disabled="chartEditorDisabled" :error="chartError" :user-id="permissionContext.userId"
+      :locale="officeLocale" :region="officeRegion" :direction="officeDirection" :theme-service="workbenchThemeService" :ribbon-variant="ribbonVariant"
+      :assert-grid-access="chartEditor.assertGridAccess" @apply="applyChartEditor" @remove="removeChartEditor" @close="closeChartEditor" @closed="closedChartEditor" />
     <DocumentShapePanels :editor="shapeEditor" />
     <DocumentImagePanel :open="imagePanelOpen" :mode="imagePanelMode" :image="imagePanelImage" :editor-key="imagePanelKey" :busy="imagePanelBusy" :error="imagePanelError" :read-only="imagePanelReadOnly"
       @update:open="value => { if (!value) closeImageEditor() }" @apply="applyImageEditor" @source="chooseImageEditor" @closed="closedImageEditor" @composing="value => imagePanelComposing = value" />

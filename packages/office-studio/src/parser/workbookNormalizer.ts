@@ -1,5 +1,6 @@
 import { formulaSpillRange, readFormulaSpill } from '../features/formula/formula-spill.ts'
 import { DEFAULT_SHEET_ROW_COUNT, DEFAULT_SHEET_COLUMN_COUNT, defaultCellStyle, type CellRange, type CellScalar, type CellStyle, type PivotShowDataAsInfo, type PivotTableModel, type SheetTableModel, type SheetConditionalFormatRule, type SheetRangeProtectionRule, type SheetWorksheetProtectionRule, type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../domain/model.ts'
+import { bindImportedWorkbookRevisions } from './workbook-revisions-source.ts'
 import { normalizeWorkbookSparkline } from './workbookSparkline.ts'
 import { conditionalFormatRuleTypes, normalizeConditionalFormatOfficeSource } from '../features/conditional-formatting/conditional-format-office-source.ts'
 import { assertWorkbookConditionalFormatBudget } from '../features/conditional-formatting/conditional-format-workbook-budget.ts'
@@ -663,6 +664,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: stri
       format: envelope.format, parserVersion: envelope.parserVersion,
       ...(data.nativeCellMetadata === undefined ? {} : { nativeCellMetadata: normalizeNativeCellMetadataCatalog(data.nativeCellMetadata) }),
       ...(data.nativeWorkbookViews === undefined ? {} : { nativeWorkbookViews: bindImportedWorkbookViews(data.nativeWorkbookViews, sheets) }),
+      ...(data.nativeWorkbookRevisions === undefined ? {} : { nativeWorkbookRevisions: bindImportedWorkbookRevisions(data.nativeWorkbookRevisions, sheets) }),
       ...(typeof data.spreadsheetMlSource === 'string' ? { spreadsheetMlSource: data.spreadsheetMlSource } : {}),
       definedNames: array(data.definedNames), localDefinedNames: localNames,
       properties: record(data.properties), structureProtected: data.structureProtected, textTruncated: data.textTruncated,

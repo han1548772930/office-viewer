@@ -129,7 +129,9 @@ function material(value: unknown, length: number): value is OfficeSignatureMater
     && (value.timestampProblems === undefined || strings(value.timestampProblems, OFFICE_TIMESTAMP_COUNT_LIMIT))
     && (value.timestamps === undefined || Array.isArray(value.timestamps) && value.timestamps.length <= OFFICE_TIMESTAMP_COUNT_LIMIT
       && value.timestamps.every(item => isWasmRecord(item) && materialSpan(item.token, length, OFFICE_TIMESTAMP_BYTE_LIMIT)
-        && (item.kind === undefined || item.kind === 'signature') && materialSpan(item.signedXml, length, 128 * 1024)))
+        && (item.kind === undefined || item.kind === 'signature') && materialSpan(item.signedXml, length, 128 * 1024)
+        && (item.detached === undefined || typeof item.detached === 'boolean')
+        && (item.propertyIndex === undefined || isUnsignedCount(item.propertyIndex) && item.propertyIndex < 262144)))
     && (value.validationTimestampProblems === undefined || strings(value.validationTimestampProblems, OFFICE_TIMESTAMP_COUNT_LIMIT))
     && (value.timestampValidationValues == null || isWasmRecord(value.timestampValidationValues)
       && Array.isArray(value.timestampValidationValues.certificates) && value.timestampValidationValues.certificates.length <= 32
@@ -138,8 +140,14 @@ function material(value: unknown, length: number): value is OfficeSignatureMater
       && value.timestampValidationValues.revocationLists.every(range => materialSpan(range, length, OFFICE_CRL_FILE_LIMIT))
       && ocspSpans(value.timestampValidationValues.ocspResponses, length) && strings(value.timestampValidationValues.problems, 64))
     && (value.validationTimestamps === undefined || Array.isArray(value.validationTimestamps) && value.validationTimestamps.length <= OFFICE_TIMESTAMP_COUNT_LIMIT
-      && value.validationTimestamps.every(item => isWasmRecord(item) && materialSpan(item.token, length, OFFICE_TIMESTAMP_BYTE_LIMIT)
+      && value.validationTimestamps.every((item, position) => isWasmRecord(item) && materialSpan(item.token, length, OFFICE_TIMESTAMP_BYTE_LIMIT)
         && validationTimestampKind(item.kind) && materialSpan(item.signedXml, length, OFFICE_TIMESTAMP_INPUT_LIMIT)
+        && (item.detached === undefined || typeof item.detached === 'boolean')
+        && (item.propertyIndex === undefined || isUnsignedCount(item.propertyIndex) && item.propertyIndex < 262144)
+        && (item.precedingValidationIndexes === undefined || Array.isArray(item.precedingValidationIndexes)
+          && item.precedingValidationIndexes.length <= position
+          && item.precedingValidationIndexes.every(index => isUnsignedCount(index) && index < position)
+          && new Set(item.precedingValidationIndexes).size === item.precedingValidationIndexes.length)
         && (item.kind !== 'archive' || [20, 28, 32, 48, 64].includes(item.signedXml.byteLength))))
 }
 function base(value: unknown, context: WasmTaskControl, bytes: Uint8Array): value is Record<string, unknown> {
@@ -202,6 +210,7 @@ function timestampMaterial(value: unknown, length: number): value is OfficeTimes
     && materialSpan(value.signedAttributes, length) && materialSpan(value.signatureValue, length, 16 * 1024)
     && ecdsaSpans(value.ecdsaSignatures, length) && Array.isArray(value.certificates) && value.certificates.length <= 64
     && value.certificates.every(item => certificate(item, length)) && isUnsignedCount(value.signerIndex) && value.signerIndex < value.certificates.length
+    && (value.embeddedCertificateCount === undefined || isUnsignedCount(value.embeddedCertificateCount) && value.embeddedCertificateCount <= value.certificates.length)
     && Array.isArray(value.revocationLists) && value.revocationLists.length <= OFFICE_CRL_COUNT_LIMIT
     && value.revocationLists.every(range => materialSpan(range, length, OFFICE_CRL_FILE_LIMIT))
     && ocspSpans(value.ocspResponses, length)

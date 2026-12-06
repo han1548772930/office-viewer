@@ -12,6 +12,10 @@ export function canNativeWorkbookStructure(workbook: Pick<WorkbookModel, 'native
   return workbook.nativeProtection?.flags.structure !== true
 }
 export function assertNativeWorkbookStructure(before: WorkbookModel, after: WorkbookModel, historyProtection = false): void {
+  if (before.nativeProtection?.flags.revisions
+    && !equivalentModelData(before.metadata?.nativeWorkbookRevisions, after.metadata?.nativeWorkbookRevisions)) {
+    throw new Error('工作簿修订已保护，请先撤销修订保护。')
+  }
   if (after.metadata?.nativeWorkbookViews !== undefined) normalizeNativeWorkbookViews(after.metadata.nativeWorkbookViews)
   if (before.nativeProtection?.flags.windows === true
     && !equivalentModelData(before.metadata?.nativeWorkbookViews, after.metadata?.nativeWorkbookViews)) {

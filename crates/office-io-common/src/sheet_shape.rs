@@ -8,6 +8,7 @@ use crate::conditional_format_xml::{self as xml, Element};
 use crate::office_embed::{EmbeddedAnchor, NAMESPACE as EMBED_NAMESPACE, SHEET_DRAWING_KEY};
 
 #[path = "sheet_shape_geometry.rs"] pub mod geometry;
+#[path = "sheet_shape_path_strokes.rs"] pub mod path_strokes;
 #[path = "sheet_shape_paint.rs"] pub mod paint;
 #[path = "sheet_shape_read.rs"] pub mod native;
 #[path = "sheet_shape_group_read.rs"] pub mod native_groups;
@@ -123,7 +124,7 @@ pub fn semantic(shape: &Shape) -> Result<Value,String> {
 }
 impl Shape {
     pub fn native_slots(&self)->Result<usize,String>{
-        let mut count=1usize;for child in &self.office_smart_art_shapes{count=count.checked_add(child.native_slots()?).ok_or_else(||limit("SmartArt native object counter overflow"))?;if count>MAX_SHAPES{return Err(limit("SmartArt cache exceeds 10000 native objects"));}}Ok(count)
+        let mut count=1usize + path_strokes::count(self)?;for child in &self.office_smart_art_shapes{count=count.checked_add(child.native_slots()?).ok_or_else(||limit("SmartArt native object counter overflow"))?;if count>MAX_SHAPES{return Err(limit("SmartArt cache exceeds 10000 native objects"));}}Ok(count)
     }
     pub fn validate(&self) -> Result<(),String> {
         if self.id.trim().is_empty() || self.id.len()>4096 || self.sheet_id.as_ref().is_some_and(|id|id.trim().is_empty()) { return Err(invalid("shape identity is empty")); }

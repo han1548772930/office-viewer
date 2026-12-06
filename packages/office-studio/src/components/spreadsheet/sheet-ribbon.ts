@@ -1,6 +1,7 @@
 import { OPEN_SHEET_LEGACY_QUERY_OPERATION } from '../../api/sheet-legacy-query-commands.ts'
 import { createFreehandRibbon, type FreehandRibbonState } from '../../platform/ribbon/freehand-ribbon.ts'
 import { WORKBOOK_WINDOW_COMMANDS } from '../../api/workbook-native-protection-commands.ts'
+import { WORKBOOK_REVISION_COMMANDS } from '../../api/workbook-revision-commands.ts'
 import { OPEN_OFFICE_SIGNATURES } from '../../platform/ribbon/workbench-operations.ts'
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../../api/sheet-external-link-commands.ts'
 import { SHEET_CELL_NOTE_COMMANDS } from '../../api/sheet-cell-note-commands'
@@ -66,6 +67,7 @@ export interface SlicerRibbonControlState {
 }
 
 export interface SheetRibbonState {
+  workbookReviewAvailable?: boolean
   freehand?: FreehandRibbonState
   cellNote?: { present: boolean; editable: boolean; open: boolean }
   cellThread?: { present: boolean; open: boolean }
@@ -603,6 +605,11 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           }),
           button(SHEET_CELL_NOTE_COMMANDS.open, state.cellNote?.present ? state.cellNote.editable ? '编辑批注' : '查看批注' : '添加批注', {
             icon: NotebookPen, disabled: !state.cellNote?.open, showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true },
+          }),
+        ] },
+        { id: 'workbook-revisions', title: '修订', order: 20, items: [
+          button(WORKBOOK_REVISION_COMMANDS.open, '工作簿修订', { icon: Clock, showLabel: true,
+            hidden: !state.workbookReviewAvailable, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true },
           }),
         ] },
       ],

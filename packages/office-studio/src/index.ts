@@ -849,6 +849,8 @@ export { NATIVE_EDITABLE_RANGE_COMMANDS } from './api/native-editable-range-comm
 export type { NativeEditableRangeCommandInput, NativeEditableRangeUnlockInput } from './api/native-editable-range-commands'
 export type { NativeEditableRangeChange } from './features/sheet-protection/native-editable-range-update'
 export { WORKBOOK_NATIVE_PROTECTION_COMMANDS, WORKBOOK_WINDOW_COMMANDS } from './api/workbook-native-protection-commands'
+export { WORKBOOK_REVISION_COMMANDS, type WorkbookRevisionInput } from './api/workbook-revision-commands'
+export type { WorkbookRevisionAction, WorkbookRevisionRow } from './features/sheet-protection/workbook-revision-review'
 export type { WorkbookNativeProtectionInput, WorkbookWindowsInput } from './api/workbook-native-protection-commands'
 export type { NativeWorkbookWindow, NativeWorkbookViews } from './domain/workbook-views'
 export type { SheetNativeProtectionInput } from './api/sheet-native-protection-commands'

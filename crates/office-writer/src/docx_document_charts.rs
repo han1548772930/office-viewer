@@ -57,6 +57,53 @@ fn bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>,
     }
     Ok(output)
 }
+
+fn worksheet_cell(
+    value: &Value,
+    display: Option<&str>,
+    author: Option<&Value>,
+) -> Result<Value, ExportError> {
+    let mut cell = json!({"value":value});
+    if let Some(display) = display.filter(|_| !value.is_null()) {
+        cell["display"] = json!(display);
+    }
+    let Some(author) = author else {
+        return Ok(cell);
+    };
+    let author = author
+        .as_object()
+        .ok_or_else(|| invalid("chart data cell author must be an object"))?;
+    for (key, entry) in author {
+        let text = entry
+            .as_str()
+            .ok_or_else(|| invalid("chart data cell author must contain text attributes"))?;
+        match key.as_str() {
+            "numberFormat" if !text.is_empty() && text.encode_utf16().count() <= 4096 => {
+                cell["style"] = json!({"numberFormat":text});
+            }
+            "formula"
+                if text.starts_with('=')
+                    && text.len() > 1
+                    && text.encode_utf16().count() <= 32768 =>
+            {
+                cell["formula"] = entry.clone();
+            }
+            "cachedDataType"
+                if author.contains_key("formula")
+                    && matches!(text, "string" | "number" | "boolean" | "error") =>
+            {
+                cell["cachedDataType"] = entry.clone();
+            }
+            _ => {
+                return Err(invalid(
+                    "chart data cell formula or number format is invalid",
+                ));
+            }
+        }
+    }
+    Ok(cell)
+}
+
 fn workbook(author: &Value) -> Result<Value, ExportError> {
     let data = author
         .get("data")
@@ -64,7 +111,7 @@ fn workbook(author: &Value) -> Result<Value, ExportError> {
     let fields = data
         .get("fields")
         .and_then(Value::as_array)
-        .filter(|fields| fields.len() >= 2 && fields.len() <= 1000)
+        .filter(|fields| !fields.is_empty() && fields.len() <= 1000)
         .ok_or_else(|| invalid("document chart fields exceed the typed document budget"))?;
     let records = data
         .get("records")
@@ -73,12 +120,30 @@ fn workbook(author: &Value) -> Result<Value, ExportError> {
             records.len() <= 250000 && records.len().saturating_mul(fields.len()) <= 2_000_000
         })
         .ok_or_else(|| invalid("document chart records exceed the typed document budget"))?;
+    let empty_cell_authors = Map::new();
+    let cell_authors = match data.get("cells") {
+        Some(Value::Object(cells)) => cells,
+        Some(_) => return Err(invalid("chart data cell authors must be an object")),
+        None => &empty_cell_authors,
+    };
+    let mut remaining_cell_authors = cell_authors.len();
     let mut cells = Map::new();
+    let mut insert_cell = |row: usize, column: usize, value: &Value, display: Option<&str>| {
+        let key = format!("{row}:{column}");
+        let cell_author = cell_authors.get(&key);
+        if cell_author.is_some() {
+            remaining_cell_authors -= 1;
+        }
+        if !value.is_null() || cell_author.is_some() {
+            cells.insert(key, worksheet_cell(value, display, cell_author)?);
+        }
+        Ok::<(), ExportError>(())
+    };
     for (column, field) in fields.iter().enumerate() {
         if !field.is_string() {
             return Err(invalid("document chart field names must be text"));
         }
-        cells.insert(format!("0:{column}"), json!({"value":field}));
+        insert_cell(0, column, field, None)?;
     }
     for (row, record) in records.iter().enumerate() {
         let record = record
@@ -92,17 +157,18 @@ fn workbook(author: &Value) -> Result<Value, ExportError> {
             {
                 return Err(invalid("invalid chart scalar"));
             }
-            let mut cell = json!({"value":value});
-            if let Some(display) = data
+            let display = data
                 .get("formattedRecords")
                 .and_then(|rows| rows.get(row))
                 .and_then(|row| row.get(column))
-                .and_then(Value::as_str)
-            {
-                cell["display"] = json!(display);
-            }
-            cells.insert(format!("{}:{column}", row + 1), cell);
+                .and_then(Value::as_str);
+            insert_cell(row + 1, column, value, display)?;
         }
+    }
+    if remaining_cell_authors != 0 {
+        return Err(invalid(
+            "chart data cell authors are outside the editable grid",
+        ));
     }
     let mut chart = author.clone();
     let values = chart

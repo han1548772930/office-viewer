@@ -37,10 +37,16 @@ pub fn inverse(matrix:&Matrix)->Result<Matrix,String>{
     Ok(Matrix{a:matrix.d/determinant,b:-matrix.b/determinant,c:-matrix.c/determinant,d:matrix.a/determinant,e:(matrix.c*matrix.f-matrix.d*matrix.e)/determinant,f:(matrix.b*matrix.e-matrix.a*matrix.f)/determinant})
 }
 pub fn affine_group(frame:&Affine,native_id:u32,body:&str)->Result<String,String>{
+    affine_group_with_properties(frame, native_id, "Affine drawing", "", "", "", body)
+}
+pub(super) fn affine_group_with_properties(
+    frame: &Affine, native_id: u32, name: &str, description: &str, hidden: &str, effects: &str, body: &str,
+) -> Result<String, String> {
     let mut transform=xml::parse(&format!("<a:root xmlns:a=\"{MAIN_NS}\">{}</a:root>",transform(frame)?))?.children.remove(0);
     let mut offset=Element::prefixed(MAIN_NS,"a","chOff");offset.set_attr("x","0");offset.set_attr("y","0");transform.push(offset);
     let mut extent=Element::prefixed(MAIN_NS,"a","chExt");extent.set_attr("cx",emu(frame.width)?.to_string());extent.set_attr("cy",emu(frame.height)?.to_string());transform.push(extent);
-    Ok(format!("<xdr:grpSp xmlns:xdr=\"{DRAWING_NS}\" xmlns:a=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><xdr:nvGrpSpPr><xdr:cNvPr id=\"{native_id}\" name=\"Affine drawing\"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr>{}</xdr:grpSpPr>{body}</xdr:grpSp>",transform.render()))
+    let description = if description.is_empty() { String::new() } else { format!(" descr=\"{description}\"") };
+    Ok(format!("<xdr:grpSp xmlns:xdr=\"{DRAWING_NS}\" xmlns:a=\"{MAIN_NS}\" xmlns:r=\"{REL_NS}\"><xdr:nvGrpSpPr><xdr:cNvPr id=\"{native_id}\" name=\"{name}\"{description}{hidden}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr>{}{effects}</xdr:grpSpPr>{body}</xdr:grpSp>",transform.render()))
 }
 fn guides(value: Option<&Value>,tag: &str,adjustments: Option<&serde_json::Map<String,Value>>) -> Result<String,String> {
     let mut entries = Vec::<(String,String)>::new();

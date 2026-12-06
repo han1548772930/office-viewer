@@ -19,6 +19,7 @@ use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
 use crate::opc_signature_xades;
 use crate::opc_signature_xades::EncapsulatedTimestamp;
+use crate::opc_signature_xades::distributed::{self, DistributedProperties};
 pub use crate::opc_signature_xades::TimestampKind;
 use crate::opc_signature_xades::ValidationValues;
 pub use crate::opc_signature_xades_references::ValidationReferenceStatus;
@@ -27,7 +28,7 @@ use crate::opc_signature_xml::CanonicalContext;
 
 #[path = "opc_signature_archive.rs"]
 mod archive;
-pub use archive::ArchiveTimestampPreparation;
+pub use archive::{ArchiveEvidence, ArchiveEvidenceKind, ArchiveTimestampPreparation};
 
 pub const XMLDSIG_NAMESPACE: &str = "http://www.w3.org/2000/09/xmldsig#";
 pub const OFFICE_SIGNATURE_NAMESPACE: &str = "http://schemas.microsoft.com/office/2006/digsig";
@@ -222,7 +223,7 @@ fn text_content(node: &Element, output: &mut String) {
     }
 }
 
-fn id_nodes<'a>(
+pub(crate) fn id_nodes<'a>(
     root: &'a Element,
 ) -> Result<BTreeMap<String, (&'a Element, CanonicalContext)>, String> {
     fn visit<'a>(
@@ -282,11 +283,118 @@ pub(crate) struct ArchiveReferences<'data> {
     content: &'data ContentTypes,
     ids: &'data BTreeMap<String, (&'data Element, CanonicalContext)>,
     maximum: usize,
+    signature_part: &'data str,
+    distributed: Option<&'data DistributedProperties<'data>>,
 }
 
 impl ArchiveReferences<'_> {
+    pub(crate) fn signature_part(&self) -> &str {
+        self.signature_part
+    }
+
+    pub(crate) fn xml_part(&self, part: &str) -> Result<&str, String> {
+        opc_signature_parts::part_xml(self.parts, part)
+    }
+
     pub(crate) fn working_budget(&self) -> usize {
         self.maximum
+    }
+
+    pub(crate) fn distributed(&self) -> Option<&DistributedProperties<'_>> {
+        self.distributed
+    }
+
+    fn detached_target(&self, reference: &Element, uri: &str) -> Result<Option<(&Element, CanonicalContext)>, String> {
+        if reference.attribute_ns("", "Type") != Some(opc_signature_xades::PROPERTIES_TYPE)
+            || uri.starts_with('#') || !uri.contains('#')
+        {
+            return Ok(None);
+        }
+        let (location, fragment) = distributed::bare_pointer(uri)?;
+        let path = if let Some((part, query)) = location.split_once('?') {
+            let expected_type = query.strip_prefix("ContentType=")
+                .ok_or("SIGNATURE_INVALID_XML: invalid OPC content-type query")?;
+            let resolved = distributed::opc_part(self.signature_part, part)?;
+            if self.content.for_part(&resolved)? != expected_type {
+                return Err(format!("SIGNATURE_CONTENT_TYPE_CHANGED: {resolved}"));
+            }
+            format!("{part}#{fragment}")
+        } else {
+            uri.to_owned()
+        };
+        self.distributed.ok_or("SIGNATURE_INVALID_XADES_REFERENCE: detached SignedProperties has no qualifying reference")?
+            .detached_signed_properties(self.signature_part, &path)
+            .map(Some)
+    }
+
+    fn checked_reference_payload(&self, reference: &Element) -> Result<ReferencePayload<'_>, String> {
+        let uri = opc_signature_parts::required_attribute(reference, "URI")?;
+        if let Some((node, context)) = self.detached_target(reference, uri)? {
+            let transforms = optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?;
+            return node_reference_payload(
+                node, &context, transforms.map_or(&[], |node| node.children.as_slice()),
+                opc_signature_xml::C14N, &BTreeSet::new(), self.maximum,
+            );
+        }
+        reference_payload(reference, self.parts, self.content, self.ids, self.maximum)
+    }
+
+    pub(crate) fn canonical_target(
+        &self,
+        fragment: &str,
+        expected: &Element,
+        algorithm: &str,
+        prefixes: &BTreeSet<String>,
+    ) -> Result<Vec<u8>, String> {
+        let (node, context) = self.ids.get(fragment)
+            .filter(|(node, _)| std::ptr::eq(*node, expected))
+            .ok_or("SIGNATURE_INVALID_XADES_REFERENCE: Include does not identify the required node")?;
+        opc_signature_xml::canonicalize_element(node, context, algorithm, prefixes, self.maximum)
+    }
+
+    pub(crate) fn directly_references(&self, signed_info: &Element, node: &Element) -> bool {
+        signed_info.children.iter().any(|reference| {
+            reference.is(XMLDSIG_NAMESPACE, "Reference")
+                && reference
+                    .attribute_ns("", "URI")
+                    .and_then(|uri| uri.strip_prefix('#'))
+                    .and_then(|id| self.ids.get(id))
+                    .is_some_and(|(target, _)| std::ptr::eq(*target, node))
+        })
+    }
+
+    /// Reproduce an early XAdES HashDataInfo transform over the same URI.
+    pub(crate) fn hash_data_input(
+        &self,
+        entry: &Element,
+        expected_uri: &str,
+        expected_reference: Option<&Element>,
+    ) -> Result<Cow<'_, [u8]>, String> {
+        if entry.attribute_ns("", "uri") != Some(expected_uri)
+            || !entry.text.trim().is_empty()
+            || entry
+                .children
+                .iter()
+                .any(|child| !child.is(XMLDSIG_NAMESPACE, "Transforms"))
+        {
+            return Err("SIGNATURE_INVALID_XADES_REFERENCE: invalid HashDataInfo target".into());
+        }
+        let transforms = optional_child(entry, XMLDSIG_NAMESPACE, "Transforms")?;
+        let actual = reference_uri_payload(
+            expected_uri,
+            transforms.map_or(&[], |node| node.children.as_slice()),
+            self.parts,
+            self.content,
+            self.ids,
+            self.maximum,
+        )?;
+        if let Some(reference) = expected_reference {
+            let expected = self.checked_reference_payload(reference)?;
+            if expected.bytes != actual.bytes {
+                return Err("SIGNATURE_INVALID_XADES_REFERENCE: HashDataInfo differs from the signed reference".into());
+            }
+        }
+        Ok(actual.bytes)
     }
 
     pub(crate) fn feed(
@@ -298,12 +406,6 @@ impl ArchiveReferences<'_> {
     ) -> Result<(), String> {
         let mut remaining = self.maximum;
         let mut seen = BTreeSet::new();
-        let without_comments = match algorithm {
-            opc_signature_xml::C14N_COMMENTS => opc_signature_xml::C14N,
-            opc_signature_xml::C14N_11_COMMENTS => opc_signature_xml::C14N_11,
-            opc_signature_xml::EXCLUSIVE_C14N_COMMENTS => opc_signature_xml::EXCLUSIVE_C14N,
-            other => other,
-        };
         for reference in signed_info
             .children
             .iter()
@@ -313,36 +415,40 @@ impl ArchiveReferences<'_> {
             if !seen.insert(uri) {
                 return Err("SIGNATURE_INVALID_XML: duplicate archive reference URI".into());
             }
-            let transforms = optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?;
-            if let Some(id) = uri
-                .strip_prefix('#')
-                .filter(|_| transforms.is_none_or(|node| node.children.is_empty()))
-            {
-                let (node, context) = self
-                    .ids
-                    .get(id)
-                    .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
-                let canonical = opc_signature_xml::canonicalize_element(
-                    node,
-                    context,
-                    without_comments,
-                    prefixes,
-                    remaining,
-                )?;
-                remaining = remaining.checked_sub(canonical.len()).ok_or(
-                    "SIGNATURE_TIMESTAMP_BUDGET: archive references exceed hashing budget",
-                )?;
-                write(&canonical);
-            } else {
-                let payload =
-                    reference_payload(reference, self.parts, self.content, self.ids, remaining)?;
-                remaining = remaining.checked_sub(payload.bytes.len()).ok_or(
-                    "SIGNATURE_TIMESTAMP_BUDGET: archive references exceed hashing budget",
-                )?;
-                write(&payload.bytes);
-            }
+            let bytes = self.archive_reference_bytes(reference, algorithm, prefixes, remaining)?;
+            remaining = remaining.checked_sub(bytes.len()).ok_or(
+                "SIGNATURE_TIMESTAMP_BUDGET: archive references exceed hashing budget",
+            )?;
+            write(&bytes);
         }
         Ok(())
+    }
+
+    pub(crate) fn archive_reference_bytes(
+        &self,
+        reference: &Element,
+        algorithm: &str,
+        prefixes: &BTreeSet<String>,
+        remaining: usize,
+    ) -> Result<Cow<'_, [u8]>, String> {
+        let uri = opc_signature_parts::required_attribute(reference, "URI")?;
+        let transforms = optional_child(reference, XMLDSIG_NAMESPACE, "Transforms")?;
+        if let Some((node, context)) = self.detached_target(reference, uri)? {
+            return node_reference_payload(
+                node, &context, transforms.map_or(&[], |node| node.children.as_slice()),
+                algorithm, prefixes, remaining,
+            ).map(|payload| payload.bytes);
+        }
+        if let Some(id) = uri.strip_prefix('#')
+            .filter(|_| transforms.is_none_or(|node| node.children.is_empty()))
+        {
+            let (node, context) = self.ids.get(id)
+                .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
+            return opc_signature_xml::canonicalize_element(
+                node, context, opc_signature_xml::without_comments(algorithm), prefixes, remaining,
+            ).map(Cow::Owned);
+        }
+        reference_payload(reference, self.parts, self.content, self.ids, remaining).map(|payload| payload.bytes)
     }
 }
 
@@ -358,6 +464,17 @@ fn reference_payload<'a>(
     let transforms = transforms
         .map(|node| node.children.as_slice())
         .unwrap_or(&[]);
+    reference_uri_payload(uri, transforms, parts, content_types, ids, maximum)
+}
+
+fn reference_uri_payload<'a>(
+    uri: &str,
+    transforms: &[Element],
+    parts: &'a BTreeMap<String, Vec<u8>>,
+    content_types: &ContentTypes,
+    ids: &BTreeMap<String, (&'a Element, CanonicalContext)>,
+    maximum: usize,
+) -> Result<ReferencePayload<'a>, String> {
     if transforms.len() > 4
         || transforms
             .iter()
@@ -366,48 +483,12 @@ fn reference_payload<'a>(
         return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid transform sequence".into());
     }
     if let Some(id) = uri.strip_prefix('#') {
-        // Shorthand same-document references remove comment nodes before
-        // transforms. Explicit SignedInfo canonicalization retains its mode.
         let (node, context) = ids
             .get(id)
             .ok_or_else(|| format!("SIGNATURE_MISSING_REFERENCE: {uri}"))?;
-        let mut algorithm = opc_signature_xml::C14N;
-        let mut prefixes = BTreeSet::new();
-        let mut base64 = false;
-        for transform in transforms {
-            let candidate = opc_signature_parts::required_attribute(transform, "Algorithm")?;
-            if candidate == "http://www.w3.org/2000/09/xmldsig#base64" {
-                if base64 || transforms.len() != 1 {
-                    return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid base64 sequence".into());
-                }
-                base64 = true;
-            } else {
-                opc_signature_xml::Canonicalization::from_algorithm(candidate)?;
-                if transforms.len() != 1 {
-                    return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: repeated canonicalization".into());
-                }
-                algorithm = match candidate {
-                    opc_signature_xml::C14N_COMMENTS => opc_signature_xml::C14N,
-                    opc_signature_xml::C14N_11_COMMENTS => opc_signature_xml::C14N_11,
-                    opc_signature_xml::EXCLUSIVE_C14N_COMMENTS => opc_signature_xml::EXCLUSIVE_C14N,
-                    candidate => candidate,
-                };
-                prefixes = inclusive_prefixes(transform)?;
-            }
-        }
-        let bytes = if base64 {
-            let mut text = String::new();
-            text_content(node, &mut text);
-            decode_base64(&text, maximum)?
-        } else {
-            opc_signature_xml::canonicalize_element(node, context, algorithm, &prefixes, maximum)?
-        };
-        return Ok(ReferencePayload {
-            bytes: Cow::Owned(bytes),
-            part: None,
-            relationships: BTreeSet::new(),
-            authenticated_node: if base64 { None } else { Some(node) },
-        });
+        return node_reference_payload(
+            node, context, transforms, opc_signature_xml::C14N, &BTreeSet::new(), maximum,
+        );
     }
     if !uri.starts_with('/') {
         return Err(
@@ -513,6 +594,45 @@ fn reference_payload<'a>(
     })
 }
 
+fn node_reference_payload<'data>(
+    node: &'data Element,
+    context: &CanonicalContext,
+    transforms: &[Element],
+    default_algorithm: &str,
+    default_prefixes: &BTreeSet<String>,
+    maximum: usize,
+) -> Result<ReferencePayload<'data>, String> {
+    // A bare XPointer removes comment nodes before applying its transforms.
+    let (algorithm, prefixes, base64) = match transforms {
+        [] => (default_algorithm, Cow::Borrowed(default_prefixes), false),
+        [transform] if transform.is(XMLDSIG_NAMESPACE, "Transform") => {
+            let algorithm = opc_signature_parts::required_attribute(transform, "Algorithm")?;
+            if algorithm == "http://www.w3.org/2000/09/xmldsig#base64" {
+                if !transform.children.is_empty() {
+                    return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid base64 parameters".into());
+                }
+                (algorithm, Cow::Borrowed(default_prefixes), true)
+            } else {
+                (algorithm, Cow::Owned(inclusive_prefixes(transform)?), false)
+            }
+        }
+        _ => return Err("SIGNATURE_UNSUPPORTED_TRANSFORM: invalid XML node transform sequence".into()),
+    };
+    let bytes = if base64 {
+        let mut text = String::new();
+        text_content(node, &mut text);
+        decode_base64(&text, maximum)?
+    } else {
+        opc_signature_xml::canonicalize_element(
+            node, context, opc_signature_xml::without_comments(algorithm), &prefixes, maximum,
+        )?
+    };
+    Ok(ReferencePayload {
+        bytes: Cow::Owned(bytes), part: None, relationships: BTreeSet::new(),
+        authenticated_node: if base64 { None } else { Some(node) },
+    })
+}
+
 fn same_digest(expected: &[u8], actual: &[u8]) -> bool {
     expected.len() == actual.len()
         && expected
@@ -542,14 +662,13 @@ fn metadata_value(node: &Element, namespace: &str, name: &str) -> Option<String>
         .find_map(|child| metadata_value(child, namespace, name))
 }
 
-fn verify_references<'a>(
-    root: &'a Element,
-    parts: &'a BTreeMap<String, Vec<u8>>,
-    content: &ContentTypes,
-    ids: &BTreeMap<String, (&'a Element, CanonicalContext)>,
+fn verify_references(
+    root: &Element,
+    archive: &ArchiveReferences<'_>,
     report: &mut SignatureReport,
-    maximum: usize,
 ) -> Result<BTreeSet<*const Element>, String> {
+    let parts = archive.parts;
+    let content = archive.content;
     let signed_info = one_child(root, XMLDSIG_NAMESPACE, "SignedInfo")?;
     let mut pending: Vec<(&Element, &str)> = signed_info
         .children
@@ -583,7 +702,12 @@ fn verify_references<'a>(
                 &one_child(reference, XMLDSIG_NAMESPACE, "DigestValue")?.text,
                 128,
             )?;
-            let payload = reference_payload(reference, parts, content, ids, maximum)?;
+            let payload = archive.checked_reference_payload(reference)?;
+            if reference.attribute_ns("", "Type") == Some(opc_signature_xades::PROPERTIES_TYPE)
+                && (scope != "signedInfo" || !payload.authenticated_node.is_some_and(opc_signature_xades::is_signed_properties))
+            {
+                return Err("SIGNATURE_INVALID_XADES_REFERENCE: SignedProperties must be a typed SignedInfo node reference".into());
+            }
             if !same_digest(&expected, &digest.digest(&payload.bytes)) {
                 return Err(format!("SIGNATURE_DIGEST_MISMATCH: {uri}"));
             }
@@ -613,7 +737,10 @@ fn verify_references<'a>(
                     covered.insert(part);
                 }
                 if let Some(node) = payload.authenticated_node {
-                    if opc_signature_xades::is_signed_properties(node) {
+                    if scope == "signedInfo"
+                        && reference.attribute_ns("", "Type") == Some(opc_signature_xades::PROPERTIES_TYPE)
+                        && opc_signature_xades::is_signed_properties(node)
+                    {
                         authenticated_properties.insert(std::ptr::from_ref(node));
                     }
                     let mut manifests = Vec::new();
@@ -768,14 +895,25 @@ fn verification_plan(
     let mut report = blank_report(part);
     report.signature_id = root.attribute_ns("", "Id").unwrap_or("").into();
     report.signature_algorithm = Some(algorithm);
-    let authenticated_properties =
-        verify_references(&root, parts, content, &ids, &mut report, maximum)?;
     let archive = ArchiveReferences {
         parts,
         content,
         ids: &ids,
         maximum,
+        signature_part: part,
+        distributed: None,
     };
+    let distributed = DistributedProperties::read(&root, Some(&archive));
+    let archive = ArchiveReferences { distributed: Some(&distributed), ..archive };
+    let authenticated_properties = verify_references(&root, &archive, &mut report)?;
+    let signed_properties = distributed.signed_properties(&root)?;
+    let authenticated = signed_properties.filter(|node| {
+        authenticated_properties.len() == 1 && authenticated_properties.contains(&std::ptr::from_ref(*node))
+    });
+    if authenticated.is_none() && (signed_properties.is_some() || !authenticated_properties.is_empty()) {
+        report.integrity_valid = false;
+        report.errors.push("SIGNATURE_INVALID_XADES_REFERENCE: no authenticated SignedProperties for this signature".into());
+    }
     let mut evidence = opc_signature_xades::read(
         &root,
         signature_node,
@@ -800,8 +938,7 @@ fn verification_plan(
                 .take(remaining),
         );
     }
-    let mut signer_indexes =
-        opc_signature_xades::signer_indexes(&root, &authenticated_properties, &certificates)?;
+    let mut signer_indexes = opc_signature_xades::signer_indexes(authenticated, &certificates)?;
     if signer_indexes.is_none() {
         if key_info_count == 0 {
             return Err(

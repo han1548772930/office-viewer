@@ -8,7 +8,11 @@ use crate::ExportError;
 use crate::opc::Package;
 use crate::xml;
 
-pub(super) fn write(workbook: &WorkbookInput, package: &mut Package) -> Result<(), ExportError> {
+pub(super) fn write(
+    workbook: &WorkbookInput,
+    native_sheet_ids: &[u32],
+    package: &mut Package,
+) -> Result<(), ExportError> {
     let registry_path = "customXml/officeStudioXmlImports.xml";
     let mut entries = Vec::new();
     let mut total = 0usize;
@@ -43,7 +47,8 @@ pub(super) fn write(workbook: &WorkbookInput, package: &mut Package) -> Result<(
         for import in imports {
             import.validate().map_err(ExportError::invalid)?;
             let id = add_source(package, registry_path, entries.len(), &import.source, &mut total)?;
-            entries.push(json!({"sheetId":index+1,"relationshipId":id,"range":import.range}));
+            let sheet_id = super::revisions::output_sheet_id(native_sheet_ids, index);
+            entries.push(json!({"sheetId":sheet_id,"relationshipId":id,"range":import.range}));
         }
     }
     if let Some(source) = workbook.metadata.as_ref().and_then(|data| data.get("spreadsheetMlSource")) {

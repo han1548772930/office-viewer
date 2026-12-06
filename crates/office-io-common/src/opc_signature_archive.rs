@@ -4,6 +4,7 @@
 //! and its transport. ONLYOFFICE XMLSec signs the original OPC package signature.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use quick_xml::events::Event;
@@ -15,9 +16,10 @@ use crate::opc_signature_parts;
 use crate::opc_signature_parts::ContentTypes;
 use crate::opc_signature_timestamp;
 use crate::opc_signature_timestamp::TIMESTAMP_NONCE_BYTES;
-use crate::opc_signature_xades::{PROPERTIES_TYPE, XADES, XADES_141, XADES_NAMESPACES};
-use crate::opc_signature_xades_references;
-use crate::opc_signature_xml::{C14N, CanonicalContext, SIGNATURE_XML_LIMIT};
+use crate::opc_signature_xades::distributed::{self, DistributedProperties};
+use crate::opc_signature_xades::{self, XADES, XADES_141, XADES_NAMESPACES};
+use crate::opc_signature_xades_references::{self, ArchiveToken};
+use crate::opc_signature_xml::{C14N, SIGNATURE_XML_LIMIT};
 
 use super::{ArchiveReferences, XMLDSIG_NAMESPACE};
 #[path = "opc_signature_archive_evidence.rs"]
@@ -29,9 +31,20 @@ pub use evidence::{ArchiveEvidence, ArchiveEvidenceKind};
 pub struct ArchiveTimestampPreparation {
     imprint: Vec<u8>,
     insertion: usize,
+    includes: String,
+    archive_id: Option<String>,
 }
 
 impl ArchiveTimestampPreparation {
+    /// Return the signature XML with selected evidence placed before the next archive timestamp.
+    pub fn with_evidence(
+        xml: &[u8],
+        values: &[ArchiveEvidence<'_>],
+        maximum: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        evidence::embed(xml, values, maximum)
+    }
+
     /// Prepare an imprint for an OPC signature with authenticated XAdES properties.
     /// Cryptographic signature and TSA trust checks are the caller's responsibility.
     pub fn prepare(
@@ -51,58 +64,91 @@ impl ArchiveTimestampPreparation {
         }
         let root = conditional_format_xml::parse(source)?;
         let target = ArchiveTarget::find(&root)?;
-        let ArchiveTarget { object, properties, unsigned, signatures, path } = target;
-        let namespace = properties.namespace.as_str();
+        let ArchiveTarget { signatures, path, .. } = target;
         let ids = super::id_nodes(&root)?;
-        let mut report = super::blank_report(signature_part);
-        let authenticated =
-            super::verify_references(&root, parts, &content, &ids, &mut report, maximum)?;
-        if !report.integrity_valid || !report.coverage_complete {
-            return Err("SIGNATURE_VERIFICATION_FAILED: archive target failed OPC checks".into());
-        }
-
-        let signed_info = super::one_child(&root, XMLDSIG_NAMESPACE, "SignedInfo")?;
         let signature_value = super::one_child(&root, XMLDSIG_NAMESPACE, "SignatureValue")?;
-        let signed = super::one_child(properties, namespace, "SignedProperties")?;
-        if !authenticated.contains(&std::ptr::from_ref(signed))
-            || !signed_info.children.iter().any(|reference| {
-                reference.is(XMLDSIG_NAMESPACE, "Reference")
-                    && reference.attribute_ns("", "Type") == Some(PROPERTIES_TYPE)
-                    && reference
-                        .attribute_ns("", "URI")
-                        .and_then(|uri| uri.strip_prefix('#'))
-                        .and_then(|id| ids.get(id))
-                        .is_some_and(|(node, _)| std::ptr::eq(*node, signed))
-            })
-        {
-            return Err(
-                "SIGNATURE_ARCHIVE_PREREQUISITE: XAdES signed properties are unauthenticated"
-                    .into(),
-            );
-        }
-        let context = CanonicalContext::default()
-            .descend(&root)?
-            .descend(object)?
-            .descend(properties)?
-            .descend(unsigned)?
-            .descend(signatures)?;
         let archive = ArchiveReferences {
             parts,
             content: &content,
             ids: &ids,
             maximum,
+            signature_part,
+            distributed: None,
         };
+        let distributed = DistributedProperties::read(&root, Some(&archive));
+        let archive = ArchiveReferences { distributed: Some(&distributed), ..archive };
+        let mut report = super::blank_report(signature_part);
+        let authenticated = super::verify_references(&root, &archive, &mut report)?;
+        if !report.integrity_valid || !report.coverage_complete {
+            return Err("SIGNATURE_VERIFICATION_FAILED: archive target failed OPC checks".into());
+        }
+        if authenticated.len() != 1 || !distributed.signed_properties(&root)?.is_some_and(|node| {
+            authenticated.contains(&std::ptr::from_ref(node))
+        }) {
+            return Err("SIGNATURE_ARCHIVE_PREREQUISITE: XAdES signed properties are unauthenticated".into());
+        }
+        let groups = distributed.groups(&root, signature_part)?;
+        if let Some(problem) = distributed.problems.first() {
+            return Err(problem.clone());
+        }
+        let group = groups
+            .iter()
+            .find(|group| std::ptr::eq(group.signatures, signatures))
+            .ok_or(
+                "SIGNATURE_INVALID_XADES_REFERENCE: archive target has no unsigned properties",
+            )?;
+        let previous = opc_signature_xades::read(&root, signature_value, maximum, Some(&archive));
+        if let Some(problem) = previous.validation_timestamp_problems.first() {
+            return Err(problem.clone());
+        }
+        let mut property = Element::new(XADES_141, "ArchiveTimeStamp");
+        let mut includes = String::new();
+        let mut archive_id = None;
+        if groups.iter().any(|group| group.reference_path.is_some()) {
+            archive_id = (1..=ids.len().saturating_add(1))
+                .map(|index| format!("office-archive-timestamp-{index}"))
+                .find(|id| !ids.contains_key(id));
+            for group in &groups {
+                for existing in &group.signatures.children {
+                    if property.children.len() >= 1024 {
+                        return Err(
+                            "SIGNATURE_TIMESTAMP_BUDGET: too many distributed archive targets"
+                                .into(),
+                        );
+                    }
+                    let id = distributed::element_id(existing).ok_or("SIGNATURE_UNSUPPORTED_XADES_REFERENCE: distributed archive renewal needs identifiers on every covered property")?;
+                    let uri = format!("{}#{id}", group.reference_path.unwrap_or(""));
+                    distributed::bare_pointer(&uri)?;
+                    let mut include = Element::new(XADES, "Include");
+                    include.set_attr("URI", &uri);
+                    property.push(include);
+                    let _ = write!(
+                        includes,
+                        "<xades:Include URI=\"{}\"/>",
+                        conditional_format_xml::escape(&uri)
+                    );
+                }
+            }
+        }
         let imprint = opc_signature_xades_references::archive_digest(
             &root,
             signature_value,
-            object,
-            signatures,
-            &context,
-            None,
+            group,
+            &groups,
+            Some(ArchiveToken {
+                property: &property,
+                der: None,
+            }),
             &archive,
-        )?;
+        )?
+        .bytes;
         let insertion = element_offset(source, &path, ElementBoundary::ClosingTag)?;
-        Ok(Self { imprint, insertion })
+        Ok(Self {
+            imprint,
+            insertion,
+            includes,
+            archive_id,
+        })
     }
 
     /// Encode a bounded DER request without sending any Office or PKI bytes.
@@ -135,8 +181,12 @@ impl ArchiveTimestampPreparation {
                 "SIGNATURE_INVALID_OWNER: original archive timestamp XML is missing".into(),
             );
         }
+        let identity = self
+            .archive_id
+            .map_or_else(String::new, |id| format!(r#" Id="{id}""#));
         let prefix = format!(
-            r#"<xa:ArchiveTimeStamp xmlns:xa="{XADES_141}" xmlns:xades="{XADES}" xmlns:ds="{XMLDSIG_NAMESPACE}"><ds:CanonicalizationMethod Algorithm="{C14N}"/><xades:EncapsulatedTimeStamp>"#
+            r#"<xa:ArchiveTimeStamp xmlns:xa="{XADES_141}" xmlns:xades="{XADES}" xmlns:ds="{XMLDSIG_NAMESPACE}"{identity}>{}<ds:CanonicalizationMethod Algorithm="{C14N}"/><xades:EncapsulatedTimeStamp>"#,
+            self.includes,
         );
         let suffix = "</xades:EncapsulatedTimeStamp></xa:ArchiveTimeStamp>";
         let encoded_len = token.len().div_ceil(3).saturating_mul(4);
@@ -169,9 +219,7 @@ impl ArchiveTimestampPreparation {
 }
 
 struct ArchiveTarget<'document> {
-    object: &'document Element,
     properties: &'document Element,
-    unsigned: &'document Element,
     signatures: &'document Element,
     path: [usize; 5],
 }
@@ -222,7 +270,11 @@ impl<'document> ArchiveTarget<'document> {
             child_index(properties, unsigned)?,
             child_index(unsigned, signatures)?,
         ];
-        Ok(Self { object, properties, unsigned, signatures, path })
+        Ok(Self {
+            properties,
+            signatures,
+            path,
+        })
     }
 }
 
@@ -234,9 +286,16 @@ fn child_index(parent: &Element, child: &Element) -> Result<usize, String> {
         .ok_or_else(|| "SIGNATURE_INVALID_XML: archive timestamp container is missing".into())
 }
 
-enum ElementBoundary { ClosingTag, After }
+enum ElementBoundary {
+    ClosingTag,
+    After,
+}
 
-fn element_offset(source: &str, path: &[usize], boundary: ElementBoundary) -> Result<usize, String> {
+fn element_offset(
+    source: &str,
+    path: &[usize],
+    boundary: ElementBoundary,
+) -> Result<usize, String> {
     let mut reader = Reader::from_str(source);
     // Child indices track the parsed tree while the reader retains original byte offsets.
     let mut stack = vec![(0, 0)];
@@ -255,13 +314,23 @@ fn element_offset(source: &str, path: &[usize], boundary: ElementBoundary) -> Re
                 if matches!(event, Event::Start(_)) {
                     stack.push((index, 0));
                 } else if matches!(boundary, ElementBoundary::After)
-                    && stack.iter().skip(1).map(|&(index, _)| index).chain([index]).eq(path.iter().copied())
+                    && stack
+                        .iter()
+                        .skip(1)
+                        .map(|&(index, _)| index)
+                        .chain([index])
+                        .eq(path.iter().copied())
                 {
                     return Ok(reader.buffer_position() as usize);
                 }
             }
             Event::End(_) => {
-                if stack.iter().skip(1).map(|&(index, _)| index).eq(path.iter().copied()) {
+                if stack
+                    .iter()
+                    .skip(1)
+                    .map(|&(index, _)| index)
+                    .eq(path.iter().copied())
+                {
                     return Ok(match boundary {
                         ElementBoundary::ClosingTag => offset,
                         ElementBoundary::After => reader.buffer_position() as usize,

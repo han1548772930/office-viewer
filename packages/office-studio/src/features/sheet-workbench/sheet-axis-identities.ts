@@ -5,6 +5,24 @@ interface AxisIdentityRun { origin: string; first: number; length: number }
 interface SheetAxisIdentityState { version: 1; row?: AxisIdentityRun[]; column?: AxisIdentityRun[] }
 const metadataKey = 'officeAxisIdentity'
 
+/** Project the original indices into the current bounded axis. Inserted and
+ * copied positions have independent identities. */
+export function originalSheetAxisPositions(sheet: SpreadsheetSheet, axis: SheetAxisEdit['axis'], count: number): Map<number, number> {
+  const saved = sheet.metadata?.[metadataKey] as SheetAxisIdentityState | undefined
+  const runs = (saved?.version === 1 ? saved[axis] : undefined) ?? [{ origin: 'original', first: 0, length: count }]
+  const positions = new Map<number, number>()
+  let start = 0
+  for (const run of runs) {
+    const end = Math.min(count, start + run.length)
+    if (run.origin === 'original') {
+      for (let position = start; position < end; position++) positions.set(run.first + position - start, position)
+    }
+    start = end
+    if (start === count) break
+  }
+  return positions
+}
+
 /** Preserve row and column identities even when their cells are empty. One run
  * can represent the whole grid. Moved portions retain their origin offsets. */
 export function transformSheetAxisIdentities(sheet: SpreadsheetSheet, edit: SheetAxisEdit): void {

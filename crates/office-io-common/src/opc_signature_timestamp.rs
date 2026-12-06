@@ -38,6 +38,7 @@ pub struct TimestampMaterial {
     pub signature: Vec<u8>,
     pub algorithm: CertificateSignatureAlgorithm,
     pub certificates: Vec<CertificateInfo>,
+    pub embedded_certificate_count: usize,
     pub signer_index: usize,
     pub revocation_lists: Vec<Vec<u8>>,
     pub ocsp_responses: Vec<Vec<u8>>,
@@ -666,6 +667,7 @@ fn inspect_material(
             certificates.push(opc_signature_certificate::parse_certificate(der)?);
         }
     }
+    let embedded_certificate_count = certificates.len();
     if !supplemental.is_empty() {
         let mut seen = certificates
             .iter()
@@ -763,6 +765,7 @@ fn inspect_material(
         signature: signature.as_bytes().to_vec(),
         algorithm,
         certificates,
+        embedded_certificate_count,
         signer_index,
         revocation_lists,
         ocsp_responses,

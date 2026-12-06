@@ -1,4 +1,4 @@
-import type { DocumentDrawingChartDTO } from '../../../domain/document-charts'
+import type { DocumentChartData, DocumentDrawingChartDTO } from '../../../domain/document-charts'
 import type { ChartConfig } from '../../charts/chart-engine'
 import type { ChartSettingsDraft } from '../../charts/chart-settings-draft'
 import type { ChartSettingsProjection } from '../../charts/chart-settings-data'
@@ -19,6 +19,8 @@ import { assertChartPreparationMemory } from '../../charts/chart-compute-lifecyc
 import { estimateChartDataMemory, estimateChartDecodedMemory } from '../../charts/chart-compute-memory'
 import { estimateChartTaskMemory } from '../../../compute/chart-tasks'
 import type { ChartComputedStatistics } from '../../charts/chart-derived'
+import { FormulaRecalculationService } from '../../formula/formula-recalculation-service'
+import { createDocumentChartGridWorkbook, readDocumentChartGridWorkbook } from './document-chart-grid'
 
 /** Only an ephemeral settings range expresses the embedded matrix dimensions.
  * It is never a worksheet or a persisted chart source. */
@@ -31,13 +33,30 @@ export function documentChartSettingsDraft(chart: DocumentDrawingChartDTO): Char
 }
 export function documentChartWithSettings(chart: DocumentDrawingChartDTO, draft: ChartSettingsDraft): DocumentDrawingChartDTO {
   const { type, title, subtitle, theme, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis } = draft.config
-  return { ...chart, type, title, subtitle, theme, palette: palette ? [...palette] : undefined, options: options ? cloneChartOptions(options) : undefined,
+  const presentation = cloneModel({ type, title, subtitle, theme, palette: palette ? [...palette] : undefined, options: options ? cloneChartOptions(options) : undefined,
     legend: { visible: true, position: 'bottom', ...legend }, categoryField: categoryField ?? 0, valueFields: [...valueFields ?? []],
     seriesToCategory: seriesToCategory ? cloneModel(seriesToCategory) : undefined,
-    xAxis: { scaleType: 'linear', ...xAxis }, yAxis: { scaleType: 'linear', ...yAxis } }
+    xAxis: { scaleType: 'linear', ...xAxis }, yAxis: { scaleType: 'linear', ...yAxis } })
+  const { title: _title, subtitle: _subtitle, theme: _theme, palette: _palette, options: _options, seriesToCategory: _series, ...base } = chart
+  return { ...base, ...presentation }
 }
 export function documentChartSettingsPreview(chart: DocumentDrawingChartDTO): ChartSettingsProjection {
   return { source: chart.data, needsPreparation: true }
+}
+
+export async function recalculateDocumentChartData(chart: DocumentDrawingChartDTO, environment: {
+  userId: string; region: string; signal: AbortSignal; computeFactory?: (options?: ComputeClientOptions) => OfficeComputeClient
+}): Promise<DocumentChartData> {
+  if (!Object.values(chart.data.cells ?? {}).some(cell => cell.formula)) return chart.data
+  const unitId = 'document-chart-formulas-' + crypto.randomUUID()
+  const workbook = createDocumentChartGridWorkbook(chart.data, unitId)
+  const formulas = new FormulaRecalculationService({ maxPendingTasks: 1 }, environment.computeFactory)
+  try {
+    const result = await formulas.recalculate(workbook, { documentId: unitId, modelRevision: 0, userId: environment.userId,
+      numberFormatLocale: environment.region, signal: environment.signal, initialCalculation: 'forced' })
+    environment.signal.throwIfAborted()
+    return readDocumentChartGridWorkbook(chart, result.workbook, workbook.activeSheetId, environment.region).data
+  } finally { formulas.dispose() }
 }
 
 /** A settings panel supplies the complete next configuration. Missing optional

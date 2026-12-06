@@ -1,4 +1,4 @@
-import type { ShapeRenderInput, SheetShapeArrow, SheetShapeData, SheetShapeFill, SheetShapeStroke } from '../../domain/sheet-shapes.ts'
+import { sheetShapePathStroke, type ShapeRenderInput, type SheetShapeArrow, type SheetShapeData, type SheetShapeFill, type SheetShapeStroke } from '../../domain/sheet-shapes.ts'
 import type { SheetImageResource } from '../../domain/sheet-images.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../../rendering/spreadsheet/layout.ts'
@@ -159,7 +159,8 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
     bounds = scenePoints.reduce((rect, point) => ({ left: Math.min(rect.left, point.x), top: Math.min(rect.top, point.y), right: Math.max(rect.right, point.x), bottom: Math.max(rect.bottom, point.y) }), { left: 0, top: 0, right: width, bottom: height }),
     effectRotation = options.effectRotation ?? Math.atan2(matrix.b, matrix.a) * 180 / Math.PI,
     paintedBounds = sheetShapeSurfaceEffectBounds(bounds, width, height, data.effects, effectRotation),
-    pad = Math.ceil(stroke.width * 6) + 1,
+    maxStrokeWidth = data.stroke?.width ?? data.pathStrokes?.reduce((max, pathStroke) => Math.max(max, pathStroke.width), stroke.width) ?? stroke.width,
+    pad = Math.ceil(maxStrokeWidth * 6) + 1,
     originX = paintedBounds.left - pad, originY = paintedBounds.top - pad, extentWidth = paintedBounds.right - paintedBounds.left + pad * 2, extentHeight = paintedBounds.bottom - paintedBounds.top + pad * 2,
     dpr = options.dpr ?? 2, pixelWidth = Math.ceil(extentWidth * dpr), pixelHeight = Math.ceil(extentHeight * dpr),
     // Native Path2D heap is opaque. Reserve an explicit conservative estimate
@@ -172,7 +173,7 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
   const bitmapEffects: HTMLCanvasElement[] = [], preparedPictures = new Map(options.preparedPictures)
   let complete = false
   try {
-    const fills = [data.fill, data.stroke?.fill, data.text?.fill, ...data.text?.runs?.map(run => run.fill) ?? [], ...options.paintFills ?? [],
+    const fills = [data.fill, data.stroke?.fill, ...data.pathStrokes?.map(pathStroke => pathStroke.fill) ?? [], data.text?.fill, ...data.text?.runs?.map(run => run.fill) ?? [], ...options.paintFills ?? [],
       ...drawingMLEffectFills(data.effects?.graph), ...data.effects?.list?.flatMap(effect => drawingMLEffectFills(effect)) ?? [],
       ...drawingMLEffectFills(data.text?.effects?.graph)]
     for (const fill of fills) if (fill?.picture?.effects) {
@@ -194,7 +195,9 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
     const context = canvas.getContext('2d'); if (!context) throw new SheetShapeError('SHEET_SHAPE_CANVAS', '无法绘制形状。')
     context.setTransform(pixelWidth / extentWidth, 0, 0, pixelHeight / extentHeight, 0, 0); context.translate(-originX, -originY)
     context.transform(scene.matrix.a, scene.matrix.b, scene.matrix.c, scene.matrix.d, scene.matrix.e, scene.matrix.f)
-    const paths = geometry ? geometry.paths.map(path => ({ ...path, path: sheetShapeCanvasPath(path.commands) })) : []
+    const paths = geometry ? geometry.paths.map((path, index) => ({
+      ...path, path: sheetShapeCanvasPath(path.commands), paintStroke: sheetShapePathStroke(data, index) ?? stroke,
+    })) : []
     const graph = data.effects?.graph ?? (data.effects?.list?.length ? drawingMLEffectGraphForList(data.effects.list) : undefined)
     for (const name of graph ? drawingMLEffectSources(graph) : []) {
       if ((Object.keys(effectSources).length + 2) * bytes + bitmapEffects.reduce((sum, item) => sum + item.width * item.height * 4, 0) > (options.maxWorkingBytes ?? 64 * 1024 * 1024)) throw new SheetShapeError('SHEET_SHAPE_LIMIT', '效果来源超过聚合画布预算。')
@@ -205,13 +208,13 @@ export function* renderSheetShapeRasterSteps(raw: ShapeRenderInput, options: She
       if (name === 'children') continue
       for (const path of paths) {
         if (name !== 'line' && path.fill !== 'none' && fill.kind !== 'none') { target.fillStyle = sheetShapeFillStyle(target, fill, width, height, options, path.fill); target.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
-        if (name !== 'fill' && path.stroke && stroke.fill.kind !== 'none' && stroke.width > 0) { configureSheetShapeStroke(target, stroke, width, height, options); target.stroke(path.path) }
+        if (name !== 'fill' && path.stroke && path.paintStroke.fill.kind !== 'none' && path.paintStroke.width > 0) { configureSheetShapeStroke(target, path.paintStroke, width, height, options); target.stroke(path.path) }
       }
     }
     for (const path of paths) {
       context.save()
       if (path.fill !== 'none' && fill.kind !== 'none') { context.fillStyle = sheetShapeFillStyle(context, fill, width, height, options, path.fill); context.fill(path.path, path.fill === 'evenodd' ? 'evenodd' : 'nonzero') }
-      if (path.stroke && stroke.fill.kind !== 'none' && stroke.width > 0) { configureSheetShapeStroke(context, stroke, width, height, options); context.stroke(path.path) }
+      if (path.stroke && path.paintStroke.fill.kind !== 'none' && path.paintStroke.width > 0) { configureSheetShapeStroke(context, path.paintStroke, width, height, options); context.stroke(path.path) }
       context.restore()
     }
     const ends = geometry && endpoints(geometry)

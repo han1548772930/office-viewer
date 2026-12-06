@@ -56,6 +56,14 @@ export function resolveDocumentTableCommandTarget(model: DocumentModel, selectio
 
 export interface DocumentTableActionState { available: boolean; reason?: string }
 
+const tableFormatCommands = new Set<DocumentTableCommand['id']>([
+  'doc.command.table-set-style', 'doc.command.table-set-align', 'doc.command.table-resize-row',
+  'doc.command.table-resize-column', 'doc.command.table-distribute-rows', 'doc.command.table-distribute-columns',
+  'doc.command.table-set-background', 'doc.command.table-set-border', 'doc.command.table-set-border-color',
+  'doc.command.table-set-border-width', 'doc.command.table-set-border-style', 'doc.command.table-set-vertical-align',
+  'doc.command.table-set-cell-margin',
+])
+
 /** UI and API use the same grid and scope rules; execution also checks the complete detached result. */
 export function documentTableCommandState(model: DocumentModel, selection: DocumentSelection, command: DocumentTableCommand, permissionContext?: DocumentPermissionContext): DocumentTableActionState {
   try {
@@ -81,7 +89,7 @@ export function executeDocumentTableCommand(model: DocumentModel, selection: Doc
         (inserting ? rows : previous).filter(row => !retained.has(row.id)).map(row => row.id))
     }
   }
-  if (plan.changed && command.id === 'doc.command.table-set-style') noteDocumentRevisionTableFormat(model, target.blockId)
+  if (plan.changed && tableFormatCommands.has(command.id) && documentNeedsRevisionBoundaryJournal(model)) noteDocumentRevisionTableFormat(model, target.blockId)
   if (plan.changed) Object.assign(model, plan.model)
   return plan.selection
 }

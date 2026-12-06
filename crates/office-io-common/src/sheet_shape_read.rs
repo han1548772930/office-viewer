@@ -4,8 +4,41 @@ use super::*;
 #[path="sheet_shape_native_merge.rs"]mod native_merge;
 pub fn drawing(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),DRAWING_NS|"http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing")}
 pub fn drawing_identity(node: &Element) -> bool {
-    drawing(node, "cNvPr") || node.is("http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing", "cNvPr")
+    drawing(node, "cNvPr") || main(node, "cNvPr")
+        || node.is("http://schemas.microsoft.com/office/word/2010/wordml", "cNvPr")
+        || node.is("http://schemas.microsoft.com/office/word/2010/wordprocessingInk", "cNvPr")
+        || node.is("http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing", "cNvPr")
         || node.is("http://schemas.microsoft.com/office/drawing/2010/main", "cNvPr")
+}
+
+/// MS-ODRAWXML defines direct ink members for Word and compatibility
+/// branches with an ink choice and optional DrawingML fallback for Excel.
+pub fn ink_content_part(node: &Element) -> bool {
+    node.name == "contentPart"
+        && (drawing(node, "contentPart") || matches!(node.namespace.as_str(),
+            "http://schemas.microsoft.com/office/word/2010/wordml"
+            | "http://schemas.microsoft.com/office/word/2010/wordprocessingInk"
+            | "http://schemas.microsoft.com/office/drawing/2010/main"
+            | "http://schemas.microsoft.com/office/excel/2010/spreadsheetDrawing"))
+}
+
+pub fn grouped_ink_part(node: &Element) -> Option<&Element> {
+    const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    if ink_content_part(node) {
+        return Some(node);
+    }
+    if node.is(MC, "AlternateContent") {
+        return node.children.iter().filter(|child| child.is(MC, "Choice")).find_map(|choice| {
+            let [part] = choice.children.as_slice() else { return None };
+            ink_content_part(part).then_some(part)
+        });
+    }
+    None
+}
+
+pub fn ink_identity(part: &Element) -> Option<&Element> {
+    part.children.iter().filter(|node| node.name == "nvContentPartPr")
+        .flat_map(|node| node.children.iter()).find(|node| drawing_identity(node))
 }
 pub fn main(node: &Element,name: &str)->bool{node.name==name && matches!(node.namespace.as_str(),MAIN_NS|"http://purl.oclc.org/ooxml/drawingml/main")}
 pub fn child<'a>(node: &'a Element,name: &str)->Option<&'a Element>{node.children.iter().find(|n|main(n,name)||drawing(n,name))}
@@ -103,7 +136,31 @@ pub struct NativeAnchor {
     #[serde(default,skip_serializing_if="Option::is_none")]pub package:Option<crate::document_drawing_package::Package>,
 }
 pub fn anchor_ids(anchor:&Element)->Result<Vec<u32>,String>{
-    fn collect(node:&Element,ids:&mut Vec<u32>)->Result<(),String>{if drawing_identity(node){let id=node.attribute_ns("","id").and_then(|s|s.parse::<u32>().ok()).filter(|v|*v>0).ok_or_else(||invalid("invalid retained drawing ID"))?;if ids.contains(&id){return Err(invalid("duplicate retained drawing ID"));}ids.push(id);}for child in &node.children{collect(child,ids)?;}Ok(())}
+    fn collect(node: &Element, ids: &mut Vec<u32>) -> Result<(), String> {
+        if drawing_identity(node) {
+            let id = node.attribute_ns("", "id").and_then(|s| s.parse::<u32>().ok())
+                .filter(|v| *v > 0).ok_or_else(|| invalid("invalid retained drawing ID"))?;
+            if ids.contains(&id) { return Err(invalid("duplicate retained drawing ID")); }
+            ids.push(id);
+        }
+        if !ink_content_part(node) && grouped_ink_part(node).is_some() {
+            let mut alternatives = Vec::new();
+            for alternative in &node.children {
+                let mut branch_ids = Vec::new();
+                collect(alternative, &mut branch_ids)?;
+                for id in branch_ids {
+                    if !alternatives.contains(&id) { alternatives.push(id); }
+                }
+            }
+            if alternatives.iter().any(|id| ids.contains(id)) {
+                return Err(invalid("duplicate retained drawing ID"));
+            }
+            ids.extend(alternatives);
+        } else {
+            for child in &node.children { collect(child, ids)?; }
+        }
+        Ok(())
+    }
     let mut ids=Vec::new();collect(anchor,&mut ids)?;if ids.len()>MAX_SHAPES{return Err(limit("too many retained drawing identities"));}Ok(ids)
 }
 pub fn remap_anchor_ids(anchor:&mut Element,declared:&BTreeMap<u32,u32>,linked:&BTreeMap<String,String>,ids:&BTreeMap<String,u32>)->Result<(),String>{

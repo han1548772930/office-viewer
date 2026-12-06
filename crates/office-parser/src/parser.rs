@@ -1451,6 +1451,11 @@ fn parse_workbook(
         } else {
             None
         },
+        native_workbook_revisions: if format == "xlsx" {
+            crate::workbook_revisions::read(bytes).map_err(ParseFailure::office_file)?
+        } else {
+            None
+        },
         external_links: if format == "xlsx" {
             crate::sheet_external_links::read(bytes).map_err(ParseFailure::office_file)?
         } else {

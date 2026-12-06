@@ -8,7 +8,7 @@ import { sheetShapeCanvasPath } from '../../features/sheet-shapes/sheet-shape-ge
 import { drawingAffinePoint, invertDrawingAffine } from '../../domain/drawing-affine.ts'
 import { decodeSheetImageSource, prepareSheetImageResources } from '../../features/sheet-images/sheet-image-io.ts'
 import { sheetShapePictureResources } from '../../features/sheet-shapes/sheet-shape-media.ts'
-import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
+import { sheetShapePathStroke, type ShapeRenderInput } from '../../domain/sheet-shapes.ts'
 import { readOfficeOleOccurrence, type OfficeOleFile } from '../../domain/office-ole-attachment'
 import { officeOleCanvasCommands } from '../../features/attachments/office-ole-canvas'
 
@@ -120,7 +120,9 @@ export function useSheetShapeCanvas(context: ShapeCanvasContext) {
     for (const [index, path] of raster.geometry.paths.entries()) {
       const outline = raster.hitPaths?.[index] ?? sheetShapeCanvasPath(path.commands)
       if (path.fill !== 'none' && data?.fill?.kind !== 'none' && target.isPointInPath(outline, point.x, point.y, path.fill === 'evenodd' ? 'evenodd' : 'nonzero')) return true
-      target.lineWidth = Math.max(8, data?.stroke?.width ?? 1)
+      const stroke = sheetShapePathStroke(data, index)
+      target.lineWidth = Math.max(8, stroke?.width ?? 1)
+      target.lineCap = stroke?.cap === 'round' || stroke?.cap === 'square' ? stroke.cap : 'butt'
       if (path.stroke && target.isPointInStroke(outline, point.x, point.y)) return true
     }
     const rect = raster.geometry.textRect

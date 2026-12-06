@@ -90,6 +90,7 @@ pub mod table_view;
 pub mod workbook_calculation;
 pub mod workbook_native_protection;
 pub mod workbook_views;
+pub mod workbook_revisions;
 pub mod xml_json;
 mod xml_namespaces;
 

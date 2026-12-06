@@ -1,0 +1,66 @@
+<script setup lang="ts">
+import { Alert, Button, Empty, Flex, Modal, Pagination, theme } from 'antdv-next'
+import { ArrowRight, Check, LocateFixed, Undo2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import type { WorkbookRevisionAction, WorkbookRevisionCell, WorkbookRevisionRow } from '../../features/sheet-protection/workbook-revision-review'
+
+const props = defineProps<{ open: boolean; rows: readonly WorkbookRevisionRow[]; error?: string }>()
+const emit = defineEmits<{
+  'update:open': [value: boolean]; closed: []
+  locate: [row: WorkbookRevisionRow]; review: [row: WorkbookRevisionRow, action: WorkbookRevisionAction]
+}>()
+const { token } = theme.useToken()
+const pageSize = 24
+const page = ref(1)
+const visibleRows = computed(() => props.rows.slice((page.value - 1) * pageSize, page.value * pageSize))
+watch(() => props.open, open => { if (open) page.value = 1 })
+watch(() => props.rows.length, length => { page.value = Math.min(page.value, Math.ceil(length / pageSize) || 1) })
+const descriptions: Readonly<Record<string, string>> = {
+  rcc: '单元格', rrc: '行列变更', rm: '移动单元格', rcv: '视图', rsnm: '工作表更名', ris: '插入工作表',
+  rfmt: '格式', raf: '自动格式', rdn: '定义名称', rcmt: '批注', rqt: '查询字段',
+}
+function cellText(cell?: WorkbookRevisionCell): string {
+  return cell?.formula ?? (cell && cell.value !== null ? String(cell.value) : '空白')
+}
+</script>
+
+<template>
+  <Modal :open="open" title="工作簿修订" width="min(620px, 95vw)" :footer="null" destroy-on-hidden
+    :after-close="() => emit('closed')" @cancel="emit('update:open', false)">
+    <Alert v-if="error" type="error" :message="error" show-icon />
+    <Empty v-if="!rows.length" description="没有可查看的修订" />
+    <ul v-else class="revision-list" :style="{ '--office-revision-border': token.colorBorderSecondary, '--office-revision-secondary': token.colorTextSecondary }">
+      <li v-for="row in visibleRows" :key="`${row.logId}:${row.revisionId}`" class="revision-row">
+        <Flex align="baseline" wrap="wrap" gap="small">
+          <strong>{{ row.sheetName ?? descriptions[row.kind] ?? row.kind }} {{ row.address }}</strong>
+          <span class="revision-details">{{ [row.author, row.dateTime].filter(Boolean).join(' · ') }}</span>
+        </Flex>
+        <Flex v-if="row.before || row.after" class="revision-values" align="center" gap="small">
+          <span>{{ cellText(row.before) }}</span><ArrowRight :size="14" aria-hidden="true" /><span>{{ cellText(row.after) }}</span>
+        </Flex>
+        <Flex wrap="wrap" gap="small" align="center">
+          <Button v-if="row.canLocate" size="small" @click="emit('locate', row)">
+            <template #icon><LocateFixed :size="14" /></template>定位
+          </Button>
+          <span v-if="row.reviewed" class="revision-details">{{ row.reviewed === 'accept' ? '已审阅' : '已拒绝' }}</span>
+          <Button v-if="row.canAccept" size="small" @click="emit('review', row, 'accept')">
+            <template #icon><Check :size="14" /></template>接受
+          </Button>
+          <Button v-if="row.canReject" size="small" @click="emit('review', row, 'reject')">
+            <template #icon><Undo2 :size="14" /></template>拒绝
+          </Button>
+        </Flex>
+      </li>
+    </ul>
+    <Pagination v-if="rows.length > pageSize" v-model:current="page" :total="rows.length" :page-size="pageSize"
+      :show-size-changer="false" size="small" />
+  </Modal>
+</template>
+
+<style scoped>
+.revision-list { list-style: none; margin: 0; padding: 0; max-block-size: 60vh; overflow: auto; }
+.revision-row { display: grid; gap: 6px; padding: 9px 0; border-block-end: 1px solid var(--office-revision-border); }
+.revision-row strong, .revision-values span { min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.revision-details { color: var(--office-revision-secondary); overflow-wrap: anywhere; }
+.revision-values svg { flex-shrink: 0; }
+</style>

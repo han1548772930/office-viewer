@@ -105,5 +105,10 @@ export interface SheetSmartArtData {
 }
 export interface SheetShapeData {
   version: 1; fill?: SheetShapeFill; stroke?: SheetShapeStroke; text?: SheetShapeText; effects?: SheetShapeEffects; connector?: SheetShapeConnector
+  pathStrokes?: SheetShapeStroke[]
   formulaBinding?: SheetShapeFormulaBinding; smartArt?: SheetSmartArtData; sketch?: 'none' | 'curved' | 'freehand' | 'handDrawn'; quickStyleId?: string; isTextBox?: boolean
+}
+
+export function sheetShapePathStroke(data: SheetShapeData | undefined, pathIndex: number): SheetShapeStroke | undefined {
+  return data?.stroke ?? data?.pathStrokes?.[pathIndex]
 }

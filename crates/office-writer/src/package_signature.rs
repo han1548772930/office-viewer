@@ -11,7 +11,7 @@ use office_io_common::conditional_format_xml;
 use office_io_common::conditional_format_xml::Element;
 use office_io_common::opc_signature;
 use office_io_common::opc_signature::{
-    ArchiveTimestampPreparation, SignatureVerificationPlan, TimestampKind,
+    ArchiveEvidence, ArchiveTimestampPreparation, SignatureVerificationPlan, TimestampKind,
 };
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_parts;
@@ -130,9 +130,35 @@ impl SignaturePackage {
 
     /// Retain the original parts and a single archive insertion point across the TSA request.
     pub fn prepare_archive(self, part: String) -> Result<PreparedPackageArchiveTimestamp, String> {
+        self.prepare_archive_with_evidence(part, &[], 0)
+    }
+
+    /// Retain a copy of the package with the selected public validation values.
+    pub fn prepare_archive_with_evidence(
+        mut self,
+        part: String,
+        values: &[ArchiveEvidence<'_>],
+        evidence_bytes: usize,
+    ) -> Result<PreparedPackageArchiveTimestamp, String> {
+        if !values.is_empty() {
+            let maximum = self
+                .maximum_working
+                .saturating_sub(self.retained_bytes())
+                .saturating_sub(evidence_bytes);
+            let part_xml = self
+                .parts
+                .get_mut(&part)
+                .ok_or("SIGNATURE_INVALID_PACKAGE: archive signature part is missing")?;
+            if let Some(updated) =
+                ArchiveTimestampPreparation::with_evidence(part_xml, values, maximum)?
+            {
+                *part_xml = updated;
+            }
+        }
         let maximum = self
             .maximum_working
             .saturating_sub(self.retained_bytes())
+            .saturating_sub(evidence_bytes)
             .min(office_io_common::opc_signature_xml::SIGNATURE_XML_LIMIT);
         let archive = ArchiveTimestampPreparation::prepare(&self.parts, &part, maximum)?;
         Ok(PreparedPackageArchiveTimestamp {

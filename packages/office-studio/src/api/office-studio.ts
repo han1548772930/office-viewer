@@ -13,6 +13,7 @@ import { registerSheetNativeProtectionCommands } from './sheet-native-protection
 import { registerNativeEditableRangeCommands } from './native-editable-range-commands.ts'
 import { NativeEditableRangeSessions, type NativeEditableRangeAccess } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerWorkbookNativeProtectionCommands, WORKBOOK_WINDOW_COMMANDS, workbookWindowsCommandInput } from './workbook-native-protection-commands.ts'
+import { registerWorkbookRevisionCommands } from './workbook-revision-commands.ts'
 import { registerSheetLegacyQueryCommands, type SheetLegacyQueryProvider } from './sheet-legacy-query-commands.ts'
 import { registerWorkbookExternalLinkCommands, workbookExternalLinkTaskRunning, type WorkbookExternalLinkSourceResolver } from './sheet-external-link-commands.ts'
 import { registerWorkbookExternalLinkRefresh } from './sheet-external-link-refresh.ts'
@@ -3883,6 +3884,7 @@ export class OfficeStudio {
     registerSheetCellThreadCommands(this)
     this.stopModelSync.push(registerSheetNativeProtectionCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerWorkbookNativeProtectionCommands(this, this.computeClient).dispose)
+    this.stopModelSync.push(registerWorkbookRevisionCommands(this).dispose)
     this.stopModelSync.push(registerNativeEditableRangeCommands(this, this.computeClient, this.nativeEditableRangeSessions).dispose)
     this.stopModelSync.push(registerSheetTextToColumnsCommands(this, this.computeClient).dispose)
     this.stopModelSync.push(registerSheetTextImportCommands(this, this.computeClient).dispose)

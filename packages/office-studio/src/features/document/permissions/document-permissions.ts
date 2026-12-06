@@ -296,9 +296,10 @@ export function permissionTargetsForChangedTableRowRevisions(before: DocumentMod
 }
 
 export function permissionTargetsForTableFormatRevision(model: DocumentModel, change: DocumentTableFormatRevision): DocumentPermissionTarget[] {
-  const owner = documentTableFormatRevisionOwner(model, change.tableId)
+  const owner = documentTableFormatRevisionOwner(model, change)
   if (!owner) throw new RangeError('表格属性修订的宿主已失效。')
-  const targets = [change.tableId, ...textTargets({ blocks: [owner.block] }).map(point => point.cellBlockId ?? point.blockId)]
+  const cells = documentTableCellsInRange(owner.grid, owner.range)
+  const targets = [change.tableId, ...cells.flatMap(entry => documentTableDescendantIds(documentTableCellBlocks(entry.cell)))]
   return targets.flatMap(id => permissionTargetsForBlock(model, id))
 }
 

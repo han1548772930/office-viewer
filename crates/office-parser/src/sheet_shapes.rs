@@ -219,7 +219,14 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
             if let Some(group)=anchor.children.iter().find(|node|contract::native::drawing(node,"grpSp")){
                 if fresh{restored_caches.insert(id);}
                 else if contract::native_groups::supported(group){
-                    let embedded=crate::sheet_smart_art::read_embedded(&mut archive,&path,anchor,&sheet_id,part.office_sheet_id,saved.as_ref(),theme.clone())?;
+                    let mut embedded=crate::sheet_smart_art::read_embedded(&mut archive,&path,anchor,&sheet_id,part.office_sheet_id,saved.as_ref(),theme.clone())?;
+                    match crate::office_ink::read_group_members(group, &ids, |member| dependencies(&mut archive, &path, member, &types)) {
+                        Ok(ink) => embedded.extend(ink),
+                        Err(error) => {
+                            warnings.push(format!("SHEET_NATIVE_GROUP_INK: {}: {error}", part.name));
+                            continue;
+                        }
+                    }
                     let mut decoded=contract::native_groups::read_with_embedded_shapes(anchor,&sheet_id,resources,&ids,&format!("office-sheet-{}",part.office_sheet_id),&embedded)?;
                     for group in &mut decoded.groups{
                         let Some(native)=group.get_mut("metadata").and_then(|metadata|metadata.get_mut("officeSheetGroupSource"))else{continue;};let mut container=Element::prefixed(contract::DRAWING_NS,"xdr","groupSource");

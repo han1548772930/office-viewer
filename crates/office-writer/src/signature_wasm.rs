@@ -6,7 +6,9 @@
 
 use std::collections::BTreeSet;
 
-use office_io_common::opc_signature::{SignatureReport, TimestampKind};
+use office_io_common::opc_signature::{
+    ArchiveEvidence, ArchiveEvidenceKind, SignatureReport, TimestampKind,
+};
 use office_io_common::opc_signature_certificate;
 use office_io_common::opc_signature_certificate::{CertificateInfo, CertificateMetadata};
 use office_io_common::opc_signature_signing::SignatureCreationOptions;
@@ -14,8 +16,8 @@ use office_io_common::opc_signature_timestamp::{TIMESTAMP_NONCE_BYTES, TIMESTAMP
 use office_wasm_bridge;
 use office_wasm_bridge::{BoundaryCopyStats, RetainedBuffer, TaskControl, TaskKind};
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::package_signature;
 use crate::package_signature::{
@@ -82,6 +84,9 @@ struct EmbeddedTimestamp {
     token: ByteSpan,
     signed_xml: ByteSpan,
     kind: TimestampKind,
+    property_index: usize,
+    detached: bool,
+    preceding_validation_indexes: Vec<usize>,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -294,14 +299,21 @@ pub async fn inspect_package_signatures(
                 token: material.append(&timestamp.token, maximum)?,
                 signed_xml: material.append(&timestamp.signed_xml, maximum)?,
                 kind: timestamp.kind,
+                property_index: timestamp.property_index,
+                detached: timestamp.detached,
+                preceding_validation_indexes: Vec::new(),
             });
         }
         let mut validation_timestamps = Vec::with_capacity(plan.validation_timestamps.len());
-        for timestamp in &plan.validation_timestamps {
+        for (index, timestamp) in plan.validation_timestamps.iter().enumerate() {
             validation_timestamps.push(EmbeddedTimestamp {
                 token: material.append(&timestamp.token, maximum)?,
                 signed_xml: material.append(&timestamp.signed_xml, maximum)?,
                 kind: timestamp.kind,
+                property_index: timestamp.property_index,
+                detached: timestamp.detached,
+                preceding_validation_indexes: timestamp
+                    .preceding_validation_indexes(&plan.validation_timestamps[..index]),
             });
         }
         let values = plan.timestamp_validation_values;
@@ -693,6 +705,15 @@ impl PackageArchiveTimestampPreparation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ArchiveOptions {
     part_name: String,
+    #[serde(default)]
+    evidence: Vec<ArchiveEvidenceDescriptor>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveEvidenceDescriptor {
+    kind: ArchiveEvidenceKind,
+    timestamp_index: Option<usize>,
 }
 
 #[wasm_bindgen]
@@ -701,6 +722,7 @@ pub async fn prepare_package_archive_timestamp(
     nonce: js_sys::Uint8Array,
     control: JsValue,
     options: JsValue,
+    sources: Option<js_sys::Array>,
 ) -> Result<PackageArchiveTimestampPreparation, JsValue> {
     let context: TaskControl = office_wasm_bridge::from_control(control)?;
     let options: ArchiveOptions = office_wasm_bridge::from_control(options)?;
@@ -708,9 +730,38 @@ pub async fn prepare_package_archive_timestamp(
         control_dto_conversions: 2,
         ..Default::default()
     };
+    let sources = sources.unwrap_or_default();
+    if sources.length() as usize != options.evidence.len() || sources.length() > 512 {
+        return Err(failure(
+            "SIGNATURE_INVALID_INPUT: archive evidence descriptors and buffers do not match",
+        ));
+    }
+    let mut inputs = Vec::with_capacity(options.evidence.len());
+    let mut evidence_bytes = 0_usize;
+    for (index, value) in sources.iter().enumerate() {
+        let source: js_sys::Uint8Array = value
+            .dyn_into()
+            .map_err(|_| failure("SIGNATURE_INVALID_INPUT: invalid archive evidence buffer"))?;
+        if source.length() == 0
+            || source.length() as usize > options.evidence[index].kind.input_limit()
+        {
+            return Err(failure(
+                "SIGNATURE_TIMESTAMP_BUDGET: archive evidence buffer size",
+            ));
+        }
+        evidence_bytes = evidence_bytes.saturating_add(source.length() as usize);
+        inputs.push(source);
+    }
+    let total_input = (input.length() as usize)
+        .saturating_add(nonce.length() as usize)
+        .saturating_add(evidence_bytes);
     context
         .budget
-        .check_input((input.length() as usize).saturating_add(nonce.length() as usize))
+        .check_input(total_input)
+        .map_err(office_wasm_bridge::error_to_js)?;
+    context
+        .budget
+        .check_working(total_input.saturating_mul(2))
         .map_err(office_wasm_bridge::error_to_js)?;
     let nonce =
         office_wasm_bridge::copy_bytes_in(&nonce, TIMESTAMP_NONCE_BYTES as u32, &mut transfer)?;
@@ -725,8 +776,28 @@ pub async fn prepare_package_archive_timestamp(
         context.budget.max_output_bytes as usize,
     )
     .map_err(|error| failure(&error))?;
+    context
+        .budget
+        .check_working(
+            package
+                .retained_bytes()
+                .saturating_add(evidence_bytes.saturating_mul(2)),
+        )
+        .map_err(office_wasm_bridge::error_to_js)?;
+    let raw = inputs
+        .iter()
+        .zip(&options.evidence)
+        .map(|(input, entry)| {
+            office_wasm_bridge::copy_bytes_in(input, entry.kind.input_limit() as u32, &mut transfer)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let evidence = raw
+        .iter()
+        .zip(&options.evidence)
+        .map(|(bytes, entry)| ArchiveEvidence::new(entry.timestamp_index, entry.kind, bytes))
+        .collect::<Vec<_>>();
     let prepared = package
-        .prepare_archive(options.part_name)
+        .prepare_archive_with_evidence(options.part_name, &evidence, evidence_bytes)
         .map_err(|error| failure(&error))?;
     let request = prepared.request(&nonce).map_err(|error| failure(&error))?;
     Ok(PackageArchiveTimestampPreparation {

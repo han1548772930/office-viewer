@@ -276,6 +276,13 @@ pub(super) fn write_resources(workbook: &mut WorkbookInput,package: &mut Package
     } Ok(())
 }
 impl PreparedPrint {
+    pub(super) fn bind_sheet_ids(&mut self, ids: &[u32]) -> Result<(), ExportError> {
+        for entry in &mut self.projections {
+            super::revisions::bind_projection_id(ids, &mut entry.office_sheet_id)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn finish(self, package: &mut Package) -> Result<(), ExportError> {
         let source = contract::PrintSource { version:1, author:self.author, projections:self.projections, retained_authors:self.retained_authors };
         package.add_xml(contract::PART_NAME,"application/xml",source.to_xml().map_err(ExportError::invalid)?)?;

@@ -27,7 +27,7 @@ import { applyDocumentBlockHostModel, documentModelForStoredBlockHost } from './
 import { applyDocumentParagraphFormat, type DocumentParagraphFormatRevision } from '../model/document-paragraph-format-revisions'
 import { assertDocumentTableRowReviewAllowed, documentTableRowReviewLocation,
   markDocumentTableRowRevisions, rejectDocumentTableRowRevisions } from './document-review-table-rows'
-import { documentTableFormatReviewLocation, restoreDocumentTableFormats } from './document-review-table-formats'
+import { documentTableFormatMatchesSelection, documentTableFormatReviewLocation, restoreDocumentTableFormats } from './document-review-table-formats'
 
 export type DocumentRevisionDecision = 'accept' | 'reject'
 export type DocumentRevisionPreviewMode = 'original' | 'final' | 'markup'
@@ -155,8 +155,9 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
     let editable = false
     try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', targets); editable = true } catch { /* Read-only table. */ }
     const { selection, host } = documentTableFormatReviewLocation(model, change)
+    const labels = { table: '表格属性', grid: '表格列宽', row: '表格行属性', cell: '单元格属性' }
     items.push({ id: change.id, kind: 'formatting', scope: 'tableFormat', author: change.author, authorId: change.authorId, date: change.date,
-      text: '表格属性', selection, ...(host ? { host: cloneModel(host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+      text: labels[change.scope ?? 'table'], selection, ...(host ? { host: cloneModel(host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
   }
   for (const change of state.paragraphs ?? []) {
     const blockTargets = permissionTargetsForParagraphRevision(model, change)
@@ -473,9 +474,8 @@ function resolveDocumentRevisionBatch(model: DocumentModel, decision: DocumentRe
   const tableFormats = (state.tableFormats ?? []).filter(change => {
     if ('all' in scope) return scope.all === true
     if ('id' in scope) return change.id === scope.id
-    const { host, selection } = documentTableFormatReviewLocation(model, change)
-    return sameDocumentBlockHost(host, scope.host) && (scope.selection.tableSelection?.tableId === change.tableId
-      || scope.selection.anchor.blockId === selection.anchor.blockId || scope.selection.focus.blockId === selection.focus.blockId)
+    const { host } = documentTableFormatReviewLocation(model, change)
+    return sameDocumentBlockHost(host, scope.host) && documentTableFormatMatchesSelection(model, change, scope.selection)
   })
   const tableFormatIds = new Set(tableFormats.map(change => change.id))
   for (const change of tableFormats) {

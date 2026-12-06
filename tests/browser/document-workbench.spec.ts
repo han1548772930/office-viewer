@@ -33,6 +33,88 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole('textbox', { name: '文档画布编辑区' }).waitFor()
 })
 
+test('a chart data sheet is cancelled or adopted before one document transaction and reopens from DOCX', async ({ page }) => {
+  const before = await page.evaluate(async () => {
+    const runtime = '/src/runtime.ts'
+    const { studio } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const history = studio.editor.history.units[studio.activeDocumentId]
+    return { undo: history.undo.length, chartCount: studio.getDocumentModel(studio.activeDocumentId)?.charts?.length ?? 0 }
+  })
+  const ribbon = page.locator('.document-workbench').getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '插入', exact: true }).click()
+  await ribbon.getByRole('button', { name: '图表', exact: true }).click()
+  const chart = page.getByRole('dialog', { name: '插入图表', exact: true })
+  await chart.getByRole('tab', { name: '数据', exact: true }).click()
+  await chart.getByRole('button', { name: '添加数据行', exact: true }).click()
+  const open = chart.getByRole('button', { name: '编辑数据表', exact: true })
+  const data = page.getByRole('dialog', { name: '编辑图表数据', exact: true })
+  async function enterFormula(text: string): Promise<void> {
+    const nameBox = data.getByRole('textbox', { name: '名称框', exact: true })
+    await nameBox.fill('B2')
+    await nameBox.press('Enter')
+    const formula = data.getByRole('textbox', { name: '公式编辑', exact: true })
+    await formula.fill(text)
+    await formula.press('Enter')
+  }
+  await open.click()
+  await enterFormula('=2+6')
+  await data.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(data).toBeHidden()
+  await expect(open).toBeFocused()
+
+  await open.click()
+  await enterFormula('=1/2')
+  await data.getByRole('button', { name: '采用数据', exact: true }).click()
+  await expect(data).toBeHidden()
+  const draftHistory = await page.evaluate(async () => {
+    const runtime = '/src/runtime.ts'
+    const { studio } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    return studio.editor.history.units[studio.activeDocumentId].undo.length
+  })
+  expect(draftHistory).toBe(before.undo)
+  await chart.getByRole('button', { name: '插入', exact: true }).click()
+  await expect(chart).toBeHidden()
+
+  const result = await page.evaluate(async () => {
+    const runtime = '/src/runtime.ts'
+    const { studio, officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const document = officeAPI.getActiveDocument()!
+    const chart = document.getModel().charts?.at(-1)
+    const history = studio.editor.history.units[studio.activeDocumentId].undo.length
+    document.undo()
+    const undone = document.getModel().charts?.length ?? 0
+    document.redo()
+    const file = await officeAPI.exportDocByUnitIdAsync(document.id)
+    const reopenedId = file && await officeAPI.importDocToUnitIdAsync(file)
+    const reopened = reopenedId && officeAPI.getDocument(reopenedId)
+    return { chart: chart?.data, history, undone, reopened: reopened ? reopened.getModel().charts?.at(-1)?.data : undefined }
+  })
+  expect(result.history).toBe(before.undo + 1)
+  expect(result.undone).toBe(before.chartCount)
+  expect(result.chart?.records[0]?.[1]).toBe(0.5)
+  expect(result.chart?.cells?.['1:1']).toMatchObject({ formula: '=1/2', cachedDataType: 'number' })
+  expect(result.reopened).toEqual(result.chart)
+})
+
+test('revoking document edit rights closes a live chart data workbench', async ({ page }) => {
+  const ribbon = page.locator('.document-workbench').getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '插入', exact: true }).click()
+  await ribbon.getByRole('button', { name: '图表', exact: true }).click()
+  const chart = page.getByRole('dialog', { name: '插入图表', exact: true })
+  await chart.getByRole('tab', { name: '数据', exact: true }).click()
+  await chart.getByRole('button', { name: '编辑数据表', exact: true }).click()
+  const data = page.getByRole('dialog', { name: '编辑图表数据', exact: true })
+  await expect(data.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
+  await page.evaluate(async () => {
+    const runtime = '/src/runtime.ts'
+    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    const document = officeAPI.getActiveDocument()!
+    document.setPermissionRules([{ id: 'chart-grid-denied-edit', scope: 'document', action: 'edit', effect: 'deny' }])
+  })
+  await expect(data).toBeHidden()
+  await expect(chart.getByRole('button', { name: '编辑数据表', exact: true })).toBeDisabled()
+})
+
 test('an antdv-next font selection retains the Canvas text range', async ({ page }) => {
   const bridge = page.getByLabel('文档文字输入')
   await bridge.focus()
