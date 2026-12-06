@@ -30,6 +30,7 @@ import { chartSourceDateDelta, remapChartSourceAxisDates, remapChartSourcePivotD
 import { prepareCrossCutPivotDependencies, retainCrossCutPivotDependencies } from './sheet-clipboard-cross-pivots.ts'
 import { refreshPivotSourceWorksheetOutputs } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
+import { prepareClipboardSlicerTables } from './sheet-clipboard-slicer-tables.ts'
 
 export interface CrossWorkbookCutPlan {
   source: WorkbookModel
@@ -69,6 +70,7 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   const datedCell = (row: number, col: number) => dateRanges.get(sheet.id)?.some(range => sheetRangeContainsCell(range, row, col)) === true
   const dependencies = yield* iterateCrossCutDependencySheets(source, targetCandidate, dependencyScopes.target, move, true,
     references.formula, context.userId, destination.date1904, dateRanges)
+  const tableDependencies = prepareClipboardSlicerTables(source, targetCandidate, dependencyScopes.tables, dependencies)
   const dependencyReports = prepareCrossCutPivotDependencies(source, targetCandidate, dependencyScopes.reports, dependencies, move, context.userId, dependencyScopes.ownedCharts)
   let processed = 0
   for (const cell of Object.values(snapshot.cells)) {
@@ -95,7 +97,7 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   // planner invokes this transform after clipping, then moves that anchor.
   references.finishNames()
   const plan = yield* iterateSheetClipboardPastePlan(targetCandidate, target, snapshot, 'all', context,
-    { source, transformFormula: formula => references.formula(formula, sheet.name, true), dependencies, dependencyReports })
+    { source, transformFormula: formula => references.formula(formula, sheet.name, true), dependencies, dependencyReports, tableDependencies })
   if (!plan.result.accepted) return { ...failed(plan.result.reason ?? 'validation'), result: plan.result }
   references.finishNames()
   // Rule transforms can discover further names/links after the destination
@@ -186,6 +188,7 @@ export function* iterateCrossWorkbookCutPlan(source: WorkbookModel, destination:
   }
   const retainedDependencies = yield* iterateCrossCutDependencySheets(source, sourceCandidate, dependencyScopes.retained, move, false,
     references.formula, context.userId, destination.date1904, dateRanges)
+  prepareClipboardSlicerTables(source, sourceCandidate, dependencyScopes.retainedTables, retainedDependencies, true)
   const retainedReportSheets = retainCrossCutPivotDependencies(source, sourceCandidate, dependencyScopes.retainedReports, dependencyScopes.retainedOwnedCharts)
   rebindRetainedCrossCutObjects(sourceCandidate, retainedDependencies)
   reconcileSlicerConnectionResources(source, sourceCandidate)

@@ -199,6 +199,101 @@ fn references(xml: &str, inherited: &BTreeMap<String, String>) -> Result<Vec<Ref
     Ok(result)
 }
 
+/// ONLYOFFICE core 17bd0351 Logic/RunContent.cpp retains the typed reference
+/// and customMarkFollows independently of its containing review wrapper.
+pub(crate) fn deleted_note_reference(
+    raw: &Element,
+    node: &Node,
+    xml: &str,
+    namespaces: &BTreeMap<String, String>,
+) -> Result<Option<Value>, String> {
+    if node.children.is_empty()
+        || node.children.len() > 4096
+        || !node.children.iter().all(|run| word(run, "r"))
+    {
+        return Ok(None);
+    }
+    let mut symbols = node
+        .children
+        .iter()
+        .flat_map(|run| &run.children)
+        .filter(|child| !word(child, "rPr"));
+    let Some(reference) = symbols.next() else {
+        return Ok(None);
+    };
+    if !word(reference, "footnoteReference") && !word(reference, "endnoteReference") {
+        return Ok(None);
+    }
+    let follows = word_attribute(reference, "customMarkFollows")
+        .map(|value| document_note_source::on_off(Some(value)))
+        .transpose()?
+        .unwrap_or(false);
+    if symbols.any(|child| {
+        !follows || !(word(child, "delText") || word(child, "t") || word(child, "sym"))
+    }) {
+        return Ok(None);
+    }
+    let mut canonical = format!(
+        "<w:p xmlns:w=\"{}\">",
+        office_io_common::document_content_controls::WORD_NAMESPACE
+    );
+    for part in &raw.children {
+        let fragment = complete_fragment(xml, part, &scope(part, namespaces))?;
+        let run = crate::document_format_sidecar::canonical_resource(&fragment, "w:r")?
+            .replace("<w:delText", "<w:t")
+            .replace("</w:delText>", "</w:t>");
+        canonical.push_str(&run);
+    }
+    canonical.push_str("</w:p>");
+    let mut references = references(&canonical, &BTreeMap::new())?;
+    let Some(mut reference) = references.pop().filter(|_| references.is_empty()) else {
+        return Ok(None);
+    };
+    if follows {
+        let root = chart_xml::parse(&canonical)?;
+        let raw = parse_xml(&canonical)?;
+        let mut runs = Vec::new();
+        collect_runs(&raw, &root, &BTreeMap::new(), &mut runs);
+        let mut mark = String::new();
+        let mut sources = Vec::new();
+        for run in &runs {
+            let from = run
+                .node
+                .children
+                .iter()
+                .position(|child| {
+                    word(child, "footnoteReference") || word(child, "endnoteReference")
+                })
+                .map_or(0, |index| index + 1);
+            if let Some(chunk) = marker_text(run, from, &canonical, None)? {
+                mark.push_str(&chunk.text);
+                sources.push(chunk.source);
+            }
+        }
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        reference.custom_mark_source = Some(json!({ "version": 1, "text": mark, "runs": sources }));
+        reference.custom_mark = Some(mark);
+    }
+    let mut inline = json!({
+        "type": "text", "text": reference.custom_mark.as_deref().unwrap_or(""),
+        "sourceFormat": reference.source_format,
+        "noteReference": { "kind": reference.kind.name(), "id": reference.id,
+            "customMarkFollows": follows, "sourceXml": reference.source_xml }
+    });
+    if let Some(mark) = reference.custom_mark {
+        if mark.encode_utf16().count() > 4096 {
+            return Err("DOCX_NOTE_REVISION: custom deleted reference exceeds text budget".into());
+        }
+        inline["noteReference"]["customMark"] = json!(mark);
+    }
+    if let Some(source) = reference.custom_mark_source {
+        inline["noteReference"]["customMarkSource"] = source;
+    }
+    Ok(Some(inline))
+}
+
 pub(super) fn restore(
     native: &mut NativeNotes,
     document: &mut StructuredDocument,

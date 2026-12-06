@@ -11,6 +11,44 @@ import type { DocumentNoteKind } from '../notes/document-note-types'
 import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds } from '../services/section-header-footer'
 import { permissionTargetsForBlock, permissionTargetsForChangedBlocks, type DocumentPermissionTarget } from './document-permissions'
 import { documentModelForBlockHost } from '../services/document-block-host'
+import { equivalentModelData } from '../../../platform/commands/model-equivalence'
+import { documentRevisionState } from '../model/document-revisions'
+import type { DocumentNoteDeletionRevision } from '../model/document-note-deletions'
+import type { DocumentNoteMovementRevision } from '../model/document-note-movements'
+
+export function documentNoteMovementPermissionTargets(model: DocumentModel, move: DocumentNoteMovementRevision): DocumentPermissionTarget[] {
+  return [...documentNotePermissionTargets(model, move.noteKind, move.noteId), ...permissionTargetsForBlock(model, move.from.blockId),
+    ...permissionTargetsForBlock(model, move.blockId)]
+}
+
+export function documentNoteDeletionPermissionTargets(model: DocumentModel, change: DocumentNoteDeletionRevision): DocumentPermissionTarget[] {
+  return [...permissionTargetsForBlock(model, change.anchor.blockId), ...change.archive.permissionTargets,
+    ...change.archive.notes.map(({ kind, note }) => ({ scope: 'entity' as const, id: documentBlockHostId({ kind: 'note', noteKind: kind, noteId: note.id }) })),
+    ...change.archive.blockIds.map(id => ({ scope: 'paragraph' as const, id }))]
+}
+
+/** Accepting a removal can change only metadata. Replaying that decision still
+ * requires the removed note's permission scopes as well as the live anchor. */
+export function permissionTargetsForChangedNoteRevisions(before: DocumentModel, after: DocumentModel): DocumentPermissionTarget[] {
+  const old = new Map((documentRevisionState(before).noteDeletions ?? []).map(change => [change.id, change]))
+  const current = new Map((documentRevisionState(after).noteDeletions ?? []).map(change => [change.id, change]))
+  const result = new Map<string, DocumentPermissionTarget>()
+  for (const id of new Set([...old.keys(), ...current.keys()])) {
+    const left = old.get(id), right = current.get(id)
+    if (equivalentModelData(left, right, ['anchor'])) continue
+    for (const target of [...(left ? documentNoteDeletionPermissionTargets(before, left) : []),
+      ...(right ? documentNoteDeletionPermissionTargets(after, right) : [])]) result.set(`${target.scope}:${target.id}`, target)
+  }
+  const previousMoves = new Map((documentRevisionState(before).noteMoves ?? []).map(change => [change.id, change]))
+  const currentMoves = new Map((documentRevisionState(after).noteMoves ?? []).map(change => [change.id, change]))
+  for (const id of new Set([...previousMoves.keys(), ...currentMoves.keys()])) {
+    const left = previousMoves.get(id), right = currentMoves.get(id)
+    if (equivalentModelData(left, right, ['from', 'blockId', 'referenceRunId'])) continue
+    for (const target of [...(left ? documentNoteMovementPermissionTargets(before, left) : []),
+      ...(right ? documentNoteMovementPermissionTargets(after, right) : [])]) result.set(`${target.scope}:${target.id}`, target)
+  }
+  return [...result.values()]
+}
 
 /** Separators are document settings but retain paragraph, entity and nested-table permissions. */
 export function documentNoteDecorationPermissionTargets(model: DocumentModel, host: DocumentNoteDecorationHost): DocumentPermissionTarget[] {

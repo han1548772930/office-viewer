@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { encodeFormulaWorkbook, decodeFormulaWorkbook } from '../src/compute/formula-workbook-codec.ts'
@@ -11,6 +11,7 @@ import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 import { createSheetAutoFillPlan } from '../src/features/sheet-workbench/sheet-auto-fill.ts'
 import { createSheetClipboardPastePlan, applySheetClipboardPastePlan, captureSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard.ts'
 import { clipboardCellsWorkbook } from '../src/compute/sheet-range-codec.ts'
+import { createChartDefinition } from '../src/features/charts/chart-engine.ts'
 import { applySheetBorderFormatCommand } from '../src/features/sheet-workbench/sheet-border-format-command.ts'
 import { applySheetFontFormatCommand } from '../src/features/sheet-workbench/sheet-font-format-command.ts'
 import { applySheetLayoutFormatCommand } from '../src/features/sheet-workbench/sheet-layout-format-command.ts'
@@ -54,6 +55,41 @@ async function painterTask(book, source, ranges, mergeConfirmed) {
   input.formatPainterSource = await encodeSheetFormatPainterSource(source, budget, () => {})
   return input
 }
+
+test('range Worker materializes detached chart data and accepts the exact comparison base for optional paste', async () => {
+  const source = workbook(), destination = workbook()
+  source.id = 'copy-source'; source.sheets[0].defaultColumnWidth = 100; source.sheets[0].defaultRowHeight = 25
+  const data = createBlankSheet('Backing'); data.id = 'backing'
+  data.cells['0:0'] = createCell(0, 0, 'Label'); data.cells['0:1'] = createCell(0, 1, 'Value')
+  data.cells['1:0'] = createCell(1, 0, 'A')
+  data.cells['1:1'] = { ...createCell(1, 1, 19), formula: '=B3*2+1', dataType: 'formula', cachedDataType: 'number' }
+  data.cells['2:1'] = createCell(2, 1, 9)
+  source.sheets.push(data)
+  source.charts = [createChartDefinition(source, 'data', { type: 'line',
+    source: { sheetId: data.id, range: range(0, 0, 1, 1), orientation: 'columns' },
+    categoryField: 0, valueFields: [1], position: { x: 75, y: 30 }, size: { width: 160, height: 120 } }, 'draft-chart')]
+  const location = { unitId: source.id, sheetId: 'data', range: range(0, 0, 12, 6) }
+  const clipboard = captureSheetClipboard(source, location)
+  const target = { unitId: destination.id, sheetId: 'data', range: range(20, 2) }
+  const fullRequest = { operation: 'paste', target, mode: 'all', sourceHistoryGeneration: 1, validateRestoration: false }
+  const first = await run(await task(destination, fullRequest, clipboard))
+  const pasted = await decodeFormulaWorkbook(first.output.snapshot, budget, () => {}, idle)
+  const helper = pasted.sheets.find(sheet => sheet.id === pasted.charts[0].source.sheetId)
+  assert.equal(helper.cells['1:1'].value, 19)
+  assert.equal(helper.cells['1:1'].formula, '=B3*2+1')
+  assert.equal(helper.cells['2:1'].value, 9)
+  assert.equal(helper.metadata.officeClipboardObjectData, clipboard.id)
+  const input = await task(destination, { ...fullRequest, mode: 'values', validateRestoration: true }, clipboard)
+  input.comparison = await encodeFormulaWorkbook(pasted, budget, () => {}, idle)
+  const second = await run(input)
+  const replaced = await decodeFormulaWorkbook(second.output.snapshot, budget, () => {}, idle)
+  assert.equal(replaced.sheets.length, 1)
+  assert.equal(replaced.charts?.length ?? 0, 0)
+  assert.equal(replaced.sheets[0].cells['20:2'].value, 1)
+  pasted.sheets[1].metadata.officeClipboardObjectData = 'foreign-clipboard'
+  input.comparison = await encodeFormulaWorkbook(pasted, budget, () => {}, idle)
+  await assert.rejects(run(input), /非本次粘贴/)
+})
 
 test('cross workbook worker returns two owned candidates, accounts for source buffers and rejects missing or aliased output', async () => {
   const source = workbook(), target = workbook()

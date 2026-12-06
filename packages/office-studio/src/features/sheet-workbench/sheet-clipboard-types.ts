@@ -10,6 +10,10 @@ import type { SheetRangeAsyncOptions } from './sheet-range-worker-plan.ts'
 import type { SheetCellNote } from '../../domain/sheet-cell-notes.ts'
 import type { SheetCellThread } from '../../domain/sheet-cell-threads.ts'
 import type { WorkbookExternalLink } from '../../domain/sheet-external-links.ts'
+import type { SheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
+import type { SheetClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
+import type { SheetClipboardSlicerTables } from './sheet-clipboard-slicer-tables.ts'
+import type { ClipboardPivotDependencies } from './sheet-clipboard-cross-pivots.ts'
 
 export interface SheetClipboardLocation {
   unitId: string
@@ -44,6 +48,11 @@ export interface SheetClipboardSnapshot {
   cellThreads?: SheetCellThread[]
   /** Complete selected table/pivot objects and contained chart/filter drawings. */
   workbookResources?: Omit<SheetClipboardWorkbookResources, 'externalLinks'>
+  /** Authorized backing values and visibility for detached objects. */
+  objectData?: SheetClipboardObjectData[]
+  objectFormulas?: SheetClipboardObjectFormulas
+  slicerTables?: SheetClipboardSlicerTables
+  pivotDependencies?: ClipboardPivotDependencies
   /** Only slots referenced by copied formulas; sparse slots still refer to the source workbook. */
   externalFormulaLinks?: Array<{ slot: number; link: WorkbookExternalLink }>
   /** Fully selected floating images and their original worksheet bounds. */
@@ -56,6 +65,7 @@ export interface SheetClipboardSnapshot {
   sourceBounds?: { left: number; top: number; width: number; height: number }
   source?: SheetClipboardLocation & {
     sheetName: string
+    date1904?: boolean
     revision?: number
     historyGeneration?: number
     fingerprint: string
@@ -96,6 +106,8 @@ export interface SheetClipboardPasteContext {
 export type SheetClipboardWorkbookResources = Pick<WorkbookModel, 'tables' | 'pivotTables' | 'pivotCaches' | 'charts' | 'slicers' | 'slicerCaches' | 'rangeThemes' | 'externalLinks'>
 export interface SheetClipboardPastePlan {
   sheetChanges: SpreadsheetSheet[]
+  addedSheets?: SpreadsheetSheet[]
+  workbookStyles?: NonNullable<WorkbookModel['styles']>
   /** Actual changed cell, range-resource and object locations, grouped by sheet for observers. */
   changedRanges?: Record<string, CellRange[]>
   workbookMetadata?: Record<string, unknown>
@@ -109,6 +121,7 @@ export interface SheetClipboardRecentPaste {
   ranges: CellRange[]
   mode: SheetPasteMode
   originalSheets: SpreadsheetSheet[]
+  addedSheetIds?: string[]
   originalMetadata?: Record<string, unknown>
   metadataChanged: boolean
   originalResources?: SheetClipboardWorkbookResources

@@ -50,7 +50,13 @@ pub(super) struct RemovedMarker {
     date: Option<String>,
 }
 
-fn wrapper(kind: &str, native_id: u32, author: &str, date: Option<&str>, xml: &str) -> String {
+pub(super) fn wrapper(
+    kind: &str,
+    native_id: u32,
+    author: &str,
+    date: Option<&str>,
+    xml: &str,
+) -> String {
     let date = date
         .map(|date| format!(" w:date=\"{}\"", xml_attribute(date)))
         .unwrap_or_default();
@@ -62,37 +68,41 @@ fn wrapper(kind: &str, native_id: u32, author: &str, date: Option<&str>, xml: &s
 
 impl RemovedMarker {
     pub(super) fn wrap(&self, xml: &str) -> Result<String, ExportError> {
-        let mut root = source_xml::parse_xml(
-            &format!("<w:p {}>{xml}</w:p>", super::CONTENT_NAMESPACES),
-            false,
-        )
-        .map_err(ExportError::invalid)?;
-        fn mark(element: &mut source_xml::Element) {
-            if element.is_word("t") {
-                element.name = "w:delText".into();
-                element.local = "delText".into();
-            }
-            for node in &mut element.content {
-                if let source_xml::Content::Element(child) = node {
-                    mark(child);
-                }
-            }
-        }
-        mark(&mut root);
-        let mut content = String::new();
-        for node in &root.content {
-            if let source_xml::Content::Element(child) = node {
-                content.push_str(&child.render(None));
-            }
-        }
         Ok(wrapper(
             "del",
             self.native_id,
             &self.author,
             self.date.as_deref(),
-            &content,
+            &deleted_runs(xml)?,
         ))
     }
+}
+
+pub(super) fn deleted_runs(xml: &str) -> Result<String, ExportError> {
+    let mut root = source_xml::parse_xml(
+        &format!("<w:p {}>{xml}</w:p>", super::CONTENT_NAMESPACES),
+        false,
+    )
+    .map_err(ExportError::invalid)?;
+    fn mark(element: &mut source_xml::Element) {
+        if element.is_word("t") {
+            element.name = "w:delText".into();
+            element.local = "delText".into();
+        }
+        for node in &mut element.content {
+            if let source_xml::Content::Element(child) = node {
+                mark(child);
+            }
+        }
+    }
+    mark(&mut root);
+    let mut content = String::new();
+    for node in &root.content {
+        if let source_xml::Content::Element(child) = node {
+            content.push_str(&child.render(None));
+        }
+    }
+    Ok(content)
 }
 
 #[derive(Default)]

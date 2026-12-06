@@ -16,6 +16,7 @@ import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import { documentModelForStoredBlockHost, applyDocumentBlockHostModel } from './document-block-host'
 import { replaceSelectionText } from './document-text-replacement'
 import { isDocumentTextBoundary } from '../model/document-story'
+import { compareDocumentBodyMarkerAnchors } from '../model/document-body-marker-revisions'
 
 export function documentNoteDeletionAsAnchor(model: DocumentModel, change: DocumentNoteDeletionRevision): DocumentTrackedRevision {
   if (change.kind !== 'deletion' || !change.id || !['footnote', 'endnote'].includes(change.noteKind)) throw new TypeError('注释删除修订类型或身份无效。')
@@ -104,6 +105,9 @@ export function resolveDocumentNoteDeletions(model: DocumentModel, ids: Readonly
   for (const id of [...ids].reverse()) {
     const state = documentRevisionState(model), change = state.noteDeletions?.find(item => item.id === id)
     if (!change) continue
+    const afterThis = state.noteDeletions!.slice(state.noteDeletions!.indexOf(change) + 1)
+    const trailing = new Set(afterThis.filter(item => item.anchor.blockId === change.anchor.blockId
+      && compareDocumentBodyMarkerAnchors(item.anchor, change.anchor) === 0).map(item => item.id))
     const anchor = documentNoteDeletionAsAnchor(model, change), target = documentRevisionTargets(model).get(anchor.blockId)!
     setDocumentRevisionState(model, { ...state, noteDeletions: state.noteDeletions?.filter(item => item.id !== id) })
     const before = cloneModel(model)
@@ -111,18 +115,28 @@ export function resolveDocumentNoteDeletions(model: DocumentModel, ids: Readonly
     const scoped = target.host ? documentModelForStoredBlockHost(model, target.host) : model
     const { host: _host, ...point } = target, caret = { ...point, offset: anchor.startOffset }
     const reference = cloneModel(change.reference)
+    const hasMarkers = documentNoteBodyMarkerCollection(documentRevisionTargetBlock(model, target)!) !== undefined
     replaceSelectionText(scoped, { anchor: caret, focus: caret }, reference.text, undefined,
       { sourceNoteRanks: { start: change.anchor.noteReferenceCount, end: change.anchor.noteReferenceCount },
-        sourceBodyMarkerCounts: { start: change.anchor.bodyMarkerCount, end: change.anchor.bodyMarkerCount } }, [reference])
+        ...(hasMarkers ? { sourceBodyMarkerCounts: { start: change.anchor.bodyMarkerCount, end: change.anchor.bodyMarkerCount } } : {}) }, [reference])
     if (target.host) applyDocumentBlockHostModel(model, target.host, scoped, { stored: true })
     const root = model[change.noteKind === 'footnote' ? 'footnotes' : 'endnotes']![change.noteId]!
     root.referenceBlockId = anchor.blockId; root.referenceRunId = reference.id
     renumberDocumentNotes(model)
     reconcileDocumentRevisionsAfterEdit(before, model, { userId: change.authorId ?? change.author, trackingOverride: false })
     const next = documentRevisionState(model), saved = change.archive.revisions
+    let remaining = next.noteDeletions
+    if (trailing.size) {
+      const restored = documentNoteReferenceRecords(model).find(entry => entry.kind === change.noteKind && entry.note.id === change.noteId)!
+      const rank = documentNoteReferenceOffsets(restored.block.runs).findIndex(item => item.runId === reference.id)
+      if (rank < 0) throw new RangeError('恢复注释缺少真实引用序位。')
+      remaining = remaining?.map(item => !trailing.has(item.id) ? item : { ...item, anchor: { ...item.anchor,
+        offset: restored.offset + restored.run.text.length, noteReferenceCount: rank + 1, bodyMarkerCount: change.anchor.bodyMarkerCount } })
+    }
     setDocumentRevisionState(model, { ...next, changes: appendUnique(next.changes, saved.changes),
       notes: appendUnique(next.notes, saved.notes ?? []), paragraphs: appendUnique(next.paragraphs, saved.paragraphs ?? []),
-      noteDeletions: appendUnique(next.noteDeletions, saved.noteDeletions ?? []),
+      noteDeletions: appendUnique(remaining, saved.noteDeletions ?? []),
+      noteMoves: appendUnique(next.noteMoves, saved.noteMoves ?? []),
       bodyMarkers: appendUnique(next.bodyMarkers, saved.bodyMarkers ?? []), unresolved: appendUnique(next.unresolved, saved.unresolved) })
   }
 }
@@ -146,9 +160,6 @@ export function rebaseDocumentNoteDeletionReviewAnchors(model: DocumentModel, bl
 export function projectDocumentNoteDeletionMarkup(model: DocumentModel): void {
   const changes = documentRevisionState(model).noteDeletions ?? []
   resolveDocumentNoteDeletions(model, new Set(changes.map(change => change.id)), 'reject')
-  const refs = documentNoteReferenceRecords(model)
-  for (const change of changes) {
-    const ref = refs.find(ref => ref.kind === change.noteKind && ref.note.id === change.noteId)
-    if (ref) ref.run.strike = true
-  }
+  const ids = new Set(changes.map(change => JSON.stringify([change.noteKind, change.noteId])))
+  for (const ref of documentNoteReferenceRecords(model)) if (ids.has(JSON.stringify([ref.kind, ref.note.id]))) ref.run.strike = true
 }

@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use office_io_common::chart_xml::Node;
-use office_io_common::document_content_controls::word;
+use office_io_common::document_content_controls::{word, word_attribute};
 use office_io_common::document_note_source::{self, NOTE_EXTENSION_NAMESPACE};
 use serde_json::{Value, json};
 
@@ -15,6 +15,7 @@ pub(super) fn read(
     xml: &str,
     inherited: &BTreeMap<String, String>,
     kind: &str,
+    expected_custom: Option<&str>,
 ) -> Result<Option<Value>, String> {
     if node.children.is_empty()
         || node.children.len() > 4096
@@ -65,10 +66,28 @@ pub(super) fn read(
                 break;
             }
         }
-        // Generated custom groups have explicit identities. A styled ordinary
-        // deletion alone is insufficient evidence that the text was a symbol.
-        if run.attribute_ns(NOTE_EXTENSION_NAMESPACE, "bodyMarker") != Some("custom")
-            || identity.is_none()
+        let generated = run.attribute_ns(NOTE_EXTENSION_NAMESPACE, "bodyMarker") == Some("custom")
+            && identity.is_some();
+        // An external deleted custom marker must match the owning note's
+        // actual custom reference text in addition to using its marker style.
+        let canonical_style = expected_custom.is_some()
+            && identity.is_none()
+            && run
+                .children
+                .iter()
+                .filter(|child| word(child, "rPr"))
+                .flat_map(|properties| &properties.children)
+                .any(|style| {
+                    word(style, "rStyle")
+                        && word_attribute(style, "val")
+                            == Some(if kind == "footnote" {
+                                "FootnoteReference"
+                            } else {
+                                "EndnoteReference"
+                            })
+                });
+        if (!generated && !canonical_style)
+            || symbols.is_empty()
             || symbols.iter().any(|(_, child)| {
                 !word(child, "t") && !word(child, "delText") && !word(child, "sym")
             })
@@ -88,6 +107,9 @@ pub(super) fn read(
             return Err("DOCX_REVISION_BOUNDARY: removed marker exceeds text budget".into());
         }
         sources.push(json!({ "sourceXml": canonical, "sourceFormat": format }));
+    }
+    if automatic.is_none() && identity.is_none() && expected_custom != Some(text.as_str()) {
+        return Ok(None);
     }
     let source =
         automatic.unwrap_or_else(|| json!({ "version": 1, "text": text, "runs": sources }));

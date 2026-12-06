@@ -11,7 +11,7 @@ import { documentNotePermissionTargets } from '../permissions/document-note-perm
 
 export interface DocumentNotePanelEntry {
   key: string; kind: DocumentNoteKind; note: DocumentNote; label: string; text: string
-  referenceAvailable: boolean; viewable: boolean; textEditable: boolean; editable: boolean; removable: boolean; reason?: string
+  referenceAvailable: boolean; viewable: boolean; textEditable: boolean; editable: boolean; removable: boolean; movable: boolean; reason?: string
 }
 
 /** Display order and labels use the same reference inventory as layout, never collection indices. */
@@ -32,7 +32,9 @@ export function documentNotePanelEntries(model: DocumentModel, labels: Readonly<
     }
     result.push({ key, kind, note, text: viewable ? note.content ? documentNoteContentText(note.content) : note.text : '',
       label: viewable ? labels[key] ?? reference?.label ?? '' : '', referenceAvailable: viewable && !!reference && !reference.reference.linked, viewable,
-      textEditable, editable: state.available, removable, ...(reason ? { reason } : {}) })
+      textEditable, editable: state.available, removable,
+      movable: state.available && !!reference?.reference.point && !reference.reference.host && !reference.reference.linked,
+      ...(reason ? { reason } : {}) })
     seen.add(key)
   }
   for (const [key, entry] of numbered) if (!seen.has(key)) add(entry.reference.kind, entry.reference.note)

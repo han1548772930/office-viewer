@@ -155,7 +155,34 @@ external-link catalog, preserves linked reports and owned-pivot owners needed
 by copied or surviving views, and shares cache identity remapping with Slicers.
 Both candidates' positive cell growth shares one admitted Worker budget;
 source reads and workbook-structure permission are rechecked before publication.
-No C++ code or separate runtime is bundled for this adaptation. General foreign
-copy, table-Slicer dependencies, visibility/calendar edge cases and independent
-Office roundtrips still require completion/acceptance. New contract drafts have
-not been executed during the implementation stage.
+No C++ code or separate runtime is bundled for this adaptation.
+
+Ordinary range copy references the xslData;XLSY route in
+public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all-min.js at
+99dbe255893b82fba46b82b337c571eb7d41f668, and the range paste dispatch in
+web-apps apps/spreadsheeteditor/main/app/controller/DocumentHolderExt.js
+at f79972a400c3a696490094961772d1f86fac1b82. The table/column association
+references CTableSlicerCache in core/OOXML/XlsxFormat/Slicer/SlicerCacheExt.cpp
+at 17bd0351dd86be42e98382086938e18969a4e7ab. The project keeps its own
+portable range payload and pastes authorized backing values, sheet visibility,
+report and filter identities in the target history transaction. The selected
+range retains its existing formula and resource semantics. Outside-range
+backing formulas are represented by their captured values in ordinary copying.
+Cross-workbook moves keep the existing external formula bridge for shared data.
+New contract drafts and independent Office roundtrips remain unexecuted.
+
+External formula selection references web-apps
+apps/spreadsheeteditor/main/resources/help/en/UsageInstructions/AddExternalLinks.htm
+and apps/spreadsheeteditor/main/app/controller/CellEditor.js at
+f79972a400c3a696490094961772d1f86fac1b82. The fixed 99dbe255 SDK in
+public/packages/onlyoffice/9.4.0-develop/sdkjs/cell/sdk-all.js supplies the
+selection callback reference. The project uses its own Canvas selection,
+Antdv Next dialog, source permissions, and existing XLSX external-link model.
+
+Tracked note deletion references web-apps
+apps/documenteditor/main/app/controller/Links.js at
+f79972a400c3a696490094961772d1f86fac1b82 and the fixed x2t core
+core/OOXML/DocxFormat/Logic/RunContent.cpp and Paragraph.cpp
+at 17bd0351dd86be42e98382086938e18969a4e7ab. The independent implementation
+relates native deletion and custom-marker runs to separate note parts, with
+acceptance, rejection, review protection and history in the existing model.

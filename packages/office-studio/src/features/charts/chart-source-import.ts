@@ -18,6 +18,7 @@ import { moveSheetClipboardHyperlink } from '../sheet-workbench/sheet-clipboard-
 import { copySheetCellImage } from '../sheet-images/sheet-image-model'
 import { captureSheetTableTotalsStyleDependencies, reconcileSheetTableTotalsRowSources, sheetTableTotalsSourceCells } from '../sheet-tables/sheet-table-totals-source'
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection'
+import { nativeFormulaHidden, nativeFormulaValueOnly } from '../sheet-protection/sheet-native-capabilities.ts'
 import { assertSheetCommandRanges, sheetRangeContainsCell, sheetRangesIntersect } from '../sheet-workbench/sheet-range-command'
 import { composeSheetCellStyles, resolveSheetCellStyle, resolveSheetStyleSource } from '../sheet-workbench/sheet-style-inheritance'
 import { createWorksheetCopyName } from '../sheet-workbench/sheet-worksheet-copy'
@@ -67,6 +68,18 @@ export interface ChartSourceImportPlan {
 }
 export interface ChartSourceImportOptions extends ChartComputePreparationContext { userId: string; targetSheetId: string }
 
+export interface WorksheetDependencyScope { sheetId: string; range: CellRange }
+export interface WorksheetDependencyImportPlan extends Pick<ChartSourceImportPlan,
+  'sheets' | 'tables' | 'pivotTables' | 'pivotCaches' | 'styles' | 'rangeThemes' | 'sourceRanges' | 'copiedCells'> {
+  sheetIds: ReadonlyMap<string, string>
+  tableIds: ReadonlyMap<string, string>
+}
+export class DetachedWorksheetDependencyError extends Error {}
+type WorksheetDependencySelection = {
+  roots: readonly WorksheetDependencyScope[]
+  dateRanges: ReadonlyMap<string, CellRange[]>
+}
+
 function sourceNames(workbook: WorkbookModel): SourceName[] {
   return readFormulaDefinedNames(workbook, MAX_NAMES)
 }
@@ -91,19 +104,23 @@ function qualifierSheets(workbook: WorkbookModel, qualifier: Pick<FormulaSheetQu
 /** The sole planner is stepped for UI calls and consumed synchronously only by
  * small-source/model contracts. It imports a sparse dependency closure, never
  * constructs a dense worksheet or publishes part of the candidate. */
-function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: ChartObjectClipboard,
-  options: ChartSourceImportOptions): Generator<void, ChartSourceImportPlan, void> {
+function* importSteps(source: WorkbookModel, target: WorkbookModel, request: ChartObjectClipboard | WorksheetDependencySelection,
+  options: ChartSourceImportOptions): Generator<void, ChartSourceImportPlan | WorksheetDependencyImportPlan, void> {
+  const clipboard = 'chart' in request ? request : undefined
+  const detached = 'roots' in request ? request : undefined
   if (typeof options.userId !== 'string' || !options.userId.trim()) throw new TypeError('图表依赖导入需要明确的用户权限上下文。')
-  if (!source.id || !target.id || source.id === target.id || clipboard.source.unitId !== source.id) throw new TypeError('图表依赖导入的源与目标工作簿无效。')
+  if (!source.id || !target.id || source.id === target.id || clipboard && clipboard.source.unitId !== source.id) throw new TypeError('图表依赖导入的源与目标工作簿无效。')
   if (!target.sheets.some(sheet => sheet.id === options.targetSheetId)) throw new Error('粘贴图表的目标工作表不存在。')
-  const sourceChart = source.charts?.find(chart => chart.id === clipboard.source.chartId && chart.sheetId === clipboard.source.sheetId)
-  if (!sourceChart || JSON.stringify(sourceChart) !== clipboard.source.snapshot || JSON.stringify(clipboard.chart) !== clipboard.source.snapshot) throw new Error('复制源图表已更改或删除，请重新复制。')
-  assertChartReadPermission(source, sourceChart, options.userId, options.nativeSourceTrace)
   const sourceImages: Record<string, string> = Object.create(null)
-  for (const [id, image] of Object.entries(clipboard.images)) {
-    const current = resolveChartImageResource(source, sourceChart, id)
-    if (!current || JSON.stringify(current) !== JSON.stringify(image)) throw new Error('复制源图片资源已更改，请重新复制图表。')
-    sourceImages[id] = JSON.stringify(current)
+  if (clipboard) {
+    const sourceChart = source.charts?.find(chart => chart.id === clipboard.source.chartId && chart.sheetId === clipboard.source.sheetId)
+    if (!sourceChart || JSON.stringify(sourceChart) !== clipboard.source.snapshot || JSON.stringify(clipboard.chart) !== clipboard.source.snapshot) throw new Error('复制源图表已更改或删除，请重新复制。')
+    assertChartReadPermission(source, sourceChart, options.userId, options.nativeSourceTrace)
+    for (const [id, image] of Object.entries(clipboard.images)) {
+      const current = resolveChartImageResource(source, sourceChart, id)
+      if (!current || JSON.stringify(current) !== JSON.stringify(image)) throw new Error('复制源图片资源已更改，请重新复制图表。')
+      sourceImages[id] = JSON.stringify(current)
+    }
   }
   let estimatedBytes = options.nativeSourceTrace?.estimatedBytes ?? 0, copiedCells = 0, work = 0
   const budget = Math.min(options.memoryBudgetBytes ?? CHART_SOURCE_IMPORT_MAX_BYTES, CHART_SOURCE_IMPORT_MAX_BYTES)
@@ -112,9 +129,9 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     estimatedBytes += (text?.length ?? 0) * 2 + overhead
     if (!Number.isSafeInteger(estimatedBytes) || estimatedBytes > budget) throw new RangeError('图表依赖导入超出 64 MiB 内存预算。')
   }
-  const sourceState: ChartSourceImportState = { catalog: chartSourceImportCatalog(source), cells: Object.create(null), images: sourceImages }
-  charge(sourceState.catalog, 256)
-  charge(sourceImages, 128)
+  const sourceState: ChartSourceImportState | undefined = clipboard
+    ? { catalog: chartSourceImportCatalog(source), cells: Object.create(null), images: sourceImages } : undefined
+  if (sourceState) { charge(sourceState.catalog, 256); charge(sourceImages, 128) }
   const queue: Array<{ sheetId: string; range: CellRange }> = [], ranges = new Map<string, CellRange[]>(), cells = new Map<string, Record<string, SpreadsheetCell>>()
   const formulas: Array<{ formula: string; owner: string }> = []
   const externalSlots = new Set<number>(), externalSources = new Map<number, WorkbookExternalLink>()
@@ -122,6 +139,12 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   const diagnostics = new Set<string>(), names = sourceNames(source), dateRanges = new Map<string, CellRange[]>()
   const sheetById = new Map(source.sheets.map(sheet => [sheet.id, sheet]))
   const namesByIdentity = new Map<string, SourceName>()
+  const requireRangeRead = (sheet: SpreadsheetSheet, range?: CellRange) => {
+    const scopes = range && (detached ? [range, ...sheet.mergedRanges.filter(merge => sheetRangesIntersect(range, merge))] : [range])
+    if (canViewWorksheetProtection(sheet, options.userId) && (!scopes || canViewProtectedRanges(sheet, scopes, options.userId))) return
+    const message = '没有查看图表全部数据依赖的权限。'
+    throw detached ? new DetachedWorksheetDependencyError(message) : new Error(message)
+  }
   for (const name of names) {
     const previous = namesByIdentity.get(name.identity)
     if (previous && previous.expression !== name.expression) throw new TypeError('图表来源的同一名称作用域存在冲突。')
@@ -130,10 +153,10 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   const addScopeSheet = (sheetId: string): SpreadsheetSheet => {
     const sheet = sheetById.get(sheetId)
     if (!sheet) throw new Error('图表的公式、名称或透视来源工作表已经丢失。')
-    if (!canViewWorksheetProtection(sheet, options.userId)) throw new Error('没有查看图表定义名称所属工作表的权限。')
+    requireRangeRead(sheet)
     if (!cells.has(sheetId)) {
       cells.set(sheetId, Object.create(null)); ranges.set(sheetId, [])
-      sourceState.cells[sheetId] = Object.create(null)
+      if (sourceState) sourceState.cells[sheetId] = Object.create(null)
       charge({ id: sheetId }, 256)
     }
     return sheet
@@ -148,10 +171,13 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     if (!sheet) throw new Error('图表的公式、名称或透视来源工作表已经丢失。')
     const range = { ...requested, endRow: Math.min(requested.endRow, (sheet.rowCount ?? 1_048_576) - 1),
       endCol: Math.min(requested.endCol, (sheet.columnCount ?? 16_384) - 1) }
-    if (range.startRow > range.endRow || range.startCol > range.endCol) return
+    if (range.startRow > range.endRow || range.startCol > range.endCol) {
+      addScopeSheet(sheetId)
+      return
+    }
     const previous = ranges.get(sheetId) ?? []
     if (previous.some(item => contains(item, range))) return
-    if (!canViewWorksheetProtection(sheet, options.userId) || !canViewProtectedRanges(sheet, [range], options.userId)) throw new Error('没有查看图表全部数据依赖的权限。')
+    requireRangeRead(sheet, range)
     if (queue.length >= MAX_RANGES) throw new RangeError('图表数据依赖的范围数量超出预算。')
     addScopeSheet(sheetId)
     previous.push(range); ranges.set(sheetId, previous); queue.push({ sheetId, range }); charge(range, 128)
@@ -182,6 +208,17 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   }
   const selectTable = (table: SheetTableModel): void => {
     if (selectedTables.has(table.id)) return
+    if (detached) {
+      table = cloneModel(table)
+      delete table.officeSource
+      if (sheetById.get(table.sheetId)?.nativeProtection?.flags.sheet) {
+        delete table.totalsRowSource
+        for (const column of table.columns) {
+          delete column.formula; delete column.formulaIsArray
+          delete column.totalsRowFormula; delete column.totalsRowFormulaIsArray; delete column.totalsRowFunction
+        }
+      }
+    }
     selectedTables.set(table.id, table); charge(table, 256); addRange(table.sheetId, table.range)
     for (const column of table.columns) for (const key of ['formula', 'totalsRowFormula'] as const) {
       if (typeof column[key] === 'string') addFormula(column[key], table.sheetId)
@@ -219,18 +256,21 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   }
   const inspectFormula = (formula: string, owner: string): void => {
     mapExternalFormulaSlots(formula, slot => {
+      if (detached) throw new DetachedWorksheetDependencyError('便携剪贴板无法携带外部工作簿的数据目录。')
       if (externalSlots.has(slot)) return undefined
       externalSlots.add(slot)
       const link = source.externalLinks?.links[slot - 1]
       const signature = JSON.stringify(link) ?? null
       charge(signature, 128)
-      sourceState.externalLinks ??= {}
-      sourceState.externalLinks[slot] = signature
+      if (sourceState) { sourceState.externalLinks ??= {}; sourceState.externalLinks[slot] = signature }
       if (link && link.opaqueXml === undefined) { charge(link, 128); externalSources.set(slot, cloneModel(link)) }
       return undefined
     })
     mapFormulaReferenceAreas(formula, area => {
-      if (area.external) return { ...area }
+      if (area.external) {
+        if (detached) throw new DetachedWorksheetDependencyError('便携剪贴板无法携带外部工作簿的数据目录。')
+        return { ...area }
+      }
       const hosts = area.sheetName ? qualifierSheets(source, { ...area, sheetName: area.sheetName }) : [sheetById.get(owner)!]
       if (!hosts.length) { diagnostics.add('unresolved-formula-sheet'); return { ...area } }
       if (area.endSheetName && area.endSheetName.toLowerCase() !== area.sheetName?.toLowerCase()) {
@@ -241,7 +281,10 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       return { ...area }
     })
     visitFormulaIdentifiers(formula, identifier => {
-      if (identifier.external) return
+      if (identifier.external) {
+        if (detached) throw new DetachedWorksheetDependencyError('便携剪贴板无法携带外部工作簿的定义名称。')
+        return
+      }
       if (identifier.kind === 'function') {
         if (/^(?:_xlfn\.)?(?:INDIRECT|OFFSET)$/i.test(identifier.name)) {
           diagnostics.add('dynamic-formula-reference')
@@ -274,17 +317,20 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       selectName(name)
     })
   }
-  if (clipboard.chart.pivotTableId) {
+  if (detached) {
+    for (const { sheetId, range } of detached.roots) addRange(sheetId, range)
+    for (const [sheetId, ranges] of detached.dateRanges) for (const range of ranges) addDateRange(sheetId, range)
+  } else if (clipboard?.chart.pivotTableId) {
     const pivot = source.pivotTables?.find(pivot => pivot.id === clipboard.chart.pivotTableId)
     if (!pivot) throw new Error('复制图表的透视报告已经丢失。')
     addPivot(pivot)
-  } else if (clipboard.chart.ownedPivot) {
+  } else if (clipboard?.chart.ownedPivot) {
     const pivot = clipboard.chart.ownedPivot
     if (pivot.source.unitId !== source.id) throw new Error('独立透视图表的来源不属于源工作簿。')
     addRange(pivot.source.subUnitId, pivot.source.range)
     for (const field of pivot.fields) if (pivotFieldUsesDates(field)) addDateRange(pivot.source.subUnitId,
       { ...pivot.source.range, startRow: pivot.source.range.startRow + 1, startCol: field.sourceColumn, endCol: field.sourceColumn })
-  } else {
+  } else if (clipboard) {
     const sheetId = clipboard.chart.source.sheetId ?? clipboard.chart.sheetId, range = clipboard.chart.source.range
     addRange(sheetId, range)
     if (clipboard.chart.options?.mapping?.useDateAxis) {
@@ -312,13 +358,24 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     for (const key in sheet.cells) {
       if (++work % IMPORT_CHUNK === 0) yield
       if (!Object.hasOwn(sheet.cells, key) || Object.hasOwn(selected, key)) continue
-      const cell = sheet.cells[key]!
-      if (!sheetRangeContainsCell(range, cell.row, cell.col)) continue
+      const originalCell = sheet.cells[key]!
+      if (!sheetRangeContainsCell(range, originalCell.row, originalCell.col)) continue
+      const originalSpill = detached && readFormulaSpillOwner(originalCell)
+      const cell = detached && (originalCell.formula && nativeFormulaHidden(source, sheet, originalCell.row, originalCell.col)
+        || originalSpill && nativeFormulaHidden(source, sheet, originalSpill.row, originalSpill.column)) ? nativeFormulaValueOnly(originalCell) : originalCell
       if (++copiedCells > CHART_SOURCE_IMPORT_MAX_CELLS) throw new RangeError('图表源依赖单元格数量超出 250000 格预算。')
       charge(cell, 256)
-      const snapshot = JSON.stringify(cell)
-      charge(snapshot, 64); sourceState.cells[sheetId]![key] = snapshot
-      selected[key] = cloneModel(cell)
+      if (sourceState) {
+        const snapshot = JSON.stringify(cell)
+        charge(snapshot, 64); sourceState.cells[sheetId]![key] = snapshot
+      }
+      const copy = cloneModel(cell)
+      if (detached && copy.metadata) {
+        const allowed = ['nativeFormula', 'formulaError', 'formulaSpill', 'formulaSpillBlocked', 'formulaSpillOwner',
+          'chartDependencyFormulaSource', 'chartDependencyDateSource', 'pivotTableId', 'pivotGenerated']
+        copy.metadata = Object.fromEntries(allowed.filter(name => Object.hasOwn(copy.metadata!, name)).map(name => [name, copy.metadata![name]]))
+      }
+      selected[key] = copy
       const spill = readFormulaSpillOwner(cell), footprint = readFormulaSpill(cell)
       if (spill) {
         const owner = sheet.cells[`${spill.row}:${spill.column}`], shape = readFormulaSpill(owner)
@@ -441,7 +498,8 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     styles[mapped] = cloneModel(style); styleIds.set(id, mapped)
     if (++work % IMPORT_CHUNK === 0) yield
   }
-  const rangeThemes: NonNullable<WorkbookModel['rangeThemes']> = {}, themeNames = new Map<string, string>(), usedThemes = new Set(Object.keys(target.rangeThemes ?? {}).map(name => name.toLowerCase()))
+  const rangeThemes: NonNullable<WorkbookModel['rangeThemes']> = Object.create(null)
+  const themeNames = new Map<string, string>(), usedThemes = new Set(Object.keys(target.rangeThemes ?? {}).map(name => name.toLowerCase()))
   for (const name of neededThemes) {
     const theme = source.rangeThemes?.[name]
     if (!theme) continue // Built-in themes are resolved by the shared catalog.
@@ -480,6 +538,9 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     const sheetId = sheetIds.get(sourceSheet.id)!, sourceRanges = ranges.get(sourceSheet.id)!
     const projection = { ...sourceSheet, cells: cells.get(sourceSheet.id)!, images: undefined, shapes: undefined, drawingState: undefined, backgroundImage: undefined,
       dataValidations: undefined, conditionalFormats: undefined, rangeProtectionRules: undefined, worksheetProtection: undefined, metadata: undefined }
+    if (detached) {
+      delete projection.cellNotes; delete projection.cellThreads; delete projection.nativeProtection
+    }
     // Clone the small axis/format descriptor independently of the already
     // detached sparse cells; no full source-sheet clone is allocated.
     const descriptor = { ...projection, cells: {} }
@@ -496,14 +557,14 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
       .map(rule => ({ ...rule, id: randomId('range-theme'), themeName: themeNames.get(rule.themeName) ?? rule.themeName }))
     if (sheet.outline) sheet.outline.groups = sheet.outline.groups.map(group => ({ ...group, id: randomId('outline') }))
     const provenance: Record<string, unknown> = { version: 1, sourceUnitId: source.id,
-      sourceSheetId: sourceSheet.id, sourceSheetName: sourceSheet.name, sourceChartId: clipboard.source.chartId, sourceDate1904: source.date1904,
-      ranges: cloneModel(sourceRanges), ...(sourceSheet.metadata ? { sourceMetadata: cloneModel(sourceSheet.metadata) } : {}) }
+      sourceSheetId: sourceSheet.id, sourceSheetName: sourceSheet.name, sourceChartId: clipboard?.source.chartId, sourceDate1904: source.date1904,
+      ranges: cloneModel(sourceRanges), ...(clipboard && sourceSheet.metadata ? { sourceMetadata: cloneModel(sourceSheet.metadata) } : {}) }
     sheet.metadata = { hiddenState: isNativeChartDataSheet(sourceSheet) ? 'veryHidden' : 'hidden', ...localNames.get(sheetId), chartDependencyImport: provenance,
       // Current formulas remain authoritative; stale import bindings are kept
       // in provenance only. Preserve the helper role for live ACL/visibility.
       ...(isNativeChartDataSheet(sourceSheet) ? { officeNativeChartData: { version: 1 } } : {}) }
     const aliasNames: Record<string, string> = Object.fromEntries(globalNames)
-    const nameSheets: Record<string, string> = {}
+    const nameSheets: Record<string, string> = Object.create(null)
     for (const name of selectedNames.values()) if (!name.owner) {
       const mapped = globalNames.get(name.name.toLowerCase())!, owner = sheetNames.get(sheetById.get(name.defaultOwner)!.name.toLowerCase())!
       nameSheets[name.name.toLowerCase()] = owner; nameSheets[mapped.toLowerCase()] = owner
@@ -607,7 +668,14 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
     prepareCopiedPivotSourceReport(next, owned); remapChartSourcePivotDates(next, delta, convertedDateColumns.get(original.source.subUnitId))
     return next
   }
-  const pivotTables = [...selectedPivots.values()].map(pivot => copyReport(pivot)), chart = cloneModel(clipboard.chart)
+  const pivotTables = [...selectedPivots.values()].map(pivot => copyReport(pivot))
+  if (detached) {
+    charge(tables); charge(pivotTables); charge(resourceWorkbook.pivotCaches); charge(importedNames)
+    return { sheets, tables, pivotTables, pivotCaches: resourceWorkbook.pivotCaches ?? [], styles, rangeThemes,
+      sheetIds, tableIds: new Map([...copiedTableIds].map(([to, from]) => [from, to])), sourceRanges: queue, copiedCells }
+  }
+  if (!clipboard || !sourceState) throw new TypeError('图表粘贴缺少来源快照。')
+  const chart = cloneModel(clipboard.chart)
   chart.sheetId = options.targetSheetId
   if (chart.pivotTableId) chart.pivotTableId = pivotIds.get(chart.pivotTableId)!
   if (chart.ownedPivot) chart.ownedPivot = copyReport(chart.ownedPivot, true)
@@ -635,10 +703,22 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, clipboard: C
   return plan
 }
 export function planChartSourceImport(source: WorkbookModel, target: WorkbookModel, clipboard: ChartObjectClipboard, options: ChartSourceImportOptions): ChartSourceImportPlan {
-  return consumeChartPreparationSync(importSteps(source, target, clipboard, options), options)
+  return consumeChartPreparationSync(chartImportSteps(source, target, clipboard, options), options)
 }
 export function planChartSourceImportAsync(source: WorkbookModel, target: WorkbookModel, clipboard: ChartObjectClipboard, options: ChartSourceImportOptions): Promise<ChartSourceImportPlan> {
-  return consumeChartPreparation(importSteps(source, target, clipboard, options), options)
+  return consumeChartPreparation(chartImportSteps(source, target, clipboard, options), options)
+}
+function* chartImportSteps(source: WorkbookModel, target: WorkbookModel, clipboard: ChartObjectClipboard,
+  options: ChartSourceImportOptions): Generator<void, ChartSourceImportPlan, void> {
+  const plan = yield* importSteps(source, target, clipboard, options)
+  if (!('chart' in plan)) throw new TypeError('图表粘贴缺少图表计划。')
+  return plan
+}
+export function* importWorksheetDependencies(source: WorkbookModel, target: WorkbookModel, selection: WorksheetDependencySelection,
+  options: ChartSourceImportOptions): Generator<void, WorksheetDependencyImportPlan, void> {
+  const plan = yield* importSteps(source, target, selection, options)
+  if ('chart' in plan) throw new TypeError('工作表依赖导入计划无效。')
+  return plan
 }
 /** Recheck dependency permissions after cooperative preparation and before publication. */
 export function assertChartSourceImportSource(source: WorkbookModel, plan: ChartSourceImportPlan, userId: string,

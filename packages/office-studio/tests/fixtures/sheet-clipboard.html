@@ -16,6 +16,7 @@ import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FOffice } from '/packages/office-studio/src/api/facade'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createBlankSheet, createCell } from '/packages/office-studio/src/domain/model'
+import { createChartDefinition } from '/packages/office-studio/src/features/charts/chart-engine'
 import { sheetColumnWidth } from '/packages/office-studio/src/domain/sheet-axis'
 import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
 import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/spreadsheet/layout'
@@ -120,6 +121,26 @@ window.sheetClipboardFixture = {
   reopenSaved: () => {
     const saved = api().getActiveWorkbook().save()
     api().createWorkbook({ ...saved, id: saved.id + '-reopened' })
+  },
+  addForeignChartData: () => {
+    const model = copy(current()), [sheet, data] = model.sheets
+    data.cells['0:0'] = createCell(0, 0, 'Label'); data.cells['0:1'] = createCell(0, 1, 'Value')
+    data.cells['1:0'] = createCell(1, 0, 'Hidden'); data.cells['1:1'] = createCell(1, 1, 15)
+    data.cells['2:0'] = createCell(2, 0, 'Shown')
+    data.cells['2:1'] = { ...createCell(2, 1, 27), formula: '=B4+13', dataType: 'formula', cachedDataType: 'number' }
+    data.cells['3:1'] = createCell(3, 1, 14)
+    data.hiddenRows = [1]
+    model.charts = [createChartDefinition(model, sheet.id, { type: 'line',
+      source: { sheetId: data.id, range: { startRow: 0, endRow: 2, startCol: 0, endCol: 1 }, orientation: 'columns' },
+      categoryField: 0, valueFields: [1], position: { x: 140, y: 70 }, size: { width: 220, height: 125 } }, 'native-range-chart')]
+    replace(model)
+  },
+  nativeRoundtrip: async () => {
+    const studio = owner.value
+    const { bytes } = await studio.executeCommand('office.command.export-model', { model: current(), options: { format: 'xlsx' } })
+    const parser = studio.createParserClient()
+    try { return copy((await parser.parse(new File([bytes], 'Clipboard objects.xlsx'))).model) }
+    finally { parser.dispose() }
   },
   richFormats: () => {
     const value = copy(current()), source = createCell(0, 0, 'source'), target = createCell(4, 4, 'target runs')

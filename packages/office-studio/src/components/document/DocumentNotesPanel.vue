@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, inject, ref, watch } from 'vue'
 import { Alert, Button, Form, FormItem, Modal, Tabs, Tooltip, theme , TextArea } from 'antdv-next'
-import { Trash2 } from 'lucide-vue-next'
+import { MoveRight, Trash2 } from 'lucide-vue-next'
 import type { DocumentModel } from '../../domain/model'
 import type { DocumentNoteKind } from '../../features/document/notes/document-note-types'
 import { documentNotePanelEntries } from '../../features/document/controllers/document-note-panel'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
-const props = defineProps<{ open: boolean; model: DocumentModel; labels?: Record<string, string>; permission?: DocumentPermissionContext; disabled?: boolean; error?: string }>()
-const emit = defineEmits<{ 'update:open': [value: boolean]; apply: [kind: DocumentNoteKind, values: Record<string, string>]; remove: [kind: DocumentNoteKind, id: string]; navigate: [kind: DocumentNoteKind, id: string]; edit: [kind: DocumentNoteKind, id: string]; closed: [] }>()
+const props = defineProps<{ open: boolean; model: DocumentModel; labels?: Record<string, string>; permission?: DocumentPermissionContext; disabled?: boolean; canMoveToCaret?: boolean; error?: string }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; apply: [kind: DocumentNoteKind, values: Record<string, string>]; remove: [kind: DocumentNoteKind, id: string]; move: [kind: DocumentNoteKind, id: string]; navigate: [kind: DocumentNoteKind, id: string]; edit: [kind: DocumentNoteKind, id: string]; closed: [] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
 const active = ref<DocumentNoteKind>('footnote')
@@ -52,6 +52,10 @@ function apply() {
           <span v-else-if="!entry.textEditable" class="note-hint" :style="{ color: token.colorTextSecondary }">此注释包含结构化内容，请在画布中编辑。</span>
         </FormItem>
         <Button type="link" size="small" :disabled="disabled || !entry.viewable" :data-document-note-edit="entry.key" @click="emit('edit', active, entry.note.id)">{{ t('doc.notes.edit-canvas', '在画布中编辑') }}</Button>
+        <Tooltip :title="t('doc.notes.move-to-caret', '移动到正文光标')">
+          <Button type="text" :disabled="disabled || !canMoveToCaret || !entry.movable || drafts[entry.key] !== entry.text"
+            :aria-label="t('doc.notes.move-to-caret', '移动到正文光标')" @click="emit('move', active, entry.note.id)"><MoveRight :size="15" /></Button>
+        </Tooltip>
         <Tooltip :title="entry.reason || '删除注释及其引用'">
           <Button type="text" danger :disabled="disabled || !entry.removable" :aria-label="t('doc.notes.delete', '删除注释')" @click="emit('remove', active, entry.note.id)"><Trash2 :size="15" /></Button>
         </Tooltip>
@@ -66,7 +70,7 @@ function apply() {
 
 <style scoped>
 .notes-list { display: grid; gap: 12px; max-height: 52vh; overflow: auto; padding-top: 8px; }
-.note-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto 32px; gap: 8px; align-items: center; }
+.note-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto 32px 32px; gap: 8px; align-items: center; }
 .note-field { min-width: 0; margin-bottom: 0; }
 .note-field :deep(.ant-form-item-label) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .note-number { min-width: 44px; max-width: 56px; overflow: hidden; }

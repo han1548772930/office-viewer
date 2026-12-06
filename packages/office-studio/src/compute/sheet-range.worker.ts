@@ -11,7 +11,7 @@ import { iterateSheetNumberFormatCommand } from '../features/sheet-workbench/she
 import { decodeSheetNumberFormatCells } from './sheet-number-format-cells-codec.ts'
 import { decodeSheetFormatPainterSource } from './sheet-format-painter-source-codec.ts'
 import { iterateSheetFormatPainterCommand, iterateSheetFormatPainterPlan } from '../features/sheet-workbench/sheet-format-painter.ts'
-import { captureSheetClipboard, assertSheetClipboardSnapshot, applySheetClipboardPastePlan, iterateSheetClipboardPastePlan,
+import { iterateCaptureSheetClipboard, assertSheetClipboardSnapshot, applySheetClipboardPastePlan, iterateSheetClipboardPastePlan,
   assertSheetClipboardWorkbookChangesEditable, equivalentSheetClipboardWorkbooks, sheetClipboardChangedValueRanges,
   sheetClipboardChangedColumnWidthRanges } from '../features/sheet-workbench/sheet-clipboard.ts'
 import { sheetClipboardChangedSheetRanges } from '../features/sheet-workbench/sheet-clipboard-changes.ts'
@@ -27,6 +27,7 @@ import { clipboardCellsWorkbook } from './sheet-range-codec.ts'
 import { validateSheetRangeChangedValues, assertSheetRangeChangedValuesValid } from '../features/sheet-workbench/sheet-range-editor-validation.ts'
 import { equivalentModelData } from '../platform/commands/model-equivalence.ts'
 import { iterateCrossWorkbookCutPlan } from '../features/sheet-workbench/sheet-clipboard-cross-workbook.ts'
+import { isSheetClipboardObjectDataSheet } from '../features/sheet-workbench/sheet-clipboard-object-data.ts'
 export async function calculateSheetRange(loaded: LoadedComputeWasm, task: SheetRangeTask, context: WasmTaskControl,
   check: () => void, progress: (ratio: number) => void): Promise<{ output: SheetRangeOutput; boundary: BoundaryCopyStats; buffers: ArrayBuffer[] }> {
   const boundary: BoundaryCopyStats = { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0,
@@ -80,8 +81,10 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
     if (workbook.id !== context.unitId) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '范围快照与任务工作簿不一致')
     setWorkbookFormulaClock(workbook, { nowMs: task.params.nowMs, randomSeed: task.params.randomSeed })
     const comparisonWorkbook = task.comparison ? await decodeFormulaWorkbook(task.comparison, context.budget.maxInputBytes, check, yieldWorker) : undefined
-    if (comparisonWorkbook && (comparisonWorkbook.id !== workbook.id || comparisonWorkbook.sheets.length !== workbook.sheets.length
-      || comparisonWorkbook.sheets.some(sheet => !workbook.sheets.some(original => original.id === sheet.id)))) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴恢复基线的工作簿结构无效')
+    if (comparisonWorkbook && (comparisonWorkbook.id !== workbook.id
+      || workbook.sheets.some(sheet => !comparisonWorkbook.sheets.some(original => original.id === sheet.id)))) {
+      throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴恢复基线的工作簿结构无效')
+    }
     if (comparisonWorkbook) setWorkbookFormulaClock(comparisonWorkbook, { nowMs: task.params.nowMs, randomSeed: task.params.randomSeed })
     const request = task.params.request, details: SheetRangeDetails = { operation: request.operation }
     const cutSource = task.cutSource ? await decodeFormulaWorkbook(task.cutSource, context.budget.maxInputBytes, check, yieldWorker) : undefined
@@ -158,8 +161,9 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
           task.params.region, workbook.date1904, task.params.userId, workbook)) }
       }
     } else if (request.operation === 'copy') {
-      clipboard = request.serializationOnly ? await readClipboard() : captureSheetClipboard(workbook, request.target, { id: request.id, copyType: request.copyType,
-        formulaOnly: request.formulaOnly, userId: task.params.userId, revision: context.baseRevision, historyGeneration: request.historyGeneration })
+      clipboard = request.serializationOnly ? await readClipboard() : await drain(iterateCaptureSheetClipboard(workbook, request.target,
+        { id: request.id, copyType: request.copyType, formulaOnly: request.formulaOnly, userId: task.params.userId,
+          revision: context.baseRevision, historyGeneration: request.historyGeneration }))
       if (clipboard.id !== request.id || clipboard.copyType !== request.copyType || clipboard.formulaOnly !== request.formulaOnly
         || clipboard.source?.unitId !== request.target.unitId || clipboard.source?.sheetId !== request.target.sheetId) {
         throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '复制快照身份与请求不一致')
@@ -175,6 +179,10 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
         sourceUnitId: request.sourceUnitId, sourceRevision: request.sourceRevision, sourceHistoryGeneration: request.sourceHistoryGeneration }
     } else {
       const incoming = await readClipboard()
+      const restored = comparisonWorkbook?.sheets.filter(sheet => !workbook.sheets.some(original => original.id === sheet.id)) ?? []
+      if (restored.some(sheet => !isSheetClipboardObjectDataSheet(sheet, incoming.id))) {
+        throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '粘贴恢复包含非本次粘贴的数据工作表')
+      }
       const plan = await drain(iterateSheetClipboardPastePlan(workbook, request.target, incoming, request.mode,
         { userId: task.params.userId, region: task.params.region, sourceHistoryGeneration: request.sourceHistoryGeneration, linkSourceName: request.linkSourceName }))
       details.paste = { result: plan.result, affectedRanges: {}, valueRanges: {}, columnWidthRanges: {}, originalSheetIds: [],
@@ -186,10 +194,13 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
         // model; optional paste first restores the preceding transaction model.
         candidate = { ...workbook, sheets: [...workbook.sheets] }
         applySheetClipboardPastePlan(candidate, plan)
-        const affected = assertSheetClipboardWorkbookChangesEditable(before, candidate, task.params.userId)
+        const removed = new Set(restored.map(sheet => sheet.id))
+        const affected = assertSheetClipboardWorkbookChangesEditable(before, candidate, task.params.userId,
+          new Set(plan.addedSheets?.map(sheet => sheet.id)), removed)
         if (request.validateRestoration) {
           const validations = []
           for (const sheet of before.sheets) {
+            if (removed.has(sheet.id)) continue
             check(); validations.push(validateSheetRangeChangedValues(sheet, candidate, sheet.id, { userId: task.params.userId, region: task.params.region })); await yieldWorker()
           }
           plan.result.issues = [...new Map([...plan.result.issues, ...validations.flatMap(result => result.issues)].map(issue => [JSON.stringify(issue), issue])).values()]
@@ -204,9 +215,10 @@ export async function calculateSheetRange(loaded: LoadedComputeWasm, task: Sheet
           details.paste.stylesChanged = JSON.stringify(workbook.styles) !== JSON.stringify(candidate.styles)
           for (const sheet of candidate.sheets) {
             check()
-            const original = workbook.sheets.find(value => value.id === sheet.id)!
-            if (!equivalentModelData(original, sheet)) details.paste.originalSheetIds.push(sheet.id)
-            const previous = before.sheets.find(value => value.id === sheet.id)!
+            const original = workbook.sheets.find(value => value.id === sheet.id)
+            if (original && !equivalentModelData(original, sheet)) details.paste.originalSheetIds.push(sheet.id)
+            const previous = before.sheets.find(value => value.id === sheet.id)
+            if (!previous) continue
             const values = sheetClipboardChangedValueRanges(previous, sheet), columns = sheetClipboardChangedColumnWidthRanges(previous, sheet)
             if (values.length) details.paste.valueRanges[sheet.id] = values
             if (columns.length) details.paste.columnWidthRanges[sheet.id] = columns

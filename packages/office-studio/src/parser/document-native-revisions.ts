@@ -16,6 +16,8 @@ import type { DocumentNoteInsertionRevision } from '../features/document/model/d
 import { parsedDocumentTextProjection } from './documentTextProjection'
 import type { DocumentBodyMarkerRevision } from '../features/document/model/document-body-marker-revisions'
 import { documentNoteBodyMarkerCollection, setDocumentNoteBodyMarkers, validateDocumentNoteBodyMarkerSource } from '../features/document/model/document-note-body-marker'
+import { applyImportedDeletedNotes, importedDeletedNoteReference } from './document-native-note-deletions'
+import { nativeDocumentNoteMoveGroup, pairImportedDocumentNoteMoves, type ImportedNoteMoveSide } from './document-native-note-movements'
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -36,6 +38,12 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
   const noteReferences = new Map(documentNoteReferenceRecords(model).map(reference => [reference.run.id, reference]))
   const pendingNotes: Array<{ revision: DocumentNoteInsertionRevision; native: unknown }> = []
   const pendingMarkers: Array<{ revision: DocumentBodyMarkerRevision; native: unknown }> = []
+  const pendingNoteDeletions: Parameters<typeof applyImportedDeletedNotes>[1][number][] = []
+  const pendingNoteMoves: ImportedNoteMoveSide[] = [], nativeMoveCounts = new Map<string, number>()
+  for (const native of source.revisions) {
+    const group = nativeDocumentNoteMoveGroup(record(native))
+    if (group) nativeMoveCounts.set(group, (nativeMoveCounts.get(group) ?? 0) + 1)
+  }
   const boundaries = new Map<string, Record<string, unknown>>()
   if (source.boundaries !== undefined && !Array.isArray(source.boundaries)) throw new TypeError('原生修订边界证据无效。')
   for (const value of rows(source.boundaries)) {
@@ -80,6 +88,48 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
     const start = mapped?.startOffset, end = mapped?.endOffset
     let supported: DocumentTrackedRevision | undefined
     const matchesOwner = typeof ref.story === 'string' && (target?.host ? ref.story !== 'body' : ref.story === 'body')
+    if (kind === 'move_from' || kind === 'move_to') {
+      const group = nativeDocumentNoteMoveGroup(revision), boundary = boundaries.get(id)
+      const proof = boundary && boundary.moveName === revision.moveName ? boundary.movedNoteReference : undefined
+      if (group && proof !== undefined && block && mapped && matchesOwner && revision.scope === 'text' && refs.length === 1
+        && ref.offsetEncoding === 'utf-16' && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount
+        && mapped.startBodyMarkerCount !== undefined) {
+        const note = importedDeletedNoteReference(proof, id, normalizeRun)
+        const common = { group, id, native, author: string(revision.author) ?? '', date: string(revision.date) }
+        if (note && kind === 'move_from' && mapped.startOffset === mapped.endOffset && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount) {
+          pendingNoteMoves.push({ ...common, side: 'from', note, ...(target?.host ? { host: target.host } : {}),
+            origin: { blockId: block.id, offset: mapped.startOffset, noteReferenceCount: mapped.startNoteReferenceCount, bodyMarkerCount: mapped.startBodyMarkerCount } })
+          continue
+        }
+        if (note && kind === 'move_to' && mapped.endNoteReferenceCount === mapped.startNoteReferenceCount + 1
+          && captured === parsedDocumentTextProjection(block).sourceText.slice(Number(ref.start), Number(ref.end))) {
+          const selected = partitionDocumentContentControlNoteRuns(block.runs, mapped).selected
+          const runs = selected.filter(documentRunHasNoteReference), other = selected.filter(run => !documentRunHasNoteReference(run))
+          const reference = runs.length === 1 && noteReferences.get(runs[0]!.id)
+          if (reference && reference.kind === note.noteKind && reference.note.id === note.noteId && reference.block.id === block.id
+            && !runText(other) && canTrackDocumentInlineRuns(other, true)) {
+            pendingNoteMoves.push({ ...common, side: 'to', reference, customMark: record(note.reference.metadata?.noteReference).customMark })
+            continue
+          }
+        }
+      }
+      unresolved(id, revision, native); continue
+    }
+    if (block && mapped && matchesOwner && kind === 'deletion' && revision.scope === 'text' && refs.length === 1
+      && ref.offsetEncoding === 'utf-16' && mapped.startOffset === mapped.endOffset
+      && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount && mapped.startBodyMarkerCount === mapped.endBodyMarkerCount
+      && mapped.startBodyMarkerCount !== undefined) {
+      const proof = boundaries.get(id)?.deletedNoteReference
+      if (proof !== undefined) {
+        const reference = importedDeletedNoteReference(proof, id, normalizeRun)
+        if (!reference) { unresolved(id, revision, native); continue }
+        pendingNoteDeletions.push({ native, revision: { ...reference, id, kind,
+          anchor: { blockId: block.id, offset: mapped.startOffset, noteReferenceCount: mapped.startNoteReferenceCount,
+            bodyMarkerCount: mapped.startBodyMarkerCount }, ...(target?.host ? { host: target.host } : {}),
+          author: string(revision.author) ?? '', date: string(revision.date) } })
+        continue
+      }
+    }
     if (block && mapped && matchesOwner && target?.host?.kind === 'note' && revision.scope === 'text' && refs.length === 1
       && ref.offsetEncoding === 'utf-16' && mapped.startOffset === mapped.endOffset
       && mapped.startNoteReferenceCount === mapped.endNoteReferenceCount) {
@@ -199,7 +249,24 @@ export function applyImportedDocumentRevisions(model: DocumentModel, input: unkn
       }
     }
   }
+  const noteDeletions = pendingNoteDeletions.filter(({ revision, native }) => {
+    if (seen.has(revision.id)) { unresolved(revision.id, record(native), native); return false }
+    seen.add(revision.id); return true
+  })
+  const pairedMoves = pairImportedDocumentNoteMoves(model, pendingNoteMoves, nativeMoveCounts, seen)
+  for (const entry of pairedMoves.unsupported) unresolved(entry.id, record(entry.native), entry.native)
+  for (const entry of pairedMoves.promoted) addStoryProof(entry.side === 'from' ? entry.origin.blockId : entry.reference.block.id, entry.native)
+  if (pairedMoves.movements.length) state.noteMoves = pairedMoves.movements
   setDocumentRevisionState(model, state)
+  const rejected = new Set(applyImportedDeletedNotes(model, noteDeletions))
+  for (const entry of noteDeletions) {
+    if (rejected.has(entry)) unresolved(entry.revision.id, record(entry.native), entry.native)
+    else addStoryProof(entry.revision.anchor.blockId, entry.native)
+  }
+  if (rejected.size) {
+    const current = documentRevisionState(model)
+    setDocumentRevisionState(model, { ...current, unresolved: [...new Set([...current.unresolved, ...state.unresolved])] })
+  }
   // Import evidence survives accept/reject and subsequent edits. The writer
   // checks every source wrapper, owner, author, UTF-16 range and text before
   // replacing native XML; this is not a blanket "all changes mapped" flag.

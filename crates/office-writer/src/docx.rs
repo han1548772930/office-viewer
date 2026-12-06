@@ -42,10 +42,14 @@ mod block_hosts;
 mod body_marker_revisions;
 #[path = "docx_bookmarks.rs"]
 mod bookmark_writer;
+#[path = "docx_deleted_note_revisions.rs"]
+mod deleted_note_revisions;
 #[path = "docx_math.rs"]
 mod math_writer;
 #[path = "docx_note_revisions.rs"]
 mod note_revisions;
+#[path = "docx_note_move_revisions.rs"]
+mod note_move_revisions;
 #[path = "docx_notes.rs"]
 mod note_writer;
 #[path = "docx_paragraph_revisions.rs"]
@@ -463,6 +467,7 @@ impl<'a> WriteContext<'a> {
                         .cloned()
                         .unwrap_or_default();
                     let reference = note_writer::reference_run(self, run, kind, id, &properties)?;
+                    let reference = self.revisions.note_moves.wrap_destination(run, kind, &source_id, &self.relationship_owner, reference)?;
                     (
                         self.revisions
                             .notes
@@ -579,6 +584,7 @@ impl<'a> WriteContext<'a> {
         let prefix_length = preserved.map_or(0, |paragraph| paragraph.prefix_length);
         let block_id = string(get(block, "id")).unwrap_or_default();
         self.revisions.notes.validate_block(&block_id, runs)?;
+        self.revisions.note_moves.validate_block(&block_id, runs)?;
         let annotated = self.text_fields.annotate(&block_id, runs, prefix_length)?;
         let runs = annotated.as_deref().unwrap_or(runs);
         let marks = self
@@ -707,6 +713,46 @@ impl<'a> WriteContext<'a> {
                 marker_body_order.insert(events.len() - 1, marker_order);
                 marker_order += 1;
             }
+        }
+        for deletion in self.revisions.deleted_notes.take(&block_id) {
+            let offset = prefix_length.checked_add(deletion.offset).ok_or_else(|| {
+                ExportError::invalid("DOCX_NOTE_REVISION: deletion offset overflow")
+            })?;
+            let rank = boundary_rank(offset, Some(deletion.note_reference_count))?;
+            body_rank(offset, rank, Some(deletion.body_marker_count), false)?;
+            let point = (offset - prefix_length, rank);
+            if controls
+                .iter()
+                .any(|control| point == control.start_boundary() || point == control.end_boundary())
+            {
+                return Err(ExportError::invalid(
+                    "DOCX_NOTE_REVISION: deleted reference has no unique content-control owner",
+                ));
+            }
+            let (order, xml) = deletion.render(self)?;
+            revision_body_order.insert(events.len(), deletion.body_marker_count);
+            events.push((
+                offset,
+                rank,
+                3,
+                std::cmp::Reverse((0, 0, 0)),
+                order,
+                xml,
+                EventScope::Marker,
+            ));
+        }
+        for (group, movement) in self.revisions.note_moves.take(&block_id) {
+            let offset = prefix_length.checked_add(movement.from.offset)
+                .ok_or_else(|| ExportError::invalid("DOCX_NOTE_MOVE: source offset overflow"))?;
+            let rank = boundary_rank(offset, Some(movement.from.note_reference_count))?;
+            body_rank(offset, rank, Some(movement.from.body_marker_count), false)?;
+            let point = (offset - prefix_length, rank);
+            if controls.iter().any(|control| point == control.start_boundary() || point == control.end_boundary()) {
+                return Err(ExportError::invalid("DOCX_NOTE_MOVE: original reference has no unique content-control owner"));
+            }
+            let xml = note_move_revisions::render_origin(self, group, &movement)?;
+            revision_body_order.insert(events.len(), movement.from.body_marker_count);
+            events.push((offset, rank, 3, std::cmp::Reverse((0, 0, 0)), i64::from(group), xml, EventScope::Marker));
         }
         for event in self
             .bookmarks
@@ -2463,6 +2509,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             "The DOCX writer requires a document model.",
         ));
     }
+    deleted_note_revisions::expand_archives(&mut model)?;
     control_writer::prepare_oform(package, &mut model)?;
     let mut revisions = revision_writer::Plan::from_model(&model)?;
     revisions.paragraphs.expand(&mut model)?;

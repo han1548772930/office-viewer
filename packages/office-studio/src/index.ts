@@ -657,6 +657,7 @@ export type { SheetLegacyQueryProvider, SheetLegacyQueryRequest, SheetLegacyQuer
 export type { SheetLegacyQueryTarget } from './features/sheet-workbench/sheet-legacy-queries.ts'
 export type { SheetLegacyQueryTable, SheetLegacySortHint, SheetWorksheetSortState, SheetSortOrientation, SheetSortPredicate } from './domain/model.ts'
 export { WORKBOOK_EXTERNAL_LINK_COMMANDS, bindExternalWorkbookLinkRuntime } from './api/sheet-external-link-commands.ts'
+export { shareSheetFormulaReferenceSource } from './api/sheet-formula-reference-source-grants.ts'
 export type { ExternalWorkbookLinkCommandInput, ExternalWorkbookLinkRuntime, WorkbookExternalLinkSourceRequest, WorkbookExternalLinkSourceResolver } from './api/sheet-external-link-commands.ts'
 export { WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL } from './features/sheet-workbench/sheet-external-link-refresh.ts'
 export type { ExternalLinkRefreshState } from './features/sheet-workbench/sheet-external-link-refresh.ts'

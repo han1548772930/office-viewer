@@ -478,7 +478,7 @@ fn parse_document_impl(
         &mut document_revisions,
         &source_model,
         &document,
-        &native_notes.namespaces,
+        &native_notes,
     )
     .map_err(ParseFailure::office_file)?;
     crate::document_shapes::restore_markers(&mut document, &source_model, &shape_restoration)

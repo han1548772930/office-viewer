@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 
-let server, module, formulaRecalculationOptions
+let server, module, formulaRecalculationOptions, externalFormula
 beforeAll(async () => {
   formulaRecalculationOptions = await nodeComputeWorkerOptions()
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   module = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+  externalFormula = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-formula-external-references.ts')
 })
 afterAll(async () => { await server?.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -24,6 +25,125 @@ const history = studio => {
   const unit = studio.editor.history.units[studio.activeWorkbookId]
   return { undo: unit.undo.length, redo: unit.redo.length, revision: studio.getWorkbookRevision(studio.activeWorkbookId) }
 }
+
+function openExternalFormulaSource(studio, configure = () => {}) {
+  const source = module.createBlankWorkbook()
+  source.id = 'input-api-source'; source.name = "Quarter's Source.xlsx"; source.calculationMode = 'manual'
+  source.sheets[0].name = "O'Neil Data"
+  source.sheets[0].cells['0:0'] = module.createCell(0, 0, 41)
+  source.sheets[0].cells['1:0'] = module.createCell(1, 0, 1)
+  source.sheets[0].cells['0:1'] = module.createCell(0, 1, 'unselected')
+  configure(source.sheets[0])
+  return studio.createWorkbook(source, false)
+}
+
+const externalAddress = { startRow: 0, endRow: 1, startCol: 0, endCol: 0 }
+const externalFormulaText = "=SUM('[Quarter''s Source.xlsx]O''Neil Data'!$A$1:$A$2)"
+
+test('a selected external range commits formula, native catalog and one undo entry together', async t => {
+  const { studio, api, book, first } = runtime(t), source = openExternalFormulaSource(studio)
+  const target = studio.activeWorkbookId, before = copy(source)
+  const receipt = await externalFormula.captureSheetExternalFormulaRange(studio, target, source.id, source.activeSheetId, externalAddress)
+  const input = { unitId: target, sheetId: first.getSheetId(), row: 0, column: 0, input: externalFormulaText }
+  const bound = externalFormula.bindSheetExternalFormulaPicks(input, [receipt])
+  assert.equal(studio.executeCommandSync(module.COMMIT_SHEET_CELL_INPUT_COMMAND, bound).changed, true)
+  assert.equal(studio.activeWorkbookId, target)
+  assert.deepEqual(copy(studio.getWorkbookModel(source.id)), before)
+  assert.equal(history(studio).undo, 1)
+  const formula = "=SUM('[1]O''Neil Data'!$A$1:$A$2)", saved = copy(studio.getWorkbookModel(target))
+  assert.equal(saved.sheets[0].cells['0:0'].formula, formula)
+  assert.deepEqual(saved.externalLinks.links[0].sheets[0].cells.map(cell => cell.value), ['41', '1'])
+  assert.equal(saved.externalLinks.links[0].relationships[0].target, "Quarter's%20Source.xlsx")
+  book.undo()
+  assert.equal(studio.getWorkbookModel(target).externalLinks, undefined)
+  assert.equal(studio.getWorkbookModel(target).sheets[0].cells['0:0'], undefined)
+  book.redo()
+  assert.equal(studio.getWorkbookModel(target).sheets[0].cells['0:0'].formula, formula)
+  const publicReopened = api.createWorkbook({ ...book.save(), id: 'input-api-reference-reopened' })
+  assert.equal(publicReopened.getActiveSheet().getRange('A1').getFormula(), formula)
+  assert.deepEqual(copy(studio.getWorkbookModel(publicReopened.getId()).externalLinks), saved.externalLinks)
+})
+
+test('external reference receipts recheck source authority after draft and after command hooks', async t => {
+  const { studio, first } = runtime(t), source = openExternalFormulaSource(studio), target = studio.activeWorkbookId
+  const receipt = await externalFormula.captureSheetExternalFormulaRange(studio, target, source.id, source.activeSheetId, externalAddress)
+  const input = { unitId: target, sheetId: first.getSheetId(), row: 0, column: 0, input: externalFormulaText }
+  const before = copy(studio.getWorkbookModel(target)), depth = history(studio)
+  const tooWide = externalFormula.bindSheetExternalFormulaPicks({ ...input, input: externalFormulaText.replace('$A$2', '$A$3') }, [receipt])
+  assert.throws(() => studio.executeCommandSync(module.COMMIT_SHEET_CELL_INPUT_COMMAND, tooWide), /源区域已改变/)
+  let blocked
+  const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === module.COMMIT_SHEET_CELL_INPUT_COMMAND && !blocked) {
+      blocked = studio.registerOutputPermissionGuard(source.id, () => {}, () => { throw new Error('source copy denied') })
+    }
+  })
+  assert.throws(() => studio.executeCommandSync(module.COMMIT_SHEET_CELL_INPUT_COMMAND, externalFormula.bindSheetExternalFormulaPicks(input, [receipt])), /source copy denied/)
+  listener.dispose(); blocked.dispose()
+  studio.disposeUnit(source.id)
+  openExternalFormulaSource(studio)
+  assert.throws(() => studio.executeCommandSync(module.COMMIT_SHEET_CELL_INPUT_COMMAND, externalFormula.bindSheetExternalFormulaPicks(input, [receipt])), /源工作簿或权限已改变/)
+  assert.deepEqual(copy(studio.getWorkbookModel(target)), before)
+  assert.deepEqual(history(studio), depth)
+})
+
+test('external formula preview masks a denied merge and does not permit selecting natively locked ranges', async t => {
+  const { studio } = runtime(t), target = studio.activeWorkbookId
+  const anchor = { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }
+  const source = openExternalFormulaSource(studio, sheet => {
+    sheet.mergedRanges = [{ ...anchor, endCol: 1 }]
+    sheet.rangeProtectionRules = [{ id: 'private', permissionId: 'private', ownerUserId: 'different-user', allowedUserIds: [],
+      ranges: [{ ...anchor, startCol: 1, endCol: 1 }], editState: 'onlyMe', viewState: 'noOneElseCanView' }]
+    sheet.nativeProtection = { version: 1, flags: { sheet: true, selectLockedCells: true } }
+  })
+  const sheet = source.sheets[0]
+  const preview = await externalFormula.readSheetExternalFormulaPreview(source, sheet, studio.currentUserId, () => {})
+  assert.equal(preview.cells.A1, undefined)
+  assert.equal(preview.cells.B1, undefined)
+  assert.equal(preview.cells.A2.rawValue, 1)
+  assert.equal(externalFormula.canSelectSheetExternalFormulaRange(studio, source, sheet, anchor), false)
+  assert.equal(externalFormula.canSelectSheetExternalFormulaRange(studio, source, sheet, { ...anchor, startRow: 1, endRow: 1 }), false)
+  await assert.rejects(externalFormula.captureSheetExternalFormulaRange(studio, target, source.id, sheet.id, anchor), /没有查看权限/)
+})
+
+test('a shared source belongs only to its authorized independent workbook and can be revoked before commit', async t => {
+  const { studio: destination, first } = runtime(t), targetId = destination.activeWorkbookId
+  const sourceStudio = new module.OfficeStudio({ formulaRecalculationOptions }),
+    unrelated = new module.OfficeStudio({ formulaRecalculationOptions })
+  t.onTestFinished(() => { sourceStudio.dispose(); unrelated.dispose() })
+  const source = openExternalFormulaSource(sourceStudio), peer = destination.createWorkbook({ name: 'Other destination' }, false)
+  assert.deepEqual(externalFormula.sheetExternalFormulaSources(unrelated, unrelated.activeWorkbookId), [])
+  assert.equal(externalFormula.sheetExternalFormulaSources(destination, targetId).some(item => item.studio === sourceStudio), false)
+  const grant = module.shareSheetFormulaReferenceSource(sourceStudio, source.id, destination, targetId)
+  const [available] = externalFormula.sheetExternalFormulaSources(destination, targetId).filter(item => item.studio === sourceStudio)
+  assert.equal(available.unitId, source.id)
+  assert.equal(externalFormula.sheetExternalFormulaSources(destination, peer.id).some(item => item.studio === sourceStudio), false)
+  const receipt = await externalFormula.captureSheetExternalFormulaRange(destination, targetId, available.id, source.activeSheetId, externalAddress)
+  const input = { unitId: targetId, sheetId: first.getSheetId(), row: 0, column: 0, input: externalFormulaText }
+  const before = history(destination)
+  const revoked = destination.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === module.COMMIT_SHEET_CELL_INPUT_COMMAND) grant.dispose()
+  })
+  assert.throws(() => destination.executeCommandSync(module.COMMIT_SHEET_CELL_INPUT_COMMAND, externalFormula.bindSheetExternalFormulaPicks(input, [receipt])), /授权已撤回/)
+  revoked.dispose()
+  assert.deepEqual(history(destination), before)
+  assert.equal(destination.getWorkbookModel(targetId).externalLinks, undefined)
+  assert.equal(externalFormula.sheetExternalFormulaSources(destination, targetId).some(item => item.studio === sourceStudio), false)
+})
+
+test.each(['source', 'destination'])('reopening the same workbook ID at the %s does not inherit a shared source grant', (owner, t) => {
+  const { studio: destination } = runtime(t), targetId = destination.activeWorkbookId
+  const sourceStudio = new module.OfficeStudio({ formulaRecalculationOptions })
+  t.onTestFinished(() => sourceStudio.dispose())
+  const source = openExternalFormulaSource(sourceStudio)
+  const grant = module.shareSheetFormulaReferenceSource(sourceStudio, source.id, destination, targetId)
+  const endpoint = owner === 'source' ? sourceStudio : destination
+  const id = owner === 'source' ? source.id : targetId, snapshot = copy(endpoint.getWorkbookModel(id))
+  assert.equal(externalFormula.sheetExternalFormulaSources(destination, targetId).some(item => item.studio === sourceStudio), true)
+  endpoint.disposeUnit(id)
+  endpoint.createWorkbook(snapshot, false)
+  assert.equal(externalFormula.sheetExternalFormulaSources(destination, targetId).some(item => item.studio === sourceStudio), false)
+  grant.dispose()
+})
 
 test('Facade editor-text input and the registered command share typed parsing, one content history and real change events', t => {
   const { studio, api, book, first } = runtime(t), changed = [], commands = []

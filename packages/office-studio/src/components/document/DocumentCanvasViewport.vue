@@ -149,7 +149,7 @@ const emit = defineEmits<{
   'navigate-to-heading': [headingId: string, offset?: number]
   'note-navigation': [request: DocumentNoteCanvasNavigationRequest]
   'open-embedding': [blockId: string, host?: DocumentAuxiliaryBlockHost]
-  'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }]
+  'context-menu': [payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string }]
   layout: [layout: DocumentLayout, source: DocumentModel]
   'layout-state': [publication: DocumentTocLayoutPublication]
   'active-page': [page: number]
@@ -1505,6 +1505,15 @@ function contextMenu(event: MouseEvent) {
   if(shapeHit&&!composing.value&&!storyComposing.value){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'context'});return}
   const source = props.model, coordinates = coordinatesFromEvent(event), location = legacyStoryActive.value ? props.story : undefined
   const noteRegion = coordinates && hitTestDocumentNoteRegion(layout.value, coordinates.x, coordinates.y)
+  const noteGlyph = coordinates && hitTestDocumentNoteGlyph(layout.value, coordinates.x, coordinates.y)
+  if (noteGlyph?.role === 'bodyLabel' && noteGlyph.markerId && noteRegion?.point
+    && noteGlyph.noteKind === noteRegion.host.noteKind && noteGlyph.noteId === noteRegion.host.noteId) {
+    event.preventDefault()
+    if (navigateCanvasNote({ type: 'note', kind: noteGlyph.noteKind, noteId: noteGlyph.noteId, toReference: false, point: noteRegion.point }, source)) {
+      emit('context-menu', { x: event.clientX, y: event.clientY, point: noteRegion.point, source, host: noteRegion.host, noteMarkerId: noteGlyph.markerId })
+    }
+    return
+  }
   if (noteRegion && !sameDocumentBlockHost(noteRegion.host, props.host)) {
     event.preventDefault()
     if (noteRegion.point && navigateCanvasNote({ type: 'note', kind: noteRegion.host.noteKind, noteId: noteRegion.host.noteId,

@@ -6,6 +6,10 @@ import { assertWorkbookCellThreadBudget, normalizeSheetCellThreads } from '../..
 import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-protection/range-protection.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
 import { assertSheetClipboardWorkbookResources, captureSheetClipboardWorkbookResources } from './sheet-clipboard-workbook-resources.ts'
+import { assertSheetClipboardObjectData, captureSheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
+import { assertClipboardObjectFormulas, captureClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
+import { assertSheetClipboardSlicerTables, captureSheetClipboardSlicerTables } from './sheet-clipboard-slicer-tables.ts'
+import { assertClipboardPivotDependencies } from './sheet-clipboard-cross-pivots.ts'
 import type { SheetClipboardLocation, SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
 import { assertSheetClipboardExternalFormulas, captureSheetClipboardExternalFormulas } from './sheet-clipboard-external-links.ts'
 import { resolveSheetCellStyle } from './sheet-style-inheritance.ts'
@@ -19,7 +23,7 @@ import { fixedFormulaRange } from '../formula/formula-fixed-array.ts'
 import { assertFormulaSpillContentEdit } from './sheet-formula-spill-protection.ts'
 import { isDefaultSheetCellStyle } from './sheet-style-region.ts'
 import { assertSheetClipboardEmbeddings, captureSheetClipboardEmbeddings } from './sheet-embedding-clipboard.ts'
-import { assertSheetRangeWork, sheetRangeLimit } from './sheet-range-execution.ts'
+import { assertSheetRangeWork, drainSheetRangePlan, sheetRangeLimit } from './sheet-range-execution.ts'
 
 // These are synchronous safety budgets, not measured performance thresholds. Larger transfers need the Worker path.
 export const SHEET_CLIPBOARD_SYNC_CELL_BUDGET = 1_000_000
@@ -99,6 +103,11 @@ export interface CaptureSheetClipboardOptions {
   userId?: string
 }
 export function captureSheetClipboard(workbook: WorkbookModel, location: SheetClipboardLocation, options: CaptureSheetClipboardOptions = {}): SheetClipboardSnapshot {
+  return drainSheetRangePlan(iterateCaptureSheetClipboard(workbook, location, options))
+}
+
+export function* iterateCaptureSheetClipboard(workbook: WorkbookModel, location: SheetClipboardLocation,
+  options: CaptureSheetClipboardOptions = {}): Generator<number, SheetClipboardSnapshot> {
   if (workbook.id !== location.unitId) throw new Error('复制目标不属于当前工作簿。')
   const sheet = workbook.sheets.find(item => item.id === location.sheetId)
   if (!sheet) throw new Error('复制的工作表已移除。')
@@ -141,7 +150,8 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     const id = `${row}:${col}`, copy = cloneModel(hidden || partial ? nativeFormulaValueOnly(cell) : cell)
     cells[id] = { ...copy, style: resolveSheetCellStyle(sheet, cell.row, cell.col, cell, workbook), id, row, col }
   }
-  const resources = options.formulaOnly ? undefined : captureSheetClipboardWorkbookResources(workbook, { ...location, range }, rows)
+  const resources = options.formulaOnly ? undefined : captureSheetClipboardWorkbookResources(workbook, { ...location, range }, rows,
+    options.copyType === 'cut' ? undefined : userId)
   for (const table of resources?.resources.tables ?? []) {
     const affected = new Set(hiddenCells.filter(cell => sheetRangeContainsCell(table.range, cell.row, cell.col)).map(cell => cell.col))
     const savedTotals = table.totalsRowSource?.columns ?? {}
@@ -173,14 +183,32 @@ export function captureSheetClipboard(workbook: WorkbookModel, location: SheetCl
     ...(cellNotes.length ? { cellNotes: cloneModel(cellNotes) } : {}),
     ...(cellThreads.length ? { cellThreads: cloneModel(cellThreads) } : {}),
     ...(resources ? { workbookResources: resources.resources, sourceOrigin: resources.origin, sourceBounds: resources.bounds } : {}),
+    ...(resources?.pivotDependencies ? { pivotDependencies: resources.pivotDependencies } : {}),
     ...(resources ? { images: captureSheetClipboardImages(workbook, sheet, range, rows) } : {}),
     ...(resources ? { embeddings: captureSheetClipboardEmbeddings(workbook, sheet, range, rows) } : {}),
-    source: { ...location, range, sheetName: sheet.name, revision: options.revision, historyGeneration: options.historyGeneration,
+    source: { ...location, range, sheetName: sheet.name, date1904: workbook.date1904, revision: options.revision, historyGeneration: options.historyGeneration,
       tableFormulaScope: captureSheetClipboardTableFormulaScope(workbook, resources?.resources.tables ?? []),
       fingerprint: options.copyType === 'cut' ? sheetClipboardSourceFingerprint(sheet, range, workbook) : 'copy' },
   }
   const externalFormulaLinks = captureSheetClipboardExternalFormulas(workbook, snapshot)
   if (externalFormulaLinks) snapshot.externalFormulaLinks = externalFormulaLinks
+  if (snapshot.copyType === 'copy' && snapshot.workbookResources) {
+    const slicerTables = captureSheetClipboardSlicerTables(workbook, snapshot)
+    if (slicerTables) snapshot.slicerTables = slicerTables
+    const data = yield* captureSheetClipboardObjectData(workbook, snapshot, userId)
+    if (data.length) {
+      snapshot.objectData = data
+      const formulas = yield* captureClipboardObjectFormulas(workbook, snapshot, userId)
+      if (formulas) {
+        snapshot.objectFormulas = formulas
+        try { assertSheetClipboardBytes(JSON.stringify(snapshot)) }
+        catch (error) {
+          if (!(error instanceof RangeError)) throw error
+          delete snapshot.objectFormulas
+        }
+      }
+    }
+  }
   assertSheetClipboardSnapshot(snapshot)
   return snapshot
 }
@@ -238,7 +266,9 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
   if (value.merges.some(merge => merge.endRow >= value.rows.length || merge.endCol >= value.columns.length)) throw new RangeError('剪贴板合并范围无效。')
   if (value.source) {
     if (![value.source.unitId, value.source.sheetId, value.source.sheetName, value.source.fingerprint].every(item => typeof item === 'string')
-      || !value.source.unitId || !value.source.sheetId) throw new TypeError('剪贴板源标识无效。')
+      || !value.source.unitId || !value.source.sheetId || value.source.date1904 !== undefined && typeof value.source.date1904 !== 'boolean') {
+      throw new TypeError('剪贴板源标识或日期系统无效。')
+    }
     assertSheetCommandRanges([value.source.range])
     if (value.rows.some(row => row < value.source!.range.startRow || row > value.source!.range.endRow)
       || value.columns.some(column => column < value.source!.range.startCol || column > value.source!.range.endCol)) throw new RangeError('剪贴板源范围无效。')
@@ -265,6 +295,10 @@ export function assertSheetClipboardSnapshot(value: SheetClipboardSnapshot): voi
     throw new TypeError('剪贴板源范围几何无效。')
   }
   assertSheetClipboardExternalFormulas(value)
+  assertSheetClipboardSlicerTables(value)
+  assertClipboardPivotDependencies(value)
+  assertSheetClipboardObjectData(value)
+  assertClipboardObjectFormulas(value)
   assertSheetClipboardBytes(JSON.stringify(value))
   assertSheetClipboardImages(value)
   assertSheetClipboardEmbeddings(value)

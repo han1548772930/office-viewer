@@ -1,6 +1,6 @@
 //! Native Word tracked changes and review protection, projected through the DOCX reader.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use duke_pages::{DocumentRevision, OoxmlPackage, relationship_target};
 use office_io_common::conditional_format_xml;
@@ -130,10 +130,11 @@ pub(crate) fn annotate_boundaries(
     payload: &mut Option<DocumentRevisionPayload>,
     model: &duke_pages::DocModel,
     restored: &duke_pages::StructuredDocument,
-    namespaces: &HashMap<String, BTreeMap<String, String>>,
+    native_notes: &crate::document_notes::NativeNotes,
 ) -> Result<(), String> {
     if let Some(payload) = payload {
-        payload.boundaries = boundaries::collect(&payload.revisions, model, restored, namespaces)?;
+        payload.boundaries =
+            boundaries::collect(&payload.revisions, model, restored, native_notes)?;
     }
     Ok(())
 }

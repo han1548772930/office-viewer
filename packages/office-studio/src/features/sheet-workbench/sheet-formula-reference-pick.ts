@@ -6,7 +6,12 @@ type TextBounds = { start: number; end: number }
 type SheetBounds = { name: string; rowCount: number; columnCount: number }
 export interface SheetFormulaReferenceSlot extends TextBounds { previous?: FormulaReferenceArea }
 export interface SheetFormulaReferenceGuide { source: number; range: GridRange }
-export interface SheetFormulaReferenceCanvasState { owner: string; guides: readonly SheetFormulaReferenceGuide[]; replacing: number }
+export interface SheetFormulaReferenceCanvasState {
+  owner: string
+  guides: readonly SheetFormulaReferenceGuide[]
+  replacing: number
+  canSelect?: (range: GridRange) => boolean
+}
 export interface SheetFunctionReferenceRequest extends TextBounds { id: number; text: string; composing: boolean }
 export interface SheetFunctionReferenceResult { id: number; text: string; caret: number; sequence: number }
 
@@ -21,10 +26,10 @@ export function sheetFunctionReferenceSlot(request: SheetFunctionReferenceReques
 }
 
 export function sheetFunctionPickedReference(request: SheetFunctionReferenceRequest, range: GridRange,
-  peerName?: string): Omit<SheetFunctionReferenceResult, 'sequence'> | undefined {
+  peerName?: string, absolute = false): Omit<SheetFunctionReferenceResult, 'sequence'> | undefined {
   const slot = sheetFunctionReferenceSlot(request)
   if (!slot) return undefined
-  const text = sheetFormulaPickedAddress(range, slot.previous, peerName)
+  const text = sheetFormulaPickedAddress(range, slot.previous, peerName, absolute)
   return { id: request.id, text: request.text.slice(0, slot.start) + text + request.text.slice(slot.end), caret: slot.start + text.length }
 }
 
@@ -82,12 +87,14 @@ export function sheetFormulaReferenceGuides(references: readonly FormulaReferenc
 }
 
 /** Only a peer sheet needs a qualifier; preserve absolute row and column markers. */
-export function sheetFormulaPickedAddress(range: GridRange, previous?: FormulaReferenceArea, peerName?: string): string {
+export function sheetFormulaPickedAddress(range: GridRange, previous?: FormulaReferenceArea, peerName?: string, absolute = false): string {
   const prefix = peerName === undefined ? '' : formatFormulaSheetQualifier(peerName)
   const row = (index: number, absolute?: boolean) => `${absolute ? '$' : ''}${index + 1}`
   const column = (index: number, absolute?: boolean) => `${absolute ? '$' : ''}${columnLabel(index)}`
-  const startRow = row(range.startRow, previous?.absoluteStartRow), endRow = row(range.endRow, previous?.kind === 'cell' ? previous.absoluteStartRow : previous?.absoluteEndRow)
-  const startColumn = column(range.startColumn, previous?.absoluteStartColumn), endColumn = column(range.endColumn, previous?.kind === 'cell' ? previous.absoluteStartColumn : previous?.absoluteEndColumn)
+  const startRow = row(range.startRow, previous?.absoluteStartRow ?? absolute)
+  const endRow = row(range.endRow, (previous?.kind === 'cell' ? previous.absoluteStartRow : previous?.absoluteEndRow) ?? absolute)
+  const startColumn = column(range.startColumn, previous?.absoluteStartColumn ?? absolute)
+  const endColumn = column(range.endColumn, (previous?.kind === 'cell' ? previous.absoluteStartColumn : previous?.absoluteEndColumn) ?? absolute)
   if (range.rangeType === 1) return `${prefix}${startRow}:${endRow}`
   if (range.rangeType === 2) return `${prefix}${startColumn}:${endColumn}`
   if (range.startRow === range.endRow && range.startColumn === range.endColumn) return prefix + startColumn + startRow

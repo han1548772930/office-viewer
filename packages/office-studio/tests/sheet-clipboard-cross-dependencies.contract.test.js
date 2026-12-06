@@ -11,6 +11,11 @@ import { recalculateWorkbookFormulas } from '../src/features/formula/formula-eng
 import { getPivotSourceAvailability } from '../src/features/pivot/services/pivot-source-lifecycle.ts'
 import { pivotChartEngineWorkbook } from './fixtures/pivot-chart-engine-fixture.js'
 import { OfficeStudio } from '../src/api/office-studio.ts'
+import { applySheetClipboardPastePlan, createSheetClipboardPastePlan } from '../src/features/sheet-workbench/sheet-clipboard.ts'
+import { parsePortableSheetClipboard, serializePortableSheetClipboard } from '../src/features/sheet-workbench/sheet-clipboard-portable.ts'
+import { getSlicerCache } from '../src/features/slicer/slicer-connections.ts'
+import { clearSlicerFilter, setSlicerRecordSelection } from '../src/features/slicer/slicer-engine.ts'
+import { slicerTableRecordSelectionWorkbook } from './fixtures/pivot-filter-fixture.js'
 
 // Implementation-stage drafts; execution belongs to the unified validation run.
 const range = (startRow, endRow, startCol, endCol) => ({ startRow, endRow, startCol, endCol })
@@ -173,4 +178,187 @@ test('hidden cross-cut dependencies share linked undo, redo and public snapshots
   assert.equal(studio.getWorkbookModel('source').charts.length, 1)
   studio.executeCommandSync('sheet.command.redo', { unitId: 'target' })
   assert.equal(JSON.stringify(studio.getWorkbookModel('target')), snapshot)
+})
+
+const copy = (source, location) => captureSheetClipboard(source, location, { userId: 'local-user' })
+const portable = snapshot => parsePortableSheetClipboard(serializePortableSheetClipboard(snapshot), snapshot.id)
+const paste = (target, location, snapshot, mode = 'all') => {
+  const plan = createSheetClipboardPastePlan(target, location, snapshot, mode, { userId: 'local-user' })
+  assert.equal(plan.result.accepted, true)
+  applySheetClipboardPastePlan(target, plan)
+}
+
+test('ordinary portable copy keeps chart data, visibility, zero and errors after the source closes', () => {
+  const f = fixture()
+  f.data.hiddenRows = [2]
+  f.data.cells['3:1'] = { ...createCell(3, 1, '#DIV/0!'), dataType: 'error' }
+  const sourceBefore = structuredClone(f.source), packageData = portable(copy(f.source, f.location))
+  paste(f.target, f.destination, packageData)
+  assert.deepEqual(f.source, sourceBefore)
+  const chart = f.target.charts[0], data = f.target.sheets.find(sheet => sheet.id === chart.source.sheetId)
+  assert.notEqual(chart.id, f.chart.id)
+  assert.equal(data.visible, false)
+  assert.deepEqual(data.hiddenRows, [2])
+  assert.equal(data.cells['1:1'].value, 7)
+  assert.equal(data.cells['2:1'].value, 0)
+  assert.equal(data.cells['3:1'].dataType, 'error')
+  assert.equal(f.target.externalLinks, undefined)
+  const malformed = structuredClone(packageData)
+  malformed.objectData[0].cells[0].row = 200
+  assert.throws(() => createSheetClipboardPastePlan(f.target, f.destination, malformed, 'all', { userId: 'local-user' }), /数据值/)
+})
+
+test('portable chart dependencies preserve equations, scoped names and structured references through target collisions', () => {
+  const f = fixture(), rates = createBlankSheet('Rates'), targetRates = createBlankSheet('Rates')
+  f.source.sheets.push(rates); f.target.sheets.push(targetRates)
+  rates.cells['0:0'] = createCell(0, 0, 'Amount')
+  rates.cells['1:0'] = createCell(1, 0, 3)
+  rates.cells['2:0'] = createCell(2, 0, 4)
+  targetRates.cells['0:0'] = createCell(0, 0, 'Amount')
+  targetRates.cells['1:0'] = createCell(1, 0, 999)
+  const priceTable = (sheet, id) => ({ id, name: 'Prices', sheetId: sheet.id, range: range(0, 2, 0, 0),
+    columns: [{ id: id + '-amount', name: 'Amount' }], showHeaderRow: true, showTotalsRow: false, styleName: 'TableStyleMedium2' })
+  f.source.tables = [priceTable(rates, 'price-source')]
+  f.target.tables = [priceTable(targetRates, 'price-target')]
+  f.source.metadata = { definedNames: [{ name: 'Rate', refersTo: "='Rates'!$A$2" }] }
+  f.target.metadata = { definedNames: [{ name: 'Rate', refersTo: '=1000' }] }
+  f.data.cells['1:1'] = { ...createCell(1, 1, 13), formula: '=Rate*2+SUM(Prices[Amount])', dataType: 'formula', cachedDataType: 'number' }
+  const snapshot = portable(copy(f.source, f.location))
+  assert.ok(snapshot.objectFormulas)
+  const malformed = structuredClone(snapshot)
+  malformed.objectFormulas.cellCount += 1
+  assert.throws(() => createSheetClipboardPastePlan(f.target, f.destination, malformed, 'all', { userId: 'local-user' }), /公式依赖/)
+  paste(f.target, f.destination, snapshot)
+  const chartData = f.target.sheets.find(sheet => sheet.id === f.target.charts[0].source.sheetId)
+  const importedTable = f.target.tables.find(table => table.id !== 'price-target')
+  const importedPrices = f.target.sheets.find(sheet => sheet.id === importedTable.sheetId)
+  assert.ok(chartData.cells['1:1'].formula)
+  assert.notEqual(importedTable.name, 'Prices')
+  assert.notEqual(importedPrices.name, 'Rates')
+  importedPrices.cells['1:0'] = createCell(1, 0, 5)
+  const calculated = recalculateWorkbookFormulas(f.target).workbook
+  assert.equal(calculated.sheets.find(sheet => sheet.id === chartData.id).cells['1:1'].value, 19)
+  assert.equal(calculated.sheets.find(sheet => sheet.id === targetRates.id).cells['1:0'].value, 999)
+  assert.equal(f.source.sheets.find(sheet => sheet.id === rates.id).cells['1:0'].value, 3)
+})
+
+test('portable formula data uses an authorized cache when a referenced range is private', () => {
+  const f = fixture(), secret = createBlankSheet('Confidential')
+  f.source.sheets.push(secret)
+  secret.cells['0:0'] = createCell(0, 0, 'PRIVATE_BACKING_DATA')
+  secret.worksheetProtection = { id: 'hidden', permissionId: 'hidden', unitType: 'worksheet', ownerUserId: 'other',
+    allowedUserIds: [], editState: 'onlyMe', viewState: 'noOneElseCanView' }
+  f.data.cells['1:1'] = { ...createCell(1, 1, 20), formula: '=LEN(Confidential!A1)', dataType: 'formula', cachedDataType: 'number' }
+  const snapshot = copy(f.source, f.location), payload = serializePortableSheetClipboard(snapshot)
+  assert.equal(snapshot.objectFormulas, undefined)
+  assert.doesNotMatch(payload, /Confidential|PRIVATE_BACKING_DATA/)
+  paste(f.target, f.destination, portable(snapshot))
+  const chartData = f.target.sheets.find(sheet => sheet.id === f.target.charts[0].source.sheetId)
+  assert.equal(chartData.cells['1:1'].value, 20)
+  assert.equal(chartData.cells['1:1'].formula, null)
+})
+
+test('copy privileges include the outside data and target structure without disabling values paste', () => {
+  const f = fixture()
+  const unlocked = copy(f.source, f.location)
+  f.data.worksheetProtection = { id: 'private', permissionId: 'private', unitType: 'worksheet', ownerUserId: 'other',
+    allowedUserIds: [], editState: 'onlyMe', viewState: 'noOneElseCanView' }
+  assert.throws(() => copy(f.source, f.location), /权限/)
+  f.target.nativeProtection = { version: 1, flags: { structure: true } }
+  const before = structuredClone(f.target)
+  assert.throws(() => createSheetClipboardPastePlan(f.target, f.destination, unlocked, 'all', { userId: 'local-user' }), /结构/)
+  assert.deepEqual(f.target, before)
+  paste(f.target, f.destination, unlocked, 'values')
+  assert.equal(f.target.sheets.length, 1)
+})
+
+test('optional paste removes the copied dependency in the same target history step', t => {
+  const f = fixture(), studio = new OfficeStudio()
+  t.onTestFinished(() => studio.dispose())
+  f.host.cells['0:0'] = createCell(0, 0, 'Dashboard')
+  studio.createWorkbook(f.source, false); studio.createWorkbook(f.target, false)
+  studio.executeCommandSync('sheet.command.copy', f.location)
+  assert.equal(studio.executeCommandSync('sheet.command.paste', { target: f.destination }).accepted, true)
+  assert.equal(studio.getWorkbookModel('target').sheets.length, 2)
+  assert.equal(studio.executeCommandSync('sheet.command.optional-paste', { mode: 'values' }).accepted, true)
+  assert.equal(studio.getWorkbookModel('target').sheets.length, 1)
+  assert.equal(studio.getWorkbookModel('target').charts?.length ?? 0, 0)
+  studio.executeCommandSync('sheet.command.undo', { unitId: 'target' })
+  assert.equal(studio.getWorkbookModel('target').sheets[0].cells['20:2'], undefined)
+  studio.executeCommandSync('sheet.command.redo', { unitId: 'target' })
+  assert.equal(studio.getWorkbookModel('target').sheets[0].cells['20:2'].value, 'Dashboard')
+  assert.equal(studio.getWorkbookModel('source').charts.length, 1)
+})
+
+test('ordinary copy converts date serials and leaves time-only values and authored text intact', () => {
+  const f = fixture()
+  f.target.date1904 = true
+  const dated = createCell(0, 0, 44600.25), time = createCell(0, 1, .25), text = createCell(0, 2, '44600')
+  dated.style.numberFormat = 'yyyy-mm-dd hh:mm'; time.style.numberFormat = 'hh:mm'; text.style.numberFormat = 'yyyy-mm-dd'
+  f.host.cells = { '0:0': dated, '0:1': time, '0:2': text }
+  f.location.range = range(0, 0, 0, 2)
+  paste(f.target, f.destination, portable(copy(f.source, f.location)), 'values')
+  const cells = f.target.sheets[0].cells
+  assert.equal(cells['20:2'].value, 43138.25)
+  assert.equal(cells['20:3'].value, .25)
+  assert.equal(cells['20:4'].value, '44600')
+})
+
+test('portable table slicers preserve independent column identity and the distinction between manual and filtered rows', () => {
+  const source = slicerTableRecordSelectionWorkbook(), f = fixture()
+  const original = source.tables.find(table => table.id === 'typed-table')
+  const sheet = source.sheets.find(sheet => sheet.id === original.sheetId)
+  sheet.hiddenRows = [5]
+  setSlicerRecordSelection(source, source.slicers[0], { mode: 'include', values: [1] })
+  const location = { unitId: source.id, sheetId: 'dashboard', range: range(0, 25, 0, 12) }
+  paste(f.target, f.destination, portable(copy(source, location)))
+  const pasted = f.target.slicers[0], table = f.target.tables.find(table => table.id === pasted.tableId)
+  const owner = f.target.sheets.find(sheet => sheet.id === table.sheetId), cache = getSlicerCache(f.target, pasted)
+  assert.equal(f.target.slicers.length, 2)
+  assert.equal(f.target.slicers[1].cacheId, pasted.cacheId)
+  assert.equal(cache.source.columnId, table.columns[3].id)
+  assert.notEqual(cache.source.columnId, original.columns[3].id)
+  assert.deepEqual(owner.hiddenRows, [5])
+  assert.ok(table.autoFilter.filteredRows.includes(4))
+  clearSlicerFilter(f.target, pasted)
+  assert.ok(!table.autoFilter.filteredRows.includes(4))
+  assert.deepEqual(owner.hiddenRows, [5])
+})
+
+test('cross-cutting a table keeps its source-side slicer attached to bridged data', () => {
+  const source = slicerTableRecordSelectionWorkbook(), original = source.tables.find(table => table.id === 'typed-table')
+  const result = pivotCut(source, original.sheetId, original.range)
+  const view = result.source.slicers[0], table = result.source.tables.find(table => table.id === view.tableId)
+  const owner = result.source.sheets.find(sheet => sheet.id === table.sheetId)
+  assert.equal(result.result.accepted, true)
+  assert.equal(table.id, original.id)
+  assert.notEqual(owner.id, original.sheetId)
+  assert.equal(owner.visible, false)
+  assert.match(owner.cells['3:6'].formula, /\[1\]/)
+  assert.equal(result.target.tables.length, 1)
+  assert.notEqual(result.target.tables[0].id, original.id)
+})
+
+test('a portable selection with just a linked pivot chart recreates its hidden report and editable data', () => {
+  const source = pivotChartEngineWorkbook({ ownership: 'linked' }), f = fixture()
+  const location = { unitId: source.id, sheetId: 'reports', range: range(0, 7, 0, 8) }
+  const snapshot = portable(copy(source, location))
+  assert.equal(snapshot.workbookResources.pivotTables.length, 0)
+  assert.equal(snapshot.pivotDependencies.pivotTables.length, 1)
+  paste(f.target, f.destination, snapshot)
+  const chart = f.target.charts[0], report = f.target.pivotTables.find(item => item.id === chart.pivotTableId)
+  assert.equal(f.target.sheets.find(sheet => sheet.id === report.anchor.subUnitId).visible, false)
+  assert.equal(getPivotSourceAvailability(f.target, report), 'available')
+  assert.equal(f.target.sheets.find(sheet => sheet.id === report.source.subUnitId).cells['3:4'].value, 10)
+  assert.ok(Object.keys(f.target.sheets.find(sheet => sheet.id === report.anchor.subUnitId).cells).length)
+})
+
+test('a portable pivot slicer keeps its shared cache and associated independent chart owner', () => {
+  const source = pivotChartEngineWorkbook({ connected: true }), f = fixture()
+  const location = { unitId: source.id, sheetId: 'dashboard', range: range(0, 20, 0, 8) }
+  paste(f.target, f.destination, portable(copy(source, location)))
+  const slicer = f.target.slicers[0], chart = f.target.charts.find(item => item.id === slicer.ownedPivotChartId)
+  assert.ok(chart?.ownedPivot)
+  assert.equal(getSlicerCache(f.target, slicer).source.pivotCacheId, chart.ownedPivot.pivotCacheId)
+  assert.deepEqual(getSlicerCache(f.target, slicer).connections.ownedPivotCharts, [{ subUnitId: chart.sheetId, pivotChartId: chart.id }])
 })

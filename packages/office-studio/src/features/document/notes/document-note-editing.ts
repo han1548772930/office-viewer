@@ -7,6 +7,8 @@ import { blockAtPoint, collapsedSelection, createRun, documentBlockAncestry, doc
   runText, runsForTarget, sameTarget, sliceRuns, textTargets, type DocumentRun, type DocumentSelection } from '../model/document-model'
 import { documentRunHasNoteReference } from '../model/document-note-reference'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
+import { documentNoteOwnedGraph } from '../model/document-note-revisions'
+import { documentBookmarkMetadata, setDocumentBookmarks } from '../model/document-bookmark-anchors'
 import { inheritDocumentRevisionTracking, noteDocumentRevisionTextEdit, transferDocumentRevisionTextEdits } from '../model/document-revisions'
 import { isDocumentTextBoundary } from '../model/document-story'
 import { documentTextFieldParagraphs, transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
@@ -25,7 +27,7 @@ import { reconcileDocumentChartsAfterTextEdit } from '../charts/document-chart-m
 import { reconcileDocumentDrawingOwners } from '../shapes/document-drawing-state'
 import { documentEmbeddedTextInsertionPoint, reconcileDocumentEmbeddedEdits } from '../services/document-embedded-edits'
 import { isDocumentReviewOnly, DOCUMENT_REVIEW_ONLY_ERROR } from '../model/document-review-protection'
-import { sealDocumentNoteInsertionProof } from '../model/document-note-review-proof'
+import { sealDocumentNoteReviewProof } from '../model/document-note-review-proof'
 
 export function documentSupportsNotes(model: DocumentModel): boolean {
   const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -67,7 +69,7 @@ export function validateDocumentNotePatch(patch: DocumentNotePatch): void {
   if (patch.metadata !== undefined && patch.metadata !== null && (typeof patch.metadata !== 'object' || Array.isArray(patch.metadata))) throw new TypeError('注释元数据无效。')
 }
 
-function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel) => T, noteInsertion = false): T {
+function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel) => T, reviewAction?: 'insert' | 'delete'): T {
   const candidate = cloneModel(model)
   inheritDocumentRevisionTracking(model, candidate)
   const result = edit(candidate)
@@ -75,7 +77,7 @@ function atomicNoteEdit<T>(model: DocumentModel, edit: (candidate: DocumentModel
   if (model.charts?.length || candidate.charts?.length) reconcileDocumentChartsAfterTextEdit(model, candidate)
   reconcileDocumentDrawingOwners(model, candidate)
   reconcileDocumentEmbeddedEdits(model, candidate)
-  if (noteInsertion && isDocumentReviewOnly(model)) sealDocumentNoteInsertionProof(model, candidate)
+  if (reviewAction && isDocumentReviewOnly(model)) sealDocumentNoteReviewProof(model, candidate, reviewAction)
   for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
   Object.assign(model, candidate)
   transferDocumentRevisionTextEdits(candidate, model)
@@ -165,7 +167,7 @@ export function insertDocumentNote(model: DocumentModel, selection: DocumentSele
     validateDocumentContentControlRanges(candidate)
     const host: DocumentAuxiliaryBlockHost = { kind: 'note', noteKind: kind, noteId: id }
     return { note: requireNote(candidate, kind, id), host, selection: collapsedSelection(documentPointAtBlockHostOffset(candidate, host, 0)) }
-  }, true)
+  }, 'insert')
 }
 
 function removeNoteAnchors(candidate: DocumentModel, kind: DocumentNoteKind, note: DocumentNote): void {
@@ -242,8 +244,10 @@ export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
   if (!(kind === 'footnote' ? model.footnotes : model.endnotes)?.[id]) return false
   return atomicNoteEdit(model, candidate => {
     const before = cloneModel(candidate), note = requireNote(candidate, kind, id)
+    const owned = documentNoteOwnedGraph(candidate, kind, id)
     assertDocumentRepeatingNoteContentRemovable(candidate, note)
     const reference = documentNoteReferenceRecords(candidate).find(reference => reference.kind === kind && reference.note.id === id)
+    if (isDocumentReviewOnly(candidate) && !reference?.point) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
     if (reference?.linked) throw new RangeError('请先取消“链接到前一节”再删除该内容区中的注释引用。')
     if (reference) {
       const scoped = reference.host ? documentModelForBlockHost(candidate, reference.host, true) : candidate
@@ -273,7 +277,11 @@ export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
     removeNoteAnchors(candidate, kind, note)
     delete (kind === 'footnote' ? candidate.footnotes : candidate.endnotes)![id]
     removeDeletedDocumentRepeatingNoteScopes(before, candidate)
+    const bookmarks = documentBookmarkMetadata(candidate.metadata)
+    const surviving = bookmarks.filter(bookmark => bookmark.host?.kind !== 'note'
+      || !owned.notes.has(JSON.stringify([bookmark.host.noteKind, bookmark.host.noteId])))
+    if (surviving.length !== bookmarks.length) setDocumentBookmarks(candidate, surviving)
     renumberDocumentNotes(candidate)
     return true
-  })
+  }, 'delete')
 }

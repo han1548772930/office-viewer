@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { Alert, Button, Input, Tooltip, theme } from 'antdv-next'
 import type { InputProps, InputTextAreaRef, TextAreaProps } from 'antdv-next'
-import { Check, ChevronDown, ChevronUp, X } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronUp, Link2, X } from 'lucide-vue-next'
 import { sheetCellInputActionForKey } from '../../features/sheet-workbench/sheet-cell-edit-input.ts'
 import { replaceSheetCellInputSelection } from '../../features/sheet-workbench/sheet-cell-edit-input.ts'
 import { createSheetCellNativeInputBridge, type SheetCellInputBridgeContext } from '../../features/sheet-workbench/sheet-cell-native-input.ts'
@@ -10,7 +10,7 @@ import type { SheetCellNativeInputEvent } from '../../features/sheet-workbench/s
 import { sheetFontFormatCommandForShortcut } from '../../features/sheet-workbench/sheet-font-format-command.ts'
 import { useWorkbenchThemeColorTokens } from '../../platform/workbench-theme-colors'
 
-const props = defineProps<{ address: string; value: string; editing: boolean; editSessionId?: string; inputContext?: () => SheetCellInputBridgeContext; composing?: boolean; error?: string }>()
+const props = defineProps<{ address: string; value: string; editing: boolean; editSessionId?: string; inputContext?: () => SheetCellInputBridgeContext; composing?: boolean; error?: string; showExternalReference?: boolean; externalReferenceAvailable?: boolean }>()
 const emit = defineEmits<{
   (event: 'update:value', value: string): void
   (event: 'begin', selection?: { start: number; end: number }): void
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   (event: 'navigate', address: string): void
   (event: 'focus-grid'): void
   (event: 'composition-change', composing: boolean): void
+  (event: 'pick-external-reference'): void
 }>()
 
 const addressDraft = ref(props.address)
@@ -199,6 +200,7 @@ defineExpose({ focus })
       <Tooltip title="取消编辑（Esc）"><Button type="text" size="small" aria-label="取消编辑" :disabled="!editing" @mousedown.prevent @click="emit('cancel')"><X :size="15" /></Button></Tooltip>
       <Tooltip title="确认编辑（Enter）"><Button type="text" size="small" aria-label="确认编辑" :disabled="!editing || formulaComposing || composing" @mousedown.prevent @click="emit('confirm')"><Check :size="15" /></Button></Tooltip>
       <Tooltip title="编辑公式"><Button type="text" size="small" aria-label="编辑公式" @mousedown.prevent @click="startFormula"><span class="formula-symbol">fx</span></Button></Tooltip>
+      <Tooltip v-if="showExternalReference" title="选择外部工作簿引用"><Button type="text" size="small" aria-label="选择外部工作簿引用" :disabled="!externalReferenceAvailable || formulaComposing || composing" @mousedown.prevent @click="emit('pick-external-reference')"><Link2 :size="15" /></Button></Tooltip>
     </div>
     <div class="formula-editor-frame">
     <Input.TextArea
@@ -232,7 +234,7 @@ defineExpose({ focus })
 .name-box-frame:focus-within, .formula-editor-frame:focus-within { box-shadow: var(--formula-focus-shadow); }
 .name-box-frame.has-error { box-shadow: var(--formula-error-shadow); }
 .name-box { width: 100%; }
-.formula-actions { display: flex; flex: 0 0 80px; height: 27px; align-items: center; justify-content: center; border-inline-end: 1px solid var(--formula-divider); }
+.formula-actions { display: flex; flex: 0 0 auto; height: 27px; align-items: center; justify-content: center; border-inline-end: 1px solid var(--formula-divider); }
 .formula-actions :deep(.ant-btn) { display: inline-flex; width: 27px; height: 24px; align-items: center; justify-content: center; padding: 0; }
 .formula-symbol { color: var(--formula-muted); font-family: Georgia, serif; font-size: 16px; font-style: italic; }
 .formula-editor-frame { flex: 1; min-width: 0; height: 100%; }

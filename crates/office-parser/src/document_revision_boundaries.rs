@@ -7,12 +7,13 @@ use duke_pages::{
 };
 use office_io_common::chart_xml::{self, Node};
 use office_io_common::document_content_controls::{word, word_attribute};
-use office_io_common::document_note_source::{self, NOTE_EXTENSION_NAMESPACE};
+use office_io_common::document_note_source::{self, DocumentNoteKind, NOTE_EXTENSION_NAMESPACE};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::document_format_sidecar::{self, Element};
 use crate::document_native_xml;
+use crate::document_notes::NativeNotes;
 use crate::document_story_source;
 
 #[path = "document_deleted_body_markers.rs"]
@@ -132,6 +133,12 @@ pub(super) struct RevisionBoundary {
     body_marker_total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     deleted_body_marker: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deleted_note_reference: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    move_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_note_reference: Option<Value>,
 }
 
 struct Wrapper {
@@ -142,6 +149,9 @@ struct Wrapper {
     start: Position,
     end: Position,
     deleted_marker: Option<Value>,
+    deleted_note: Option<Value>,
+    move_name: Option<String>,
+    moved_note: Option<Value>,
 }
 
 #[derive(Default)]
@@ -153,6 +163,30 @@ struct Scan<'a> {
     custom_run: usize,
     complete: bool,
     note_kind: &'a str,
+    expected_custom: Option<&'a str>,
+    move_name: Option<String>,
+}
+
+/// A pure moved reference occupies the complete named range. Only an exact
+/// start/wrapper/end group can promote a run move to a note-entity movement.
+fn exact_move_range(parent: &Node, index: usize) -> Option<String> {
+    let wrapper = parent.children.get(index)?;
+    let side = if word(wrapper, "moveFrom") { "moveFrom" } else if word(wrapper, "moveTo") { "moveTo" } else { return None };
+    let start = parent.children.get(index.checked_sub(1)?)?;
+    let end = parent.children.get(index + 1)?;
+    if !word(start, &format!("{side}RangeStart")) || !word(end, &format!("{side}RangeEnd"))
+        || ["colFirst", "colLast", "displacedByCustomXml"].iter().any(|name| word_attribute(start, name).is_some())
+        || !start.children.is_empty() || !end.children.is_empty()
+    {
+        return None;
+    }
+    let id = word_attribute(start, "id")?;
+    id.parse::<i64>().ok()?;
+    if word_attribute(end, "id") != Some(id) {
+        return None;
+    }
+    let name = word_attribute(start, "name")?;
+    (!name.trim().is_empty() && name.len() <= 1024 && !name.chars().any(char::is_control)).then(|| name.to_owned())
 }
 
 impl Scan<'_> {
@@ -258,6 +292,10 @@ impl Scan<'_> {
             Some(RevisionKind::Insertion)
         } else if word(node, "del") {
             Some(RevisionKind::Deletion)
+        } else if word(node, "moveFrom") {
+            Some(RevisionKind::MoveFrom)
+        } else if word(node, "moveTo") {
+            Some(RevisionKind::MoveTo)
         } else {
             None
         };
@@ -267,12 +305,32 @@ impl Scan<'_> {
                 return Ok(());
             }
             let start = self.position;
-            let deleted_marker = if kind == RevisionKind::Deletion {
-                deleted_body_markers::read(raw, node, xml, &namespaces, self.note_kind)?
+            let move_name = self.move_name.take();
+            let moved_note = if move_name.is_some() && matches!(kind, RevisionKind::MoveFrom | RevisionKind::MoveTo) {
+                crate::document_notes::deleted_note_reference(raw, node, xml, &namespaces)?
             } else {
                 None
             };
-            if kind == RevisionKind::Insertion {
+            let deleted_marker = if kind == RevisionKind::Deletion
+                && matches!(self.note_kind, "footnote" | "endnote")
+            {
+                deleted_body_markers::read(
+                    raw,
+                    node,
+                    xml,
+                    &namespaces,
+                    self.note_kind,
+                    self.expected_custom,
+                )?
+            } else {
+                None
+            };
+            let deleted_note = if kind == RevisionKind::Deletion {
+                crate::document_notes::deleted_note_reference(raw, node, xml, &namespaces)?
+            } else {
+                None
+            };
+            if matches!(kind, RevisionKind::Insertion | RevisionKind::MoveTo) {
                 for (raw, child) in raw.children.iter().zip(&node.children) {
                     self.visit(raw, child, xml, &namespaces, true)?;
                 }
@@ -285,13 +343,16 @@ impl Scan<'_> {
                 start,
                 end: self.position,
                 deleted_marker,
+                deleted_note,
+                move_name,
+                moved_note,
             });
             if self.custom_run > 0 {
                 self.complete = false;
             }
             return Ok(());
         }
-        if word(node, "moveFrom") || word(node, "moveTo") || node.name == "AlternateContent" {
+        if node.name == "AlternateContent" {
             self.complete = false;
             return Ok(());
         }
@@ -309,7 +370,8 @@ impl Scan<'_> {
         .iter()
         .any(|name| word(node, name))
         {
-            for (raw, child) in raw.children.iter().zip(&node.children) {
+            for (index, (raw, child)) in raw.children.iter().zip(&node.children).enumerate() {
+                self.move_name = exact_move_range(node, index);
                 self.visit(raw, child, xml, &namespaces, nested)?;
             }
         }
@@ -321,23 +383,39 @@ pub(super) fn collect(
     revisions: &[DocumentRevision],
     model: &DocModel,
     restored: &StructuredDocument,
-    part_namespaces: &HashMap<String, BTreeMap<String, String>>,
+    native_notes: &NativeNotes,
 ) -> Result<Vec<RevisionBoundary>, String> {
     let mut output = Vec::new();
     let mut marker_sources_by_address = HashMap::new();
     marker_sources(&restored.blocks, None, &mut marker_sources_by_address)?;
     for story in document_story_source::stories(model) {
-        if story.story != "footnote" && story.story != "endnote" {
-            continue;
-        }
+        let note_story = matches!(story.story, "footnote" | "endnote");
+        let expected_custom = story.note_id.and_then(|id| {
+            let kind = match story.story {
+                "footnote" => DocumentNoteKind::Footnote,
+                "endnote" => DocumentNoteKind::Endnote,
+                _ => return None,
+            };
+            native_notes
+                .definitions
+                .get(&(kind, id))?
+                .custom_mark
+                .as_deref()
+        });
         let mut namespaces = document_native_xml::standard_word_namespaces();
-        if let Some(inherited) = part_namespaces.get(story.part) {
+        if let Some(inherited) = native_notes.namespaces.get(story.part) {
             namespaces.extend(inherited.clone());
         }
         for (address, paragraph) in document_story_source::collect(&story).paragraphs {
             let Some(source) = paragraph.source_xml.as_deref() else {
                 continue;
             };
+            if !note_story
+                && !source.contains("footnoteReference")
+                && !source.contains("endnoteReference")
+            {
+                continue;
+            }
             let candidates = revisions
                 .iter()
                 .filter(|revision| {
@@ -363,15 +441,15 @@ pub(super) fn collect(
                 complete: true,
                 source: marker_sources_by_address.get(&address),
                 note_kind: story.story,
+                expected_custom,
                 ..Scan::default()
             };
             scan.visit(&raw, &root, &xml, &BTreeMap::new(), false)?;
             if !scan.complete
                 || scan.position.markers == 0
-                    && !scan
-                        .wrappers
-                        .iter()
-                        .any(|wrapper| wrapper.deleted_marker.is_some())
+                    && !scan.wrappers.iter().any(|wrapper| {
+                        wrapper.deleted_marker.is_some() || wrapper.deleted_note.is_some() || wrapper.moved_note.is_some()
+                    })
                 || scan.custom_run > 0
                 || !scan.source.map_or(scan.position.markers == 0, |source| {
                     source.total == scan.position.markers
@@ -390,6 +468,8 @@ pub(super) fn collect(
                             && wrapper.id == revision.source_id
                             && wrapper.author == revision.author
                             && wrapper.date == revision.date
+                            && (!matches!(wrapper.kind, RevisionKind::MoveFrom | RevisionKind::MoveTo)
+                                || wrapper.move_name.is_some() && wrapper.move_name == revision.move_name)
                             && reference.start == Some(wrapper.start.offset)
                             && reference.end == Some(wrapper.end.offset)
                     })
@@ -405,6 +485,9 @@ pub(super) fn collect(
                         end_body_marker_count: wrapper.end.markers,
                         body_marker_total: scan.position.markers,
                         deleted_body_marker: wrapper.deleted_marker.clone(),
+                        deleted_note_reference: wrapper.deleted_note.clone(),
+                        move_name: wrapper.move_name.clone(),
+                        moved_note_reference: wrapper.moved_note.clone(),
                     });
                 }
             }

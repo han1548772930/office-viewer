@@ -160,8 +160,8 @@ import { DOCUMENT_LATEX_TEMPLATE_LOCAL_OPERATION, DOCUMENT_LATEX_TEMPLATE_OPERAT
 import { documentSupportsNotes } from '../features/document/notes/document-note-editing'
 import { prepareDocumentNoteMutation } from '../features/document/notes/document-note-mutations'
 import type { DocumentNoteKind, DocumentNoteMutationRequest } from '../features/document/notes/document-note-types'
-import { mapDocumentNoteSelection } from '../api/document-note-commands'
-import { documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
+import { DOCUMENT_NOTE_COMMANDS, mapDocumentNoteSelection } from '../api/document-note-commands'
+import { documentNoteEditState, documentNoteInsertState, documentNoteSettingsState } from '../features/document/commands/document-note-command-state'
 import { adjacentDocumentNote, DocumentNoteNavigationMemory, documentNoteNavigationPosition, type DocumentNoteNavigationPosition } from '../features/document/controllers/document-note-navigation'
 import { documentNoteReturnContextItem } from './document/document-note-ribbon'
 import { documentNoteCanvasRequestCurrent, type DocumentNoteCanvasNavigationRequest } from '../features/document/controllers/document-note-canvas'
@@ -415,6 +415,7 @@ const notice = ref('')
 interface DocumentContextTarget {
   structuredTarget?: DocumentStructuredCanvasTarget
   spellingPoint?: DocumentPoint
+  noteMarker?: Extract<DocumentNoteMutationRequest, { type: 'edit-body-marker' }>
   fieldRequest: { source: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; bodySelection?: DocumentSelection; requestScope: number }
 }
 const documentContextMenu = shallowRef<DocumentContextTarget & { left: number; top: number }>()
@@ -883,6 +884,13 @@ const contextMenuActions = computed(() => {
   const noteActions = editingHost.value?.kind === 'note'
     ? [{ ...documentNoteReturnContextItem(editingHost.value.noteKind, editingHost.value.noteId, documentInputComposing.value), group: 'layout' as const }]
     : []
+  const noteMarker = documentContextMenu.value?.noteMarker
+  const markerActions = noteMarker ? [{
+    id: 'doc-context-remove-note-body-marker', title: translate('doc.context.remove-note-body-marker', '删除注释正文标记'),
+    commandId: DOCUMENT_NOTE_COMMANDS['edit-body-marker'][noteMarker.kind], params: noteMarker, group: 'format' as const,
+    disabled: !documentNoteEditState(model.value, noteMarker.kind, noteMarker.noteId, { permission: permissionContext.value,
+      disabled: !inputStateActive.value || documentInputComposing.value }).available,
+  }] : []
   const structured = activeStructuredBlock.value
   const structuredActions = structured && (structured.type === 'quote' || structured.type === 'callout' || structured.type === 'code' || structured.type === 'columns')
     ? documentStructureContextItems({ blockId: structured.id, type: structured.type,
@@ -920,7 +928,7 @@ const contextMenuActions = computed(() => {
     id: 'doc-context-open-spelling', title: translate('doc.context.open-spelling', '拼写建议'),
     commandId: DOCUMENT_SPELLING_COMMANDS.open, disabled: documentInputComposing.value, group: 'quick' as const,
   }] : []
-  return [...spellingActions, ...quickActions, ...pasteSpecialActions, ...fieldActions, ...latexActions, ...structuredActions, ...paragraphActions, ...layoutActions, ...emptyLatexActions, ...tocActions, ...tableActions, ...noteActions]
+  return [...spellingActions, ...quickActions, ...pasteSpecialActions, ...markerActions, ...fieldActions, ...latexActions, ...structuredActions, ...paragraphActions, ...layoutActions, ...emptyLatexActions, ...tocActions, ...tableActions, ...noteActions]
 })
 const extensionContextGroups = computed(() => menuExtensions.value?.contextGroups('contextMenu.paragraph') ?? [])
 const extensionContextMenu = computed(() => createRibbonMenuModel(extensionContextGroups.value.filter(group => !group.hidden).flatMap(group => group.items)))
@@ -1977,6 +1985,11 @@ function applyNotes(kind: DocumentNoteKind, values: Record<string, string>) {
 function removeNote(kind: DocumentNoteKind, id: string) {
   executeNoteMutation({ type: 'delete', kind, noteId: id })
 }
+function moveNoteToCaret(kind: DocumentNoteKind, id: string) {
+  if (!noteInsertState.value.available || !selectionCollapsed(selection.value)) return
+  const point = selection.value.focus
+  executeNoteMutation({ type: 'move', kind, noteId: id, destination: { blockId: point.cellBlockId ?? point.blockId, offset: point.offset } })
+}
 function navigateToNote(kind: DocumentNoteKind, id: string) {
   navigateNote(kind, id, true)
 }
@@ -2594,7 +2607,7 @@ function featureSearchContext(): RibbonGroup[] {
     items: contextMenuActions.value.filter(action => action.group === group).map(action => ({ type: 'button' as const, ...action })),
   }))
 }
-function openDocumentContextMenu(payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost }) {
+function openDocumentContextMenu(payload: { x: number; y: number; point: DocumentPoint; source?: DocumentModel; story?: DocumentStoryRange; host?: DocumentAuxiliaryBlockHost; noteMarkerId?: string }) {
   if (payload.source && payload.source !== model.value) return
   if (!sameDocumentBlockHost(payload.host, editingHost.value)) return
   const story = payload.story, current = currentStoryRange.value
@@ -2607,10 +2620,18 @@ function openDocumentContextMenu(payload: { x: number; y: number; point: Documen
     left: local.x,
     top: local.y,
     ...captureDocumentContextTarget(story),
+    ...(payload.host?.kind === 'note' && payload.noteMarkerId ? { noteMarker: { type: 'edit-body-marker',
+      kind: payload.host.noteKind, noteId: payload.host.noteId, markerId: payload.noteMarkerId } } : {}),
     spellingPoint: !story && spelling.issueAt(payload.point, payload.host) ? payload.point : undefined,
   }
 }
 function runContextMenuAction(action: { id: string; commandId?: string; params?: unknown }, context: DocumentContextTarget | undefined = documentContextMenu.value) {
+  const marker = context?.noteMarker
+  if (marker && action.commandId === DOCUMENT_NOTE_COMMANDS['edit-body-marker'][marker.kind]) {
+    documentContextMenu.value = undefined
+    if (context?.structuredTarget && structuredCanvasTargetCurrent(context.structuredTarget)) executeNoteMutation(marker, context.fieldRequest.source)
+    return
+  }
   if (action.commandId === DOCUMENT_SPELLING_COMMANDS.open) {
     documentContextMenu.value = undefined
     const point = context?.spellingPoint
@@ -4542,7 +4563,9 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       :error="latexError || (latexPanelOpen && !latexTargetCurrent ? t('document.latex.stale') : '')"
       @update:open="closeLatexPanel" @apply="applyLatexFormula" @template-request="templateId => requestLatexTemplate({ templateId })"
       @composition-change="value => latexComposing = value" @draft-change="latexError = ''" @closed="onLatexPanelClosed" />
-    <DocumentNotesPanel :open="notesPanelOpen" :model="model" :labels="layoutSource === model ? Object.fromEntries([...(layout.noteLabels ?? [])].map(([id, value]) => [id, value.label])) : undefined" :permission="permissionContext" :disabled="documentInputComposing" :error="notesError" @update:open="setNotesPanelOpen" @closed="onNotesPanelClosed" @apply="applyNotes" @remove="removeNote" @navigate="navigateToNote" @edit="openNoteCanvas" />
+    <DocumentNotesPanel :open="notesPanelOpen" :model="model" :labels="layoutSource === model ? Object.fromEntries([...(layout.noteLabels ?? [])].map(([id, value]) => [id, value.label])) : undefined" :permission="permissionContext" :disabled="documentInputComposing"
+      :can-move-to-caret="noteInsertState.available && selectionCollapsed(selection)" :error="notesError" @update:open="setNotesPanelOpen"
+      @closed="onNotesPanelClosed" @apply="applyNotes" @remove="removeNote" @move="moveNoteToCaret" @navigate="navigateToNote" @edit="openNoteCanvas" />
     <DocumentFontsPanel v-model:open="fontsPanelOpen" :model="model" :disabled="fontAssetsDisabled" @apply="applyFontAsset" @remove="removeFontAsset" @closed="onFontsPanelClosed" />
     <DocumentNoteSettingsDialog v-if="noteSettings" :open="noteSettings.open" :model="model" :kind="noteSettings.kind" :section-id="noteSettings.sectionId" :selection="noteSettings.selection"
       :permission="permissionContext" :disabled="documentInputComposing" :insert-disabled="!!editingHost || legacyStoryActive" :error="notesError"

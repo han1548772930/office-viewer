@@ -10,7 +10,7 @@ import type { DocumentAuxiliaryBlockHost } from './document-block-host'
 import { documentNoteReferenceOffsets, assertDocumentNoteReferenceBoundaryRank } from './document-note-boundary'
 import { documentNoteBodyMarkerBoundaryCount, documentNoteBodyMarkerCollection } from './document-note-body-marker'
 import { documentBookmarkMetadata, type DocumentBookmark } from './document-bookmark-anchors'
-import { documentNoteReferenceRecords, type DocumentNoteReferenceRecord } from '../notes/document-note-references'
+import { documentNoteReferenceRecords } from '../notes/document-note-references'
 import { documentDrawingStateForHost } from '../shapes/document-drawing-state'
 import { readOfficeEmbedResource } from '../../embedding/office-embed-model'
 import { documentNotePermissionTargets } from '../permissions/document-note-permissions'
@@ -49,8 +49,9 @@ export interface DocumentNoteDeletionRevision {
 const key = (kind: string, id: string) => JSON.stringify([kind, id])
 const refKey = (ref: DocumentDrawingRef) => `${ref.kind}:${ref.id}`
 
-function capture(model: DocumentModel, reference: DocumentNoteReferenceRecord, state: DocumentRevisionState): DocumentNoteDeletionArchive {
-  const owned = documentNoteOwnedGraph(model, reference.kind, reference.note.id)
+export function archiveDocumentNote(model: DocumentModel, noteKind: 'footnote' | 'endnote', noteId: string,
+  state: DocumentRevisionState): DocumentNoteDeletionArchive {
+  const owned = documentNoteOwnedGraph(model, noteKind, noteId)
   const belongs = (host?: DocumentAuxiliaryBlockHost) => host?.kind === 'note' && owned.notes.has(key(host.noteKind, host.noteId))
   const notes: DocumentNoteDeletionArchive['notes'] = []
   const drawings: DocumentNoteDeletionArchive['drawings'] = []
@@ -80,9 +81,10 @@ function capture(model: DocumentModel, reference: DocumentNoteReferenceRecord, s
       paragraphs: state.paragraphs?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
       notes: state.notes?.filter(change => owned.notes.has(key(change.noteKind, change.noteId))),
       noteDeletions: state.noteDeletions?.filter(change => owned.blocks.has(change.anchor.blockId)),
+      noteMoves: state.noteMoves?.filter(change => owned.blocks.has(change.from.blockId) && owned.blocks.has(change.blockId)),
       bodyMarkers: state.bodyMarkers?.filter(change => owned.blocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
       unresolved: state.unresolved.filter(change => change.blockIds.length > 0 && change.blockIds.every(id => owned.blocks.has(id))),
-    }, permissionTargets: documentNotePermissionTargets(model, reference.kind, reference.note.id) }
+    }, permissionTargets: documentNotePermissionTargets(model, noteKind, noteId) }
   return cloneModel(result)
 }
 
@@ -99,7 +101,7 @@ export function captureDocumentNoteDeletions(before: DocumentModel, after: Docum
     if (!removed.has(identity) || inserted.has(identity)
       || reference.host?.kind === 'note' && removed.has(key(reference.host.noteKind, reference.host.noteId))) continue
     if (!reference.point || reference.linked) throw new RangeError('注释删除修订缺少可恢复的真实引用。')
-    const archive = capture(before, reference, state)
+    const archive = archiveDocumentNote(before, reference.kind, reference.note.id, state)
     for (const entry of archive.notes) if (after[entry.kind === 'footnote' ? 'footnotes' : 'endnotes']?.[entry.note.id]) {
       throw new RangeError('删除注释修订不能保留无引用正文或拆散其后代。')
     }

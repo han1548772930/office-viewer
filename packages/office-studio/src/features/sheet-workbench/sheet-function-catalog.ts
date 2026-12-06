@@ -1,6 +1,7 @@
 import { parseFormula } from '../formula/formula-parser.ts'
 import { SHEET_FUNCTION_METADATA, type SheetFunctionMetadata } from './sheet-function-metadata.ts'
 import { extendSheetFunctionParameters, type SheetFunctionOfficeExtension } from './sheet-function-office-extensions.ts'
+import { sheetExternalFormulaForSyntax, type SheetExternalFormulaLocation } from './sheet-formula-external-reference.ts'
 
 export interface SheetFunctionEntry extends SheetFunctionMetadata, SheetFunctionOfficeExtension { example: string }
 
@@ -237,14 +238,14 @@ export const SHEET_COMMON_FUNCTION_CATALOG: readonly SheetFunctionEntry[] = [
   'SUMIF', 'SUM', 'AVERAGE', 'IF', 'COUNT', 'SIN', 'MAX',
 ].map(name => SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)!)
 
-export function buildSheetFunctionFormula(name: string, argumentsText: string): string {
+export function buildSheetFunctionFormula(name: string, argumentsText: string, externalReferences?: readonly SheetExternalFormulaLocation[]): string {
   const entry = SHEET_FUNCTION_CATALOG.find(entry => entry.name === name)
   if (!entry) throw new Error('请选择当前函数目录中的函数。')
   if (!argumentsText.trim() && entry.minimum > 0) throw new Error('请输入函数参数或单元格区域。')
   const formula = `=${name}(${argumentsText.trim()})`
   let count: number
   try {
-    const node = parseFormula(formula)
+    const node = parseFormula(sheetExternalFormulaForSyntax(formula, externalReferences))
     if (node.kind !== 'function' || node.name !== name) throw new Error('Invalid function')
     count = node.arguments.length
   } catch { throw new Error('参数语法无效，请检查括号、引号和单元格引用。') }

@@ -7,8 +7,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    ExportError, WriteContext, body_marker_revisions, get, note_revisions, paragraph_revisions,
-    xml_attribute,
+    ExportError, WriteContext, body_marker_revisions, deleted_note_revisions, get, note_move_revisions, note_revisions,
+    paragraph_revisions, xml_attribute,
 };
 
 const MAX_REVISIONS: usize = 20_000;
@@ -24,6 +24,10 @@ struct State {
     paragraphs: Vec<paragraph_revisions::ParagraphRevision>,
     #[serde(default)]
     notes: Vec<note_revisions::NoteInsertion>,
+    #[serde(default)]
+    note_deletions: Vec<deleted_note_revisions::Deletion>,
+    #[serde(default)]
+    note_moves: Vec<note_move_revisions::Movement>,
     #[serde(default)]
     body_markers: Vec<body_marker_revisions::Revision>,
     unresolved: Vec<serde::de::IgnoredAny>,
@@ -59,6 +63,8 @@ pub(super) struct Plan {
     protection: String,
     pub(super) paragraphs: paragraph_revisions::Plan,
     pub(super) notes: note_revisions::Plan,
+    pub(super) deleted_notes: deleted_note_revisions::Plan,
+    pub(super) note_moves: note_move_revisions::Plan,
     pub(super) body_markers: body_marker_revisions::Plan,
     by_block: HashMap<String, Vec<(u32, Revision)>>,
 }
@@ -80,6 +86,8 @@ impl Plan {
             || state.changes.len()
                 + state.paragraphs.len()
                 + state.notes.len()
+                + state.note_deletions.len()
+                + state.note_moves.len()
                 + state.body_markers.len()
                 > MAX_REVISIONS
         {
@@ -98,6 +106,8 @@ impl Plan {
         let inline_count = state.changes.len() as u32;
         let note_start = inline_count + state.paragraphs.len() as u32 * 2 + 1;
         let marker_start = note_start + state.notes.len() as u32;
+        let deleted_note_start = marker_start + state.body_markers.len() as u32;
+        let movement_start = deleted_note_start + state.note_deletions.len() as u32;
         for (index, change) in state.changes.into_iter().enumerate() {
             if change.id.is_empty()
                 || change.block_id.is_empty()
@@ -193,6 +203,22 @@ impl Plan {
             }
             plan.body_markers.add(change, marker_start + index as u32)?;
         }
+        for (index, change) in state.note_deletions.into_iter().enumerate() {
+            if change.id.is_empty() || !ids.insert(change.id.clone()) {
+                return Err(ExportError::invalid(
+                    "DOCX_NOTE_REVISION: duplicated revision identity",
+                ));
+            }
+            plan.deleted_notes
+                .add(change, deleted_note_start + index as u32)?;
+        }
+        for (index, movement) in state.note_moves.into_iter().enumerate() {
+            if movement.id.is_empty() || !ids.insert(movement.id.clone())
+                || plan.notes.contains_reference(&movement.reference_run_id) {
+                return Err(ExportError::invalid("DOCX_NOTE_MOVE: duplicated movement identity"));
+            }
+            plan.note_moves.add(movement_start + index as u32 * 4, movement)?;
+        }
         Ok(plan)
     }
 
@@ -216,6 +242,8 @@ impl Plan {
         if self.by_block.is_empty()
             && self.paragraphs.is_consumed()
             && self.notes.is_consumed()
+            && self.deleted_notes.is_consumed()
+            && self.note_moves.is_consumed()
             && self.body_markers.is_consumed()
         {
             Ok(())

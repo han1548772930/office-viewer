@@ -25,6 +25,9 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn contains_reference(&self, id: &str) -> bool {
+        self.by_run.contains_key(id)
+    }
     pub(super) fn add(&mut self, change: NoteInsertion, native_id: u32) -> Result<(), ExportError> {
         if change.kind != "insertion"
             || !matches!(change.note_kind.as_str(), "footnote" | "endnote")

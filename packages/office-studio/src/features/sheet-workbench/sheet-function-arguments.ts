@@ -1,6 +1,7 @@
 import { parseFormula } from '../formula/formula-parser.ts'
 import { buildSheetFunctionFormula, type SheetFunctionEntry } from './sheet-function-catalog.ts'
 import type { SheetFunctionParameter } from './sheet-function-metadata.ts'
+import { sheetExternalFormulaForSyntax, type SheetExternalFormulaLocation } from './sheet-formula-external-reference.ts'
 
 export interface SheetFunctionArgumentSlot { id: string; parameter: SheetFunctionParameter; repeatGroup?: number }
 export interface SheetFunctionArgumentLayout { prefix: readonly SheetFunctionParameter[]; repeat: readonly SheetFunctionParameter[]; suffix: readonly SheetFunctionParameter[]; maximumGroups: number }
@@ -28,9 +29,9 @@ export function sheetFunctionArgumentSlots(entry: SheetFunctionEntry, groupCount
 
 /** Split only outer arguments; preserve quoted sheets, strings, array constants
  * and escaped structured-reference headers without rewriting their source. */
-export function splitSheetFunctionArguments(text: string): string[] {
+export function splitSheetFunctionArguments(text: string, externalReferences?: readonly SheetExternalFormulaLocation[]): string[] {
   if (!text.trim()) return []
-  parseFormula(`=__ARGUMENTS__(${text})`)
+  parseFormula(sheetExternalFormulaForSyntax(`=__ARGUMENTS__(${text})`, externalReferences))
   const result: string[] = []
   let start = 0, parentheses = 0, brackets = 0, braces = 0, quote: '"' | "'" | undefined
   for (let index = 0; index < text.length; index++) {
@@ -59,7 +60,8 @@ export function sheetFunctionGroupsForArguments(entry: SheetFunctionEntry, count
   return Math.min(layout.maximumGroups, Math.max(layout.repeat.some(parameter => parameter.required) ? 1 : 0,
     Math.ceil((count - layout.prefix.length - layout.suffix.length) / layout.repeat.length)))
 }
-export function joinSheetFunctionArguments(entry: SheetFunctionEntry, slots: readonly SheetFunctionArgumentSlot[], values: Readonly<Record<string, string>>): string {
+export function joinSheetFunctionArguments(entry: SheetFunctionEntry, slots: readonly SheetFunctionArgumentSlot[],
+  values: Readonly<Record<string, string>>, externalReferences?: readonly SheetExternalFormulaLocation[]): string {
   const nonemptyGroups = new Set<number>()
   for (const slot of slots) if (slot.repeatGroup !== undefined && values[slot.id]?.trim()) nonemptyGroups.add(slot.repeatGroup)
   const args: string[] = []
@@ -71,6 +73,6 @@ export function joinSheetFunctionArguments(entry: SheetFunctionEntry, slots: rea
   }
   while (args.length && !args.at(-1)) args.pop()
   const text = args.join(',')
-  buildSheetFunctionFormula(entry.name, text)
+  buildSheetFunctionFormula(entry.name, text, externalReferences)
   return text
 }

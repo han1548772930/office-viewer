@@ -9,6 +9,7 @@ import type { WorkbookModel } from '../domain/model.ts'
 import { sheetClipboardChangedValueRanges } from '../features/sheet-workbench/sheet-clipboard-changes.ts'
 import { bindWorkbookCommandGuard, workbookCommandGuard, workbookCommandParamsSignature } from './workbook-command-guards.ts'
 import { SET_SHEET_SELECTIONS_OPERATION } from './sheet-selection-commands.ts'
+import { prepareSheetExternalFormulaInput } from './sheet-formula-external-references.ts'
 
 function navigationSelection(workbook: WorkbookModel, unitId: string, sheetId: string, point: { row: number; column: number }): ApiSheetSelection {
   const state = resolveSheetCellInputNavigationSelection(workbook, sheetId, point)
@@ -39,11 +40,13 @@ export function registerSheetCellInputCommands(api: OfficeStudio): Disposable {
     }
     assertCurrent()
     api.assertCanViewWorksheet(input.unitId, input.sheetId)
+    const external = prepareSheetExternalFormulaInput(api, params, input, workbook)
     const plan = planSheetCellInputTransaction(workbook, input, { region: api.regionalSettings.region.value,
-      currentYear: new Date().getFullYear(), userId, nativeEditableRangeAccess: api.nativeEditableRangeAccess(input.unitId) }, selection)
+      currentYear: new Date().getFullYear(), userId, nativeEditableRangeAccess: api.nativeEditableRangeAccess(input.unitId) }, selection, external)
     if (!plan.result.accepted) return cloneModel(plan.result)
     const assertPlanCurrent = (): void => {
       assertCurrent()
+      external?.assertCurrent()
       for (const [sheetId, ranges] of Object.entries(plan.affected)) {
         api.assertCanViewWorksheet(input.unitId, sheetId); api.assertCanEditWorksheet(input.unitId, sheetId)
         for (const range of ranges) { api.assertCanViewRange(input.unitId, sheetId, range); api.assertCanEditRange(input.unitId, sheetId, range) }

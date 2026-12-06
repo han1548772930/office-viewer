@@ -8,9 +8,15 @@ import { documentRevisionInlineText, documentRevisionState, documentRevisionTarg
   setDocumentRevisionState, sortDocumentRevisions, type DocumentTrackedRevision } from '../model/document-revisions'
 import { reconcileDocumentRevisionsAfterEdit } from '../model/document-revisions'
 import { documentNoteRevisionBelongsTo, documentNoteRevisionDescendants, documentNoteRevisionReference, type DocumentNoteInsertionRevision } from '../model/document-note-revisions'
+import { documentNoteDeletionText } from '../model/document-note-deletions'
 import { deleteDocumentNote } from '../notes/document-note-editing'
 import { documentBodyMarkerRevisionAsAnchor, projectDocumentBodyMarkerMarkup, rebaseDocumentBodyMarkerReviewAnchors, resolveDocumentBodyMarkerRevisions } from './document-review-body-markers'
-import { documentNotePermissionTargets } from '../permissions/document-note-permissions'
+import { documentNoteDeletionAsAnchor, projectDocumentNoteDeletionMarkup,
+  rebaseDocumentNoteDeletionReviewAnchors, resolveDocumentNoteDeletions } from './document-review-note-deletions'
+import { documentNoteMoveOrigin, documentNoteMoveDestination, rebaseDocumentNoteMoveReviewAnchors,
+  resolveDocumentNoteMovements } from './document-review-note-movements'
+import { documentNoteMovementReference } from '../model/document-note-movements'
+import { documentNoteDeletionPermissionTargets, documentNoteMovementPermissionTargets, documentNotePermissionTargets } from '../permissions/document-note-permissions'
 import { assertDocumentReviewUnlocked, hasEnforcedNativeDocumentProtection, isDocumentReviewOnly, nativeDocumentReviewPasswordRequired,
   nativeDocumentProtectionAllows, nativeDocumentReviewProtection, setNativeDocumentReviewProtection } from '../model/document-review-protection'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedParagraphRevisions, permissionTargetsForParagraphRevision, type DocumentPermissionContext } from '../permissions/document-permissions'
@@ -24,13 +30,14 @@ export type DocumentRevisionScope = { id: string } | { selection: DocumentSelect
 export interface DocumentRevisionInfo {
   id: string
   kind: DocumentTrackedRevision['kind']
-  scope?: 'paragraph' | 'note' | 'bodyMarker'
+  scope?: 'paragraph' | 'note' | 'noteMove' | 'bodyMarker'
   author: string
   authorId?: string
   date?: string
   text: string
   selection: DocumentSelection
   host?: DocumentAuxiliaryBlockHost
+  moveOrigin?: DocumentSelection
   editable: boolean
 }
 export interface DocumentReviewState {
@@ -118,6 +125,28 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
       date: change.date, text: reference.note.text, selection: { anchor, focus }, ...(reference.host ? { host: cloneModel(reference.host) } : {}),
       editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
   }
+  for (const change of state.noteDeletions ?? []) {
+    const anchor = documentNoteDeletionAsAnchor(model, change), selection = range(targets, anchor)
+    if (!selection) continue
+    const blockTargets = documentNoteDeletionPermissionTargets(model, change)
+    try { assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets) } catch { continue }
+    let editable = false
+    try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets); editable = true } catch { /* Protected deleted note. */ }
+    items.push({ id: change.id, kind: 'deletion', scope: 'note', author: change.author, authorId: change.authorId,
+      date: change.date, text: documentNoteDeletionText(change), selection, ...(change.host ? { host: cloneModel(change.host) } : {}),
+      editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+  }
+  for (const move of state.noteMoves ?? []) {
+    const blockTargets = documentNoteMovementPermissionTargets(model, move)
+    try { assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets) } catch { continue }
+    let editable = false
+    try { assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets); editable = true } catch { /* Protected move endpoint. */ }
+    const origin = range(targets, documentNoteMoveOrigin(model, move)), destination = range(targets, documentNoteMoveDestination(model, move))
+    if (!origin || !destination) continue
+    items.push({ id: move.id, kind: 'insertion', scope: 'noteMove', author: move.author, authorId: move.authorId, date: move.date,
+      text: documentNoteMovementReference(model, move).note.text, selection: destination, moveOrigin: origin,
+      ...(move.host ? { host: cloneModel(move.host) } : {}), editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
+  }
   for (const change of state.bodyMarkers ?? []) {
     const anchor = documentBodyMarkerRevisionAsAnchor(model, change), selection = range(targets, anchor), target = targets.get(anchor.blockId)
     const blockTargets = documentNotePermissionTargets(model, change.noteKind, change.noteId)
@@ -129,7 +158,7 @@ export function readDocumentReview(model: DocumentModel, permission: DocumentPer
       text: change.noteKind === 'footnote' ? '脚注正文标记' : '尾注正文标记', selection, ...(target?.host ? { host: cloneModel(target.host) } : {}),
       editable: nativeDocumentProtectionAllows(model, 'changeTracking') && editable })
   }
-  if (state.paragraphs?.length || state.notes?.length || state.bodyMarkers?.length || items.some(item => item.host)) {
+  if (state.paragraphs?.length || state.notes?.length || state.noteDeletions?.length || state.noteMoves?.length || state.bodyMarkers?.length || items.some(item => item.host)) {
     const indices = new Map([...targets.keys()].map((id, index) => [id, index]))
     const sequence = ({ selection }: DocumentRevisionInfo) => indices.get(selection.anchor.cellBlockId ?? selection.anchor.blockId) ?? -1
     items.sort((a, b) => sequence(a) - sequence(b) || a.selection.anchor.offset - b.selection.anchor.offset
@@ -167,6 +196,8 @@ function resolveNoteInsertions(model: DocumentModel, ids: ReadonlySet<string>, d
       changes: state.changes.filter(change => !descendants.blocks.has(change.blockId)),
       paragraphs: state.paragraphs?.filter(change => !descendants.blocks.has(change.kind === 'insertion' ? change.blockId : change.beforeBlockId)),
       bodyMarkers: state.bodyMarkers?.filter(change => !descendants.blocks.has(change.kind === 'insertion' ? change.blockId : change.anchor.blockId)),
+      noteDeletions: state.noteDeletions?.filter(change => !descendants.blocks.has(change.anchor.blockId)),
+      noteMoves: state.noteMoves?.filter(change => !descendants.blocks.has(change.from.blockId) && !descendants.blocks.has(change.blockId)),
       notes: state.notes?.filter(change => !documentNoteRevisionBelongsTo(change, descendants.notes)),
       unresolved: state.unresolved.filter(change => !change.blockIds.length || !change.blockIds.every(id => descendants.blocks.has(id))) })
     const before = cloneModel(model)
@@ -252,6 +283,8 @@ function rejectSelected(model: DocumentModel, changes: readonly DocumentTrackedR
         startBodyMarkerCount: change.startBodyMarkerCount, endBodyMarkerCount: change.endBodyMarkerCount,
       }
       rebaseDocumentBodyMarkerReviewAnchors(model, change.blockId, edit)
+      rebaseDocumentNoteDeletionReviewAnchors(model, change.blockId, edit)
+      rebaseDocumentNoteMoveReviewAnchors(model, change.blockId, edit)
       pending = sortDocumentRevisions(rebaseDocumentRevisionsForEdit(pending, edit, index).filter(candidate => candidate.id !== id))
     }
     if (target?.host && block.some(change => selected.has(change.id))) applyDocumentBlockHostModel(model, target.host, scoped, { stored: true })
@@ -300,6 +333,25 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
     assertDocumentTextSelectionEditable(reference.host ? documentModelForStoredBlockHost(model, reference.host) : model,
       { anchor, focus: { ...anchor, offset: anchor.offset + reference.run.text.length } })
   }
+  const noteDeletionIds = new Set(selectedDocumentRevisions(model, targets,
+    (state.noteDeletions ?? []).map(change => documentNoteDeletionAsAnchor(model, change)), scope).map(change => change.id))
+  for (const change of state.noteDeletions ?? []) if (noteDeletionIds.has(change.id)) {
+    const blockTargets = documentNoteDeletionPermissionTargets(model, change)
+    assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets)
+    assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets)
+    const selection = range(targets, documentNoteDeletionAsAnchor(model, change))!
+    assertDocumentTextSelectionEditable(change.host ? documentModelForStoredBlockHost(model, change.host) : model, selection)
+  }
+  const noteMoveIds = new Set(selectedDocumentRevisions(model, targets, (state.noteMoves ?? []).flatMap(move =>
+    [documentNoteMoveOrigin(model, move), documentNoteMoveDestination(model, move)]), scope).map(move => move.id))
+  for (const move of state.noteMoves ?? []) if (noteMoveIds.has(move.id)) {
+    const blockTargets = documentNoteMovementPermissionTargets(model, move)
+    assertDocumentPermission(model.permissionRules ?? [], permission, 'view', blockTargets)
+    assertDocumentPermission(model.permissionRules ?? [], permission, 'edit', blockTargets)
+    const scoped = move.host ? documentModelForStoredBlockHost(model, move.host) : model
+    assertDocumentTextSelectionEditable(scoped, range(targets, documentNoteMoveOrigin(model, move))!)
+    assertDocumentTextSelectionEditable(scoped, range(targets, documentNoteMoveDestination(model, move))!)
+  }
   const paragraphIds = new Set(paragraphs.map(change => change.id))
   for (const change of paragraphs) {
     const blockTargets = permissionTargetsForParagraphRevision(model, change)
@@ -312,7 +364,7 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
     if (!documentSupportsParagraphRevisions(scoped)) throw new Error('内容区含有整段修订不能安全变换的关联对象。')
     assertDocumentTextSelectionEditable(scoped, selection)
   }
-  if (ids.size || paragraphIds.size || noteIds.size || markerIds.size) {
+  if (ids.size || paragraphIds.size || noteIds.size || noteDeletionIds.size || noteMoveIds.size || markerIds.size) {
     if (markerIds.size) {
       resolveDocumentBodyMarkerRevisions(model, markerIds, decision); state = documentRevisionState(model)
       // Restoring a symbol may split one selected text insertion into two.
@@ -338,11 +390,14 @@ export function resolveDocumentRevisions(model: DocumentModel, decision: Documen
       pending.push(...projected.revisions)
     }
     setDocumentRevisionState(model, { ...state, changes, paragraphs: pending.length ? pending : undefined,
-      bodyMarkers: documentRevisionState(model).bodyMarkers })
+      bodyMarkers: documentRevisionState(model).bodyMarkers, noteDeletions: documentRevisionState(model).noteDeletions,
+      noteMoves: documentRevisionState(model).noteMoves })
+    if (noteDeletionIds.size) resolveDocumentNoteDeletions(model, noteDeletionIds, decision)
+    if (noteMoveIds.size) resolveDocumentNoteMovements(model, noteMoveIds, decision)
     if (noteIds.size) resolveNoteInsertions(model, noteIds, decision)
     markDocumentRevisionDecision(model)
   }
-  return { resolved: [...ids, ...paragraphIds, ...noteIds, ...markerIds] }
+  return { resolved: [...ids, ...paragraphIds, ...noteIds, ...noteDeletionIds, ...noteMoveIds, ...markerIds] }
 }
 
 function underlineProjectedInsertions(model: DocumentModel, changes: readonly DocumentTrackedRevision[]): void {
@@ -396,6 +451,21 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     resolveNoteInsertions(detached, new Set(state.notes.map(change => change.id)), 'reject')
     state = documentRevisionState(detached)
   }
+  if (mode === 'original' && state.noteDeletions?.length) {
+    // A restored parent can contain earlier revisions, including deleted notes.
+    while (state.noteDeletions?.length) {
+      resolveDocumentNoteDeletions(detached, new Set(state.noteDeletions.map(change => change.id)), 'reject')
+      state = documentRevisionState(detached)
+    }
+    if (state.notes?.length) {
+      resolveNoteInsertions(detached, new Set(state.notes.map(change => change.id)), 'reject')
+      state = documentRevisionState(detached)
+    }
+  }
+  if (mode === 'original' && state.noteMoves?.length) {
+    resolveDocumentNoteMovements(detached, new Set(state.noteMoves.map(move => move.id)), 'reject')
+    state = documentRevisionState(detached)
+  }
   if (mode === 'original' && state.bodyMarkers?.length) {
     resolveDocumentBodyMarkerRevisions(detached, new Set(state.bodyMarkers.map(change => change.id)), 'reject')
     state = documentRevisionState(detached)
@@ -407,6 +477,10 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     const withDeletedText = rejectSelected(detached, state.changes, deleted, 'markup')
     underlineProjectedInsertions(detached, withDeletedText)
     for (const change of state.notes ?? []) documentNoteRevisionReference(detached, change).run.underline = true
+    for (const move of state.noteMoves ?? []) documentNoteMovementReference(detached, move).run.underline = true
+    state = { ...documentRevisionState(detached), changes: withDeletedText }
+    setDocumentRevisionState(detached, state)
+    if (state.noteDeletions?.length) projectDocumentNoteDeletionMarkup(detached)
   }
   if (state.paragraphs?.length && mode !== 'final') {
     for (const group of documentParagraphRevisionGroups(detached, state.paragraphs)) {
@@ -422,7 +496,8 @@ export function createDocumentRevisionPreview(model: DocumentModel, mode: Docume
     }
     refreshDocumentParagraphRevisionWordCount(detached)
   }
-  setDocumentRevisionState(detached, { ...state, tracking: false, changes: [], paragraphs: undefined, notes: undefined, bodyMarkers: undefined })
+  setDocumentRevisionState(detached, { ...state, tracking: false, changes: [], paragraphs: undefined, notes: undefined,
+    noteDeletions: undefined, noteMoves: undefined, bodyMarkers: undefined })
   setNativeDocumentReviewProtection(detached, undefined)
   return detached
 }

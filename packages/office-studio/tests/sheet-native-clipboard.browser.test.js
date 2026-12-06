@@ -126,6 +126,35 @@ test('an independent page and workbook import native clipboard HTML without shar
   await assertHistoryAndReopen(target, original)
 })
 
+test('a portable chart selection pastes after the source closes and reopens with editable XLSX backing data', async () => {
+  await page.evaluate(() => window.sheetClipboardFixture.addForeignChartData())
+  await select(page, 'A1:H14'); await grid(page).press('Control+c')
+  await expect.poll(() => page.evaluate(async () => {
+    const entry = (await navigator.clipboard.read()).find(item => item.types.includes('text/html'))
+    return entry ? (await entry.getType('text/html')).text() : ''
+  })).toContain('native-range-chart')
+  const target = await openPage('clipboard-native-chart-target')
+  await page.close()
+  await select(target, 'E5'); await grid(target).press('Control+v')
+  await expect.poll(async () => (await snapshot(target)).charts?.length).toBe(1)
+  const pasted = await snapshot(target), backing = pasted.sheets.find(sheet => sheet.id === pasted.charts[0].source.sheetId)
+  assert.equal(backing.visible, false)
+  assert.equal(backing.cells['2:1'].value, 27)
+  assert.equal(backing.cells['2:1'].formula, '=B4+13')
+  assert.equal(backing.cells['3:1'].value, 14)
+  await grid(target).press('Control+z')
+  await expect.poll(async () => (await snapshot(target)).sheets.length).toBe(2)
+  await grid(target).press('Control+y')
+  await expect.poll(async () => (await snapshot(target)).sheets.length).toBe(3)
+  const reopened = await target.evaluate(() => window.sheetClipboardFixture.nativeRoundtrip())
+  const reopenedBacking = reopened.sheets.find(sheet => sheet.name === backing.name)
+  assert.equal(reopenedBacking.visible, false)
+  assert.equal(reopenedBacking.cells['2:1'].value, 27)
+  assert.equal(reopenedBacking.cells['2:1'].formula, '=B4+13')
+  assert.equal(reopenedBacking.cells['3:1'].value, 14)
+  assert.equal(reopened.charts[0].source.sheetId, reopenedBacking.id)
+}, 40_000)
+
 test('a denied native clipboard read keeps the range and history unchanged and reports the actual failure', async () => {
   const original = await snapshot(page)
   await page.evaluate(() => navigator.clipboard.writeText('unavailable\tclipboard'))

@@ -129,8 +129,9 @@ for (const mode of ['values', 'formulas', 'formats', 'columnWidths']) test(`${mo
   assert.deepEqual(after.tables, workbook.tables); assert.deepEqual(after.pivotTables, workbook.pivotTables)
 })
 
-test('an unresolved cross-workbook timeline dependency rejects the detached paste instead of retaining a foreign pivot ID', () => {
+test('an older clipboard with an unresolved timeline dependency rejects the paste without binding a coincidentally equal pivot ID', () => {
   const original = setup(), snapshot = capture(original), targetBook = setup(); targetBook.id = 'foreign'
+  delete snapshot.pivotDependencies; delete snapshot.objectData
   for (const control of targetBook.slicers) control.unitId = 'foreign'
   for (const pivot of targetBook.pivotTables) { pivot.source.unitId = 'foreign'; pivot.anchor.unitId = 'foreign' }
   const before = structuredClone(targetBook)

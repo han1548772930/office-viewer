@@ -103,11 +103,11 @@ async function applyProtection(): Promise<void> {
   }
 }
 
-function select(item?: DocumentRevisionInfo): void {
+function select(item?: DocumentRevisionInfo, origin = false): void {
   if (!item || props.navigationDisabled || !props.documentApi || props.documentApi.getModelRevision() !== loadedRevision) return
   const index = state.value?.items.findIndex(candidate => candidate.id === item.id) ?? -1
   if (index >= 0) page.value = Math.floor(index / pageSize) + 1
-  selectedId.value = item.id; emit('navigate', item.selection, item.host)
+  selectedId.value = item.id; emit('navigate', origin && item.moveOrigin ? item.moveOrigin : item.selection, item.host)
 }
 function navigate(direction: -1 | 1): void {
   const items = state.value?.items ?? []
@@ -212,13 +212,14 @@ defineExpose({ invoke })
       <div v-for="item in visibleItems" :key="item.id" role="listitem" class="revision-item"
         :style="{ borderColor: token.colorBorderSecondary }">
         <Space wrap>
-          <Tag :color="item.kind === 'insertion' ? 'green' : 'volcano'">{{ item.scope === 'paragraph' ? (item.kind === 'insertion' ? '插入段落' : '删除段落') : (item.kind === 'insertion' ? '插入' : '删除') }}</Tag>
+          <Tag :color="item.scope === 'noteMove' ? 'blue' : item.kind === 'insertion' ? 'green' : 'volcano'">{{ item.scope === 'noteMove' ? '移动注释' : item.scope === 'paragraph' ? (item.kind === 'insertion' ? '插入段落' : '删除段落') : (item.kind === 'insertion' ? '插入' : '删除') }}</Tag>
           <span>{{ item.author || '未署名' }}</span>
           <span v-if="item.date" :style="{ color: token.colorTextSecondary }">{{ item.date }}</span>
         </Space>
-        <p class="revision-text" :aria-label="item.kind === 'insertion' ? '插入内容' : '删除内容'">{{ item.text }}</p>
+        <p class="revision-text" :aria-label="item.scope === 'noteMove' ? '移动的注释内容' : item.kind === 'insertion' ? '插入内容' : '删除内容'">{{ item.text }}</p>
         <Space wrap>
           <Button size="small" :type="selectedId === item.id ? 'primary' : 'default'" :disabled="navigationDisabled" @click="select(item)">定位</Button>
+          <Button v-if="item.moveOrigin" size="small" :disabled="navigationDisabled" @click="select(item, true)">原位置</Button>
           <Button size="small" :disabled="reviewActionsDisabled || !item.editable" @click="decide('accept', { id: item.id })">接受</Button>
           <Button size="small" :disabled="reviewActionsDisabled || !item.editable" @click="decide('reject', { id: item.id })">拒绝</Button>
         </Space>

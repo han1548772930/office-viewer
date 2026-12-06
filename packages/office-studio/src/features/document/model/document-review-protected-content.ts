@@ -62,10 +62,12 @@ export function assertProtectedDocumentContent(before: DocumentModel, after: Doc
       if (name === 'metadata' && markers) {
         const a = previous.metadata as DocumentBlock['metadata'], b = next.metadata as DocumentBlock['metadata']
         const source = a?.officeNoteBodyMarkers as { version?: unknown; kind?: unknown } | undefined
-        const current = b?.officeNoteBodyMarkers as { version?: unknown; kind?: unknown } | undefined
-        // An implicit generated leading label is not yet an independent symbol.
-        // Do not let an empty collection silently suppress it under protection.
-        if (source?.version !== 1 || current?.version !== 1 || source.kind !== current.kind) return false
+        const current = b?.officeNoteBodyMarkers as { version?: unknown; kind?: unknown; markers?: unknown } | undefined
+        // Only an already explicit note can acquire a positioned symbol in a
+        // different paragraph. Empty metadata may never hide an implicit label.
+        if (current?.version !== 1 || (source
+          ? source.version !== 1 || source.kind !== current.kind
+          : !Array.isArray(current.markers) || !current.markers.length)) return false
         const html = htmlInvalidated.has(right as DocumentBlock) && b.html === undefined
         if (html ? equivalentModelData(withoutRenderHtml(a, true), withoutRenderHtml(b, true))
           : equivalentModelData({ ...a, officeNoteBodyMarkers: undefined }, { ...b, officeNoteBodyMarkers: undefined })) continue

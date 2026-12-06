@@ -799,8 +799,8 @@ export function normalizeDocument(envelope: ParseEnvelope): DocumentModel {
   if (data.nativeDocumentDrawings !== undefined) result.metadata.nativeDocumentDrawings = JSON.parse(JSON.stringify(data.nativeDocumentDrawings))
   // Restore after all stored stories and notes have their final editable blocks.
   restoreNativeDocumentEmbedAnchors(result, data.nativeEmbeddingAnchors)
-  applyImportedDocumentRevisions(result, documentRevisions, normalizeRun)
   hydrateNativeDocumentOfficeEmbeds(result, child => child.model === 'spreadsheet' ? normalizeWorkbook(child) : normalizeDocument(child))
+  applyImportedDocumentRevisions(result, documentRevisions, normalizeRun)
   captureNativeWatermarkStoryBaselines(result)
   return result
 }

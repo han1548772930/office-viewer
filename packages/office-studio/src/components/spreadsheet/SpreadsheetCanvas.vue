@@ -196,7 +196,8 @@ const forwardEvent = defineEmits<{
 }>()
 // Keep every input path behind the same boundary, including callbacks from overlays and late async gestures.
 const emit = ((event: string, ...values: unknown[]) => {
-  if (props.readOnly && !sheetCanvasReadOnlyEventAllowed(event, values[0])) return
+  if (props.readOnly && !sheetCanvasReadOnlyEventAllowed(event, values[0])
+    && !(event === 'formula-reference' && props.formulaReferencePick && props.formulaReferencePick.owner === values[0])) return
   ;(forwardEvent as (event: string, ...values: unknown[]) => void)(event, ...values)
 }) as typeof forwardEvent
 const root = ref<HTMLElement | null>(null), canvasHost = ref<HTMLElement | null>(null), scroller = ref<HTMLElement | null>(null), input = ref<{ focus: () => void } | null>(null)
@@ -1841,8 +1842,8 @@ function formulaReferenceHitAt(position: { x: number; y: number }): FormulaRefer
   return undefined
 }
 function updateFormulaReferenceDrag(position: { x: number; y: number }): void {
-  const press = formulaReferencePress
-  if (!press || props.formulaReferencePick?.owner !== press.owner) { formulaReferencePreview.value = undefined; return }
+  const press = formulaReferencePress, pick = props.formulaReferencePick
+  if (!press || !pick || pick.owner !== press.owner) { formulaReferencePreview.value = undefined; return }
   const layout = geometry.value, view = viewport.value, start = press.start
   const x = Math.max(start.kind === 'row' ? 1 : layout.headerWidth + 1, Math.min(view.width - 1, position.x))
   const y = Math.max(start.kind === 'column' ? 1 : layout.headerHeight + 1, Math.min(view.height - 1, position.y))
@@ -1858,7 +1859,7 @@ function updateFormulaReferenceDrag(position: { x: number; y: number }): void {
   const user = props.currentUserId ?? 'local-user'
   if (range && (!canViewWorksheetProtection(props.sheet, user) || !canViewProtectedRanges(props.sheet, [{
     startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
-  }], user))) range = undefined
+  }], user) || pick.canSelect?.(range) === false)) range = undefined
   const previous = formulaReferencePreview.value
   if (range?.startRow === previous?.startRow && range?.endRow === previous?.endRow && range?.startColumn === previous?.startColumn && range?.endColumn === previous?.endColumn) return
   formulaReferencePreview.value = range
@@ -1871,7 +1872,7 @@ function onPointerDown(event: PointerEvent) {
   if ((event.target as HTMLElement).closest('input, textarea')) return
   closeSlicerLevel()
   const position = point(event)
-  if (!props.readOnly && event.button === 0 && props.formulaReferencePick) {
+  if (event.button === 0 && props.formulaReferencePick) {
     const start = formulaReferenceHitAt(position)
     if (start && root.value) {
       // Do not focus the canvas: the cell/formula input still owns the draft and caret.

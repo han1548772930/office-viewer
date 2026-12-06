@@ -30,6 +30,10 @@ import { invalidatePivotSourceContentRanges, prepareCopiedPivotSourceReport, ref
   transformWorkbookPivotSourceReports, type PivotSourceStructureTransform } from '../pivot/services/pivot-source-lifecycle.ts'
 import { synchronizeLinkedPivotChartReports } from '../pivot/services/pivot-chart-report-lifecycle.ts'
 import { mapSparklineReferences } from '../sparkline/sparkline-references.ts'
+import { sheetClipboardDataIsInSelection } from './sheet-clipboard-object-data.ts'
+import { chartSourceDateDelta, remapChartSourceAxisDates, remapChartSourcePivotDates } from '../charts/chart-source-import-dates.ts'
+import { prepareClipboardSlicerTables, remapClipboardTableFilterDates, type ClipboardSlicerTableMapping } from './sheet-clipboard-slicer-tables.ts'
+import { assertClipboardPivotDependencyBudget, captureClipboardPivotDependencies, prepareClipboardPivotDependencies } from './sheet-clipboard-cross-pivots.ts'
 import { clipboardDependencyKey, type ClipboardDependencyBindings } from './sheet-clipboard-cross-dependencies.ts'
 export { assertSheetClipboardWorkbookResources } from './sheet-clipboard-resource-validation.ts'
 
@@ -63,7 +67,7 @@ export function cloneSheetClipboardWorkbookResources(workbook: SheetClipboardWor
 }
 
 /** Table/pivot content is captured only as complete objects; drawings follow the fixed contained-object rule. */
-export function captureSheetClipboardWorkbookResources(workbook: WorkbookModel, location: SheetClipboardLocation, rows: readonly number[]) {
+export function captureSheetClipboardWorkbookResources(workbook: WorkbookModel, location: SheetClipboardLocation, rows: readonly number[], userId?: string) {
   // Materialize legacy identities in detached resource models, never in the copy source or its cell data.
   workbook = { ...workbook, ...cloneSheetClipboardWorkbookResources(workbook) }
   normalizeSlicerCaches(workbook)
@@ -96,7 +100,8 @@ export function captureSheetClipboardWorkbookResources(workbook: WorkbookModel, 
     ...(resources.charts ?? []).flatMap(chart => chart.ownedPivot?.pivotCacheId ? [chart.ownedPivot.pivotCacheId] : []),
     ...resources.slicerCaches.flatMap(cache => cache.source.kind === 'pivot' ? [cache.source.pivotCacheId] : [])])
   resources.pivotCaches = (workbook.pivotCaches ?? []).filter(cache => sourceCacheIds.has(cache.id))
-  return { resources: cloneSheetClipboardWorkbookResources(resources), origin: { left: bounds.left, top: bounds.top }, bounds }
+  const pivotDependencies = userId === undefined ? undefined : captureClipboardPivotDependencies(workbook, resources, userId)
+  return { resources: cloneSheetClipboardWorkbookResources(resources), origin: { left: bounds.left, top: bounds.top }, bounds, pivotDependencies }
 }
 
 function lowerBound(values: readonly number[], value: number): number {
@@ -143,10 +148,10 @@ function movedFilter(filter: SheetAutoFilter | null | undefined, move: SheetClip
 function relocatedSource(workbook: WorkbookModel, sheetId: string, range: CellRange, target: SheetClipboardLocation,
   snapshot: SheetClipboardSnapshot, geometry: SheetClipboardTargetGeometry, rowTile: number, colTile: number,
   dependencies?: ClipboardDependencyBindings): { sheetId: string; range: CellRange } {
-  if (snapshot.source && sheetId === snapshot.source.sheetId && contains(snapshot.source.range, range)) {
+  if (sheetClipboardDataIsInSelection(snapshot, sheetId, range)) {
     return { sheetId: target.sheetId, range: projectedRange(range, snapshot, geometry, rowTile, colTile) }
   }
-  if (snapshot.source?.unitId === workbook.id && workbook.sheets.some(sheet => sheet.id === sheetId)) return { sheetId, range: { ...range } }
+  if (!snapshot.portable && snapshot.source?.unitId === workbook.id && workbook.sheets.some(sheet => sheet.id === sheetId)) return { sheetId, range: { ...range } }
   const bound = dependencies?.get(clipboardDependencyKey(sheetId, range))
   if (bound && workbook.sheets.some(sheet => sheet.id === bound.sheetId)) return cloneModel(bound)
   throw new Error('跨工作簿复制对象的数据源未包含在复制范围中；需要补齐该对象的数据源。')
@@ -186,11 +191,14 @@ export function pasteSheetClipboardWorkbookResources(
   geometry: SheetClipboardTargetGeometry, mode: SheetPasteMode, move?: SheetClipboardMove, preserveFormulaReferences = false,
   dependencies?: ClipboardDependencyBindings,
   dependencyReports?: { reportIds: ReadonlyMap<string, string>; chartIds: ReadonlyMap<string, string>; cacheIds: Map<string, string> },
+  dependencyTables?: ClipboardSlicerTableMapping,
 ): SheetClipboardWorkbookResources | undefined {
   const content = mode !== 'formats' && mode !== 'columnWidths'
   const copied = snapshot.workbookResources
   const carryObjects = (mode === 'all' || mode === 'exceptBorders') && !snapshot.externalFormat && !geometry.contentOnlyMerge
-  const stationaryPivotIds = new Set(!move && carryObjects && snapshot.source?.unitId === original.id
+  const sameWorkbook = !snapshot.portable && snapshot.source?.unitId === original.id
+  const dateDelta = snapshot.copyType === 'copy' ? chartSourceDateDelta(snapshot.source?.date1904 ?? original.date1904, original.date1904) : 0
+  const stationaryPivotIds = new Set(!move && carryObjects && sameWorkbook
     && snapshot.source?.sheetId === target.sheetId && geometry.rows.length === snapshot.rows.length
     && geometry.columns.length === snapshot.columns.length && geometry.rows.every((row, index) => row === snapshot.rows[index])
     && geometry.columns.every((column, index) => column === snapshot.columns[index])
@@ -207,7 +215,7 @@ export function pasteSheetClipboardWorkbookResources(
       throw new RangeError('不能直接覆盖透视输出，请先移动透视对象或修改数据源。')
     }
   }
-  const resources = cloneSheetClipboardWorkbookResources(original)
+  const resources = cloneSheetClipboardWorkbookResources(candidate)
   const newTotalsIds = new Set<string>()
   const pivotMoveTransform: PivotSourceStructureTransform | undefined = move ? {
     sheetId: move.sourceSheetId,
@@ -264,20 +272,41 @@ export function pasteSheetClipboardWorkbookResources(
       return { ...placedSlicer(candidate, slicer, move.targetSheetId, { ...bounds, left: bounds.left + leftDelta, top: bounds.top + topDelta }), revision: slicer.revision + 1 }
     })
   } else if (carryObjects && copied) {
+    let associatedTables = dependencyTables
+    if (!sameWorkbook && dependencies && snapshot.slicerTables) {
+      const draft: WorkbookModel = { ...candidate, ...resources }
+      const tables = snapshot.slicerTables.tables.filter(table => !associatedTables?.has(table.id))
+      associatedTables = new Map([...associatedTables ?? [], ...prepareClipboardSlicerTables({ rangeThemes: snapshot.slicerTables.rangeThemes,
+        date1904: snapshot.source?.date1904 ?? original.date1904 }, draft, tables, dependencies)])
+      resources.tables = draft.tables; resources.rangeThemes = draft.rangeThemes
+    }
     const names = new Set([...(resources.tables ?? []).map(table => table.name.toLowerCase()),
-      ...[...indexFormulaDefinedNames(original).values()].map(name => name.name.toLowerCase())])
-    const sourceResources: WorkbookModel = { ...original, ...copied, id: snapshot.source?.unitId ?? original.id }
-    const sourceThemes = copied.rangeThemes ?? (snapshot.source?.unitId === original.id ? original.rangeThemes : undefined)
+      ...[...indexFormulaDefinedNames(candidate).values()].map(name => name.name.toLowerCase())])
+    const detachedPivots = sameWorkbook ? undefined : snapshot.pivotDependencies
+    const sourceResources: WorkbookModel = { ...original, ...copied,
+      id: sameWorkbook || snapshot.source?.unitId !== original.id ? snapshot.source?.unitId : undefined,
+      date1904: snapshot.copyType === 'copy' ? snapshot.source?.date1904 ?? original.date1904 : original.date1904,
+      ...(detachedPivots ? { pivotCaches: [...copied.pivotCaches ?? [], ...detachedPivots.pivotCaches ?? []] } : {}) }
+    const sourceThemes = copied.rangeThemes ?? (sameWorkbook ? original.rangeThemes : undefined)
     for (const table of copied.tables ?? []) assertCopiedTableThemeBinding(table, { rangeThemes: sourceThemes }, resources)
-    const themeNames = importTableThemeDependencies(resources, captureTableThemeDependencies({ rangeThemes: sourceThemes }, copied.tables ?? []), snapshot.source?.unitId === original.id)
+    const themeNames = importTableThemeDependencies(resources, captureTableThemeDependencies({ rangeThemes: sourceThemes }, copied.tables ?? []), sameWorkbook)
     const copyContext = sheetClipboardTableCopyContext(snapshot, original, candidate.sheets.find(sheet => sheet.id === target.sheetId)!.name)
+    assertClipboardPivotDependencyBudget(detachedPivots, geometry.rows.length / snapshot.rows.length * (geometry.columns.length / snapshot.columns.length))
     for (let rowTile = 0; rowTile < geometry.rows.length; rowTile += snapshot.rows.length) for (let colTile = 0; colTile < geometry.columns.length; colTile += snapshot.columns.length) {
-      const tableIds = new Map<string, { id: string; columns: Map<string, string> }>(), pivotIds = new Map(dependencyReports?.reportIds), formulaNames = new Map<string, string>()
-      const pivotCacheIds = dependencyReports?.cacheIds ?? new Map<string, string>(), slicerCacheIds = new Map<string, string>(), chartIds = new Map(dependencyReports?.chartIds)
+      let reportDependencies = dependencyReports
+      if (detachedPivots) {
+        const draft: WorkbookModel = { ...candidate, ...resources }
+        reportDependencies = prepareClipboardPivotDependencies(sourceResources, draft, detachedPivots,
+          report => relocatedSource(candidate, report.source.subUnitId, report.source.range, target, snapshot, geometry, rowTile, colTile, dependencies),
+          snapshot.id)
+        resources.pivotTables = draft.pivotTables; resources.charts = draft.charts; resources.pivotCaches = draft.pivotCaches
+      }
+      const tableIds = new Map(associatedTables), pivotIds = new Map(reportDependencies?.reportIds), formulaNames = new Map<string, string>()
+      const pivotCacheIds = reportDependencies?.cacheIds ?? new Map<string, string>(), slicerCacheIds = new Map<string, string>(), chartIds = new Map(reportDependencies?.chartIds)
       const copiedTotalsTables = new Map<string, string>()
       for (const table of copied.tables ?? []) {
         const range = projectedRange(table.range, snapshot, geometry, rowTile, colTile)
-        if (snapshot.source?.unitId === candidate.id && table.sheetId === target.sheetId && sheetRangesEqual(range, table.range)) {
+        if (sameWorkbook && table.sheetId === target.sheetId && sheetRangesEqual(range, table.range)) {
           tableIds.set(table.id, { id: table.id, columns: new Map(table.columns.map(column => [column.id, column.id])) }); continue
         }
         const next = { ...cloneModel(table), id: newId('table'), name: uniqueTableName(table.name, names), sheetId: target.sheetId, range,
@@ -291,6 +320,7 @@ export function pasteSheetClipboardWorkbookResources(
         assertNoTableOverlap(resources.tables ?? [], next, new Set())
         if (next.sortInfo) next.sortInfo = { ...next.sortInfo, criteria: next.sortInfo.criteria.map(criterion => ({ ...criterion,
           columnId: next.columns[table.columns.findIndex(column => column.id === criterion.columnId)]!.id })) }
+        remapClipboardTableFilterDates(next, candidate, snapshot.source?.date1904)
         tableIds.set(table.id, { id: next.id, columns: new Map(table.columns.map((column, index) => [column.id, next.columns[index]!.id])) })
         formulaNames.set(table.name.toLowerCase(), next.name)
         resources.tables ??= []; resources.tables.push(next)
@@ -315,6 +345,7 @@ export function pasteSheetClipboardWorkbookResources(
         const reportModels: WorkbookModel = { ...candidate, ...resources }
         copyPivotReportCache(sourceResources, reportModels, pivot, next, pivotCacheIds)
         prepareCopiedPivotSourceReport(next)
+        remapChartSourcePivotDates(next, dateDelta)
         resources.pivotCaches = reportModels.pivotCaches
         assertNoPivotOverlap(resources.pivotTables ?? [], next, resources.tables ?? [])
         pivotIds.set(pivot.id, next.id); resources.pivotTables ??= []; resources.pivotTables.push(next)
@@ -331,7 +362,7 @@ export function pasteSheetClipboardWorkbookResources(
         chartIds.set(chart.id, next.id)
         if (next.drawingGeometry) { next.drawingGeometry.matrix.e += leftDelta; next.drawingGeometry.matrix.f += topDelta }
         if (chart.pivotTableId) {
-          next.pivotTableId = pivotIds.get(chart.pivotTableId) ?? (snapshot.source?.unitId === candidate.id ? chart.pivotTableId : undefined)
+          next.pivotTableId = pivotIds.get(chart.pivotTableId) ?? (sameWorkbook ? chart.pivotTableId : undefined)
           const pivot = resources.pivotTables?.find(item => item.id === next.pivotTableId)
           if (!pivot) throw new Error('剪贴板透视图缺少其透视数据源。')
           next.source = { ...chart.source, sheetId: pivot.anchor.subUnitId, range: { ...pivotRange(pivot) } }
@@ -352,9 +383,11 @@ export function pasteSheetClipboardWorkbookResources(
           const reportModels: WorkbookModel = { ...candidate, ...resources }
           copyPivotReportCache(sourceResources, reportModels, chart.ownedPivot, next.ownedPivot, pivotCacheIds)
           prepareCopiedPivotSourceReport(next.ownedPivot, true)
+          remapChartSourcePivotDates(next.ownedPivot, dateDelta)
           next.source = { ...next.source, sheetId: next.ownedPivot.source.subUnitId, range: cloneModel(next.ownedPivot.source.range) }
           resources.pivotCaches = reportModels.pivotCaches
         }
+        remapChartSourceAxisDates(next, dateDelta)
         sheetClipboardObjectRange(candidate, next.sheetId, chartBounds(next))
         resources.charts ??= []; resources.charts.push(next)
       }

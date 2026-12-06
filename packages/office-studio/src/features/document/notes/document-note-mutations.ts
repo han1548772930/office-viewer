@@ -3,13 +3,18 @@ import { cloneModel } from '../../../domain/serialization'
 import { collapsedSelection, orderedSelection, runText, runsForTarget, type DocumentSelection } from '../model/document-model'
 import { documentModelForBlockHost } from '../services/document-block-host'
 import type { DocumentAuxiliaryBlockHost } from '../model/document-block-host'
-import { assertDocumentPermission, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
+import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForSelection, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { documentNoteMutationPermissionTargets, documentNotePermissionTargets } from '../permissions/document-note-permissions'
 import { assertDocumentNoteSerializable } from './document-note-content'
 import { deleteDocumentNote, insertDocumentNote, patchDocumentNote } from './document-note-editing'
 import { documentNoteReferenceRecords } from './document-note-references'
 import { renumberDocumentNotes } from './document-note-reference-sync'
 import { setDocumentNoteSettings } from './document-note-settings'
+import { editDocumentNoteBodyMarker } from './document-note-body-marker-mutation'
+import { relocateDocumentNoteReference } from './document-note-move'
+import { stageDocumentNoteMovement } from '../model/document-note-movements'
+import { sealDocumentNoteReviewProof } from '../model/document-note-review-proof'
+import { isDocumentReviewOnly } from '../model/document-review-protection'
 import type { DocumentNoteMutationRequest } from './document-note-types'
 
 export type { DocumentNoteMutationRequest, DocumentNoteInsertOptions, DocumentNoteKind, DocumentNotePatch, DocumentNoteDecorationControls } from './document-note-types'
@@ -27,10 +32,12 @@ export function prepareDocumentNoteMutation(before: DocumentModel, request: Docu
   permission?: DocumentPermissionContext): DocumentNoteMutationPlan {
   assertDocumentNoteSerializable(request)
   if (!request || typeof request !== 'object' || Array.isArray(request) || !['footnote', 'endnote'].includes(request.kind)) throw new TypeError('注释命令参数无效。')
-  if (!['insert', 'delete', 'update', 'update-text', 'settings'].includes(request.type)) throw new TypeError('未知的注释命令。')
+  if (!['insert', 'delete', 'move', 'edit-body-marker', 'update', 'update-text', 'settings'].includes(request.type)) throw new TypeError('未知的注释命令。')
   if (permission) {
     assertDocumentPermission(before.permissionRules ?? [], permission, 'edit', request.type === 'insert'
-      ? permissionTargetsForSelection(before, collapsedSelection(orderedSelection(before, request.selection).end)) : request.type === 'delete' || request.type === 'update'
+      ? permissionTargetsForSelection(before, collapsedSelection(orderedSelection(before, request.selection).end)) : request.type === 'move'
+        ? [...documentNotePermissionTargets(before, request.kind, request.noteId), ...permissionTargetsForBlock(before, request.destination.blockId)]
+        : request.type === 'delete' || request.type === 'update' || request.type === 'edit-body-marker'
         ? documentNotePermissionTargets(before, request.kind, request.noteId) : [])
   }
   const candidate = cloneModel(before), plan: DocumentNoteMutationPlan = { model: candidate, changed: false }
@@ -48,6 +55,16 @@ export function prepareDocumentNoteMutation(before: DocumentModel, request: Docu
       plan.selection = collapsedSelection({ ...reference.point, offset })
       if (reference.host) plan.host = { ...reference.host }
     }
+    plan.noteId = request.noteId
+  } else if (request.type === 'move') {
+    const move = relocateDocumentNoteReference(candidate, request.kind, request.noteId, request.destination)
+    if (move) {
+      stageDocumentNoteMovement(candidate, move)
+      if (isDocumentReviewOnly(before)) sealDocumentNoteReviewProof(before, candidate, 'move')
+    }
+    plan.noteId = request.noteId
+  } else if (request.type === 'edit-body-marker') {
+    editDocumentNoteBodyMarker(candidate, request)
     plan.noteId = request.noteId
   } else if (request.type === 'update') {
     patchDocumentNote(candidate, request.kind, request.noteId, request.patch)

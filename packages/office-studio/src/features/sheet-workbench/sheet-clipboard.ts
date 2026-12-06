@@ -32,6 +32,9 @@ import { pasteSheetClipboardCellComments } from './sheet-clipboard-cell-comments
 import { clearCellComments } from './sheet-clear-command.ts'
 import { assertWorkbookCellThreadBudget } from '../../domain/sheet-cell-threads.ts'
 import type { ClipboardDependencyBindings } from './sheet-clipboard-cross-dependencies.ts'
+import { materializeSheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
+import { pasteClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
+import type { ClipboardSlicerTableMapping } from './sheet-clipboard-slicer-tables.ts'
 
 export * from './sheet-clipboard-types.ts'
 export * from './sheet-clipboard-data.ts'
@@ -66,6 +69,7 @@ export function* iterateSheetClipboardPastePlan(
   workbook: WorkbookModel, target: SheetClipboardLocation, incoming: SheetClipboardSnapshot, requestedMode: SheetPasteMode,
   context: SheetClipboardPasteContext,
   foreignCut?: { source: WorkbookModel; transformFormula(formula: string): string; dependencies?: ClipboardDependencyBindings;
+    tableDependencies?: ClipboardSlicerTableMapping;
     dependencyReports?: { reportIds: ReadonlyMap<string, string>; chartIds: ReadonlyMap<string, string>; cacheIds: Map<string, string> } },
 ): Generator<number, SheetClipboardPastePlan> {
   let processed = 0
@@ -79,7 +83,10 @@ export function* iterateSheetClipboardPastePlan(
     || foreignCut.source.id === workbook.id || requestedMode !== 'all')) throw new TypeError('跨簿剪切候选的来源或模式无效。')
   if (incoming.copyType === 'cut' && incoming.source?.unitId !== workbook.id && !foreignCut) return failed('cross-workbook-cut')
   if (incoming.copyType === 'cut' && incoming.portable) return failed('stale-source')
-  let snapshot = incoming
+  const foreignLifetime = incoming.copyType === 'copy' && incoming.source?.unitId === workbook.id
+    && incoming.source.historyGeneration !== undefined && context.sourceHistoryGeneration !== undefined
+    && incoming.source.historyGeneration !== context.sourceHistoryGeneration
+  let snapshot = foreignLifetime ? { ...incoming, portable: true as const } : incoming
   if (incoming.copyType === 'cut' && !foreignCut) {
     const location = incoming.source!
     const source = workbook.sheets.find(sheet => sheet.id === location.sheetId)
@@ -197,7 +204,8 @@ export function* iterateSheetClipboardPastePlan(
       if (sourceCell && move) sourceCell = moveSheetClipboardCellReferences(sourceCell, move.sourceSheetName, move.targetSheetName, workbook, move)
       const pasted = createSheetClipboardPastedCell(sourceCell, targetDraft.cells[key], position, actualMode === 'link' ? 'formulas' : actualMode, {
         rowDelta: position.row - snapshot.rows[sourceRow]!, columnDelta: position.col - snapshot.columns[sourceCol]!,
-        externalFormat: snapshot.externalFormat, date1904: workbook.date1904, region: context.region,
+        externalFormat: snapshot.externalFormat, date1904: workbook.date1904,
+        sourceDate1904: snapshot.copyType === 'copy' ? snapshot.source?.date1904 : undefined, region: context.region,
         preserveFormulaReferences: !!link || snapshot.copyType === 'cut', contentOnly: !!geometry.contentOnlyMerge,
         preserveRangeThemeSource: !!themeSource && !!sheetUsedRangeThemeRule(themeSource, {
           startRow: snapshot.rows[sourceRow]!, endRow: snapshot.rows[sourceRow]!, startCol: snapshot.columns[sourceCol]!, endCol: snapshot.columns[sourceCol]!,
@@ -233,8 +241,14 @@ export function* iterateSheetClipboardPastePlan(
   if (snapshot.cellThreads?.length && (actualMode === 'all' || actualMode === 'exceptBorders' || actualMode === 'comments')) assertWorkbookCellThreadBudget(sheets)
   const candidate: WorkbookModel = cloneModel({ ...workbook, sheets, metadata })
   if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
+  const carriesData = snapshot.objectData && (snapshot.portable || snapshot.source?.unitId !== workbook.id) && !geometry.contentOnlyMerge
+    && (actualMode === 'all' || actualMode === 'exceptBorders')
+  const objectData = carriesData ? snapshot.objectFormulas ? yield* pasteClipboardObjectFormulas(candidate, snapshot, context.userId)
+    : yield* materializeSheetClipboardObjectData(candidate, snapshot) : undefined
+  if (objectData) candidate.sheets.push(...objectData.sheets)
   pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move, !!foreignCut,
-    foreignCut?.dependencies, foreignCut?.dependencyReports)
+    foreignCut?.dependencies ?? objectData?.bindings, foreignCut?.dependencyReports,
+    foreignCut?.tableDependencies ?? (objectData && 'tables' in objectData ? objectData.tables : undefined))
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   yield processed
@@ -250,7 +264,9 @@ export function* iterateSheetClipboardPastePlan(
   const metadataChanged = JSON.stringify(candidate.metadata) !== JSON.stringify(workbook.metadata)
   const workbookResources = externalLinks === workbook.externalLinks && JSON.stringify(finalResources) === JSON.stringify(cloneSheetClipboardWorkbookResources(workbook))
     ? undefined : { ...finalResources, externalLinks: candidate.externalLinks }
-  const changes = candidate.sheets.filter(sheet => JSON.stringify(sheet) !== JSON.stringify(workbook.sheets.find(original => original.id === sheet.id)))
+  const originals = new Map(workbook.sheets.map(sheet => [sheet.id, sheet]))
+  const changes = candidate.sheets.filter(sheet => originals.has(sheet.id) && JSON.stringify(sheet) !== JSON.stringify(originals.get(sheet.id)))
+  const addedSheets = candidate.sheets.filter(sheet => !originals.has(sheet.id))
   for (const after of changes) {
     const before = workbook.sheets.find(sheet => sheet.id === after.id)!
     const positions = new Set([...Object.keys(before.cells), ...Object.keys(after.cells)])
@@ -260,7 +276,7 @@ export function* iterateSheetClipboardPastePlan(
       if (actualMode !== 'formats' && JSON.stringify(content(after.cells[key])) !== JSON.stringify(content(before.cells[key]))) includePosition(after.id, cell.row, cell.col)
     }
   }
-  const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId)
+  const changedRanges = assertSheetClipboardWorkbookChangesEditable(workbook, candidate, context.userId, new Set(addedSheets.map(sheet => sheet.id)))
   yield processed
   copyWorkbookFormulaClock(workbook, candidate)
   const validations = foreignCut ? [] : [...validationPositions].map(([sheetId, positions]) => validateSheetDataValidationChanges(candidate, sheetId,
@@ -269,15 +285,20 @@ export function* iterateSheetClipboardPastePlan(
   if (validations.some(result => result.blocked)) return { ...failed('validation'), result: { accepted: false, changed: false,
     ranges: geometry.ranges.map(range => ({ ...range })), issues, reason: 'validation' } }
   return { sheetChanges: changes.map(sheet => cloneModel(sheet)), changedRanges, workbookMetadata: candidate.metadata ? cloneModel(candidate.metadata) : undefined, metadataChanged,
-    workbookResources,
-    result: { accepted: true, changed: changes.length > 0 || metadataChanged || workbookResources !== undefined, ranges: geometry.ranges.map(range => ({ ...range })), issues } }
+    workbookResources, ...(addedSheets.length ? { addedSheets } : {}),
+    ...(candidate.styles && JSON.stringify(candidate.styles) !== JSON.stringify(workbook.styles) ? { workbookStyles: cloneModel(candidate.styles) } : {}),
+    result: { accepted: true, changed: changes.length > 0 || addedSheets.length > 0 || metadataChanged || workbookResources !== undefined,
+      ranges: geometry.ranges.map(range => ({ ...range })), issues } }
 }
 
 export function applySheetClipboardPastePlan(draft: WorkbookModel, plan: SheetClipboardPastePlan): void {
   if (!plan.result.accepted) throw new Error('不能发布已拒绝的粘贴候选。')
   if (plan.sheetChanges.some(sheet => !draft.sheets.some(original => original.id === sheet.id))) throw new Error('粘贴目标工作表已移除。')
+  if (plan.addedSheets?.some(sheet => draft.sheets.some(original => original.id === sheet.id))) throw new Error('粘贴新增的工作表标识已存在。')
   const changes = new Map(plan.sheetChanges.map(sheet => [sheet.id, sheet]))
   draft.sheets = draft.sheets.map(sheet => changes.has(sheet.id) ? cloneModel(changes.get(sheet.id)!) : sheet)
+  if (plan.addedSheets?.length) draft.sheets.push(...plan.addedSheets.map(sheet => cloneModel(sheet)))
+  if (plan.workbookStyles) draft.styles = cloneModel(plan.workbookStyles)
   if (plan.metadataChanged) {
     if (plan.workbookMetadata === undefined) delete draft.metadata
     else draft.metadata = cloneModel(plan.workbookMetadata)

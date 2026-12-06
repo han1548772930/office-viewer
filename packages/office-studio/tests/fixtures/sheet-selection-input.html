@@ -14,6 +14,7 @@ import { createApp, h, KeepAlive, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FOffice } from '/packages/office-studio/src/api/facade'
+import { shareSheetFormulaReferenceSource } from '/packages/office-studio/src/api/sheet-formula-reference-source-grants.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { createBlankWorkbook, createBlankSheet, createCell } from '/packages/office-studio/src/domain/model'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
@@ -48,6 +49,7 @@ function setAccent(value) {
 }
 setAccent(accent.value)
 let canceled = false, observerMode = undefined
+let foreignSource
 watch(() => studio.editor.workbook.model, model => {
   if (!standalone) view.value = toExcelWorkbookView(model)
 }, { flush: 'sync' })
@@ -80,6 +82,26 @@ window.selectionInputFixture = {
   fillCommand: (id, params = {}) => api.executeCommandSync(id, { unitId: studio.activeWorkbookId,
     subUnitId: current().activeSheetId, ...params }),
   errors: () => studio.getEventListenerErrors().map(item => ({ name: item.eventName, error: String(item.error) })),
+  openReferenceSource: (separateStudio = false) => {
+    const model = createBlankWorkbook()
+    model.id = 'selection-input-external-source'; model.name = "Quarter's Source.xlsx"; model.calculationMode = 'manual'
+    const sheet = model.sheets[0]
+    sheet.name = "Peer Data"; sheet.cells['0:0'] = createCell(0, 0, 41); sheet.cells['1:0'] = createCell(1, 0, 1)
+    sheet.cells['0:1'] = createCell(0, 1, 'outside')
+    if (separateStudio) {
+      foreignSource = new OfficeStudio({ workbook: model })
+      shareSheetFormulaReferenceSource(foreignSource, model.id, studio, studio.activeWorkbookId)
+    } else studio.createWorkbook(model, false)
+    return model.id
+  },
+  nativeReferenceRoundtrip: async (sourceId) => {
+    const author = studio.getWorkbookModel(studio.activeWorkbookId)
+    const { bytes } = await studio.executeCommand('office.command.export-model', { model: author, options: { format: 'xlsx' } })
+    studio.disposeUnit(sourceId)
+    const parser = studio.createParserClient()
+    try { return copy((await parser.parse(new File([bytes], 'External formula.xlsx'))).model) }
+    finally { parser.dispose() }
+  },
   appearance: (value, layout = 'classic') => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
   accent: setAccent,
   themeState: () => {
@@ -121,9 +143,11 @@ window.selectionInputFixture = {
     studio.editor.history.clear(book.getId())
   },
   reopen: value => { api.createWorkbook({ ...copy(value), id: 'selection-input-reopened' }) },
-  rect: (row, column, merged = true) => {
-    const element = document.querySelector('.spreadsheet-canvas'), scroll = element.querySelector('.canvas-scroll')
-    const bounds = element.getBoundingClientRect(), sheet = view.value.sheets.find(item => item.id === view.value.activeSheetId)
+  rect: (row, column, merged = true, referenceSource) => {
+    const element = document.querySelector(referenceSource ? '.sheet-external-formula-picker .spreadsheet-canvas' : '.spreadsheet-canvas')
+    const scroll = element.querySelector('.canvas-scroll'), bounds = element.getBoundingClientRect()
+    const rendered = referenceSource ? toExcelWorkbookView(studio.getWorkbookModel(referenceSource)) : view.value
+    const sheet = rendered.sheets.find(item => item.id === rendered.activeSheetId)
     const rect = new SpreadsheetGeometry(sheet).cellRect(row, column, {
       width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1,
     }, merged)
@@ -143,7 +167,7 @@ createApp({ render: () => h(ConfigProvider, {
   onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(),
   onNotify: value => notices.push(copy(value)),
 }) : null }) }) }).mount('#app')
-window.addEventListener('pagehide', () => studio.dispose(), { once: true })
+window.addEventListener('pagehide', () => { foreignSource?.dispose(); studio.dispose() }, { once: true })
 </script>
 </body>
 </html>

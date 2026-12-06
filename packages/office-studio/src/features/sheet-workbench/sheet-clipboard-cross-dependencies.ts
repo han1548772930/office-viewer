@@ -9,10 +9,11 @@ import { canViewProtectedRanges, canViewWorksheetProtection } from '../sheet-pro
 import { invalidatePivotSourceReportOutput } from '../pivot/services/pivot-source-lifecycle.ts'
 import { resolveSheetCellStyle } from './sheet-style-inheritance.ts'
 import { assertSheetCommandRanges, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
-import type { SheetClipboardSnapshot } from './sheet-clipboard-types.ts'
+import type { SheetClipboardSnapshot, SheetClipboardWorkbookResources } from './sheet-clipboard-types.ts'
 import type { SheetClipboardMove } from './sheet-clipboard-references.ts'
 
 export interface ClipboardDependencySource { sheetId: string; range: CellRange }
+interface ClipboardDependencyScope extends ClipboardDependencySource { tableFilterId?: string }
 export type ClipboardDependencyBindings = ReadonlyMap<string, ClipboardDependencySource>
 export const clipboardDependencyKey = (sheetId: string, range: CellRange): string => JSON.stringify([sheetId, range.startRow, range.endRow, range.startCol, range.endCol])
 const contains = (outer: CellRange, inner: CellRange) => sheetRangeContainsCell(outer, inner.startRow, inner.startCol)
@@ -20,6 +21,38 @@ const contains = (outer: CellRange, inner: CellRange) => sheetRangeContainsCell(
 const area = (range: CellRange) => (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1)
 const MAX_DEPENDENCY_CELLS = 250_000
 const MAX_DEPENDENCY_SHEETS = 512
+
+function clipboardSlicerTableId(view: NonNullable<WorkbookModel['slicers']>[number], caches: WorkbookModel['slicerCaches']): string | undefined {
+  const source = view.cacheId ? caches?.find(cache => cache.id === view.cacheId)?.source : undefined
+  return source?.kind === 'table' ? source.tableId : view.tableId
+}
+
+export function associatedClipboardTableIds(snapshot: SheetClipboardSnapshot): Set<string> {
+  const { tables, slicers, slicerCaches } = snapshot.workbookResources ?? {}
+  const selected = new Set(tables?.map(table => table.id))
+  return new Set((slicers ?? []).flatMap(view => {
+    const id = clipboardSlicerTableId(view, slicerCaches)
+    return id && !selected.has(id) ? [id] : []
+  }))
+}
+
+export function associatedClipboardPivotIds(resources: SheetClipboardWorkbookResources) {
+  const selectedPivots = new Set(resources.pivotTables?.map(report => report.id)), selectedCharts = new Set(resources.charts?.map(chart => chart.id))
+  const reports = new Set<string>(), ownedCharts = new Set<string>()
+  const addReport = (id?: string) => { if (id && !selectedPivots.has(id)) reports.add(id) }
+  const addChart = (id?: string) => { if (id && !selectedCharts.has(id)) ownedCharts.add(id) }
+  const caches = new Map(resources.slicerCaches?.map(cache => [cache.id, cache]))
+  for (const chart of resources.charts ?? []) addReport(chart.pivotTableId)
+  for (const slicer of resources.slicers ?? []) {
+    const cache = slicer.cacheId && caches.get(slicer.cacheId)
+    if (cache) {
+      for (const ref of cache.connections?.pivotTables ?? []) addReport(ref.pivotTableId)
+      for (const ref of cache.connections?.ownedPivotCharts ?? []) addChart(ref.pivotChartId)
+    }
+    addReport(slicer.pivotTableId); addChart(slicer.ownedPivotChartId)
+  }
+  return { reports, ownedCharts }
+}
 
 export function crossCutDateRanges(source: WorkbookModel): Map<string, CellRange[]> {
   const ranges = new Map<string, CellRange[]>()
@@ -49,31 +82,27 @@ export function crossCutDependencyScopes(source: WorkbookModel, clipboard: Sheet
   const movingCharts = new Set(clipboard.workbookResources?.charts?.map(chart => chart.id))
   const movingPivots = new Set(clipboard.workbookResources?.pivotTables?.map(pivot => pivot.id))
   const movingSlicers = new Set(clipboard.workbookResources?.slicers?.map(slicer => slicer.id))
-  const ownedCharts = new Set<string>(), retainedOwnedCharts = new Set<string>()
+  const movingTables = new Set(clipboard.workbookResources?.tables?.map(table => table.id))
+  const tables = associatedClipboardTableIds(clipboard), retainedTables = new Set<string>()
+  const { reports, ownedCharts } = associatedClipboardPivotIds(clipboard.workbookResources ?? {})
+  const retainedOwnedCharts = new Set<string>()
   const retainedReports = new Set((source.charts ?? []).filter(chart => !movingCharts.has(chart.id) && chart.pivotTableId && movingPivots.has(chart.pivotTableId))
     .map(chart => chart.pivotTableId!))
   for (const slicer of source.slicers ?? []) if (!movingSlicers.has(slicer.id)) {
+    const tableId = clipboardSlicerTableId(slicer, source.slicerCaches)
+    if (tableId && movingTables.has(tableId)) retainedTables.add(tableId)
     const cache = source.slicerCaches?.find(cache => cache.id === slicer.cacheId)
     for (const ref of cache?.connections?.pivotTables ?? []) if (movingPivots.has(ref.pivotTableId)) retainedReports.add(ref.pivotTableId)
     if (slicer.pivotTableId && movingPivots.has(slicer.pivotTableId)) retainedReports.add(slicer.pivotTableId)
     for (const ref of cache?.connections?.ownedPivotCharts ?? []) if (movingCharts.has(ref.pivotChartId)) retainedOwnedCharts.add(ref.pivotChartId)
     if (slicer.ownedPivotChartId && movingCharts.has(slicer.ownedPivotChartId)) retainedOwnedCharts.add(slicer.ownedPivotChartId)
   }
-  const reports = new Set((source.charts ?? []).filter(chart => movingCharts.has(chart.id) && chart.pivotTableId && !movingPivots.has(chart.pivotTableId))
-    .map(chart => chart.pivotTableId!))
-  for (const slicer of clipboard.workbookResources?.slicers ?? []) {
-    const cache = source.slicerCaches?.find(cache => cache.id === slicer.cacheId)
-    for (const ref of cache?.connections?.pivotTables ?? []) if (!movingPivots.has(ref.pivotTableId)) reports.add(ref.pivotTableId)
-    if (slicer.pivotTableId && !movingPivots.has(slicer.pivotTableId)) reports.add(slicer.pivotTableId)
-    for (const ref of cache?.connections?.ownedPivotCharts ?? []) if (!movingCharts.has(ref.pivotChartId)) ownedCharts.add(ref.pivotChartId)
-    if (slicer.ownedPivotChartId && !movingCharts.has(slicer.ownedPivotChartId)) ownedCharts.add(slicer.ownedPivotChartId)
-  }
-  const target = new Map<string, ClipboardDependencySource>(), retained = new Map<string, ClipboardDependencySource>()
-  const add = (sheetId: string, range: CellRange, moved: boolean) => {
+  const target = new Map<string, ClipboardDependencyScope>(), retained = new Map<string, ClipboardDependencyScope>()
+  const add = (sheetId: string, range: CellRange, moved: boolean, tableFilterId?: string) => {
     assertSheetCommandRanges([range])
-    if (moved ? sheetId === location.sheetId && contains(location.range, range)
-      : sheetId !== location.sheetId || !sheetRangesIntersect(location.range, range)) return
-    const entry = { sheetId, range: { ...range } }
+    if (!tableFilterId && (moved ? sheetId === location.sheetId && contains(location.range, range)
+      : sheetId !== location.sheetId || !sheetRangesIntersect(location.range, range))) return
+    const entry = { sheetId, range: { ...range }, tableFilterId }
     ;(moved ? target : retained).set(clipboardDependencyKey(sheetId, range), entry)
   }
   for (const pivot of source.pivotTables ?? []) {
@@ -87,6 +116,12 @@ export function crossCutDependencyScopes(source: WorkbookModel, clipboard: Sheet
     add(data?.subUnitId ?? chart.source.sheetId ?? chart.sheetId, data?.range ?? chart.source.range, movingCharts.has(chart.id))
     if (ownedCharts.has(chart.id) && data) add(data.subUnitId, data.range, true)
     if (retainedOwnedCharts.has(chart.id) && data) add(data.subUnitId, data.range, false)
+  }
+  const sourceTables = new Map((source.tables ?? []).map(table => [table.id, table]))
+  for (const [ids, moves] of [[tables, true], [retainedTables, false]] as const) for (const id of ids) {
+    const table = sourceTables.get(id)
+    if (!table) throw new Error('跨簿切片器缺少所绑定的结构化表格。')
+    add(table.sheetId, table.range, moves, table.id)
   }
   let cells = 0
   for (const scope of [...target.values(), ...retained.values()]) {
@@ -102,14 +137,15 @@ export function crossCutDependencyScopes(source: WorkbookModel, clipboard: Sheet
   if (target.size + retained.size + reports.size + retainedReports.size + ownedCharts.size + retainedOwnedCharts.size > MAX_DEPENDENCY_SHEETS) {
     throw new RangeError('跨簿图表和透视依赖工作表超过单次预算。')
   }
-  return { target, retained, reports, retainedReports, ownedCharts, retainedOwnedCharts, cells }
+  return { target, retained, reports, retainedReports, ownedCharts, retainedOwnedCharts,
+    tables: [...tables].map(id => sourceTables.get(id)!), retainedTables: [...retainedTables].map(id => sourceTables.get(id)!), cells }
 }
 
 /** Only the live-source planner supplies this map; portable IDs cannot bind to
  * a coincidentally equal destination sheet. Candidate helpers keep coordinates
  * so pivot source-column and cache-field identities do not change. */
 export function* iterateCrossCutDependencySheets(source: WorkbookModel, recipient: WorkbookModel,
-  scopes: ReadonlyMap<string, ClipboardDependencySource>, move: SheetClipboardMove, moved: boolean,
+  scopes: ReadonlyMap<string, ClipboardDependencyScope>, move: SheetClipboardMove, moved: boolean,
   transform: (formula: string, owner: string, moved: boolean) => string, userId: string, destinationDate1904: boolean,
   dateRanges: ReadonlyMap<string, CellRange[]> = new Map(),
 ): Generator<number, Map<string, ClipboardDependencySource>> {
@@ -139,7 +175,7 @@ export function* iterateCrossCutDependencySheets(source: WorkbookModel, recipien
     // External links retain values, not a remote sheet's view. Preserve the
     // captured view on the dependency sheet; local references are also traced
     // live by the native chart reader after the move.
-    const visibility = chartSourceVisibility(source, owner, scope.range)
+    const visibility = clipboardDependencyVisibility(source, owner, scope.range, scope.tableFilterId)
     helper.hiddenRows = []; helper.hiddenColumns = []
     for (let row = scope.range.startRow; row <= scope.range.endRow; row++) if (!visibility.rowVisible(row)) helper.hiddenRows.push(row)
     for (let col = scope.range.startCol; col <= scope.range.endCol; col++) if (!visibility.columnVisible(col)) helper.hiddenColumns.push(col)
@@ -167,6 +203,14 @@ export function* iterateCrossCutDependencySheets(source: WorkbookModel, recipien
     bindings.set(key, { sheetId: helper.id, range: { ...scope.range } })
   }
   return bindings
+}
+
+export function clipboardDependencyVisibility(source: WorkbookModel, sheet: WorkbookModel['sheets'][number],
+  range: CellRange, tableFilterId?: string): ReturnType<typeof chartSourceVisibility> {
+  // A copied table reapplies its own filter. Treating those rows as manually
+  // hidden would make clearing the copied slicer leave them hidden.
+  return chartSourceVisibility(tableFilterId ? { ...source, tables: source.tables?.filter(table => table.id !== tableFilterId) }
+    : source, sheet, range)
 }
 
 function column(index: number): string {

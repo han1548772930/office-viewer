@@ -20,6 +20,8 @@ import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWo
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
 import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
+import { setNativeDocumentReviewProtection } from '/packages/office-studio/src/features/document/model/document-review-protection'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 const copy = value => cloneDocsFixtureModel(value)
 const paragraph = (id, text = '') => { const block = createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
 const story = blocks => projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
@@ -85,6 +87,28 @@ function replace(source) {
 }
 window.noteWorkbenchFixture = {
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  openTrackedMarker: () => {
+    const source = copy(initial), note = source.footnotes.linked.content.blocks[0]
+    const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    note.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [{
+      id: 'browser-note-marker', offset: 2, noteReferenceCount: 0,
+      source: { version: 1, sourceXml: '<w:footnoteRef xmlns:w="' + word + '"/>',
+        sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: { w: word } } }
+    }] }
+    setNativeDocumentReviewProtection(source, { edit: 'trackedChanges', enforcement: '1' })
+    replace(source)
+  },
+  markerClientPoint: () => {
+    const core = workbench.value?.$refs.canvasRef?.$?.setupState, scroll = document.querySelector('.document-scroll')
+    const layout = core?.layout, viewport = core?.viewport
+    const glyph = layout?.auxiliaryContent?.flatMap(entry => entry.lines).flatMap(line => line.glyphs)
+      .find(glyph => glyph.note?.markerId === 'browser-note-marker')
+    if (!glyph || !scroll || !viewport) return null
+    const rect = scroll.getBoundingClientRect(), offset = sceneOffset(layout, { ...viewport, scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft })
+    const scale = viewport.zoom / 100
+    return { x: rect.left + offset.x + (glyph.x + glyph.width / 2) * scale,
+      y: rect.top + offset.y + (glyph.y + glyph.height / 2) * scale }
+  },
   viewportState: () => { const state = workbench.value?.$.setupState, core = workbench.value?.$refs.canvasRef?.$?.setupState
     return copy({ inspection: state?.blockHostInspection, host: state?.editingHost,
       viewport: core?.viewport, restore: core?.pendingScrollRestore && { offset: core.pendingScrollRestore.offset,
@@ -379,4 +403,19 @@ test('a stale composition input cannot publish an old notice into a replacement 
   await page.evaluate(() => window.staleNoteInput.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '旧文档注释草稿' })))
   await expect.poll(async () => (await snapshot()).id).toBe('replacement-note-browser')
   assert.equal(noticeText(await snapshot()), undefined); assert.equal((await history()).undo, 0); await expect(inspection()).toHaveCount(0)
+})
+
+test('the Canvas marker menu records one tracked deletion and one reversible history entry', async () => {
+  await page.evaluate(() => window.noteWorkbenchFixture.openTrackedMarker())
+  const point = await page.waitForFunction(() => window.noteWorkbenchFixture.markerClientPoint()).then(value => value.jsonValue())
+  const before = await snapshot(), undoBefore = (await history()).undo
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '删除注释正文标记' }).click()
+  await expect.poll(async () => (await snapshot()).metadata.documentRevisions?.bodyMarkers?.[0]?.markerId).toBe('browser-note-marker')
+  await expect.poll(async () => (await history()).undo).toBe(undoBefore + 1)
+  await page.evaluate(() => window.noteWorkbenchFixture.undo())
+  await expect.poll(async () => (await snapshot()).footnotes.linked.content.blocks[0].metadata.officeNoteBodyMarkers).toEqual(
+    before.footnotes.linked.content.blocks[0].metadata.officeNoteBodyMarkers)
+  await page.evaluate(() => window.noteWorkbenchFixture.redo())
+  await expect.poll(async () => (await snapshot()).footnotes.linked.content.blocks[0].metadata.officeNoteBodyMarkers.markers).toEqual([])
 })

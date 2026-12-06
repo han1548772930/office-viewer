@@ -14,6 +14,7 @@ import { clearSpreadsheetCellContent } from './sheet-clear-command.ts'
 import { sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
 import { recalculateWorkbookFormulas } from '../formula/formula-engine.ts'
 import { sheetFormulaHostPolicy } from './sheet-formula-policy.ts'
+import type { SheetExternalFormulaCommit } from './sheet-formula-external-reference.ts'
 
 export interface SheetCellInputTransactionPlan {
   workbook: WorkbookModel
@@ -39,13 +40,14 @@ export function resolveSheetCellInputNavigationSelection(workbook: WorkbookModel
 /** Input, metadata growth, generated formulas and physical Tab append share
  * one detached candidate. No intermediate input or selection is published. */
 export function planSheetCellInputTransaction(workbook: WorkbookModel, input: SheetCellInputCommandInput,
-  defaults: SheetCellInputDefaults, selection?: SheetTableTabSelection | null): SheetCellInputTransactionPlan {
-  const plan = planSheetCellInput(workbook, input, { ...defaults, deferValidation: true })
+  defaults: SheetCellInputDefaults, selection?: SheetTableTabSelection | null, external?: SheetExternalFormulaCommit): SheetCellInputTransactionPlan {
+  const plan = planSheetCellInput(workbook, input, { ...defaults, deferValidation: true, preparedFormula: external?.formula })
   if (!plan.result.accepted) return { workbook, result: plan.result, affected: {} }
   // An unchanged edit may still navigate. Keep the source read-only until an
   // actual content write is needed; the table-row planner detaches its own
   // structural candidate when Tab appends a row.
-  let candidate = plan.result.changed ? cloneModel(workbook) : workbook
+  let candidate = plan.result.changed || external ? cloneModel(workbook) : workbook
+  if (external) candidate.externalLinks = external.catalog
   if (plan.result.changed && plan.cell) {
     const sheet = candidate.sheets.find(sheet => sheet.id === input.sheetId)!
     const array = input.arrayRange

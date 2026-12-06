@@ -25,6 +25,7 @@ import { useSheetTextToColumns } from './spreadsheet/use-sheet-text-to-columns.t
 import SheetTextToColumnsDialog from './spreadsheet/SheetTextToColumnsDialog.vue'
 import { useSheetTextImport } from './spreadsheet/use-sheet-text-import.ts'
 import { WORKBOOK_EXTERNAL_LINK_COMMANDS } from '../api/sheet-external-link-commands.ts'
+import { bindSheetExternalFormulaPicks, sheetExternalFormulaSources } from '../api/sheet-formula-external-references.ts'
 import { useSheetExternalLinks } from './spreadsheet/use-sheet-external-links.ts'
 import SheetCellNoteDialog from './spreadsheet/SheetCellNoteDialog.vue'
 import SheetCellThreadDialog from './spreadsheet/SheetCellThreadDialog.vue'
@@ -102,6 +103,9 @@ import type { RibbonVariant } from '../platform/ribbon/ribbon-schema'
 import { useWorkbenchDisplay, workbenchVisibility } from '../platform/workbench-display'
 import { normalizeSheetZoomRatio, SHEET_ZOOM_COMMANDS, sheetZoomPercent } from '../domain/sheet-zoom.ts'
 import SheetFormulaBar from './spreadsheet/SheetFormulaBar.vue'
+import SheetExternalFormulaReferencePicker from './spreadsheet/SheetExternalFormulaReferencePicker.vue'
+import type { SheetExternalFormulaRange } from '../features/sheet-workbench/sheet-formula-external-reference.ts'
+import { WORKBOOK_EXTERNAL_CACHE_CELLS, WORKBOOK_EXTERNAL_LINK_LIMIT } from '../domain/sheet-external-links.ts'
 import SheetFooter from './spreadsheet/SheetFooter.vue'
 import { createSheetRibbon, type SlicerRibbonControlState } from './spreadsheet/sheet-ribbon'
 import { canConfigurePanelSlicer } from '../features/slicer/slicer-panel-state'
@@ -729,12 +733,18 @@ function pickFormulaReference(owner: string, range: GridRange): void {
   if (!pick || pick.canvas.owner !== owner || !sheet || !recorder || recorder.revision !== pick.revision || recorder.value !== pick.formula
     || studio !== editSessionStudio || studio && (studio.activeWorkbookId !== pick.session.documentId || studio.editor.state.activeKind !== 'workbook')
     || !canViewProtectedRanges(sheet, [{ startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn }], userId.value)) return
-  const { session, slot, formula, host } = pick
+  replaceFormulaPick(pick, sheetFormulaPickedAddress(range, pick.slot.previous,
+    sheet.id === pick.session.sheetId ? undefined : sheet.name))
+  restoreCellInputFocus(pick.session)
+}
+
+type CellFormulaPick = Extract<NonNullable<typeof formulaReferencePick.value>, { kind: 'cell' }>
+type FormulaPick = NonNullable<typeof formulaReferencePick.value>
+function replaceFormulaPick(pick: CellFormulaPick, text: string): void {
+  const { session, slot, formula, host } = pick, recorder = editRecorder
   const event = { sessionId: session.sessionId!, hostId: `reference-${host}-${session.sessionId}`, host, value: formula, start: slot.start, end: slot.end }
-  if (!recorder.handle({ ...event, phase: 'bind' })) return
-  handleCellNativeInput({ ...event, phase: 'replace', text: sheetFormulaPickedAddress(range, slot.previous,
-    sheet.id === session.sheetId ? undefined : sheet.name), inputType: 'insertReplacementText' })
-  restoreCellInputFocus(session)
+  if (!recorder?.handle({ ...event, phase: 'bind' })) return
+  handleCellNativeInput({ ...event, phase: 'replace', text, inputType: 'insertReplacementText' })
 }
 const embeddedTab = computed(() => {
   const { id } = workbook.value
@@ -790,9 +800,82 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
   const listeners = [studio.events.addEvent('ContentChanged', event => { if (event.kind === 'workbook') changed() }),
     studio.events.addEvent('ContentReadPermissionChanged', changed), studio.events.addEvent('WorkbookCreated', changed),
     studio.events.addEvent('WorkbookDisposed', changed), studio.events.addEvent('LifeCycleChanged', changed),
+    studio.events.addEvent('WorkbookOutputPermissionsChanged', changed),
     studio.getFormulaCustomFunctions().onInvalidated(changed)]
   onCleanup(() => { for (const listener of listeners) listener.dispose() })
 }, { immediate: true, flush: 'sync' })
+const externalFormulaDialog = shallowRef<FormulaPick>()
+const externalFormulaReturn = shallowRef<FormulaPick>()
+let externalFormulaPicks: SheetExternalFormulaRange[] = []
+const functionExternalFormulaPicks = shallowRef<SheetExternalFormulaRange[]>([])
+let functionReferenceExternalPicks: { id: number; picks: SheetExternalFormulaRange[] } | undefined
+const canPickExternalFormula = computed(() => Boolean(props.studio && !props.studio.isDisposed && workbook.value.id
+  && workbenchActive.value && workbookStructureEditable.value && formulaReferencePick.value))
+const functionReferenceSuspended = computed(() => (externalFormulaDialog.value ?? externalFormulaReturn.value)?.kind === 'function')
+const externalFormulaSources = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || !unitId || !externalFormulaDialog.value || !canPickExternalFormula.value) return []
+  // Source workbook properties can change while its workbook is inactive.
+  void sparklineSourceEpoch.value
+  return sheetExternalFormulaSources(studio, unitId)
+})
+function openExternalFormulaPicker(kind: FormulaPick['kind']): void {
+  const pick = formulaReferencePick.value
+  if (pick?.kind !== kind || !canPickExternalFormula.value || externalFormulaReturn.value) return
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || !unitId) return
+  try { studio.assertContentReadAllowed(unitId); studio.assertContentEditAllowed(unitId) }
+  catch (reason) { emit('notify', { type: 'error', message: reason instanceof Error ? reason.message : '当前工作簿不可编辑。' }); return }
+  externalFormulaDialog.value = pick
+}
+function closeExternalFormulaPicker(): void {
+  if (!externalFormulaDialog.value) return
+  externalFormulaReturn.value = externalFormulaDialog.value
+  externalFormulaDialog.value = undefined
+}
+function finishExternalFormulaPicker(): void {
+  const request = externalFormulaReturn.value
+  externalFormulaReturn.value = undefined
+  if (request?.kind === 'cell') restoreCellInputFocus(request.session)
+}
+function retainExternalFormulaPick(picks: readonly SheetExternalFormulaRange[], receipt: SheetExternalFormulaRange) {
+  const previous = picks.filter(entry => entry.filename !== receipt.filename || entry.sheetName !== receipt.sheetName
+    || entry.range.startRow !== receipt.range.startRow || entry.range.endRow !== receipt.range.endRow
+    || entry.range.startCol !== receipt.range.startCol || entry.range.endCol !== receipt.range.endCol)
+  if (previous.length >= WORKBOOK_EXTERNAL_LINK_LIMIT
+    || previous.reduce((cells, entry) => cells + entry.cells.length, receipt.cells.length) > WORKBOOK_EXTERNAL_CACHE_CELLS
+    || previous.reduce((text, entry) => text + entry.textUnits, receipt.textUnits) > 64 * 1024 * 1024) {
+    emit('notify', { type: 'error', message: '公式中的外部选区超过缓存容量。' })
+    return
+  }
+  return [...previous, receipt]
+}
+function acceptExternalFormulaPick(receipt: SheetExternalFormulaRange, range: GridRange): void {
+  const opened = externalFormulaDialog.value, pick = formulaReferencePick.value
+  if (!opened || !pick || pick.canvas.owner !== opened.canvas.owner) return
+  const qualifier = `[${receipt.filename}]${receipt.sheetName}`
+  if (pick.kind === 'function') {
+    const { functionRequest } = pick
+    const result = sheetFunctionPickedReference(functionRequest, range, qualifier, true)
+    const retained = result && retainExternalFormulaPick(functionReferenceExternalPicks?.id === functionRequest.id
+      ? functionReferenceExternalPicks.picks : functionExternalFormulaPicks.value, receipt)
+    if (!result || !retained || !functionPanelCurrent()) return
+    functionReferenceExternalPicks = { id: functionRequest.id, picks: retained }
+    closeExternalFormulaPicker()
+    functionReferenceResult.value = { ...result, sequence: ++functionReferenceSequence }
+    return
+  }
+  if (editRecorder?.revision !== pick.revision) return
+  const retained = retainExternalFormulaPick(externalFormulaPicks, receipt)
+  if (!retained) return
+  externalFormulaPicks = retained
+  closeExternalFormulaPicker()
+  replaceFormulaPick(pick, sheetFormulaPickedAddress(range, pick.slot.previous, qualifier, true))
+}
+watch([formulaReferencePick, canPickExternalFormula], ([pick, canPick]) => {
+  const opened = externalFormulaDialog.value
+  if (opened && (!canPick || pick?.canvas.owner !== opened.canvas.owner)) closeExternalFormulaPicker()
+}, { flush: 'sync' })
 const sparklineSourceHost = computed(() => {
   const studio = props.studio, view = toRaw(workbook.value), sheetId = activeSheetId.value, user = userId.value,
     epoch = sparklineSourceEpoch.value, revision = standaloneInputGeneration, viewRevision = findWorkbookRevision.value
@@ -2764,7 +2847,8 @@ function setCellValue(key: string, value: string, region: string = officeRegion.
   try {
     let result: SheetCellInputCommandResult
     if (studio && unitId) {
-      result = studio.executeCommandSync(COMMIT_SHEET_CELL_INPUT_COMMAND, input)
+      result = studio.executeCommandSync(COMMIT_SHEET_CELL_INPUT_COMMAND,
+        session && session === editSession.value ? bindSheetExternalFormulaPicks(input, externalFormulaPicks) : input)
       if (!result.accepted) {
         emit('notify', { type: result.reason === 'conflict' ? 'warning' : 'error', message: result.message ?? '单元格编辑未能提交。' })
         return undefined
@@ -3074,7 +3158,7 @@ function finishEdit(navigation?: 'tab' | 'shift-tab', commandInput?: SheetCellIn
   applied?: (result: SheetCellInputCommandResult, handled: boolean) => void, array = false): boolean {
   if (!editingKey.value) return true
   if (tableInputConfirmation.pending.value && !commandInput) return false
-  if (editComposing.value) return false
+  if (editComposing.value || externalFormulaDialog.value) return false
   if (editSession.value && activeSheetId.value !== editSession.value.sheetId) {
     if (!formulaEditOwnerCurrent()) return false
     switchDisplayedSheet(editSession.value.sheetId)
@@ -3136,6 +3220,9 @@ function prepareCanvasFillGesture(): SheetFillCommitContext | undefined {
 
 function cancelEdit(restoreOwner = false) {
   const owner = restoreOwner && formulaEditOwnerCurrent() ? editSession.value?.sheetId : undefined
+  if (externalFormulaDialog.value?.kind === 'cell') externalFormulaDialog.value = undefined
+  if (externalFormulaReturn.value?.kind === 'cell') externalFormulaReturn.value = undefined
+  externalFormulaPicks = []
   editingKey.value = null
   editSession.value = null
   editRecorder = undefined
@@ -3334,7 +3421,9 @@ function redo() {
 
 function keepCellEditFocus(target: Element | null): boolean {
   const session = editSession.value
-  if (!target || !session || !workbenchActive.value || workbook.value.id !== session.documentId) return false
+  if (!session || !workbenchActive.value || workbook.value.id !== session.documentId) return false
+  if (externalFormulaDialog.value || externalFormulaReturn.value) return true
+  if (!target) return false
   if (target.closest('.sheet-tabs [data-sheet-id]') && formulaEditOwnerCurrent()
     && !editComposing.value && sheetFormulaReferenceSlot(editValue.value, editTextSelection.value)) return true
   if (target.closest('[data-ribbon-editor-owner]')?.getAttribute('data-ribbon-editor-owner') === ribbonEditorOwner) return true
@@ -4423,6 +4512,8 @@ function openFunctionPanel(category?: string): void {
     revision: props.studio && workbook.value.id ? props.studio.getWorkbookRevision(workbook.value.id) : standaloneInputGeneration, userId: userId.value }
   functionReferenceRequest.value = undefined
   functionReferenceResult.value = undefined
+  functionExternalFormulaPicks.value = []
+  functionReferenceExternalPicks = undefined
   functionPanelOpen.value = true
 }
 function functionPanelCurrent(): boolean {
@@ -4438,11 +4529,20 @@ function functionPanelCurrent(): boolean {
 }
 function requestFunctionReference(request?: SheetFunctionReferenceRequest): void {
   functionReferenceRequest.value = request && functionPanelCurrent() ? request : undefined
+  if (functionReferenceExternalPicks?.id !== functionReferenceRequest.value?.id) functionReferenceExternalPicks = undefined
 }
+function finishFunctionReference(id: number, accepted: boolean): void {
+  if (accepted && functionReferenceExternalPicks?.id === id && functionPanelCurrent()) {
+    functionExternalFormulaPicks.value = functionReferenceExternalPicks.picks
+  }
+  functionReferenceExternalPicks = undefined
+}
+watch(functionName, () => { functionExternalFormulaPicks.value = []; functionReferenceExternalPicks = undefined }, { flush: 'sync' })
 watch(functionPanelOpen, open => {
   if (open) return
   const target = functionPanelTarget.value
   functionReferenceRequest.value = undefined; functionReferenceResult.value = undefined
+  functionExternalFormulaPicks.value = []; functionReferenceExternalPicks = undefined
   if (target && props.studio === target.studio && workbook.value.id === target.unitId && workbenchActive.value) switchDisplayedSheet(target.sheetId)
   functionPanelTarget.value = undefined
 })
@@ -4454,12 +4554,17 @@ watch([() => props.studio, () => workbook.value.id, workbenchActive, userId], ()
 function insertFunction(): void {
   if (!functionPanelCurrent()) { functionError.value = '插入目标、权限或内容已更改，请重新打开插入函数。'; return }
   try {
-    const formula = buildSheetFunctionFormula(functionName.value, functionArguments.value)
+    const picks = functionExternalFormulaPicks.value
+    const formula = buildSheetFunctionFormula(functionName.value, functionArguments.value, picks)
     const target = functionPanelTarget.value!
     switchDisplayedSheet(target.sheetId)
     if (activeSheetId.value !== target.sheetId) return
-    functionPanelOpen.value = false
+    const prior = editSession.value
     beginEdit(target.key, formula, 'formula')
+    if (!editSession.value || prior === editSession.value || editSession.value.documentId !== target.unitId
+      || editSession.value.sheetId !== target.sheetId || editRecorder?.value !== formula) return
+    externalFormulaPicks = picks
+    functionPanelOpen.value = false
   } catch (error) { functionError.value = error instanceof Error ? error.message : '无法插入函数。' }
 }
 
@@ -4921,7 +5026,7 @@ function handlePainterEscape(event: KeyboardEvent): void {
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || officeEmbedHasInnerBoundary(workbenchRef.value, event.target)
-    || event.isComposing || event.keyCode === 229 || editComposing.value || validationPanelComposing.value) return
+    || event.isComposing || event.keyCode === 229 || editComposing.value || validationPanelComposing.value || externalFormulaDialog.value) return
   const target = event.target instanceof Element ? event.target : document.activeElement
   if (target?.closest('.excel-workbench') !== workbenchRef.value) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && workbenchActive.value
@@ -4941,6 +5046,7 @@ function onWindowKeydown(event: KeyboardEvent) {
 }
 
 function handleWorkbenchKeydown(event: KeyboardEvent): void {
+  if (externalFormulaDialog.value) return
   handleGridKeydown(event)
   // Embedded roots stop bubbling at their host boundary. Their own shortcuts
   // must run before that boundary, and window ignores already handled keys.
@@ -4949,7 +5055,7 @@ function handleWorkbenchKeydown(event: KeyboardEvent): void {
 
 watch([workbenchRef, menuExtensions], ([root, registry], _previous, cleanup) => {
   if (!root || !registry) return
-  const owner = registry.shortcuts.bind(root, () => workbenchActive.value && !editComposing.value && !validationPanelComposing.value)
+  const owner = registry.shortcuts.bind(root, () => workbenchActive.value && !editComposing.value && !validationPanelComposing.value && !externalFormulaDialog.value)
   cleanup(() => owner.dispose())
 }, { immediate: true, flush: 'post' })
 
@@ -5064,7 +5170,15 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     <WorkbenchRibbon v-if="chrome.toolbar && !embeddedTab" v-model="activeTab" :data-ribbon-editor-owner="ribbonEditorOwner" :tabs="ribbonTabs" :variant="props.ribbonVariant"
       :feature-search-scope="workbenchRef" :feature-search-context="() => spreadsheetCanvas?.featureSearchContext() ?? []" :ui-host="workbenchUiHost" :shortcuts="ribbonShortcuts"
       @context-command="(_key, commandId, params) => executeSheetContextCommand(commandId, params)" @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="executeRibbon" />
-    <SheetFormulaBar v-if="chrome.header && !embeddedTab && !activeSheet?.chartSheet" ref="formulaInput" :address="selectedAddress" :value="formulaValue" :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError" @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit" @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
+    <SheetFormulaBar v-if="chrome.header && !embeddedTab && !activeSheet?.chartSheet" ref="formulaInput" :address="selectedAddress" :value="formulaValue"
+      :editing="Boolean(editingKey)" :edit-session-id="editSession?.sessionId" :input-context="cellInputContext" :composing="editComposing" :error="nameError"
+      :show-external-reference="Boolean(studio)" :external-reference-available="canPickExternalFormula && formulaReferencePick?.kind === 'cell'"
+      @pick-external-reference="openExternalFormulaPicker('cell')"
+      @input-event="handleCellNativeInput" @format-command="executeRibbon" @format-keydown="handleInlineFormatHistoryKey" @begin="beginFormulaEdit"
+      @confirm="finishFormulaEdit" @cancel="cancelFormulaEdit" @navigate="navigateToAddress" @focus-grid="nameError = ''; spreadsheetCanvas?.focus()" />
+    <SheetExternalFormulaReferencePicker v-if="studio && workbook.id" :open="Boolean(externalFormulaDialog)" :studio="studio" :target-id="workbook.id"
+      :owner="externalFormulaDialog?.canvas.owner ?? ''" :sources="externalFormulaSources" :direction="officeDirection"
+      @select="acceptExternalFormulaPick" @cancel="closeExternalFormulaPicker" @closed="finishExternalFormulaPicker" />
     <div v-if="sortBusy && !embeddedTab" class="sheet-find-panel" role="status"><span>{{ sortProgress }}</span><Button size="small" aria-label="取消排序" @click="cancelSort">取消</Button></div>
     <div v-if="sheetRangeTaskState" class="sheet-find-panel" role="status" data-testid="sheet-range-task-progress">
       <Spin size="small" /><span>{{ sheetRangeTaskState.label }}<template v-if="sheetRangeTaskState.total !== null"> {{ sheetRangeTaskState.processed }} / {{ sheetRangeTaskState.total }}</template></span>
@@ -5224,7 +5338,11 @@ const { afterClose: uiPrintAfterClose, busy: uiPrintBusy, cancel: uiPrintCancel,
     </Modal>
     <SheetFunctionDialog v-model:open="functionPanelOpen" v-model:name="functionName" v-model:category="functionCategory"
       v-model:arguments-text="functionArguments" :disabled="functionPanelOpen && !functionPanelCurrent()" :error="functionError"
-      :reference-result="functionReferenceResult" @reference-request="requestFunctionReference" @confirm="insertFunction" />
+      :external-references="functionExternalFormulaPicks"
+      :reference-result="functionReferenceResult" :reference-suspended="functionReferenceSuspended" :show-external-reference="Boolean(studio)"
+      :external-reference-available="canPickExternalFormula && formulaReferencePick?.kind === 'function'"
+      @reference-request="requestFunctionReference" @reference-finish="finishFunctionReference"
+      @pick-external-reference="openExternalFormulaPicker('function')" @confirm="insertFunction" />
     <SheetCalculationOptionsDialog :settings="uiCalculationSettings" :editable="uiCalculationEditable" :error="uiCalculationError"
       @confirm="uiCalculationConfirm" @cancel="uiCalculationClose()" @closed="uiCalculationAfterClose" />
     <SheetAxisSizeDialog :request="axisSizeRequest" :error="axisSizeError" @confirm="confirmAxisSize" @cancel="cancelAxisSize" @closed="afterAxisSizeClose" />

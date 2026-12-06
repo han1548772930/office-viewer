@@ -9,6 +9,9 @@ import { documentModelForStoredBlockHost, applyDocumentBlockHostModel } from '..
 import { replaceSelectionText } from '../src/features/document/services/document-text-replacement.ts'
 import { createDocumentRevisionPreview, readDocumentReview, resolveDocumentRevisions } from '../src/features/document/services/document-review.ts'
 import { applyImportedDocumentRevisions } from '../src/parser/document-native-revisions.ts'
+import { prepareDocumentNoteMutation } from '../src/features/document/notes/document-note-mutations.ts'
+import { setNativeDocumentReviewProtection } from '../src/features/document/model/document-review-protection.ts'
+import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
 
 const actor = { documentId: 'marker-revisions', userId: 'author', author: 'Mira', date: '2026-12-05T12:00:00Z' }
 const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -88,4 +91,39 @@ test('native proof promotes a pure deleted automatic symbol without manufacturin
   assert.equal(documentRevisionState(model).bodyMarkers[0].kind, 'deletion')
   resolveDocumentRevisions(model, 'reject', { all: true }, actor)
   assert.deepEqual(block(model).metadata.officeNoteBodyMarkers.markers.map(marker => marker.id), ['mark'])
+})
+
+test('cross-paragraph marker movement keeps each native boundary and is independently rejectable', () => {
+  const before = fixture(), note = before.footnotes.n
+  const second = { ...createParagraph('🙂EF'), id: 'note-second' }
+  note.content = projectDocumentStoryBlocks({ ...note.content, blocks: [...note.content.blocks, second] }, 'display').content
+  note.text = runText(note.content.runs)
+  const plan = prepareDocumentNoteMutation(before, { type: 'edit-body-marker', kind: 'footnote', noteId: 'n', markerId: 'mark',
+    destination: { blockId: second.id, offset: 2, noteReferenceCount: 0, bodyMarkerCount: 0 } }, actor)
+  reconcileDocumentRevisionsAfterEdit(before, plan.model, actor)
+  const revisions = documentRevisionState(plan.model)
+  assert.deepEqual(revisions.bodyMarkers.map(change => [change.kind, change.blockId ?? change.anchor.blockId]),
+    [['deletion', 'note-p'], ['insertion', 'note-second']])
+  const scoped = documentModelForStoredBlockHost(plan.model, host)
+  assert.equal(scoped.blocks[1].metadata.officeNoteBodyMarkers.markers[0].offset, 2)
+  resolveDocumentRevisions(plan.model, 'reject', { all: true }, actor)
+  assert.deepEqual(block(plan.model).metadata.officeNoteBodyMarkers.markers.map(marker => marker.id), ['mark'])
+  assert.deepEqual(plan.model.footnotes.n.content.blocks[1].metadata.officeNoteBodyMarkers.markers, [])
+})
+
+test('tracked-only marker deletion is authorized through the real note command transaction', () => {
+  const before = fixture()
+  setNativeDocumentReviewProtection(before, { edit: 'trackedChanges', enforcement: '1' })
+  const request = { type: 'edit-body-marker', kind: 'footnote', noteId: 'n', markerId: 'mark' }
+  const { model } = prepareDocumentNoteMutation(before, request, actor)
+  reconcileDocumentRevisionsAfterEdit(before, model, actor)
+  assert.equal(documentRevisionState(model).changes.length, 0)
+  assert.equal(documentRevisionState(model).bodyMarkers[0].kind, 'deletion')
+  assert.equal(readDocumentReview(model, actor, true).items[0].editable, false)
+  const blank = fixture([])
+  const inserted = edit(blank, draft => { block(draft).metadata.officeNoteBodyMarkers.markers.push({ id: 'mark', offset: 1, noteReferenceCount: 0, source }) })
+  setNativeDocumentReviewProtection(inserted, { edit: 'trackedChanges', enforcement: '1' })
+  const other = { ...actor, userId: 'different-author' }
+  const removal = prepareDocumentNoteMutation(inserted, request, other).model
+  assert.throws(() => reconcileDocumentRevisionsAfterEdit(inserted, removal, other))
 })

@@ -3,7 +3,8 @@ import { inferSheetCellValueType, isForcedSheetCellValueType, normalizeSheetCell
 import { cloneModel } from '../../domain/serialization.ts'
 import { applyExcelCellView, sheetViewCellStylePatch, toExcelCellView } from '../../services/excelViewAdapter.ts'
 import { translateFormulaReferenceAreas } from '../formula/formula-reference-areas.ts'
-import { rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
+import { formulaCellUsesCalendar, rewriteFormulaImportCell } from '../formula/formula-import-context.ts'
+import { chartSourceDateDelta, remapChartSourceDateCell } from '../charts/chart-source-import-dates.ts'
 import { editSheetCellText } from './sheet-cell-edit.ts'
 import { clearSheetCellRichTextFonts, sheetCellRichTextRunView } from './sheet-cell-rich-text-style.ts'
 import { formatSheetValue, isSheetTextNumberFormat } from './sheet-number-format.ts'
@@ -23,6 +24,7 @@ export interface SheetClipboardCellOptions extends SheetClipboardSpillProjection
   columnDelta: number
   externalFormat?: 'text' | 'html'
   date1904: WorkbookModel['date1904']
+  sourceDate1904?: boolean
   region?: string
   preserveFormulaReferences?: boolean
   /** A cut moves the author sources and range rule together; a copied effective theme must not become direct formatting. */
@@ -115,7 +117,12 @@ export function createSheetClipboardPastedCell(
 ): SpreadsheetCell | undefined {
   const target = originalTarget ? cloneModel(originalTarget) : createCell(position.row, position.col, null)
   if (options.targetStyle) target.style = cloneModel(options.targetStyle)
-  const source = originalSource && options.externalFormat ? externalCell(originalSource, target, options) : originalSource
+  let source = originalSource && options.externalFormat ? externalCell(originalSource, target, options) : originalSource
+  if (source && typeof source.value === 'number' && !options.externalFormat && options.sourceDate1904 !== undefined && options.sourceDate1904 !== options.date1904
+    && mode !== 'formats' && (mode === 'values' || !source.formula) && formulaCellUsesCalendar(source)) {
+    source = { ...source }
+    remapChartSourceDateCell(source, chartSourceDateDelta(options.sourceDate1904, options.date1904), options.date1904, true)
+  }
   if (mode === 'formulas' && source?.formula) {
     target.formula = source.formula
     const marker = source.metadata?.chartDependencyFormulaSource
@@ -182,7 +189,7 @@ export function createSheetClipboardPastedCell(
     return { ...target, id: `${position.row}:${position.col}`, ...position }
   }
   if (options.contentOnly) {
-    const content = createSheetClipboardPastedCell(source, target, position, source?.formula ? 'formulas' : 'values', options)
+    const content = createSheetClipboardPastedCell(source, target, position, source?.formula ? 'formulas' : 'values', { ...options, sourceDate1904: undefined })
     if (content && !readFormulaPresentation(source)) content.hyperlink = source?.hyperlink ?? null
     return content
   }

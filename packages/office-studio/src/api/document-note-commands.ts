@@ -9,10 +9,14 @@ import { documentModelForBlockHost } from '../features/document/services/documen
 import { sanitizeDocumentInputSelection } from '../features/document/model/document-input-session'
 import type { DocumentNoteDecorationControls, DocumentNoteInsertOptions, DocumentNoteKind, DocumentNoteMutationRequest, DocumentNotePatch } from '../features/document/notes/document-note-types'
 import type { DocumentNoteSettingsValue } from '../features/document/notes/document-note-settings'
+import type { DocumentBodyMarkerAnchor } from '../features/document/model/document-body-marker-revisions'
+import type { DocumentNoteMoveDestination } from '../features/document/model/document-note-movements'
 
 export const DOCUMENT_NOTE_COMMANDS = {
   insert: { footnote: 'doc.command.insert-footnote', endnote: 'doc.command.insert-endnote' },
   delete: { footnote: 'doc.command.delete-footnote', endnote: 'doc.command.delete-endnote' },
+  move: { footnote: 'doc.command.move-footnote', endnote: 'doc.command.move-endnote' },
+  'edit-body-marker': { footnote: 'doc.command.edit-footnote-body-marker', endnote: 'doc.command.edit-endnote-body-marker' },
   update: { footnote: 'doc.command.update-footnote', endnote: 'doc.command.update-endnote' },
   'update-text': { footnote: 'doc.command.update-footnotes', endnote: 'doc.command.update-endnotes' },
   settings: { footnote: 'doc.command.set-footnote-settings', endnote: 'doc.command.set-endnote-settings' },
@@ -31,6 +35,8 @@ export interface DocumentNoteCommandContext {
 export type DocumentNoteCommandParams = DocumentNoteCommandContext & (
   | { selection: DocumentSelection; options?: DocumentNoteInsertOptions }
   | { noteId: string; patch?: DocumentNotePatch }
+  | { noteId: string; destination: DocumentNoteMoveDestination }
+  | { noteId: string; markerId: string; destination?: DocumentBodyMarkerAnchor }
   | { values: Record<string, string> }
   | { settings: DocumentNoteSettingsValue | null; sectionId?: string; suppressEndnotes?: boolean; decorationContentControls?: DocumentNoteDecorationControls }
 )
@@ -61,7 +67,10 @@ export function documentNoteCommandId(request: DocumentNoteMutationRequest): str
 function requestForCommand(type: DocumentNoteMutationRequest['type'], kind: DocumentNoteKind, input: DocumentNoteCommandParams): DocumentNoteMutationRequest {
   if (type === 'insert' && 'selection' in input) return { type, kind, selection: input.selection, ...(input.options === undefined ? {} : { options: input.options }) }
   if (type === 'delete' && 'noteId' in input) return { type, kind, noteId: input.noteId }
-  if (type === 'update' && 'noteId' in input && input.patch !== undefined) return { type, kind, noteId: input.noteId, patch: input.patch }
+  if (type === 'move' && 'destination' in input && input.destination && !('markerId' in input)) return { type, kind, noteId: input.noteId, destination: input.destination }
+  if (type === 'edit-body-marker' && 'markerId' in input) return { type, kind, noteId: input.noteId, markerId: input.markerId,
+    ...(input.destination === undefined ? {} : { destination: input.destination }) }
+  if (type === 'update' && 'patch' in input && input.patch !== undefined) return { type, kind, noteId: input.noteId, patch: input.patch }
   if (type === 'update-text' && 'values' in input) return { type, kind, values: input.values }
   if (type === 'settings' && 'settings' in input) return { type, kind, settings: input.settings,
     ...(input.sectionId === undefined ? {} : { sectionId: input.sectionId }), ...(input.suppressEndnotes === undefined ? {} : { suppressEndnotes: input.suppressEndnotes }),

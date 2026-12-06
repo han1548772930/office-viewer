@@ -5,6 +5,8 @@ import { SHEET_ZOOM_COMMANDS, sheetWheelZoomRatio } from '../src/domain/sheet-zo
 import { SHEET_CROSSHAIR_OPERATIONS } from '../src/features/sheet-crosshair/crosshair-highlight.ts'
 import { scanFormulaReferenceAreas } from '../src/features/formula/formula-reference-areas.ts'
 import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaReferenceSlot, sheetFunctionPickedReference, sheetFunctionReferenceSlot } from '../src/features/sheet-workbench/sheet-formula-reference-pick.ts'
+import { buildSheetFunctionFormula, SHEET_FUNCTION_CATALOG } from '../src/features/sheet-workbench/sheet-function-catalog.ts'
+import { joinSheetFunctionArguments, sheetFunctionArgumentSlots, splitSheetFunctionArguments } from '../src/features/sheet-workbench/sheet-function-arguments.ts'
 
 let server, runtime
 beforeAll(async () => {
@@ -118,4 +120,16 @@ test('function-parameter reference selection replaces only the active token, rej
   assert.equal(sheetFunctionPickedReference({ ...request, text: '"A1"', start: 2, end: 2 }, range), undefined)
   assert.deepEqual(sheetFunctionPickedReference({ ...request, text: '', start: 0, end: 0 }, range), { id: 7, text: 'C3:C5', caret: 5 })
   assert.deepEqual(sheetFunctionPickedReference({ ...request, text: '42', start: 0, end: 2 }, range), { id: 7, text: 'C3:C5', caret: 5 })
+})
+
+test('function argument validation accepts only captured external areas and keeps the file qualifier in the draft', () => {
+  const filename = "Quarter's Source.xlsx", sheetName = "O'Neil Data"
+  const original = "'[Quarter''s Source.xlsx]O''Neil Data'!$A$1:$A$2"
+  const references = [{ filename, sheetName, range: { startRow: 0, endRow: 1, startCol: 0, endCol: 0 } }]
+  const entry = SHEET_FUNCTION_CATALOG.find(entry => entry.name === 'SUM'), slots = sheetFunctionArgumentSlots(entry, 1)
+  assert.deepEqual(splitSheetFunctionArguments(`${original},"comma,value"`, references), [original, '"comma,value"'])
+  assert.equal(joinSheetFunctionArguments(entry, slots, { [slots[0].id]: original }, references), original)
+  assert.equal(buildSheetFunctionFormula('SUM', original, references), `=SUM(${original})`)
+  assert.throws(() => buildSheetFunctionFormula('SUM', original), /参数语法无效/)
+  assert.throws(() => buildSheetFunctionFormula('SUM', original.replace('$A$2', '$A$3'), references), /参数语法无效/)
 })

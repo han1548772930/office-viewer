@@ -381,3 +381,78 @@ fn independent_body_symbol_insertions_and_deletions_keep_native_wrappers_and_bou
         "inserted symbol advances the independent symbol rank"
     );
 }
+
+#[test]
+fn deleted_note_wrappers_keep_pure_references_and_their_real_native_bodies() {
+    let mut model = fixture();
+    let state = &mut model["metadata"]["documentRevisions"];
+    state["changes"] = json!([]);
+    model["endnotes"]["end"]["customMark"] = json!("※");
+    let mut removals = Vec::new();
+    for (kind, id, offset) in [("footnote", "foot", 5), ("endnote", "end", 14)] {
+        let collection = format!("{kind}s");
+        let mut note = model[&collection][id].take();
+        model[&collection]
+            .as_object_mut()
+            .expect("note map")
+            .remove(id);
+        note["text"] = json!(format!("Removed {kind} content"));
+        note["content"]["blocks"][0]["runs"][0]["text"] = note["text"].clone();
+        let reference = model["blocks"][0]["runs"]
+            .as_array_mut()
+            .expect("body runs")
+            .remove(if kind == "footnote" { 1 } else { 2 });
+        removals.push(json!({
+            "id": format!("{id}-removed"), "kind": "deletion", "noteKind": kind, "noteId": id,
+            "author": "Reviewer", "reference": reference,
+            "anchor": { "blockId": "body", "offset": offset, "noteReferenceCount": 0, "bodyMarkerCount": 0 },
+            "archive": { "notes": [{ "kind": kind, "note": note }] }
+        }));
+    }
+    model["metadata"]["documentRevisions"]["noteDeletions"] = json!(removals);
+    let (bytes, _) =
+        office_writer::export_docx_bytes(&model.to_string()).expect("tracked note removal export");
+    let main = part(&bytes, "word/document.xml");
+    assert_eq!(
+        main.matches("<w:del ").count(),
+        2,
+        "one real wrapper per deleted reference"
+    );
+    assert!(
+        main.contains("<w:footnoteReference w:id=\"7\""),
+        "footnote retains native ID"
+    );
+    assert!(
+        main.contains("<w:endnoteReference w:id=\"42\" w:customMarkFollows=\"1\""),
+        "custom endnote retains native ID and custom mark"
+    );
+    assert!(
+        main.contains("<w:delText xml:space=\"preserve\">※</w:delText>"),
+        "custom mark is inside the removed reference"
+    );
+    for kind in ["footnote", "endnote"] {
+        let note = part(&bytes, &format!("word/{kind}s.xml"));
+        assert!(
+            note.contains(&format!("Removed {kind} content")),
+            "native note part retains the archived body"
+        );
+    }
+    let parsed =
+        crate::parse_office_bytes(&bytes, "deleted-notes.docx").expect("native deletion parse");
+    let envelope = serde_json::to_value(parsed).expect("typed payload");
+    let payload = &envelope["payload"]["data"];
+    let boundaries = payload["documentRevisions"]["boundaries"]
+        .as_array()
+        .expect("proved deletion wrappers");
+    for (kind, id, mark) in [("footnote", 7, ""), ("endnote", 42, "※")] {
+        assert!(
+            boundaries.iter().any(|boundary| {
+                let source = &boundary["deletedNoteReference"];
+                source["noteReference"]["kind"] == kind
+                    && source["noteReference"]["id"] == id
+                    && source["text"] == mark
+            }),
+            "matching native deletion proof for {kind}"
+        );
+    }
+}

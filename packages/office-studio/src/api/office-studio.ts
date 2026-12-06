@@ -335,7 +335,7 @@ import { disposeDocumentImageEditors, cancelDocumentImageTasksForSource } from '
 import { documentNoteCommandId, DocumentNoteCommandRejectedError, mapDocumentNoteLocation, registerDocumentNoteCommands,
   type DocumentNoteCommandContext, type DocumentNoteCommandParams, type DocumentNoteCommandResult } from './document-note-commands'
 import { prepareDocumentNoteMutation, type DocumentNoteMutationRequest } from '../features/document/notes/document-note-mutations'
-import { documentNoteMutationPermissionTargets } from '../features/document/permissions/document-note-permissions'
+import { documentNoteMutationPermissionTargets, permissionTargetsForChangedNoteRevisions } from '../features/document/permissions/document-note-permissions'
 import { DocumentPermissionError } from '../features/document/permissions/document-permissions'
 import { prepareDocumentCustomXmlCandidate } from '../features/document/services/document-custom-xml-candidate'
 import { assertDocumentCustomXmlBindings, validateDocumentCustomXmlParts } from '../features/document/services/document-custom-xml-validation'
@@ -3233,7 +3233,7 @@ export class OfficeStudio {
       if (JSON.stringify(current.permissionRules ?? []) !== JSON.stringify(next.permissionRules ?? [])) throw new Error('内容历史不能覆盖当前的文档权限规则。')
       assertDocumentPermission(current.permissionRules ?? [], context, reviewProtection?.permission ?? 'edit',
         [...documentNoteMutationPermissionTargets(current, next), ...documentShapeMutationPermissionTargets(current, next),
-          ...permissionTargetsForChangedParagraphRevisions(current, next)])
+          ...permissionTargetsForChangedParagraphRevisions(current, next), ...permissionTargetsForChangedNoteRevisions(current, next)])
     }
     assertDocumentReviewProtectionPublication(current, next, reviewProtection, context)
     this.replaceDocumentModel(id, next)

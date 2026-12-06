@@ -60,6 +60,8 @@ export interface SheetCellInputDefaults {
   /** A transaction that adds table rows validates its complete candidate. */
   deferValidation?: boolean
   nativeEditableRangeAccess?: NativeEditableRangeAccess
+  /** A source-authorized external formula converted to the target catalog's native slots. */
+  preparedFormula?: string
 }
 
 function record(value: unknown, label: string): Record<string, unknown> {
@@ -205,7 +207,7 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
       for (let col = range.startCol; col <= range.endCol; col++) assertNativeCellEdit(workbook, sheet, row, col, defaults.nativeEditableRangeAccess)
     }
     assertFormulaSpillContentEdit(sheet, [range])
-    const formula = input.input.trim(), old = sheet.cells[`${anchor.row}:${anchor.column}`]
+    const formula = (defaults.preparedFormula ?? input.input).trim(), old = sheet.cells[`${anchor.row}:${anchor.column}`]
     if (formula && (!formula.startsWith('=') || !formula.slice(1).trim() || formula.length > 32_768)) throw new TypeError('请输入以等号开头的有效数组公式。')
     const previousRange = fixedFormulaRange(old, anchor.row, anchor.column)
     if (formula && old?.formula === formula && isNativeArrayFormula(old)
@@ -231,6 +233,11 @@ export function planSheetCellInput(workbook: WorkbookModel, value: unknown, defa
   const editor = input.inlineFormats?.length || previous?.richText?.length && input.session?.mode !== 'overwrite'
     ? editSheetCellInlineText : editSheetCellText
   const edited = editor(view, input.input, date1904, interpretation.region, interpretation.currentYear)
+  if (defaults.preparedFormula) {
+    if (!edited.formula) throw new Error('请先使用可输入公式的单元格格式。')
+    edited.formula = defaults.preparedFormula
+    edited.displayValue = defaults.preparedFormula
+  }
   if (input.inlineFormats?.length && input.editTrace && input.session) {
     const replay = replaySheetCellInlineFormats(view, input.editTrace, input.inlineFormats,
       { numberFormat: input.session.source.numberFormat, overwrite: input.session.mode === 'overwrite' })
