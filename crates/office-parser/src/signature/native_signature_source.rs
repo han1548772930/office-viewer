@@ -26,7 +26,7 @@ fn read_part(
     name: &str,
     remaining: &mut usize,
 ) -> Result<Vec<u8>, String> {
-    let mut entry = archive
+    let entry = archive
         .by_name(name)
         .map_err(|error| format!("SIGNATURE_INVALID_PACKAGE: {error}"))?;
     let size = usize::try_from(entry.size())

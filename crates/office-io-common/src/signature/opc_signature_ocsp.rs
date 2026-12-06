@@ -232,7 +232,7 @@ fn inner_response(input: &[u8]) -> Result<AnyRef<'_>, String> {
 pub(crate) fn archive_der(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, String> {
     let basic = inner_response(input)?;
     let message = AnyRef::from_der(input).map_err(|_| invalid())?;
-    let mut fields = reader(message, Tag::Sequence)?;
+    let fields = reader(message, Tag::Sequence)?;
     if fields.peek_tag().map_err(|_| invalid())? == Tag::Enumerated {
         return Ok(std::borrow::Cow::Borrowed(input));
     }

@@ -282,7 +282,7 @@ impl<'document> ArchiveTarget<'document> {
                     && XADES_NAMESPACES.contains(&properties.namespace.as_str())
                     && properties.attribute_ns("", "Target") == Some(target.as_str())
                     && qualifying
-                        .replace((object, properties, object_index, index))
+                        .replace((properties, object_index, index))
                         .is_some()
                 {
                     return Err(
@@ -292,7 +292,7 @@ impl<'document> ArchiveTarget<'document> {
                 }
             }
         }
-        let (object, properties, object_index, properties_index) = qualifying
+        let (properties, object_index, properties_index) = qualifying
             .ok_or("SIGNATURE_ARCHIVE_PREREQUISITE: missing XAdES qualifying properties")?;
         let namespace = properties.namespace.as_str();
         let unsigned = super::one_child(properties, namespace, "UnsignedProperties")?;

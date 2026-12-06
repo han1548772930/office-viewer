@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::package_signature;
 use crate::package_signature::{
     PreparedPackageArchiveTimestamp, PreparedPackageSignature, SignaturePackage,
 };

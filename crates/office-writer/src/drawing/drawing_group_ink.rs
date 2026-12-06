@@ -3,7 +3,6 @@
 use office_io_common::conditional_format_xml::{self as xml, Element};
 use office_io_common::document_drawing_package::Package;
 use office_io_common::sheet_shape::{self as shapes, Shape};
-use serde_json::Value;
 
 use crate::ExportError;
 
