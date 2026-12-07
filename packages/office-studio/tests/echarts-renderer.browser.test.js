@@ -141,7 +141,8 @@ test('pattern foreground and background paint real pixels for Scatter, Heatmap, 
     }
     return ['scatter', 'heatmap', 'boxplot', 'area', 'pie'].map(type => {
       const { workbook, chart } = fixture.model(type)
-      chart.options = { allSeriesStyle: { color: '#0000ff', fillOpacity: 1,
+      // A marker must cover several pattern tiles for unblended interior pixels.
+      chart.options = { allSeriesStyle: { color: '#0000ff', fillOpacity: 1, point: { size: 24 },
         fillPattern: { preset: 'pct50', foregroundColor: '#ff0000', backgroundColor: '#ffff00' } } }
       const before = JSON.stringify(chart)
       const frame = fixture.renderer.render(type, fixture.chartEChartsOption(workbook, chart), fixture.size)
@@ -154,7 +155,7 @@ test('pattern foreground and background paint real pixels for Scatter, Heatmap, 
   })
   for (const result of results) {
     assert.equal(result.unchanged, true, result.type)
-    assert.ok(result.patterned.red > 20 && result.patterned.yellow > 20, `${result.type} lacks a two-color fill`)
+    assert.ok(result.patterned.red > 20 && result.patterned.yellow > 20, `${result.type} lacks a two-color fill: ${JSON.stringify(result)}`)
     assert.equal(result.solid.red, 0, result.type)
     assert.equal(result.solid.yellow, 0, result.type)
     assert.ok(result.solid.blue > 20, `${result.type} lacks a restored solid fill`)

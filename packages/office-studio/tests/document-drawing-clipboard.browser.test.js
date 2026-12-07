@@ -9,7 +9,7 @@ const fixturePath = '/__document-drawing-clipboard__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-drawing-clipboard', configureServer(vite) {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-drawing-clipboard', configureServer(vite) {
     vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     })
@@ -23,7 +23,8 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
   page.on('pageerror', error => errors.push(error.message))
-})
+}, 120_000)
+
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 const input = () => page.getByRole('textbox', { name: '文档文字输入', exact: true })
 const model = () => page.evaluate(() => window.documentImageFixture.snapshot())

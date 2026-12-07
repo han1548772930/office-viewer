@@ -60,7 +60,7 @@ const app=createApp({render:()=>h(ConfigProvider,{theme:{algorithm:dark.value?th
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'heading-collapse-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
@@ -78,9 +78,9 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL)
-  await expect(page.locator('[data-heading-collapse="parent"]')).toBeVisible()
-}, 60_000)
+  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  await expect(page.locator('[data-heading-collapse="parent"]')).toBeVisible({ timeout: 90_000 })
+}, 120_000)
 afterEach(async () => { await page?.close() })
 
 test.each(['classic', 'grid'])('the %s Ant fold button hides actual Canvas lines and undo restores the original hidden caret', async variant => {

@@ -80,6 +80,8 @@ window.documentWatermarkFixture = {
   presentation: () => copy(presentation), counters: () => ({ ...counters }), snapshot: () => copy(api.value.getModel()),
   author: () => copy(api.value.getWatermark()), authorOpen: () => api.value.openWatermarkEditor(),
   authorSet: value => api.value.setWatermark(value), authorPages: () => copy(authorPages),
+  authorDiagnostics: () => ({ pages: copy(authorPages), notices: [...notices], presentation: copy(presentation),
+    alerts: [...document.querySelectorAll('[role=alert]')].map(element => element.textContent) }),
   printOpen: settings => api.value.print(settings), permissions: rules => api.value.setPermissionRules(rules),
   publicSave: () => copy(api.value.save()),
   publicReopen: () => { const saved = copy(api.value.save()); subscription?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'watermark-editor' }); studio.toggleDarkMode(dark.value); activate(saved.id) },

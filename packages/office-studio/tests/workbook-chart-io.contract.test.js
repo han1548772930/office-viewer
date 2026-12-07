@@ -1,20 +1,11 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as imports from '../src/parser/workbookCharts.ts'
+import * as source from '../src/features/charts/chart-source-compute.ts'
+import * as normalizer from '../src/parser/workbookNormalizer.ts'
+import * as sdk from '../src/index.ts'
+import * as permissions from '../src/features/sheet-protection/range-protection.ts'
 
-// Draft only. Run with the remaining IO contracts during unified validation.
-let server, imports, source, normalizer
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[imports, source, normalizer] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/parser/workbookCharts.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/charts/chart-source-compute.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/parser/workbookNormalizer.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 function sheet(id = 'data', name = 'Data') {
   return { id, name, visible: true, cells: {}, mergedRanges: [], rowCount: 100, columnCount: 20,
     defaultRowHeight: 20, defaultColumnWidth: 100, metadata: {} }
@@ -170,8 +161,6 @@ test('complete workbook import keeps a native chart page, grid data, zoom and so
 })
 
 test('native protected chart pages use the common edit guards and retain their native extension closure', async () => {
-  const sdk = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  const permissions = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-protection/range-protection.ts')
   const nativeProtection = '<sheetProtection xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" content="1" objects="1" password="ABCD"/>'
   const nativeExtras = { version: 1, xml: '<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>',
     package: { version: 1, ownerPart: 'xl/chartsheets/page.xml', relationships: [], parts: [] } }

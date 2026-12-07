@@ -14,6 +14,7 @@ import { createApp, h, ref, shallowRef } from 'vue'
 import { Button, ConfigProvider, theme } from 'antdv-next'
 import DocumentCanvasViewport from '/packages/office-studio/src/components/document/DocumentCanvasViewport.vue'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createOfficeI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { createParagraph, createTable, collapsedSelection } from '/packages/office-studio/src/features/document/model/document-model'
 const initial=createBlankDocument();initial.id='shared-document'
 initial.blocks=['First paragraph','Hidden paragraph','Third paragraph'].map((text,index)=>({...createParagraph(text),id:'p'+index}))
@@ -34,22 +35,29 @@ createApp({render:()=>h(ConfigProvider,{theme:{algorithm:dark.value?theme.darkAl
   permissionContext:permission,readOnly:readOnly.value,onCommand:command=>{commands.push(command)},
   'onUpdate:selection':value=>{selection.value=value}}),
  h(Button,{'data-after-editor':index},()=> '下一项')
-]))) }).mount('#app')
+]))) }).use(createOfficeI18n()).mount('#app')
 </script></body></html>`
 
-let server, browser, page, base
+let server, browser, page, base, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'document-accessibility-fixture',
-    configureServer(server) { server.middlewares.use((req, res, next) => {
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/document-accessibility', optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, root: process.cwd(), plugins: [vue(), { name: 'document-accessibility-fixture',
+    configureServer(server) { server.middlewares.use(async (req, res, next) => {
       if (req.url?.split('?')[0] !== route) return next()
-      res.setHeader('Content-Type', 'text/html'); res.end(fixture)
-    }) } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+      try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await server.transformIndexHtml(route, fixture)) } catch (error) { next(error) }
+    }) } }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen(); base = server.resolvedUrls.local[0]
-  browser = await chromium.launch({ headless: true })
+  browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => { page = await browser.newPage(); await page.goto(new URL(route, base).href); await page.locator('[data-owner="0"]').getByRole('textbox', { name: '文档文字输入', exact: true }).waitFor() })
-afterEach(async () => { await page?.close() })
+beforeEach(async () => {
+  errors = []; page = await browser.newPage()
+  page.on('pageerror', error => errors.push(error.message))
+  const scriptError = new Promise((_, reject) => page.once('pageerror', reject))
+  await page.goto(new URL(route, base).href, { waitUntil: 'commit', timeout: 90_000 })
+  await Promise.race([scriptError, page.locator('[data-owner="0"]').getByRole('textbox', { name: '文档文字输入', exact: true }).waitFor({ timeout: 90_000 })])
+}, 120_000)
+
+afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 
 test('each input bridge describes its own semantic document and only the focused owner announces', async () => {
   const first = page.locator('[data-owner="0"]'), second = page.locator('[data-owner="1"]')

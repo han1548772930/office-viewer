@@ -121,7 +121,8 @@ defineExpose({ focusCoordinate })
               :placeholder="String(target.automatic[field.key] * 100)" :disabled="unavailable || !manual"
               @update:value="setCoordinate(field.key, $event)" @press-enter="numberEnter"
               @compositionstart="composing = true" @compositionend="composing = false" />
-            <Tooltip title="只恢复此项的自动值；应用修改后保存">
+            <Tooltip title="只恢复此项的自动值；应用修改后保存" :trigger="['hover', 'focus']"
+              :styles="{ root: { pointerEvents: 'none' }, container: { pointerEvents: 'none' } }">
               <Button type="text" size="small" :aria-label="`恢复${field.label}自动值`" :disabled="unavailable || !manual"
                 @click="resetCoordinates([field.key])"><RotateCcw :size="12" /></Button>
             </Tooltip>

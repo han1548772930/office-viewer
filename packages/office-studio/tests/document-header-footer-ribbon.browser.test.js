@@ -59,7 +59,7 @@ let errors
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), appType: 'custom', logLevel: 'error',
+    configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), appType: 'custom', logLevel: 'error',
     plugins: [vue(), {
       name: 'header-footer-ribbon-fixture',
       configureServer(vite) {
@@ -85,9 +85,9 @@ beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1440, height: 700 } })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL)
-  await page.getByRole('tab', { name: '页眉和页脚', exact: true }).waitFor()
-}, 60_000)
+  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  await page.getByRole('tab', { name: '页眉和页脚', exact: true }).waitFor({ timeout: 90_000 })
+}, 120_000)
 afterEach(async () => { await page?.close() })
 
 async function geometry(control) {

@@ -17,7 +17,15 @@ beforeAll(async () => {
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
+  // Transform the full workbench graph within setup, before timing interactions.
+  const startup = await browser.newPage({ viewport: { width: 1440, height: 1100 } })
+  try {
+    await startup.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
+    await startup.goto(url, { timeout: 120_000 })
+    await startup.waitForFunction(() => !!window.pivotChartUIFixture)
+    await startup.evaluate(() => window.pivotChartUIFixture.dispose())
+  } finally { await startup.close() }
+}, 120_000)
 beforeEach(async () => {
   errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
@@ -203,28 +211,26 @@ test('Escape closes nested labels to the Ant trigger and closes the main panel b
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, before.history.undo)
 })
 
-test('a stale delayed member read stops its own loading, retains selected draft labels and cannot publish returned source data', async () => {
-  await open(); await page.evaluate(() => window.pivotChartUIFixture.delayMembers())
-  await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
-  await page.waitForFunction(() => window.pivotChartUIFixture.pendingMembers().length === 1)
+test('a source change after synchronous member loading preserves the visible draft and blocks stale publication', async () => {
+  await open(); await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
+  const labels = filter().getByRole('combobox', { name: '透视图筛选标签', exact: true })
+  await expect(labels).toBeEnabled(); const draft = await filter().locator('.ant-select-selection-item-content').allTextContents()
+  assert.ok(draft.includes('North')); assert.ok(draft.includes('South'))
   await page.evaluate(() => window.pivotChartUIFixture.changeSource()); const before = await state()
-  await page.evaluate(() => window.pivotChartUIFixture.releaseMember())
-  await expect(filter().getByText('正在读取真实来源标签…', { exact: true })).toHaveCount(0)
-  await expect(filter().getByRole('alert')).toContainText('过期'); await expect(filter().getByRole('button', { name: '应用标签筛选', exact: true })).toBeDisabled()
+  await expect(labels).toBeDisabled(); await expect(filter().getByRole('button', { name: '应用标签筛选', exact: true })).toBeDisabled()
+  assert.deepEqual(await filter().locator('.ant-select-selection-item-content').allTextContents(), draft)
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, before.history.undo)
 })
 
-test('an old member completion cannot populate or clear loading in a newly opened linked-chart filter', async () => {
-  await open(); await page.evaluate(() => window.pivotChartUIFixture.delayMembers())
-  await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
-  await page.waitForFunction(() => window.pivotChartUIFixture.pendingMembers().length === 1)
-  await filter().getByRole('button', { name: /^取\s*消$/ }).click(); await close(); await open(ids.linked)
-  await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
-  await page.waitForFunction(() => window.pivotChartUIFixture.pendingMembers().length === 2)
-  const before = await state(); await page.evaluate(() => window.pivotChartUIFixture.releaseMember(0, false))
-  await expect(filter().getByText('正在读取真实来源标签…', { exact: true })).toBeVisible()
-  await page.evaluate(() => window.pivotChartUIFixture.releaseMember())
+test('reopening a linked-chart filter after source changes reads current members without retaining the closed owner', async () => {
+  await open(); await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
   await expect(filter().getByRole('combobox', { name: '透视图筛选标签', exact: true })).toBeEnabled()
+  await filter().getByRole('button', { name: /^取\s*消$/ }).click(); await close()
+  await page.evaluate(() => window.pivotChartUIFixture.changeRegion()); await open(ids.linked)
+  const before = await state(); await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
+  await expect(filter().getByRole('combobox', { name: '透视图筛选标签', exact: true })).toBeEnabled()
+  const labels = await filter().locator('.ant-select-selection-item-content').allTextContents()
+  assert.ok(labels.includes('East')); assert.ok(labels.includes('South')); assert.equal(labels.includes('North'), false)
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, before.history.undo)
 })
 
@@ -256,10 +262,9 @@ test('an old configure completion cannot clear a newer pending panel after works
   assert.equal(after.model.charts.find(chart => chart.id === ids.owned).title, 'Owned chart')
 })
 
-test('Studio replacement while members are delayed releases the old panel without mutating the replacement workbook', async () => {
-  await open(); await page.evaluate(() => window.pivotChartUIFixture.delayMembers())
-  await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
-  await page.waitForFunction(() => window.pivotChartUIFixture.pendingMembers().length === 1)
+test('Studio replacement with an open member filter releases the old panel without mutating the replacement workbook', async () => {
+  await open(); await dialog().getByRole('button', { name: '筛选Region', exact: true }).click()
+  await expect(filter().getByRole('combobox', { name: '透视图筛选标签', exact: true })).toBeEnabled()
   await page.evaluate(() => window.pivotChartUIFixture.mount({ id: 'replacement-pivot-chart-ui' }))
   await expect(dialog()).not.toBeVisible(); await expect(filter()).not.toBeVisible()
   const current = await state(); assert.equal(current.model.id, 'replacement-pivot-chart-ui'); assert.equal(current.history.undo, 0)

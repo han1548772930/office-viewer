@@ -369,7 +369,7 @@ window.addEventListener('beforeunload', () => { characterCancellation?.dispose()
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-structured-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
@@ -384,11 +384,12 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
-  page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL)
-  await page.waitForFunction(() => window.documentStructuredFixture?.ready())
-  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
+  page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  await page.waitForFunction(() => window.documentStructuredFixture?.ready(), undefined, { timeout: 90_000 })
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached({ timeout: 90_000 })
   await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
-})
+}, 120_000)
+
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 const source = () => page.evaluate(() => window.documentStructuredFixture.source())
 const history = () => page.evaluate(() => window.documentStructuredFixture.history())

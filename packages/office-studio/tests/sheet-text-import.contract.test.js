@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as sdk from '../src/index.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { readSheetTextImportSource, sheetTextImportSettings, sheetTextImportDestination, sheetTextImportPreview } from '../src/features/sheet-workbench/sheet-text-import.ts'
 import { sheetTextImportCommandInput, SHEET_TEXT_IMPORT_COMMANDS } from '../src/api/sheet-text-import-commands.ts'
@@ -8,12 +8,6 @@ import { readTextToColumnsOutput, validateTextToColumnsTask } from '../src/compu
 
 // Implementation drafts. Worker/Rust parsing is covered separately by native,
 // WASM and production browser drafts; this injected result tests transactions.
-let server, sdk
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  sdk = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-}, 60_000)
-afterAll(async () => { await server?.close() })
 const area = (row, col) => ({ startRow: row, endRow: row, startCol: col, endCol: col })
 function goldenOutput() {
   // a,b / c,d -- independently specified, not a second CSV parser.
@@ -100,6 +94,8 @@ test('automatic file detection ignores quoted punctuation and embedded newlines,
   assert.equal(options('name;amount\n"north,west";"1,234"\n"south,east";"5,678"').delimiter, 4)
   assert.equal(options('"north,west";"line 1\nline 2"\n"a,b";"line 3\nline 4"').delimiter, 4)
   assert.equal(options('"a,b"\r\n"c,d"').delimiter, 0)
+  assert.equal(options('id;note\n1;"say ""hi, there""\nnext line"\n2;"ok"').delimiter, 4)
+  assert.equal(options('id;note\n1;plain text\n2;more text').delimiter, 4)
   assert.equal(options('"a:b":7\n"c:d":9').colonDelimiter, true)
   assert.equal(options('name\tlabel\n"a,b"\t"x;y"').delimiter, 1)
   assert.equal(sheetTextImportSettings('a,b\nc,d', { delimiter: 0 }).settings.delimiter, 0)
@@ -194,7 +190,7 @@ test('changed prototypes, symbols and nested getters cannot redirect an asynchro
 
 test('file import validates destinations before reading and forwards initial dialog settings', async t => {
   const h = runtime(t), source = { size: 4, stream() { throw new Error('source must not be read') } }
-  await assert.rejects(h.first.getRange('A1:B2').importTextFile(source), /单元格/)
+  await assert.rejects(h.first.getRange('A1:B2').importTextFile(source), error => error instanceof RangeError && /同一列/.test(error.message))
   let received
   const host = sdk.registerSheetTextImportEditor(h.studio, h.book.getId(), { open(input) { received = input; return true }, release() {} })
   t.onTestFinished(() => host.dispose())

@@ -8,10 +8,14 @@ const candidates = [
   { character: ' ', delimiter: SheetSplitDelimiterType.Space },
 ] as const
 
-/** Bounded format sniffing only. The complete records still pass through the
+/** Quote state follows ONLYOFFICE sdkjs/cell/api.js getCSVDelimiter
+ * (9d2138866d929be32f1d107e8b5bfae36156e097): every candidate sees the same
+ * quoted content. This adapter retains explicit qualifiers and record scoring.
+ * Bounded format sniffing only. The complete records still pass through the
  * single Rust parser; a truncated/quoted sample never becomes imported data. */
 export function detectSheetTextImportDelimiter(text: string, qualifier: string, explicitColon?: boolean): SheetTextToColumnsOptions {
   const length = Math.min(text.length, 65_536)
+  const boundaries = new Set<string>(candidates.filter(candidate => candidate.character !== ':' || explicitColon !== false).map(candidate => candidate.character))
   let best: SheetTextToColumnsOptions = { delimiter: 0 as SheetSplitDelimiterType }, bestConsistency = 0, bestSupport = 0
   for (const candidate of candidates) {
     if (candidate.character === ':' && explicitColon === false) continue
@@ -32,7 +36,10 @@ export function detectSheetTextImportDelimiter(text: string, qualifier: string, 
         if (character === '\r' && text[index + 1] === '\n') index++
       } else {
         if (!quoted && (character === candidate.character || explicitColon === true && character === ':')) { columns++; atStart = true }
-        else atStart = false
+        // Quote boundaries must be shared by all candidates. Otherwise a wrong
+        // candidate counts newlines/spaces inside another delimiter's fields
+        // as extra supported records and can outrank the actual delimiter.
+        atStart = !quoted && boundaries.has(character)
         nonempty = true
       }
     }

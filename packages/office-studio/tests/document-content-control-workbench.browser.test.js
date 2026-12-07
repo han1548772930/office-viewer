@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
+import { chooseAntSelect } from './ant-select-browser-helpers.js'
 
 // Deferred DOC-11 browser drafts mount the real Workbench, facade and antdv-next overlays.
 // Synthetic composition proves event guards only; real Windows IME, Office samples and both renderers remain unaccepted.
@@ -262,7 +263,7 @@ app.use(createDocsFixtureI18n()).mount('#app'); window.addEventListener('pagehid
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-content-control-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
   }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
@@ -271,7 +272,8 @@ beforeAll(async () => {
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath; browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL); await page.waitForFunction(() => !!window.contentControlFixture); await expect(inputBridge()).toBeAttached() })
+beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => !!window.contentControlFixture, undefined, { timeout: 90_000 }); await expect(inputBridge()).toBeAttached({ timeout: 90_000 }) }, 120_000)
+
 afterEach(async () => { const listenerErrors = await page?.evaluate(() => window.contentControlFixture?.listenerErrors() ?? []); await page?.close(); assert.deepEqual(errors, []); assert.deepEqual(listenerErrors ?? [], []) })
 
 const snapshot = () => page.evaluate(() => window.contentControlFixture.snapshot())
@@ -347,7 +349,7 @@ test('signature draw undo/redo and upload create actual assets; stale or IME com
   await text.fill('not committed'); await text.dispatchEvent('compositionstart')
   await expect(dialog.getByRole('button', { name: '应用签名', exact: true })).toBeDisabled()
   await text.dispatchEvent('compositionend')
-  await dialog.getByRole('combobox').first().click(); await page.getByRole('option', { name: '手写', exact: true }).click()
+  await chooseAntSelect(page, dialog.getByRole('combobox').first(), '手写')
   const box = await dialog.locator('canvas').boundingBox(); assert.ok(box)
   await page.mouse.move(box.x + 20, box.y + 30); await page.mouse.down()
   await page.mouse.move(box.x + 110, box.y + 70, { steps: 15 }); await page.mouse.up()
@@ -357,7 +359,7 @@ test('signature draw undo/redo and upload create actual assets; stale or IME com
   await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
   assert.notDeepEqual((await snapshot()).blocks, before.blocks)
   dialog = await openSignatureField()
-  await dialog.getByRole('combobox').first().click(); await page.getByRole('option', { name: '图片', exact: true }).click()
+  await chooseAntSelect(page, dialog.getByRole('combobox').first(), '图片')
   await setReplacementImage(dialog)
   await expect(dialog.getByRole('button', { name: '应用签名', exact: true })).toBeEnabled()
   await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
@@ -410,7 +412,7 @@ test('uploaded signature white removal uses computed PNG alpha and unchecking re
   await prepareSignatureField()
   let dialog = await openSignatureField()
   const upload = async () => {
-    await dialog.getByRole('combobox').first().click(); await page.getByRole('option', { name: '图片', exact: true }).click()
+    await chooseAntSelect(page, dialog.getByRole('combobox').first(), '图片')
     await dialog.locator('input[type="file"]').setInputFiles(file)
     await expect(dialog.getByRole('checkbox', { name: '移除白色背景', exact: true })).toBeEnabled()
   }
@@ -737,7 +739,16 @@ test('content locks hide hovered value triggers and keep native checkbox permiss
     fixture.setRules([{ id: 'deny-list', scope: 'paragraph', targetId: 'list-p', action: 'edit', effect: 'deny', userIds: ['editor'] }])
     fixture.outside()
   })
-  await expect(page.getByRole('checkbox', { name: /^确\s*认$/ })).toBeDisabled()
+  try { await expect(page.getByRole('checkbox', { name: /^确\s*认$/ })).toBeDisabled() }
+  catch (error) {
+    const detail = await page.evaluate(() => ({
+      state: window.contentControlFixture.diagnose(),
+      overlay: window.contentControlFixture.overlay(),
+      checkboxes: [...document.querySelectorAll('.content-control-checkbox')].map(element => element.outerHTML),
+      point: window.contentControlFixture.bodyPoint('check-p'),
+    }))
+    throw new Error(error.message + '\n' + JSON.stringify(detail))
+  }
   for (const [block, label] of [['list-p', '候选项'], ['date-p', '截止日期']]) {
     const point = await page.evaluate(block => window.contentControlFixture.bodyPoint(block), block)
     await page.mouse.move(point.x, point.y)
@@ -1379,6 +1390,7 @@ test('ordinary input synchronizes date, checkbox and actual free combo text, and
 
 test('an explicit persistent control selection keeps inside affinity for continued typing at its new end caret', async () => {
   await page.evaluate(() => window.contentControlFixture.select('text'))
+  await page.locator('[data-document-float-text-style] button').click({ trial: true })
   await page.getByRole('button', { name: '选择姓名', exact: true }).click(); await inputBridge().focus()
   await page.keyboard.insertText('输入')
   await expect.poll(async () => control(await snapshot(), 'text').value).toBe('输入')

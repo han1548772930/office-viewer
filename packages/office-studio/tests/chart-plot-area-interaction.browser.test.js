@@ -17,7 +17,15 @@ beforeAll(async () => {
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/chart-title-interaction.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
+  // Transform the full workbench graph within setup, before timing interactions.
+  const startup = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  try {
+    await startup.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
+    await startup.goto(baseURL, { timeout: 120_000 })
+    await startup.waitForFunction(() => !!window.chartTitleInteractionFixture)
+    await startup.evaluate(() => window.chartTitleInteractionFixture.dispose())
+  } finally { await startup.close() }
+}, 120_000)
 beforeEach(async () => {
   errors.length = 0; page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL); await page.waitForFunction(() => window.chartTitleInteractionFixture?.state().charts.length === 2)
@@ -121,7 +129,12 @@ test('invalid rectangles stay local; individual, position, size and entire-layou
   assert.equal((await state()).author, before.author)
   await menu().getByRole('button', { name: '恢复绘图区宽度 (%)自动值', exact: true }).click()
   assert.equal(await menu().getByRole('button', { name: '应用修改', exact: true }).isDisabled(), true)
-  await menu().getByRole('button', { name: '恢复绘图区左侧位置 (%)自动值', exact: true }).click()
+  const resetLeft = menu().getByRole('button', { name: '恢复绘图区左侧位置 (%)自动值', exact: true })
+  await resetLeft.hover()
+  const tooltip = page.getByRole('tooltip').filter({ hasText: '只恢复此项的自动值；应用修改后保存' }).last()
+  await expect(tooltip).toBeVisible()
+  assert.equal(await tooltip.evaluate(node => getComputedStyle(node).pointerEvents), 'none')
+  await resetLeft.click()
   assert.equal((await state()).updates, 0); await apply()
   const partial = await waitUpdates(1), baseline = partial.charts[0].plotTarget.automatic
   near(partial.charts[0].options.plotArea.left, baseline.left); near(partial.charts[0].options.plotArea.width, baseline.width)

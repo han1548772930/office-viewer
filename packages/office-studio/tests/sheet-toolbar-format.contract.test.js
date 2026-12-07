@@ -111,15 +111,15 @@ test('scene draws vertical alignment, strike and real borders at current zoom', 
   const rect = geometry.cellRect(0, 0, viewport)
   assert.ok(text.y < rect.y + rect.height / 2)
   assert.ok(scene.commands.some(command => command.kind === 'line' && command.y1 === text.y && command.y2 === text.y))
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#123456' && command.width === 3))
+  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#123456' && command.width === 2 && command.physicalPixelWidth === true))
 })
 
-test('active cell selection outline keeps a one-pixel stroke aligned to the pixel grid at every sheet zoom', () => {
+test('active cell selection outline keeps a two-pixel stroke aligned to the pixel grid at every sheet zoom', () => {
   const geometry = new SpreadsheetGeometry({ id: 's', name: 'Selection', cells: {}, rowCount: 10, columnCount: 5 })
   for (const zoom of [0.5, 1, 1.5, 2]) {
-    const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom }, { activeCell: 'A1', selectedCells: [] })
+    const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom }, { interactionTheme: { primary: '#246bfd' }, activeCell: 'A1', selectedCells: [] })
     const outline = scene.commands.find(command => command.kind === 'rect' && command.stroke === '#246bfd')
-    assert.equal(outline?.strokeWidth, 1)
+    assert.equal(outline?.strokeWidth, 2)
     assert.equal(outline?.pixelSnap, true)
   }
 })
@@ -128,7 +128,7 @@ test('fill handle keeps the upstream six-pixel outer size and one-pixel white bo
   const geometry = new SpreadsheetGeometry({ id: 's', name: 'Selection', cells: {}, rowCount: 10, columnCount: 5 })
   for (const zoom of [0.5, 1, 1.5, 2]) {
     const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom }, {
-      activeCell: 'A1', selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }],
+      interactionTheme: { primary: '#246bfd' }, activeCell: 'A1', selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 1, startColumn: 0, endColumn: 1 }],
     })
     const handle = scene.commands.find(command => command.kind === 'rect' && command.fill === '#246bfd' && command.stroke === '#ffffff')
     assert.deepEqual({ width: handle?.width, height: handle?.height, strokeWidth: handle?.strokeWidth }, { width: 5, height: 5, strokeWidth: 1 })
@@ -137,7 +137,7 @@ test('fill handle keeps the upstream six-pixel outer size and one-pixel white bo
 
 test('editing delegates the active cell frame to the input overlay without a duplicate canvas frame', () => {
   const geometry = new SpreadsheetGeometry({ id: 's', name: 'Selection', cells: {}, rowCount: 10, columnCount: 5 })
-  const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom: 1 }, { activeCell: 'A1', editing: true, selectedCells: [] })
+  const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom: 1 }, { interactionTheme: { primary: '#246bfd' }, activeCell: 'A1', editing: true, selectedCells: [] })
   assert.equal(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd'), false)
   assert.equal(scene.commands.some(command => command.kind === 'rect' && command.fill === '#246bfd' && command.width === 6 && command.height === 6), false)
 })
@@ -145,11 +145,11 @@ test('editing delegates the active cell frame to the input overlay without a dup
 test('a selected range keeps its visible perimeter while a formula cell is being edited', () => {
   const geometry = new SpreadsheetGeometry({ id: 's', name: 'Selection', cells: {}, rowCount: 10, columnCount: 5 })
   const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom: 1 }, {
-    activeCell: 'C3', editing: true, selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }],
+    interactionTheme: { primary: '#246bfd' }, activeCell: 'C3', editing: true, selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }],
   })
   const outline = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
   assert.deepEqual(outline.map(({ x, y, width, height, strokeWidth, pixelSnap }) => ({ x, y, width, height, strokeWidth, pixelSnap })),
-    [{ x: 44.5, y: 26.5, width: 376, height: 78, strokeWidth: 1, pixelSnap: true }])
+    [{ x: 44.5, y: 26.5, width: 376, height: 78, strokeWidth: 2, pixelSnap: true }])
   const handle = scene.commands.find(command => command.kind === 'rect' && command.fill === '#246bfd' && command.width === 5 && command.height === 5)
   assert.deepEqual({ x: handle?.x, y: handle?.y, stroke: handle?.stroke, strokeWidth: handle?.strokeWidth }, { x: 417, y: 101, stroke: '#ffffff', strokeWidth: 1 })
 })
@@ -160,7 +160,7 @@ test('selection perimeter and fill handle follow hidden range endpoints', () => 
     hiddenRows: [2], hiddenColumns: [2],
   })
   const scene = createSpreadsheetScene(geometry, { width: 600, height: 300, scrollLeft: 0, scrollTop: 0, zoom: 1 }, {
-    activeCell: 'C3', selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }],
+    interactionTheme: { primary: '#246bfd' }, activeCell: 'C3', selectedCells: [], selectedRanges: [{ startRow: 0, endRow: 2, startColumn: 0, endColumn: 2 }],
   })
   const outline = scene.commands.find(command => command.kind === 'rect' && command.stroke === '#246bfd')
   const handle = scene.commands.find(command => command.kind === 'rect' && command.fill === '#246bfd' && command.width === 5 && command.height === 5)

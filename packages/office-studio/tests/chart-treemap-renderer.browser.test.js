@@ -112,7 +112,7 @@ test('native complete-fit hides an oversized full source string and applies real
   })
   assert.equal(result.source, '完整长标签'.repeat(20)); assert.equal(result.ignore, true); assert.deepEqual(result.states, [true, true, true])
   assert.equal(result.gradient.type, 'linear'); assert.equal(result.gradient.global, false); assert.equal(result.gradient.x2, 1)
-  assert.equal(result.height); assert.equal(result.lineOverflow); assert.equal(result.hasSetter, false)
+  assert.equal(result.height, undefined); assert.equal(result.lineOverflow, undefined); assert.equal(result.hasSetter, false)
 })
 
 test('native pattern paints the leaf content when all label states omit Text and keeps the outline color independent', async () => {

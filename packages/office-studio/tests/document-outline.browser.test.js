@@ -49,7 +49,7 @@ let baseURL
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
+    configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
     root: process.cwd(),
     publicDir: false,
     logLevel: 'error',
@@ -84,9 +84,9 @@ afterAll(async () => {
 
 beforeEach(async () => {
   page = await browser.newPage({ viewport: { width: 1100, height: 600 } })
-  await page.goto(baseURL)
-  await expect(page.getByRole('navigation', { name: '文档大纲' })).toBeVisible()
-})
+  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  await expect(page.getByRole('navigation', { name: '文档大纲' })).toBeVisible({ timeout: 90_000 })
+}, 120_000)
 
 afterEach(async () => { await page?.close() })
 

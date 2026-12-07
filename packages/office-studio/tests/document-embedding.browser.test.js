@@ -15,7 +15,7 @@ const fixturePath = '/__document-embedding-test__', run = promisify(execFile)
 let vite, browser, page, baseURL, service, serviceURL, token, directory, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-embedding.html', import.meta.url), 'utf8')
-  vite = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'node_modules/.vite-docs/document-embedding',
+  vite = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, root: process.cwd(), cacheDir: 'node_modules/.vite-docs/document-embedding',
     plugins: [vue(), { name: 'document-embedding-fixture', configureServer(server) {
       server.middlewares.use(fixturePath, async (_request, response, next) => {
         try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await server.transformIndexHtml(fixturePath, fixture)) }
@@ -54,7 +54,8 @@ afterAll(async () => {
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 1200 }, deviceScaleFactor: 1.25 })
   page.on('pageerror', error => errors.push(error.message))
-})
+}, 120_000)
+
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
   await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentEmbeddingFixture)

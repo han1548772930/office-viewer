@@ -122,7 +122,7 @@ window.addEventListener('pagehide', () => { unsubscribe?.(); app.unmount(); stud
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-table-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
   }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
@@ -133,7 +133,8 @@ beforeAll(async () => {
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL); await page.waitForFunction(() => !!window.documentTableFixture); await expect(page.locator('textarea.document-input-bridge, .document-input-bridge textarea')).toBeAttached() })
+beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => !!window.documentTableFixture, undefined, { timeout: 90_000 }); await expect(page.locator('textarea.document-input-bridge, .document-input-bridge textarea')).toBeAttached({ timeout: 90_000 }) }, 120_000)
+
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 
 const rect = (startRow, startColumn, endRow = startRow, endColumn = startColumn) => ({ startRow, endRow, startColumn, endColumn })

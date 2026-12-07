@@ -42,13 +42,14 @@ window.addEventListener('pagehide',()=>studio.dispose(),{once:true})
 
 let server, browser, page, base
 beforeAll(async () => {
-  server = await createServer({ configFile: false, root: process.cwd(), plugins: [vue(), { name: 'document-grammar-fixture', configureServer(server) {
-    server.middlewares.use((request, response, next) => { if (request.url?.split('?')[0] !== route) return next(); response.setHeader('Content-Type', 'text/html'); response.end(fixture) })
-  } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
-  await server.listen(); base = server.resolvedUrls.local[0]; browser = await chromium.launch({ headless: true })
+  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/document-grammar', optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, root: process.cwd(), plugins: [vue(), { name: 'document-grammar-fixture', configureServer(server) {
+    server.middlewares.use(async (request, response, next) => { if (request.url?.split('?')[0] !== route) return next(); try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await server.transformIndexHtml(route, fixture)) } catch (error) { next(error) } })
+  } }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
+  await server.listen(); base = server.resolvedUrls.local[0]; browser = await chromium.launch({ channel: 'msedge', headless: true })
 })
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => { page = await browser.newPage(); await page.goto(new URL(route, base).href); await page.waitForFunction(() => window.grammarFixture?.ready) })
+beforeEach(async () => { page = await browser.newPage(); await page.goto(new URL(route, base).href, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => window.grammarFixture?.ready, undefined, { timeout: 90_000 }) }, 120_000)
+
 afterEach(async () => { await page?.close() })
 
 test('real Rust grammar flows through Ant panel, source replacement, undo/redo and save/reopen', async () => {

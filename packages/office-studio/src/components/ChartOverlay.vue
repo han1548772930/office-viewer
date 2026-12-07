@@ -542,7 +542,8 @@ function chartStyle(item: ChartDisplay): Record<string, string> {
 function chartMenuPosition(item: ChartDisplay): ChartVector | undefined {
   const view = defaultChartView(), x = view.headerWidth ?? GRID_HEADER_WIDTH, y = view.headerHeight ?? GRID_HEADER_HEIGHT
   return chartObjectMenuPosition(chartDrawingViewportBounds(item, { x: 0, y: 0, ...item.size }, view),
-    { x, y, width: menuViewport.value.width - x, height: menuViewport.value.height - y })
+    { x, y, width: menuViewport.value.width - x, height: menuViewport.value.height - y },
+    (item.chart.ownedPivot || item.chart.pivotTableId) && pivotChartControls(item.chart).showFieldButtons ? 'center' : 'top')
 }
 function chartAxisPointerLocalPoint(point: ChartVector, position: ChartVector, view: ChartDrawingViewport): ChartVector {
   const active = drag.value, item = displayCharts.value.find(item => item.position === position || item.chart.position === position

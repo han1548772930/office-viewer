@@ -27,7 +27,7 @@ import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{ source: DocumentModel; model: DocumentModel; layout: DocumentLayout; sourceLayout: DocumentLayout; selection: DocumentSelection; viewport: DocumentViewport;
   host?: DocumentAuxiliaryBlockHost; permission?: DocumentPermissionContext; captureInputSession?: (source?: DocumentModel) => DocumentInputSession | undefined;
-  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; disabled?: boolean; inactive?: boolean }>()
+  codeScrollOffsets: DocumentCodeScrollOffsets; codeScrollRegions?: readonly DocumentCodeScrollRegion[]; contentControlLabel?: boolean; disabled?: boolean; inactive?: boolean }>()
 const emit = defineEmits<{ command: [request: DocumentStructuredCanvasCommandRequest]; operation: [request: DocumentStructuredCanvasOperationRequest];
   'code-scroll': [request: { source: DocumentModel; key: string; value: number }]; focus: [target: DocumentStructuredCanvasTarget] }>()
 const { token } = theme.useToken()
@@ -65,10 +65,16 @@ const floatLatex = computed(() => {
   if (!line || !visible(line) || props.inactive || props.selection.tableSelection || selectionCollapsed(props.selection)
     || activeBlock.value || !sameTarget(props.selection.anchor, props.selection.focus) || selectedLatexFormula(props.model, props.selection)
     || documentBlockAncestry(props.model, focusId.value)?.some(block => !!block.metadata.univerBodyBlockRangeSource)) return undefined
+  // The content-control label occupies the 24px immediately above its text.
+  // Keep both actions reachable, moving below the line when the viewport has
+  // no room for the two rows above it (for example after scrolling).
+  const lineTop = offset.value.y + line.y * scale.value
+  const above = lineTop - 34 - (props.contentControlLabel ? 28 : 0)
+  const top = props.contentControlLabel && above < 8 ? lineTop + line.height * scale.value + 4 : Math.max(8, above)
   return { item: documentLatexMountedMenuItem('float-text-style', latexState.value, t), style: props.viewport.width <= 640
     ? { left: '8px', bottom: '8px', maxWidth: 'calc(100% - 16px)' }
     : { left: `${Math.max(8, Math.min(offset.value.x + line.x * scale.value, props.viewport.width - 148))}px`,
-      top: `${Math.max(8, offset.value.y + line.y * scale.value - 34)}px`, maxWidth: `${Math.max(100, props.viewport.width - 16)}px` } }
+      top: `${top}px`, maxWidth: `${Math.max(100, props.viewport.width - 16)}px` } }
 })
 const mobileLatex = computed(() => {
   const formula = props.viewport.width <= 640 && !props.inactive ? selectedLatexFormula(props.model, props.selection) : undefined

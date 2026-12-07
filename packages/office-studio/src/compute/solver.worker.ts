@@ -129,6 +129,13 @@ export async function calculateSolver(loaded: LoadedComputeWasm, task: SolverTas
         }
       }
       for (let row = 1; row <= rows; row += 1) matrix[row * width + n] *= -1
+      // ONLYOFFICE SolverDlg's valueOf mode asks for feasibility at a target.
+      // The two target inequalities already constrain the original objective.
+      // Optimizing it again creates redundant reduced-cost cancellation in Phase II.
+      if (options.optimize === 'value') {
+        matrix.fill(0, 0, n)
+        matrix[n] = options.targetValue
+      }
       owner = loaded.module.create_linear_program(matrix, { context, params: { variables: n, constraints: rows,
         nonNegative: options.nonNegative, maximize: options.optimize !== 'min', precision: options.precision, automaticScaling: options.automaticScaling } })
       if (!isRecord(owner) || !['state', 'step', 'copy_solution', 'metadata', 'free'].every(key => typeof owner?.[key as keyof WasmLinearProgramOwner] === 'function')) {
@@ -167,7 +174,7 @@ export async function calculateSolver(loaded: LoadedComputeWasm, task: SolverTas
         until = Infinity
         const final = await evaluate(Array.from(values), true), tolerance = options.precision
         let affine = true
-        for (let row = 0; row <= rows; row += 1) {
+        for (let row = options.optimize === 'value' ? 1 : 0; row <= rows; row += 1) {
           let expected = baseline[row]!
           for (let column = 0; column < n; column++) expected += matrix[row * width + column]! * values[column]!
           if (!equal(final[row]!, expected)) affine = false

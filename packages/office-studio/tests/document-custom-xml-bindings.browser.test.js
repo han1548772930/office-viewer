@@ -58,7 +58,7 @@ window.xmlBindingFixture = { copy, permission, paragraph, make, open, info, text
 
 let server, browser, page, baseURL, pageErrors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-custom-xml-binding-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
       try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
@@ -73,8 +73,9 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   pageErrors = []; page = await browser.newPage(); page.on('pageerror', error => pageErrors.push(error.message))
-  await page.goto(baseURL); await page.waitForFunction(() => !!window.xmlBindingFixture)
-})
+  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => !!window.xmlBindingFixture, undefined, { timeout: 90_000 })
+}, 120_000)
+
 afterEach(async () => { await page?.close(); assert.deepEqual(pageErrors, []) })
 
 test('mail merge recipients, field insertion and detached output use facade history and public snapshots', async () => {

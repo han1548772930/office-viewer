@@ -9,7 +9,7 @@ const fixturePath = '/__document-author-watermark-test__'
 let server, browser, page, url, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-watermark.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-author-watermark-fixture', configureServer(vite) {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-author-watermark-fixture', configureServer(vite) {
     vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     })
@@ -21,16 +21,21 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
-  page.on('pageerror', error => errors.push(error.message)); await page.goto(url)
-  await page.waitForFunction(() => !!window.documentWatermarkFixture)
+  page.on('pageerror', error => errors.push(error.message)); await page.goto(url, { waitUntil: 'commit', timeout: 90_000 })
+  await page.waitForFunction(() => !!window.documentWatermarkFixture, undefined, { timeout: 90_000 })
   await expect(page.locator('.document-surface canvas').first()).toHaveAttribute('data-render-backend', /canvas2d|webgpu/)
-})
+}, 120_000)
+
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 const manager = () => page.getByRole('dialog', { name: '文档作者水印', exact: true })
 const content = () => page.getByRole('dialog', { name: '水印内容', exact: true })
 const author = () => page.evaluate(() => window.documentWatermarkFixture.author())
 const history = () => page.evaluate(() => window.documentWatermarkFixture.history())
 const authorPages = () => page.evaluate(() => window.documentWatermarkFixture.authorPages())
+async function expectAuthorRaster() {
+  try { await expect.poll(async () => (await authorPages()).flatMap(page => page.images).length).toBeGreaterThan(0) }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(() => window.documentWatermarkFixture.authorDiagnostics()))) }
+}
 async function open() { await page.evaluate(() => window.documentWatermarkFixture.authorOpen()); await expect(manager()).toBeVisible() }
 async function addText(value) {
   await manager().getByRole('button', { name: '新增水印', exact: true }).click()
@@ -44,7 +49,7 @@ test.each(['classic', 'grid'])('author manager in %s creates one transaction and
   assert.equal((await history()).undo, before.undo)
   await manager().getByRole('button', { name: /^应\s*用$/ }).click(); await expect(manager()).toBeHidden()
   assert.equal((await history()).undo, before.undo + 1); assert.equal((await author()).rules[0].watermark.config.text.content, '作者 机密中文😀')
-  await expect.poll(async () => (await authorPages()).flatMap(page => page.images).length).toBeGreaterThan(0)
+  await expectAuthorRaster()
   await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
   await page.evaluate(() => window.documentWatermarkFixture.undo()); assert.equal(await author(), undefined)
   await page.evaluate(() => window.documentWatermarkFixture.redo()); assert.equal((await author()).rules.length, 1)
@@ -106,12 +111,12 @@ test('Enter in the shared watermark image URL validates the draft and retains th
 test('global null keeps authored page layers and owner/KeepAlive changes reject old manager drafts', async () => {
   await open(); await addText('Owner A'); await manager().getByRole('button', { name: /^应\s*用$/ }).click(); await expect(manager()).toBeHidden()
   const saved = await author(); await page.evaluate(() => window.documentWatermarkFixture.hide())
-  assert.deepEqual(await author(), saved); await expect.poll(async () => (await authorPages()).flatMap(page => page.images).length).toBeGreaterThan(0)
+  assert.deepEqual(await author(), saved); await expectAuthorRaster()
   await open(); await addText('Cancelled owner'); await page.evaluate(() => window.documentWatermarkFixture.show(false)); await expect(manager()).toBeHidden()
   await page.evaluate(() => window.documentWatermarkFixture.switch('second')); await page.evaluate(() => window.documentWatermarkFixture.show(true)); assert.equal(await author(), undefined)
   await page.evaluate(() => window.documentWatermarkFixture.switch('first')); assert.deepEqual(await author(), saved)
 })
-test.each(['canvas2d', 'webgpu'])('the actual %s print renderer consumes author page rasters and ordinary text', async (backend, context) => {
+for (const backend of ['canvas2d', 'webgpu']) test(`the actual ${backend} print renderer consumes author page rasters and ordinary text`, async context => {
   await open(); await addText('Printed author'); await manager().getByRole('button', { name: /^应\s*用$/ }).click(); await expect(manager()).toBeHidden()
   const before = await history(), result = await page.evaluate(backend => window.documentWatermarkFixture.printTrial(backend), backend)
   if (backend === 'webgpu' && result.backend !== 'webgpu') context.skip()

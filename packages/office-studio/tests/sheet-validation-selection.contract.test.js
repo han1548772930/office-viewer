@@ -27,7 +27,7 @@ test('extend keeps relative predicates at each destination; cancel or new settin
 })
 test('matching uses relative formula semantics and retains different extension provenance and messages',()=>{
   const first=rule('one',[range(0)],{type:'custom',operator:undefined,formula1:'=B1>0',formula2:undefined})
-  const second=rule('two',[range(8)],{...first,id:'two',formula1:'=B9>0'})
+  const second=rule('two',[range(8)],{...first,id:'two',operator:undefined,formula1:'=B9>0',formula2:undefined})
   const third={...second,id:'three',prompt:'Different'},fourth={...second,id:'four',metadata:{native:'keep'}}
   assert.deepEqual(matchingSheetValidationRules([first,second,third,fourth],first).map(rule=>rule.id),['one','two'])
 })

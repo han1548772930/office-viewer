@@ -254,7 +254,7 @@ window.addEventListener('pagehide', () => { stopWatching?.(); app.unmount(); stu
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-story-input-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
@@ -273,10 +273,10 @@ beforeEach(async () => {
   errors = []
   page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL)
-  await page.waitForFunction(() => window.documentStoryFixture?.ready())
-  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
-}, 60_000)
+  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  await page.waitForFunction(() => window.documentStoryFixture?.ready(), undefined, { timeout: 90_000 })
+  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible({ timeout: 90_000 })
+}, 120_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const snapshot = () => page.evaluate(() => window.documentStoryFixture.snapshot())

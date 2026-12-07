@@ -48,3 +48,10 @@ test('invalid geometry and viewports too small for a library control are rejecte
   assert.equal(chartObjectMenuPosition({ ...chart, x: NaN }, viewport), undefined)
   assert.equal(chartObjectMenuPosition(chart, { x: 100, y: 100, width: 31, height: 23 }), undefined)
 })
+
+test('pivot menu occupies the side between field rows and stays reachable after scroll clipping', () => {
+  assert.deepEqual(chartObjectMenuPosition({ x: 100, y: 100, width: 420, height: 280 }, viewport, 'center'), { x: 480, y: 228 })
+  for (const bounds of [{ x: -220, y: -140, width: 420, height: 280 }, { x: 996, y: 690, width: 420, height: 280 }]) {
+    containsControl(chartObjectMenuPosition(bounds, viewport, 'center'))
+  }
+})

@@ -53,6 +53,8 @@ function paint() {
   driver.resize(host.clientWidth, host.clientHeight, Math.max(0.1, window.devicePixelRatio || 1))
   const visible = commands.map(command => command.kind === 'image'
     ? { ...command, x: command.x * scale - left, y: command.y * scale - top, width: command.width * scale, height: command.height * scale, clip: transformClip(command.clip) }
+    : command.kind === 'rect' ? { ...command, x: command.x * scale - left, y: command.y * scale - top,
+      width: command.width * scale, height: command.height * scale, strokeWidth: (command.strokeWidth ?? 1) * scale, clip: transformClip(command.clip) }
     : command.kind === 'line' ? { ...command, x1: command.x1 * scale - left, y1: command.y1 * scale - top,
       x2: command.x2 * scale - left, y2: command.y2 * scale - top, width: (command.width ?? 1) * scale, clip: transformClip(command.clip) } : command)
   driver.render({ width: host.clientWidth, height: host.clientHeight, background: dark.value ? '#141414' : '#ffffff', commands: visible })
@@ -123,7 +125,7 @@ function state() {
   if (!studioSlot.value) return { released: true }
   return { author: JSON.stringify(studio().getWorkbookModel(book().getId()).charts), revision: studio().getWorkbookRevision(book().getId()), updates: updates.length,
     fallbackUpdates: fallbackUpdates.length, removals: removals.length, zoom: zoom.value, dark: dark.value,
-    outlines: commands.filter(command => command.kind === 'line').length, charts: studio().getWorkbookModel(book().getId()).charts.map(chart => ({
+    outlines: commands.reduce((edges, command) => edges + (!command.drawingOverlay ? 0 : command.kind === 'line' ? 1 : command.kind === 'rect' && command.stroke ? 4 : 0), 0), charts: studio().getWorkbookModel(book().getId()).charts.map(chart => ({
       id: chart.id, title: chart.title, subtitle: chart.subtitle, options: JSON.parse(JSON.stringify(chart.options ?? {})), position: { ...chart.position }, size: { ...chart.size },
       target: target(chart.id), subtitleTarget: target(chart.id, 'subtitle'), plotTarget: plotTarget(chart.id), legendView: surfaces.get(chart.id)?.renderer.getLegendView(chart.id),
       width: surfaces.get(chart.id)?.frame.source.width,

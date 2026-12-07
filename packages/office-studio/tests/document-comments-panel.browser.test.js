@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, beforeEach, test } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
@@ -12,6 +12,7 @@ import { createApp, h, ref } from 'vue'
 import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider } from 'antdv-next'
 import DocumentCommentsPanel from '/packages/office-studio/src/components/document/DocumentCommentsPanel.vue'
+const i18n = createDocsFixtureI18n(); i18n.global.locale.value = 'en-US'
 const comment = { id: 'comment-1', anchor: [], referenceText: 'Selected text', messages: [{ id: 'message-1', authorId: 'alice', authorName: 'Alice', text: 'Original comment', createdAt: '2026-11-21T00:00:00.000Z' }], resolved: false, createdAt: '2026-11-21T00:00:00.000Z', updatedAt: '2026-11-21T00:00:00.000Z' }
 const comments = ref({ [comment.id]: comment })
 const createResult = ref(false)
@@ -25,7 +26,7 @@ createApp({ render: () => h(ConfigProvider, null, { default: () => h(DocumentCom
   onCreateComment: async (text) => { window.commentPanelFixture.calls.push(['create', text]); if (!createResult.value) return false; comments.value = { ...comments.value, 'comment-2': { ...comment, id: 'comment-2', messages: [{ ...comment.messages[0], id: 'message-2', text }] } }; return true },
   onReplyComment: async (commentId, text, mentions) => { window.commentPanelFixture.calls.push(['reply', commentId, text, mentions]); if (!replyResult.value) return false; comments.value = { ...comments.value, [commentId]: { ...comments.value[commentId], messages: [...comments.value[commentId].messages, { id: 'message-3', authorId: 'alice', authorName: 'Alice', text, createdAt: '2026-11-21T00:01:00.000Z', mentions }] } }; return true },
   onEditComment: async (commentId, messageId, text) => { window.commentPanelFixture.calls.push(['edit', commentId, messageId, text]); if (!editResult.value) return false; comments.value = { ...comments.value, [commentId]: { ...comments.value[commentId], messages: comments.value[commentId].messages.map(message => message.id === messageId ? { ...message, text } : message) } }; return true },
-}) }) }).use(createDocsFixtureI18n()).mount('#app')
+}) }) }).use(i18n).mount('#app')
 </script></body></html>`
 
 let server
@@ -36,7 +37,7 @@ const errors = []
 
 beforeAll(async () => {
   server = await createServer({
-    configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
+    configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
     root: process.cwd(),
     plugins: [vue(), {
       name: 'document-comments-panel-fixture',
@@ -51,7 +52,7 @@ beforeAll(async () => {
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0, hmr: false },
+    server: { host: '127.0.0.1', port: 0, hmr: false, watch: null },
     logLevel: 'error',
   })
   await server.listen()
@@ -67,11 +68,13 @@ afterAll(async () => {
   await server?.close()
 })
 
+afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
+
 beforeEach(async () => {
   errors.length = 0
   page = await browser.newPage({ viewport: { width: 520, height: 800 } })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL)
+  await page.goto(baseURL, { waitUntil: 'commit' })
   await expect(page.getByRole('heading', { name: 'Comments', exact: true })).toBeVisible()
 })
 

@@ -4,19 +4,21 @@ import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio, FOffice, FWorksheet, FSheetPivotChart } from '/packages/office-studio/src/index.ts'
+import { OfficeStudio, FOffice } from '/packages/office-studio/src/index.ts'
+import { PIVOT_CHART_COMMANDS } from '/packages/office-studio/src/features/pivot/services/pivot-chart-api-types.ts'
 import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter.ts'
 import { getSheetDrawingSelection, setSheetDrawingSelection } from '/packages/office-studio/src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display.ts'
 import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
 import { pivotChartUIIds as ids, pivotChartUIRange as sourceRange, pivotChartUIWorkbook } from './pivot-chart-ui-fixture.js'
 
-// Deferred real Ant/Canvas/Facade/history fixture. Delays always release into the real API.
+// Real Ant/Canvas/Facade/history fixture. Command delays release into the actual host dispatch.
 const slot = shallowRef(), view = ref(), dark = ref(false), variant = ref('classic'), display = ref({ chrome: 'full', zoom: 100 })
 watch([dark, slot], ([isDark, studio]) => studio?.toggleDarkMode(isDark), { immediate: true, flush: 'sync' })
-const commands = [], notices = [], pendingMembers = [], pendingMutations = []
-const originals = { members: FSheetPivotChart.prototype.getFieldItems, configure: FSheetPivotChart.prototype.configure,
-  refresh: FSheetPivotChart.prototype.refresh, remove: FSheetPivotChart.prototype.remove, insert: FWorksheet.prototype.insertPivotChart }
+const commands = [], notices = [], pendingMutations = []
+const executeCommand = OfficeStudio.prototype.executeCommand
+const delayedKinds = new Set()
+const commandIds = PIVOT_CHART_COMMANDS
 let app, stopView
 const json = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const studio = () => slot.value, facade = () => FOffice.newAPI(studio()), book = () => facade().getActiveWorkbook()
@@ -30,13 +32,9 @@ function state() {
     history: { undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0, dirty: studio().editor.history.isDirty(value.id) },
     commands: json(commands), notices: json(notices) }
 }
-function restoreMethods() {
-  FSheetPivotChart.prototype.getFieldItems = originals.members
-  for (const kind of ['configure', 'refresh', 'remove']) FSheetPivotChart.prototype[kind] = originals[kind]
-  FWorksheet.prototype.insertPivotChart = originals.insert
-}
+function restoreMethods() { delayedKinds.clear(); OfficeStudio.prototype.executeCommand = executeCommand }
 async function release() {
-  restoreMethods(); pendingMembers.splice(0).forEach(value => value.resolve()); pendingMutations.splice(0).forEach(value => value.resolve())
+  restoreMethods(); pendingMutations.splice(0).forEach(value => value.resolve())
   app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled()
 }
 async function mount(options = {}) {
@@ -85,6 +83,7 @@ window.pivotChartUIFixture = { ids, sourceRange, mount, state,
     setSheetDrawingSelection(studio(), unitId(), chart.sheetId, [{ kind: 'chart', id }]); await settled(); return state()
   },
   async changeSource(value = 11) { book().getSheetBySheetId(ids.source).getRange('E4').setValue(value); await settled(); return state() },
+  async changeRegion() { book().getSheetBySheetId(ids.source).getRange('D4').setValue('East'); book().getSheetBySheetId(ids.source).getRange('D6').setValue('East'); await settled(); return state() },
   async changeTitle(id = ids.owned, title = 'Changed externally') { await book().getPivotChartById(id).update({ title }); await settled(); return state() },
   async configure(id, input, context) { const result = await book().getPivotChartById(id).configure(input, context); await settled(); return { result, ...state() } },
   async switchSheet(id = ids.other) { book().setActiveSheet(id); view.value = toExcelWorkbookView(model()); await settled(); return state() },
@@ -95,28 +94,17 @@ window.pivotChartUIFixture = { ids, sourceRange, mount, state,
   async reopen() { return mount({ model: json(book().save()), currentUserId: studio().currentUserId, dark: dark.value, variant: variant.value }) },
   async markSaved() { studio().editor.history.markSaved(unitId()); await settled(); return state() },
   async clearHistory() { studio().editor.history.clear(unitId()); await settled(); return state() },
-  delayMembers() {
-    FSheetPivotChart.prototype.getFieldItems = async function(...args) {
-      await new Promise(resolve => pendingMembers.push({ chartId: this.getChartId(), resolve })); return originals.members.apply(this, args)
-    }
-  },
-  pendingMembers() { return pendingMembers.map(({ chartId }) => chartId) },
-  async releaseMember(index = 0, restore = true) {
-    if (restore) FSheetPivotChart.prototype.getFieldItems = originals.members
-    pendingMembers.splice(index, 1)[0]?.resolve(); await settled(); return state()
-  },
   delayMutation(kind = 'configure') {
-    const prototype = kind === 'insert' ? FWorksheet.prototype : FSheetPivotChart.prototype, method = kind === 'insert' ? 'insertPivotChart' : kind
-    prototype[method] = async function(...args) {
-      await new Promise(resolve => pendingMutations.push({ kind, resolve })); return originals[kind].apply(this, args)
+    delayedKinds.add(kind)
+    OfficeStudio.prototype.executeCommand = async function(id, ...args) {
+      const kind = Object.keys(commandIds).find(kind => commandIds[kind] === id)
+      if (delayedKinds.has(kind)) await new Promise(resolve => pendingMutations.push({ kind, resolve }))
+      return executeCommand.call(this, id, ...args)
     }
   },
   pendingMutations(kind = 'configure') { return pendingMutations.filter(value => value.kind === kind).length },
   async releaseMutation(kind = 'configure', restore = true) {
-    if (restore) {
-      if (kind === 'insert') FWorksheet.prototype.insertPivotChart = originals.insert
-      else FSheetPivotChart.prototype[kind] = originals[kind]
-    }
+    if (restore) { delayedKinds.delete(kind); if (!delayedKinds.size) restoreMethods() }
     const index = pendingMutations.findIndex(value => value.kind === kind)
     if (index >= 0) pendingMutations.splice(index, 1)[0].resolve()
     await settled(); return state()

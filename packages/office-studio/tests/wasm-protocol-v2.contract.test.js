@@ -142,6 +142,7 @@ test('module initializers require protocol 2 interfaces and a real memory handle
     create_linear_program() { throw new Error('Unused linear program fixture entry') },
     create_goal_seek() { throw new Error('Unused goal-seek fixture entry') },
     create_sheet_range_cursor() { throw new Error('Unused sheet-range fixture entry') },
+    project_sheet_cell_metadata() { throw new Error('Unused cell metadata fixture entry') },
     create_pivot_aggregate_table() { throw new Error('Unused pivot fixture entry') },
     create_sparkline_samples() { throw new Error('Unused sparkline fixture entry') },
     create_text_to_columns() { throw new Error('Unused text-to-columns fixture entry') },
@@ -153,10 +154,10 @@ test('module initializers require protocol 2 interfaces and a real memory handle
   const { create_chart_statistics: _chart, ...incompleteCompute } = compute
   await assert.rejects(() => initializeComputeWasm({ ...incompleteCompute, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  const { create_validation_list_query: _query, ...missingQuery } = compute
+  const { create_validation_list_query: _listQuery, ...missingQuery } = compute
   await assert.rejects(() => initializeComputeWasm({ ...missingQuery, compute_protocol_version: () => 2 }),
     error => error.code === 'COMPUTE_WASM_API_MISSING')
-  for (const binding of ['create_document_grammar', 'create_mail_merge_query', 'create_office_password', 'create_linear_program', 'create_goal_seek', 'create_formula_numeric', 'create_sheet_range_cursor', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
+  for (const binding of ['create_document_grammar', 'create_mail_merge_query', 'create_office_password', 'create_linear_program', 'create_goal_seek', 'create_formula_numeric', 'create_sheet_range_cursor', 'project_sheet_cell_metadata', 'create_pivot_aggregate_table', 'create_sparkline_samples', 'create_text_to_columns', 'create_remove_duplicates',
     'create_drawingml_effects', 'create_document_bidi', 'create_document_shaping']) {
     const incomplete = { ...compute, compute_protocol_version: () => 2 }; delete incomplete[binding]
     await assert.rejects(() => initializeComputeWasm(incomplete), error => error.code === 'COMPUTE_WASM_API_MISSING')

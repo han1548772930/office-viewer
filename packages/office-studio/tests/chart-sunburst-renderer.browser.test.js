@@ -111,7 +111,7 @@ test('native complete-fit retains oversized full text, gradient backgrounds and 
     f.renderer.retain(new Set()); return answer
   })
   assert.equal(result.source, '完整旭日图节点'.repeat(50)); assert.equal(result.hidden, true)
-  assert.equal(result.width); assert.equal(result.height); assert.equal(result.overflow)
+  assert.equal(result.width, undefined); assert.equal(result.height, undefined); assert.equal(result.overflow, undefined)
   assert.equal(result.background.type, 'linear'); assert.equal(result.background.global, false); assert.equal(result.background.x2, 1)
   assert.equal(result.states.every(state => state.hidden && state.background.type === 'linear'), true)
 })

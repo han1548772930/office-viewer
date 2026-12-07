@@ -23,6 +23,7 @@ vi.mock('../src/features/document/services/document-code-tab-export.ts', () => (
 import { createBlankWorkbook, createBlankDocument } from '../src/domain/model.ts'
 import { createSheetWatermark } from '../src/features/sheet-watermark/sheet-watermark-model.ts'
 import { prepareSheetWatermarkExport } from '../src/features/sheet-watermark/sheet-watermark-export.ts'
+import { writerSnapshotBytes } from '../src/platform/wasm/snapshot-budget.ts'
 import { exportOfficeModel, resetOfficeWriter } from '../src/services/exportService.ts'
 
 const workers = []
@@ -94,10 +95,18 @@ test('preparation captures all workbook content before awaits and submits only t
   assert.equal(input.officeSheetWatermarkTile, undefined); controller.abort(); await rejected
 })
 
-test('UTF-8 snapshot budget includes non-ASCII input rather than only JavaScript code units', async () => {
+test('UTF-8 snapshot budget is enforced at the worker boundary and propagated to the exporter', async () => {
   platform(); const input = createBlankWorkbook(); input.name = '界'.repeat(2000)
-  await assert.rejects(exportOfficeModel('workbook', input, { budget: { maxInputBytes: JSON.stringify(input).length + 100, maxWorkingBytes: 1024 * 1024 } }), error => error.code === 'WASM_MEMORY_LIMIT')
-  assert.equal(workers.length, 0)
+  const result = exportOfficeModel('workbook', input, { budget: { maxInputBytes: JSON.stringify(input).length + 100, maxWorkingBytes: 1024 * 1024 } })
+  const rejected = assert.rejects(result, error => error.code === 'WASM_MEMORY_LIMIT')
+  await ticks(); assert.equal(workers.length, 1)
+  const request = workers[0].requests[0]
+  assert.equal(JSON.parse(request.data).name, input.name)
+  let failure
+  try { writerSnapshotBytes(request.data, request.context.budget) } catch (error) { failure = error }
+  assert.equal(failure?.code, 'WASM_MEMORY_LIMIT')
+  workers[0].onmessage({ data: { type: 'error', context: request.context, error: { code: failure.code, message: failure.message } } })
+  await rejected
 })
 
 test('author budget failure happens before allocating network/Canvas preparation', async () => {

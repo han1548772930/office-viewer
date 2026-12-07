@@ -72,7 +72,7 @@ test('invalid formula values and stop during coefficient generation do not retur
 })
 test('queued solver controls belong to their request and stale handles cannot control a later task',async()=>{
   const sent=[], port={postMessage:message=>sent.push(message),terminate(){},onmessage:null,onerror:null}
-  const client=new OfficeComputeClient({workerFactory:()=>port,initializationTimeoutMs:10000})
+  const client=new OfficeComputeClient({workerFactory:()=>port,wasmModuleUrl:'https://office.test/compute.js',initializationTimeoutMs:10000})
   try {
     const first=client.submit(await task(),{documentId:'solver-book',modelRevision:0,ownership:'copy'});void first.promise.catch(()=>{})
     assert.equal(first.controlSolver('pause'),true);assert.equal(first.controlGoalSeek('pause'),false)

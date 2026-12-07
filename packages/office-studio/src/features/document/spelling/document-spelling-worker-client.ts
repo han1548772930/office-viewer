@@ -99,7 +99,16 @@ export class DocumentSpellingWorker implements DocumentSpellingLexicon {
       // A queued spelling cancellation also terminates while grammar is pending, so no stale owner survives.
       const cancel = () => {
         if (payload.type === 'grammar' || [...this.pending.values()].some(entry => entry.type === 'grammar')) this.stop(abortError(signal))
-        else { fail(abortError(signal)); worker.postMessage({ type: 'cancel', id } satisfies DocumentSpellingWorkerRequest) }
+        else {
+          fail(abortError(signal))
+          try { worker.postMessage({ type: 'cancel', id } satisfies DocumentSpellingWorkerRequest) }
+          catch (error) {
+            // Owner replacement may retire the transport before its pending
+            // scan is aborted. Release this worker without throwing from the
+            // AbortSignal listener or touching a newer transport.
+            if (this.worker === worker) this.stop(error)
+          }
+        }
       }
       const timer = setTimeout(() => this.stop(new Error('拼写词典请求超时。')), DOCUMENT_SPELLING_TASK_TIMEOUT)
       this.pending.set(id, { language, type: payload.type === 'check' ? 'checked' : payload.type === 'grammar' ? 'grammar' : 'suggestions', resolve: data => { finish(); resolve(data) }, reject: fail })

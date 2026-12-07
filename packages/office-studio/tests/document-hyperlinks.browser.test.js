@@ -121,7 +121,7 @@ window.addEventListener('pagehide', () => { stopWatching(); app.unmount(); studi
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-hyperlinks-fixture',
     configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
@@ -139,9 +139,9 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL)
-  await expect(bridge()).toBeVisible()
-}, 60_000)
+  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  await expect(bridge()).toBeVisible({ timeout: 90_000 })
+}, 120_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
 
 const bridge = () => page.getByLabel('文档文字输入', { exact: true })

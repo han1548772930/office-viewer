@@ -47,6 +47,13 @@ async function mount(options = {}) { await page.evaluate(options => window.pivot
 async function open(name = 'Region', area, chartId = ids.owned) {
   await page.evaluate(chartId => window.pivotChartFieldButtonsFixture.selectChart(chartId), chartId)
   const item = await page.evaluate(({ name, area, chartId }) => window.pivotChartFieldButtonsFixture.field(name, area, chartId), { name, area, chartId })
+  if (item.area === 'value') {
+    const button = await root(chartId).locator(`[data-pivot-field="${item.id}"]`).boundingBox()
+    const menu = await page.locator(`[data-chart-menu-id="${chartId}"] .chart-object-more`).boundingBox()
+    assert.ok(button && menu)
+    assert.ok(menu.y + menu.height <= button.y || menu.y >= button.y + button.height
+      || menu.x + menu.width <= button.x || menu.x >= button.x + button.width, 'chart menu must leave value-field controls clickable')
+  }
   await root(chartId).locator(`[data-pivot-field="${item.id}"]`).click(); await expect(popup()).toBeVisible()
   if (item.area !== 'value') await expect(popup().getByRole('textbox', { name: '搜索透视图筛选标签', exact: true })).toBeEnabled()
   return item

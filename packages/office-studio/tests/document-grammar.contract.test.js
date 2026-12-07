@@ -115,3 +115,29 @@ test('typed grammar results reject stale context and a range outside the authore
   assert.throws(() => readDocumentGrammarReply({ context: { ...context, baseRevision: 3 }, result: grammarResult() }, context, 9))
   assert.throws(() => readDocumentGrammarReply({ context, result: grammarResult([diagnostic(0, 10)]) }, context, 9))
 })
+
+
+test('a retired spelling transport settles cancellation and releases its peers without throwing from AbortSignal', async () => {
+  const workers = [], lexicon = new DocumentSpellingWorker({ workerFactory: () => {
+    const worker = { retired: false, terminated: false, jobs: [],
+      postMessage(job) { if (this.retired) throw new Error('worker owner replaced'); this.jobs.push(job) },
+      terminate() { this.terminated = true },
+    }
+    workers.push(worker); return worker
+  } })
+  try {
+    const controller = new AbortController()
+    const first = lexicon.check('en-US', ['first'], controller.signal)
+    const peer = lexicon.suggest('en-US', 'peer')
+    const aborted = assert.rejects(first, error => error.name === 'AbortError')
+    const retired = assert.rejects(peer, /worker owner replaced/)
+    workers[0].retired = true
+    assert.doesNotThrow(() => controller.abort())
+    await Promise.all([aborted, retired])
+    assert.equal(workers[0].terminated, true)
+    const current = lexicon.check('en-US', ['current'])
+    const job = workers[1].jobs[0]
+    workers[1].onmessage({ data: { type: 'checked', id: job.id, language: 'en-US', flags: new Uint8Array([1]), metrics: {} } })
+    assert.deepEqual(await current, new Uint8Array([1]))
+  } finally { lexicon.dispose() }
+})
