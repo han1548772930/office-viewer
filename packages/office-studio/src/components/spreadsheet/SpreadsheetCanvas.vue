@@ -2555,6 +2555,16 @@ function onEditorBlur(event: FocusEvent): void {
     emit('finish-edit')
   })
 }
+// ONLYOFFICE sdkjs/common/clipboard_base.js installs native clipboard listeners
+// on document. Chromium may target body when a non-editable Canvas host is focused.
+// Route only that host's fallback event; ordinary inputs and other instances keep it.
+function onDocumentClipboard(event: ClipboardEvent): void {
+  const host = root.value, owner = host?.ownerDocument
+  if (!host || !owner || !active || disposed || event.defaultPrevented || owner.activeElement !== host
+    || event.target !== owner.body && event.target !== owner.documentElement && event.target !== owner) return
+  onClipboard(event, event.type as 'copy' | 'cut' | 'paste')
+}
+
 function onClipboard(event: ClipboardEvent, kind: 'copy' | 'cut' | 'paste'): void {
   if (officeEmbedHasInnerBoundary(root.value, event.target)) return
   if (props.readOnly && kind !== 'copy') { event.preventDefault(); return }
@@ -3012,6 +3022,7 @@ onMounted(async () => {
   reducedMotion.value = reducedMotionQuery.matches
   reducedMotionQuery.addEventListener('change', onMotionPreference)
   document.addEventListener('visibilitychange', onCanvasVisibility)
+  for (const kind of ['copy', 'cut', 'paste'] as const) document.addEventListener(kind, onDocumentClipboard)
   document.addEventListener('focusin', onPasteOptionsFocusIn, true)
   document.addEventListener('pointerdown', onSlicerMenuOutsidePointer, true)
   document.addEventListener('keydown', onSlicerMenuEscape, true)
@@ -3048,7 +3059,7 @@ onDeactivated(() => {
   clearPointerGesture()
   surface?.resize(0, 0, window.devicePixelRatio || 1)
 })
-onUnmounted(() => { disposed = true; stopCaretBlink(); reducedMotionQuery?.removeEventListener('change', onMotionPreference); document.removeEventListener('visibilitychange', onCanvasVisibility); keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
+onUnmounted(() => { disposed = true; for (const kind of ['copy', 'cut', 'paste'] as const) document.removeEventListener(kind, onDocumentClipboard); stopCaretBlink(); reducedMotionQuery?.removeEventListener('change', onMotionPreference); document.removeEventListener('visibilitychange', onCanvasVisibility); keepHyperlinkPopup(); clearValidationHover(); pasteOptionsOpen.value = false; drawingContextOpen.value = false; resetSlicerInteraction(); document.removeEventListener('focusin', onPasteOptionsFocusIn, true); document.removeEventListener('pointerdown', onSlicerMenuOutsidePointer, true); document.removeEventListener('keydown', onSlicerMenuEscape, true); document.removeEventListener('focusin', onSlicerSliderFocusIn, true); clearPointerGesture(); cancelAnimationFrame(frame); observer?.disconnect(); dprQuery?.removeEventListener('change', onDevicePixelRatioChange); window.removeEventListener('resize', resize); window.visualViewport?.removeEventListener('resize', resize); document.fonts?.removeEventListener('loadingdone', onFontsChanged); surface?.dispose() })
 </script>
 
 <template>

@@ -37,7 +37,7 @@ const snapshot = () => page.evaluate(() => window.rangeThemeFixture.snapshot())
 async function select(address) { await nameBox().fill(address); await nameBox().press('Enter') }
 async function open() {
   const button = page.getByRole('button', { name: '范围主题', exact: true })
-  if (!await button.isVisible()) await page.getByRole('button', { name: '更多功能', exact: true }).click()
+  if (!await button.isVisible()) await page.getByRole('button', { name: /^更多(?:功能)?$/, exact: true }).click()
   await button.click(); await expect(dialog()).toBeVisible()
 }
 async function choose(name) {

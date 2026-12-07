@@ -34,6 +34,12 @@ const documentApi = shallowRef(new FDocument(studio, initial.id)), model = shall
 const visible = ref(true), dark = ref(false), variant = ref('classic'), locale = ref('zh-CN'), workbench = ref(), commands = [], notices = [], historyRequests = [], inputTrace = []
 let cancelEdits = false, cancelUndo = false, navigateAfterStoryInput = false, closeAfterStoryInput = false, stopWatching
 const closedDocumentIds = []
+let deactivatedRibbonDispatch
+function dispatchRibbon(commandId, params) {
+  const dispatch = workbench.value?.$.setupState.onRibbonExecute ?? deactivatedRibbonDispatch
+  if (!dispatch) throw new Error('No mounted or captured Workbench command owner')
+  return dispatch(commandId, params)
+}
 function bodySelection(start = 0, end = start) {
   const blockId = model.value.blocks[0].id
   return { anchor: { blockId, offset: start }, focus: { blockId, offset: end } }
@@ -110,7 +116,7 @@ window.documentStoryFixture = {
     const next = copy(initial); next.blocks[0].runs = [createRun('pre ', { italic: true }), createRun('straße', { bold: true }), createRun(' post', { underline: true })]
     replace(next, true)
   },
-  caseDispatch: mode => workbench.value.$.setupState.onRibbonExecute('doc.command.change-text-case', { mode }),
+  caseDispatch: mode => dispatchRibbon('doc.command.change-text-case', { mode }),
   fontSizeDocument: rich => {
     const next = copy(initial)
     const runs = () => [createRun('ab', { fontSize: 10, bold: true }), createRun('CD', { fontSize: 20, italic: true })]
@@ -121,7 +127,7 @@ window.documentStoryFixture = {
       pageFields: [], storyContent: { header: projected?.content ?? content } }
     replace(next, true)
   },
-  fontSizeDispatch: direction => workbench.value.$.setupState.onRibbonExecute('doc.command.change-font-size', { direction }),
+  fontSizeDispatch: direction => dispatchRibbon('doc.command.change-font-size', { direction }),
   softHyphenDocument: () => {
     const next = copy(initial), text = 'antidisestab\u00adlishmentarianism', measurer = createTextMeasurer()
     next.blocks[0].runs = [createRun(text, { fontFamily: 'Georgia', fontSize: 32 })]
@@ -219,7 +225,12 @@ window.documentStoryFixture = {
   replaceSame: () => { const next = copy(model.value); next.name += ' 替换'; replace(next) },
   replaceId: () => { const next = copy(initial); next.id = 'replacement-story'; next.name = '新文档'; replace(next, true) },
   readonly: () => { const next = copy(model.value); next.permissionRules = [{ id: 'deny-story', scope: 'entity', targetId: 'first:header', action: 'edit', effect: 'deny', userIds: [] }]; replace(next) },
-  show: value => { visible.value = value },
+  show: value => {
+    // KeepAlive clears template refs while inactive. Exercise the delayed real
+    // command callback captured before deactivation, including its owner guard.
+    if (!value) deactivatedRibbonDispatch = workbench.value?.$.setupState.onRibbonExecute
+    visible.value = value
+  },
   saveReopen: () => {
     const saved = copy(documentApi.value.saveModel()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
     stopWatching?.(); studio.dispose(); studio = next; studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id)

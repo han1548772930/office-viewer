@@ -37,7 +37,7 @@ const history = () => page.evaluate(() => window.rangeThemeFixture.history())
 async function select(address) { const box = page.getByRole('textbox', { name: '名称框', exact: true }); await box.fill(address); await box.press('Enter') }
 async function open() {
   const button = page.getByRole('button', { name: '范围主题', exact: true })
-  if (!await button.isVisible()) await page.getByRole('button', { name: '更多功能', exact: true }).click()
+  if (!await button.isVisible()) await page.getByRole('button', { name: /^更多(?:功能)?$/, exact: true }).click()
   await button.click(); await expect(dialog()).toBeVisible()
 }
 async function choose(label, value) {

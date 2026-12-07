@@ -347,3 +347,27 @@ test('menu preflight rejects accessor targets before invoking getters or command
   await assert.rejects(registry.execute(request), /菜单/)
   assert.equal(getters, 0); assert.equal(observers, 0)
 })
+
+
+test('embedded workbenches register local menu dispatch before parent fallback and release only their own menu owners', async t => {
+  const { studio, api, registry } = runtime(t)
+  let parentCalls = 0, childCalls = 0
+  api.createMenu({ id: 'parent-menu', title: 'Parent action', action: () => parentCalls++ }).appendTo('ribbon.start.format')
+  const childModel = product.createBlankWorkbook(); childModel.id = 'menu-child'
+  studio.createWorkbook(childModel, false)
+  const child = studio.createWorkbenchContext(childModel.id)
+  t.onTestFinished(() => child.dispose())
+  const childApi = product.FOffice.newAPI(child), childRegistry = menus.workbenchMenuRegistryFor(child)
+  childApi.createMenu({ id: 'child-menu', title: 'Child action', action: () => childCalls++ }).appendTo('ribbon.start.format')
+  const parentItem = registry.decorateTabs(baseTabs())[0].groups[0].items.at(-1)
+  const childItem = childRegistry.decorateTabs(baseTabs())[0].groups[0].items.at(-1)
+  assert.equal(parentItem.id, 'parent-menu'); assert.equal(childItem.id, 'child-menu')
+  assert.equal(await childRegistry.execute(childItem.params), true)
+  assert.deepEqual([parentCalls, childCalls], [0, 1])
+  child.dispose()
+  assert.equal(await registry.execute(parentItem.params), true)
+  assert.deepEqual([parentCalls, childCalls], [1, 1])
+  const reopened = studio.createWorkbenchContext(childModel.id)
+  try { assert.equal(menus.workbenchMenuRegistryFor(reopened).decorateTabs(baseTabs())[0].groups[0].items.length, 1) }
+  finally { reopened.dispose() }
+})

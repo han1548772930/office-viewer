@@ -1600,7 +1600,14 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     && (!inputStateActive.value || documentInputComposing.value)) return false
   if (!command.host && legacyStoryActive.value && documentCommandSupportsBlockHost(command)
     && command.id !== 'doc.command.format-text' && command.id !== 'doc.command.clear-formatting'
-    && command.id !== 'doc.command.change-font-size') activateStoryBlockEditing()
+    && command.id !== 'doc.command.change-font-size') {
+    // Migrating a flat story range to its block host starts a new input session.
+    // Capture pending caret formatting before that navigation clears it.
+    if (command.id === 'doc.command.insert-text' || command.id === 'doc.command.insert-latex-formula') {
+      command = { ...command, marks: { ...pendingMarks.value, ...command.marks } }
+    }
+    activateStoryBlockEditing()
+  }
   if (editingHost.value && documentCommandSupportsBlockHost(command)) {
     if (command.host && !sameDocumentBlockHost(command.host, editingHost.value)) return false
     command = { ...command, host: { ...editingHost.value } }

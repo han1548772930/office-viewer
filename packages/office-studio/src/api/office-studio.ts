@@ -786,6 +786,9 @@ export class OfficeStudio {
       initialize: context => {
         context.stopModelSync.push(context.editor.parser.bindParserFactory(() => context.createParserClient(), () => context.createAuxiliaryWorker('documentSnapshot')))
         context.registerBuiltinCommands()
+        // Install context-owned UI dispatch before the authority's fallback is attached.
+        // A mounted parent already owns this command; the embedded workbench needs its own receiver.
+        workbenchMenuRegistryFor(context)
       },
       settled: context => {
         const ids = [...context.pendingDocumentInputPublications]
@@ -3146,6 +3149,7 @@ export class OfficeStudio {
   }
 
   private disposeWorkbenchContextEditors(): void {
+    disposeWorkbenchMenuRegistry(this)
     disposeStudioAuxiliaryWorkers(this)
     this.commandAvailability.clear()
     disposeStudioParserClients(this); disposeStudioWriterClients(this); disposeStudioComputeClients(this); disposeStudioSignatureClients(this); disposeOfficeSignatureTasks(this)

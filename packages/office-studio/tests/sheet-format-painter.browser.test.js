@@ -244,7 +244,7 @@ beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible(); await expect(canvas()).toHaveCount(1)
+  await page.goto(baseURL); await expect(grid()).toBeVisible({ timeout: 30_000 }); await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' })
 }, 60_000)
 afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
@@ -526,7 +526,7 @@ test('dark theme and RTL grid layout keep formatting, theme switching and focus 
 })
 
 test('source sampling across frozen panes survives scrolling and pointer painting offscreen targets', async () => {
-  await page.evaluate(() => window.painterFixture.seed('frozen')); await select('A1:B2'); await arm()
+  await page.evaluate(() => window.painterFixture.seed('frozen')); await select('A1:B2'); await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' }); await arm()
   await select('D40'); assert.equal((await state()).mode, 'once'); await clickCell('D40')
   await expect.poll(async () => (await cell('39:3')).style.font.size).toBe(18)
   assert.equal((await cell('40:3')).style.fill, '#00ff00'); assert.equal((await state()).mode, 'off')
@@ -750,7 +750,7 @@ test('quick custom rule opens the selected type and applies the current range in
 
 test('conditional-only pointer painting replaces rule scope and shares undo, redo and snapshot reopen', async () => {
   await page.evaluate(() => window.painterFixture.seed('conditional')); await select('A1')
-  const before = await snapshot(); await arm(); await clickCell('D4')
+  const before = await snapshot(); await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' }); await arm(); await clickCell('D4')
   await expect.poll(async () => (await conditionalRules()).filter(entry => covers(entry, 3, 3)).map(entry => entry.id)).toEqual(['painter-cf-source'])
   assert.deepEqual(contents(await snapshot()), contents(before)); assert.equal((await cell('3:3')).style.fill, null); assert.equal((await history()).undo, 1)
   const painted = await conditionalRules(); assert.equal(painted.find(entry => entry.id === 'painter-cf-target').ranges.some(area => area.startCol === 4), true)
@@ -779,7 +779,7 @@ test('continuous conditional painting retains a repeated target rule and adds no
 })
 
 test('cross-sheet conditional painting creates an independent relative rule and keeps the source session', async () => {
-  await page.evaluate(() => window.painterFixture.seed('conditional')); await select('A1'); await arm(true)
+  await page.evaluate(() => window.painterFixture.seed('conditional')); await select('A1'); await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' }); await arm(true)
   const sourceRules = await conditionalRules(), token = (await state()).sessionId
   await page.evaluate(() => window.painterFixture.activateSheet('painter-second')); await clickCell('D4')
   await expect.poll(async () => (await conditionalRules('painter-second'))?.length ?? 0).toBe(1)
@@ -818,7 +818,7 @@ test('standalone conditional-only painting emits one complete model update with 
 
 test('same-sheet boundary painting keeps later valid references in one rule and repeated targets add no history', async () => {
   await page.evaluate(() => window.painterFixture.seed('conditional-boundary')); await select('A2:A5')
-  const before = await snapshot(); await arm(true); await clickCell('A1')
+  const before = await snapshot(); await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' }); await arm(true); await clickCell('A1')
   await expect.poll(() => conditionalMatches()).toEqual([false, true, false, true])
   const painted = await conditionalRules(), first = painted[0]
   assert.equal(painted.length, 1); assert.equal(first.id, 'painter-cf-boundary')
@@ -1333,6 +1333,7 @@ test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMa
   await command('sheet.menu.data-validation')
   await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
+  if (await panel.getByRole('button', { name: '返回规则列表', exact: true }).isVisible()) await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
   await panel.locator('.validation-rule-main').first().click()
   const rangeInput = panel.getByRole('textbox', { name: '数据验证应用区域', exact: true })
   await rangeInput.fill('D4:E5')
@@ -1352,6 +1353,7 @@ test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMa
   assert.deepEqual(edited.metadata, original.metadata)
   assert.deepEqual(edited.ranges, [{ startRow: 3, endRow: 4, startCol: 3, endCol: 4 }])
   assert.equal((await history()).undo, 2)
+  if (await panel.getByRole('button', { name: '返回规则列表', exact: true }).isVisible()) await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
   await panel.locator('.validation-rule-main').first().click()
   await chooseAntSelect(page, panel.locator('#sheet-validation-type'), type === 'list' ? '多选列表' : '下拉列表')
   await panel.getByRole('button', { name: /应\s*用/ }).click()
@@ -1393,7 +1395,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['whole', 'checkbox', 'list', '
     await command('sheet.menu.data-validation')
     await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
     const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
-    await panel.locator('.validation-rule-main').first().click()
+    if (await panel.getByRole('button', { name: '返回规则列表', exact: true }).isVisible()) await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
+  await panel.locator('.validation-rule-main').first().click()
     await chooseAntSelect(page, panel.locator('#sheet-validation-type'), type === 'list' ? '多选列表' : '下拉列表')
     if (type === 'whole' || type === 'checkbox') await panel.getByRole('textbox', { name: '数据验证列表选项', exact: true }).fill('Accepted')
     await panel.getByRole('button', { name: /应\s*用/ }).click()

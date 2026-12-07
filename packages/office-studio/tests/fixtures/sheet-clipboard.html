@@ -154,7 +154,10 @@ window.sheetClipboardFixture = {
     const { bytes } = await studio.executeCommand('office.command.export-model', { model: current(), options: { format: 'xlsx' } })
     const parser = studio.createParserClient()
     try { return copy((await parser.parse(new File([bytes], 'Clipboard objects.xlsx'))).model) }
-    finally { parser.dispose() }
+    catch (error) {
+      window.clipboardRoundtripFailure = { bytes: Array.from(bytes), code: error.code, diagnostics: error.diagnostics }
+      throw new Error(error.message + ': ' + JSON.stringify({ code: error.code, diagnostics: error.diagnostics }))
+    } finally { parser.dispose() }
   },
   richFormats: () => {
     const value = copy(current()), source = createCell(0, 0, 'source'), target = createCell(4, 4, 'target runs')
@@ -266,7 +269,8 @@ createApp({ render: () => h(ConfigProvider, { theme: {
   }),
 ]) }) }).mount('#app')
 const grid = document.querySelector('.spreadsheet-canvas')
-for (const kind of ['copy', 'cut', 'paste']) grid.addEventListener(kind, event => {
+for (const kind of ['copy', 'cut', 'paste']) for (const target of [grid, document]) target.addEventListener(kind, event => {
+  if (target === document && (event.target !== document.body || document.activeElement !== grid)) return
   if (event.target instanceof Element && event.target.closest('input, textarea')) return
   const content = { text: event.clipboardData?.getData('text/plain') ?? '', html: event.clipboardData?.getData('text/html') ?? '' }
   nativeEvents.push({ kind, prevented: event.defaultPrevented, ...content })

@@ -37,10 +37,30 @@ beforeEach(async () => {
   await page.waitForFunction(() => window.documentStoryFixture?.ready(), undefined, { timeout: 90_000 })
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible({ timeout: 90_000 })
 }, 120_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+afterEach(async ({ task }) => {
+  try {
+    if (task.result?.state === 'fail') console.log('DOCS_STORY_FAILURE', task.name,
+      JSON.stringify(await page.evaluate(() => {
+        const describe = element => {
+          const { x, y, width, height } = element.getBoundingClientRect()
+          return { text: element.textContent, x, y, width, height,
+            pointerEvents: getComputedStyle(element).pointerEvents,
+            visibility: getComputedStyle(element).visibility,
+            display: getComputedStyle(element).display }
+        }
+        return { tooltips: [...document.querySelectorAll('[role="tooltip"]')].map(describe),
+          indentButtons: [...document.querySelectorAll('[data-ribbon-item="doc-indent-less"] button, [data-ribbon-item="doc-indent-more"] button')].map(describe),
+          active: document.activeElement?.outerHTML.slice(0, 400) }
+      }).catch(error => ({ error: error.message }))))
+    assert.deepEqual(errors, [])
+  } finally { await page?.close() }
+})
 
 const snapshot = () => page.evaluate(() => window.documentStoryFixture.snapshot())
 const history = () => page.evaluate(() => window.documentStoryFixture.history())
+// A debounced spelling diagnostic can finish between assertions without editing
+// the document. Keep every input/format/history command in these guard checks.
+const interactionCommands = () => page.evaluate(() => window.documentStoryFixture.commands().filter(event => event.id !== 'doc.operation.check-spelling'))
 const inputState = () => page.evaluate(() => window.documentStoryFixture.inputState())
 const storyBridge = () => page.getByLabel('编辑页眉', { exact: true })
 const bodyBridge = () => page.locator('.document-input-bridge')
@@ -183,7 +203,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await input.focus()
   await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   if (kind === 'rich') await input.press('Control+A')
-  const before = await snapshot(), previousCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const before = await snapshot(), previousCommands = await interactionCommands()
   if (kind === 'flat') {
     await startComposition()
     const state = await page.evaluate(() => window.documentStoryFixture.diagnose())
@@ -232,7 +252,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   })
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands().filter(event => event.id !== 'doc.operation.set-input-selection')), previousCommands.filter(event => event.id !== 'doc.operation.set-input-selection'))
+  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands().filter(event => event.id !== 'doc.operation.set-input-selection' && event.id !== 'doc.operation.check-spelling')), previousCommands.filter(event => event.id !== 'doc.operation.set-input-selection' && event.id !== 'doc.operation.check-spelling'))
   await expect(input).toBeFocused()
   await input.evaluate((element, rich) => {
     element.value = rich ? '中文' : 'A😀\uFFFC 中文\nTail'
@@ -325,7 +345,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   }).toBe(true)
   await expect(bodyBridge()).toBeFocused()
   assert.deepEqual(await history(), { undo: 2, redo: 0, dirty: true })
-  const numbered = await snapshot(), previousHistory = await history(), previousCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const numbered = await snapshot(), previousHistory = await history(), previousCommands = await interactionCommands()
   await bodyBridge().dispatchEvent('compositionstart', { data: '' })
   for (const button of await (await homeItem('doc-numbered')).getByRole('button').all()) await expect(button).toBeDisabled()
   await page.locator('[data-testid="workbench-ribbon"]').evaluate(element => {
@@ -334,7 +354,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   })
   assert.deepEqual(await snapshot(), numbered)
   assert.deepEqual(await history(), previousHistory)
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
+  assert.deepEqual(await interactionCommands(), previousCommands)
   await expect(bodyBridge()).toBeFocused()
   await bodyBridge().dispatchEvent('compositionend', { data: '' })
   await (await homeItem('doc-numbered')).locator('.ribbon-split-arrow').click()
@@ -386,7 +406,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
     await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style[key]).toBe(value)
     await expect(bodyBridge()).toBeFocused()
   }
-  const formatted = await snapshot(), previousHistory = await history(), previousCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const formatted = await snapshot(), previousHistory = await history(), previousCommands = await interactionCommands()
   assert.deepEqual(previousHistory, { undo: 5, redo: 0, dirty: true })
   assert.deepEqual(formatted.blocks, before.blocks)
   assert.equal(formatted.sectionHeaderFooters.first.header, before.sectionHeaderFooters.first.header)
@@ -404,7 +424,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   })
   assert.deepEqual(await snapshot(), formatted)
   assert.deepEqual(await history(), previousHistory)
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
+  assert.deepEqual(await interactionCommands(), previousCommands)
   await expect(bodyBridge()).toBeFocused()
   await bodyBridge().dispatchEvent('compositionend', { data: '' })
   await expect((await homeItem('doc-indent-more')).getByRole('button')).toBeEnabled()
@@ -429,7 +449,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   if (kind === 'flat') await nativeSelection(5, 9)
   if (kind === 'rich') await initialInput.press('Control+A')
   const before = await snapshot(), selectedText = kind === 'flat' ? 'word' : 'Rich header'
-  const previousCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const previousCommands = await interactionCommands()
   await initialInput.evaluate(element => {
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) {
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true }))
@@ -442,7 +462,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   })
   assert.deepEqual(await snapshot(), before)
   assert.deepEqual(await history(), { undo: 0, redo: 0, dirty: false })
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
+  assert.deepEqual(await interactionCommands(), previousCommands)
   await initialInput.focus()
   await initialInput.evaluate(element => { window.storyNativeKeys = []; element.addEventListener('keydown', event => window.storyNativeKeys.push({ key: event.key, code: event.code, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey, composing: event.isComposing, focused: document.activeElement === element })) })
   for (const [shortcut, strike] of [['Control+Shift+X', true], ['Meta+Shift+X', false]]) {
@@ -489,14 +509,14 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[0].type).toBe('bullet')
   assert.deepEqual(await history(), { undo: 9, redo: 1, dirty: true })
   await page.evaluate(() => window.documentStoryFixture.readonly())
-  const readonly = await snapshot(), readonlyHistory = await history(), readonlyCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const readonly = await snapshot(), readonlyHistory = await history(), readonlyCommands = await interactionCommands()
   await bodyBridge().focus()
   await bodyBridge().evaluate(element => {
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true }))
   })
   assert.deepEqual(await snapshot(), readonly)
   assert.deepEqual(await history(), readonlyHistory)
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), readonlyCommands)
+  assert.deepEqual(await interactionCommands(), readonlyCommands)
   const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
   assert.deepEqual(saved.blocks, before.blocks)
   assert.equal(saved.sectionHeaderFooters.first.storyContent.header.blocks[0].type, 'bullet')
@@ -528,7 +548,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   assert.deepEqual((await snapshot()).blocks, before.blocks)
   assert.deepEqual((await snapshot()).sectionHeaderFooters.first.pageFields, before.sectionHeaderFooters.first.pageFields)
   assert.deepEqual(await history(), { undo: 5, redo: 0, dirty: true })
-  const formatted = await snapshot(), previousCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const formatted = await snapshot(), previousCommands = await interactionCommands()
   await input.evaluate(element => {
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '<', code: 'Comma', ctrlKey: true, shiftKey: true }))
     element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '.', code: 'Period', ctrlKey: true, altKey: true }))
@@ -536,7 +556,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await page.getByRole('tab', { name: /^开\s*始$/ }).focus()
   await input.evaluate(element => element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '.', code: 'Period', ctrlKey: true })))
   assert.deepEqual(await snapshot(), formatted)
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), previousCommands)
+  assert.deepEqual(await interactionCommands(), previousCommands)
   assert.deepEqual(await history(), { undo: 5, redo: 0, dirty: true })
   await input.focus()
   await input.press('Control+z')
@@ -555,12 +575,12 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   assert.deepEqual(await history(), { undo: 6, redo: 0, dirty: true })
   await page.evaluate(() => window.documentStoryFixture.readonly())
   await expect((await homeItem('doc-subscript')).getByRole('button')).toBeDisabled()
-  const readonly = await snapshot(), readonlyHistory = await history(), readonlyCommands = await page.evaluate(() => window.documentStoryFixture.commands())
+  const readonly = await snapshot(), readonlyHistory = await history(), readonlyCommands = await interactionCommands()
   await input.focus()
   await input.press('Control+Period')
   assert.deepEqual(await snapshot(), readonly)
   assert.deepEqual(await history(), readonlyHistory)
-  assert.deepEqual(await page.evaluate(() => window.documentStoryFixture.commands()), readonlyCommands)
+  assert.deepEqual(await interactionCommands(), readonlyCommands)
   const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
   assert.deepEqual(saved.blocks, before.blocks)
   assert.equal(saved.sectionHeaderFooters.first.storyContent.header.runs.some(run => run.text === '!' && run.verticalAlign === 'subscript'), true)
@@ -1144,7 +1164,11 @@ test.each(['classic', 'grid'])('ONLYOFFICE case menu preserves rich selection, o
   await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('pre STRASSE post')
   assert.deepEqual(await history(), { undo: 1, redo: 0, dirty: true })
   const after = await snapshot()
-  assert.deepEqual(after.blocks[0].runs.map(run => [run.text, run.bold, run.italic, run.underline]), [['pre ', false, true, false], ['STRASSE', true, false, false], [' post', false, false, true]])
+  // Case conversion preserves per-code-point source spans (ß expands to SS).
+  // Assert the style of every displayed character independently of run splitting.
+  assert.deepEqual(after.blocks[0].runs.flatMap(run => [...run.text].map(char => [char, run.bold, run.italic, run.underline])),
+    [['pre ', false, true, false], ['STRASSE', true, false, false], [' post', false, false, true]]
+      .flatMap(([text, ...style]) => [...text].map(char => [char, ...style])))
   await expect(bodyBridge()).toBeFocused()
   await bodyBridge().press('Control+z'); await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('pre straße post')
   await bodyBridge().press('Control+y'); await expect.poll(() => page.evaluate(() => window.documentStoryFixture.bodyText())).toBe('pre STRASSE post')
@@ -1359,10 +1383,16 @@ test('paragraph settings automatic/contextual controls use the story command, un
   await panel.getByRole('checkbox', { name: '自动段前间距', exact: true }).check()
   await expect(panel.getByRole('spinbutton', { name: '段前 (px)', exact: true })).toBeDisabled()
   await panel.getByRole('checkbox', { name: '不在相同样式的段落间添加间距', exact: true }).check()
-  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.paragraphs.every(paragraph => paragraph.style.contextualSpacing && paragraph.style.beforeAutoSpacing)).toBe(true)
+  await expect.poll(async () => {
+    const first = (await snapshot()).sectionHeaderFooters.first.storyContent.header.paragraphs[0].style
+    return first.contextualSpacing && first.beforeAutoSpacing
+  }).toBe(true)
   const after = await snapshot()
   assert.deepEqual(after.blocks, before.blocks)
   assert.equal(after.sectionHeaderFooters.first.footer, before.sectionHeaderFooters.first.footer)
+  // The selection ends before the newline, so the following paragraph is untouched.
+  assert.deepEqual(after.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(1),
+    before.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(1))
   await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
   await expect(bodyBridge()).toBeFocused()
   await page.keyboard.press('Control+z')
