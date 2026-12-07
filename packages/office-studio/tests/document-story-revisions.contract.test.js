@@ -195,8 +195,26 @@ for (const noteKind of ['footnote', 'endnote']) test(`a whole inserted paragraph
     { id: 'whole-added', kind: 'insertion', blockId: 'added', author: 'Rae' },
   ] })
   const reopened = documentFromPublicInput(documentToPublicSnapshot(model), createBlankDocument())
+  const beforeDecision = cloneModel(reopened[noteKind + 's'].kept.content)
+  assert.equal(runText(beforeDecision.runs), runText(original.content.runs))
+  assert.deepEqual(beforeDecision.blocks.map(block => block.id), original.content.blocks.map(block => block.id))
   resolveDocumentRevisions(reopened, 'reject', { id: 'whole-added' }, permission)
   assert.deepEqual(reopened.blocks.map(block => block.id), ['body', 'end'])
   assert.equal(documentNoteReferenceRecords(reopened).find(entry => entry.note.id === 'kept').offset, 2)
-  assert.deepEqual(reopened[noteKind + 's'].kept.content, original.content)
+  assert.deepEqual(reopened[noteKind + 's'].kept.content, beforeDecision)
+})
+
+
+for (const kind of ['unknown', 'missing-note', 'unowned-range']) test(`paragraph decisions still reject ${kind} retained ranges atomically`, () => {
+  const model = createBlankDocument(); model.id = permission.documentId
+  model.blocks = [{ ...createParagraph('Added'), id: 'added' }, { ...createParagraph('End'), id: 'end' }]
+  setDocumentRevisionState(model, { version: 1, tracking: false, changes: [], unresolved: [], paragraphs: [
+    { id: 'whole-added', kind: 'insertion', blockId: 'added', author: 'Rae' },
+  ] })
+  if (kind === 'unowned-range') insertDocumentNote(model, selected('end', 1), 'footnote', { noteId: 'kept', text: 'Kept' })
+  model.metadata.univerBodySource = { body: { customRanges: [{ rangeId: 'unowned', rangeType: kind === 'unknown' ? 99 : 8,
+    startIndex: 0, endIndex: 0, properties: { noteId: kind === 'missing-note' ? 'missing' : 'kept' } }] } }
+  const before = cloneModel(model)
+  assert.throws(() => resolveDocumentRevisions(model, 'reject', { id: 'whole-added' }, permission))
+  assert.deepEqual(model, before)
 })

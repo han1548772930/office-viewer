@@ -112,7 +112,12 @@ export function replaceSelectionText(model: DocumentModel, selection: DocumentSe
       controlEdit.sourceBodyMarkerCounts?.end, start.offset === end.offset)
     if (startCount > endCount) throw new RangeError('修订正文标记端点顺序相反。')
     sourceBodyMarkerCounts = { start: startCount, end: endCount }
-  } else if (controlEdit.sourceBodyMarkerCounts) throw new RangeError('显式正文标记边界缺少同段落标记集合。')
+  } else if (controlEdit.sourceBodyMarkerCounts && (!sameTarget(start, end)
+    || controlEdit.sourceBodyMarkerCounts.start !== 0 || controlEdit.sourceBodyMarkerCounts.end !== 0)) {
+    throw new RangeError('显式正文标记边界缺少同段落标记集合。')
+  }
+  // Structural revision journals retain a zero rank for paragraphs with no
+  // body markers. That boundary is valid without a marker collection.
   // Replacing an object is an ownership edit even when its replacement text
   // happens to equal the old visible caption or object character.
   if (!sameTarget(start, end) || start.offset !== end.offset) for (const target of targetsForSelection(model, selection, true)) {

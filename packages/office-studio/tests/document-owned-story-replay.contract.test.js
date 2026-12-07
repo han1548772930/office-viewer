@@ -35,9 +35,9 @@ function model(blocks = []) {
   value.page = { width: 120, height: 140, marginLeft: 20, marginRight: 20, marginTop: 20, marginBottom: 20 }
   return value
 }
-function setup(blocks = [], { known = false, widths = [80, 200], note = false } = {}) {
-  const value = model(blocks)
-  if (note) setDocumentNoteSettings(value, 'endnote', {
+function setup(blocks = [], { known = false, widths = [80, 200], note = false, sourceModel } = {}) {
+  const value = sourceModel ? structuredClone(sourceModel) : model(blocks)
+  if (note && !sourceModel) setDocumentNoteSettings(value, 'endnote', {
     separator: story([paragraph('separator', 'S', { widowControl: false })]),
     continuationNotice: story([paragraph('notice', 'N', { widowControl: false })]),
     continuationSeparator: story([paragraph('continuation', 'C', { widowControl: false })]),
@@ -194,7 +194,8 @@ test('a later sibling can use real free rows while the full-width notice is repl
 
 test('joint sibling capacity replay matches pure providers and preserves nested sources without duplicate notices', () => {
   const source = columns([paragraph('early', 'A😀B'.repeat(20))], [paragraph('later', 'S'.repeat(120))]),
-    unknown = setup([source], { note: true, widths: [160, 400] }), known = setup([source], { note: true, known: true, widths: [160, 400] }), before = structuredClone(source)
+    unknown = setup([source], { note: true, widths: [160, 400] }), known = setup([source], { note: true, known: true, widths: [160, 400], sourceModel: unknown.value }), before = structuredClone(source)
+  // Compare two layouts of the same authored decoration identities.
   append(unknown); append(known); assert.deepEqual(geometry(unknown), geometry(known)); assert.deepEqual(source, before)
   const identities = unknown.decorations.noteDecorations.map(item => `${item.kind}:${item.page}:${item.y}`)
   assert.equal(new Set(identities).size, identities.length)
@@ -203,7 +204,11 @@ test('joint sibling capacity replay matches pure providers and preserves nested 
 test('nested independent columns preserve shared notice capacity and parent location ownership', () => {
   const inner = columns([paragraph('deep', 'D'.repeat(56))], [paragraph('deep-right', 'R'.repeat(80))]); inner.id = 'inner'
   const source = columns([inner], [paragraph('outer-right', 'O'.repeat(80))]), state = setup([source], { note: true, widths: [320, 800] })
-  append(state)
+  let measurements = 0
+  appendDocumentBlocks(state.value.blocks, state.flow, state.result, { measure(text) {
+    if (++measurements > 100000) throw new Error('Nested column layout exceeded the finite fixture measurement budget')
+    return measurer.measure(text)
+  } }, { balanceColumns: false })
   assert.equal(text(state, 'deep'), 'D'.repeat(56)); assert.equal(text(state, 'deep-right'), 'R'.repeat(80))
   assert.equal(text(state, 'outer-right'), 'O'.repeat(80))
   for (const line of state.result.lines) assert.ok(state.flow.pages.find(page => page.index === line.page).sections

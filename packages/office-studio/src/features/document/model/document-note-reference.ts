@@ -41,3 +41,11 @@ export function documentNoteReferenceRunMatches(run: Pick<DocumentRun, 'id' | 'm
   // reference run disambiguates it; a typed marker can repair a migrated ID.
   return identity || explicit && (kind === undefined || explicitKind !== undefined || !note.referenceRunId)
 }
+
+/** Upgrade a resolved legacy run ID before boundary ranks inspect its marker.
+ * Existing explicit identities remain authoritative and are never overwritten. */
+export function materializeDocumentNoteReferenceMarker(run: DocumentRun, note: DocumentNote, kind: DocumentNoteReferenceKind): boolean {
+  if (documentRunHasNoteReference(run) || !documentNoteReferenceRunMatches(run, note, kind)) return false
+  run.metadata = { ...run.metadata, noteReference: { kind, noteId: note.id } }
+  return true
+}

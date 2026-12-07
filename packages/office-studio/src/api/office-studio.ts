@@ -3290,7 +3290,14 @@ export class OfficeStudio {
       this.publishSheetSelection(id, next.activeSheetId)
       return true
     }
+    const windowSheetId = next.activeSheetId
+    const windowNavigation = this.authority !== this && this.workbookWindowSelection && id === this.activeWorkbookId
+    // A window projection must not publish its active tab into the owner's model.
+    if (windowNavigation) next.activeSheetId = this.authority.getWorkbookModel(id)!.activeSheetId
     this.replaceWorkbookModel(id, next)
+    if (windowNavigation && windowSheetId !== current.activeSheetId && this.workbookWindowSelection?.(id, windowSheetId)) {
+      this.publishSheetSelection(id, windowSheetId)
+    }
     return true
   }
 

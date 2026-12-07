@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-let server, OfficeStudio, FDocument, domain, model, structures, sections, fields
+import { afterEach, test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio'
+import { FDocument } from '../src/api/facade'
+import * as domain from '../src/domain/model'
+import * as model from '../src/features/document/model/document-model'
+import * as structures from '../src/features/document/model/document-structural-blocks'
+import * as sections from '../src/features/document/services/section-header-footer'
+import * as fields from '../src/features/document/model/document-text-fields'
 const studios = new Set(), copy = value => structuredClone(value)
-beforeAll(async () => {
-  server = await createServer({ configFile: process.cwd() + '/vite.config.ts', root: process.cwd(), cacheDir: 'node_modules/.vite/document-public-text',
-    optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, model, structures, sections, fields] = await Promise.all(['domain/model', 'features/document/model/document-model',
-    'features/document/model/document-structural-blocks', 'features/document/services/section-header-footer', 'features/document/model/document-text-fields']
-    .map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const paragraph = (id, text = id) => ({ ...model.createParagraph(text), id })
 const selection = (id, offset = 0) => ({ anchor: { blockId: id, offset }, focus: { blockId: id, offset } })
 function open(input = { ...domain.createBlankDocument(), id: 'public-text', blocks: [paragraph('a', 'Alpha'), paragraph('tail', 'Tail')] }) {
@@ -170,7 +165,8 @@ test('normal header note replacement removes the complete note scope while retai
   assert.equal(document.replaceRange(range.startOffset, range.endOffset, 'X', segmentId), true)
   assert.equal(handle.getText(), 'HXT'); assert.equal(document.getModel().footnotes.note, undefined)
   assert.equal(document.getModel().comments.note, undefined); assert.equal(document.undo(), true)
-  assert.equal(handle.getText(), 'H*T'); assert.ok(document.getModel().footnotes.note)
+  assert.equal(handle.getText(), 'H\ufffcT'); assert.equal(document.getModel().footnotes.note.customMark, '*')
+  assert.equal(model.runText(document.getModel().sectionHeaderFooters.first.storyContent.header.blocks[0].runs), 'H*T')
 })
 
 test('zero-display reference deletion inside a note retains its parent scope and remaps adjacent fields by reference identity', () => {
@@ -186,22 +182,20 @@ test('zero-display reference deletion inside a note retains its parent scope and
   assert.equal(document.undo(), true); assert.ok(document.getModel().endnotes.nested)
 })
 
-test('public note removal rejects body, nested, wrapper and field locks before publishing model, input or history', () => {
-  for (const kind of ['note-body', 'nested-body', 'reference-control', 'note-field']) {
+for (const kind of ['note-body', 'nested-body', 'reference-control', 'note-field']) test(`public note removal rejects ${kind} locks before publishing model, input or history`, () => {
     const input = noteFixture('', true)
     if (kind === 'note-body') input.footnotes.note.content.locks = [{ id: 'lock', startOffset: 0, endOffset: 1, lock: 'sdtContentLocked' }]
     if (kind === 'nested-body') input.endnotes.nested.content.locks = [{ id: 'lock', startOffset: 0, endOffset: 1, lock: 'sdtContentLocked' }]
     if (kind === 'reference-control') input.contentControls.push({ id: 'reference-lock', type: 'richText', blockId: 'header', startOffset: 1, endOffset: 1,
-      startNoteReferenceCount: 0, endNoteReferenceCount: 1, lock: 'contentLocked', metadata: {} })
+      startNoteReferenceCount: 0, endNoteReferenceCount: 1, lock: 'sdtContentLocked', metadata: {} })
     if (kind === 'note-field') fields.setDocumentTextFields(input.endnotes.nested.content.blocks[0], [
       { id: 'locked-note-content', field: 'REF', startOffset: 0, endOffset: 6, locked: true },
     ])
     const { studio, document } = open(input), range = noteRange(document, 'first:header')
     document.setInputSelection(selection('a', 2)); const before = copy(document.getModel()), inputBefore = copy(document.getInputState())
-    assert.throws(() => document.deleteRange(range), /locked|锁定/)
+    assert.throws(() => document.deleteRange(range), /locked|锁定/, kind)
     assert.deepEqual(document.getModel(), before); assert.deepEqual(document.getInputState(), inputBefore)
     assert.equal(studio.editor.history.units[document.id].undo.length, 0)
-  }
 })
 
 test('a note entity edit denial rejects a header reference deletion through the same full-document permission gate', () => {
@@ -210,4 +204,18 @@ test('a note entity edit denial rejects a header reference deletion through the 
   const { studio, document } = open(input), before = copy(document.getModel()), range = noteRange(document, 'first:header')
   assert.throws(() => document.deleteRange(range), /permission|权限/i)
   assert.deepEqual(document.getModel(), before); assert.equal(studio.editor.history.units[document.id].undo.length, 0)
+})
+
+
+test('a content-only lock permits removing its entire note wrapper and undo restores the note and control', () => {
+  // ONLYOFFICE sdkjs 9d213886, InlineLevel.js CanBeDeleted allows ContentLocked.
+  const input = noteFixture('')
+  input.contentControls.push({ id: 'reference-lock', type: 'richText', blockId: 'header', startOffset: 1, endOffset: 1,
+    startNoteReferenceCount: 0, endNoteReferenceCount: 1, lock: 'contentLocked', metadata: {} })
+  const { studio, document } = open(input), before = copy(document.getModel())
+  assert.equal(document.deleteRange(noteRange(document, 'first:header')), true)
+  assert.equal(document.getModel().footnotes.note, undefined)
+  assert.equal(document.getModel().contentControls.some(control => control.id === 'reference-lock'), false)
+  assert.equal(studio.editor.history.units[document.id].undo.length, 1)
+  assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before)
 })

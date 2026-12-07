@@ -46,6 +46,7 @@ function host(studio, source = workbook()) {
     studio: () => studio, workbook: () => view, sheetId: () => sheetId, ranges: () => [range(1)],
     userId: () => 'local-user', region: () => 'en-US', active: () => active, finishEdit: () => true,
     prepareView: next => next,
+    publishAuthorizedAxisView: next => context.applyView(next),
     applyView: next => { view = next; sheetId = next.activeSheetId; calls.applied++; calls.projection = studio?.getSelectionState() },
     selection: () => { calls.selections++ },
     changed: options => { calls.changed++; calls.options = options },

@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test, vi } from 'vitest'
-import { createServer } from 'vite'
+import { test, vi } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeComputeClient as Client } from '../src/compute/client.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { sheetRemoveDuplicatesScope, sheetDuplicateDisplayText, planSheetRemoveDuplicates, applySheetRemoveDuplicates } from '../src/features/sheet-workbench/sheet-remove-duplicates.ts'
-import { sheetRemoveDuplicatesCommandInput } from '../src/api/sheet-remove-duplicates-commands.ts'
+import { sheetRemoveDuplicatesCommandInput, SHEET_REMOVE_DUPLICATES_COMMAND } from '../src/api/sheet-remove-duplicates-commands.ts'
 
-// Unrun model/Facade drafts; transport fixtures return explicit expected row selections.
-let vite, sdk, Client
-beforeAll(async () => {
-  vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  sdk = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
-  ;({ OfficeComputeClient: Client } = await vite.ssrLoadModule('/packages/office-studio/src/compute/client.ts'))
-}, 60_000)
-afterAll(async () => { await vite?.close() })
+// Model and Facade contracts isolate transport with explicit retained row selections.
+const sdk = { OfficeStudio, FOffice, SHEET_REMOVE_DUPLICATES_COMMAND }
 const range = { startRow: 0, endRow: 3, startCol: 0, endCol: 1 }
 function model() {
   const book = createBlankWorkbook(); book.calculationMode = 'manual'
@@ -31,7 +28,7 @@ function resultClient(indices, beforeReturn = () => {}) {
 }
 test('display text honors format/date system, raw strings, case and literal object-key names', async () => {
   const book = model(), sheet = book.sheets[0]
-  sheet.cells['1:0'].value = .125; sheet.cells['1:0'].style.numberFormat = '0%'
+  sheet.cells['1:0'].value = .125; setSheetCellStyleProperties(sheet.cells['1:0'], { numberFormat: '0%' })
   sheet.cells['2:0'].value = '13%'; sheet.cells['3:0'].value = '__proto__'
   assert.equal(sheetDuplicateDisplayText(book, sheet, 1, 0, 'en-US'), '13%')
   const scope = sheetRemoveDuplicatesScope(book, sheet, range, { hasHeader: true, columns: [0] })
@@ -126,7 +123,7 @@ test('Facade enters one history record, undo/redo and public snapshot reopen pre
   t.onTestFinished(() => { studio.dispose(); client.dispose() })
   const result = await workbook.getActiveSheet().getRange('A1:B4').removeDuplicates({ hasHeader: true, columns: [0] })
   assert.equal(result.removedCount, 1); assert.equal(result.remainingCount, 2)
-  assert.equal(studio.editor.history.units[book.id].undo.length, 1)
+  assert.equal(studio.editor.history.units[workbook.getId()].undo.length, 1)
   assert.equal(workbook.getActiveSheet().getRange('A3').getValue(), 'b')
   workbook.undo(); assert.equal(workbook.getActiveSheet().getRange('A3').getValue(), 'a')
   workbook.redo(); assert.equal(workbook.getActiveSheet().getRange('A3').getValue(), 'b')
@@ -141,6 +138,6 @@ test('BeforeCommandExecute cancellation and callback replacement leave no partia
   const cancel = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === sdk.SHEET_REMOVE_DUPLICATES_COMMAND) event.cancel = true })
   t.onTestFinished(() => { cancel.dispose(); studio.dispose(); client.dispose() })
   const result = await workbook.getActiveSheet().getRange('A1:B4').removeDuplicates({ hasHeader: true, columns: [0] })
-  assert.equal(result, false); assert.equal(studio.editor.history.units[book.id].undo.length, 0)
+  assert.equal(result, false); assert.equal(studio.editor.history.units[workbook.getId()]?.undo.length ?? 0, 0)
   assert.equal(workbook.getActiveSheet().getRange('A3').getValue(), 'a')
 })

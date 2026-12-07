@@ -6,6 +6,7 @@ import { documentBlockHostId, documentEditingBlockHost, documentStoredBlockHosts
 import { blockAtPoint, runText, textTargets } from './document-model'
 import type { DocumentTrackedRevision } from './document-revisions'
 import { isDocumentTextBoundary } from './document-story'
+import { documentNoteReferenceRunMatches } from './document-note-reference'
 
 interface ParagraphRevisionAuthor { id: string; author: string; authorId?: string; sourceAuthorId?: string; date?: string }
 export type DocumentParagraphRevision = ParagraphRevisionAuthor & (
@@ -64,12 +65,22 @@ const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0
  * Range and drawing relationships still need an explicit structural rebase. */
 export function documentSupportsParagraphRevisions(model: DocumentModel): boolean {
   const retained = record(record(model.metadata?.univerBodySource).body)
+  // Public note atoms are already owned by their live runs and regenerated
+  // on save. Only unmodelled ranges require the structural rebase guard.
+  const unknownRanges = Array.isArray(retained.customRanges) && retained.customRanges.some(value => {
+    const range = record(value), id = record(range.properties).noteId
+    const kind = range.rangeType === 8 ? 'footnote' : range.rangeType === 9 ? 'endnote' : undefined
+    const note = kind && typeof id === 'string' ? model[kind === 'footnote' ? 'footnotes' : 'endnotes']?.[id] : undefined
+    return !note || typeof range.rangeId !== 'string' || !textTargets(model).some(target =>
+      blockAtPoint(model, target)?.runs.some(run => record(run.metadata?.univerBodyNoteRangeSource).rangeId === range.rangeId
+        && documentNoteReferenceRunMatches(run, note, kind)))
+  })
   return !(model.contentControls?.length || model.customXmlParts?.length || model.shapes?.length || model.charts?.length || model.watermark
     || Object.keys(model.comments ?? {}).length || documentBookmarkMetadata(model.metadata).length
     || nonempty(record(model.metadata?.nativeBookmarkSource).unmapped) || nonempty(record(model.metadata?.nativeStoryOwnerSource).unmapped)
     || nonempty(record(model.metadata?.nativeContentControlSource).unmapped) || nonempty(model.metadata?.nativeDocumentDrawings)
     || model.metadata?.documentMailMergeConnection || nonempty(model.metadata?.documentTextFields)
-    || [retained.customRanges, retained.customDecorations, retained.docxRawBlocks].some(nonempty))
+    || unknownRanges || [retained.customDecorations, retained.docxRawBlocks].some(nonempty))
 }
 
 export function paragraphRevisionBlockId(change: DocumentParagraphRevision): string {

@@ -5,7 +5,8 @@ import { captureSheetClipboard } from '../src/features/sheet-workbench/sheet-cli
 import { parseSheetClipboardText } from '../src/features/sheet-workbench/sheet-clipboard-content.ts'
 import { sheetClipboardCapabilities, sheetClipboardCommandCapability } from '../src/features/sheet-workbench/sheet-clipboard-capabilities.ts'
 
-// Draft only. These assertions describe intended contracts and have not been executed.
+// Paste Link requires a host-verified live source; detached ordinary copies remain valid.
+// ONLYOFFICE sdkjs 9d213886: cell/view/WorksheetView.js, isAllowPasteLink.
 const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, startCol: col, endRow, endCol })
 const copy = value => JSON.parse(JSON.stringify(value))
 function workbook() {
@@ -34,7 +35,8 @@ test('entry availability distinguishes absent content, an unknown callable reade
   assert.equal(absent.copy.disabled, false); assert.ok(Object.values(absent.paste).every(entry => entry.disabled))
   assert.equal(absent.source.kind, 'none'); assert.equal(absent.source.systemClipboardAvailable, false)
   const reader = sheetClipboardCapabilities(input(book, undefined, { systemClipboardAvailable: true }))
-  assert.ok(Object.values(reader.paste).every(entry => !entry.disabled)); assert.equal(reader.source.kind, 'none')
+  assert.ok(Object.entries(reader.paste).filter(([mode]) => mode !== 'link').every(([, entry]) => !entry.disabled))
+  assert.equal(reader.paste.link.disabled, true); assert.equal(reader.source.kind, 'none')
   const missing = sheetClipboardCapabilities(input(book, undefined, { sheetId: 'removed', systemClipboardAvailable: true }))
   assert.equal(missing.copy.hidden, true); assert.equal(missing.ribbonPaste.hidden, true)
   const editing = sheetClipboardCapabilities(input(book, clipboard(book), { editing: true }))
@@ -48,7 +50,9 @@ test('blank internal ranges retain clear-value and default-format paste contract
   assert.equal(result.source.hasValue, false); assert.equal(result.source.hasFormula, false)
   assert.equal(result.source.sourcePresent, false); assert.equal(result.source.hasFormat, true)
   assert.equal(result.source.hasColumnWidths, true)
-  assert.ok(Object.values(result.paste).every(entry => !entry.disabled))
+  assert.deepEqual(Object.entries(result.paste).filter(([, entry]) => entry.disabled).map(([mode]) => mode), ['comments', 'link'])
+  assert.match(result.paste.comments.reason, /没有单元格批注或评论/)
+  assert.match(result.paste.link.reason, /普通复制要链接的单元格/)
 })
 
 test('text content cannot supply formats or widths while formula-only internal defaults use value permissions', () => {
@@ -147,7 +151,9 @@ test('cut snapshots require a live editable same-workbook source for every mode 
   assert.equal(reader.source.sameWorkbook, false); assert.equal(reader.paste.values.disabled, false)
   book.sheets.shift()
   const closed = sheetClipboardCapabilities({ ...input(book, copied), sheetId: book.sheets[0].id })
-  assert.ok(Object.values(closed.paste).every(entry => !entry.disabled))
+  assert.deepEqual(Object.entries(closed.paste).filter(([, entry]) => entry.disabled).map(([mode]) => mode), ['comments', 'link'])
+  assert.match(closed.paste.comments.reason, /没有单元格批注或评论/)
+  assert.match(closed.paste.link.reason, /普通复制要链接的单元格/)
 })
 
 test('merge expansion protects the complete target and shape text disables cell commands without inventing a multi-selection rule', () => {
@@ -201,4 +207,14 @@ test('fixed command aliases share capability objects and capability evaluation l
   assert.equal(sheetClipboardCommandCapability(result, 'sheet.command.optional-paste', 'formats'), result.paste.formats)
   assert.equal(sheetClipboardCommandCapability(result, 'sheet.command.unrelated'), undefined)
   assert.deepEqual(copy({ book, snapshot }), before)
+})
+
+test('link paste requires an explicitly verified source and rejects formulas-only or detached clipboard data', () => {
+  const book = workbook(), snapshot = clipboard(book, range(0, 0))
+  assert.equal(sheetClipboardCapabilities(input(book, snapshot)).paste.link.disabled, true)
+  assert.equal(sheetClipboardCapabilities(input(book, snapshot, { linkSourceAllowed: true })).paste.link.disabled, false)
+  for (const invalid of [{ ...snapshot, formulaOnly: true }, { ...snapshot, portable: true },
+    { ...snapshot, copyType: 'cut' }, { ...snapshot, source: undefined }]) {
+    assert.equal(sheetClipboardCapabilities(input(book, invalid, { linkSourceAllowed: true })).paste.link.disabled, true)
+  }
 })

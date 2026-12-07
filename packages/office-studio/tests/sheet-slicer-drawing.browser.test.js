@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/sheet-drawing-workbench.html"] }, configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     cacheDir: 'node_modules/.vite-drawing/sheet-slicer-drawing',
     server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()

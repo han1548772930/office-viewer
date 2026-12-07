@@ -322,5 +322,85 @@
       "sheet.operation.open-solver",
       "SSE.Views.DataTab.capSolver"
     ]
+  ],
+  "catalogKeys": {
+    "tabs.collaboration": [
+      "spreadsheeteditor",
+      "SSE.Views.Toolbar.textTabCollaboration"
+    ],
+    "groups.workbook-revisions": [
+      "spreadsheeteditor",
+      "Common.Views.ReviewChanges.txtHistory"
+    ],
+    "groups.doc-review": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtTurnon"
+    ],
+    "groups.doc-proofing": [
+      "documenteditor",
+      "DE.Views.FileMenuPanels.Settings.txtProofing"
+    ],
+    "groups.doc-mail-merge": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtMailMerge"
+    ]
+  },
+  "independentCatalogKeys": [
+    "groups.cell-notes",
+    "groups.window",
+    "groups.doc-compare",
+    "groups.doc-signatures",
+    "items.sheet.operation.open-cell-note",
+    "items.sheet.menu.cell-protection"
+  ],
+  "independentCatalogOverrides": [
+    [
+      "ca-ES",
+      "groups.doc-mail-merge"
+    ],
+    [
+      "sk-SK",
+      "groups.doc-mail-merge"
+    ],
+    [
+      "vi-VN",
+      "tabs.collaboration"
+    ],
+    [
+      "vi-VN",
+      "groups.workbook-revisions"
+    ],
+    [
+      "vi-VN",
+      "groups.doc-review"
+    ],
+    [
+      "vi-VN",
+      "groups.doc-proofing"
+    ],
+    [
+      "vi-VN",
+      "groups.doc-mail-merge"
+    ],
+    [
+      "fa-IR",
+      "tabs.collaboration"
+    ],
+    [
+      "fa-IR",
+      "groups.workbook-revisions"
+    ],
+    [
+      "fa-IR",
+      "groups.doc-review"
+    ],
+    [
+      "fa-IR",
+      "groups.doc-proofing"
+    ],
+    [
+      "fa-IR",
+      "groups.doc-mail-merge"
+    ]
   ]
 }

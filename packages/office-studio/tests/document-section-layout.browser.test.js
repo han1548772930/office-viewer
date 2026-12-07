@@ -524,7 +524,7 @@ test('Canvas input in the second column retains logical positions through edit, 
   await expect(bridge).toBeFocused(); await expect(bridge).toHaveClass(/ant-input/)
   try { await expect.poll(async () => (await inputState())?.location.selection.focus.offset).toBe(point.offset) }
   catch (error) {
-    await page.screenshot({ path: 'test-results/docs-section-hit-current.png' })
+
     throw new Error(error.message + '\n' + JSON.stringify({ point, state: await page.evaluate(async () => window.documentSectionFixture.diagnose()),
       hit: await page.evaluate(point => document.elementFromPoint(point.x, point.y)?.outerHTML.slice(0, 500), point) }))
   }

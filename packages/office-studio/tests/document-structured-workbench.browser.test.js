@@ -695,7 +695,7 @@ test('the character picker remains reachable from Ribbon More and keeps its actu
   await page.locator('.ribbon-more-button:visible').click()
   const trigger = page.locator('.ribbon-overflow-panel:visible [data-ribbon-item="doc-emoji"]').getByRole('button')
   try { await expect(trigger).toBeVisible() }
-  catch (error) { await page.screenshot({ path: 'test-results/docs-narrow-character-current.png' }); throw new Error(error.message + '\n' + JSON.stringify(await page.locator('.ribbon-overflow-panel:visible').allTextContents())) }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.locator('.ribbon-overflow-panel:visible').allTextContents())) }
   await trigger.click()
   const picker = page.locator('.document-character-picker:visible[data-character-mode="emoji"]')
   await expect(picker).toBeVisible()
@@ -1013,7 +1013,7 @@ test('floating language and paragraph insertion menus publish actual commands an
   await page.evaluate(() => window.documentStructuredFixture.select('tail'))
   const count = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks.filter(block => block.type === 'quote').length), earlier = await history()
   await page.locator('[data-document-paragraph-insert]').getByRole('button', { name: '段落操作', exact: true }).click()
-  await page.screenshot({ path: 'test-results/docs-structured-paragraph-menu-current.png' })
+
   await page.locator('.ant-dropdown:visible').getByText('在段落下方插入', { exact: true }).hover()
   await page.getByRole('menuitem', { name: '引用块', exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks.filter(block => block.type === 'quote').length)).toBe(count + 1)
@@ -1195,7 +1195,7 @@ test('paragraph T converts Code without a nested wrapper and mobile empty-paragr
   await page.evaluate(() => window.documentStructuredFixture.select('code-p'))
   const before = await block(), previous = await history()
   await page.locator('[data-document-paragraph-insert]').getByRole('button', { name: '段落操作', exact: true }).click()
-  await page.screenshot({ path: 'test-results/docs-structured-code-paragraph-menu-current.png' })
+
   await page.locator('.ant-dropdown:visible').getByText('转换段落', { exact: true }).hover()
   await page.getByRole('menuitem', { name: '引用块', exact: true }).click()
   await expect.poll(async () => (await block()).type).toBe('quote')

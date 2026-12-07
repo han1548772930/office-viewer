@@ -10,7 +10,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-object-actions.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/chart-object-actions.html"] }, cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-object-actions.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -65,7 +65,7 @@ test('single click selects and the fixed edit command opens the real Drawer; an 
   await openMenu('native-object', true)
   assert.equal((await state()).history.undo, before.history.undo, 'Selecting a chart must not create a content mutation or invalidate the menu snapshot')
   const labels = await menu().getByRole('menuitem').allTextContents()
-  assert.deepEqual(labels.map(text => text.replace(/F2|Ctrl\+C|Delete/g, '').trim()), ['编辑图表', '复制图表', '导出图片', '删除图表'])
+  assert.deepEqual(labels.map(text => text.replace(/F2|Ctrl\+C|Delete/g, '').trim()), ['编辑图表', '复制图表', '移动图表', '导出图片', '删除图表'])
   await page.keyboard.press('Escape'); await expect(hitbox()).toBeFocused()
   await hitbox().press('F2'); await expect(drawer()).toBeVisible()
   const title = drawer().getByRole('textbox', { name: '图表标题', exact: true })
@@ -131,7 +131,8 @@ test('read-only and primary states apply to Ant menu items; popup theme and Esca
   await page.keyboard.press('Escape'); await expect(hitbox()).toBeFocused(); assert.deepEqual((await state()).charts, before.charts)
   await page.evaluate(() => window.chartObjectFixture.mount({ primary: true })); await openMenu()
   await expect(menu().getByRole('menuitem', { name: /删除图表/ })).toHaveCount(0)
-  assert.equal(await menu().getByRole('menuitem').count(), 3)
+  assert.equal(await menu().getByRole('menuitem').count(), 4)
+  await expect(menu().getByRole('menuitem', { name: /移动图表/ })).toBeVisible()
 })
 
 test('late clipboard/image callbacks and replaced host sessions cannot publish, download or steal the new focus', async () => {

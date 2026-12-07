@@ -121,7 +121,11 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
       if (bound.has(key)) return bound.get(key)
       const value: unknown = Reflect.get(target, key, receiver)
       if (typeof value !== 'function') return value
-      const invoke = value.bind(typeof key === 'string' && authorityMethods.has(key) ? target : receiver)
+      // Workbook windows route navigation through their own selection projection.
+      // Content publication below still binds to the shared authority.
+      const authoritative = typeof key === 'string' && authorityMethods.has(key)
+        && !(key === 'applyWorkbookOperation' && workbookWindow)
+      const invoke = value.bind(authoritative ? target : receiver)
       const method = typeof key === 'string' && scopedWrites.has(key) ? (...args: unknown[]) => { assertWrite(); return invoke(...args) }
         : key === 'executeCommandSync' || key === 'executeCommand' ? (id: string, ...args: unknown[]) => {
           if (readOnly() && !commands.owns(id)) assertWrite()

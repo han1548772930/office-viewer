@@ -206,3 +206,20 @@ fn a_partial_pivot_keeps_the_previous_complete_basis_available() {
     assert_eq!(partial.objective, Some(7.));
     assert_eq!(owner.solution().expect("last completed basis"), &[0., 0.]);
 }
+
+#[test]
+fn specified_objective_equality_retains_a_feasible_solution() {
+    // 3x+2y+7=13, x+y<=4, x<=2, y<=3 admits (2,0).
+    for chunk in [1, 32768] {
+        let owner = solve(
+            LinearProgramParams::new(2, 5),
+            vec![0., 0., 0., 1., 1., 4., 1., 0., 2., 0., 1., 3., 3., 2., 6., -3., -2., -6.],
+            chunk,
+        );
+        assert_eq!(owner.state().status, LinearProgramStatus::Optimal,
+            "a representable target equality must remain feasible across step budgets");
+        let values = owner.solution().expect("feasible target equality");
+        assert!((3. * values[0] + 2. * values[1] - 6.).abs() < 1e-6,
+            "returned variables must satisfy the authored target");
+    }
+}

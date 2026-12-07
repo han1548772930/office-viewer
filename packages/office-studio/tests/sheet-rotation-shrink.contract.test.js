@@ -111,7 +111,7 @@ test('sheet scene carries rotation and uniformly scaled fit while preserving sel
   })
   const scene = createSpreadsheetScene(geometry, {
     width: 360, height: 180, scrollLeft: 0, scrollTop: 0, zoom: 1,
-  }, { activeCell: 'C3', selectedCells: ['A1'] })
+  }, { activeCell: 'C3', selectedCells: ['A1'], interactionTheme: { selectionFill: 'rgba(36,107,253,0.09)' } })
   const longText = scene.commands.find(command => command.kind === 'text' && command.text === 'Long worksheet heading')
   const shortText = scene.commands.find(command => command.kind === 'text' && command.text === 'Short')
 

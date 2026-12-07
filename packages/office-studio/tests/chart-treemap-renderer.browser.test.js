@@ -31,13 +31,14 @@ let server, browser, page, address
 const errors = []
 beforeAll(async () => {
   server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-treemap-renderer.browser.test'), configFile: false, root: process.cwd(),
+    optimizeDeps: { entries: ['packages/office-studio/src/features/charts/echarts-renderer.ts', 'packages/office-studio/src/features/charts/chart-engine.ts', 'packages/office-studio/src/features/charts/echarts-option.ts'], include: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'] },
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-treemap-renderer-draft', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
         try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) }
         catch (error) { next(error) }
       })
-    } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+    } }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const bound = server.httpServer.address()
   if (!bound || typeof bound === 'string') throw new Error('Vite did not allocate a port')
@@ -111,7 +112,7 @@ test('native complete-fit hides an oversized full source string and applies real
   })
   assert.equal(result.source, '完整长标签'.repeat(20)); assert.equal(result.ignore, true); assert.deepEqual(result.states, [true, true, true])
   assert.equal(result.gradient.type, 'linear'); assert.equal(result.gradient.global, false); assert.equal(result.gradient.x2, 1)
-  assert.equal(result.height, undefined); assert.equal(result.lineOverflow, undefined); assert.equal(result.hasSetter, false)
+  assert.equal(result.height); assert.equal(result.lineOverflow); assert.equal(result.hasSetter, false)
 })
 
 test('native pattern paints the leaf content when all label states omit Text and keeps the outline color independent', async () => {

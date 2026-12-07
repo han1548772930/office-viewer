@@ -11,7 +11,7 @@ let server, browser, page, baseURL
 const errors = [], manual = { left: 0.2, top: 0.22, width: 0.55, height: 0.5 }
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} ≈ ${expected}`)
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-plot-area-interaction.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/chart-title-interaction.html"] }, cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-plot-area-interaction.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')

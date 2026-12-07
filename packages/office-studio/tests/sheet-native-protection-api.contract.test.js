@@ -1,19 +1,16 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-let server, product
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  product = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-})
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FOffice } from '../src/api/facade.ts'
+import { createBlankWorkbook } from '../src/domain/model.ts'
+import { WORKBOOK_WINDOW_COMMANDS } from '../src/api/workbook-native-protection-commands.ts'
+import { bindImportedWorkbookViews } from '../src/domain/workbook-views.ts'
+const product = { OfficeStudio, FOffice, createBlankWorkbook, WORKBOOK_WINDOW_COMMANDS }
 test('native window source binds imported names once and window protection guards generic commits', async t => {
-  const { bindImportedWorkbookViews } = await server.ssrLoadModule('/packages/office-studio/src/domain/workbook-views.ts')
   const { studio, workbook, sheet } = runtime(t)
   const other = workbook.insertSheet('Other')
   const source = bindImportedWorkbookViews({ version: 1, sourceXml: '<bookViews><workbookView activeTab="1"/></bookViews>',
-    sheetIds: [sheet.getName(), 'Other'] }, [{ id: sheet.id, name: sheet.getName() }, { id: other.id, name: 'Other' }])
+    sheetIds: [sheet.getSheetName(), 'Other'] }, [{ id: sheet.id, name: sheet.getSheetName() }, { id: other.id, name: 'Other' }])
   assert.deepEqual(source.sheetIds, [sheet.id, other.id])
   studio.commitWorkbook(workbook.id, 'import windows', candidate => { candidate.metadata = { ...candidate.metadata, nativeWorkbookViews: source } })
   await workbook.protectWindows()
@@ -87,6 +84,18 @@ test('two windows share workbook commands and undo while keeping independent nav
   secondary.setActiveSheet(third.id)
   assert.equal(secondary.getActiveSheet().id, third.id)
   assert.equal(workbook.getActiveSheet().id, sheet.id)
+  const revision = studio.getWorkbookRevision(workbook.id)
+  const mainHistory = studio.editor.history.captureSavepoint(workbook.id)
+  secondary.setActiveSheet(second.id)
+  secondary.setActiveSheet(third.id)
+  assert.equal(studio.getWorkbookRevision(workbook.id), revision)
+  assert.deepEqual(studio.editor.history.captureSavepoint(workbook.id), mainHistory)
+  window.mutateWorkbook(workbook.id, 'sheet.operation.set-gridlines', 'Set gridlines', draft => {
+    draft.sheets.find(item => item.id === third.id).showGridlines = false
+  })
+  assert.equal(studio.getWorkbookModel(workbook.id).activeSheetId, sheet.id)
+  assert.equal(secondary.getActiveSheet().id, third.id)
+  assert.equal(studio.getWorkbookModel(workbook.id).sheets.find(item => item.id === third.id).showGridlines, false)
   window.setSelection(workbook.id, sheet.id, { startRow: 4, endRow: 4, startColumn: 3, endColumn: 3 })
   assert.equal(window.getSelection().startRow, 4)
   assert.equal(studio.getSelection().startRow, 0)

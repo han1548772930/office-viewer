@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
+import { DOCUMENT_BODY_TOKENS as T } from '../src/api/document-body-types.ts'
 
 let server, OfficeStudio, FDocument, domain, model, sections, segments, structures, inputMapping
 const studios = new Set(), copy = value => structuredClone(value)
@@ -220,11 +221,15 @@ test('public text deletion updates content-control scalar peers through the exis
     contentControls: ['a', 'peer'].map(id => ({ id: 'control-' + id, type: 'text', blockId: id, startOffset: 0, endOffset: 5,
       placement: 'inline', value: 'Alpha', dataBinding: { ...binding }, metadata: {} })) }
   const { studio, document } = open(value)
-  assert.equal(document.deleteRange({ startOffset: 0, endOffset: 2 }), true)
-  assert.equal(document.getParagraph('a').getText(), 'pha'); assert.equal(document.getParagraph('peer').getText(), 'pha')
+  const startOffset = document.getBody().dataStream.indexOf('Alpha')
+  assert.ok(startOffset > 0, 'the public body includes the content-control opening marker')
+  assert.equal(document.deleteRange({ startOffset, endOffset: startOffset + 2 }), true)
+  assert.equal(document.getParagraph('a').getText(), T.rangeStart + 'pha' + T.rangeEnd)
+  assert.equal(document.getParagraph('peer').getText(), T.rangeStart + 'pha' + T.rangeEnd)
+  assert.deepEqual(document.getModel().blocks.slice(0, 2).map(block => model.runText(block.runs)), ['pha', 'pha'])
   assert.ok(document.getModel().contentControls.every(control => control.value === 'pha'))
   assert.equal(history(studio, document.id), 1)
-  assert.equal(document.undo(), true); assert.equal(document.getParagraph('peer').getText(), 'Alpha')
+  assert.equal(document.undo(), true); assert.equal(document.getParagraph('peer').getText(), T.rangeStart + 'Alpha' + T.rangeEnd)
 })
 
 test('legacy story input mapping retains the same story and maps paragraph insertions by stable identity', () => {

@@ -1,21 +1,18 @@
 import assert from 'node:assert/strict'
-import { beforeAll, afterAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { beforeAll, test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeComputeClient as Client } from '../src/compute/client.ts'
+import { FormulaRecalculationService as FormulaService } from '../src/features/formula/formula-recalculation-service.ts'
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { goalSeekCells } from '../src/features/sheet-workbench/sheet-goal-seek-model.ts'
-import { sheetGoalSeekCommandInput } from '../src/api/sheet-goal-seek-commands.ts'
+import { sheetGoalSeekCommandInput, SHEET_GOAL_SEEK_COMMAND } from '../src/api/sheet-goal-seek-commands.ts'
 
-// Unrun: requires regenerated production WASM. No substitute numerical solver.
-let vite, sdk, Client, FormulaService, workerOptions
-beforeAll(async () => {
-  workerOptions = await nodeComputeWorkerOptions()
-  vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  sdk = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
-  ;({ OfficeComputeClient: Client } = await vite.ssrLoadModule('/packages/office-studio/src/compute/client.ts'))
-  ;({ FormulaRecalculationService: FormulaService } = await vite.ssrLoadModule('/packages/office-studio/src/features/formula/formula-recalculation-service.ts'))
-}, 60_000)
-afterAll(async () => { await vite?.close() })
+// Runs the production Worker and regenerated WASM; no substitute numerical solver.
+const sdk = { OfficeStudio, FOffice, SHEET_GOAL_SEEK_COMMAND }
+let workerOptions
+beforeAll(async () => { workerOptions = await nodeComputeWorkerOptions() }, 60_000)
 function model() {
   const book = createBlankWorkbook(); book.calculationMode = 'manual'
   const sheet = book.sheets[0]
@@ -35,7 +32,7 @@ test('production Worker/WASM solves, recalculates manual dependents, and commits
   assert.equal(result.accepted, true); assert.equal(result.state.status, 'converged')
   assert.ok(Math.abs(sheet.getRange('A1').getValue() - 5) < 0.0001)
   assert.ok(Math.abs(sheet.getRange('C1').getValue() - 11) < 0.0001)
-  assert.equal(studio.editor.history.units[book.id].undo.length, 1)
+  assert.equal(studio.editor.history.units[workbook.getId()].undo.length, 1)
   workbook.undo(); assert.equal(sheet.getRange('A1').getValue(), 1); assert.equal(sheet.getRange('C1').getValue(), 3)
   workbook.redo(); assert.ok(Math.abs(sheet.getRange('A1').getValue() - 5) < 0.0001)
   const saved = workbook.save(), reopened = api.createWorkbook({ ...saved, id: 'goal-reopened' })
@@ -47,7 +44,7 @@ test('declining a real solution or cancelling in progress produces no author edi
   assert.equal(declined.accepted, false); assert.equal(sheet.getRange('A1').getValue(), 1)
   const controller = new AbortController()
   await assert.rejects(sheet.getRange('B1').goalSeek(10, 'A1', { signal: controller.signal, onProgress: () => controller.abort() }))
-  assert.equal(studio.editor.history.units[book.id].undo.length, 0); assert.equal(sheet.getRange('A1').getValue(), 1)
+  assert.equal(studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0, 0); assert.equal(sheet.getRange('A1').getValue(), 1)
 }, 60_000)
 test('revision changes during acceptance cannot publish the stale candidate', async t => {
   const { studio, workbook } = open(t), sheet = workbook.getActiveSheet()
@@ -65,13 +62,13 @@ test('read/edit protection and BeforeCommandExecute cancellation reject before s
     const studio = new sdk.OfficeStudio({ workbook: book, computeClient: client }), api = sdk.FOffice.newAPI(studio)
     t.onTestFinished(() => { studio.dispose(); client.dispose() })
     await assert.rejects(api.getActiveWorkbook().getActiveSheet().getRange('B1').goalSeek(10, 'A1'))
-    assert.equal(submissions, 0); assert.equal(studio.editor.history.units[book.id].undo.length, 0)
+    assert.equal(submissions, 0); assert.equal(studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0, 0)
   }
   const { book, studio, api, workbook } = open(t)
   const listener = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === sdk.SHEET_GOAL_SEEK_COMMAND) event.cancel = true })
   t.onTestFinished(() => listener.dispose())
   assert.equal(await workbook.getActiveSheet().getRange('B1').goalSeek(10, 'A1'), false)
-  assert.equal(studio.editor.history.units[book.id].undo.length, 0)
+  assert.equal(studio.editor.history.units[studio.activeWorkbookId]?.undo.length ?? 0, 0)
 })
 test('command parameter accessors, nonnumeric inputs and partial merged/spill writes fail before solving', () => {
   const book = model(), sheet = book.sheets[0], input = { unitId: book.id, formulaCell: { sheetId: sheet.id, row: 0, column: 1 },

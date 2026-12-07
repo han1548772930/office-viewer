@@ -1,6 +1,6 @@
 import type { DocumentModel } from '../../../domain/model'
 import { documentBlockAncestry } from '../model/document-model'
-import { documentNoteReferenceRunMatches } from '../model/document-note-reference'
+import { documentNoteReferenceRunMatches, materializeDocumentNoteReferenceMarker } from '../model/document-note-reference'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { noteDocumentRevisionTextEdit } from '../model/document-revisions'
 import { transformDocumentTextFieldsForBlockEdit } from '../model/document-text-fields'
@@ -25,6 +25,12 @@ export function renumberDocumentNotes(model: DocumentModel): void {
     let changed = false
     const visit = (blocks: DocumentModel['blocks']) => {
       for (const block of blocks) {
+        // Resolve every marker first so earlier legacy notes contribute ranks
+        // even when their generated labels do not change in this transaction.
+        for (const run of block.runs) {
+          const label = byBlock.get(block.id)?.find(label => documentNoteReferenceRunMatches(run, label.reference.note, label.reference.kind))
+          if (label && materializeDocumentNoteReferenceMarker(run, label.reference.note, label.reference.kind)) changed = true
+        }
         let offset = 0
         for (const run of block.runs) {
           const label = byBlock.get(block.id)?.find(label => documentNoteReferenceRunMatches(run, label.reference.note, label.reference.kind))

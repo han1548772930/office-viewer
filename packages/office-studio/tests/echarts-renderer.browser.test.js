@@ -63,6 +63,7 @@ beforeAll(async () => {
   server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/echarts-renderer.browser.test'),
     configFile: false,
     root: process.cwd(),
+    optimizeDeps: { entries: ['packages/office-studio/src/features/charts/echarts-renderer.ts', 'packages/office-studio/src/features/charts/chart-engine.ts', 'packages/office-studio/src/features/charts/echarts-option.ts'], include: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'] },
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{
       name: 'echarts-renderer-fixture',
@@ -77,7 +78,7 @@ beforeAll(async () => {
         })
       },
     }],
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
     logLevel: 'error',
   })
   await server.listen()

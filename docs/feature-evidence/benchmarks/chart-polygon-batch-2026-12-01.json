@@ -2,17 +2,17 @@
   "timings": [
     {
       "name": "individual",
-      "elapsed": 130.80000000447035,
+      "elapsed": 408.19999999925494,
       "nodes": 8493
     },
     {
       "name": "batched",
-      "elapsed": 18,
+      "elapsed": 42,
       "nodes": 61
     }
   ],
-  "differentFraction": 0.008043981481481482,
-  "meanAbsoluteError": 0.45503472222222224,
+  "differentFraction": 0.011134259259259259,
+  "meanAbsoluteError": 0.24454861111111112,
   "hits": [
     {
       "kind": "dataPoint",
@@ -38,10 +38,10 @@
     }
   ],
   "device": {
-    "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "browser": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
     "platform": "Win32",
     "concurrency": 16,
-    "devicePixelRatio": 1
+    "devicePixelRatio": 1.0000000298023224
   },
   "backend": "ECharts Canvas2D",
   "source": {
@@ -54,12 +54,12 @@
     "legendVisible": false
   },
   "longTasks": [],
-  "heapBefore": 160567846,
-  "heapAfter": 203108972,
+  "heapBefore": 213473720,
+  "heapAfter": 257457490,
   "workerBytes": 0,
   "wasmBytes": 0,
   "host": {
-    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor           ",
-    "memoryBytes": 33878798336
+    "cpu": "AMD Ryzen 7 5800H with Radeon Graphics         ",
+    "memoryBytes": 68581388288
   }
 }

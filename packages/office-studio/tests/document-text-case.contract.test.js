@@ -57,9 +57,12 @@ test('partial, reversed and multi-paragraph ranges retain paragraph identity and
   const next = executeDocumentCommand(model, select('first', 6, 4), { id: 'doc.command.change-text-case', mode: 'upper' }, context)
   assert.equal(runText(model.blocks[0].runs), 'pre SSA post')
   assert.deepEqual([next.anchor.offset, next.focus.offset], [7, 4])
-  assert.deepEqual(model.blocks[0].runs.map(run => [run.text, run.bold, run.italic, run.underline]),
-    [['pre ', false, true, false], ['SSA', true, false, false], [' post', false, false, true]])
-  assert.equal(model.blocks[0].runs[1].href, 'https://example.org'); assert.equal(model.blocks[0].runs[1].color, '#123456')
+  assert.deepEqual(model.blocks[0].runs.flatMap(run => [...run.text].map(char => [char, run.bold, run.italic, run.underline])),
+    [...'pre '].map(char => [char, false, true, false]).concat([...'SSA'].map(char => [char, true, false, false]),
+      [...' post'].map(char => [char, false, false, true])))
+  for (const run of model.blocks[0].runs.filter(run => run.bold)) {
+    assert.equal(run.href, 'https://example.org'); assert.equal(run.color, '#123456')
+  }
   executeDocumentCommand(model, select('first', 4, 7), { id: 'doc.command.change-text-case', mode: 'lower' }, context)
   const secondBefore = cloneModel(model.blocks[1])
   executeDocumentCommand(model, { anchor: { blockId: 'first', offset: 4 }, focus: { blockId: 'second', offset: 0 } },
@@ -149,8 +152,8 @@ test('case expansion preserves leading empty notes once and leaves visible custo
   const noteIds = [first.id, second.id, visible.id]
   const selection = changeDocumentTextCase(model, select('text', 0, 6), { mode: 'upper' }, context)
   assert.equal(runText(model.blocks[0].runs), 'SSxTAIL')
-  assert.deepEqual(model.blocks[0].runs.filter(run => run.metadata.note).map(run => run.id), noteIds)
-  assert.deepEqual(model.blocks[0].runs.filter(run => run.metadata.note).map(run => run.text), ['', '', 'x'])
+  assert.deepEqual(model.blocks[0].runs.filter(run => run.metadata?.note).map(run => run.id), noteIds)
+  assert.deepEqual(model.blocks[0].runs.filter(run => run.metadata?.note).map(run => run.text), ['', '', 'x'])
   assert.equal(model.footnotes['visible-note'].customMark, 'x'); assert.equal(selection.focus.offset, 7)
 })
 

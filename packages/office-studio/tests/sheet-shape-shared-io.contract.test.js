@@ -1,4 +1,4 @@
-// Deferred shared command/export/import contracts; all product execution remains postponed.
+// Shared command/export/import contracts use the production Facade and shape serializers.
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankWorkbook } from '../src/domain/model.ts'
@@ -48,7 +48,7 @@ test('freehand uses editable vector geometry, normal shape history, and a retain
     unitId: workbook.id, sheetId, selection: [{ kind: 'shape', id: 'ink' }],
   }), true)
   assert.deepEqual(current().sheets[0].shapes.map(shape => shape.id), ['shape'])
-  assert.equal(workbook.undo(), true)
+  assert.equal(workbook.undo(), workbook)
   assert.equal(isFreehandGeometry(current().sheets[0].shapes.find(shape => shape.id === 'ink').source), true)
 })
 test('native shape accessors are rejected before source identity is read', () => {

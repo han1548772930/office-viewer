@@ -362,8 +362,18 @@ export class DocumentSectionFlow {
       maps(this.lastTablePlacement), sets(this.finishedFloatingTables)]
     const insets = [...this.columnInsets], obstacles = [...this.imageObstacles].map(([page, values]) => [page, [...values]] as const),
       discovered = this.frameDiscovery, unknown = this.unknownPreviews
-    return { discoveredFrames: () => this.frameDiscovery > discovered, encounteredUnknown: () => this.unknownPreviews > unknown,
-      frameVersion: () => this.frameDiscovery,
+    const initialFrames = new Map(this.committedFrames)
+    const sameFrames = (frames: typeof initialFrames) => frames.size === this.committedFrames.size
+      && [...frames].every(([index, entry]) => JSON.stringify(entry.frame) === JSON.stringify(this.committedFrames.get(index)?.frame))
+    let observedFrames = initialFrames, observedVersion = discovered
+    // Nested column capacity trials can temporarily change a frame and then
+    // settle on its original geometry. Only the final retained route can
+    // require another source replay; transient trials are not new progress.
+    return { discoveredFrames: () => !sameFrames(initialFrames), encounteredUnknown: () => this.unknownPreviews > unknown,
+      frameVersion: () => {
+        if (!sameFrames(observedFrames)) { observedFrames = new Map(this.committedFrames); observedVersion++ }
+        return observedVersion
+      },
       restore: () => {
         external?.(); auxiliary?.()
         for (const snapshot of columns) Object.assign(snapshot.column, snapshot.value)

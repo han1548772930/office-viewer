@@ -112,7 +112,7 @@ test('UTF16 source boundaries and manual line breaks remain exact after destinat
 test('a destination too short for two rows preserves finite progress instead of repeatedly deferring the tail', () => {
   const value = fixture([200, 80], 'B'.repeat(56)), { result } = run(value, flow => flow.nextColumn(),
     { reservedPageBottom: new Map([[1, 70]]) })
-  assert.equal(at(result, 0, 1).length, 5); assert.equal(at(result, 1, 0).length, 1)
+  assert.equal(at(result, 0, 1).length, 5, JSON.stringify(lines(result).map(line => [line.page, line.column, line.start, line.end, line.y, line.height]))); assert.equal(at(result, 1, 0).length, 1)
   assert.equal(source(result), 'B'.repeat(56)); assert.equal(result.pages.length, 2)
 })
 

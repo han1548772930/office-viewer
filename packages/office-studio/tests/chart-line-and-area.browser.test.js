@@ -10,7 +10,7 @@ let server, browser, context, page, baseURL
 const errors = [], sample = [['Label', 'Value'], ['A', 9], ['B', 2], ['C', 8]]
 const style = { autoGradientFill: false, allSeriesStyle: { color: '#123456', border: { width: 7 }, point: { shape: 'none' } } }
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-line-and-area.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/chart-object-actions.html"] }, cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-line-and-area.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -68,7 +68,7 @@ test('the genuine Line Select authors Smooth once, renders curved commands and p
   const after = await state(), option = await paint(), commands = lines(await scene())
   assert.equal(after.history.undo, before.history.undo + 1); assert.equal(option.series[0].smooth, true); assert.equal(option.series[0].step, false)
   assert.equal(commands.length, 24); assert.deepEqual(await data(), originalData); assert.deepEqual(cells(after), cells(before))
-  await page.evaluate(() => window.chartObjectFixture.undo()); assert.equal(chart(await state()).options.area?.lineStyle, undefined)
+  await page.evaluate(() => window.chartObjectFixture.undo()); assert.equal(chart(await state()).options.area?.lineStyle, chart(before).options.area?.lineStyle)
   await page.evaluate(() => window.chartObjectFixture.redo()); await waitShape('smooth')
   await page.evaluate(() => window.chartObjectFixture.reopen()); assert.deepEqual(chart(await state()), chart(after))
 })

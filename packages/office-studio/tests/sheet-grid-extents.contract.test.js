@@ -40,7 +40,7 @@ test('filling a legacy worksheet without counts leaves empty grid lines to the r
   const geometry = new SpreadsheetGeometry(after), viewport = { width: 1000, height: 800, scrollLeft: 0, scrollTop: 0, zoom: 1 }
   const endpoint = geometry.cellRect(16, 2, viewport, false)
   const scene = createSpreadsheetScene(geometry, viewport, { activeCell: 'C5', selectedCells: [],
-    selectedRanges: [{ startRow: 4, endRow: 16, startColumn: 2, endColumn: 2 }] })
+    selectedRanges: [{ startRow: 4, endRow: 16, startColumn: 2, endColumn: 2 }], gridlinesColor: '#e5e9f0' })
   const grid = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#e5e9f0')
   assert.ok(grid.some(command => command.x >= endpoint.x + endpoint.width), 'blank columns beyond C stay drawn')
   assert.ok(grid.some(command => command.y >= endpoint.y + endpoint.height), 'blank rows beyond 17 stay drawn')

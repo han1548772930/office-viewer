@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 let server, browser, context, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-mark-style-direct-editing.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/chart-object-actions.html"] }, cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-mark-style-direct-editing.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
     server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No HTTP port was allocated')
@@ -249,9 +249,8 @@ test('real native and shared Boxplot summary/outlier edits preserve statistics a
     const after = await page.evaluate(() => window.chartObjectFixture.elementPoint({ kind: 'dataPoint', seriesId: 'field:1', dataIndex: 13 }))
     assert.ok(after.target.bounds.width > measured.target.bounds.width); assert.equal(after.target.element.dataIndex, 13)
     const computed = await page.evaluate(() => window.chartObjectFixture.data())
-    // Boxplot categories identify original sample indices; source labels remain
-    // in the workbook cells and do not become category buckets.
-    assert.deepEqual(computed.categories, samples.map((_, index) => String(index + 1))); assert.deepEqual(computed.series[0].values, samples)
+    // Labels retain source identity; outlier addressing keeps the independent original row index.
+    assert.deepEqual(computed.categories, sourceRows.slice(1).map(row => row[0])); assert.deepEqual(computed.series[0].values, samples)
     assert.deepEqual(next.model.sheets[0].cells, before.model.sheets[0].cells)
     await hitbox().focus(); await hitbox().press('Delete'); assert.equal((await state()).history.undo, next.history.undo); assert.equal((await state()).charts.length, 2)
     await page.evaluate(() => window.chartObjectFixture.reopen()); assert.deepEqual(chart(await state()), chart(next))

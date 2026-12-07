@@ -45,7 +45,7 @@ test('unknown fields, bad flag types, empty custom formulas, duplicate fields an
 })
 
 test('showing totals inserts the real column band, preserves data and shifts both adjacent and distant tail while outside columns stay put', () => {
-  const workbook = sample(), before = cloneModel(workbook), result = plan({ showTotalsRow: true, totalsColumns: [{ columnId: 'double', function: 'sum' }] }, workbook)
+  const workbook = sample(), before = structuredClone(workbook), result = plan({ showTotalsRow: true, totalsColumns: [{ columnId: 'double', function: 'sum' }] }, workbook)
   const table = result.workbook.tables[0], sheet = result.workbook.sheets[0]
   assert.equal(table.range.endRow, 5); assert.equal(table.showTotalsRow, true); assert.equal(result.edits.length, 1)
   assert.equal(sheet.cells['3:2'].value, 10); assert.equal(sheet.cells['4:2'].value, 20)
@@ -56,7 +56,7 @@ test('showing totals inserts the real column band, preserves data and shifts bot
 })
 
 test('hiding totals physically removes only the footer band and restores saved aggregate settings on a later show', () => {
-  const shown = sample(true), before = cloneModel(shown), hidden = plan({ showTotalsRow: false }, shown).workbook
+  const shown = sample(true), before = structuredClone(shown), hidden = plan({ showTotalsRow: false }, shown).workbook
   assert.equal(hidden.tables[0].range.endRow, 4); assert.equal(hidden.tables[0].showTotalsRow, false)
   assert.equal(hidden.sheets[0].cells['5:2'].value, 'near tail'); assert.equal(hidden.sheets[0].cells['9:2'].value, 'far tail')
   assert.equal(hidden.tables[0].columns[1].totalsRowFunction, 'sum'); assert.deepEqual(shown, before)
@@ -119,7 +119,7 @@ test('single-cell custom totals CSE keeps its cache/source, can edit its formula
   const workbook = sample(true), table = workbook.tables[0], cell = workbook.sheets[0].cells['5:3'], formula = '=SUM(Orders[Amount])'
   table.columns[1].totalsRowFunction = 'custom'; table.columns[1].totalsRowFormula = formula
   cell.formula = formula; cell.value = 30; cell.cachedDataType = 'number'; cell.display = '30'; cell.metadata = { nativeFormula: { type: 'array', formula } }
-  const before = cloneModel(workbook), same = plan({ totalsColumns: [{ columnId: 'double', function: 'custom', formula }] }, workbook).workbook.sheets[0].cells['5:3']
+  const before = structuredClone(workbook), same = plan({ totalsColumns: [{ columnId: 'double', function: 'custom', formula }] }, workbook).workbook.sheets[0].cells['5:3']
   assert.equal(same.value, 30); assert.equal(same.display, '30'); assert.deepEqual(same.metadata.nativeFormula, cell.metadata.nativeFormula)
   const hidden = plan({ showTotalsRow: false }, workbook).workbook
   assert.equal(hidden.tables[0].columns[1].totalsRowFormula, formula); assert.equal(hidden.tables[0].columns[1].totalsRowFormulaIsArray, true)
@@ -135,7 +135,7 @@ test('wider or unresolved arrays reject visibility changes before source deletio
   for (const source of [{ unresolvedNativeFormula: { type: 'array', formula: '=SUM(Orders[Amount])', reference: 'D6:E6' } },
     { nativeFormula: { type: 'array', formula: '=SUM(Orders[Amount])', reference: 'D6:E6' } }]) {
     const workbook = sample(true), cell = workbook.sheets[0].cells['5:3']; cell.formula = '=SUM(Orders[Amount])'; cell.metadata = source
-    const before = cloneModel(workbook)
+    const before = structuredClone(workbook)
     assert.throws(() => plan({ showTotalsRow: false }, workbook), error => error.code === 'TABLE_TOTALS_SOURCE_REQUIRED')
     assert.deepEqual(workbook, before)
   }
@@ -146,7 +146,7 @@ test('typed scalar, rich text, independent direct styles and owned footer resour
     { authoredStyle: { fill: '#123456' } }, { hyperlink: 'https://example.test/total' }, { metadata: { ownedExtension: { source: 'author' } } },
     { metadata: { chartDependencyDateSource: { date1904: true, value: 1 } } },
     { metadata: { chartDependencyFormulaSource: { formula: '=1', date1904: true, dateResult: true } } }]) {
-    const workbook = sample(true); Object.assign(workbook.sheets[0].cells['5:3'], source); const before = cloneModel(workbook)
+    const workbook = sample(true); Object.assign(workbook.sheets[0].cells['5:3'], source); const before = structuredClone(workbook)
     const hidden = plan({ showTotalsRow: false }, workbook).workbook, restored = plan({ showTotalsRow: true }, hidden).workbook.sheets[0].cells['5:3']
     for (const key of Object.keys(source)) assert.deepEqual(restored[key], before.sheets[0].cells['5:3'][key])
     assert.deepEqual(workbook, before)
@@ -166,7 +166,7 @@ test('owned finalization replaces temporary calculated data with valid totals be
 
 test('unprojected native styles reject new style/geometry changes while fixed header/filter settings preserve their raw source', () => {
   const workbook = sample(); workbook.tables[0].nativeStyleSource = { styleXml: '<tableStyle name="Native"/>', differentialFormatsXml: [] }
-  const before = cloneModel(workbook)
+  const before = structuredClone(workbook)
   assert.throws(() => plan({ showFirstColumn: true }, workbook), error => error.code === 'TABLE_DESIGN_STYLE_REQUIRED')
   assert.throws(() => plan({ showTotalsRow: true }, workbook), error => error.code === 'TABLE_DESIGN_STYLE_REQUIRED')
   assert.deepEqual(plan({ settings: { filterButtons: { showAutoFilter: false } } }, workbook).workbook.tables[0].nativeStyleSource, workbook.tables[0].nativeStyleSource)
@@ -174,7 +174,7 @@ test('unprojected native styles reject new style/geometry changes while fixed he
 })
 
 test('partial merges require explicit dismantling and a rejected preparation leaves both table and merge cells untouched', () => {
-  const workbook = sample(); workbook.sheets[0].mergedRanges = [{ startRow: 7, endRow: 7, startCol: 1, endCol: 2 }]; const before = cloneModel(workbook)
+  const workbook = sample(); workbook.sheets[0].mergedRanges = [{ startRow: 7, endRow: 7, startCol: 1, endCol: 2 }]; const before = structuredClone(workbook)
   assert.throws(() => plan({ showTotalsRow: true }, workbook), error => error instanceof SheetTableRowMergeConfirmationError)
   assert.deepEqual(workbook, before)
   assert.deepEqual(plan({ showTotalsRow: true, dismantlePartialMerges: true }, workbook).workbook.sheets[0].mergedRanges, [])

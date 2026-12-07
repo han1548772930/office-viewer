@@ -226,6 +226,26 @@ test('renumbering preserves legacy references identified only by run id', () => 
   assert.deepEqual(noteReferencePoint(model, model.footnotes.second), { blockId: second.id, offset: 0 })
 })
 
+test.each(['footnote', 'endnote'])('%s legacy references acquire stable markers before same-paragraph rank transforms', kind => {
+  const model = createBlankDocument(), block = createParagraph('')
+  const leading = createParagraph('1').runs[0], removed = createParagraph('2').runs[0], trailing = createParagraph('3').runs[0]
+  leading.metadata = { authorHint: 'keep' }
+  block.runs = [leading, removed, trailing]; model.blocks = [block]
+  const notes = Object.fromEntries(['first', 'second', 'third'].map((id, index) => [id, {
+    id, text: id, referenceBlockId: block.id, referenceRunId: block.runs[index].id,
+  }]))
+  model[kind === 'footnote' ? 'footnotes' : 'endnotes'] = notes
+  assert.equal(deleteDocumentNote(model, kind, 'second'), true)
+  const labels = kind === 'footnote' ? ['1', '2'] : ['i', 'ii']
+  assert.deepEqual(model.blocks[0].runs.map(run => [run.id, run.text]), [[leading.id, labels[0]], [trailing.id, labels[1]]])
+  assert.equal(model.blocks[0].runs[0].metadata.authorHint, 'keep')
+  assert.deepEqual(model.blocks[0].runs.map(run => run.metadata.noteReference), [
+    { kind, noteId: 'first' }, { kind, noteId: 'third' },
+  ])
+  assert.equal(deleteDocumentNote(model, kind, 'first'), true)
+  assert.deepEqual(model.blocks[0].runs.map(run => [run.id, run.text]), [[trailing.id, labels[0]]])
+})
+
 test('insertion enters the actual note body while callers can advance after a complete two-digit reference', () => {
   const model = createBlankDocument()
   const paragraph = model.blocks[0]

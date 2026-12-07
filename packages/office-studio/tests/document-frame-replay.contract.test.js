@@ -90,3 +90,19 @@ test('oversized child outputs retain the actual parent column when two child fra
   assert.equal(floating.sectionFragment, flow.pages[0].sections[0].fragment)
   assert.ok(floating.x < flow.pages[0].content.x)
 })
+
+
+test('temporary nested provider geometry that returns to the retained route is not new replay progress', () => {
+  const source = frames(), allocated = [], retained = new Map()
+  const flow = new DocumentSectionFlow(source.model, {
+    pageFrame: index => { allocated.push(index); const frame = source.at(index); retained.set(index, frame); return frame },
+    replayPageFrame: index => retained.get(index), checkpoint: () => () => {},
+  })
+  const opening = flow.checkpoint(); flow.nextColumn(); opening.restore()
+  const settled = flow.checkpoint(), initialVersion = settled.frameVersion()
+  retained.get(1).content.y += 20; flow.nextColumn(); settled.restore()
+  retained.get(1).content.y -= 20; flow.nextColumn()
+  assert.equal(settled.discoveredFrames(), false)
+  assert.equal(settled.frameVersion(), initialVersion)
+  assert.deepEqual(allocated, [0, 1])
+})

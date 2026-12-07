@@ -11,7 +11,7 @@ const errors = [], ids = { primary: 'timeline-primary', shared: 'timeline-copy',
 const conditionOptions = [['equal', '等于', 80], ['notEqual', '不等于', 210], ['newerThan', '晚于', 200], ['newerThanOrEqual', '晚于或等于', 280],
   ['olderThan', '早于', 10], ['olderThanOrEqual', '早于或等于', 90], ['between', '介于（含两端）', 110], ['notBetween', '不介于（含两端）', 180]]
 beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/timeline-settings-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/timeline-settings-workbench.html"] }, cacheDir: 'test-results/vite-cache/timeline-settings-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No Timeline settings fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/timeline-settings-workbench.html`

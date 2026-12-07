@@ -132,6 +132,11 @@ export function* planDocumentParagraphDestinationWidow(options: DestinationWidow
     return yield* probeAt(destination, cut ? current.rows[cut - 1]!.nextOffset : current.rows[0]!.startOffset,
       options.lineIndex + cut, whole)
   }
+  // Do not trade a fitting terminal line for an empty physical frame merely
+  // to manufacture a pair in a later frame with more available height.
+  const noLaterFrame = (first: ProbeResult, candidate: ProbeResult) => candidate.destination.page.index < first.destination.page.index
+    || candidate.destination.page.index === first.destination.page.index
+      && candidate.destination.location.column <= first.destination.location.column
   const fits = (probe: ProbeResult) => probe.measurement.referenceFloor <= probe.destination.page.index
     && probe.measurement.height + probe.trailingHeight <= probe.room + 1e-6
   const first = yield* probe(plan.lineCount)
@@ -143,12 +148,12 @@ export function* planDocumentParagraphDestinationWidow(options: DestinationWidow
   for (let cut = plan.lineCount - 1; cut >= 2; cut--) {
     const moved = yield* probe(cut)
     if (!moved) { if (dynamic) continue; return plan }
-    if (!moved.unresolvedWidow && (moved.firstFragmentRows >= 2 || current.rows[cut - 1]!.fragments > 1)) return { lineCount: cut, requiredHeight: heights[0]! }
+    if ((!first.complete || noLaterFrame(first, moved)) && !moved.unresolvedWidow && (moved.firstFragmentRows >= 2 || current.rows[cut - 1]!.fragments > 1)) return { lineCount: cut, requiredHeight: heights[0]! }
     if ((plan.lineCount - cut) % 32 === 0) yield { phase: 'paragraph-lines', completed: plan.lineCount - cut, total: plan.lineCount }
   }
   // With only one or two prefix rows, moving the entire uncommitted fragment
   // is valid only when the destination can actually contain the remaining text.
   const whole = yield* probe(0, true)
-  if (whole?.complete && fits(whole)) return { lineCount: 0, requiredHeight: whole.measurement.height + whole.trailingHeight, moveToNext: true }
+  if (whole?.complete && (!first.complete || noLaterFrame(first, whole)) && fits(whole)) return { lineCount: 0, requiredHeight: whole.measurement.height + whole.trailingHeight, moveToNext: true }
   return plan
 }

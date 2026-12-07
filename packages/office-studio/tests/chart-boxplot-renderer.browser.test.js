@@ -48,14 +48,15 @@ window.boxplotRendererFixture = { renderer, size, model, points, derived, geomet
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-boxplot-renderer.browser.test'), configFile: false, root: process.cwd(),
+  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-boxplot-renderer-scoped.browser.test'), configFile: false, root: process.cwd(),
+    optimizeDeps: { entries: ['packages/office-studio/src/features/charts/echarts-renderer.ts', 'packages/office-studio/src/features/charts/chart-engine.ts', 'packages/office-studio/src/features/charts/echarts-option.ts'], include: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'] },
     resolve: { alias: { echarts: resolve(process.cwd(), 'packages/office-studio/node_modules/echarts') } },
     plugins: [{ name: 'chart-boxplot-renderer-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_request, response, next) => {
         try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) }
         catch (error) { next(error) }
       })
-    } }], server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+    } }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')

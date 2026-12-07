@@ -179,3 +179,16 @@ test('removing the final paragraph retains an old deletion at the new empty care
   resolveDocumentRevisions(after, 'reject', { id: 'old-deletion' }, alix)
   assert.deepEqual(text(after), ['retained'])
 })
+
+
+test('a zero body-marker journal rank is valid without markers while nonzero and cross-paragraph ranks reject atomically', () => {
+  const value = fixture(['AB', 'CD'])
+  replaceSelectionText(value, at('p0', 1), 'X', undefined, { sourceBodyMarkerCounts: { start: 0, end: 0 } })
+  assert.deepEqual(text(value), ['AXB', 'CD'])
+  const before = cloneModel(value)
+  assert.throws(() => replaceSelectionText(value, at('p0', 1), 'Y', undefined,
+    { sourceBodyMarkerCounts: { start: 1, end: 1 } }), RangeError)
+  assert.throws(() => replaceSelectionText(value, { anchor: { blockId: 'p0', offset: 1 }, focus: { blockId: 'p1', offset: 0 } }, '', undefined,
+    { sourceBodyMarkerCounts: { start: 0, end: 0 } }), RangeError)
+  assert.deepEqual(value, before)
+})

@@ -8,12 +8,13 @@ import { createServer } from 'vite'
 const fixture = JSON.parse(readFileSync(new URL('../../../tests/fixtures/docs/legacy-section-snapshot.json', import.meta.url), 'utf8'))
 const copy = value => structuredClone(value), workers = [], studios = new Set()
 let server, preparation, OfficeStudio, FOffice, createOfficeStudioAsync, layoutDocument, initializeParserWasm
-class WorkerPort {
+class WorkerPort extends EventTarget {
   onmessage = null; onerror = null; onmessageerror = null; terminated = false; messages = []
-  constructor() { workers.push(this) }
+  constructor() { super(); workers.push(this) }
   postMessage(message, transfer = []) { this.messages.push(structuredClone(message, { transfer })) }
   terminate() { this.terminated = true }
-  send(message) { this.onmessage?.({ data: message }) }
+  dispatchEvent(event) { const accepted = super.dispatchEvent(event); this['on' + event.type]?.(event); return accepted }
+  send(message) { this.dispatchEvent(new MessageEvent('message', { data: message })) }
 }
 beforeAll(async () => {
   server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })

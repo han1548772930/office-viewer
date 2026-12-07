@@ -1,3 +1,5 @@
+import { OfficeComputeClient } from '../src/compute/client.ts'
+import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import assert from 'node:assert/strict'
 import { afterEach, test, vi } from 'vitest'
@@ -12,7 +14,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 function sample() {
   const workbook = createBlankWorkbook(); workbook.id = 'prepare'; const sheet = workbook.sheets[0]; sheet.id = workbook.activeSheetId = 's'; sheet.defaultRowHeight = 20; sheet.defaultColumnWidth = 40; sheet.rowCount = 20; sheet.columnCount = 20
   sheet.cells['0:0'] = createCell(0, 0, 'Data'); const settings = createSheetPrintSettings(); settings.layout.freeze = []
-  const load = vi.fn(async () => []); vi.stubGlobal('document', { fonts: { ready: Promise.resolve(), load } })
+  const load = vi.fn(async () => []); vi.stubGlobal('document', { fonts: { ready: Promise.resolve(), load }, createElement: tag => { assert.equal(tag, 'canvas'); return { getContext: () => null } } })
   return { workbook, sheet, settings, load }
 }
 test('exact resolved targets are authorized before media work and reauthorized on publication', async () => {
@@ -48,7 +50,8 @@ test('rich text fonts are prepared alongside the cell base font', async () => {
   const output = await prepareSheetPrint(workbook, settings); assert.ok(load.mock.calls.some(([font]) => font.includes('Print Font') && font.includes(String(20 * 4 / 3)))); output.dispose()
 })
 
-test('print preparation shares full-range conditional statistics with all page fragments', async () => {
+test('print preparation shares full-range conditional statistics with all page fragments', async t => {
+  const workerOptions = await nodeComputeWorkerOptions()
   const { workbook, sheet, settings } = sample()
   sheet.cells['0:0'] = createCell(0, 0, 2)
   sheet.cells['1:0'] = createCell(1, 0, 8)
@@ -58,7 +61,9 @@ test('print preparation shares full-range conditional statistics with all page f
   settings.layout.area = 'CurrentSelection'
   const output = await prepareSheetPrint(workbook, settings, {
     selections: [{ sheetId: 's', ranges: [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }] }],
+    computeClientFactory: options => new OfficeComputeClient({ ...workerOptions, ...options }),
   })
+  t.onTestFinished(() => output.dispose())
   const prepared = output.conditionalStatistics.get('s'), target = output.plan.sheets.get('s').sheet
   assert.equal(prepared.read(target.conditionalFormats[0]).average, 4, 'off-page values contribute to range statistics')
   Object.defineProperty(target.cells, 'A11', { enumerable: true, get() { throw new Error('page rescanned conditional source') } })

@@ -45,7 +45,7 @@ async function editFormula(id = 'p', host) {
   try { await expect(source(), `Formula editor for ${id} in ${host?.kind ?? 'body'}`).toBeFocused() }
   catch (error) {
     const details = JSON.stringify(await page.evaluate(({ id, host }) => window.documentLatexFixture.diagnose(id, host), { id, host }))
-    await page.screenshot({ path: 'test-results/docs-latex-auxiliary-current.png' }); throw new Error(error.message + '\n' + details)
+    throw new Error(error.message + '\n' + details)
   }
 }
 

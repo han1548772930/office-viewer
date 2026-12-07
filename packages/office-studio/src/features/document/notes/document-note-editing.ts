@@ -5,7 +5,7 @@ import { documentEditingBlockHost, type DocumentAuxiliaryBlockHost } from '../mo
 import { documentDefaultStyle } from '../model/document-default-style'
 import { blockAtPoint, collapsedSelection, createRun, documentBlockAncestry, documentId, marksAtPoint, orderedSelection,
   runText, runsForTarget, sameTarget, sliceRuns, textTargets, type DocumentRun, type DocumentSelection } from '../model/document-model'
-import { documentRunHasNoteReference } from '../model/document-note-reference'
+import { documentRunHasNoteReference, materializeDocumentNoteReferenceMarker } from '../model/document-note-reference'
 import { documentNoteReferenceOffsets } from '../model/document-note-boundary'
 import { documentNoteOwnedGraph } from '../model/document-note-revisions'
 import { documentBookmarkMetadata, setDocumentBookmarks } from '../model/document-bookmark-anchors'
@@ -246,7 +246,8 @@ export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
     const before = cloneModel(candidate), note = requireNote(candidate, kind, id)
     const owned = documentNoteOwnedGraph(candidate, kind, id)
     assertDocumentRepeatingNoteContentRemovable(candidate, note)
-    const reference = documentNoteReferenceRecords(candidate).find(reference => reference.kind === kind && reference.note.id === id)
+    const references = documentNoteReferenceRecords(candidate)
+    const reference = references.find(reference => reference.kind === kind && reference.note.id === id)
     if (isDocumentReviewOnly(candidate) && !reference?.point) throw new Error(DOCUMENT_REVIEW_ONLY_ERROR)
     if (reference?.linked) throw new RangeError('请先取消“链接到前一节”再删除该内容区中的注释引用。')
     if (reference) {
@@ -257,6 +258,10 @@ export function deleteDocumentNote(model: DocumentModel, kind: DocumentNoteKind,
       if (index < 0) throw new RangeError('注释引用字符已失效。')
       const length = block.runs[index]!.text.length
       blockTextLock(scoped, block.id, reference.offset, reference.offset + length)
+      for (const entry of references.filter(entry => entry.block.id === block.id)) {
+        const run = block.runs.find(run => run.id === entry.run.id)
+        if (run) materializeDocumentNoteReferenceMarker(run, entry.note, entry.kind)
+      }
       const sourceNoteReferences = documentNoteReferenceOffsets(block.runs)
       const referenceRank = sourceNoteReferences.findIndex(item => item.runId === reference.run.id)
       if (referenceRank < 0) throw new RangeError('删除注释缺少真实引用序位。')

@@ -8,7 +8,7 @@ import { createServer } from 'vite'
 let server, browser, page, baseURL
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-hierarchy-tooltip.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/chart-hierarchy-tooltip.html"] }, cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-hierarchy-tooltip.browser.test'), configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/chart-hierarchy-tooltip.html`
@@ -62,7 +62,10 @@ test('blank Canvas, leave, Escape and blur clear the Ant tooltip while zoom, the
 
 test('new prepared facts refresh semantic tooltip values at retained proportions without adding author history', async () => {
   const before = await page.evaluate(() => window.chartHierarchyTooltipFixture.state())
-  await hover('sunburst-draft'); await page.evaluate(() => window.chartHierarchyTooltipFixture.changePreparedValues()); await waitClear()
+  await hover('sunburst-draft'); await page.evaluate(() => window.chartHierarchyTooltipFixture.changePreparedValues())
+  // A statistics refresh keeps the pointer and replaces its cached semantic facts.
+  await page.getByRole('tooltip').filter({ hasText: 'Weight: 6 (13.6%)' }).waitFor({ state: 'visible' })
+  assert.equal(await page.getByRole('tooltip').innerText(), 'South\nWeight: 6 (13.6%)\n自身数值: 6\n子节点合计: 12')
   await page.mouse.move(2, 2)
   assert.equal(await hover('sunburst-draft', 'residual', 'Weight: 6 (13.6%)'), 'South\nWeight: 6 (13.6%)\n自身数值: 6\n子节点合计: 12')
   assert.equal(await hover('treemap-draft', 'residual', 'Weight: 18'), 'South\nWeight: 18\n自身数值: 6\n子节点合计: 12')

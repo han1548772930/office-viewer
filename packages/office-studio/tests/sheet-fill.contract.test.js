@@ -3,7 +3,7 @@ import { test } from 'vitest'
 
 // Updated draft for the later unified verification pass; previous results do not cover these edits.
 import { createSheetFillPlan, detectSheetFillDownEndRow } from '../src/features/sheet-workbench/sheet-fill.ts'
-import { fillPreviewRange, hitSelectionFillHandle, SHEET_SELECTION_STROKE_WIDTH } from '../src/rendering/spreadsheet/selection.ts'
+import { fillPreviewRange, hitSelectionFillHandle, SHEET_GUIDE_STROKE_WIDTH } from '../src/rendering/spreadsheet/selection.ts'
 import { SpreadsheetGeometry } from '../src/rendering/spreadsheet/layout.ts'
 import { createSpreadsheetScene } from '../src/rendering/spreadsheet/scene.ts'
 
@@ -135,11 +135,11 @@ test('scene draws the fill preview with the 1px selection stroke at every zoom l
   const preview = { startRow: 2, endRow: 5, startColumn: 1, endColumn: 3 }
   for (const zoom of [0.75, 1, 1.5]) {
     const scene = createSpreadsheetScene(geometry, { width: 900, height: 500, scrollLeft: 0, scrollTop: 0, zoom }, {
-      activeCell: '', selectedCells: [], fillPreviewRange: preview,
+      activeCell: '', selectedCells: [], fillPreviewRange: preview, interactionTheme: { primary: '#7b2cbf' },
     })
-    const outline = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#246bfd')
+    const outline = scene.commands.filter(command => command.kind === 'rect' && command.stroke === '#7b2cbf')
     assert.equal(outline.length, 1)
-    assert.ok(outline.every(command => command.strokeWidth === SHEET_SELECTION_STROKE_WIDTH && command.pixelSnap && command.clip))
+    assert.ok(outline.every(command => command.strokeWidth === SHEET_GUIDE_STROKE_WIDTH && command.pixelSnap && command.clip))
     assert.deepEqual({ x: outline[0].x, y: outline[0].y, width: outline[0].width, height: outline[0].height },
       { x: 44.5 + 80 * zoom, y: 26.5 + 48 * zoom, width: 240 * zoom, height: 96 * zoom })
   }

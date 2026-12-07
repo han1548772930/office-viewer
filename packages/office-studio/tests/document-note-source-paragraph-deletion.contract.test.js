@@ -48,7 +48,9 @@ for (const [kind, mark] of [['footnote', ''], ['endnote', '※']]) {
     const before = fixture(kind, mark), noteBody = cloneModel(before[kind + 's'].n.content)
     const after = edit(before, draft => replaceSelectionText(draft,
       { anchor: { blockId: 'source', offset: 0 }, focus: { blockId: 'target', offset: 0 } }, '', undefined, { preserveEndParagraph }))
-    const expectedId = preserveEndParagraph ? 'target' : 'source', change = documentRevisionState(after).noteMoves[0]
+    // Whole-paragraph tracked deletion retains the unselected final paragraph
+    // for both keyboard and public-CR paths. The move origin follows that owner.
+    const expectedId = 'target', change = documentRevisionState(after).noteMoves[0]
     assert.deepEqual(after.blocks.map(block => block.id), [expectedId])
     assert.deepEqual(change.from, { blockId: expectedId, offset: 0, noteReferenceCount: 0, bodyMarkerCount: 0 })
     assert.equal(readDocumentReview(after, actor, true).items.find(item => item.id === change.id).moveOrigin.anchor.blockId, expectedId)

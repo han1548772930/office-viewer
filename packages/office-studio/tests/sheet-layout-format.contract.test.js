@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { createServer } from 'vite'
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { applySheetLayoutFormatCommand, applySheetViewLayoutFormatCommand, getSheetViewLayoutFormatState,
@@ -226,9 +227,6 @@ test('clear, special paste and format-only fill preserve effective wrap semantic
 })
 
 test('Facade, explicit upstream command ranges, cancellation, history and internal reopen use one layout path', async () => {
-  const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  try {
-    const { FOffice, OfficeStudio } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
     const workbook = createBlankWorkbook(); workbook.id = 'layout-commands'; workbook.calculationMode = 'manual'
     workbook.sheets[0].cells['0:0'] = { ...createCell(0, 0, null), formula: '=UNSUPPORTED()', display: 'kept', dataType: 'formula', cachedDataType: null }
     for (const [col, shrinkToFit] of [false, true, true].entries()) {
@@ -290,5 +288,4 @@ test('Facade, explicit upstream command ranges, cancellation, history and intern
       const primaryReopened = api.createWorkbook({ ...book.save(), id: 'layout-primary-reopened' })
       assert.deepEqual([1, 2, 3].map(col => studio.getWorkbookModel(primaryReopened.getId()).sheets[0].cells[`0:${col}`].style.shrinkToFit), [true, false, true])
     } finally { studio.dispose() }
-  } finally { await vite.close() }
 })

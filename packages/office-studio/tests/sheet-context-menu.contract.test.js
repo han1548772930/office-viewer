@@ -15,7 +15,7 @@ test('cell context menu exposes clipboard, editing, row/column, freeze and prote
   const actualCommands = commands({ kind: 'cell', row: 2, column: 1, key: 'B3' })
   for (const command of [
     'sheet.command.copy', 'sheet.command.cut', 'sheet.command.paste', 'sheet.command.copy-formulas', 'sheet.command.paste-values',
-    'sheet.command.paste-formats', 'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-formulas',
+    'sheet.command.paste-formats', 'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-formulas', 'sheet.command.paste-comments', 'sheet.command.paste-link',
     'sheet.command.clear-content', 'sheet.command.clear-format', 'sheet.command.clear-all', 'sheet.command.text-to-number',
     'sheet.command.insert-row-before', 'sheet.command.insert-col-before', 'sheet.command.insert-range-move-right-confirm', 'sheet.command.insert-range-move-down-confirm',
     'sheet.command.delete-column', 'sheet.command.delete-row', 'sheet.command.delete-range-move-left-confirm', 'sheet.command.delete-range-move-up-confirm', 'sheet.command.freeze-selection',
@@ -32,7 +32,7 @@ test('cell context menu exposes clipboard, editing, row/column, freeze and prote
   ])
   assert.equal(items.find(item => item.id === 'copy').quick, true)
   assert.deepEqual(items.find(item => item.id === 'paste-special')?.children?.map(item => item.commandId), [
-    'sheet.command.paste-values', 'sheet.command.paste-formats', 'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-formulas',
+    'sheet.command.paste-values', 'sheet.command.paste-formats', 'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-formulas', 'sheet.command.paste-comments', 'sheet.command.paste-link',
   ])
 })
 

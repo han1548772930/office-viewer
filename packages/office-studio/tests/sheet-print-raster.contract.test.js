@@ -27,7 +27,12 @@ const context = () => ({ sheet: { id: 's', name: 'Data', rowCount: 5, columnCoun
 test('SVG shape paths retain their actual curves, viewbox and authored affine transform', () => {
   const p = platform(), source = { kind: 'path', path: 'M0 0 C10 0 10 10 20 10 Z', viewBox: { left: 0, top: 0, width: 20, height: 10 } }, output = prepareSheetPrintShape(shape(source), 1024 * 1024)
   assert.ok(p.paths[0].operations.some(operation => operation[0] === 'bezierCurveTo')); assert.equal(p.calls[0][0], 'pathFill'); assert.deepEqual(output.command.matrix, { a: 0, b: 1, c: -1, d: 0, e: 74, f: 66 })
-  assert.equal(output.bytes, 252 * 152 * 4)
+  assert.deepEqual([output.canvas.width, output.canvas.height], [252, 152])
+  const pixelBytes = output.canvas.width * output.canvas.height * 4, allocated = p.canvases.length
+  assert.ok(output.bytes > pixelBytes, 'the budget includes retained paths as well as bitmap pixels')
+  assert.throws(() => prepareSheetPrintShape(shape(source), pixelBytes), /SHEET_SHAPE_LIMIT/)
+  assert.equal(p.canvases.length, allocated, 'insufficient path budget rejects before allocating a Canvas')
+  output.dispose()
 })
 test('real ellipse presets use an ellipse path and unsupported geometry refuses a placeholder', () => {
   const p = platform(); prepareSheetPrintShape(shape({ kind: 'preset', preset: 'ellipse' }), 1024 * 1024)

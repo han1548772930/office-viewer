@@ -43,13 +43,15 @@ test('crosshair is painted as a view overlay while the selection outline remains
   const scene = createSpreadsheetScene(
     geometry,
     viewport,
-    { activeCell: 'B2', selectedCells: [], selectedRanges: [selected], crosshairHighlight: { enabled: true, color: 'rgba(91, 141, 239, 0.18)' } },
+    { activeCell: 'B2', selectedCells: [], selectedRanges: [selected], interactionTheme: { primary: '#7b2cbf' }, crosshairHighlight: { enabled: true, color: 'rgba(91, 141, 239, 0.18)' } },
   )
   const highlights = scene.commands.filter(command => command.kind === 'rect' && command.fill === 'rgba(91, 141, 239, 0.18)')
   const rect = geometry.cellRect(1, 1, viewport)
   const center = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
   assert.ok(highlights.length > 0)
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#246bfd'))
+  const outlineIndex = scene.commands.findIndex(command => command.kind === 'rect' && command.stroke === '#7b2cbf' && command.strokeWidth === 2)
+  assert.ok(outlineIndex >= 0, 'selection outline follows the configured theme')
+  assert.ok(highlights.every(command => scene.commands.indexOf(command) < outlineIndex), 'selection outline remains above crosshair highlights')
   assert.ok(highlights.every(command => center.x < command.x || center.x >= command.x + command.width
     || center.y < command.y || center.y >= command.y + command.height))
 })

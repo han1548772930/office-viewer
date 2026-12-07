@@ -82,7 +82,7 @@ test('the body reference opens the first visible worksheet when synchronized con
   assert.equal(child.activeSheetId, await page.evaluate(() => window.documentEmbeddingFixture.ids.firstSheet))
   assert.equal(await sessions(), 1); assert.equal((await parentHistory()).undo, 0)
   await expect(inline().locator('canvas')).toBeVisible()
-  await page.screenshot({ path: 'test-results/docs-embedding-body-2026-12-01.png' })
+
 })
 
 test('nested table snapshots retain their actual cell height and the saved active worksheet', async () => {
@@ -292,7 +292,7 @@ test('the inline Ant toolbar follows dark theme and returning to the parent rest
   await inline().getByRole('button', { name: '返回文档', exact: true }).click()
   await expect(page.locator('textarea.document-input-bridge').first()).toBeFocused()
   assert.equal((await parentHistory()).undo, 0)
-  await page.screenshot({ path: 'test-results/docs-embedding-dark-2026-12-01.png' })
+
 })
 
 test('a footnote embeds the same snapshot Canvas using its auxiliary block address', async () => {

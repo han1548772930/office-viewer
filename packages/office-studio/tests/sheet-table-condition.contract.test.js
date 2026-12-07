@@ -26,7 +26,7 @@ function sample(values, date1904 = false) {
 }
 
 test('the complete condition enum normalizes without storing Date instances, aggregate operands or UI quarter/month aliases', () => {
-  assert.equal(TABLE_STRING_COMPARISONS.length, 6); assert.equal(TABLE_NUMBER_COMPARISONS.length, 11)
+  assert.deepEqual(TABLE_STRING_COMPARISONS, ['equal', 'notEqual', 'contains', 'notContains', 'startsWith', 'notStartsWith', 'endsWith', 'notEndsWith']); assert.deepEqual(TABLE_NUMBER_COMPARISONS, ['equal', 'notEqual', 'greaterThan', 'greaterThanOrEqual', 'lessThan', 'lessThanOrEqual', 'between', 'notBetween', 'above', 'below', 'topN', 'bottomN', 'topPercent', 'bottomPercent'])
   assert.equal(TABLE_DATE_RELATIVE_COMPARISONS.length, 16); assert.equal(TABLE_DATE_COMPARISONS.length, 40)
   for (const compareType of TABLE_DATE_COMPARISONS) {
     const expected = ['between', 'notBetween'].includes(compareType) ? ['2026-01-01', '2026-01-31']

@@ -11,7 +11,7 @@ const errors = []
 const ids = { unit: 'slicer-connections-book', host: 'reports', other: 'other', primary: 'primary-report', secondary: 'secondary-report',
   incompatible: 'other-cache-report', owned: 'owned-chart', linked: 'linked-chart', slicer: 'slicer-a', shared: 'slicer-b', timeline: 'timeline-a', table: 'table-slicer' }
 beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/slicer-connections-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
+  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/slicer-connections-workbench.html"] }, cacheDir: 'test-results/vite-cache/slicer-connections-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/slicer-connections-workbench.html`

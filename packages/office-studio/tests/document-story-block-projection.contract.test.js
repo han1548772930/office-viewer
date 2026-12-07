@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-let server, createParagraph, projectDocumentStoryBlocks, validateDocumentStoryContent, documentStoryContent
-beforeAll(async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true, include: [] }, server: { middlewareMode: true }, logLevel: 'error' })
-  ;({ createParagraph } = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts'))
-  ;({ projectDocumentStoryBlocks } = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-story-blocks.ts'))
-  ;({ validateDocumentStoryContent, documentStoryContent } = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-story.ts'))
-})
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import { createParagraph } from '../src/features/document/model/document-model'
+import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks'
+import { validateDocumentStoryContent, documentStoryContent } from '../src/features/document/model/document-story'
 
 test('multi-paragraph story projection preserves exact UTF-16 text and real separator characters', () => {
   const blocks = ['前😀段', '', 'Tail'].map((text, index) => ({ ...createParagraph(text, { fontSize: 15 + index }), id: 'p' + index }))
