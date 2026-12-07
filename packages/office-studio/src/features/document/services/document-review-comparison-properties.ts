@@ -65,6 +65,7 @@ const publicTableCell = new Set(['rowSpan', 'columnSpan', 'officeStudio', 'backg
   'borderTop', 'borderRight', 'borderBottom', 'borderLeft'])
 const publicBorder = new Set(['color', 'width', 'dashStyle'])
 const publicColumn = new Set(['size'])
+const publicCellSectionIdentity = new Set(['startIndex', 'sectionId'])
 
 function opaqueBorders(source: unknown): Record<string, unknown> {
   return Object.fromEntries(Object.entries(comparisonRecord(source)).flatMap(([side, value]) => {
@@ -94,9 +95,12 @@ export function documentComparisonTableRowProperties(table: DocumentTable, index
 
 export function documentComparisonTableCellProperties(cell: DocumentCell): unknown {
   const { id: _id, columnIndex: _column, blocks: _blocks, style, ...other } = cell
-  const { univerBodyCellSource, fill, background, verticalAlign, borders, ...base } = style
+  const { univerBodyCellSource, univerBodyCellSectionSource, fill, background, verticalAlign, borders, ...base } = style
   const publicSource = comparisonRecord(univerBodyCellSource)
   return { ...other, style: { ...base, fill: fill ?? background, verticalAlign: verticalAlign ?? 'top', borders: borders ?? {} },
+    // Export assigns a section identity to every cell. Its location and ID
+    // are provenance; retain every authored/opaque section property in parity.
+    publicSection: without(univerBodyCellSectionSource, publicCellSectionIdentity),
     publicProperties: without(publicSource, publicTableCell), publicBorders: opaqueBorders({ top: publicSource.borderTop,
       right: publicSource.borderRight, bottom: publicSource.borderBottom, left: publicSource.borderLeft }) }
 }

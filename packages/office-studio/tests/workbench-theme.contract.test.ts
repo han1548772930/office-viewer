@@ -71,7 +71,7 @@ test('Canvas selection, fill preview and headers consume host theme without chan
     merges: [], freeze: { rows: 1, columns: 1 }, showGridlines: true }
   const before = JSON.stringify(source), primary = '#6d28d9', fill = interactionTint(primary, 0.09)
   const scene = createSpreadsheetScene(new SpreadsheetGeometry(source), { width: 600, height: 360, zoom: 1, scrollLeft: 0, scrollTop: 0 }, {
-    activeCell: 'A1', selectedCells: ['A1'], selectedRanges: [{ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 }],
+    activeCell: 'A1', selectedCells: ['A1'], selectedRanges: [{ startRow: 0, endRow: 1, startColumn: 0, endColumn: 0 }],
     fillPreviewRange: { startRow: 0, endRow: 2, startColumn: 0, endColumn: 0 },
     interactionTheme: { primary, selectionFill: fill, headerBackground: '#f7edde', headerActiveBackground: '#f4ecff', headerText: '#654321', frozen: '#996633' },
   })

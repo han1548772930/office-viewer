@@ -106,6 +106,21 @@ beforeEach(async () => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined })
     const fillRect = CanvasRenderingContext2D.prototype.fillRect, fillText = CanvasRenderingContext2D.prototype.fillText
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage
+    CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+      const result = drawImage.call(this, source, ...args)
+      // The real driver composites its retained background into the visible
+      // canvas. Include those actual text draws instead of treating a cache hit
+      // as missing text; only a full, unscaled surface copy replaces the log.
+      if (source instanceof HTMLCanvasElement && source.sheetTextDraws
+        && args.length === 4 && args[0] === 0 && args[1] === 0
+        && args[2] === this.canvas.width && args[3] === this.canvas.height
+        && source.width === this.canvas.width && source.height === this.canvas.height
+        && this.getTransform().isIdentity) {
+        this.canvas.sheetTextDraws = source.sheetTextDraws.map(draw => ({ ...draw, matrix: { ...draw.matrix } }))
+      }
+      return result
+    }
     CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
       if (x === 0 && y === 0 && width > 100 && height > 100) this.canvas.sheetTextDraws = []
       return fillRect.call(this, x, y, width, height)

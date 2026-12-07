@@ -19,7 +19,12 @@ function number(value: number): number {
 const rect = (value: LayoutRect | undefined) => value ? [value.x, value.y, value.width, value.height].map(number) : undefined
 
 function sourceEdges(content: LayoutAuxiliaryContent | LayoutNoteDecoration): unknown[] {
-  const first = content.lines.find(line => !line.repeatedHeader), last = content.lines.findLast(line => !line.repeatedHeader)
+  const first = content.lines.find(line => !line.repeatedHeader)
+  let last: typeof first
+  for (let index = content.lines.length - 1; index >= 0; index--) {
+    const line = content.lines[index]!
+    if (!line.repeatedHeader) { last = line; break }
+  }
   const edge = (line: typeof first) => line ? [line.target, line.start, line.end] : undefined
   return [edge(first), edge(last), content.lines.length, content.cells.length, content.images.length,
     content.dividers.length, content.tableFragments?.length ?? 0, content.containers?.length ?? 0,

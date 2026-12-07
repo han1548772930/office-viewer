@@ -461,7 +461,7 @@ function prepareScopedDocumentStoryFieldRefresh(model: DocumentModel, request: D
   let nextSelection = currentSelection && cloneDocumentSelection(currentSelection)
   let nextAdditionalBodySelections = additionalBodySelections?.map(cloneDocumentSelection)
   const bodyRevisionCacheEdits: DocumentRevisionFieldCacheEdit[] = []
-  const recordRevisionEdits = !documentEditingBlockHost(model) && (!request.onOpen || model.metadata.documentRevisions !== undefined)
+  const recordRevisionEdits = !documentEditingBlockHost(model) && (!request.onOpen || model.metadata?.documentRevisions !== undefined)
   for (const sourceRange of [...bodyFields].sort((a, b) => b.absoluteStart - a.absoluteStart)) {
     const range = documentTextFieldRanges(candidate).find(current => current.field.id === sourceRange.field.id)!
     const block = range.block, field = range.field, paragraphs = documentTextFieldParagraphs(candidate)

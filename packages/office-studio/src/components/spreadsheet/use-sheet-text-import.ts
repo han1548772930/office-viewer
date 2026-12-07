@@ -13,7 +13,7 @@ import { defaultLocale, getLocale } from '../../features/sheet-workbench/number-
 import { sheetNumberFormatLocale } from '../../features/sheet-workbench/number-format-render.ts'
 import { createComputeDeadline } from '../../compute/deadline.ts'
 
-interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
+interface State { studio?: OfficeStudio; unitId?: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetTextImportRequest { range: CellRange; decimalSeparator: string; groupSeparator: string; settings: SheetTextToColumnsOptions; text?: string }
 export interface SheetTextImportDraft { source: Blob | string; sourceType: 'file' | 'url' | 'text'; encoding: string; range: CellRange; settings: SheetTextToColumnsOptions }
 interface Owner extends SheetTextImportRequest { studio: OfficeStudio; unitId: string; sheetId: string; userId: string; revision: number; selection: CellRange; current(): void }
@@ -32,7 +32,7 @@ export function useSheetTextImport(options: { state(): State; refresh(studio: Of
   }
   const canOpen = computed(() => {
     const state = options.state(), range = state.ranges[0]
-    if (!state.studio || !state.active || state.blocked || state.ranges.length !== 1 || !range || busy.value) return false
+    if (!state.studio || !state.unitId || !state.active || state.blocked || state.ranges.length !== 1 || !range || busy.value) return false
     try {
       const query = sheetDataQuery(state.studio, state.unitId, state.sheetId)
       state.studio.assertCanEditWorksheet(state.unitId, state.sheetId)
@@ -43,7 +43,7 @@ export function useSheetTextImport(options: { state(): State; refresh(studio: Of
   const editable = computed(() => { const owner = request.value; if (!owner || !hostCurrent(owner)) return false; try { owner.current(); return true } catch { return false } })
   const open = () => {
     const state = options.state(), selected = state.ranges[0]
-    if (!state.studio || !selected || !canOpen.value || request.value) return false
+    if (!state.studio || !state.unitId || !selected || !canOpen.value || request.value) return false
     return state.studio.executeCommandSync(SHEET_TEXT_IMPORT_COMMANDS.open, { unitId: state.unitId, sheetId: state.sheetId,
       range: { startRow: selected.startRow, endRow: selected.startRow, startCol: selected.startCol, endCol: selected.startCol } })
   }

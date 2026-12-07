@@ -14,6 +14,7 @@ const form = reactive({ name: '', days: 7, actions: ['view', 'edit', 'copy', 'co
 const edit = shallowRef<OfficeExternalAccess>(), pending = shallowRef<OfficeExternalAccessCreate>()
 const credential = ref(''), guestName = ref(''), error = ref(''), busy = ref(false), page = ref(1)
 const labels = { view: '查看', edit: '编辑', copy: '复制', comment: '评论', chat: '聊天', export: '导出', print: '打印' }
+const actionLabels = (actions: readonly OfficeExternalAction[]) => actions.map(action => labels[action]).join('、')
 const rights = OFFICE_EXTERNAL_ACTIONS.map(value => ({ value, label: labels[value], disabled: value === 'view' }))
 const clock = computed(() => new Intl.DateTimeFormat(props.locale, { dateStyle: 'short', timeStyle: 'short' }))
 const visible = computed(() => state.value?.access.slice((page.value - 1) * 10, page.value * 10) ?? [])
@@ -96,7 +97,7 @@ onBeforeUnmount(() => { disposed = true; generation++; credential.value = ''; pe
         <template #itemRender="access">
           <div>
             <Space wrap><span>{{ access.displayName }}</span><Tag>{{ access.revoked ? '已撤销' : access.expiresAt <= Date.now() ? '已到期' : access.acceptedAt ? '已接受' : '待接受' }}</Tag></Space>
-            <p :style="{ color: token.colorTextSecondary }">{{ access.actions.map(action => labels[action]).join('、') }} · {{ clock.format(access.expiresAt) }}</p>
+            <p :style="{ color: token.colorTextSecondary }">{{ actionLabels(access.actions) }} · {{ clock.format(access.expiresAt) }}</p>
             <Space v-if="!access.revoked">
               <Button size="small" :disabled="busy || !!pending" @click="startEdit(access)">修改权限或延期</Button>
               <Popconfirm title="撤销此凭据的访问权限？" @confirm="run(async () => { await revoke(access) })"><Button size="small" danger :disabled="busy">撤销访问</Button></Popconfirm>

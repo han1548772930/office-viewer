@@ -69,8 +69,11 @@ export function validateDocumentTextFormProperties(value: DocumentContentControl
     || Object.keys(format).some(key => !['type', 'value', 'symbols'].includes(key))) throw new TypeError('文本表单格式无效。')
   for (const key of ['value', 'symbols'] as const) if (format[key] !== undefined && (typeof format[key] !== 'string' || format[key]!.length > 4096))
     throw new RangeError('文本表单格式参数必须为不超过 4096 个 UTF-16 单元的文本。')
-  if ((format.type === 'mask' || format.type === 'regExp') && typeof format.value !== 'string') throw new TypeError('掩码或正则格式必须提供规则。')
-  if (format.type === 'regExp') new RegExp(format.value)
+  if (format.type === 'mask' || format.type === 'regExp') {
+    const pattern = format.value
+    if (typeof pattern !== 'string') throw new TypeError('掩码或正则格式必须提供规则。')
+    if (format.type === 'regExp') new RegExp(pattern)
+  }
 }
 
 export function documentTextFormMaximumCharacters(form: DocumentContentControlTextForm): number | undefined {

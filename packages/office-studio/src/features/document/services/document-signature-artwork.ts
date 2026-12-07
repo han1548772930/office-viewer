@@ -21,6 +21,6 @@ export function validateDocumentSignatureArtwork(artwork: DocumentSignatureArtwo
     color(stroke.color)
     if (!Number.isFinite(stroke.width) || stroke.width < 0.5 || stroke.width > 12 || !Array.isArray(stroke.points) || !stroke.points.length) throw new TypeError('签名笔画无效。')
     points += stroke.points.length
-    if (points > 16384 || stroke.points.some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y) || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1)) throw new RangeError('签名笔画超过画布或点数预算。')
+    if (points > 16384 || stroke.points.some((point: DocumentSignaturePoint) => !Number.isFinite(point.x) || !Number.isFinite(point.y) || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1)) throw new RangeError('签名笔画超过画布或点数预算。')
   }
 }

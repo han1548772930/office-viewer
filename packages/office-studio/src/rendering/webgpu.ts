@@ -33,6 +33,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
   const device = await adapter.requestDevice()
   const context = canvas.getContext('webgpu')
   if (!context) { device.destroy(); throw new Error('无法创建 WebGPU Canvas 上下文') }
+  const canvasContext = context
   const format = navigator.gpu.getPreferredCanvasFormat()
   const module = device.createShaderModule({ label: 'office-scene-shader', code: SHADER })
   let pipeline: GPURenderPipeline
@@ -364,7 +365,7 @@ export async function createWebGPUDriver(canvas: HTMLCanvasElement, onLost: (rea
       if (byteLength) vertices.upload(device.queue, buffer!)
       const encoder = device.createCommandEncoder({ label: 'office-scene-frame' })
       const bg = parseColor(scene.background ?? '#ffffff')
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? context.getCurrentTexture().createView(), clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }] })
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: renderTarget ?? canvasContext.getCurrentTexture().createView(), clearValue: { r: bg[0], g: bg[1], b: bg[2], a: 1 }, loadOp: 'clear', storeOp: 'store' }] })
       if (byteLength) {
         pass.setPipeline(pipeline); pass.setVertexBuffer(0, buffer!)
         for (const batch of batches) {

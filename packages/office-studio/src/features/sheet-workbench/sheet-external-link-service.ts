@@ -200,7 +200,7 @@ function disconnect(workbook: WorkbookModel, slots: number[], userId: string): v
       if (rule.formula2) rule.formula2 = rewriteExpression(rule.formula2)
     }
     if (sheet.conditionalFormats) sheet.conditionalFormats = sheet.conditionalFormats.map(rule => mapConditionalFormatFormulas(rule, rewriteExpression))
-    for (const shape of sheet.shapes ?? []) rewriteSheetShapeFormulaBindings(shape.data, rewriteExpression)
+    for (const shape of sheet.shapes ?? []) rewriteSheetShapeFormulaBindings(shape.shapeData, rewriteExpression)
   }
   rewriteWorkbookFormulaDefinedNames(workbook, rewriteExpression)
   for (const table of workbook.tables ?? []) for (const column of table.columns) {

@@ -78,7 +78,7 @@ test('scene integration draws tags instead of raw CSV while keeping selection an
   })
   assert.ok(scene.commands.some(command => command.kind === 'polygon' && command.fill === '#ff0000'))
   assert.equal(scene.commands.some(command => command.kind === 'text' && command.text === source.cells.A1.value), false)
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 1))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 2))
   assert.ok(scene.commands.some(command => command.kind === 'rect' && command.fill === '#2C53F1'))
 })
 
@@ -88,7 +88,7 @@ test('view-denied cells disclose neither normal text nor colored tags in the Can
     validationTagTheme: theme, canViewCell: (row, column) => row !== 0 || column > 1 })
   assert.equal(scene.commands.some(command => command.kind === 'text' && ['Red', 'Green, dark', 'It"s blue', 'other', source.cells.A1.value].includes(command.text)), false)
   assert.equal(scene.commands.some(command => command.kind === 'polygon'), false)
-  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 1))
+  assert.ok(scene.commands.some(command => command.kind === 'rect' && command.stroke === '#2C53F1' && command.strokeWidth === 2))
 })
 
 test('default tag text stays black and print checkbox colors preserve author values or use the supplied primary', () => {

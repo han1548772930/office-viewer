@@ -8,7 +8,7 @@ const signature = (value: NativeWorkbookProtection | undefined) => JSON.stringif
 export function authorizeNativeWorkbookProtection(candidate: WorkbookModel, before: NativeWorkbookProtection | undefined): void {
   transitions.set(candidate, { before: signature(before), after: signature(candidate.nativeProtection) })
 }
-export function canNativeWorkbookStructure(workbook: Pick<WorkbookModel, 'nativeProtection'>): boolean {
+export function canNativeWorkbookStructure(workbook: { nativeProtection?: NativeWorkbookProtection | null }): boolean {
   return workbook.nativeProtection?.flags.structure !== true
 }
 export function assertNativeWorkbookStructure(before: WorkbookModel, after: WorkbookModel, historyProtection = false): void {

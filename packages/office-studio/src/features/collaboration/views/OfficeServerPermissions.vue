@@ -123,7 +123,7 @@ function cancel(): void {
     <Alert v-if="stale || error" type="error" show-icon :message="stale ? '共享权限已经更新，请重新打开规则。' : error" />
     <p v-if="owner?.remove && owner.grant">删除 {{ owner.grant.userId }} 在 {{ scopeLabel(owner.grant) }} 的这条共享规则？</p>
     <Form v-else :model="draft" :disabled="busy || stale" layout="vertical" @finish="save">
-      <FormItem v-if="memberOptions.length" label="从文档成员选择"><Select :value="draft.userId" :options="memberOptions" show-search option-filter-prop="label" @update:value="draft.userId = $event" /></FormItem>
+      <FormItem v-if="memberOptions.length" label="从文档成员选择"><Select :value="draft.userId" :options="memberOptions" show-search option-filter-prop="label" @update:value="value => { if (typeof value === 'string') draft.userId = value }" /></FormItem>
       <FormItem label="用户标识" name="userId" required><Input v-model:value="draft.userId" placeholder="账户 ID，* 表示所有用户" :maxlength="256" /></FormItem>
       <FormItem label="作用范围" name="kind"><Select v-model:value="draft.kind" :options="scopeOptions" /></FormItem>
       <FormItem v-if="draft.kind === 'sheet' || draft.kind === 'range'" label="工作表" name="sheetId" required>

@@ -17,7 +17,8 @@ const canWrite = computed(() => props.open && props.editable && !props.thread?.r
 
 function resetDraft(): void { editingId.value = undefined; draft.text = ''; draft.mentions = []; mentionPersonId.value = undefined }
 watch(() => [props.open, props.address, props.thread, props.editable] as const, resetDraft, { flush: 'sync' })
-function setText(text: string): void {
+function setText(value?: string | number): void {
+  const text = String(value ?? '')
   draft.mentions = retainSheetThreadMentions(draft.text, text, draft.mentions) ?? []
   draft.text = text
 }

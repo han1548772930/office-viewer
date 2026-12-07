@@ -54,7 +54,7 @@ import { createSheetRichTextEditorScene, hitSheetRichTextEditor, hitSheetRichTex
 import { clampSheetRichTextEditorScroll, stepSheetRichTextEditorDragScroll } from '../../rendering/spreadsheet/rich-text-editor-scroll.ts'
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
-import { fillPreviewRange, hitSelectionFillHandle, SHEET_GUIDE_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
+import { fillPreviewRange, hitSelectionFillHandle, SHEET_SELECTION_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
 import { nextSheetCopyDashOffset, SHEET_CARET_BLINK_ON, SHEET_CARET_BLINK_OFF } from '../../rendering/spreadsheet/selection-animation.ts'
 import { detectSheetFillDownEndRow, type SheetFillApplyType } from '../../features/sheet-workbench/sheet-fill.ts'
 import { resolveSheetFillTarget, sheetFillPointerTarget } from '../../features/sheet-workbench/sheet-fill-target.ts'
@@ -571,7 +571,11 @@ const editLayout = computed(() => {
   fontRevision.value
   if (props.readOnly || !props.editingKey) return undefined
   const position = parseAddress(props.editingKey)
-  if (!useMultilineEditor.value || !position) return createCellEditorLayout(geometry.value, props.editingKey, viewport.value)
+  if (!position) return undefined
+  // ONLYOFFICE CellEditorView._draw/_adjustCanvas measures editable fragments before
+  // sizing the host. A short imported row must not clip a larger editable font.
+  if (!useMultilineEditor.value) return createCellEditorLayout(geometry.value, props.editingKey, viewport.value,
+    { contentHeight: editFont.value.lineHeight + 6 * viewport.value.zoom })
   const rect = geometry.value.cellRect(position.row, position.column, viewport.value)
   const layout = editorRichLayout.value ?? layoutSheetCellText(props.editValue, { width: Math.max(1, rect.width - 12 * viewport.value.zoom),
     lineHeight: editFont.value.lineHeight, wrap: sheetCellWrapStrategy(editedCell.value) === 'wrap',
@@ -684,7 +688,7 @@ const richTextEditorScene = computed(() => {
   fontRevision.value
   const layout = editLayout.value, cell = props.richTextEditorCell
   if (!layout || !cell || !useRichTextEditor.value) return undefined
-  const inset = SHEET_GUIDE_STROKE_WIDTH / 2
+  const inset = SHEET_SELECTION_STROKE_WIDTH / 2
   const rect = { x: layout.rect.x + inset, y: layout.rect.y + inset,
     width: Math.max(0, layout.rect.width - 2 * inset), height: Math.max(0, layout.rect.height - 2 * inset) }
   return createSheetRichTextEditorScene(cell, rect, layout.clip, viewport.value.zoom, props.editSelection ?? { start: 0, end: 0 }, {
@@ -805,7 +809,7 @@ const editInputStyles = computed(() => ({
     boxSizing: 'border-box' as const,
     height: '100%',
     minHeight: 0,
-    border: `${SHEET_GUIDE_STROKE_WIDTH}px solid ${token.value.colorPrimary}`,
+    border: `${SHEET_SELECTION_STROKE_WIDTH}px solid ${token.value.colorPrimary}`,
     borderRadius: 0,
     background: useRichTextEditor.value ? 'transparent' : editedCell.value?.background ?? '#ffffff',
     boxShadow: 'none',
@@ -813,23 +817,25 @@ const editInputStyles = computed(() => ({
   input: { boxSizing: 'border-box' as const, height: '100%', padding: 0,
     color: useRichTextEditor.value && !composing.value ? 'transparent' : editedCell.value?.color ?? SHEET_DEFAULT_TEXT_COLOR,
     caretColor: useRichTextEditor.value && !composing.value ? 'transparent' : editorCaretColor(editedCell.value?.background ?? '#ffffff'),
-    font: 'inherit', textAlign: sheetCellTextAlignment(editedCell.value) },
+    font: 'inherit', textAlign: sheetCellTextAlignment(editedCell.value),
+    // Native input bridges do not inherit Canvas glyph decorations.
+    textDecorationLine: [editedCell.value?.underline ? 'underline' : '', editedCell.value?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || 'none' },
 }))
 const editTextAreaStyles = computed(() => ({
   root: { boxSizing: 'border-box' as const, height: '100%', minHeight: 0, border: 0, borderRadius: 0, background: 'transparent', boxShadow: 'none' },
   textarea: { ...editInputStyles.value.input, minHeight: 0, border: 0, borderRadius: 0, resize: 'none' as const,
     lineHeight: `${editFont.value.lineHeight}px`, whiteSpace: sheetCellWrapStrategy(editedCell.value) === 'wrap' ? 'pre-wrap' as const : 'pre' as const,
     overflow: useRichTextEditor.value && !composing.value ? 'hidden' : 'auto', background: 'transparent', boxShadow: 'none',
-    paddingTop: `${Math.max(0, 3 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px`,
-    paddingBottom: `${Math.max(0, 3 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px` },
+    paddingTop: `${Math.max(0, 3 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px`,
+    paddingBottom: `${Math.max(0, 3 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px` },
 }))
 const editStyle = computed(() => editLayout.value ? {
   left: `${editLayout.value.rect.x}px`, top: `${editLayout.value.rect.y}px`,
   width: `${editLayout.value.rect.width}px`, height: `${editLayout.value.rect.height}px`,
   clipPath: editLayout.value.clipPath,
-  borderWidth: `${SHEET_GUIDE_STROKE_WIDTH}px`,
-  paddingLeft: `${Math.max(0, 6 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px`,
-  paddingRight: `${Math.max(0, 6 * viewport.value.zoom - SHEET_GUIDE_STROKE_WIDTH / 2)}px`,
+  borderWidth: `${SHEET_SELECTION_STROKE_WIDTH}px`,
+  paddingLeft: `${Math.max(0, 6 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px`,
+  paddingRight: `${Math.max(0, 6 * viewport.value.zoom - SHEET_SELECTION_STROKE_WIDTH / 2)}px`,
   fontFamily: editedCell.value?.fontFamily ?? 'Aptos, "Microsoft YaHei", sans-serif',
   fontSize: `${editFont.value.fontSize}px`, lineHeight: `${editFont.value.lineHeight}px`,
   fontWeight: editedCell.value?.bold ? 600 : 400,

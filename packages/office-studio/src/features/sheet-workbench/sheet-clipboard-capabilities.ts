@@ -17,7 +17,8 @@ export interface SheetClipboardCapabilitySheet extends Pick<SpreadsheetSheet, 'i
   filteredRows?: readonly number[]
   autoFilter?: Pick<SheetAutoFilter, 'filteredRows'>
 }
-export interface SheetClipboardCapabilityWorkbook extends Pick<WorkbookModel, 'nativeProtection'> {
+export interface SheetClipboardCapabilityWorkbook {
+  nativeProtection?: WorkbookModel['nativeProtection'] | null
   id?: string
   sheets: readonly SheetClipboardCapabilitySheet[]
   tables?: readonly Pick<SheetTableModel, 'sheetId' | 'autoFilter'>[]
@@ -271,8 +272,9 @@ export function sheetClipboardCapabilities(input: SheetClipboardCapabilitiesInpu
     }
     const preview = targetPreview(input, sheet, selected, snapshot)
     if (preview.reason) return capability(hidden, preview.reason, effective)
-    if (!restoring && effective === 'link' && snapshot?.source?.unitId === input.workbook.id && snapshot.source.sheetId === sheet.id
-      && preview.ranges.some(range => sheetRangesIntersect(range, snapshot.source!.range))) {
+    const linkSource = snapshot?.source
+    if (!restoring && effective === 'link' && linkSource && linkSource.unitId === input.workbook.id && linkSource.sheetId === sheet.id
+      && preview.ranges.some(range => sheetRangesIntersect(range, linkSource.range))) {
       return capability(hidden, '链接粘贴区域不能覆盖同一工作表中的源区域。', effective)
     }
     const ranges = effective === 'columnWidths' ? [{ startRow: 0, endRow: Math.max(1, sheet.rowCount ?? 1_048_576) - 1,

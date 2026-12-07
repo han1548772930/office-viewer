@@ -32,7 +32,11 @@ export class DocumentNoteReferenceRelaxation<Checkpoint> {
     if (this.baseline) throw new Error('未完成的注释引用回填试排不能开始另一候选。')
     const roots = this.roots(labels, references, floors)
     const together = roots.length > 1 && !this.attemptedTogether
-    const next = roots.findLast(root => !this.attempted.has(root.runId))
+    let next: typeof roots[number] | undefined
+    for (let index = roots.length - 1; index >= 0; index--) {
+      const root = roots[index]!
+      if (!this.attempted.has(root.runId)) { next = root; break }
+    }
     let release: string[]
     if (together) { this.attemptedTogether = true; release = roots.map(root => root.runId) }
     else if (next) { this.attempted.add(next.runId); release = [next.runId] }

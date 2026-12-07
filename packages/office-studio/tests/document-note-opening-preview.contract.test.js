@@ -409,7 +409,7 @@ test('a middle keep-chain member own float constrains following members at the d
   const state = setup('endnote', { widths: [80, 200], continuationHeight: 20 }), destination = state.flow.nextParagraphFrame()
   const previous = paragraph('previous', 'P', { keepNext: true }), middle = paragraph('middle', 'M'.repeat(16), { keepNext: true }),
     last = paragraph('last', 'L'.repeat(16), { keepLines: true }), atom = createRun('')
-  setDocumentImageAtom(atom, 'middle-float', { src: 'data:image/png;base64,AA==', width: 120, height: 80,
+  setDocumentImageAtom(atom, 'middle-float', { src: 'data:image/png;base64,AA==', alt: '', width: 120, height: 80,
     wrappingStyle: 'wrapSquare', wrapSide: 'right', positionH: { relativeFrom: 1, posOffset: 0 }, positionV: { relativeFrom: 1, posOffset: 0 } })
   middle.runs.unshift(atom)
   const blocks = [previous, middle, last], before = structuredClone(blocks)

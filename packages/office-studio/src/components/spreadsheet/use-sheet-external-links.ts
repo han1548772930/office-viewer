@@ -80,7 +80,7 @@ export function useSheetExternalLinks(context: ExternalLinksUiHost) {
     const { signal } = task, studio = context.studio(), view = context.view(), unitId = view.id
     const author = unitId ? studio?.getWorkbookModel(unitId) : undefined, user = context.userId(), sheet = context.sheetId(), region = context.region()
     const currentTarget = () => controller === task && !signal.aborted && open.value && canOpen.value && context.studio() === studio
-      && (!author || studio?.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook')
+      && (!author || studio?.activeWorkbookId === unitId && studio?.editor.state.activeKind === 'workbook')
       && context.view().id === unitId && context.userId() === user && context.sheetId() === sheet && context.region() === region
     const current = () => {
       signal.throwIfAborted()

@@ -460,3 +460,22 @@ test('separator ownership changes and note numbering changes are still rejected 
   assert.throws(() => applyDocumentComparison(original, revised, 'compare', {}, context, date), /故事区/)
   assert.deepEqual(original, before)
 })
+
+
+test('cell section provenance permits matching tables while differing retained section properties reject atomically', () => {
+  const original = tableDocument('original', 'First draft', 'Second'), revised = tableDocument('revised', 'First final', 'Second')
+  const represent = model => documentFromPublicInput(documentToPublicSnapshot(model), { ...createBlankDocument(), id: model.id })
+  const left = represent(original.model), right = represent(revised.model)
+  const leftCell = tableForBlock(left.blocks[1]).rows[0].cells[0], rightCell = tableForBlock(right.blocks[1]).rows[0].cells[0]
+  assert.notEqual(leftCell.style.univerBodyCellSectionSource.sectionId, rightCell.style.univerBodyCellSectionSource.sectionId)
+  rightCell.style.univerBodyCellSectionSource.customRetainedProperty = { value: 'must survive' }
+  const before = structuredClone(left)
+  assert.throws(() => applyDocumentComparison(left, right, 'compare', {}, context, date), /表格结构或格式不同/)
+  assert.deepEqual(left, before)
+  leftCell.style.univerBodyCellSectionSource.customRetainedProperty = { value: 'must survive' }
+  assert.equal(applyDocumentComparison(left, right, 'compare', {}, context, date).changed, true)
+  assert.deepEqual(tableForBlock(left.blocks[1]).rows[0].cells[0].style.univerBodyCellSectionSource.customRetainedProperty,
+    { value: 'must survive' })
+  resolveDocumentRevisions(left, 'reject', { all: true }, context)
+  assert.deepEqual(cellTexts(left), ['First draft', 'Second'])
+})

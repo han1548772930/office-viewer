@@ -205,17 +205,22 @@ export function withRestoredDocumentNoteRevisionArchives(model: DocumentModel, s
     const previous = documentRevisionState(model)
     const retainedInsertions = (previous.notes ?? []).filter(change => change.noteKind === original.noteKind && change.noteId === original.noteId)
     if (retainedInsertions.length) setDocumentRevisionState(model, { ...previous, notes: previous.notes?.filter(change => !retainedInsertions.includes(change)) })
-    const before = cloneModel(model)
-    if (!deleteDocumentNote(model, original.noteKind, original.noteId)) throw new RangeError('单条修订无法恢复原注释删除归档。')
-    reconcileDocumentRevisionsAfterEdit(before, model, { userId: original.authorId ?? original.author, author: original.author,
+    // Reconciliation skips already decided candidates. Resealing is a new
+    // tracked deletion, so give it a fresh candidate and keep the outer
+    // review decision's marker intact for the transaction publisher.
+    const before = cloneModel(model), candidate = cloneModel(model)
+    if (!deleteDocumentNote(candidate, original.noteKind, original.noteId)) throw new RangeError('单条修订无法恢复原注释删除归档。')
+    reconcileDocumentRevisionsAfterEdit(before, candidate, { userId: original.authorId ?? original.author, author: original.author,
       date: original.date, trackingOverride: true })
-    const state = documentRevisionState(model), oldIds = new Set((previous.noteDeletions ?? []).map(change => change.id))
+    const state = documentRevisionState(candidate), oldIds = new Set((previous.noteDeletions ?? []).map(change => change.id))
     const sealed = state.noteDeletions?.find(change => !oldIds.has(change.id) && change.noteKind === original.noteKind && change.noteId === original.noteId)
     if (!sealed) throw new RangeError('单条修订没有生成真实的注释删除归档。')
-    setDocumentRevisionState(model, { ...state, noteDeletions: state.noteDeletions?.map(change => change.id === sealed.id
+    setDocumentRevisionState(candidate, { ...state, noteDeletions: state.noteDeletions?.map(change => change.id === sealed.id
       ? { ...change, id: original.id, author: original.author, authorId: original.authorId, date: original.date,
         archive: { ...change.archive, revisions: { ...change.archive.revisions, notes: appendUnique(change.archive.revisions.notes,
           retainedInsertions.map(insertion => ({ ...insertion, blockId: change.anchor.blockId, referenceRunId: change.reference.id }))) } } } : change) })
+    for (const key of Object.keys(model)) if (!Object.hasOwn(candidate, key)) Reflect.deleteProperty(model, key)
+    Object.assign(model, candidate)
   }
 }
 

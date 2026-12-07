@@ -227,7 +227,7 @@ for (const [kind, mark] of [['footnote', ''], ['endnote', '※']]) {
     resolveDocumentRevisions(model, 'reject', { id: deletionId }, actor)
     model = request(model, { type: 'delete', kind, noteId: 'moved' })
     model.permissionRules = [{ id: 'source-edit', scope: 'paragraph', targetId: sourceId, action: 'edit', effect: 'deny', userIds: ['author'] }]
-    const snapshot = cloneModel(model)
+    const snapshot = structuredClone(model)
     assert.equal(readDocumentReview(model, actor, true).items.find(item => item.id === moveId).editable, false)
     assert.throws(() => resolveDocumentRevisions(model, 'reject', { id: moveId }, actor))
     assert.deepEqual(model, snapshot)
@@ -280,7 +280,7 @@ for (const [kind, mark] of [['footnote', ''], ['endnote', '※']]) {
   test(`${kind} cannot reject an inserted destination through a protected external move source`, () => {
     const { model, insertionId } = insertedDestinationFixture(kind, mark)
     model.permissionRules = [{ id: 'source-edit', scope: 'paragraph', targetId: 'body', action: 'edit', effect: 'deny', userIds: ['author'] }]
-    const snapshot = cloneModel(model)
+    const snapshot = structuredClone(model)
     assert.throws(() => resolveDocumentRevisions(model, 'reject', { id: insertionId }, actor))
     assert.deepEqual(model, snapshot)
   })
@@ -350,7 +350,7 @@ test('rejecting an inserted source preserves its external moved child as a pendi
 })
 
 test('original preview follows the same source archive restoration and does not modify the document', () => {
-  const { model, sourceId } = fixture('endnote', '※'), before = cloneModel(model)
+  const { model, sourceId } = fixture('endnote', '※'), before = structuredClone(model)
   const preview = createDocumentRevisionPreview(model, 'original')
   assert.equal(movedReference(preview, 'endnote').block.id, sourceId)
   assert.equal(runText(preview.sectionHeaderFooters.first.storyContent.header.blocks[0].runs), 'Header')

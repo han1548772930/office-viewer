@@ -23,19 +23,19 @@ function flatten(tabs) {
 
 test('the sheet Ribbon exposes only populated semantic categories and stable editor intents', () => {
   const tabs = visibleRibbonTabs(createSheetRibbon(state))
-  assert.deepEqual(tabs.map(tab => tab.title), ['开始', '插入', '公式', '数据', '视图'])
+  assert.deepEqual(tabs.map(tab => tab.title), ['开始', '插入', '公式', '数据', '协作', '视图'])
   assert.deepEqual(tabs[0].groups.map(group => group.title), ['剪贴板', '字体', '布局', '数字', '工具'])
   const items = flatten(tabs)
   assert.equal(new Set(items.map(item => item.id)).size, items.length)
   const paste = tabs[0].groups[0].items.find(item => item.commandId === 'sheet.command.paste')
   assert.deepEqual(paste.children.map(item => item.commandId), [
     'sheet.command.paste', 'sheet.command.paste-values', 'sheet.command.paste-formulas', 'sheet.command.paste-formats',
-    'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders',
+    'sheet.command.paste-column-widths', 'sheet.command.paste-except-borders', 'sheet.command.paste-comments', 'sheet.command.paste-link',
   ])
   assert.ok(items.some(item => item.commandId === 'sheet.command.paste-formulas'))
   assert.ok(items.some(item => item.commandId === 'sheet.operation.open-range-protection'))
   const leafItems = items.filter(item => item.type !== 'menu')
-  assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId) || ['base-ui.operation.toggle-shortcut-panel', 'ui.operation.open-feature-search', SHEET_INSERT_FUNCTION_OPERATION, SHEET_CALCULATION_OPTIONS_OPERATION].includes(item.commandId)))
+  assert.ok(leafItems.every(item => /^sheet\.(command|operation)\./.test(item.commandId) || ['base-ui.operation.toggle-shortcut-panel', 'ui.operation.open-feature-search', 'office.operation.open-signatures', SHEET_INSERT_FUNCTION_OPERATION, SHEET_CALCULATION_OPTIONS_OPERATION].includes(item.commandId)))
   assert.ok(!items.some(item => item.title === '剪切' || item.title === '复制'))
   assert.ok(items.some(item => item.id === 'sheet.menu.print' && item.title === '打印'))
 })
@@ -64,6 +64,8 @@ test('Home content clear keeps its extension position and uses value-edit capabi
   ]) {
     const tools = createSheetRibbon({ ...state, ...context }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
     assert.deepEqual(tools.items.map(item => item.id), [
+      'sheet.menu.cell-protection', 'sheet.operation.open-native-workbook-protection', 'sheet.operation.open-native-protection',
+      'sheet.operation.open-native-editable-ranges', 'office.operation.open-signatures',
       'sheet.operation.open-range-protection', 'base-ui.operation.toggle-shortcut-panel',
       'ui.operation.open-feature-search', 'sheet.menu.print', 'sheet.command.clear-content', 'sheet.operation.open-range-theme',
     ])
@@ -77,11 +79,11 @@ test('Home content clear keeps its extension position and uses value-edit capabi
 
 test('Home range protection requests a new rule and retains the fixed toolbar position', () => {
   const tools = createSheetRibbon(state).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
-  const protection = tools.items[0]
+  const protection = tools.items.find(item => item.id === 'sheet.operation.open-range-protection')
   assert.equal(protection.id, 'sheet.operation.open-range-protection')
   assert.deepEqual(protection.gridLayout, { row: 1, column: 1, rowSpan: 2, showLabel: true })
   assert.deepEqual(ribbonInvocation(protection), { commandId: 'sheet.operation.open-range-protection', params: { mode: 'add' } })
-  const unavailable = createSheetRibbon({ ...state, hasSheet: false }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools').items[0]
+  const unavailable = createSheetRibbon({ ...state, hasSheet: false }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools').items.find(item => item.id === 'sheet.operation.open-range-protection')
   assert.equal(unavailable.disabled, true); assert.equal(ribbonInvocation(unavailable), undefined)
 })
 
@@ -92,7 +94,7 @@ test('Home protection input capability blocks new-rule invocations and preserves
     { rangeProtectionEditable: false, hasSheet: true, disabled: true },
     { rangeProtectionEditable: true, hasSheet: false, disabled: true },
   ]) {
-    const protection = createSheetRibbon({ ...state, ...context }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools').items[0]
+    const protection = createSheetRibbon({ ...state, ...context }).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools').items.find(item => item.id === 'sheet.operation.open-range-protection')
     assert.equal(protection.disabled, context.disabled)
     assert.deepEqual(protection.gridLayout, { row: 1, column: 1, rowSpan: 2, showLabel: true })
     assert.deepEqual(ribbonInvocation(protection), context.disabled ? undefined : { commandId: 'sheet.operation.open-range-protection', params: { mode: 'add' } })
@@ -181,7 +183,7 @@ test('border input capability disables the split root and all fallback choices w
 
 test('the View tab groups display and visibility controls and binds zoom to the sheet view', () => {
   const view = createSheetRibbon(state).find(tab => tab.id === 'view')
-  assert.deepEqual(view.groups.map(group => group.title), ['显示', '可见性'])
+  assert.deepEqual(view.groups.map(group => group.title), ['显示', '可见性', '窗口'])
   assert.deepEqual(view.groups[0].items.map(item => item.title), ['冻结窗格', '背景图', '缩放', '水印', '十字高亮'])
   assert.deepEqual(view.groups[1].items.map(item => item.title), ['网格线', '全屏'])
   const crosshair = view.groups[0].items.find(item => item.id === 'sheet.operation.toggle-crosshair-highlight')
@@ -500,7 +502,7 @@ test('data tools follow the source group order and row or column structure stays
   const data = tabs.find(tab => tab.id === 'data')
   assert.deepEqual(data.groups.map(group => group.id), ['organization', 'rules', 'pivot', 'data-tools'])
   assert.deepEqual(data.groups.map(group => group.title), ['数据整理', '规则', '分析', '工具'])
-  assert.deepEqual(data.groups.find(group => group.id === 'organization').items.map(item => item.title), ['排序', '筛选', '创建表格', '组合', '分组显示', '大纲设置'])
+  assert.deepEqual(data.groups.find(group => group.id === 'organization').items.map(item => item.title), ['排序', '筛选', '创建表格', '文本分列', '删除重复项', '单变量求解', '规划求解', '从文本/CSV 导入', '从 XML 导入', '工作簿链接', '组合', '分组显示', '大纲设置'])
   assert.ok(data.groups.find(group => group.id === 'rules').items.some(item => item.id === 'sheet.operation.open-conditional-formatting'))
   assert.ok(!tabs.some(tab => tab.groups.some(group => group.items.some(item => /^sheet\.command\.(insert|delete)-(row|column)$/.test(item.commandId)))))
   assert.ok(insert.groups.some(group => group.items.some(item => item.commandId === 'sheet.operation.insert-chart')))

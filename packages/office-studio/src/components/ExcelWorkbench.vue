@@ -159,7 +159,7 @@ import { SHEET_MERGE_COMMAND_IDS } from '../features/sheet-workbench/sheet-merge
 import { useSheetRangeEditor } from './spreadsheet/use-sheet-range-editor.ts'
 import { useSheetSortFilterWorkbench } from './spreadsheet/use-sheet-sort-filter.ts'
 import SheetMergeConfirmationDialog from './spreadsheet/SheetMergeConfirmationDialog.vue'
-import { SHEET_AXIS_DIMENSION_COMMAND_IDS, SHEET_AXIS_DIMENSION_COMMANDS, refreshWorkbookAutoRowHeights, refreshWorkbookViewAutoRowHeights, sheetAxisDimensionActionForCommand, sheetAxisDimensionCommandInput } from '../features/sheet-workbench/sheet-axis-dimensions.ts'
+import { SHEET_AXIS_DIMENSION_COMMAND_IDS, refreshWorkbookAutoRowHeights, refreshWorkbookViewAutoRowHeights, sheetAxisDimensionActionForCommand, sheetAxisDimensionCommandInput } from '../features/sheet-workbench/sheet-axis-dimensions.ts'
 import { useSheetAxisDimensions } from './spreadsheet/use-sheet-axis-dimensions.ts'
 import { SHEET_AXIS_STRUCTURE_COMMAND_IDS } from '../features/sheet-workbench/sheet-axis-structure-command.ts'
 import { SHEET_AXIS_VISIBILITY_COMMAND_IDS, SheetAxisVisibilityError } from '../features/sheet-workbench/sheet-axis-visibility.ts'
@@ -2718,12 +2718,16 @@ const tableRowActions = useSheetTableRowActions({
 })
 const tableInputConfirmation = useSheetTableInputConfirmation({
   state: () => {
-    const trace = editRecorder?.trace
     return { studio: props.studio, unitId: workbook.value.id, sheetId: activeSheetId.value, userId: userId.value,
       active: workbenchActive.value, blocked: tableHostBlocked.value || !!tableSelectorOpen.value,
       contentOwner: toRaw(workbook.value), contentVersion: standaloneInputGeneration, selectionSignature: inputNavigationState(),
-      draftSignature: JSON.stringify({ key: editingKey.value, sessionId: editSession.value?.sessionId, value: editValue.value,
-        trace, inlineFormats: trace ? editInlineDraft?.formats(trace) : undefined }) }
+      // Identity watchers do not need the draft journal. Capture it only for a
+      // confirmation/retry guard, keeping native input off the full-trace path.
+      get draftSignature() {
+        const trace = editRecorder?.trace
+        return JSON.stringify({ key: editingKey.value, sessionId: editSession.value?.sessionId, value: editValue.value,
+          trace, inlineFormats: trace ? editInlineDraft?.formats(trace) : undefined })
+      } }
   },
   restoreFocus: () => { if (editSession.value) restoreCellInputFocus(editSession.value); else spreadsheetCanvas.value?.focus() },
   notify: message => emit('notify', { type: 'error', message }),
@@ -3620,14 +3624,14 @@ function restoreCellInputFocus(session: SheetCellEditSession, selection = { ...e
 function runCellDraftHistory(direction: -1 | 1, includeText = false): boolean {
   const session = editSession.value, recorder = editRecorder, draft = editInlineDraft
   if (!session || !recorder || !draft || editComposing.value || !workbenchActive.value) return false
-  const formatted = direction < 0 ? draft.undo(recorder.trace) : draft.redo(recorder.trace)
+  const formatted = draft.hasFormatting && (direction < 0 ? draft.undo(recorder.trace) : draft.redo(recorder.trace))
   if (!formatted) {
     if (!includeText) return false
     const restored = recorder.moveDraftHistory(direction)
     if (!restored) return false
     editValue.value = restored.value
     editTextSelection.value = { ...restored.selection, host: editTextSelection.value.host }
-    draft.reconcile(recorder.trace)
+    draft.reconcileRecorder(recorder)
   }
   editFontRevision.value++
   restoreCellInputFocus(session)
@@ -3638,7 +3642,7 @@ function handleInlineFormatHistoryKey(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || !editingKey.value || (!event.ctrlKey && !event.metaKey)) return false
   const key = event.key.toLowerCase()
   const direction = key === 'z' ? event.shiftKey ? 1 : -1 : key === 'y' && !event.shiftKey ? 1 : undefined
-  if (!direction || !runCellDraftHistory(direction)) return false
+  if (!direction || !runCellDraftHistory(direction, true)) return false
   event.preventDefault(); event.stopPropagation(); return true
 }
 
@@ -4877,7 +4881,7 @@ function applyCellNote(change?: SheetCellNoteChange): void {
   try {
     if (api?.getWorkbookModel(target.unitId)) {
       const changed = change ? api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.set, { ...target, change }) : api.executeCommandSync(SHEET_CELL_NOTE_COMMANDS.remove, target)
-      const result = changed && api.getWorkbookModel(target.unitId)
+      const result = changed ? api.getWorkbookModel(target.unitId) : undefined
       if (result && workbenchActive.value && workbook.value.id === target.unitId && props.studio === api) {
         applyExternalWorkbook(readStudioWorkbookView(result, api)); commitHistory({ prepared: true, syncSelection: false })
       }

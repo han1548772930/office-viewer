@@ -34,9 +34,9 @@ export function documentChartSettingsDraft(chart: DocumentDrawingChartDTO): Char
 export function documentChartWithSettings(chart: DocumentDrawingChartDTO, draft: ChartSettingsDraft): DocumentDrawingChartDTO {
   const { type, title, subtitle, theme, palette, options, legend, categoryField, valueFields, seriesToCategory, xAxis, yAxis } = draft.config
   const presentation = cloneModel({ type, title, subtitle, theme, palette: palette ? [...palette] : undefined, options: options ? cloneChartOptions(options) : undefined,
-    legend: { visible: true, position: 'bottom', ...legend }, categoryField: categoryField ?? 0, valueFields: [...valueFields ?? []],
+    legend: { visible: true, position: 'bottom' as const, ...legend }, categoryField: categoryField ?? 0, valueFields: [...valueFields ?? []],
     seriesToCategory: seriesToCategory ? cloneModel(seriesToCategory) : undefined,
-    xAxis: { scaleType: 'linear', ...xAxis }, yAxis: { scaleType: 'linear', ...yAxis } })
+    xAxis: { scaleType: 'linear' as const, ...xAxis }, yAxis: { scaleType: 'linear' as const, ...yAxis } })
   const { title: _title, subtitle: _subtitle, theme: _theme, palette: _palette, options: _options, seriesToCategory: _series, ...base } = chart
   return { ...base, ...presentation }
 }

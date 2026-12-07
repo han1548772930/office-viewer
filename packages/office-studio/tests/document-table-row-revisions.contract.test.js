@@ -658,3 +658,29 @@ for (const story of [false, true]) test(`deleted rows retain order when decision
   resolveDocumentRevisions(model, 'reject', { id: 'removed-1' }, actor)
   assert.deepEqual(text(model), ['Original', 'First retired', 'Second retired', 'Following'])
 })
+
+// ONLYOFFICE sdkjs 9d213886: Document revision decisions and Table selection
+// locks include affected content; our public paragraph rules must also apply
+// inside row/cell/grid formatting revisions, including nested cell content.
+for (const story of [false, true]) for (const scope of ['table', 'grid', 'row', 'cell']) {
+  test(`table format review respects nested paragraph edit denials (story=${story}, scope=${scope})`, () => {
+    const { model } = fixture(story), table = tableForBlock(blocksIn(model, story)[0])
+    const nestedTable = createTable(1, 1)
+    nestedTable.rows[0].cells[0].blocks = [{ ...createParagraph('Protected nested text'), id: 'nested-protected' }]
+    table.rows[0].cells[0].blocks.push({ ...createParagraph(''), id: 'nested-table', type: 'table', runs: [], metadata: { table: nestedTable } })
+    const change = { id: 'format-permission', kind: 'formatting', author: 'Reviewer', tableId: 'table', scope,
+      before: scope === 'grid' ? { columnWidths: [120] } : scope === 'row' ? { height: 24, heightRule: 'atLeast' } : {},
+      ...(scope === 'row' || scope === 'cell' ? { rowId: 'row-0' } : {}),
+      ...(scope === 'cell' ? { cellId: table.rows[0].cells[0].id } : {}) }
+    setDocumentRevisionState(model, { version: 1, tracking: false, changes: [], unresolved: [], tableFormats: [change] })
+    model.permissionRules = [{ id: 'deny-nested', scope: 'paragraph', action: 'edit', effect: 'deny', userIds: [actor.userId], targetId: 'nested-protected' }]
+    const before = cloneModel(model)
+    const review = readDocumentReview(model, actor, true)
+    assert.equal(review.items.find(item => item.id === change.id).editable, false)
+    for (const decision of ['accept', 'reject']) assert.throws(() => resolveDocumentRevisions(model, decision, { id: change.id }, actor), /permission denied/)
+    assert.deepEqual(model, before)
+    model.permissionRules = []
+    assert.equal(readDocumentReview(model, actor, true).items.find(item => item.id === change.id).editable, true)
+    assert.doesNotThrow(() => resolveDocumentRevisions(model, 'accept', { id: change.id }, actor))
+  })
+}

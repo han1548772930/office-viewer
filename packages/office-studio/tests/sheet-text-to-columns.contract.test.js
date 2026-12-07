@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
 import { createBlankSheet, createCell } from '../src/domain/model.ts'
+import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { SheetSplitDelimiterType as D, planSheetTextToColumns, applySheetTextToColumns,
   sheetTextToColumnsCellText, normalizeSheetTextToColumnsOptions } from '../src/features/sheet-workbench/sheet-text-to-columns.ts'
 import { sheetTextToColumnsCommandInput, SHEET_TEXT_TO_COLUMNS_COMMAND as command } from '../src/api/sheet-text-to-columns-commands.ts'
@@ -197,7 +198,8 @@ test('literal splitting preserves numeric identifiers and advanced numeric impor
   const literal = sample([[0, 0, '00012;1.234,5']])
   applySheetTextToColumns(literal, planSheetTextToColumns(literal, area(0, 0), { delimiter: D.Semicolon }))
   assert.equal(literal.cells['0:0'].value, '00012'); assert.equal(literal.cells['0:1'].value, '1.234,5')
-  const numeric = sample([[0, 0, '00012;1.234,5'], [0, 1, 'old', { style: { ...createCell(0, 1, null).style, numberFormat: '0.0000', fill: '#ffeecc' } }]])
+  const numeric = sample([[0, 0, '00012;1.234,5'], [0, 1, 'old']])
+  setSheetCellStyleProperties(numeric.cells['0:1'], { numberFormat: '0.0000', fill: '#ffeecc' })
   applySheetTextToColumns(numeric, planSheetTextToColumns(numeric, area(0, 0), { delimiter: D.Semicolon,
     detectNumbers: true, decimalSeparator: ',', groupSeparator: '.' }))
   assert.equal(numeric.cells['0:0'].value, 12); assert.equal(numeric.cells['0:1'].value, 1234.5)

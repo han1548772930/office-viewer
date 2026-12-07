@@ -49,7 +49,7 @@ import { assertWorkbookConditionalFormatBudget } from '../features/conditional-f
 import { normalizeDocumentCustomXmlParts } from '../domain/document-custom-xml'
 import { documentFromPublicInput } from './document-input'
 import { documentShapeFieldsFromInput } from './document-shape-input.ts'
-import { initializeWorkbookCellStyles, normalizeSheetStyleInput, resolveSheetCellStyle, resolveSheetStyleSource, setSheetCellStyleProperties,
+import { initializeWorkbookCellStyles, normalizeSheetStyleInput, restoreSheetCellStyleSnapshot, resolveSheetCellStyle, resolveSheetStyleSource, setSheetCellStyleProperties,
   type SheetStyleContext, type SheetStyleInput, type SheetStyleSheet } from '../features/sheet-workbench/sheet-style-inheritance.ts'
 import { applySheetPublicAxisInput } from '../features/sheet-workbench/sheet-public-axis.ts'
 import { normalizeLegacySortHint, normalizeWorksheetSortState } from '../parser/workbookSortState.ts'
@@ -428,6 +428,8 @@ export function cellFromApi(row: number, col: number, raw: unknown, context: She
   }
   applyApiCellTypes(cell, source)
   if (source?.s !== undefined) applyApiCellStyle(cell, source.s, context, sheet)
+  restoreSheetCellStyleSnapshot(cell, raw)
+  cell.style = resolveSheetCellStyle(sheet, row, col, cell, context)
   if (source?.p !== undefined) applySheetPublicCellBody(cell, source.p)
   if (!cell.formula || cell.value !== null) cell.display = formatSheetValue(cell.value, cell.style.numberFormat) ?? cell.display
   return cell

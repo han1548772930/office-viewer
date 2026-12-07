@@ -61,7 +61,8 @@ export function remapDocumentChartGridBindings(chart: DocumentDrawingChartDTO, f
       return target === undefined ? [] : [target]
     }) } } }
   if (options.mapping) {
-    const { categoryIndexes, hierarchyIndexes, bubble, edge, chord, candlestick, gauge, ...mapping } = options.mapping
+    const { categoryIndexes, hierarchyIndexes, bubble, edge, chord, candlestick, gauge, ...retainedMapping } = options.mapping
+    const mapping: NonNullable<ChartSemanticOptions['mapping']> = retainedMapping
     options.mapping = mapping
     const categories = categoryIndexes && fieldsAt(categoryIndexes)
     const hierarchy = hierarchyIndexes && fieldsAt(hierarchyIndexes)

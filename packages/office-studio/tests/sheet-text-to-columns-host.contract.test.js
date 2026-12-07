@@ -19,7 +19,7 @@ function host(t) {
   sheet.cells['0:0'] = sdk.createCell(0, 0, '"north,west",east')
   sheet.cells['1:0'] = sdk.createCell(1, 0, 'a,b'); sheet.cells['0:1'] = sdk.createCell(0, 1, 'neighbor')
   const studio = new sdk.OfficeStudio({ workbook: model }), book = sdk.FOffice.newAPI(studio).getActiveWorkbook()
-  const state = vue.shallowReactive({ studio, unitId: model.id, sheetId: sheet.id, userId: studio.currentUserId,
+  const state = vue.shallowReactive({ studio, unitId: book.getId(), sheetId: sheet.id, userId: studio.currentUserId,
     active: true, blocked: false, ranges: [{ ...range }] })
   const scope = vue.effectScope(), messages = [], refreshed = []
   let focusCount = 0
@@ -28,7 +28,7 @@ function host(t) {
     focus: () => focusCount++, notify: message => messages.push(message) }))
   t.onTestFinished(() => { controller.close(false); scope.stop(); studio.dispose() })
   return { studio, book, state, controller, messages, refreshed, focusCount: () => focusCount,
-    depth: () => studio.editor.history.units[model.id]?.undo.length ?? 0 }
+    depth: () => studio.editor.history.units[book.getId()]?.undo.length ?? 0 }
 }
 
 test('preview and overwrite confirmation keep the source unchanged until one accepted commit', async t => {
@@ -93,4 +93,20 @@ test('large planning rejects cancellation and revision changes after the Worker 
       access: { assertCurrent: () => { if (stale) throw new Error('stale revision') } } }))
     assert.equal(sheet.cells['0:0'].value.length, 5000)
   }
+})
+
+test('a detached or retired workbook ID cannot open or retain a data-tool editor', async t => {
+  const h = host(t), unitId = h.state.unitId
+  h.state.unitId = undefined
+  await vue.nextTick()
+  assert.equal(h.controller.canOpen.value, false)
+  assert.equal(h.controller.open(), false)
+  h.state.unitId = unitId
+  await vue.nextTick()
+  assert.equal(h.controller.open(), true)
+  h.state.unitId = undefined
+  await vue.nextTick()
+  assert.equal(h.controller.request.value, undefined)
+  assert.equal(h.depth(), 0)
+  assert.equal(h.focusCount(), 0)
 })

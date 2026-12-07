@@ -313,3 +313,21 @@ test('trusted source resolution is per slot, checks the owner after awaiting, an
     assert.equal(commits, 1)
   } finally { registration.dispose(); vi.unstubAllGlobals() }
 })
+
+// sdkjs/cell/model/Workbook.js removeExternalReferences (9d2138866d92)
+// removes a link and updates surviving references in one content transaction.
+test('disconnect remaps shape and nested SmartArt bindings without stale cached values', () => {
+  const workbook = fixture(), sheet = workbook.sheets[0]
+  const binding = formula => ({ formula, lastValue: 'cached', lastError: 'old error' })
+  const data = { formulaBinding: binding("='[2]Source'!A1"), smartArt: {
+    presentationShapes: { child: { data: { formulaBinding: binding("='[2]Source'!A2") } } },
+    topology: { points: { node: { data: { formulaBinding: binding("='[2]Source'!A3") } } } },
+  } }
+  sheet.shapes = [{ id: 'linked-shape', sheetId: sheet.id, shapeData: data,
+    source: { kind: 'preset', preset: 'rect' }, geometry: { left: 0, top: 0, width: 100, height: 60, rotation: 0 } }]
+  applyExternalWorkbookLinkChange(workbook, { kind: 'break', slots: [1] }, 'local-user')
+  assert.deepEqual(data.formulaBinding, { formula: "='[1]Source'!A1" })
+  assert.deepEqual(data.smartArt.presentationShapes.child.data.formulaBinding, { formula: "='[1]Source'!A2" })
+  assert.deepEqual(data.smartArt.topology.points.node.data.formulaBinding, { formula: "='[1]Source'!A3" })
+  assert.equal(workbook.externalLinks.links.length, 1)
+})

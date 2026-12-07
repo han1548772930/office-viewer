@@ -11,7 +11,7 @@ import { detectSheetTextToColumnsDelimiter, sheetTextToColumnsCellText, type She
 import { defaultLocale, getLocale } from '../../features/sheet-workbench/number-format-engine/locale.ts'
 import { sheetNumberFormatLocale } from '../../features/sheet-workbench/number-format-render.ts'
 
-interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
+interface State { studio?: OfficeStudio; unitId?: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetTextToColumnsRequest {
   range: CellRange
   samples: Array<{ row: number; text: string }>
@@ -42,7 +42,7 @@ export function useSheetTextToColumns(options: {
   }
   const canOpen = computed(() => {
     const state = options.state(), range = state.ranges[0]
-    if (!state.studio || !state.active || state.blocked || state.ranges.length !== 1 || !range || range.startCol !== range.endCol || busy.value) return false
+    if (!state.studio || !state.unitId || !state.active || state.blocked || state.ranges.length !== 1 || !range || range.startCol !== range.endCol || busy.value) return false
     try {
       const { sheet } = sheetDataQuery(state.studio, state.unitId, state.sheetId)
       if (readChartSheet(sheet)) return false

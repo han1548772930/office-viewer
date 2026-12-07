@@ -53,7 +53,7 @@ export function normalizeDocumentAutoCorrectSettings(input: unknown): DocumentAu
 }
 
 export function documentAutoCorrectSettings(model: Pick<DocumentModel, 'metadata'>): DocumentAutoCorrectSettings {
-  const stored = model.metadata.documentAutoCorrect
+  const stored = model.metadata?.documentAutoCorrect
   // web-apps f79972a, Document Editor Main.js:3345-3387 (desktop defaults outside macOS).
   return stored === undefined ? { version: 1, locale: 'en-US', smartQuotes: true, hyphens: true, doubleSpacePeriod: false,
     capitalizeSentences: true, autoHyperlinks: true, replacements: [], sentenceExceptions: ['dr.', 'e.g.', 'i.e.', 'mr.', 'mrs.', 'ms.', 'prof.', 'vs.'] }

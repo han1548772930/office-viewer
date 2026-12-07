@@ -14,41 +14,41 @@ const viewport = { width: 500, height: 300, scrollLeft: 60, scrollTop: 18, zoom:
 
 test('input stays at its scrolled cell coordinates and clips underneath frozen rows/columns', () => {
   const layout = createCellEditorLayout(geometry(), 'B2', viewport)
-  assert.deepEqual(layout.rect, { x: 103.5, y: 43.5, width: 121, height: 37 })
+  assert.deepEqual(layout.rect, { x: 103, y: 43, width: 122, height: 38 })
   assert.deepEqual(layout.fillHandle, { x: 221, y: 77, width: 6, height: 6 })
   assert.deepEqual(layout.fillHandle, { x: 221, y: 77, width: 6, height: 6 })
-  assert.deepEqual(layout.clip, { x: 164, y: 62, width: 60.5, height: 18.5 })
-  assert.equal(layout.clipPath, 'inset(18.5px 0px 0px 60.5px)')
+  assert.deepEqual(layout.clip, { x: 164, y: 62, width: 61, height: 19 })
+  assert.equal(layout.clipPath, 'inset(19px 0px 0px 61px)')
 })
 
 test('frozen-cell input stays fixed when the unfrozen panes scroll', () => {
   const layout = createCellEditorLayout(geometry(), 'A1', viewport)
-  assert.deepEqual(layout.rect, { x: 43.5, y: 25.5, width: 121, height: 37 })
+  assert.deepEqual(layout.rect, { x: 43, y: 25, width: 122, height: 38 })
   assert.deepEqual(layout.clip, { x: 44, y: 26, width: 120, height: 36 })
   assert.deepEqual(layout.fillHandle, { x: 161, y: 59, width: 6, height: 6 })
   assert.equal(layout.fillHandleClipPath, 'inset(0px 3px 3px 0px)')
   assert.deepEqual(layout.fillHandle, { x: 161, y: 59, width: 6, height: 6 })
   assert.equal(layout.fillHandleClipPath, 'inset(0px 3px 3px 0px)')
-  assert.equal(layout.clipPath, 'inset(0.5px 0.5px 0.5px 0.5px)')
+  assert.equal(layout.clipPath, 'inset(1px 1px 1px 1px)')
 })
 
 test('offscreen inputs are clipped away instead of being moved to a different visible cell', () => {
   const layout = createCellEditorLayout(geometry(), 'B2', { ...viewport, scrollLeft: 300, scrollTop: 200 })
-  assert.deepEqual(layout.rect, { x: -136.5, y: -138.5, width: 121, height: 37 })
+  assert.deepEqual(layout.rect, { x: -137, y: -139, width: 122, height: 38 })
   assert.equal(layout.clipPath, 'inset(50%)')
 })
 
 test('merged input uses the merged anchor and is clipped to the actual viewport', () => {
   const layout = createCellEditorLayout(geometry({ merges: ['C3:L20'] }), 'F8', { ...viewport, scrollLeft: 0, scrollTop: 0, zoom: 1 })
-  assert.deepEqual(layout.rect, { x: 203.5, y: 73.5, width: 801, height: 433 })
-  assert.deepEqual(layout.clip, { x: 203.5, y: 73.5, width: 296.5, height: 226.5 })
-  assert.equal(layout.clipPath, 'inset(0px 504.5px 206.5px 0px)')
+  assert.deepEqual(layout.rect, { x: 203, y: 73, width: 802, height: 434 })
+  assert.deepEqual(layout.clip, { x: 203, y: 73, width: 297, height: 227 })
+  assert.equal(layout.clipPath, 'inset(0px 505px 207px 0px)')
 })
 
 test('input geometry retains small zoomed cell sizes and rejects addresses outside the model', () => {
   const grid = geometry({ columnWidths: { 1: 24 }, rowHeights: { 1: 16 }, freeze: { rows: 0, columns: 0 } })
   const layout = createCellEditorLayout(grid, 'B2', { ...viewport, scrollLeft: 0, scrollTop: 0, zoom: 0.5 })
-  assert.deepEqual(layout.rect, { x: 83.5, y: 37.5, width: 13, height: 9 })
+  assert.deepEqual(layout.rect, { x: 83, y: 37, width: 14, height: 10 })
   assert.equal(createCellEditorLayout(grid, 'U101', viewport), undefined)
   assert.equal(createCellEditorLayout(grid, 'not-a-cell', viewport), undefined)
 })
@@ -58,7 +58,7 @@ test('multiline input grows below its cell and stays inside its scrollable pane'
   const view = { ...viewport, scrollLeft: 0, scrollTop: 0, zoom: 1 }
   const original = createCellEditorLayout(grid, 'B2', view)
   const grown = createCellEditorLayout(grid, 'B2', view, { contentHeight: 85 })
-  assert.equal(grown.rect.height, 86)
+  assert.equal(grown.rect.height, 87)
   assert.deepEqual(grown.fillHandle, original.fillHandle)
   assert.equal(grown.rect.y, original.rect.y)
   const limited = createCellEditorLayout(grid, 'B2', view, { contentHeight: 800 })
@@ -69,9 +69,9 @@ test('multiline input grows below its cell and stays inside its scrollable pane'
 test('a frozen row multiline bridge remains clipped above the frozen boundary', () => {
   const grid = geometry()
   const grown = createCellEditorLayout(grid, 'A1', viewport, { contentHeight: 180 })
-  assert.equal(grown.rect.height, 37)
+  assert.equal(grown.rect.height, 38)
   assert.equal(grown.clip.y + grown.clip.height, 62)
-  assert.equal(grown.clipPath, 'inset(0.5px 0.5px 0.5px 0.5px)')
+  assert.equal(grown.clipPath, 'inset(1px 1px 1px 1px)')
 })
 
 test('both halves of an editing fill handle hit the same source cell across zoom levels', () => {

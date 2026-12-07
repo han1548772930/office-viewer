@@ -100,7 +100,22 @@ test.each([['body', undefined], ['header', hostCases[0][1]]])('%s move-to-offset
   const changed = cloneModel(document.getSegmentModel(segmentId).blocks)
   assert.equal(document.undo(), true); assert.deepEqual(document.getSegmentModel(segmentId).blocks, before)
   assert.equal(document.redo(), true); assert.deepEqual(document.getSegmentModel(segmentId).blocks, changed)
-  assert.deepEqual(open(t, document.save()).document.getSegmentModel(segmentId).blocks, changed)
+  // Public reopen records import provenance on blocks and runs. Compare the
+  // public body contract, while undo/redo above checks exact local snapshots.
+  const reopened = open(t, document.save()).document
+  const beforeBody = document.getBody(segmentId), afterBody = reopened.getBody(segmentId)
+  const { sectionBreaks: beforeSections, officeStudio: beforeSource, ...beforeContent } = beforeBody
+  const { sectionBreaks: afterSections, officeStudio: afterSource, ...afterContent } = afterBody
+  assert.deepEqual(cloneModel(afterContent), cloneModel(beforeContent))
+  for (const [key, value] of Object.entries(beforeSource?.metadata ?? {})) assert.deepEqual(afterSource?.metadata?.[key], value)
+  if (host) assert.equal(afterSource.metadata.univerHeaderFooterSource.id, segmentId)
+  // Import may make implicit page/column defaults explicit. Every authored
+  // section value and every cell section identity must still survive.
+  assert.equal(afterSections.length, beforeSections.length)
+  beforeSections.forEach((section, index) => {
+    for (const [key, value] of Object.entries(cloneModel(section))) assert.deepEqual(afterSections[index][key], value)
+  })
+  assert.deepEqual(reopened.getSegmentModel(segmentId).blocks.map(block => block.id), changed.map(block => block.id))
 })
 
 test('public move-to-offset resolves a text split after a preceding nested table', t => {
@@ -118,18 +133,18 @@ test('public move-to-offset resolves a text split after a preceding nested table
   assert.equal(document.getTable('nested').getCellText(0, 0), '0,0')
 })
 
-test('public table move rejects invalid UTF-16, row delimiters, its own contents and denied targets atomically', t => {
+test('public table move rejects invalid offsets and returns unavailable for its own contents and denied targets atomically', t => {
   const model = createBlankDocument(); model.id = 'public-table-move-invalid'
   model.blocks = [paragraph('before', 'A😀B'), tableBlock('moving', 1, 1), tableBlock('other', 1, 1), paragraph('after', 'After')]
   const { studio, document } = open(t, model), table = document.getTable('moving'), other = document.getTable('other')
   const before = persistent(document.getModel()), history = undoCount(studio, document)
-  for (const offset of [-1, 1.5, 2, document.getBody().dataStream.length + 1, other.getRange().startOffset + 1,
-    table.getCellContentRange(0, 0).startOffset + 1]) assert.throws(() => table.moveTableToOffset(offset))
+  for (const offset of [-1, 1.5, 2, document.getBody().dataStream.length + 1, other.getRange().startOffset + 1]) assert.throws(() => table.moveTableToOffset(offset), `invalid public move offset ${offset}`)
+  assert.equal(table.moveTableToOffset(table.getCellContentRange(0, 0).startOffset + 1), false)
   assert.equal(table.moveTableToOffset(table.getRange().startOffset), false)
   assert.deepEqual(persistent(document.getModel()), before); assert.equal(undoCount(studio, document), history)
   const denied = cloneModel(model); denied.permissionRules = [{ id: 'deny-target', scope: 'paragraph', targetId: 'after', action: 'edit', effect: 'deny', userIds: [] }]
   const opened = open(t, denied), deniedBefore = persistent(opened.document.getModel()), deniedHistory = undoCount(opened.studio, opened.document)
-  assert.throws(() => opened.document.getTable('moving').moveTableToOffset(opened.document.getBody().dataStream.indexOf('After') + 2))
+  assert.equal(opened.document.getTable('moving').moveTableToOffset(opened.document.getBody().dataStream.indexOf('After') + 2), false)
   assert.deepEqual(persistent(opened.document.getModel()), deniedBefore); assert.equal(undoCount(opened.studio, opened.document), deniedHistory)
 })
 

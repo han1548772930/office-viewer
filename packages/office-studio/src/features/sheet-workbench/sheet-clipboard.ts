@@ -31,7 +31,7 @@ import { drainSheetRangePlan, sheetRangePositions } from './sheet-range-executio
 import { pasteSheetClipboardCellComments } from './sheet-clipboard-cell-comments.ts'
 import { clearCellComments } from './sheet-clear-command.ts'
 import { assertWorkbookCellThreadBudget } from '../../domain/sheet-cell-threads.ts'
-import type { ClipboardDependencyBindings } from './sheet-clipboard-cross-dependencies.ts'
+import type { ClipboardDependencyBindings, ClipboardDependencySource } from './sheet-clipboard-cross-dependencies.ts'
 import { materializeSheetClipboardObjectData } from './sheet-clipboard-object-data.ts'
 import { pasteClipboardObjectFormulas } from './sheet-clipboard-object-formulas.ts'
 import type { ClipboardSlicerTableMapping } from './sheet-clipboard-slicer-tables.ts'
@@ -245,12 +245,12 @@ export function* iterateSheetClipboardPastePlan(
   if (externalLinks !== workbook.externalLinks) candidate.externalLinks = externalLinks
   const carriesData = snapshot.objectData && (snapshot.portable || snapshot.source?.unitId !== workbook.id) && !geometry.contentOnlyMerge
     && (actualMode === 'all' || actualMode === 'exceptBorders')
-  const objectData = carriesData ? snapshot.objectFormulas ? yield* pasteClipboardObjectFormulas(candidate, snapshot, context.userId)
+  const objectData: { sheets: SpreadsheetSheet[]; bindings: Map<string, ClipboardDependencySource>; tables?: ClipboardSlicerTableMapping } | undefined = carriesData ? snapshot.objectFormulas ? yield* pasteClipboardObjectFormulas(candidate, snapshot, context.userId)
     : yield* materializeSheetClipboardObjectData(candidate, snapshot) : undefined
   if (objectData) candidate.sheets.push(...objectData.sheets)
   pasteSheetClipboardWorkbookResources(workbook, candidate, target, snapshot, geometry, actualMode, move, !!foreignCut,
     foreignCut?.dependencies ?? objectData?.bindings, foreignCut?.dependencyReports,
-    foreignCut?.tableDependencies ?? (objectData && 'tables' in objectData ? objectData.tables : undefined))
+    foreignCut?.tableDependencies ?? objectData?.tables)
   pasteSheetClipboardImages(workbook, candidate, target, snapshot, geometry, actualMode, move)
   pasteSheetClipboardEmbeddings(candidate, target, snapshot, geometry, actualMode, move)
   yield processed

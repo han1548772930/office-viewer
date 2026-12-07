@@ -12,7 +12,7 @@ import { bindWorkbookCommandGuard } from '../../api/workbook-command-guards.ts'
 import { readChartSheet } from '../../features/charts/chart-sheet-model.ts'
 import { normalizeSheetCommandRange } from '../../features/sheet-workbench/sheet-range-command.ts'
 
-interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
+interface State { studio?: OfficeStudio; unitId?: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetSolverRequest { objectiveReference: string; form?: SolverForm; importDiagnostic?: string }
 interface Owner extends SheetSolverRequest { studio: OfficeStudio; unitId: string; sheetId: string; userId: string; revision: number; current(): void }
 export type SolverPicker = 'objective' | 'changing' | `left:${number}` | `right:${number}`
@@ -40,7 +40,7 @@ export function useSheetSolver(options: { state(): State; refresh(studio: Office
   }
   const canOpen = computed(() => {
     const state = options.state(), range = state.ranges[0]
-    if (!state.studio || !state.active || state.blocked || busy.value || state.ranges.length !== 1 || !range
+    if (!state.studio || !state.unitId || !state.active || state.blocked || busy.value || state.ranges.length !== 1 || !range
       || range.startRow !== range.endRow || range.startCol !== range.endCol) return false
     try {
       const query = sheetDataQuery(state.studio, state.unitId, state.sheetId)
@@ -51,7 +51,7 @@ export function useSheetSolver(options: { state(): State; refresh(studio: Office
   const editable = computed(() => { const owner = request.value; if (!owner || !currentHost(owner)) return false
     try { owner.current(); return true } catch { return false } })
   const open = () => { const state = options.state()
-    if (!state.studio || !canOpen.value || request.value) return false
+    if (!state.studio || !state.unitId || !canOpen.value || request.value) return false
     return state.studio.executeCommandSync(OPEN_SHEET_SOLVER_OPERATION, { unitId: state.unitId, sheetId: state.sheetId, range: { ...state.ranges[0]! } })
   }
   watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {

@@ -193,6 +193,24 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
     if (previous.some(item => contains(item, range))) return
     if (queue.length >= MAX_RANGES) throw new RangeError('图表数据依赖的范围数量超出预算。')
     addScopeSheet(sheetId)
+    if (sourceState) {
+      // Capture this admitted sparse range before indexing can yield. Waiting
+      // until the copy pass silently accepts edits made during array indexing.
+      // These same bounded strings are reused by the copy and publication checks.
+      const snapshots = sourceState.cells[sheetId]!
+      for (const [key, cell] of Object.entries(sheet.cells)) {
+        if (!sheetRangeContainsCell(range, cell.row, cell.col)) continue
+        const snapshot = JSON.stringify(cell)
+        if (Object.hasOwn(snapshots, key)) {
+          if (snapshots[key] !== snapshot) throw new Error('图表来源单元格在准备期间已更改，请重新粘贴。')
+        } else {
+          if (previous.some(scope => sheetRangeContainsCell(scope, cell.row, cell.col))) {
+            throw new Error('图表来源单元格在准备期间已更改，请重新粘贴。')
+          }
+          charge(snapshot, 64); snapshots[key] = snapshot
+        }
+      }
+    }
     previous.push(range); ranges.set(sheetId, previous); queue.push({ sheetId, range }); charge(range, 128)
   }
   const addDateRange = (sheetId: string, range: CellRange) => {
@@ -386,9 +404,8 @@ function* importSteps(source: WorkbookModel, target: WorkbookModel, request: Cha
         || fixedOwner && nativeFormulaHidden(source, sheet, fixedOwner.row, fixedOwner.col)) ? nativeFormulaValueOnly(originalCell) : originalCell
       if (++copiedCells > CHART_SOURCE_IMPORT_MAX_CELLS) throw new RangeError('图表源依赖单元格数量超出 250000 格预算。')
       charge(cell, 256)
-      if (sourceState) {
-        const snapshot = JSON.stringify(cell)
-        charge(snapshot, 64); sourceState.cells[sheetId]![key] = snapshot
+      if (sourceState && sourceState.cells[sheetId]![key] !== JSON.stringify(cell)) {
+        throw new Error('图表来源单元格在准备期间已更改，请重新粘贴。')
       }
       const copy = cloneModel(cell)
       if (detached && copy.metadata) {

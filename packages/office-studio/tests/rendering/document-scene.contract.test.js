@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, afterAll } from 'vitest'
 import { createServer } from 'vite'
+import { appendDocumentTableCell } from '../../src/features/document/rendering/document-table-scene.ts'
 
 const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { hitTestChecklist, layoutDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
@@ -237,7 +238,7 @@ test('fractional scrolling keeps editor geometry while axis-aligned strokes opt 
 
 // Univer v1.6.0: engine-render/src/components/docs/__tests__/document.spec.ts exercises
 // whole-device-pixel table ink only in the traditional, unrotated viewport.
-test('only traditional on-screen table ink snaps; the cell outline is a separate editor stroke', () => {
+test('only fallback table guides snap; authored borders keep fractional geometry', () => {
   const table = createTable(1, 1)
   table.style = { layout: 'fixed' }
   table.columnWidths = [123.5]
@@ -259,7 +260,12 @@ test('only traditional on-screen table ink snaps; the cell outline is a separate
   const strokes = edges(traditional)
   assert.equal(strokes.find(command => command.color === '#113355')?.width, 2 / 3 * 1.25)
   assert.ok(strokes.filter(command => command.color === '#335577').length > 1)
-  assert.ok(strokes.every(command => command.pixelSnap === true))
+  // The layout has resolved all four authored edges, including the default-color edges.
+  assert.ok(strokes.every(command => command.pixelSnap === undefined))
+  const guides = []
+  appendDocumentTableCell(guides, { fill: '#ffffff' }, { x: 0.3, y: 1.7, width: 80.2, height: 24.5 },
+    { x: 0, y: 0, width: 900, height: 700 }, 1.25, undefined, true)
+  assert.equal(guides.filter(command => command.kind === 'line' && command.pixelSnap === true).length, 4)
   const geometry = strokes.map(({ pixelSnap, ...command }) => command)
   assert.deepEqual(edges(modern), geometry)
   assert.deepEqual(edges(printed), geometry)

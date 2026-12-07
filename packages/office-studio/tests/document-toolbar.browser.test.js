@@ -224,14 +224,15 @@ beforeEach(async () => {
   page.on('console', (message) => { if (message.type() === 'error') diagnostics.push(`console: ${message.text()}`) })
   page.on('requestfailed', (request) => diagnostics.push(`request: ${request.url()} ${request.failure()?.errorText ?? ''}`))
   page.on('response', (response) => { if (response.status() >= 400) diagnostics.push(`HTTP ${response.status()}: ${response.url()}`) })
-  await page.goto(baseURL)
+  // Module compilation on the first Vite request is setup, not a UI latency benchmark.
+  await page.goto(baseURL, { waitUntil: 'commit' })
   try {
-    await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
+    await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible({ timeout: 90_000 })
   } catch (cause) {
     const overlay = await page.evaluate(() => document.querySelector('vite-error-overlay')?.shadowRoot?.textContent ?? document.body.innerText)
     throw new Error(`Docs fixture failed to mount.\n${[...errors, ...diagnostics, overlay].join('\n').slice(0, 8000)}`, { cause })
   }
-}, 60_000)
+}, 120_000)
 afterEach(async () => { await page?.close() })
 
 test('a document without optional metadata mounts, follows geometry on same-document updates and preserves explicit orientation', async () => {
@@ -442,7 +443,12 @@ for (const backwards of [false, true]) test('paragraph controls and the Ant sett
   await bridge.press(backwards ? 'Control+End' : 'Control+Home')
   await bridge.press(backwards ? 'Control+Shift+Home' : 'Control+Shift+End')
   const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
-  await expect(page.locator('[data-ribbon-item="doc-line-height"]:visible .ant-select-placeholder')).toContainText('混合')
+  // At this viewport the paragraph controls are in the real Ribbon overflow.
+  const lineHeight = page.locator('[data-ribbon-item="doc-line-height"]:visible')
+  const more = page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible')
+  if (!await lineHeight.isVisible()) await more.click()
+  await expect(lineHeight.locator('.ant-select-placeholder')).toContainText('混合')
+  if (await page.locator('.ribbon-overflow-panel:visible').isVisible()) await more.click()
   await page.locator('[data-ribbon-item="doc-align"]:visible').getByRole('button').click()
   await expect(page.locator('.ribbon-command-menu:visible .ant-menu-item-selected')).toHaveCount(0)
   await page.keyboard.press('Escape')

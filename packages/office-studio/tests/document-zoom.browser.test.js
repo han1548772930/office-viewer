@@ -4,7 +4,7 @@ import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
-// Deferred actual Ant/Canvas/Facade/view-history integration drafts. Not executed.
+// Real Ant/Canvas/Facade/view-history integration; results are tracked in PROJECT_FEATURES.md.
 const fixturePath = '/__document-zoom-contract__'
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
 import 'antdv-next/dist/reset.css'
@@ -15,10 +15,12 @@ import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
 import { FDocument } from '/packages/office-studio/src/api/facade'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
 const source = id => ({ id, title: id, documentStyle: { documentFlavor: 1 }, body: { dataStream: '甲乙丙丁\\r\\n' }, settings: { zoomRatio: id === 'zoom-a' ? 0.8 : 2, kept: 'setting' } })
 let studio = new OfficeStudio({ currentUserId: 'reader' })
 studio.createDocument(source('zoom-a')); studio.createDocument(source('zoom-b')); studio.activateDocument('zoom-a')
 const api = shallowRef(new FDocument(studio, 'zoom-a')), model = shallowRef(api.value.getModel()), variant = ref('classic'), dark = ref(false), notices = []
+const workbench = ref()
 let subscriptions = [], cancel
 function observe() {
   for (const subscription of subscriptions) subscription.dispose()
@@ -27,6 +29,15 @@ function observe() {
 }
 observe()
 window.documentZoomFixture = {
+  glyphPoint: () => {
+    const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
+    const layout = workbench.value.$refs.canvasRef.getLayout(), ratio = api.value.getZoomRatio()
+    const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: ratio * 100 })
+    const line = layout.lines.find(line => line.target.blockId === model.value.blocks[0].id)
+    if (!line?.glyphs.length) return undefined
+    const glyph = line.glyphs[0]
+    return { x: bounds.left + offset.x + (glyph.x + glyph.width / 4) * ratio, y: bounds.top + offset.y + (line.y + line.height / 2) * ratio }
+  },
   snapshot: () => api.value.getSnapshot(),
   zoom: () => api.value.getZoomRatio(),
   selection: () => api.value.getInputState()?.location,
@@ -50,7 +61,7 @@ window.documentZoomFixture = {
   denyEdit: () => { api.value.setPermissionRules([{ id: 'zoom-edit-lock', scope: 'document', action: 'edit', effect: 'deny', userIds: ['reader'] }]) },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } },
-  () => h(DocumentWorkbench, { modelValue: model.value, documentApi: api.value, ribbonVariant: variant.value,
+  () => h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: value => notices.push(value) })) })
 app.use(createDocsFixtureI18n()).mount('#app')
 window.addEventListener('pagehide', () => { cancel?.dispose(); for (const subscription of subscriptions) subscription.dispose(); app.unmount(); studio.dispose() }, { once: true })
@@ -74,8 +85,9 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL); await page.locator('.document-statusbar').waitFor()
-}, 60_000)
+  // Allow cold module compilation, but keep readiness separate from interaction assertions.
+  await page.goto(baseURL, { waitUntil: 'commit' }); await page.locator('.document-statusbar').waitFor({ timeout: 90_000 })
+}, 120_000)
 afterEach(async () => { await page?.close() })
 
 for (const flavor of [1, 2]) for (const variant of ['classic', 'grid']) test('real Ribbon and Footer persist source zoom in flavor ' + flavor + ' / ' + variant, async () => {
@@ -196,8 +208,8 @@ test('a range selection stays idle and repeated unchanged scroll notifications d
 test('dragging repeatedly within the same glyph does not republish the input session', async () => {
   const viewport = page.locator('.document-scroll')
   await page.locator('.document-input-bridge textarea, textarea.document-input-bridge').press('Control+A')
-  const bounds = await viewport.boundingBox()
-  const point = { x: bounds.x + bounds.width / 2, y: bounds.y + Math.min(140, bounds.height / 2) }
+  await page.waitForFunction(() => window.documentZoomFixture.glyphPoint())
+  const point = await page.evaluate(() => window.documentZoomFixture.glyphPoint())
   await page.mouse.move(point.x, point.y)
   await page.mouse.down()
   const before = await page.evaluate(() => ({ selection: window.documentZoomFixture.selection(), generation: window.documentZoomFixture.inputGeneration() }))

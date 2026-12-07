@@ -125,7 +125,7 @@ test('an archived child decision uses the actual paragraph permission and durabl
   applyImportedDocumentRevisions(model, native, normalize)
   model.permissionRules = [{ id: 'deny', scope: 'paragraph', targetId: 'retired', action: 'edit', effect: 'deny', userIds: [actor.userId] }]
   assert.ok(readDocumentReview(model, actor, true).items.every(item => !item.editable))
-  const denied = cloneModel(model)
+  const denied = structuredClone(model)
   assert.throws(() => resolveDocumentRevisions(model, 'reject', { id: 'child-del' }, actor))
   assert.deepEqual(model, denied)
   delete model.permissionRules

@@ -9,7 +9,7 @@ import { sheetRemoveDuplicatesScope, sheetDuplicateDisplayText, suggestSheetDupl
 import { OPEN_SHEET_REMOVE_DUPLICATES_OPERATION, registerSheetRemoveDuplicatesEditor } from '../../api/sheet-remove-duplicates-editors.ts'
 import { SHEET_REMOVE_DUPLICATES_COMMAND, bindSheetRemoveDuplicatesRuntime } from '../../api/sheet-remove-duplicates-commands.ts'
 
-interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
+interface State { studio?: OfficeStudio; unitId?: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetRemoveDuplicatesRequest {
   range: CellRange
   expanded?: CellRange
@@ -40,7 +40,7 @@ export function useSheetRemoveDuplicates(options: {
   }
   const canOpen = computed(() => {
     const state = options.state(), range = state.ranges[0]
-    if (!state.studio || !state.active || state.blocked || state.ranges.length !== 1 || !range || busy.value) return false
+    if (!state.studio || !state.unitId || !state.active || state.blocked || state.ranges.length !== 1 || !range || busy.value) return false
     try {
       const query = sheetDataQuery(state.studio, state.unitId, state.sheetId), model = state.studio.getWorkbookModel(state.unitId)!
       const scope = sheetRemoveDuplicatesScope(model, query.sheet, range)
@@ -55,7 +55,7 @@ export function useSheetRemoveDuplicates(options: {
   })
   const open = () => {
     const state = options.state()
-    if (!state.studio || !canOpen.value || request.value) return false
+    if (!state.studio || !state.unitId || !canOpen.value || request.value) return false
     return state.studio.executeCommandSync(OPEN_SHEET_REMOVE_DUPLICATES_OPERATION, { unitId: state.unitId, sheetId: state.sheetId, range: { ...state.ranges[0]! } })
   }
   watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {

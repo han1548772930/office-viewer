@@ -120,6 +120,6 @@ test('full note pagination retains every source paragraph and stable geometry af
     const lines = fragments.flatMap(fragment => fragment.lines).filter(line => !line.repeatedHeader)
     assert.deepEqual(lines.map(line => line.target.blockId), note.content.blocks.map(block => block.id))
   }
-  assert.equal(first.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'), false)
+  assert.equal((first.diagnostics ?? []).some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'), false)
   assert.deepEqual(model, before)
 })

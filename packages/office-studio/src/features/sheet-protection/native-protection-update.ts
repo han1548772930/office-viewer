@@ -37,8 +37,8 @@ export async function prepareNativeWorkbookProtection(client: OfficeComputeClien
     if (!protect && !paired) delete protection[credential]
   } else if (password) {
     const next = newSheetPasswordCredential()
-    next.hashValue = await hashSheetPassword(client, password, next, context, runtime)
-    protection[credential] = next
+    const hashValue = await hashSheetPassword(client, password, next, context, runtime)
+    protection[credential] = { ...next, hashValue }
   } else delete protection[credential]
   context.assertCurrent(); return protection
 }

@@ -399,7 +399,7 @@ test('cell.s null removes the referenced style and explicit overrides while pres
   assert.equal(cell.authoredStyleReference, undefined); assert.deepEqual(cell.authoredStyle, {})
   assert.equal(cell.value, 'replacement'); assert.equal(cell.style.font.family, 'Georgia'); assert.equal(cell.style.font.size, 16)
   const before = cloneModel(sheet)
-  assert.throws(() => applyCellValue(sheet.cells['0:0'], 0, 0, { v: 'bad', s: 'missing' }, model, sheet))
+  assert.throws(() => applyCellValue(sheet.cells['0:0'], 0, 0, { v: 'bad', s: '' }, model, sheet))
   assert.deepEqual(sheet, before)
 })
 
@@ -669,4 +669,24 @@ test('Facade copy/refill keeps one content history entry and reopens no-format d
   assert.equal(reopened.getRange('A3').getValue(), 3); assert.equal(reopened.getRange('A3').getFontFamily(), 'Inter')
   reopened.setRowDefaultStyle(2, { ff: 'Georgia', fs: 20 })
   assert.equal(reopened.getRange('A3').getFontFamily(), 'Georgia'); assert.equal(reopened.getRange('A3').getFontSize(), 20)
+}))
+
+test('public reopen preserves direct overrides, resets and live inherited fonts without freezing cached style', () => withStudio((studio, api) => {
+  const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), cell = sheet.getRange('B2')
+  cell.setValue({ v: 'bound', s: 'theme' }); cell.setFontFamily('Georgia'); cell.setFontSize(null)
+  const original = studio.getWorkbookModel(book.id).sheets[0].cells['1:1']
+  const snapshot = book.savePublicSnapshot(), reopened = api.createWorkbook({ ...snapshot, id: 'authored-reopen' })
+  let actual = studio.getWorkbookModel(reopened.id).sheets[0].cells['1:1']
+  assert.equal(actual.authoredStyleReference, original.authoredStyleReference)
+  assert.deepEqual(actual.authoredStyle, original.authoredStyle); assert.deepEqual(actual.clearedStyleProperties, original.clearedStyleProperties)
+  reopened.addStyles({ theme: { fs: 30, bg: { rgb: '#abcdef' } } })
+  reopened.getActiveSheet().setDefaultStyle({ fs: 19 })
+  actual = studio.getWorkbookModel(reopened.id).sheets[0].cells['1:1']
+  assert.equal(actual.style.font.family, 'Georgia'); assert.equal(actual.style.font.size, 19); assert.equal(actual.style.fill, '#abcdef')
+  const external = structuredClone(snapshot), source = external.sheets[sheet.getSheetId()].cellData[1][1]
+  source.s = { ff: 'Arial', fs: 11 }
+  const edited = api.createWorkbook({ ...external, id: 'externally-edited-style' })
+  const replacement = studio.getWorkbookModel(edited.id).sheets[0].cells['1:1']
+  assert.equal(replacement.authoredStyleReference, undefined)
+  assert.equal(replacement.style.font.family, 'Arial'); assert.equal(replacement.style.font.size, 11)
 }))

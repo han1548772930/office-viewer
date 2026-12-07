@@ -2127,6 +2127,10 @@ function contentControlRequestCurrent(request: DocumentContentControlSelectionRe
     disabled: !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value,
   })
 }
+function onContentControlSignature(request: DocumentContentControlSelectionRequest) {
+  if (contentControlRequestCurrent(request, true)) openSelectedPictureReplacement()
+}
+
 function onContentControlSelection(request: DocumentContentControlSelectionRequest) {
   if (!contentControlRequestCurrent(request)) return
   onSelection(cloneDocumentSelection(request.selection))
@@ -4478,7 +4482,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
             :selected-shape-id="selectedShapeId" :shape-toolbar-visible="shapeToolbarVisible" @shape-selection="onShapeSelection" @shape-command="onShapeCommand" @shape-operation="onShapeOperation"
             :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" @image-selection="onImageSelection" @image-command="onImageCommand" @image-operation="onImageOperation"
             :active-content-control-id="activeContentControlId" :active-content-control-popup-mode="activeContentControlPopupMode" @content-control-selection="onContentControlSelection" @content-control-command="onContentControlCommand"
-            @content-control-signature="request => { if (contentControlRequestCurrent(request, true)) openSelectedPictureReplacement() }"
+            @content-control-signature="onContentControlSignature"
             @note-navigation="onNoteCanvasNavigation" @open-embedding="openDocumentEmbedding"
             @structured-command="onStructuredCanvasCommand" @structured-operation="onStructuredCanvasOperation" @latex-edit="onLatexCanvasEdit"
             :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
@@ -4577,7 +4581,7 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
     <Modal :open="!!mailMergePreview" title="邮件合并预览" :width="1000" :footer="null" destroy-on-hidden @cancel="mailMerge.closePreview">
       <div v-if="mailMergePreview && mailMergePreviewSelection" style="height: 70vh; overflow: auto">
         <DocumentCanvasViewport :model="mailMergePreview" :selection="mailMergePreviewSelection" :zoom="100" :stories-enabled="true"
-          :permission-context="{ documentId: mailMergePreview.id, userId: permissionContext.userId, readOnly: true }" />
+          :permission-context="{ documentId: mailMergePreview.id ?? permissionContext.documentId, userId: permissionContext.userId, readOnly: true }" />
       </div>
     </Modal>
     <DocumentChartPanel :open="chartPanelOpen" :chart="chartDraft" :unit-id="model.id" :compute-client-factory="documentComputeClientFactory" :parser-factory="documentChartParserFactory"

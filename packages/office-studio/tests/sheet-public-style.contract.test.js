@@ -73,7 +73,7 @@ test('public and nested compatibility results are detached from authoritative pa
 })
 
 test('only owned catalog IDs resolve while legitimate own prototype-like IDs remain valid', () => {
-  for (const id of ['constructor', 'toString', '__proto__']) assert.throws(() => resolveSheetStyleSource(id, { styles: {} }), /找不到/)
+  for (const id of ['constructor', 'toString', '__proto__']) assert.equal(resolveSheetStyleSource(id, { styles: {} }), undefined)
   const styles = Object.fromEntries([['constructor', { font: { family: 'Inter' } }]])
   assert.equal(resolveSheetStyleSource('constructor', { styles }).font.family, 'Inter')
 })

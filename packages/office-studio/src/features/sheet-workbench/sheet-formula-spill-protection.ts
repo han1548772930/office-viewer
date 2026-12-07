@@ -1,26 +1,33 @@
-import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
+import type { CellRange } from '../../domain/model.ts'
 import { protectedFormulaArrayRange } from '../formula/formula-fixed-array.ts'
 import { formulaSpillRange, formulaSpillRangesIntersect, readFormulaSpill, readFormulaSpillOwner, type FormulaSpillOwner } from '../formula/formula-spill.ts'
-import { cellKey } from '../../services/excelViewAdapter.ts'
+import { cellKey, parseCellKey } from '../../services/excelViewAdapter.ts'
 import { sheetAxisEditSegments, type SheetAxisEdit } from '../../domain/sheet-axis-structure.ts'
 import type { SheetCellShiftEdit } from '../../domain/sheet-cell-shift.ts'
 
-interface SpillCell { formula?: string | null; metadata?: Record<string, unknown> | null }
+interface SpillCell { formula?: string | null; metadata?: Record<string, unknown> | null; row?: number; col?: number }
 type FormulaViewSheet = { id: string; cells: Record<string, SpillCell> }
-type SpillSheet = Pick<SpreadsheetSheet, 'id' | 'cells'>
+type SpillSheet = FormulaViewSheet
+// Model cells carry coordinates; workbench cells use A1 keys. Both enforce the
+// array-edit restriction in sdkjs/cell/view/WorksheetView.js (9d2138866d92).
+function position(cell: SpillCell, key: string): { row: number; col: number } | undefined {
+  return cell.row !== undefined && cell.col !== undefined ? { row: cell.row, col: cell.col } : parseCellKey(key) ?? undefined
+}
 const contains = (range: CellRange, row: number, column: number) => row >= range.startRow && row <= range.endRow && column >= range.startCol && column <= range.endCol
 const modelKey = (row: number, col: number): string => `${row}:${col}`
 function activeOwner(sheet: FormulaViewSheet, cell: SpillCell | undefined, key = modelKey): FormulaSpillOwner | undefined {
   const owner = readFormulaSpillOwner(cell)
   if (!owner || owner.sheetId !== sheet.id) return undefined
-  const anchor = sheet.cells[key(owner.row, owner.column)]
+  const anchor = sheet.cells[key(owner.row, owner.column)] ?? sheet.cells[cellKey(owner.row, owner.column)]
   return typeof anchor?.formula === 'string' && anchor.formula.trim().length > 0 ? owner : undefined
 }
 
 /** Fixed arrays may be removed or moved as a whole, including unmaterialized child cells. */
 function fixedArrayConflict(sheet: SpillSheet, ranges: readonly CellRange[]): CellRange | undefined {
-  for (const cell of Object.values(sheet.cells)) {
-    const fixed = protectedFormulaArrayRange(cell, cell.row, cell.col)
+  for (const [key, cell] of Object.entries(sheet.cells)) {
+    const location = position(cell, key)
+    if (!location) continue
+    const fixed = protectedFormulaArrayRange(cell, location.row, location.col)
     if (!fixed) continue
     const edits = ranges.filter(range => formulaSpillRangesIntersect(fixed, range))
     if (!edits.length || edits.some(range => contains(range, fixed.startRow, fixed.startCol) && contains(range, fixed.endRow, fixed.endCol))) continue
@@ -68,12 +75,14 @@ export function formulaSpillEditorKey(sheet: FormulaViewSheet, key: string): str
 export function sheetFormulaSpillRanges(sheet: SpillSheet): CellRange[] {
   const ranges = new Map<string, CellRange>()
   for (const [key, cell] of Object.entries(sheet.cells)) {
+    const location = position(cell, key)
+    if (!location) continue
     if (cell.formula) {
       const footprint = readFormulaSpill(cell)
-      const fixed = protectedFormulaArrayRange(cell, cell.row, cell.col)
-      if (fixed) ranges.set(key, fixed)
+      const fixed = protectedFormulaArrayRange(cell, location.row, location.col)
+      if (fixed) ranges.set(modelKey(location.row, location.col), fixed)
       else if (footprint && (footprint.rows > 1 || footprint.columns > 1)) {
-        ranges.set(key, formulaSpillRange({ row: cell.row, column: cell.col }, footprint))
+        ranges.set(modelKey(location.row, location.col), formulaSpillRange({ row: location.row, column: location.col }, footprint))
       }
     }
     const owner = activeOwner(sheet, cell)

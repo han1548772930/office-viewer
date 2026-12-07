@@ -252,7 +252,7 @@ test('ribbon schemas derive current values, mixed toggle behavior and dispatch v
   const state = { marks: { fontSize: 18 }, mixedMarks: ['bold', 'fontFamily'], paragraph: { align: 'right', indent: 0 }, blockStyle: 'H2', hasSelection: true }
   const tabs = createDocumentRibbon({ state, canUndo: true, canRedo: false, outline: true, focus: false, paper: 'A4', orientation: 'portrait', zoom: 125, contentControlsAvailable: true })
   const items = tabs.flatMap((tab) => tab.groups.flatMap((group) => group.items))
-  assert.deepEqual(tabs.map((tab) => tab.id), ['home', 'insert', 'view'])
+  assert.deepEqual(tabs.map((tab) => tab.id), ['home', 'insert', 'collaboration', 'view'])
   const divider = items.find(item => item.id === 'doc-divider')
   assert.equal(divider.commandId, 'doc.command.horizontal-line')
   const dividerCommand = documentCommandFromRibbon(divider.commandId, divider.params)

@@ -11,7 +11,7 @@ import { parseSheetA1Range, splitSheetA1Reference } from '../../features/sheet-w
 import { readChartSheet } from '../../features/charts/chart-sheet-model.ts'
 import { normalizeSheetCommandRange } from '../../features/sheet-workbench/sheet-range-command.ts'
 
-interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
+interface State { studio?: OfficeStudio; unitId?: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetGoalSeekRequest { formulaReference: string }
 interface Owner extends SheetGoalSeekRequest { studio: OfficeStudio; unitId: string; sheetId: string; userId: string; revision: number; current(): void }
 export type GoalSeekPicker = 'formula' | 'changing'
@@ -38,7 +38,7 @@ export function useSheetGoalSeek(options: { state(): State; refresh(studio: Offi
   }
   const canOpen = computed(() => {
     const state = options.state(), range = state.ranges[0]
-    if (!state.studio || !state.active || state.blocked || busy.value || state.ranges.length !== 1 || !range
+    if (!state.studio || !state.unitId || !state.active || state.blocked || busy.value || state.ranges.length !== 1 || !range
       || range.startRow !== range.endRow || range.startCol !== range.endCol) return false
     try {
       const query = sheetDataQuery(state.studio, state.unitId, state.sheetId)
@@ -49,7 +49,7 @@ export function useSheetGoalSeek(options: { state(): State; refresh(studio: Offi
   const editable = computed(() => { const owner = request.value; if (!owner || !currentHost(owner)) return false
     try { owner.current(); return true } catch { return false } })
   const open = () => { const state = options.state()
-    if (!state.studio || !canOpen.value || request.value) return false
+    if (!state.studio || !state.unitId || !canOpen.value || request.value) return false
     return state.studio.executeCommandSync(OPEN_SHEET_GOAL_SEEK_OPERATION, { unitId: state.unitId, sheetId: state.sheetId, range: { ...state.ranges[0]! } })
   }
   watch([() => options.state().studio, () => options.state().unitId] as const, ([studio, unitId], _previous, cleanup) => {

@@ -7,7 +7,9 @@ import { parseNumber } from './number-format-engine/number-input.ts'
 import { resolveSheetCellStyle, setSheetCellStyleProperties, type SheetStyleContext } from './sheet-style-inheritance.ts'
 
 /** Fixed SplitDelimiterEnum values are a public bit mask, not ordinal options. */
-export enum SheetSplitDelimiterType { Tab = 1, Comma = 2, Semicolon = 4, Space = 8, Custom = 16 }
+export const SheetSplitDelimiterType = Object.freeze({ Tab: 1, Comma: 2, Semicolon: 4, Space: 8, Custom: 16 } as const)
+/** Combinations of the fixed delimiter bits are accepted and validated at runtime. */
+export type SheetSplitDelimiterType = number
 export interface SheetTextToColumnsOptions {
   delimiter?: SheetSplitDelimiterType
   customDelimiter?: string

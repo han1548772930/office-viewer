@@ -43,7 +43,7 @@ test('outline level buttons and bracket drawing commands are present for each gr
   const scene = createSpreadsheetScene(geometry, viewport, { activeCell: 'A1', selectedCells: [] })
   assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'row').length, 6)
   assert.equal(geometry.outlineBracketLines(viewport).filter(line => line.axis === 'column').length, 3)
-  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#8593a5'))
+  assert.ok(scene.commands.some(command => command.kind === 'line' && command.color === '#4E5565'))
   assert.ok(!scene.commands.some(command => command.kind === 'rect' && command.width === 12 && command.height === 12))
   const canvas = readFileSync(new URL('../../src/components/spreadsheet/SpreadsheetCanvas.vue', import.meta.url), 'utf8')
   assert.match(canvas, /<Tooltip\s+v-for="control in outlineToggleRects"/)

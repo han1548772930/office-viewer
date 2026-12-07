@@ -117,6 +117,7 @@ export function chartObjectPasteDefinition(workbook: WorkbookModel, clipboard: C
   if (crossWorkbook) {
     workbook.sheets = candidate.sheets; workbook.tables = candidate.tables; workbook.pivotTables = candidate.pivotTables
     workbook.styles = candidate.styles; workbook.rangeThemes = candidate.rangeThemes; workbook.metadata = candidate.metadata
+    workbook.externalLinks = candidate.externalLinks
   }
   if (crossWorkbook || author.ownedPivot) workbook.pivotCaches = candidate.pivotCaches
   return created

@@ -39,7 +39,7 @@ function history(runtime) {
   return { undo: unit.undo.length, redo: unit.redo.length, revision: runtime.studio.getWorkbookRevision(runtime.targetId) }
 }
 
-test.each([false, true])('closing and reopening a %s independent target cannot reuse an external source receipt', async (separate, t) => {
+for (const separate of [false, true]) test(`closing and reopening a ${separate} independent target cannot reuse an external source receipt`, async t => {
   const runtime = fixture(t, separate), { studio, targetId, sourceId, sourceSheetId } = runtime
   const receipt = await references.captureSheetExternalFormulaRange(studio, targetId, sourceId, sourceSheetId, range)
   const snapshot = copy(studio.getWorkbookModel(targetId))

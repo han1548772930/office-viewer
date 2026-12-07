@@ -66,7 +66,7 @@ export function pairDocumentComparisonParagraphs(original: DocumentModel, revise
           const other = bGrid.cellAt(rowIndex, column)
           if (!other || other.row !== rowIndex || other.column !== column) throw mismatch()
           const otherCell = other.cell
-          if ([cell, otherCell].some(({ style }) => style.nativeContinuationContent || style.univerBodyCellSectionSource || style.univerBodyOmittedCell)) {
+          if ([cell, otherCell].some(({ style }) => style.nativeContinuationContent || style.univerBodyOmittedCell)) {
             throw unsupportedComparisonContent()
           }
           if (!equivalentModelData(documentComparisonTableCellProperties(cell), documentComparisonTableCellProperties(otherCell))) throw mismatch()

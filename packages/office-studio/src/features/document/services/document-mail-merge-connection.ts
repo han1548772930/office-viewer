@@ -10,7 +10,7 @@ import { bindDocumentMailMergeFieldMappings, type DocumentMailMergeNativeFieldMa
 import { applyDocumentMailMergeQuery, parseDocumentMailMergeQuery, type DocumentMailMergeQuery } from './document-mail-merge-query'
 
 export function documentMailMergeConnection(model: DocumentModel): DocumentMailMergeConnection | undefined {
-  const source = model.metadata.documentMailMergeConnection
+  const source = model.metadata?.documentMailMergeConnection
   return source === undefined ? undefined : normalizeDocumentMailMergeConnection(source)
 }
 

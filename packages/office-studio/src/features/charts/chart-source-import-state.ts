@@ -18,7 +18,7 @@ function sheetDescriptor(sheet: SpreadsheetSheet) {
   return descriptor
 }
 
-/** Cell data stays sparse and is captured when read. Resource identities and
+/** Cell data stays sparse and is captured when its range is admitted. Resource identities and
  * name/format descriptors are captured before the first cooperative yield. */
 export function chartSourceImportCatalog(workbook: WorkbookModel): string {
   return JSON.stringify({ id: workbook.id, date1904: workbook.date1904, activeSheetId: workbook.activeSheetId,

@@ -74,6 +74,6 @@ export function captureTrackedDocumentParagraphRemovals(before: DocumentModel, a
     paragraphs.push(...projected.revisions)
   }
   if (!archived.size) return unchanged
-  const archivedEntries = new Set([...archived].map(id => boundaries.get(id)))
+  const archivedEntries = new Set<DocumentRevisionBoundaryEdit | undefined>([...archived].map(id => boundaries.get(id)))
   return { paragraphs, archived, boundaryEdits: boundaryEdits.filter(entry => !archivedEntries.has(entry)) }
 }

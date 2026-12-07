@@ -106,7 +106,7 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
     return { ...(validation ?? validateDocumentForms(readableFormModel(input))), changed }
   })
   const register = <P extends ControlInput>(id: string, label: string, mutate: (model: DocumentModel, input: P) => void,
-    options: { scalar?: (input: P) => string | undefined; fill?: 'value' | 'picture' | 'placeholder' | 'signature' | 'signatureClear' } = {}) => {
+    options: { image?: (input: P) => DocumentImage; scalar?: (input: P) => string | undefined; fill?: 'value' | 'picture' | 'placeholder' | 'signature' | 'signatureClear' } = {}) => {
     api.registerCommand<P, boolean>(id, input => {
       assertExecutionContext(api, input, input.controlId)
       return api.commitDocument(input.unitId, label, model => {
@@ -131,7 +131,8 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
         if (protectedForm && (options.fill === 'picture' || options.fill === 'signature')) {
           const picture = assertDocumentProtectedFormControl(model, input.controlId, permissionContext, signature ? 'signature' : 'value')
           if (!signature && !picture && !control.blockRange) throw new Error('此表单图片控件没有可替换的图片或独立值范围。')
-          const { image } = input as ControlInput & { image: DocumentImage }
+          const image = options.image?.(input)
+          if (!image) throw new TypeError('图片内容控件缺少图片数据。')
           const asset = documentProtectedFormPicture(normalizeDocumentImage(image), picture?.image)
           filled.add(input.controlId)
           replacePictureContentControlImage(model, input.controlId, asset)
@@ -188,9 +189,9 @@ export function registerDocumentContentControlCommands(api: OfficeStudio): void 
   register<ControlInput & { value: string }>('doc.command.set-content-control-value', 'Set content control value', (model, input) => setDocumentContentControlValue(model, input.controlId, input.value), { fill: 'value', scalar: input => input.value })
   register<ControlInput & { checked: boolean }>('doc.command.set-content-control-checked', 'Set content control checkbox', (model, input) => setDocumentContentControlChecked(model, input.controlId, input.checked), { fill: 'value', scalar: input => input.checked ? 'true' : 'false' })
   register<ControlInput>('doc.command.reset-content-control-placeholder', 'Reset content control placeholder', (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId), { fill: 'placeholder', scalar: () => '' })
-  register<ControlInput & { image: DocumentImage }>('doc.command.replace-picture-content-control-image', 'Replace picture content control image', (model, input) => replacePictureContentControlImage(model, input.controlId, input.image), { fill: 'picture' })
+  register<ControlInput & { image: DocumentImage }>('doc.command.replace-picture-content-control-image', 'Replace picture content control image', (model, input) => replacePictureContentControlImage(model, input.controlId, input.image), { fill: 'picture', image: input => input.image })
   register<ControlInput & { image: DocumentImage }>('doc.command.set-signature-form-image', 'Fill signature form',
-    (model, input) => replacePictureContentControlImage(model, input.controlId, normalizeDocumentImage(input.image)), { fill: 'signature' })
+    (model, input) => replacePictureContentControlImage(model, input.controlId, normalizeDocumentImage(input.image)), { fill: 'signature', image: input => input.image })
   register<ControlInput>('doc.command.clear-signature-form', 'Clear signature form',
     (model, input) => resetDocumentContentControlPlaceholder(model, input.controlId, true), { fill: 'signatureClear' })
   const registerRepeatingItem = (id: string, action: 'duplicate' | 'delete') => api.registerCommand<ControlInput, boolean>(id, input => {

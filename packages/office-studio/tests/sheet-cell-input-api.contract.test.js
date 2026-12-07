@@ -130,7 +130,7 @@ test('a shared source belongs only to its authorized independent workbook and ca
   assert.equal(externalFormula.sheetExternalFormulaSources(destination, targetId).some(item => item.studio === sourceStudio), false)
 })
 
-test.each(['source', 'destination'])('reopening the same workbook ID at the %s does not inherit a shared source grant', (owner, t) => {
+for (const owner of ['source', 'destination']) test(`reopening the same workbook ID at the ${owner} does not inherit a shared source grant`, t => {
   const { studio: destination } = runtime(t), targetId = destination.activeWorkbookId
   const sourceStudio = new module.OfficeStudio({ formulaRecalculationOptions })
   t.onTestFinished(() => sourceStudio.dispose())

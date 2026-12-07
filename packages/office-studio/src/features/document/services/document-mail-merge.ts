@@ -148,7 +148,7 @@ function prepareNormalizedRecord(source: DocumentModel, data: DocumentMailMergeD
   assertDocumentPermission(source.permissionRules ?? [], context, 'edit', permissionTargetsForChangedBlocks(source, model))
   if (options.keepFields !== true) {
     setDocumentMailMergeData(model, undefined)
-    delete model.metadata.documentMailMergeConnection
+    delete model.metadata?.documentMailMergeConnection
   }
   model.id = documentId('mail-merge'); model.name = `${source.name || '文档'} ${index + 1}`; model.modified = true
   model.wordCount = textTargets(model).reduce((count, target) => count + runText(blockAtPoint(model, target)?.runs ?? []).replace(/\s/g, '').length, 0)
@@ -170,7 +170,7 @@ export async function generateDocumentMailMerge(source: DocumentModel, dataInput
   // recipient needs its template and selected row, not another copy of all rows.
   if (options.keepFields !== true) {
     setDocumentMailMergeData(template, undefined)
-    delete template.metadata.documentMailMergeConnection
+    delete template.metadata?.documentMailMergeConnection
   }
   let bytes = 0
   for (const [sequence, recordIndex] of indices.entries()) {

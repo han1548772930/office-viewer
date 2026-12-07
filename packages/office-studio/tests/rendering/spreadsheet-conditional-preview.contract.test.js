@@ -32,7 +32,7 @@ test('multiple rule scopes add transient perimeters and preserve selection, fill
     assert.ok(marks(preview).some(line => line.y1 === last.y + last.height + .5 && line.y2 === last.y + last.height + .5))
   }
   assert.deepEqual(selectedRanges, [scope(0, 0)]); assert.equal(JSON.stringify(model), before)
-  assert.ok(preview.commands.some(command => command.kind === 'rect' && command.width === 5 && command.height === 5 && command.fill === '#246bfd'))
+  assert.ok(preview.commands.some(command => command.kind === 'rect' && command.width === 5 && command.height === 5 && command.fill === '#2C53F1'))
 })
 
 test('scrolling a multi-pane rule clips its perimeter and never introduces frozen-pane seams', () => {

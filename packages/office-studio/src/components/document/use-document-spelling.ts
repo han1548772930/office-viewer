@@ -6,7 +6,7 @@ import type { DocumentPoint, DocumentSelection } from '../../features/document/m
 import { resolveDocumentBlockHost } from '../../features/document/services/document-block-host'
 import { documentSpellingSelection, documentSpellingWordAt, type DocumentSpellingIssue, type DocumentSpellingOptions } from '../../features/document/spelling/document-spelling-model'
 import { MAX_DOCUMENT_SPELLING_DICTIONARY_IMPORT_BYTES, decodeDocumentSpellingDictionaryFile, type DocumentSpellingPersonalEntry } from '../../features/document/spelling/document-spelling-personal-dictionary'
-import { EMPTY_DOCUMENT_SPELLING_STATE, type DocumentSpellingState } from '../../features/document/spelling/document-spelling-session'
+import { EMPTY_DOCUMENT_SPELLING_STATE } from '../../features/document/spelling/document-spelling-session'
 
 export interface DocumentSpellingWorkbenchOptions {
   documentApi: () => FDocument | undefined

@@ -1,5 +1,7 @@
 import { defaultCellStyle, type CellStyle, type FontStyle, type SheetCellStylePatch, type SheetCellStyleProperty, type SheetStyleSource,
   type SpreadsheetCell, type SpreadsheetSheet, type WorkbookModel } from '../../domain/model.ts'
+import { equivalentModelData } from '../../platform/commands/model-equivalence.ts'
+import { sheetStyleToPublicData } from './sheet-public-style.ts'
 import { cloneModel } from '../../domain/serialization.ts'
 import { formatSheetValue } from './sheet-number-format.ts'
 import { assignSheetAxisSpan, canonicalSheetAxisSpans, sheetAxisSpanAt } from '../../domain/sheet-axis.ts'
@@ -72,6 +74,31 @@ export function resolveSheetStyleSource(source: SheetStyleSource | undefined, co
   // Missing entries contribute no properties; re-adding the same ID reconnects
   // every default/axis/cell consumer without replacing those authored bindings.
   return style
+}
+
+/** Public snapshots carry effective s for consumers and authored bindings for lossless reopen.
+ * Restore the latter only while s still matches its projection: a caller's changed s wins.
+ * Never materialize inherited/cached styles as direct formatting on import. */
+export function restoreSheetCellStyleSnapshot(cell: SpreadsheetCell, raw: unknown): void {
+  if (!object(raw) || !object(raw.style) || !object(raw.s)
+    || raw.authoredStyle === undefined && raw.authoredStyleReference === undefined
+    || !equivalentModelData(raw.s, sheetStyleToPublicData(raw.style as SheetCellStylePatch))) return
+  if (raw.authoredStyle !== undefined && !object(raw.authoredStyle)) throw new TypeError('Invalid authored cell style')
+  if (raw.authoredStyleReference !== undefined && (typeof raw.authoredStyleReference !== 'string' || !raw.authoredStyleReference.trim())) {
+    throw new TypeError('Invalid authored cell style reference')
+  }
+  if (raw.clearedStyleProperties !== undefined && (!Array.isArray(raw.clearedStyleProperties)
+    || raw.clearedStyleProperties.some(property => !styleKeys.includes(property as typeof styleKeys[number])
+      && !fontKeys.some(key => property === `font.${key}`)))) throw new TypeError('Invalid cleared cell style properties')
+  const authored = normalizeSheetStyleInput((raw.authoredStyle ?? {}) as SheetCellStylePatch)
+  if (!authored || typeof authored === 'string') throw new TypeError('Invalid authored cell style')
+  cell.authoredStyle = authored
+  if (raw.authoredStyleReference !== undefined) cell.authoredStyleReference = raw.authoredStyleReference as string
+  else delete cell.authoredStyleReference
+  if (raw.clearedStyleProperties !== undefined) cell.clearedStyleProperties = [...raw.clearedStyleProperties] as SheetCellStyleProperty[]
+  else delete cell.clearedStyleProperties
+  if (raw.themeStyle !== undefined) cell.themeStyle = normalizeSheetStyleInput(raw.themeStyle as SheetStyleInput)
+  cell.styleMaterialized = true
 }
 
 export function sheetInheritedCellStyle(sheet: SheetStyleSheet, row: number, col: number, context: SheetStyleContext = {},

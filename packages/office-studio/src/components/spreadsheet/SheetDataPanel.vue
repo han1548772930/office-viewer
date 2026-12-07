@@ -95,10 +95,8 @@ function sortColorOptions(key: PanelSortKey) {
 function changeSortMethod(key: PanelSortKey, method: unknown): void {
   if (method === 'value') { delete key.by; return }
   if (method !== 'cellColor' && method !== 'fontColor') return
-  key.by = { kind: method, color: null }
   const palette = sortPalettes.value.get(key.column)
-  if (key.by.kind === 'cellColor') key.by.color = palette?.fill.values().next().value ?? null
-  else key.by.color = palette?.text.values().next().value ?? null
+  key.by = { kind: method, color: (method === 'cellColor' ? palette?.fill : palette?.text)?.values().next().value ?? null }
 }
 function changeSortColor(key: PanelSortKey, color: unknown): void {
   if (!key.by || typeof color !== 'string') return

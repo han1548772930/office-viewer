@@ -11,7 +11,7 @@ import { readSheetTextImportSource, type SheetTextImportPreview } from '../../fe
 import { SHEET_XML_IMPORT_MAX_BYTES, type SheetXmlDateOrder, type SheetXmlImportResult } from '../../features/sheet-workbench/sheet-xml-import.ts'
 import { createComputeDeadline } from '../../compute/deadline.ts'
 
-interface State { studio?: OfficeStudio; unitId: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
+interface State { studio?: OfficeStudio; unitId?: string; sheetId: string; userId: string; active: boolean; blocked: boolean; ranges: CellRange[] }
 export interface SheetXmlImportRequest { range: CellRange; text?: string; newWorksheet?: boolean; name?: string; dateOrder?: SheetXmlDateOrder }
 export interface SheetXmlImportDraft extends SheetXmlImportRequest { source: Blob | string; sourceType: 'file' | 'url' | 'text'; encoding: string }
 interface Owner extends SheetXmlImportRequest { studio: OfficeStudio; unitId: string; sheetId: string; userId: string; revision: number; selection: CellRange; current(): void }
@@ -26,13 +26,13 @@ export function useSheetXmlImport(options: { state(): State; refresh(studio: Off
     if (restore && owner && hostCurrent(owner)) void nextTick(() => { if (hostCurrent(owner)) options.focus() }) }
   const canOpen = computed(() => {
     const state = options.state()
-    if (!state.studio || !state.active || state.blocked || state.ranges.length !== 1 || !state.ranges[0] || busy.value) return false
+    if (!state.studio || !state.unitId || !state.active || state.blocked || state.ranges.length !== 1 || !state.ranges[0] || busy.value) return false
     try { sheetDataQuery(state.studio, state.unitId, state.sheetId); return true } catch { return false }
   })
   const editable = computed(() => { const owner = request.value; if (!owner || !hostCurrent(owner)) return false; try { owner.current(); return true } catch { return false } })
   const open = () => {
     const state = options.state(), selected = state.ranges[0]
-    if (!state.studio || !selected || !canOpen.value || request.value) return false
+    if (!state.studio || !state.unitId || !selected || !canOpen.value || request.value) return false
     // A protected current sheet can still use the new-worksheet destination.
     let newWorksheet = false
     try { state.studio.assertCanEditWorksheet(state.unitId, state.sheetId); state.studio.assertCanEditRange(state.unitId, state.sheetId, selected) }

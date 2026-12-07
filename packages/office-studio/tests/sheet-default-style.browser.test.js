@@ -5,7 +5,6 @@ import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
-// Written for the deferred browser batch. No server or browser was started during implementation.
 const route = '/__sheet-default-style__', fixture = readFileSync(new URL('./fixtures/sheet-default-style.html', import.meta.url), 'utf8')
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
@@ -80,4 +79,119 @@ test('theme and Ribbon layout changes keep inherited content and the Ant-owned i
   assert.deepEqual(await snapshot(), before)
   await page.evaluate(() => window.styleFixture.appearance(false, 'classic'))
   await expect(editor()).toHaveValue(''); assert.deepEqual(await snapshot(), before)
+})
+
+for (const address of ['A1', 'A2']) test(`imported ${address} retains font, decorations and fill in its input bridge`, async () => {
+  await page.evaluate(() => window.styleFixture.loadImported())
+  const before = await snapshot()
+  await edit(address)
+  const styles = await editor().evaluate(element => {
+    const css = getComputedStyle(element), root = getComputedStyle(element.closest('.canvas-cell-input'))
+    return { font: css.fontFamily, size: css.fontSize, weight: css.fontWeight, italic: css.fontStyle,
+      color: css.color, decoration: css.textDecorationLine, align: css.textAlign, background: root.backgroundColor }
+  })
+  assert.ok(styles.font.includes('Georgia'), JSON.stringify(styles))
+  assert.equal(styles.size, '32px', JSON.stringify(styles))
+  assert.equal(styles.weight, '600', JSON.stringify(styles))
+  assert.equal(styles.italic, 'italic', JSON.stringify(styles))
+  assert.equal(styles.color, 'rgb(176, 32, 64)', JSON.stringify(styles))
+  assert.equal(styles.align, 'center', JSON.stringify(styles))
+  assert.ok(styles.decoration.includes('underline'), JSON.stringify(styles))
+  assert.ok(styles.decoration.includes('line-through'), JSON.stringify(styles))
+  assert.equal(styles.background, 'rgb(255, 242, 204)', JSON.stringify(styles))
+  await editor().press('Escape')
+  assert.deepEqual(await snapshot(), before)
+})
+
+test('large imported font grows a short-row editor and keeps the geometry stroke at every zoom', async () => {
+  await page.evaluate(() => window.styleFixture.loadImported())
+  const before = await snapshot()
+  for (const zoom of [0.5, 1, 2]) {
+    await page.evaluate(value => window.styleFixture.zoom(value), zoom)
+    await edit('A3')
+    const metrics = await editor().evaluate(element => {
+      const root = element.closest('.canvas-cell-input'), css = getComputedStyle(root)
+      return { font: parseFloat(getComputedStyle(element).fontSize), height: root.getBoundingClientRect().height,
+        stroke: parseFloat(css.borderLeftWidth), padding: parseFloat(css.paddingLeft), boxSizing: css.boxSizing }
+    })
+    assert.equal(metrics.font, 32 * zoom)
+    assert.equal(metrics.stroke, 2)
+    assert.equal(metrics.boxSizing, 'border-box')
+    assert.equal(metrics.padding + metrics.stroke / 2, 6 * zoom)
+    assert.ok(metrics.height >= 38.4 * zoom + 6 * zoom + 2 - 0.1, JSON.stringify(metrics))
+    await editor().press('Escape')
+  }
+  assert.deepEqual((await snapshot()).sheets[0].cells, before.sheets[0].cells)
+})
+
+test('imported edit commit, undo, redo and reopening retain authored styles in both themes', async () => {
+  await page.evaluate(() => window.styleFixture.loadImported())
+  const initial = await snapshot(), original = initial.sheets[0].cells['0:0']
+  for (const dark of [false, true]) {
+    await page.evaluate(value => window.styleFixture.appearance(value), dark)
+    await edit('A1'); await editor().fill('Changed text'); await editor().press('Enter')
+    let saved = (await snapshot()).sheets[0].cells['0:0']
+    assert.equal(saved.value, 'Changed text'); assert.deepEqual(saved.style, original.style)
+    await page.evaluate(() => window.styleFixture.undo())
+    assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], original)
+    await page.evaluate(() => window.styleFixture.redo())
+    assert.deepEqual((await snapshot()).sheets[0].cells['0:0'], saved)
+    await page.evaluate(() => window.styleFixture.undo())
+  }
+  await page.evaluate(() => window.styleFixture.reopen())
+  assert.deepEqual((await snapshot()).sheets[0].cells['0:0'].style, original.style)
+})
+
+async function screenshotColors(bytes) {
+  return page.evaluate(async base64 => {
+    const image = new Image(); image.src = 'data:image/png;base64,' + base64; await image.decode()
+    const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height
+    const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data
+    let ink = 0, fill = 0, border = 0
+    for (let at = 0; at < data.length; at += 4) {
+      if (data[at] === 176 && data[at + 1] === 32 && data[at + 2] === 64) ink++
+      if (data[at] === 255 && data[at + 1] === 242 && data[at + 2] === 204) fill++
+      // Screenshot resampling blends one-device-pixel strokes with their background.
+      if (data[at + 1] >= 80 && data[at + 1] > data[at] + 35 && data[at + 1] > data[at + 2] + 35) border++
+    }
+    return { ink, fill, border }
+  }, bytes.toString('base64'))
+}
+
+test('actual Canvas and native edit pixels retain imported text, fill and borders across themes and cancel', async () => {
+  await page.evaluate(() => window.styleFixture.loadImported())
+  const canvas = page.locator('.canvas-surface canvas'), before = await snapshot()
+  await expect(canvas).toHaveAttribute('data-render-backend', 'canvas2d')
+  for (const dark of [false, true]) {
+    await page.evaluate(value => window.styleFixture.appearance(value), dark)
+    await page.evaluate(() => document.fonts.ready.then(() => undefined))
+    const resting = await screenshotColors(await canvas.screenshot())
+    assert.ok(resting.ink > 50 && resting.fill > 1000 && resting.border > 50, JSON.stringify(resting))
+    await edit('A1')
+    const editing = await screenshotColors(await page.locator('.canvas-cell-input').screenshot())
+    assert.ok(editing.ink > 50 && editing.fill > 1000, JSON.stringify(editing))
+    await editor().press('Escape')
+    const restored = await screenshotColors(await canvas.screenshot())
+    assert.deepEqual(restored, resting)
+  }
+  assert.deepEqual(await snapshot(), before)
+})
+
+test('high-DPI Canvas and the available backend keep imported author colors during editing', async () => {
+  await page.close()
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 })
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(baseURL); await expect(grid()).toBeVisible()
+  await page.evaluate(() => window.styleFixture.loadImported())
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  const canvas = page.locator('.canvas-surface canvas')
+  await expect(canvas).toHaveAttribute('data-render-backend', /^(canvas2d|webgpu)$/)
+  const geometry = await canvas.evaluate(element => ({ width: element.width, cssWidth: element.clientWidth, dpr: devicePixelRatio }))
+  assert.ok(Math.abs(geometry.dpr - 2) < 1e-6); assert.ok(geometry.width >= geometry.cssWidth * 2 - 1)
+  const ink = await screenshotColors(await canvas.screenshot())
+  assert.ok(ink.ink > 50 && ink.fill > 1000 && ink.border > 50, JSON.stringify(ink))
+  await edit('A1'); await expect(editor()).toHaveCSS('font-size', '32px')
+  await expect(editor()).toHaveCSS('text-decoration-line', 'underline line-through')
+  await editor().press('Escape')
 })

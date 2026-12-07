@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { planWorkbookAxisStructureCommand } from '../src/features/sheet-workbench/sheet-axis-structure-command.ts'
@@ -452,25 +452,32 @@ test('owned hide and show finalizers still consume their temporary footer outsid
   assert.ok(Object.values(shown.sheets[0].cells).every(cell => cell.row <= last)); assert.deepEqual(state.book, before)
 })
 
-test('API boundary refusal and explicit command cancellation retain model identity, revision, history, selection and content events', async () => {
-  const { createServer } = await import('vite')
-  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  let studio
-  try {
-    const sdk = await server.ssrLoadModule('/packages/office-studio/src/index.ts'), state = edgeFixture('column')
-    studio = new sdk.OfficeStudio({ workbook: state.book }); const api = sdk.FOffice.newAPI(studio), sheet = api.getActiveWorkbook().getActiveSheet()
-    sheet.getRange('A1').activate()
-    const current = studio.getWorkbookModel(unitId), before = cloneModel(current), selection = cloneModel(studio.getSelectionState())
-    const depth = () => ({ revision: studio.getWorkbookRevision(unitId), savepoint: studio.editor.history.captureSavepoint(unitId),
-      undo: studio.editor.history.units[unitId]?.undo.length ?? 0, redo: studio.editor.history.units[unitId]?.redo.length ?? 0 })
-    const history = depth(), events = [], command = 'sheet.command.insert-col-before', input = { unitId, sheetId, index: 0, count: 1 }
-    api.addEvent(api.Event.SheetStructureChanged, event => events.push(event)); api.addEvent(api.Event.SheetValueChanged, event => events.push(event))
-    assert.throws(() => api.executeCommandSync(command, input), /TABLE_AXIS_LIMIT/)
-    assert.equal(studio.getWorkbookModel(unitId), current); assert.deepEqual(current, before)
-    assert.deepEqual(depth(), history); assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(events, [])
-    const veto = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === command) event.cancel = true })
-    try { assert.equal(api.executeCommandSync(command, input), false) } finally { veto.dispose() }
-    assert.equal(studio.getWorkbookModel(unitId), current); assert.deepEqual(current, before)
-    assert.deepEqual(depth(), history); assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(events, [])
-  } finally { studio?.dispose(); await server.close() }
+describe('API boundary transactions', () => {
+  let server, sdk
+  beforeAll(async () => {
+    const { createServer } = await import('vite')
+    server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
+    sdk = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
+  }, 60_000)
+  afterAll(async () => { await server?.close() })
+  test('API boundary refusal and explicit command cancellation retain model identity, revision, history, selection and content events', async () => {
+    let studio
+    try {
+      const state = edgeFixture('column')
+      studio = new sdk.OfficeStudio({ workbook: state.book }); const api = sdk.FOffice.newAPI(studio), sheet = api.getActiveWorkbook().getActiveSheet()
+      sheet.getRange('A1').activate()
+      const current = studio.getWorkbookModel(unitId), before = cloneModel(current), selection = cloneModel(studio.getSelectionState())
+      const depth = () => ({ revision: studio.getWorkbookRevision(unitId), savepoint: studio.editor.history.captureSavepoint(unitId),
+        undo: studio.editor.history.units[unitId]?.undo.length ?? 0, redo: studio.editor.history.units[unitId]?.redo.length ?? 0 })
+      const history = depth(), events = [], command = 'sheet.command.insert-col-before', input = { unitId, sheetId, index: 0, count: 1 }
+      api.addEvent(api.Event.SheetStructureChanged, event => events.push(event)); api.addEvent(api.Event.SheetValueChanged, event => events.push(event))
+      assert.throws(() => api.executeCommandSync(command, input), /TABLE_AXIS_LIMIT/)
+      assert.equal(studio.getWorkbookModel(unitId), current); assert.deepEqual(current, before)
+      assert.deepEqual(depth(), history); assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(events, [])
+      const veto = api.addEvent(api.Event.BeforeCommandExecute, event => { if (event.id === command) event.cancel = true })
+      try { assert.equal(api.executeCommandSync(command, input), false) } finally { veto.dispose() }
+      assert.equal(studio.getWorkbookModel(unitId), current); assert.deepEqual(current, before)
+      assert.deepEqual(depth(), history); assert.deepEqual(studio.getSelectionState(), selection); assert.deepEqual(events, [])
+    } finally { studio?.dispose() }
+  })
 })

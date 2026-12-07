@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
+import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { applySheetViewClearCommand } from '../src/features/sheet-workbench/sheet-clear-command.ts'
+import { applySheetViewMergeCommand } from '../src/features/sheet-workbench/sheet-merge-command.ts'
+import { sheetFormulaSpillRanges, formulaSpillEditorKey } from '../src/features/sheet-workbench/sheet-formula-spill-protection.ts'
+
+const anchor = { startRow: 2, endRow: 2, startCol: 2, endCol: 2 }
+const child = { startRow: 3, endRow: 3, startCol: 2, endCol: 2 }
+const entire = { startRow: 2, endRow: 3, startCol: 2, endCol: 2 }
+function fixture(kind) {
+  const workbook = createBlankWorkbook(), sheet = workbook.sheets[0], formula = '=SEQUENCE(2)'
+  const metadata = kind === 'fixed' ? { nativeFormula: { type: 'array', formula, fixed: { rows: 2, columns: 1 } } }
+    : kind === 'unresolved' ? { unresolvedNativeFormula: { type: 'array', formula, footprint: { rows: 2, columns: 1 } } }
+      : { formulaSpill: { version: 1, rows: 2, columns: 1 } }
+  sheet.cells['2:2'] = { ...createCell(2, 2, 1), formula, metadata }
+  sheet.cells['3:2'] = { ...createCell(3, 2, 2), metadata: { formulaSpillOwner: { version: 1, sheetId: sheet.id, row: 2, column: 2, rowOffset: 1, columnOffset: 0 } } }
+  return toExcelWorkbookView(workbook).sheets[0]
+}
+for (const kind of ['dynamic', 'fixed', 'unresolved']) {
+  test(`${kind} array view guards use A1 cell keys and reject partial clear or merge atomically`, () => {
+    const view = fixture(kind), before = structuredClone(view)
+    assert.deepEqual(sheetFormulaSpillRanges(view), [entire])
+    assert.equal(formulaSpillEditorKey(view, 'C4'), 'C3')
+    assert.throws(() => applySheetViewClearCommand(view, [child], 'content'), /数组公式|动态数组/)
+    assert.deepEqual(view, before)
+    assert.throws(() => applySheetViewMergeCommand(view, [entire], { kind: 'merge', mode: 'all', defaultMerge: true, isForceMerge: true }), /数组公式/)
+    assert.deepEqual(view, before)
+    if (kind !== 'dynamic') {
+      assert.throws(() => applySheetViewClearCommand(view, [anchor], 'content'), /数组公式/)
+      assert.deepEqual(view, before)
+    }
+    applySheetViewClearCommand(view, [entire], 'content')
+    assert.ok(!view.cells.C3?.formula)
+    assert.deepEqual(sheetFormulaSpillRanges(view), [])
+  })
+}
+test('a stale calculated child does not block an ordinary view clear', () => {
+  const view = fixture('dynamic')
+  delete view.cells.C3.formula
+  applySheetViewClearCommand(view, [child], 'content')
+  assert.ok(!view.cells.C4?.value)
+})

@@ -77,8 +77,8 @@ export function validateDocumentPermissionRules(rules: readonly DocumentPermissi
     ids.add(rule.id)
     if (!['document', 'section', 'paragraph', 'entity'].includes(rule.scope) || !['view', 'edit', 'copy', 'comment', 'print', 'export'].includes(rule.action)
       || !['allow', 'deny'].includes(rule.effect)) throw new TypeError(`Permission rule ${rule.id} has an invalid scope, action or effect`)
-    if (!Array.isArray(rule.userIds) || !rule.userIds.every(userId => typeof userId === 'string' && userId.trim().length > 0)
-      || rule.exceptUserIds !== undefined && (!Array.isArray(rule.exceptUserIds) || !rule.exceptUserIds.every(userId => typeof userId === 'string' && userId.trim().length > 0))) {
+    if (!Array.isArray(rule.userIds) || !rule.userIds.every((userId: unknown) => typeof userId === 'string' && userId.trim().length > 0)
+      || rule.exceptUserIds !== undefined && (!Array.isArray(rule.exceptUserIds) || !rule.exceptUserIds.every((userId: unknown) => typeof userId === 'string' && userId.trim().length > 0))) {
       throw new Error(`Permission rule ${rule.id} contains an empty user ID`)
     }
     if (rule.scope === 'document') {
@@ -200,7 +200,7 @@ function addBlockPermissionTargets(model: DocumentModel, blockId: string, result
   if (!block) return
   const sectionId = host ? permissionSectionIdForHost(model, host) : sectionIdForBlock(model, ancestry![0]!.id)
   result.set(`section:${sectionId}`, { scope: 'section', id: sectionId })
-  const publicSectionId = host && typeof model.metadata.documentEditingPublicSectionId === 'string'
+  const publicSectionId = host && typeof model.metadata?.documentEditingPublicSectionId === 'string'
     ? model.metadata.documentEditingPublicSectionId : documentPublicSectionId(model, sectionId)
   const encodedSection = getDocumentSectionPermissionObjectId('', publicSectionId)
   result.set(`section:${encodedSection}`, { scope: 'section', id: encodedSection })
@@ -347,7 +347,7 @@ export function permissionTargetsForTableFormatRevision(model: DocumentModel, ch
   const owner = documentTableFormatRevisionOwner(model, change)
   if (!owner) throw new RangeError('表格属性修订的宿主已失效。')
   const cells = documentTableCellsInRange(owner.grid, owner.range)
-  const targets = [change.tableId, ...cells.flatMap(entry => documentTableDescendantIds(documentTableCellBlocks(entry.cell)))]
+  const targets = [change.tableId, ...cells.flatMap(entry => [...documentTableDescendantIds(documentTableCellBlocks(entry.cell))])]
   return targets.flatMap(id => permissionTargetsForBlock(model, id))
 }
 

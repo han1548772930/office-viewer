@@ -256,7 +256,7 @@ defineExpose({ invoke })
     destroy-on-hidden @cancel="preview = undefined">
     <div v-if="preview" class="review-canvas">
       <DocumentCanvasViewport :model="preview.model" :selection="preview.selection" :zoom="100" :stories-enabled="true"
-        :permission-context="{ documentId: preview.model.id, userId, readOnly: true }" />
+        :permission-context="{ documentId: preview.model.id ?? documentApi?.id ?? '', userId, readOnly: true }" />
     </div>
   </Modal>
   <DocumentComparisonDialog :mode="comparison?.mode" :document-api="documentApi" :expected-revision="comparison?.revision"

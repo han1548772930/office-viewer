@@ -290,13 +290,15 @@ test('cooperative preparation accepts ordinary timer cancellation and releases c
   await assert.rejects(pending, error => error.code === 'COMPUTE_CANCELLED'); assert.equal(JSON.stringify(target), before)
 })
 
-test.each(['cell', 'new-cell', 'name', 'style'])('direct %s mutations during a cooperative import invalidate its exact source state', async kind => {
+test.each(['cell', 'late-cell', 'deleted-cell', 'new-cell', 'name', 'style'])('direct %s mutations during a cooperative import invalidate its exact source state', async kind => {
   const { source, target, first, chart, capture, options } = fixture(), before = JSON.stringify(target)
   chart.source.range.endRow = 600
   for (let row = 3; row <= 600; row++) first.cells[`${row}:1`] = createCell(row, 1, row)
   const pending = planChartSourceImportAsync(source, target, capture(), options)
   setTimeout(() => {
     if (kind === 'cell') first.cells['1:1'].value = 100
+    if (kind === 'late-cell') first.cells['550:1'].value = 100
+    if (kind === 'deleted-cell') delete first.cells['550:1']
     if (kind === 'new-cell') first.cells['550:0'] = createCell(550, 0, 'New sparse cell')
     if (kind === 'name') source.metadata = { definedNames: [{ name: 'Added', refersTo: '=1' }] }
     if (kind === 'style') first.defaultStyle = { bold: true }

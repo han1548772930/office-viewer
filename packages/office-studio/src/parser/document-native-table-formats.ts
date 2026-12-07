@@ -70,8 +70,12 @@ export function importedDocumentTableFormats(model: DocumentModel, revisions: re
       const row = table.rows[rowIndex], source = record(item), cells = array(source.cells)
       if (!row || !cells.length) continue
       const prefix = '/row/' + rowIndex + '/cell/'
-      register(source.formatRevision, 'table_row', cells.map((_cell, index) => prefix + index), prior => ({ scope: 'row', rowId: row.id,
-        before: normalizePreviousTableRowProperties(prior, rowIndex < (table.headerRowCount ?? 0)) }), rowIndex)
+      register(source.formatRevision, 'table_row', cells.map((_cell, index) => prefix + index), prior => {
+        const before = normalizePreviousTableRowProperties(prior, rowIndex < (table.headerRowCount ?? 0))
+        const { heightRule } = before
+        if (heightRule !== 'auto' && heightRule !== 'exact' && heightRule !== 'atLeast') throw new TypeError('修订的文档表格行高规则无效')
+        return { scope: 'row', rowId: row.id, before: { ...before, heightRule } }
+      }, rowIndex)
       for (const [cellIndex, item] of cells.entries()) {
         const source = record(item), owner = anchors.get(rowIndex + ':' + source.columnIndex)
         if (!owner || source.sourceCell !== cellIndex) continue
