@@ -30,7 +30,12 @@ export class WorkbookExternalLinkRefresh {
   private draining = false
   private disposed = false
 
-  constructor(private readonly host: ExternalLinkRefreshHost, private readonly intervalMs = WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL) {
+  private readonly host: ExternalLinkRefreshHost
+  private readonly intervalMs: number
+  constructor(host: ExternalLinkRefreshHost, intervalMs = WORKBOOK_EXTERNAL_LINK_REFRESH_INTERVAL) {
+    this.host = host
+    this.intervalMs = intervalMs
+
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 0 || intervalMs > 2_147_483_647) throw new TypeError('外部链接刷新间隔无效。')
   }
 

@@ -92,7 +92,10 @@ export class DocumentSpellingPersonalDictionary {
   private loaded?: LoadedDictionary
   private readonly namespace: string
 
-  constructor(private readonly options: DocumentSpellingPersonalDictionaryOptions = {}) {
+  private readonly options: DocumentSpellingPersonalDictionaryOptions
+  constructor(options: DocumentSpellingPersonalDictionaryOptions = {}) {
+    this.options = options
+
     const namespace = options.namespace ?? 'default'
     if (typeof namespace !== 'string' || !namespace.trim() || namespace.length > 120) throw new TypeError('个人词典存储命名空间无效。')
     this.namespace = namespace

@@ -221,7 +221,6 @@ function* officeOlePngPresentations(carrier: OfficeOleCarrier) {
       yield { id, part, refs, path }
     }
   }
-  return [...replaced]
 }
 
 export function officeOleHasPngPresentation(carrier: OfficeOleCarrier): boolean {

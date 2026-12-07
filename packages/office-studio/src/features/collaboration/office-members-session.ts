@@ -16,8 +16,17 @@ export class OfficeMembersSession {
   private reload = false
   private accessRequested = false
   private state: OfficeMembersState = { members: [], ready: false, loading: false, access: [], hasMoreAccess: false, accessLoaded: false }
-  constructor(private readonly client: OfficeServerClient, readonly unitId: string,
-    private readonly guard: (manage?: boolean) => void, private readonly publish: (value: OfficeMembersState) => void) { this.emit() }
+  private readonly client: OfficeServerClient
+  readonly unitId: string
+  private readonly guard: (manage?: boolean) => void
+  private readonly publish: (value: OfficeMembersState) => void
+  constructor(client: OfficeServerClient, unitId: string,
+    guard: (manage?: boolean) => void, publish: (value: OfficeMembersState) => void) {
+    this.client = client
+    this.unitId = unitId
+    this.guard = guard
+    this.publish = publish
+     this.emit() }
   private current(manage = false): void {
     if (this.lifetime.signal.aborted) throw new OfficeServerError('MEMBERS_CLOSED', '成员目录连接已关闭。')
     this.guard(manage)

@@ -23,7 +23,10 @@ export class ComparisonText {
   readonly text: string
   private readonly entries: Array<{ start: number; end: number; run: InlineRun }> = []
 
-  constructor(readonly runs: readonly InlineRun[]) {
+  readonly runs: readonly InlineRun[]
+  constructor(runs: readonly InlineRun[]) {
+    this.runs = runs
+
     let offset = 0
     for (const run of runs) {
       const end = offset + run.text.length

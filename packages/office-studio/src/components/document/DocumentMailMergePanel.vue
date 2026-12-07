@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, Form, FormItem, Input, InputNumber, Modal, Select, Space, Upload } from 'antdv-next'
+import { Alert, Button, Form, FormItem, Input, InputNumber, Modal, Select, Space, SpaceCompact, Upload } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { FDocument } from '../../api/facade'
 import type { DocumentSelection } from '../../features/document/model/document-model'
@@ -149,20 +149,20 @@ onBeforeUnmount(() => task?.abort())
         <Input v-model:value="sourceWorksheet" :disabled="disabled" placeholder="可选；留空使用工作簿当前工作表" />
       </FormItem>
       <FormItem label="从 URL 导入 CSV / TSV 或工作簿">
-        <Space.Compact style="width: 100%">
+        <SpaceCompact style="width: 100%">
           <Input v-model:value="sourceUrl" :disabled="disabled" placeholder="https://example.com/recipients.csv" />
           <Button :disabled="disabled || !sourceUrl.trim()" @click="importData(sourceUrl.trim())">导入</Button>
-        </Space.Compact>
+        </SpaceCompact>
       </FormItem>
       <FormItem label="当前收件人">
         <InputNumber v-model:value="record" :min="1" :max="Math.max(1, count)" :precision="0" :disabled="disabled || !count" />
         <span> / {{ count }}</span>
       </FormItem>
       <FormItem v-for="(name, column) of draft.fields" :key="column" :label="name" :name="['records', record - 1, column]">
-        <Input.TextArea :value="String(currentRow?.[column] ?? '')" :disabled="disabled || !currentRow" :auto-size="{ minRows: 1, maxRows: 4 }" @update:value="value => updateValue(column, value)" />
+        <Input.TextArea :value="String(currentRow?.[column] ?? '')" :disabled="disabled || !currentRow" :auto-size="{ minRows: 1, maxRows: 4 }" @update:value="value => updateValue(column, String(value ?? ''))" />
       </FormItem>
       <FormItem label="新增字段">
-        <Space.Compact style="width: 100%"><Input v-model:value="fieldName" :disabled="disabled" placeholder="字段名称" /><Button :disabled="disabled" @click="addField">添加</Button></Space.Compact>
+        <SpaceCompact style="width: 100%"><Input v-model:value="fieldName" :disabled="disabled" placeholder="字段名称" /><Button :disabled="disabled" @click="addField">添加</Button></SpaceCompact>
       </FormItem>
       <FormItem label="插入合并字段">
         <Space wrap>

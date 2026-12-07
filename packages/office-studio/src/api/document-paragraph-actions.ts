@@ -44,8 +44,8 @@ export function documentParagraphListState(index: DocumentPublicBodyIndex, parag
   currentDocumentParagraph(index, paragraphId)
   const paragraph = index.data.body.paragraphs?.find(paragraph => paragraph.paragraphId === paragraphId)
   if (!paragraph || paragraph.bullet === null) return { isListItem: false, isTask: false, checked: false }
-  const styles = bodyRecord(index.model.metadata.documentStyles) as Record<string, Record<string, unknown>>
-  const inherited = documentBodyNamedStyle(paragraph.styleId ?? bodyRecord(index.model.metadata.documentStyle).defaultParagraphStyleId, styles)
+  const styles = bodyRecord(index.model.metadata?.documentStyles) as Record<string, Record<string, unknown>>
+  const inherited = documentBodyNamedStyle(paragraph.styleId ?? bodyRecord(index.model.metadata?.documentStyle).defaultParagraphStyleId, styles)
   const bullet = { ...bodyRecord(inherited.bullet), ...bodyRecord(paragraph.bullet) }
   const isListItem = !!Object.keys(bullet).length && bullet.listId !== '0'
   const isTask = isListItem && (bullet.listType === 'CHECK_LIST' || bullet.listType === 'CHECK_LIST_CHECKED')

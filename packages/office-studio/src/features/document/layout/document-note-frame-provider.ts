@@ -9,8 +9,15 @@ export class DocumentNoteFrameProvider<Prepared extends PreparedNoteFrame> {
   readonly frames = new Map<number, Prepared>()
   private readonly indices = new Map<number, number>()
 
-  constructor(private readonly body: DocumentSectionFlow, private readonly firstPhysicalPage: number,
-    private readonly prepare: (page: LayoutPage, local: number) => Prepared) {
+  private readonly body: DocumentSectionFlow
+  private readonly firstPhysicalPage: number
+  private readonly prepare: (page: LayoutPage, local: number) => Prepared
+  constructor(body: DocumentSectionFlow, firstPhysicalPage: number,
+    prepare: (page: LayoutPage, local: number) => Prepared) {
+    this.body = body
+    this.firstPhysicalPage = firstPhysicalPage
+    this.prepare = prepare
+
     if (!Number.isSafeInteger(firstPhysicalPage) || firstPhysicalPage < 0 || firstPhysicalPage >= 40_000) {
       throw new RangeError('注释起始页索引超出物理页预算。')
     }

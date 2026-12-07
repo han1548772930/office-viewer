@@ -1,3 +1,4 @@
+import { readChartSheet } from '../charts/chart-sheet-model.ts'
 import { createCell, type CellRange, type SpreadsheetCell, type SpreadsheetSheet } from '../../domain/model.ts'
 import { clearSpreadsheetCellContent } from './sheet-clear-command.ts'
 import { assertSheetCommandRanges, assertSheetRangesEditable, sheetRangeContainsCell, sheetRangesIntersect } from './sheet-range-command.ts'
@@ -43,7 +44,7 @@ export async function planSheetXmlImport(target: SpreadsheetSheet, source: Sprea
     || rows > 1_048_576 || columns > 16_384 || rows * columns > SHEET_XML_IMPORT_MAX_CELLS) throw new Error('XML 导入结果的尺寸或预算无效。')
   const range = { startRow: origin.startRow, endRow: origin.startRow + rows - 1, startCol: origin.startCol, endCol: origin.startCol + columns - 1 }
   assertSheetCommandRanges([range])
-  if (target.chartSheet || target.mergedRanges.some(merge => sheetRangesIntersect(merge, range))) throw new Error('XML 导入目标不能包含图表工作表或合并单元格。')
+  if (readChartSheet(target) || target.mergedRanges.some(merge => sheetRangesIntersect(merge, range))) throw new Error('XML 导入目标不能包含图表工作表或合并单元格。')
   const affected = [range, ...sheetFormulaSpillRanges(target).filter(spill => sheetRangeContainsCell(range, spill.startRow, spill.startCol))]
   current(affected)
   let overwriteCount = 0, work = 0

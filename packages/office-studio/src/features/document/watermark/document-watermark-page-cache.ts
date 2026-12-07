@@ -25,9 +25,12 @@ export class DocumentWatermarkPageCache {
   private disposed = false
   private changed: () => void;
   private failed: (message: string) => void;
-  constructor(changed: () => void, failed: (message: string) => void, private readonly workers: DocumentTextWorkerFactories = {}) {
+  private readonly workers: DocumentTextWorkerFactories
+  constructor(changed: () => void, failed: (message: string) => void, workers: DocumentTextWorkerFactories = {}) {
+    this.workers = workers
+
     this.changed = changed; this.failed = failed;
-    }
+  }
   sync(model: DocumentModel, layout: DocumentLayout, viewport: DocumentViewport, user: SheetWatermarkUser,
     permission?: DocumentPermissionContext, refreshModels = true): void {
     if (this.disposed) return

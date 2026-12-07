@@ -84,7 +84,10 @@ export class OfficePluginRegistry {
   private readonly services = shallowReactive(new Map<OfficeServiceKey, readonly Service[]>())
   private readonly serviceObservers = new Map<OfficeServiceKey, Set<() => void>>()
   private disposed = false
-  constructor(private readonly studio: OfficeStudio) {}
+  private readonly studio: OfficeStudio
+  constructor(studio: OfficeStudio) {
+    this.studio = studio
+  }
   private alive(): void { if (this.disposed || this.studio.isDisposed) throw new Error('插件实例已释放。') }
   findService<T>(key: OfficeServiceKey<T>): T | undefined {
     this.alive(); return this.services.get(key)?.at(-1)?.value as T | undefined

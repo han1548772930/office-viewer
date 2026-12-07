@@ -1855,7 +1855,7 @@ function doubleClick(event: MouseEvent) {
   if (imageHit) {
     event.preventDefault()
     const studio = props.studio, unitId = props.model.id
-    if (studio && unitId && !props.readOnly) {
+    if (studio && unitId && !readOnly.value) {
       const carrier = officeOleCarriers(editingModel.value).find(item => item.kind === 'document' && item.imageId === imageHit.blockId)
       if (carrier) {
         const target = { unitId, carrierId: carrier.id }

@@ -1218,7 +1218,8 @@ export class OfficeStudio {
       })
       initial = false
     }
-    return this.editor.history.execute(id, plan.label, () => publish(after), () => publish(before))
+    this.editor.history.execute(id, plan.label, () => publish(after), () => publish(before))
+    return true
   }
 
   /** Thread comments use a distinct collaboration capability, but cannot bypass authored grid/objects protection. */
@@ -1821,7 +1822,7 @@ export class OfficeStudio {
       startCol: range.startColumn, endCol: range.endColumn, ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })), requireSheet(workbook, sheetId), options)
     const next = this.selectionStateForSheet(workbook, sheetId, requested)
     if (next.ranges.some(range => !canNativeRangeSelect(workbook, requireSheet(workbook, sheetId), {
-      startRow: range.startRow, endRow: range.endRow, startCol: range.startColumn, endCol: range.endColumn,
+      startRow: range.startRow, endRow: range.endRow, startCol: range.startCol, endCol: range.endCol,
     }))) throw new Error('工作表保护不允许选择此范围内的单元格。')
     const switched = unitId !== this._activeWorkbookId || workbook.activeSheetId !== sheetId || this.editor.state.activeKind !== 'workbook'
     // Complete the model operation's validation before publishing any selection state.
@@ -1968,7 +1969,7 @@ export class OfficeStudio {
       this.assertContentReadAllowed(id)
     }
     let initial = true
-    return this.editor.history.execute(id, '编辑单元格线程评论', () => {
+    this.editor.history.execute(id, '编辑单元格线程评论', () => {
       assertOwner()
       this.assertContentWriteAllowed(id, after, initial ? scope : undefined)
       if (initial) {
@@ -1981,6 +1982,7 @@ export class OfficeStudio {
       this.assertContentWriteAllowed(id, before)
       this.replaceWorkbookHistorySnapshot(id, before)
     })
+    return true
   }
 
   commitWorkbook(id: string, label: string, update: (draft: WorkbookModel) => void, options: boolean | WorkbookCommitOptions = false): boolean {
@@ -3251,7 +3253,10 @@ export class OfficeStudio {
       finally { this.workbookSelectionPublicationDepth-- }
       if (publishSelection && !this.workbookSelectionPublicationDepth) this.publishSheetSelection(id, model.activeSheetId)
     } else {
-      this.advanceWorkbookRevision(id)
+      // Match the active-workbook watcher: tab activation is view state, not a
+      // content edit. Otherwise switching back from another workbook invents
+      // a content revision despite creating no undo entry or cell change.
+      if (!current || !equivalentModelData(current, model, ['modified', 'activeSheetId'])) this.advanceWorkbookRevision(id)
       this.reconcileWorkbookSelections(id, model)
     }
   }
@@ -3375,7 +3380,7 @@ export class OfficeStudio {
       allowed(() => this.assertContentWriteAllowed(id, candidate))
       candidate.modified = this.editor.history.isDirty(id)
       const publication = this.prepareWorkbookModelPublication(id, candidate, true)
-      return { check: () => allowed(publication.check), commit: () => allowed(publication.commit),
+      return { check: () => allowed(() => publication.check?.()), commit: () => allowed(publication.commit),
         rollback: () => withOfficeSignaturePublication(this, before, publication.rollback) }
     }
     this.assertContentWriteAllowed(id, candidate)

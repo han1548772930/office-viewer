@@ -73,7 +73,8 @@ function normalizeParsedCellStyle(style: Record<string, unknown>, axis = false):
     ...(patternFill ? { patternFill } : {}),
     numberFormat: text(style.numberFormat, 'General'),
     horizontal: style.horizontal === 'left' || style.horizontal === 'center' || style.horizontal === 'right' || style.horizontal === 'justify' ? style.horizontal : 'general',
-    vertical: style.vertical === 'top' || style.vertical === 'bottom' ? style.vertical : 'middle',
+    // ONLYOFFICE sdkjs 9d213886, cell/model/Serialize.js: default Align.ver is Bottom.
+    vertical: style.vertical === 'top' ? 'top' : style.vertical === 'middle' || style.vertical === 'center' ? 'middle' : 'bottom',
     wrap, rotation: sourceRotation === 255 ? 0 : sourceRotation,
     rotationVertical: style.rotationVertical === true || sourceRotation === 255, indent: finite(style.indent),
     shrinkToFit: !wrap && style.shrinkToFit === true, border: record(style.border), metadata: style,

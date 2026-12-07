@@ -1,3 +1,4 @@
+import { readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import { createBlankSheet, type CellRange } from '../domain/model.ts'
@@ -58,7 +59,7 @@ export function registerSheetXmlImportCommands(api: OfficeStudio, parserFactory:
       if (sheetXmlImportParamsSignature(raw) !== signature || Object.getOwnPropertyDescriptor(raw, 'text')?.value !== input.text) throw new Error('XML 导入参数已更改。')
       api.assertCanViewWorksheet(input.unitId, input.sheetId)
       if (!input.newWorksheet) {
-        if (query.sheet.chartSheet) throw new Error('图表工作表不能导入单元格数据。')
+        if (readChartSheet(query.sheet)) throw new Error('图表工作表不能导入单元格数据。')
         api.assertCanEditWorksheet(input.unitId, input.sheetId)
         for (const range of ranges) { api.assertCanViewRange(input.unitId, input.sheetId, range); api.assertCanEditRange(input.unitId, input.sheetId, range) }
       }

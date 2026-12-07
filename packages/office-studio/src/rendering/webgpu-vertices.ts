@@ -72,8 +72,17 @@ export class WebGpuFrameVertices {
   private staging: Float64Array | undefined
   count = 0
 
-  constructor(private readonly width: number, private readonly height: number, private readonly native?: NativeVertices,
-    private readonly fallback = new WebGpuVertexStorage()) {
+  private readonly width: number
+  private readonly height: number
+  private readonly native?: NativeVertices
+  private readonly fallback: WebGpuVertexStorage
+  constructor(width: number, height: number, native?: NativeVertices,
+    fallback = new WebGpuVertexStorage()) {
+    this.width = width
+    this.height = height
+    this.native = native
+    this.fallback = fallback
+
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw new RangeError('Invalid WebGPU viewport')
     native?.buffer.reset()
     this.generation = native ? (nativeGenerations.get(native.buffer) ?? 0) + 1 : ++fallback.generation

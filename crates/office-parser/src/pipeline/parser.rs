@@ -1368,6 +1368,10 @@ fn parse_workbook(
             )
         })
         .collect::<Vec<_>>();
+    if format == "xlsx" {
+        crate::xlsx_blank_styles::restore(bytes, &mut sheets)
+            .map_err(ParseFailure::office_file)?;
+    }
     let native_active_sheet = if format == "xlsx" {
         crate::chart_sheet_sidecar::restore(bytes, &mut sheets).map_err(|details| {
             ParseFailure::new(

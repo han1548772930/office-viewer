@@ -21,8 +21,17 @@ export class WorkbenchUIExtensions {
   private readonly hosts: Array<{ unitId: string; token: symbol }> = []
   private serial = 0
   private disposed = false
-  constructor(private readonly alive: () => void, private readonly changed: () => void,
-    private readonly currentUnit: () => string, private readonly report: (error: unknown) => void) {}
+  private readonly alive: () => void
+  private readonly changed: () => void
+  private readonly currentUnit: () => string
+  private readonly report: (error: unknown) => void
+  constructor(alive: () => void, changed: () => void,
+    currentUnit: () => string, report: (error: unknown) => void) {
+    this.alive = alive
+    this.changed = changed
+    this.currentUnit = currentUnit
+    this.report = report
+  }
   private checkAlive(): void { if (this.disposed) throw new Error('UI 扩展实例已释放。'); this.alive() }
   private callback(run?: () => void): void { try { run?.() } catch (error) { this.report(error) } }
   register(part: WorkbenchUiPart, component: string | Component, options: OfficeUIPartOptions = {}): Disposable {

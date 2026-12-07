@@ -28,14 +28,21 @@ const storyKey = (kind: 'header' | 'footer', variant: SectionHeaderFooterVariant
 /** Stable section handles resolve their terminating public descriptor on every
  * call; the model continues to use its existing introducing break blocks. */
 export class FDocumentSection {
-  constructor(private readonly api: OfficeStudio, private readonly document: FDocument, private readonly sectionId: string) {}
+  private readonly api: OfficeStudio
+  private readonly document: FDocument
+  private readonly sectionId: string
+  constructor(api: OfficeStudio, document: FDocument, sectionId: string) {
+    this.api = api
+    this.document = document
+    this.sectionId = sectionId
+  }
   getId(): string { return this.sectionId }
   getPermission(): FDocumentObjectPermission { this.resolve(); return new FDocumentObjectPermission(this.api, this.document.id, getDocumentSectionPermissionObjectId('', this.sectionId)) }
   getIndex(): number { return this.resolve().index }
   getConfig(): UniverBodyRecord {
     const { config, localId } = this.resolve(), model = this.document.getModel()
     const block = localId === 'first' ? undefined : model.blocks.find(block => block.id === localId)
-    const source = localId === 'first' ? bodyRecord(model.metadata.univerBodyFirstSectionSource) : bodyRecord(block?.metadata.univerBodySectionSource)
+    const source = localId === 'first' ? bodyRecord(model.metadata?.univerBodyFirstSectionSource) : bodyRecord(block?.metadata.univerBodySectionSource)
     const setup = localId === 'first' ? model.sectionSetup : block?.sectionBreak?.setup
     const result = documentSectionSetupToBody(setup, source)
     result.sectionId = this.sectionId; result.startIndex = config.startIndex

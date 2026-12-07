@@ -1,3 +1,4 @@
+import { readChartSheet } from '../../features/charts/chart-sheet-model.ts'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -44,7 +45,7 @@ export function useSheetTextToColumns(options: {
     if (!state.studio || !state.active || state.blocked || state.ranges.length !== 1 || !range || range.startCol !== range.endCol || busy.value) return false
     try {
       const { sheet } = sheetDataQuery(state.studio, state.unitId, state.sheetId)
-      if (sheet.chartSheet) return false
+      if (readChartSheet(sheet)) return false
       state.studio.assertCanViewRange(state.unitId, state.sheetId, range)
       state.studio.assertCanEditRange(state.unitId, state.sheetId, range)
       return true

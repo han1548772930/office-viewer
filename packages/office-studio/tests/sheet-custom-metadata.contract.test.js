@@ -310,12 +310,15 @@ test('custom commands and readers authorize all rows, columns and merged ranges 
   source.sheets[0].rangeProtectionRules = [{ id: 'custom-private', permissionId: 'custom-private-p', ownerUserId: 'someone-else',
     ranges: [range(3, 3)], editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }]
   h.studio.editor.workbook.replace(source)
-  const before = h.book.save(), revision = h.studio.getWorkbookRevision(h.book.getId()), selection = h.studio.getSelectionState()
+  // The range is now unreadable: public export must not be used to snapshot
+  // the fixture. Inspect trusted test state to prove rejected edits are atomic.
+  assert.throws(() => h.book.save())
+  const before = JSON.parse(JSON.stringify(h.studio.getWorkbookModel(h.book.getId()))), revision = h.studio.getWorkbookRevision(h.book.getId()), selection = h.studio.getSelectionState()
   for (const invoke of [() => h.first.setCustomMetadata({ blocked: true }), () => h.first.getCustomMetadata(),
     () => h.first.setRowCustom({ 1: { valid: true }, 3: { blocked: true } }), () => h.first.getRowCustomMetadata(3),
     () => h.first.setColumnCustomMetadata(3, { blocked: true }), () => h.first.getColumnCustomMetadata(3),
     () => h.first.getRange('C3:D4').setCustomMetaData({ blocked: true }), () => h.first.getRange('C3:D4').getCustomMetaDatas()]) assert.throws(invoke, /查看权限|编辑权限/)
-  assert.deepEqual(h.book.save(), before); assert.equal(h.studio.getWorkbookRevision(h.book.getId()), revision)
+  assert.deepEqual(JSON.parse(JSON.stringify(h.studio.getWorkbookModel(h.book.getId()))), before); assert.equal(h.studio.getWorkbookRevision(h.book.getId()), revision)
   assert.deepEqual(h.studio.getSelectionState(), selection)
   h.first.getRange('A1').setCustomMetaData({ permitted: true })
   assert.deepEqual(h.first.getRange('A1').getCustomMetaData(), { permitted: true })

@@ -88,5 +88,5 @@ function apply(preset: SheetBorderPreset): void {
 .border-selector-fields :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }
 .border-selector-fields :deep(.ant-form-item-label) { padding-bottom: 4px; font-size: 12px; }
 .border-color-field :deep(.sheet-color-control) { width: 100%; height: var(--edge-control-height); }
-.border-style-field :deep(.ant-select) { width: 100%; }
+.border-style-field :deep(.ant-select) { width: 100%; height: var(--edge-control-height); }
 </style>

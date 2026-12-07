@@ -25,8 +25,8 @@ function assertReadable(access: SheetDataQueryAccess, range: CellRange): void {
   access.assertReadable?.({ ...range })
   assertCurrent(access)
 }
-function assertSheetExtent(sheet: Pick<SpreadsheetSheet, 'rowCount' | 'columnCount'>): void {
-  if (!Number.isSafeInteger(sheet.rowCount) || sheet.rowCount < 1 || sheet.rowCount > 1_048_576
+function assertSheetExtent(sheet: Pick<SpreadsheetSheet, 'rowCount' | 'columnCount'>): asserts sheet is { rowCount: number; columnCount: number } {
+  if (typeof sheet.rowCount !== 'number' || typeof sheet.columnCount !== 'number' || !Number.isSafeInteger(sheet.rowCount) || sheet.rowCount < 1 || sheet.rowCount > 1_048_576
     || !Number.isSafeInteger(sheet.columnCount) || sheet.columnCount < 1 || sheet.columnCount > 16_384) {
     throw new RangeError('数据查询的工作表行列总数无效。')
   }
@@ -38,6 +38,7 @@ function checkedRange(sheet: Pick<SpreadsheetSheet, 'rowCount' | 'columnCount'>,
   return { startRow: range.startRow, endRow: range.endRow, startCol: range.startCol, endCol: range.endCol }
 }
 function storedPosition(key: string, sheet: SheetDataQuerySheet): StoredPosition {
+  assertSheetExtent(sheet)
   const separator = key.indexOf(':'), row = Number(key.slice(0, separator)), col = Number(key.slice(separator + 1))
   if (separator < 1 || key !== `${row}:${col}` || !Number.isSafeInteger(row) || !Number.isSafeInteger(col)
     || row < 0 || col < 0 || row >= sheet.rowCount || col >= sheet.columnCount) throw new RangeError('工作表存储坐标无效。')
@@ -100,6 +101,7 @@ function axisHasData(sheet: SheetDataQuerySheet, strip: DataAxisStrip | undefine
 /** Expand adjacent strips in the fixed up/down/left/right order until the rectangle reaches a fixed point. */
 export function sheetDataRegion(sheet: SheetDataQuerySheet, range: CellRange, dimension?: SheetCellShiftDimension,
   access: SheetDataQueryAccess = {}): CellRange {
+  assertSheetExtent(sheet)
   const result = checkedRange(sheet, range)
   if (dimension !== undefined && dimension !== SheetCellShiftDimensions.COLUMNS && dimension !== SheetCellShiftDimensions.ROWS) {
     throw new TypeError('数据区域扩展方向无效。')

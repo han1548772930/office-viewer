@@ -18,8 +18,19 @@ export class OfficeChatSession {
   private pending?: OfficeChatWrite
   private loading?: Promise<void>
   private refreshAgain = false
-  constructor(private readonly client: Pick<OfficeServerClient, 'chat' | 'sendChat'>, readonly unitId: string,
-    private readonly userId: string, private readonly assertCurrent: () => void, private readonly changed: (state: OfficeChatState) => void) {}
+  private readonly client: Pick<OfficeServerClient, 'chat' | 'sendChat'>
+  readonly unitId: string
+  private readonly userId: string
+  private readonly assertCurrent: () => void
+  private readonly changed: (state: OfficeChatState) => void
+  constructor(client: Pick<OfficeServerClient, 'chat' | 'sendChat'>, unitId: string,
+    userId: string, assertCurrent: () => void, changed: (state: OfficeChatState) => void) {
+    this.client = client
+    this.unitId = unitId
+    this.userId = userId
+    this.assertCurrent = assertCurrent
+    this.changed = changed
+  }
   private current(): void {
     if (this.disposed) throw new OfficeServerError('CHAT_CLOSED', '聊天连接已关闭。')
     this.assertCurrent()

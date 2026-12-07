@@ -23,10 +23,13 @@ export class DocumentNoteStoryPagination {
 
   private readonly notes: readonly DocumentLayout[];
   private readonly appendDecoration: (flow: DocumentSectionFlow, key: DocumentNoteDecorationKind) => readonly LayoutNoteDecoration[];
+  private readonly columns: boolean
   constructor(notes: readonly DocumentLayout[], appendDecoration:
-    (flow: DocumentSectionFlow, key: DocumentNoteDecorationKind) => readonly LayoutNoteDecoration[], private readonly columns = false) {
+    (flow: DocumentSectionFlow, key: DocumentNoteDecorationKind) => readonly LayoutNoteDecoration[], columns = false) {
+    this.columns = columns
+
     this.notes = notes; this.appendDecoration = appendDecoration;
-    }
+  }
 
   appendInitialSeparator(flow: DocumentSectionFlow): void { this.append(flow, 'separator') }
 

@@ -45,7 +45,7 @@ function requireModel(api: OfficeStudio, unitId: string): DocumentModel {
   return model
 }
 function members(api: OfficeStudio, model: DocumentModel): readonly DocumentPermissionCollaborator[] {
-  const resolved = memberSources.get(api)?.get(model.id ?? '')?.(), stored = model.metadata.documentCollaborators
+  const resolved = memberSources.get(api)?.get(model.id ?? '')?.(), stored = model.metadata?.documentCollaborators
   const values = resolved ?? (Array.isArray(stored) ? stored : [])
   if (!Array.isArray(values) || values.length > 10000) throw new TypeError('文档协作成员名册无效。')
   for (const value of values) if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.id.trim()
@@ -142,7 +142,12 @@ export function registerDocumentPermissionCommands(api: OfficeStudio): void {
 }
 
 export class FDocumentPermission {
-  constructor(private readonly api: OfficeStudio, private readonly unitId: string) {}
+  private readonly api: OfficeStudio
+  private readonly unitId: string
+  constructor(api: OfficeStudio, unitId: string) {
+    this.api = api
+    this.unitId = unitId
+  }
   async setPoint(action: DocumentUnitPermissionAction, value: boolean): Promise<void> {
     if (!await this.api.executeCommand(SET_DOCUMENT_PERMISSION_COMMAND, { unitId: this.unitId, objectId: this.unitId, action, value })) throw new Error('Document permission command was cancelled')
   }
@@ -158,7 +163,14 @@ export class FDocumentPermission {
 }
 
 export class FDocumentObjectPermission {
-  constructor(private readonly api: OfficeStudio, private readonly unitId: string, private readonly objectId: string) {}
+  private readonly api: OfficeStudio
+  private readonly unitId: string
+  private readonly objectId: string
+  constructor(api: OfficeStudio, unitId: string, objectId: string) {
+    this.api = api
+    this.unitId = unitId
+    this.objectId = objectId
+  }
   async setEditable(editable = true): Promise<void> {
     if (!await this.api.executeCommand(SET_DOCUMENT_PERMISSION_COMMAND, { unitId: this.unitId, objectId: this.objectId, action: 1, value: editable })) throw new Error('Document object permission command was cancelled')
   }

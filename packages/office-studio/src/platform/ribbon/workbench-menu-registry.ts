@@ -68,7 +68,10 @@ export class WorkbenchMenuRegistry {
   private readonly fontCatalog = new WorkbenchFontCatalog(() => this.alive(), () => this.changed())
   private readonly registration: Disposable
   private disposed = false
-  constructor(private readonly api: OfficeStudio) {
+  private readonly api: OfficeStudio
+  constructor(api: OfficeStudio) {
+    this.api = api
+
     this.shortcuts = new FShortcut(api, error => this.reportError(error))
     this.ui = new WorkbenchUIExtensions(() => this.alive(), () => this.changed(),
       () => api.editor.state.activeKind === 'workbook' ? api.activeWorkbookId : api.activeDocumentId, error => this.reportError(error))

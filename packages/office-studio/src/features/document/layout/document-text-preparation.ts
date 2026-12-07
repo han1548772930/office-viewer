@@ -159,7 +159,10 @@ export class DocumentTextPreparation {
   private disposed = false
   private pagination?: DocumentPaginationClient
   private readonly maximumCacheBytes: number;
-  constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024, private readonly workers: DocumentTextWorkerFactories = {}) {
+  private readonly workers: DocumentTextWorkerFactories
+  constructor(client?: OfficeComputeClient, maximumCacheBytes = 64 * 1024 * 1024, workers: DocumentTextWorkerFactories = {}) {
+    this.workers = workers
+
     if (!Number.isSafeInteger(maximumCacheBytes) || maximumCacheBytes <= 0) throw new RangeError('文档文本缓存预算必须是正整数。')
     this.maximumCacheBytes = maximumCacheBytes;
     this.math = new DocumentMathPreparation(undefined, workers.mathWorkerFactory)

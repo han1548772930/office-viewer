@@ -6,20 +6,21 @@
 
 - 实现 ONLYOFFICE 对应的 Sheets / Docs 办公功能，保留本项目原有全部功能及 Pro 范围，不交付精简版、展示版或占位入口。
 - **功能和已有行为纠错直接对照 ONLYOFFICE。不得再查看 Univer 源码。** Univer 只保留已经约定的对外配置、插件、命令、Facade、主题和多实例契约；兼容性从本项目公共类型、现有实现和契约草稿维护。
-- 按完整目标批量推进，不逐项请求确认。主任务负责 Sheets、共享边界和唯一功能清单；只使用一个 Docs 子任务，先协调文件归属。
+- 按完整目标批量推进，不逐项请求确认。按用户当前要求，不开启子任务；主任务统一负责 Sheets、Docs、共享边界和唯一功能清单。
 - 功能清单记录当前实现、具体待完成项和验收状态，不重复堆叠日期流水账，不另建功能专题或第二份进度表。
-- 先完成实现，再统一测试、类型检查、构建、Rust/WASM、dev、浏览器、Office 往返及性能验证。实现期间可补草稿与样本，只运行只读语法、引用、链接、计数和 diff 检查；Rust 格式化遵守 Rust 规范。
+- 当前用户明确要求全面测试并边测边修，已进入统一验证阶段，覆盖类型、单元、组件、Canvas、Rust/WASM、浏览器、Office 往返及性能；每项保留实际结果与未覆盖场景，Rust 格式化遵守 Rust 规范。
 - 包管理只用 pnpm；代码、Rust crate、Worker/WASM 协议和服务均在本项目。未经请求不发布、不安装商业 SDK。
 
 ## ONLYOFFICE 源码采用
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |
-| `E:\rust_test\web-apps` | `f79972a400c3a696490094961772d1f86fac1b82` | 工作台、菜单、控制器、状态和 SDK 调用；10.0 开发来源 |
-| `E:\rust_test\onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | C++ core、格式转换和 x2t/WASM 构建 |
-| `E:\rust_test\onlyoffice-web-comp` | `99dbe255893b82fba46b82b337c571eb7d41f668` | SDK 集成、Worker、字体资源、保存与实例管理；所带 SDK 为 9.4.0 build 129 |
+| `D:\rust_test\web-apps` | `f79972a400c3a696490094961772d1f86fac1b82` | 工作台、菜单、控制器、状态和 SDK 调用；10.0 开发来源 |
+| `D:\rust_test\onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | C++ core、格式转换和 x2t/WASM 构建 |
+| `D:\rust_test\onlyoffice-web-comp` | `99dbe255893b82fba46b82b337c571eb7d41f668` | SDK 集成、Worker、字体资源、保存与实例管理；所带 SDK 为 9.4.0 build 129 |
+| `D:\rust_test\sdkjs` | `9d2138866d929be32f1d107e8b5bfae36156e097` | Sheets / Docs 模型、命令、布局与绘制；10.0 源码 |
 
-- 三仓库版本不同，私有 API、枚举、格式不能假定兼容；控制器调用不等于已经核实 SDK 算法。
+- 参考仓库版本不同，私有 API、枚举、格式不能假定兼容；控制器调用不等于已经核实 SDK 算法。
 - 用户已授权直接采用有用代码。保留来源路径/提交、原始版权、许可证及要求的声明；在相关源码和 `third_party` 记录依赖、修改和适配。现有许可文件及法律声明保留。
 - C++ 算法可以直接转为 Rust。保持整数/浮点、编码/字节序、数值边界、错误与文件语义，移除全局状态和平台耦合，分别进入 parser/writer/compute/IO 模块。不要只包一层调用就记为 Rust 移植。
 - 复用项目模型、命令、历史、Worker 和 IO，不引入第二套权威引擎或强制 SDK 工作台，不以 iframe、Editor.bin 或私有服务协议替代本项目能力。

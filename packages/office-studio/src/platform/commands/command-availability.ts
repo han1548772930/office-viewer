@@ -4,8 +4,13 @@ export interface OfficeCommandDisableReason { readonly id: string; readonly mess
 export interface OfficeCommandLockOptions { unitId?: string }
 export class OfficeCommandDisabledError extends Error {
   readonly code = 'COMMAND_DISABLED'
-  constructor(readonly commandId: string, readonly reasons: readonly OfficeCommandDisableReason[]) {
-    super(reasons.map(reason => reason.message).join('；')); this.name = 'OfficeCommandDisabledError'
+  readonly commandId: string
+  readonly reasons: readonly OfficeCommandDisableReason[]
+  constructor(commandId: string, reasons: readonly OfficeCommandDisableReason[]) {
+    super(reasons.map(reason => reason.message).join('；'));
+    this.commandId = commandId
+    this.reasons = reasons
+     this.name = 'OfficeCommandDisabledError'
   }
 }
 interface Lease { commands: ReadonlySet<string>; reason: OfficeCommandDisableReason; unitId?: string }
@@ -15,7 +20,10 @@ interface Lease { commands: ReadonlySet<string>; reason: OfficeCommandDisableRea
  * plugin/task cannot release another registration of the same reason. */
 export class CommandAvailability {
   private readonly leases = new Map<symbol, Lease>()
-  constructor(private readonly changed: () => void) {}
+  private readonly changed: () => void
+  constructor(changed: () => void) {
+    this.changed = changed
+  }
   acquire(commandIds: readonly string[], reason: OfficeCommandDisableReason, options: OfficeCommandLockOptions = {}): Disposable {
     if (!Array.isArray(commandIds) || !commandIds.length || commandIds.length > 4096
       || commandIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 4096)

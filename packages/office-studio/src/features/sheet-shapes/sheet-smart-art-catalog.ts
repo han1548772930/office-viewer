@@ -22,7 +22,15 @@ export type SheetSmartArtCategory = typeof SHEET_SMART_ART_CATEGORIES[number]['i
 type TemplateNode = { parentIndex: number; role: string }
 export interface SheetSmartArtCatalogItem { id: string; category: string; name: string; defaultNodes: TemplateNode[]; maxDepth?: number; supportsAssistant: boolean; supportsAddAfter?: boolean; variants: Array<{ nodes: TemplateNode[]; presentationShapeCount: number }>; source: Record<string, string> }
 export const SHEET_SMART_ART_CATALOG = metadata.catalog as readonly SheetSmartArtCatalogItem[]
-export const SHEET_SMART_ART_GALLERY = metadata.gallery as readonly { id: string; category: string; galleryId: string }[]
+// Four retained gallery records use a revision suffix absent from the canonical
+// catalog/template keys. Keep the source identity and gallery position, but route
+// selection and creation through the same complete template as the catalog.
+const catalogIds = new Set(SHEET_SMART_ART_CATALOG.map(entry => entry.id))
+export const SHEET_SMART_ART_GALLERY = metadata.gallery.map(entry => {
+  const base = entry.id.endsWith('#1') ? entry.id.slice(0, -2) : entry.id
+  return { ...entry, sourceId: entry.id, id: !catalogIds.has(entry.id) && catalogIds.has(base) ? base : entry.id }
+})
+const galleryLayoutId = (id: string) => SHEET_SMART_ART_GALLERY.find(entry => entry.sourceId === id)?.id ?? id
 interface TemplateShape {
   name?: string; role: SheetSmartArtPresentationShape['role']; nodeIndexes: number[]; textNodeIndexes?: number[]
   transform: SheetSmartArtPresentationShape['geometry']; shapeType: string; shapeData?: Record<string, unknown>; shapeText?: Record<string, unknown>
@@ -38,8 +46,9 @@ function cacheFrame(variant: TemplateVariant): { left: number; top: number; widt
     left = Math.min(...boxes.map(box => box.left)), top = Math.min(...boxes.map(box => box.top)), right = Math.max(...boxes.map(box => box.left + box.width)), bottom = Math.max(...boxes.map(box => box.top + box.height))
   return { left, top, width: Math.max(.001, right - left), height: Math.max(.001, bottom - top) }
 }
-export function sheetSmartArtCatalogEntry(id: string) { return SHEET_SMART_ART_CATALOG.find(row => row.id === id) }
+export function sheetSmartArtCatalogEntry(id: string) { return SHEET_SMART_ART_CATALOG.find(row => row.id === galleryLayoutId(id)) }
 export function resolveSheetSmartArtLayoutId(id: string): string {
+  id = galleryLayoutId(id)
   if (Object.hasOwn(templates, id)) return id
   const category = SHEET_SMART_ART_CATEGORIES.find(row => row.id === id)
   if (category) return SHEET_SMART_ART_CATALOG.find(row => row.category === id)!.id

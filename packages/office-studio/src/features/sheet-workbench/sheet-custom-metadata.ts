@@ -71,8 +71,8 @@ export function assertWorkbookSheetCustomMetadata(workbook: Pick<WorkbookModel, 
   }
 }
 
-function assertExtent(sheet: MetadataSheet): void {
-  if (!Number.isSafeInteger(sheet.rowCount) || sheet.rowCount < 1 || sheet.rowCount > 1_048_576
+function assertExtent(sheet: MetadataSheet): asserts sheet is MetadataSheet & { rowCount: number; columnCount: number } {
+  if (typeof sheet.rowCount !== 'number' || typeof sheet.columnCount !== 'number' || !Number.isSafeInteger(sheet.rowCount) || sheet.rowCount < 1 || sheet.rowCount > 1_048_576
     || !Number.isSafeInteger(sheet.columnCount) || sheet.columnCount < 1 || sheet.columnCount > 16_384) throw new RangeError('自定义元数据的工作表尺寸无效。')
 }
 function checkedRange(sheet: MetadataSheet, range: CellRange): CellRange {

@@ -24,9 +24,12 @@ export class DocumentMathPreparation {
   private readonly activeKeys = new Set<string>()
 
   private readonly maximumBytes: number;
-  constructor(maximumBytes = DOCUMENT_MATH_CACHE_BYTES, private readonly workerFactory?: () => Worker) {
+  private readonly workerFactory?: () => Worker
+  constructor(maximumBytes = DOCUMENT_MATH_CACHE_BYTES, workerFactory?: () => Worker) {
+    this.workerFactory = workerFactory
+
     this.maximumBytes = maximumBytes;
-    }
+  }
 
   begin(): void {
     this.active?.cancel()

@@ -16,7 +16,10 @@ function itemInput<T extends IFacadeSubmenuItem>(item: T): T {
 abstract class FMenuBase implements Disposable {
   private readonly mounts = new Set<Disposable>()
   private disposed = false
-  constructor(protected readonly api: OfficeStudio) {}
+  protected readonly api: OfficeStudio
+  constructor(api: OfficeStudio) {
+    this.api = api
+  }
   abstract __getSchema(): WorkbenchMenuItem
   appendTo(path: string | string[]): Disposable {
     if (this.disposed) throw new Error('菜单已释放。')

@@ -1,3 +1,4 @@
+import { readChartSheet } from '../../features/charts/chart-sheet-model.ts'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { CellRange } from '../../domain/model.ts'
@@ -36,7 +37,7 @@ export function useSheetTextImport(options: { state(): State; refresh(studio: Of
       const query = sheetDataQuery(state.studio, state.unitId, state.sheetId)
       state.studio.assertCanEditWorksheet(state.unitId, state.sheetId)
       state.studio.assertCanViewRange(state.unitId, state.sheetId, range); state.studio.assertCanEditRange(state.unitId, state.sheetId, range)
-      return !query.sheet.chartSheet
+      return !readChartSheet(query.sheet)
     } catch { return false }
   })
   const editable = computed(() => { const owner = request.value; if (!owner || !hostCurrent(owner)) return false; try { owner.current(); return true } catch { return false } })

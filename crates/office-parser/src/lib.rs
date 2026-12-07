@@ -203,6 +203,10 @@ mod validation_sidecar;
 #[cfg(target_arch = "wasm32")]
 #[path = "wasm/wasm_api.rs"]
 mod wasm_api;
+#[path = "spreadsheet/formats/workbook_style_catalog.rs"]
+mod workbook_style_catalog;
+#[path = "spreadsheet/formats/xlsx_blank_styles.rs"]
+mod xlsx_blank_styles;
 #[path = "spreadsheet/formats/workbook_reader.rs"]
 mod workbook_reader;
 #[path = "spreadsheet/drawing/sparkline_parts.rs"]

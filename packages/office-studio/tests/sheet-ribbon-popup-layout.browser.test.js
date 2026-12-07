@@ -164,15 +164,14 @@ test('shape galleries keep one scroll area and remain within a short narrow view
   for (const smartArt of [false, true]) {
     if (smartArt) await picker.getByRole('tab', { name: 'SmartArt', exact: true }).click()
     const popup = picker.locator('..')
-    const geometry = await popup.evaluate(root => {
+    await expect.poll(() => popup.evaluate(root => {
       const bounds = root.getBoundingClientRect(), nodes = [root, ...root.querySelectorAll('*')]
       return {
         contained: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight,
         x: nodes.filter(node => /auto|scroll/.test(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1).length,
         y: nodes.filter(node => /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1).length,
       }
-    })
-    assert.deepEqual(geometry, { contained: true, x: 0, y: 1 })
+    })).toEqual({ contained: true, x: 0, y: 1 })
     await expect(picker.getByRole('textbox', { name: smartArt ? '搜索 SmartArt 布局' : '搜索形状', exact: true })).toBeVisible()
   }
   assert.deepEqual(errors, [])
@@ -249,8 +248,10 @@ for (const variant of ['classic', 'grid']) {
       for (const diagonal of await diagonals.all()) {
         const before = await previewGeometry(diagonal)
         assertPreviewFits(before)
-        assert.equal(before.bounds.width, 16)
-        assert.equal(before.bounds.height, 16)
+        // CSS borders are snapped to device pixels (e.g. 2/3 CSS px at DPR 1.5).
+        // Verify the actual inner box, not a hard-coded DPR=1 subtraction.
+        assert.ok(Math.abs(before.bounds.width - (before.content.right - before.content.left)) < .02, JSON.stringify(before))
+        assert.ok(Math.abs(before.bounds.height - (before.content.bottom - before.content.top)) < .02, JSON.stringify(before))
         assert.deepEqual(before.button, { width: 24, height: 24 })
         const button = diagonal.locator('xpath=ancestor::button')
         const name = await button.getAttribute('aria-label')

@@ -317,7 +317,7 @@ import { SHEET_LAYOUT_FORMAT_COMMANDS, sheetCellTextRotation, sheetCellWrapStrat
 import { SHEET_MERGE_COMMANDS, type SheetMergeMode, type SheetMergeOptions } from '../features/sheet-workbench/sheet-merge-command.ts'
 import { SHEET_CLEAR_COMMANDS, type SheetClearOptions } from '../features/sheet-workbench/sheet-clear-command.ts'
 import { sheetRangesEqual, sheetRangesIntersect } from '../features/sheet-workbench/sheet-range-command.ts'
-import type { SheetSelectionOptions } from '../features/sheet-workbench/sheet-selection.ts'
+import { normalizeSheetSelection, type SheetSelectionOptions } from '../features/sheet-workbench/sheet-selection.ts'
 import { nextSheetSelectionCell, SheetSelectionDirections, type SheetSelectionDirection } from '../features/sheet-workbench/sheet-selection-navigation.ts'
 import { formatSheetValue } from '../features/sheet-workbench/sheet-number-format.ts'
 
@@ -2771,10 +2771,13 @@ export class FRange {
     const active = this.api.getSelection()
     const current = this.api.editor.state.activeKind === 'workbook' && active?.unitId === this.unitId && active.sheetId === this.sheetId
       ? this.api.getSelectionState(this.unitId, this.sheetId) : null
-    const state = planSheetCurrentCellSelection(sheet, toCellRange(this.range), current ? {
-      ranges: current.ranges.map(range => ({ ...toCellRange(range), ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })),
-      activeRangeIndex: current.activeRangeIndex, primary: { ...current.primary },
-    } : undefined)
+    access.assertReadable?.(toCellRange(this.range))
+    access.assertCurrent?.()
+    const selected = current ? normalizeSheetSelection(
+      current.ranges.map(range => ({ ...toCellRange(range), ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })),
+      sheet, { activeRangeIndex: current.activeRangeIndex, primary: current.primary },
+    ) : undefined
+    const state = planSheetCurrentCellSelection(sheet, toCellRange(this.range), selected)
     access.assertCurrent?.()
     this.api.setSelections(this.unitId, this.sheetId, state.ranges.map(range => ({ ...fromCellRange(range),
       ...(range.rangeType === undefined ? {} : { rangeType: range.rangeType }) })), { activeRangeIndex: state.activeRangeIndex, primary: state.primary })
@@ -3080,7 +3083,7 @@ export class FRange {
     const prepared = sheetTextImportCommandInput({ ...settings, expectedRevision: revision, unitId: this.unitId, sheetId: this.sheetId, range: toCellRange(this.range) })
     const current = () => {
       query.access.assertCurrent?.()
-      if (query.sheet.chartSheet) throw new Error('图表工作表不能导入单元格数据。')
+      if (readChartSheet(query.sheet)) throw new Error('图表工作表不能导入单元格数据。')
       this.api.assertCanEditWorksheet(this.unitId, this.sheetId)
       this.api.assertCanViewRange(this.unitId, this.sheetId, prepared.range)
       this.api.assertCanEditRange(this.unitId, this.sheetId, prepared.range)
@@ -3114,7 +3117,7 @@ export class FRange {
     const current = () => {
       query.access.assertCurrent?.(); this.api.assertCanViewWorksheet(this.unitId, this.sheetId)
       if (!prepared.newWorksheet) {
-        if (query.sheet.chartSheet) throw new Error('图表工作表不能导入单元格数据。')
+        if (readChartSheet(query.sheet)) throw new Error('图表工作表不能导入单元格数据。')
         this.api.assertCanEditWorksheet(this.unitId, this.sheetId); this.api.assertCanViewRange(this.unitId, this.sheetId, prepared.range)
         this.api.assertCanEditRange(this.unitId, this.sheetId, prepared.range)
       }

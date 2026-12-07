@@ -35,7 +35,12 @@ export class FShortcut {
   private readonly releases = new Set<() => void>()
   private enabled = true
   private disposed = false
-  constructor(private readonly api: OfficeStudio, private readonly report: (error: unknown) => void) {}
+  private readonly api: OfficeStudio
+  private readonly report: (error: unknown) => void
+  constructor(api: OfficeStudio, report: (error: unknown) => void) {
+    this.api = api
+    this.report = report
+  }
   private alive(): void { if (this.disposed || this.api.isDisposed) throw new Error('快捷键实例已释放。') }
   isEnabled(): boolean { return !this.disposed && this.enabled && this.disabled.size === 0 }
   enableShortcut(): this { this.alive(); this.enabled = true; return this }

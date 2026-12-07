@@ -1,3 +1,4 @@
+import { readChartSheet } from '../charts/chart-sheet-model.ts'
 import type { CellRange, SheetRangeThemeRule, SpreadsheetSheet, WorkbookModel } from '../../domain/model.ts'
 import type { OfficeComputeClient } from '../../compute/client.ts'
 import type { ComputeProgress } from '../../compute/protocol.ts'
@@ -48,7 +49,7 @@ function contains(outer: CellRange, inner: CellRange): boolean {
 export function sheetRemoveDuplicatesScope(workbook: WorkbookModel, sheet: SpreadsheetSheet, requested: CellRange,
   options: SheetRemoveDuplicatesOptions = {}): SheetRemoveDuplicatesScope {
   const selection = normalizeSheetCommandRange(requested)
-  if (sheet.chartSheet || selection.endRow >= (sheet.rowCount ?? 1_048_576) || selection.endCol >= (sheet.columnCount ?? 16_384)) throw new RangeError('删除重复项的选区超出工作表。')
+  if (readChartSheet(sheet) || selection.endRow >= (sheet.rowCount ?? 1_048_576) || selection.endCol >= (sheet.columnCount ?? 16_384)) throw new RangeError('删除重复项的选区超出工作表。')
   if (options.hasHeader !== undefined && typeof options.hasHeader !== 'boolean') throw new TypeError('标题行选项必须是布尔值。')
   const tables = (workbook.tables ?? []).filter(table => table.sheetId === sheet.id && sheetRangesIntersect(selection, table.range))
   if (tables.length > 1 || tables.length === 1 && !contains(tables[0]!.range, selection)) throw new RangeError('删除重复项不能跨越多个表格或表格边界。')

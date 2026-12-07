@@ -9,7 +9,12 @@ export type OfficeFontCatalogInput = string | OfficeFontCatalogEntry | { value: 
  * without changing authored font names; this adapter keeps per-studio owners. */
 export class WorkbenchFontCatalog {
   private readonly layers: Array<{ token: symbol; fonts: { value: string; label?: string }[] }> = []
-  constructor(private readonly alive: () => void, private readonly changed: () => void) {}
+  private readonly alive: () => void
+  private readonly changed: () => void
+  constructor(alive: () => void, changed: () => void) {
+    this.alive = alive
+    this.changed = changed
+  }
 
   add(fonts: readonly OfficeFontCatalogInput[]): Disposable {
     this.alive()

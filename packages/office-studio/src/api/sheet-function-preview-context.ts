@@ -61,7 +61,7 @@ export function captureSheetFunctionPreviewContext(studio: OfficeStudio, target:
     const range = { startRow: target.row, endRow: target.row, startCol: target.column, endCol: target.column }
     studio.assertCanViewRange(target.unitId, target.sheetId, range); studio.assertCanEditRange(target.unitId, target.sheetId, range)
     const sheet = workbook.sheets.find(sheet => sheet.id === target.sheetId)
-    if (!sheet || target.row >= sheet.rowCount || target.column >= sheet.columnCount
+    if (!sheet || target.row >= (sheet.rowCount ?? 1_048_576) || target.column >= (sheet.columnCount ?? 16_384)
       || !canNativeCellEdit(workbook, sheet, target.row, target.column, studio.nativeEditableRangeAccess(target.unitId))) {
       throw new ComputeError('COMPUTE_INVALID_INPUT', '函数预览目标单元格不可编辑')
     }

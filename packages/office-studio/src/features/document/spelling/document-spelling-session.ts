@@ -69,8 +69,13 @@ export class DocumentSpellingSession {
   private work?: Promise<DocumentSpellingState>
   private closed = false
 
-  constructor(private readonly lexicon: DocumentSpellingLexicon,
-    private readonly personalLexicon?: (userId: string) => DocumentSpellingPersonalLexicon) {}
+  private readonly lexicon: DocumentSpellingLexicon
+  private readonly personalLexicon?: (userId: string) => DocumentSpellingPersonalLexicon
+  constructor(lexicon: DocumentSpellingLexicon,
+    personalLexicon?: (userId: string) => DocumentSpellingPersonalLexicon) {
+    this.lexicon = lexicon
+    this.personalLexicon = personalLexicon
+  }
 
   get state(): DocumentSpellingState { return this.view }
   get options(): Readonly<DocumentSpellingOptions> { return this.view.options }

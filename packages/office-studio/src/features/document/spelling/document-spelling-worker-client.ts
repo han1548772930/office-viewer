@@ -29,7 +29,10 @@ export class DocumentSpellingWorker implements DocumentSpellingLexicon {
   private closed = false
   lastMetrics?: DocumentSpellingWorkerMetrics
 
-  constructor(private readonly options: DocumentSpellingWorkerOptions = {}) {
+  private readonly options: DocumentSpellingWorkerOptions
+  constructor(options: DocumentSpellingWorkerOptions = {}) {
+    this.options = options
+
     const base = new URL(import.meta.env?.BASE_URL ?? '/', globalThis.location?.href ?? 'http://localhost/')
     this.source = documentSpellingDictionaries(new URL(options.dictionaryRoot ?? 'document-spelling/', base).href, options.dictionaries)
     this.wasmModuleUrl = new URL(options.wasmModuleUrl ?? 'compute/office_compute.js', base).href

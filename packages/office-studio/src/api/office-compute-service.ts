@@ -9,7 +9,10 @@ const authorityClients = new WeakMap<OfficeStudio, Set<OfficeComputeClient>>()
 
 class StudioComputeClient extends OfficeComputeClient {
   private released = false
-  constructor(options: ComputeClientOptions, private readonly releaseOwner: () => void) { super(options) }
+  private readonly releaseOwner: () => void
+  constructor(options: ComputeClientOptions, releaseOwner: () => void) { super(options)
+    this.releaseOwner = releaseOwner
+  }
   override dispose(): void {
     if (this.released) return
     this.released = true

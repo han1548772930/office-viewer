@@ -1,3 +1,4 @@
+import { readChartSheet } from '../../features/charts/chart-sheet-model.ts'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { CellRange } from '../../domain/model.ts'

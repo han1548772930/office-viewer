@@ -330,9 +330,12 @@ export class SheetWatermarkRenderCache {
   private viewportKey = ''; private generation = 0; private disposed = false; private error = ''; private viewportError = false
   private changed: () => void;
   private failed: (message: string) => void;
-  constructor(changed: () => void, failed: (message: string) => void = () => {}, private readonly workers: DocumentTextWorkerFactories = {}) {
+  private readonly workers: DocumentTextWorkerFactories
+  constructor(changed: () => void, failed: (message: string) => void = () => {}, workers: DocumentTextWorkerFactories = {}) {
+    this.workers = workers
+
     this.changed = changed; this.failed = failed;
-    }
+  }
   get version(): number { return this.generation }
   sync(model?: SheetWatermarkModel | null, user?: SheetWatermarkUser): void {
     if (this.disposed) return

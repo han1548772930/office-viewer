@@ -47,7 +47,7 @@ export function registerWorkbookExternalLinkRefresh(api: OfficeStudio, busy: (un
       }
       current()
       return await api.executeCommand<ExternalWorkbookLinkCommandInput, boolean>(WORKBOOK_EXTERNAL_LINK_COMMANDS.change,
-        bindWorkbookCommandGuard(bindExternalWorkbookLinkRuntime({ unitId: expected.unitId, kind: 'refreshResolved',
+        bindWorkbookCommandGuard(bindExternalWorkbookLinkRuntime<ExternalWorkbookLinkCommandInput>({ unitId: expected.unitId, kind: 'refreshResolved',
           expectedRevision: api.getWorkbookRevision(expected.unitId) }, { signal }), current))
     },
     state: state => api.publishObserverEvent('WorkbookExternalLinkRefreshChanged', () => state),

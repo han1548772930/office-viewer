@@ -26,8 +26,11 @@ export class ChartNativeFormulaSource {
   private readonly engineBytes: number
   private readonly retainedBytes: () => number
 
-  constructor(private readonly workbook: WorkbookModel, context: ChartComputePreparationContext,
+  private readonly workbook: WorkbookModel
+  constructor(workbook: WorkbookModel, context: ChartComputePreparationContext,
     engineBytes: number, retainedBytes: () => number) {
+    this.workbook = workbook
+
     this.context = context
     this.engineBytes = engineBytes
     this.retainedBytes = retainedBytes

@@ -1,3 +1,4 @@
+import { readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import type { OfficeComputeClient } from '../compute/client.ts'
@@ -22,7 +23,10 @@ const runtimes = new WeakMap<object, SheetTextToColumnsAsyncOptions>()
 export function bindSheetTextImportRuntime<T extends object>(input: T, runtime: SheetTextToColumnsAsyncOptions): T { runtimes.set(input, runtime); return input }
 export class SheetTextImportOverwriteError extends Error {
   readonly code = 'SHEET_TEXT_IMPORT_OVERWRITE'
-  constructor(readonly count: number) { super(`导入将覆盖 ${count} 个非空单元格，请确认后继续。`); this.name = 'SheetTextImportOverwriteError' }
+  readonly count: number
+  constructor(count: number) { super(`导入将覆盖 ${count} 个非空单元格，请确认后继续。`);
+    this.count = count
+     this.name = 'SheetTextImportOverwriteError' }
 }
 export function sheetTextImportParamsSignature(raw: unknown): string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))
@@ -64,7 +68,7 @@ export function registerSheetTextImportCommands(api: OfficeStudio, client: Offic
     const assertAllowed = (ranges: readonly CellRange[] = [input.range]) => {
       deadline.check(); runtime?.signal?.throwIfAborted(); guard?.(); query.access.assertCurrent?.()
       if (sheetTextImportParamsSignature(raw) !== signature || Object.getOwnPropertyDescriptor(raw, 'text')?.value !== input.text) throw new Error('文本导入参数已更改。')
-      if (query.sheet.chartSheet) throw new Error('图表工作表不能导入单元格数据。')
+      if (readChartSheet(query.sheet)) throw new Error('图表工作表不能导入单元格数据。')
       api.assertCanEditWorksheet(input.unitId, input.sheetId)
       for (const range of ranges) { api.assertCanViewRange(input.unitId, input.sheetId, range); api.assertCanEditRange(input.unitId, input.sheetId, range) }
       query.access.assertCurrent?.(); guard?.(); deadline.check()

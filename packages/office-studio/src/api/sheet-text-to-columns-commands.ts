@@ -20,7 +20,10 @@ const runtimes = new WeakMap<object, SheetTextToColumnsAsyncOptions>()
 export function bindSheetTextToColumnsRuntime<T extends object>(input: T, runtime: SheetTextToColumnsAsyncOptions): T { runtimes.set(input, runtime); return input }
 export class SheetTextToColumnsOverwriteError extends Error {
   readonly code = 'SHEET_TEXT_TO_COLUMNS_OVERWRITE'
-  constructor(readonly count: number) { super(`分列结果将覆盖右侧 ${count} 个非空单元格，请确认后继续。`); this.name = 'SheetTextToColumnsOverwriteError' }
+  readonly count: number
+  constructor(count: number) { super(`分列结果将覆盖右侧 ${count} 个非空单元格，请确认后继续。`);
+    this.count = count
+     this.name = 'SheetTextToColumnsOverwriteError' }
 }
 function plainFields(value: unknown, fields: readonly string[], label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))

@@ -14,7 +14,10 @@ import type { LoadedComputeWasm, WasmLinearProgramOwner } from './wasm.worker.ts
 import { readBoundaryCopyStats, requireIndependentOutput, requireMatchingWasmResult, type BoundaryCopyStats, type WasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
 class SolverTrialError extends Error {
-  constructor(readonly status: 'invalidValue' | 'nonlinear' | 'linearityUnproven' | 'stopped' | 'timeLimit' | 'numericLimit', message: string) { super(message) }
+  readonly status: 'invalidValue' | 'nonlinear' | 'linearityUnproven' | 'stopped' | 'timeLimit' | 'numericLimit'
+  constructor(status: 'invalidValue' | 'nonlinear' | 'linearityUnproven' | 'stopped' | 'timeLimit' | 'numericLimit', message: string) { super(message)
+    this.status = status
+  }
 }
 export async function calculateSolver(loaded: LoadedComputeWasm, task: SolverTask, context: WasmTaskControl,
   gate: GoalSeekGate, check: () => void, progress: (state: SolverProgress) => void, invoke?: FormulaFunctionInvoker) {

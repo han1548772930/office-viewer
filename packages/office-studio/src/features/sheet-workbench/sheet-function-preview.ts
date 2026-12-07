@@ -153,7 +153,10 @@ export class SheetFunctionPreviewService {
   private readonly pending = new Set<AbortController>()
   private readonly owners = new Map<string, object>()
   private disposed = false
-  constructor(private readonly compute: OfficeComputeClient) {}
+  private readonly compute: OfficeComputeClient
+  constructor(compute: OfficeComputeClient) {
+    this.compute = compute
+  }
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
