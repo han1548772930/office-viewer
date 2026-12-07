@@ -599,7 +599,7 @@ function record(value: unknown): value is Record<string, unknown> { return typeo
 
 /** Validate toolbar parameters before they enter the same command path as Canvas input. */
 export function documentCommandFromRibbon(id: string, params: unknown): DocumentCommand | undefined {
-  if (id === 'doc.command.change-font-size') return params.direction === -1 || params.direction === 1 ? { id, direction: params.direction } : undefined
+  if (id === 'doc.command.change-font-size') return record(params) && (params.direction === -1 || params.direction === 1) ? { id, direction: params.direction } : undefined
   if (id === 'doc.command.change-text-case') {
     if (!record(params) || !isDocumentTextCaseMode(params.mode) || params.locale !== undefined && typeof params.locale !== 'string') return undefined
     const request = { mode: params.mode, ...(typeof params.locale === 'string' ? { locale: params.locale } : {}) }

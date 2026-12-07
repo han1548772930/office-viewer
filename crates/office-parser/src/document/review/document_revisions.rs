@@ -688,15 +688,65 @@ mod tests {
                     model["blocks"] =
                         json!([{"id": "body", "type": "paragraph", "runs": [{"text": "Body"}]}]);
                 }
-                let part = if story == "body" {
-                    "word/document.xml".to_owned()
-                } else {
-                    format!("word/{story}1.xml")
-                };
                 let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
                     .expect("archived children have a real native writer owner");
                 let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).expect("DOCX ZIP");
                 let mut xml = String::new();
+                let part = if story == "body" {
+                    "word/document.xml".to_owned()
+                } else {
+                    // Header/footer part numbering is package-local. Resolve the
+                    // first section's default story through its actual OPC r:id.
+                    let mut main = String::new();
+                    archive
+                        .by_name("word/document.xml")
+                        .expect("main part")
+                        .read_to_string(&mut main)
+                        .expect("main XML");
+                    let main = conditional_format_xml::parse(&main).expect("main XML tree");
+                    let body = main
+                        .children
+                        .iter()
+                        .find(|node| node.is(WORD, "body"))
+                        .expect("body");
+                    let section = body
+                        .children
+                        .iter()
+                        .find(|node| node.is(WORD, "sectPr"))
+                        .expect("section");
+                    let reference = section
+                        .children
+                        .iter()
+                        .find(|node| {
+                            node.is(WORD, &format!("{story}Reference"))
+                                && node.attribute_ns(WORD, "type") == Some("default")
+                        })
+                        .expect("default story reference");
+                    let id = reference
+                        .attribute_ns(
+                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                            "id",
+                        )
+                        .expect("story relationship id");
+                    let mut rels = String::new();
+                    archive
+                        .by_name("word/_rels/document.xml.rels")
+                        .expect("document relationships")
+                        .read_to_string(&mut rels)
+                        .expect("relationship XML");
+                    let rels = conditional_format_xml::parse(&rels).expect("relationship tree");
+                    let target = rels
+                        .children
+                        .iter()
+                        .find(|node| node.attribute_ns("", "Id") == Some(id))
+                        .and_then(|node| node.attribute_ns("", "Target"))
+                        .expect("native story target");
+                    if target.starts_with('/') {
+                        target.trim_start_matches('/').to_owned()
+                    } else {
+                        format!("word/{target}")
+                    }
+                };
                 archive
                     .by_name(&part)
                     .expect("native owner part")

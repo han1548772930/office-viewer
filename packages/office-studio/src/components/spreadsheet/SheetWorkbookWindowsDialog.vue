@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Modal, Select, Space } from 'antdv-next'
+import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Modal, Select, Space, SpaceCompact } from 'antdv-next'
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ExternalLink, PanelsTopLeft, Plus, Trash2 } from 'lucide-vue-next'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -86,7 +86,7 @@ function save(): void {
     @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
     <Form v-if="current" layout="vertical" @finish="save">
       <FormItem label="窗口">
-        <Space.Compact block>
+        <SpaceCompact block>
           <Select v-model:value="selected" :options="windowOptions" aria-label="选择工作簿窗口" />
           <Button title="新增窗口" aria-label="新增窗口" :disabled="!editable || windows.length >= NATIVE_WORKBOOK_WINDOW_LIMIT" @click="newWindow">
             <template #icon><Plus :size="16" /></template>
@@ -97,7 +97,7 @@ function save(): void {
           <Button v-if="canViewWindow" title="打开次窗口" aria-label="打开次窗口" @click="emit('view', selected)">
             <template #icon><ExternalLink :size="16" /></template>
           </Button>
-        </Space.Compact>
+        </SpaceCompact>
       </FormItem>
       <div class="workbook-window-fields">
         <FormItem label="活动工作表"><Select :value="current.activeSheetId" :options="sheetOptions" :disabled="!editable || selected === 0"

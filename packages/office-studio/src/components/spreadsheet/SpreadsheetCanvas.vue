@@ -388,7 +388,7 @@ const conditionalStatistics = useSheetConditionalStatistics({
   sheet: () => props.sheet, documentId: () => props.workbookId ?? props.sheet.id,
   modelRevision: () => props.workbookRevision ?? 0, historyGeneration: () => props.workbookHistoryGeneration,
   permissionGeneration: () => props.sparklinePermissionGeneration, userId: () => props.currentUserId ?? 'local-user',
-  canViewCell: (row, column) => cellPaintOptions.value.canViewCell(row, column),
+  canViewCell: (row, column) => cellPaintOptions.value.canViewCell?.(row, column) !== false,
 })
 const conditionalExpressions = useSheetConditionalExpressions({
   workerFactory: () => props.formulaWorkerFactory?.() ?? new Worker(new URL('../../compute/formula-expression-source.worker.ts', import.meta.url), { type: 'module', name: 'office-formula-expressions' }),

@@ -56,7 +56,7 @@ function save(): void {
         <Input :value="draft.locale" placeholder="en-US" aria-label="校对语言" :maxlength="48" @update:value="update('locale', $event)" />
       </FormItem>
       <FormItem v-for="[key, label] in switches" :key="key" :label="label">
-        <Switch :checked="draft[key] ?? false" :aria-label="label" @update:checked="update(key, $event)" />
+        <Switch :checked="draft[key] ?? false" :aria-label="label" @update:checked="update(key, $event === true)" />
       </FormItem>
       <FormItem label="键入时替换" extra="每行填写一条，例如 teh=the。">
         <Input.TextArea v-model:value="replacements" aria-label="键入时替换" :auto-size="{ minRows: 2, maxRows: 6 }" :maxlength="200000" />

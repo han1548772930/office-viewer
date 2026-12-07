@@ -61,7 +61,7 @@ test('successive XML imports retain each source and reject source budgets before
   assert.deepEqual(target.metadata.xmlDataImports.map(entry => entry.source), ['<data/>', '<second/>'])
   assert.equal(target.metadata.xmlDataImport.source, '<second/>')
   target.metadata.xmlDataImports = Array(4096).fill(target.metadata.xmlDataImport)
-  const before = cloneModel(target)
+  const before = structuredClone(target)
   assert.throws(() => applySheetXmlImport(target, first, 'local-user'), /预算/)
   assert.deepEqual(target, before)
 })
@@ -82,7 +82,7 @@ test('XML DTO rejects getters, unknown fields and invalid names while source ide
   assert.equal(sheetXmlImportParamsSignature(input), sheetXmlImportParamsSignature({ ...input, text: '<changed/>' }))
 })
 function commandHost(t, beforeResult, capabilities = ['xmlData']) {
-  let workbook = createBlankWorkbook(), revision = 0, releases = 0, editable = true
+  let workbook = { ...createBlankWorkbook(), id: 'xml-import-book' }, revision = 0, releases = 0, editable = true
   workbook.calculationMode = 'manual'
   const sheetId = workbook.sheets[0].id, unitId = workbook.id, handlers = new Map(), snapshots = []
   const history = { captureSavepoint: () => ({ generation: 1, revision }), units: { [unitId]: {} } }

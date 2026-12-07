@@ -73,10 +73,10 @@ test('the preview service keeps author cells intact and resets revision state fo
   const compute = computeFixture(), service = new SheetFunctionPreviewService(compute.client)
   const model = workbook(), before = structuredClone(model), first = context(model, 12)
   try {
-    assert.equal((await service.calculate(draft, first.source)).functionResult.value, 7)
+    assert.deepEqual((await service.calculate(draft, first.source)).functionResult.value, { kind: 'array', rows: 1, columns: 1, values: [7] })
     const reopened = structuredClone(model); reopened.sheets[0].cells['0:0'].value = 11
     const second = context(reopened, 0)
-    try { assert.equal((await service.calculate(draft, second.source)).functionResult.value, 11) }
+    try { assert.deepEqual((await service.calculate(draft, second.source)).functionResult.value, { kind: 'array', rows: 1, columns: 1, values: [11] }) }
     finally { second.source.dispose() }
     assert.deepEqual(model, before)
   } finally { first.source.dispose(); service.dispose() }

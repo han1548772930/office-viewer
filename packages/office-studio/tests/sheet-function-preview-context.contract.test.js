@@ -22,7 +22,7 @@ const formula = '=SUM(' + operand + ')'
 const draft = { name: 'SUM', arguments: [{ id: 'range', text: operand }], functionFormula: formula, formula }
 function fixture(t, independent = false, protectedTarget = false) {
   const target = office.createBlankWorkbook(); target.id = 'preview-context-target'; target.calculationMode = 'manual'
-  if (protectedTarget) target.sheets[0].nativeProtection = { flags: { sheet: true } }
+  if (protectedTarget) target.sheets[0].nativeProtection = { version: 1, flags: { sheet: true } }
   const studio = new office.OfficeStudio({ workbook: target, formulaRecalculationOptions: formulaOptions })
   const sourceStudio = independent ? new office.OfficeStudio({ formulaRecalculationOptions: formulaOptions }) : studio
   const source = office.createBlankWorkbook(); source.id = 'preview-context-source'; source.name = 'Preview source.xlsx'; source.calculationMode = 'manual'
@@ -54,7 +54,7 @@ function computeService(t, runtime) {
   return service
 }
 
-test.each([false, true])('a %s independent external preview keeps its catalog private and author/history unchanged', async (independent, t) => {
+for (const independent of [false, true]) test(`a ${independent} independent external preview keeps its catalog private and author/history unchanged`, async t => {
   const runtime = fixture(t, independent), receipt = await captured(runtime), source = contexts.captureSheetFunctionPreviewContext(runtime.studio, target(runtime), [receipt], noop)
   t.onTestFinished(() => source.dispose())
   const before = copy(runtime.studio.getWorkbookModel(runtime.targetId)), sourceBefore = copy(runtime.sourceStudio.getWorkbookModel(runtime.sourceId)), depth = history(runtime)

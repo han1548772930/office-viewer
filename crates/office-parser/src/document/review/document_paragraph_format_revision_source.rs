@@ -21,14 +21,32 @@ fn properties(
     xml: &str,
     namespaces: &BTreeMap<String, String>,
 ) -> Result<Vec<Value>, String> {
-    fn children(node: &conditional_format_xml::Element) -> Vec<Value> {
-        node.children.iter().filter(|child| child.name != "pPrChange").map(|child| {
-            let attributes: BTreeMap<_, _> = child.attrs.iter().filter(|(key, _)| !key.starts_with("xmlns")).collect();
-            json!({ "name": child.qualified_name, "attributes": attributes, "children": children(child) })
-        }).collect()
+    fn children(node: &conditional_format_xml::Element) -> Vec<duke_pages::WordProperty> {
+        node.children
+            .iter()
+            .filter(|child| child.name != "pPrChange")
+            .map(|child| {
+                let attributes = child
+                    .attrs
+                    .iter()
+                    .filter(|(key, _)| !key.starts_with("xmlns"))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                // Match the native revision DTO exactly. Empty attributes/children
+                // are omitted there; a second JSON shape prevents safe promotion.
+                duke_pages::WordProperty {
+                    name: child.qualified_name.clone(),
+                    attributes,
+                    children: children(child),
+                }
+            })
+            .collect()
     }
     let complete = document_native_xml::complete_fragment(xml, node, namespaces)?;
-    Ok(children(&conditional_format_xml::parse(&complete)?))
+    children(&conditional_format_xml::parse(&complete)?)
+        .into_iter()
+        .map(|property| serde_json::to_value(property).map_err(|error| error.to_string()))
+        .collect()
 }
 
 fn has_change(node: &Element) -> bool {

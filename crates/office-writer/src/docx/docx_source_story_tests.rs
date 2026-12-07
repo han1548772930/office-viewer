@@ -455,3 +455,53 @@ fn malformed_source_envelope_and_unmapped_paragraph_numbering_are_explicit_error
             .contains("DOCX_NUMBERING_SOURCE_MISSING")
     );
 }
+
+#[test]
+fn paragraph_pagination_booleans_are_authored_in_new_and_native_stories() {
+    let mut styles = registry(&format!("<w:styles xmlns:w=\"{WORD_NAMESPACE}\"/>"), None);
+    for field in ["keepNext", "keepLines", "widowControl", "pageBreakBefore"] {
+        for enabled in [false, true] {
+            let current = json!({ (field): enabled });
+            for provenance in [
+                json!({}),
+                json!({"metadata": {"source": {"sourceFormat":
+                source_format(&format!("<w:pPr><w:{field} w:val=\"1\"/><w:kinsoku/></w:pPr>"), None)}}}),
+            ] {
+                let xml = styles
+                    .story_paragraph_properties("", &current, &provenance)
+                    .expect("authored pagination");
+                let properties = parse_xml(&xml, false).expect("paragraph properties");
+                assert_eq!(
+                    properties
+                        .child(field)
+                        .and_then(|node| node.attribute("val")),
+                    Some(if enabled { "1" } else { "0" })
+                );
+                if provenance.get("metadata").is_some() {
+                    assert!(
+                        properties.child("kinsoku").is_some(),
+                        "unmodeled native properties survive pagination edits"
+                    );
+                }
+            }
+        }
+        let provenance = json!({"metadata": {"source": {"sourceFormat": source_format(&format!("<w:pPr><w:{field}/></w:pPr>"), None)},
+            "officeParagraphStyleBaseline": { (field): true }}});
+        let xml = styles
+            .story_paragraph_properties("", &json!({}), &provenance)
+            .expect("remove direct pagination");
+        assert!(
+            parse_xml(&xml, false)
+                .expect("properties")
+                .child(field)
+                .is_none(),
+            "cleared direct pagination inherits again"
+        );
+        assert!(
+            styles
+                .story_paragraph_properties("", &json!({(field): "false"}), &json!({}))
+                .is_err(),
+            "invalid public pagination cannot be silently ignored"
+        );
+    }
+}

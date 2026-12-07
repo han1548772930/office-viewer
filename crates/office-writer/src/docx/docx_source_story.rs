@@ -262,6 +262,36 @@ fn overlay_spacing(result: &mut Element, generated: &Element, current: &Value, b
     }
 }
 
+// ONLYOFFICE core 17bd0351, ParagraphProperty.cpp CParagraphProperty / CPPrChange:
+// explicit on/off pagination values belong to both live and prior paragraph pPr.
+fn apply_pagination(
+    properties: &mut Element,
+    current: &Value,
+    metadata: &Value,
+) -> Result<(), String> {
+    let baseline = metadata
+        .get("officeStoryParagraphStyleBaseline")
+        .unwrap_or_else(|| get(metadata, "officeParagraphStyleBaseline"));
+    for field in ["keepNext", "keepLines", "widowControl", "pageBreakBefore"] {
+        if let Some(value) = current.get(field) {
+            let enabled = value
+                .as_bool()
+                .ok_or_else(|| format!("DOCX_PARAGRAPH_PAGINATION: {field} must be boolean"))?;
+            let mut node = properties
+                .child(field)
+                .cloned()
+                .unwrap_or_else(|| Element::word(field));
+            node.set_word_attribute("val", if enabled { "1" } else { "0" });
+            replace_properties(properties, field, node);
+        } else if !get(baseline, field).is_null() {
+            properties.content.retain(
+                |content| !matches!(content, Content::Element(node) if node.is_word(field)),
+            );
+        }
+    }
+    Ok(())
+}
+
 impl SourceStyles {
     fn remap_property_references(&self, properties: &mut Element) -> Result<(), String> {
         super::tables::remap_references(properties, &self.remap);
@@ -453,10 +483,11 @@ impl SourceStyles {
     ) -> Result<String, String> {
         let metadata = get(provenance, "metadata");
         let format = metadata_source_format(provenance);
-        let generated = generated_properties(xml, "pPr")?;
+        let mut generated = generated_properties(xml, "pPr")?;
         if format.is_null()
             || get(metadata, "officeStoryParagraphFormatCleared").as_bool() == Some(true)
         {
+            apply_pagination(&mut generated, current, metadata)?;
             return Ok(generated.render(None));
         }
         let original = read_properties(format, "pPr")?.unwrap_or_else(|| Element::word("pPr"));
@@ -504,6 +535,7 @@ impl SourceStyles {
             let mark = self.resolved_story_run(&mark, paragraph_id)?;
             replace_properties(&mut result, "rPr", mark);
         }
+        apply_pagination(&mut result, current, metadata)?;
         super::super::source_xml::validate_namespace_bindings(
             &result,
             &BTreeMap::from([("w".into(), WORD_NAMESPACE.into())]),
@@ -532,6 +564,7 @@ impl SourceStyles {
         if changed || baseline.is_null() && generated.child("pStyle").is_some() {
             overlay_properties(&mut result, &generated, &["pStyle", "keepNext"]);
         }
+        apply_pagination(&mut result, get(block, "style"), metadata)?;
         Ok(result.render(None))
     }
 

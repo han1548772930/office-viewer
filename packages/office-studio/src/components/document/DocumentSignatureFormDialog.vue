@@ -80,7 +80,10 @@ function releaseUpload() {
   preview = uploadedPreview = undefined; uploadedAsset.value = asset.value = undefined; removeWhite.value = false
 }
 function clearDraft() { endStroke(); text.value = ''; strokes.value = []; undone.value = []; points = 0; releaseUpload(); paint() }
-function setColor(value: ColorValueType) { color.value = typeof value === 'string' ? value : value.toHexString() }
+function setColor(value: ColorValueType) {
+  if (typeof value === 'string') color.value = value
+  else if (value && 'toHexString' in value) color.value = value.toHexString()
+}
 async function readImage(file: File | DocumentImage) {
   if (unavailable.value || !props.isCurrent()) return
   const version = ++generation, active = new AbortController(); pending?.abort(); pending = active; busy.value = true; error.value = ''

@@ -177,10 +177,13 @@ fn identity(entry: &Value) -> Result<String, ExportError> {
 
 fn append_unique(dst: &mut Value, src: &mut Value) -> Result<(), ExportError> {
     let saved = array(src)?;
+    // Indexing an absent destination inserts JSON null. Normalize it even when
+    // this archive has no members, so later structure/control writers see the
+    // same empty collection as a document that never had archived notes.
+    let output = array(dst)?;
     if saved.is_empty() {
         return Ok(());
     }
-    let output = array(dst)?;
     for entry in saved.drain(..) {
         let id = identity(&entry)?;
         if let Some(previous) = output
@@ -334,4 +337,26 @@ pub(super) fn expand_archives(model: &mut Value) -> Result<(), ExportError> {
     }
     model["metadata"]["documentRevisions"]["noteDeletions"] = Value::Array(expanded);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_archives_normalize_missing_collections_without_accepting_wrong_types() {
+        let mut destination = Value::Null;
+        append_unique(&mut destination, &mut json!([])).expect("absent collection is normalized");
+        assert_eq!(
+            destination,
+            json!([]),
+            "downstream writers require an array, not inserted null"
+        );
+        for mut invalid in [json!({}), json!(false), json!("invalid")] {
+            assert!(
+                append_unique(&mut invalid, &mut json!([])).is_err(),
+                "even empty archives cannot mask an invalid destination"
+            );
+        }
+    }
 }

@@ -81,14 +81,14 @@ test('unselected IF branches cannot invoke callbacks or acquire protected source
   registry.register('PRIVATE_READ', () => { calls++; throw new Error('Unselected branch') })
   try {
     const result = await preview(model, request('IF', ['TRUE', 'A1', 'PRIVATE_READ(A2)'], '=IF(TRUE,A1,PRIVATE_READ(A2))'), registry)
-    assert.equal(result.decoded.functionResult.value, 7); assert.equal(calls, 0)
+    assert.deepEqual(result.decoded.functionResult.value, { kind: 'array', rows: 1, columns: 1, values: [7] }); assert.equal(calls, 0)
     assert.deepEqual(result.decoded.arguments['argument:2'], { kind: 'unevaluated' })
     const reads = [], observations = new Map()
     const session = createFormulaExpressionSession(model, { canReadRange: (_sheet, range) => {
       reads.push(range); return range.startRow !== 1
     } })
-    assert.equal(session.evaluateExpression('=IF(TRUE,A1,A2)', model.sheets[0].id, { row: 4, column: 5 }, 'if',
-      false, { maxSampleCells: 4, onValue: (index, value) => observations.set(index, value) }), 7)
+    assert.deepEqual(session.evaluateExpression('=IF(TRUE,A1,A2)', model.sheets[0].id, { row: 4, column: 5 }, 'if',
+      false, { maxSampleCells: 4, onValue: (index, value) => observations.set(index, value) }), { kind: 'array', rows: 1, columns: 1, values: [7] })
     assert.equal(observations.has(2), false); assert.equal(reads.some(range => range.startRow === 1), false)
   } finally { registry.dispose() }
 })

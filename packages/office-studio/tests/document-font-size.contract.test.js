@@ -1,4 +1,4 @@
-// ONLYOFFICE DOC-02 font-step drafts. Runtime verification is deferred.
+// ONLYOFFICE DOC-02 font-step command, history and public save/reopen contracts.
 import assert from 'node:assert/strict'
 import { onTestFinished, test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
@@ -96,7 +96,17 @@ test('selected content uses one undo entry, redo and public save reopen', () => 
   const changed = cloneModel(state.document.getModel().blocks)
   assert.equal(state.document.undo(), true); assert.deepEqual(state.document.getModel().blocks, before)
   assert.equal(state.document.redo(), true); assert.deepEqual(state.document.getModel().blocks, changed)
-  assert.deepEqual(open(state.document.save()).document.getModel().blocks, changed)
+  const reopened = open(state.document.save()).document.getModel().blocks
+  assert.equal(reopened.length, changed.length)
+  for (const [index, block] of changed.entries()) {
+    const actual = reopened[index]
+    assert.equal(actual.id, block.id); assert.equal(actual.type, block.type); assert.equal(actual.level, block.level)
+    // Public import adds source provenance and resolves absent paragraph defaults.
+    // Compare every authored style and run field, not the new provenance envelope.
+    for (const [field, value] of Object.entries(block.style)) assert.deepEqual(actual.style[field], value, field)
+    const editableRuns = runs => runs.map(({ metadata: _source, ...run }) => run)
+    assert.deepEqual(editableRuns(actual.runs), editableRuns(block.runs))
+  }
 })
 
 test('permission, Unicode and invalid-direction failures do not publish a transaction', () => {
@@ -158,4 +168,11 @@ test('font-size roots are real shared commands and follow text-format availabili
     assert.equal(roots(true).find(entry => entry.id === id).disabled, true)
   }
   assert.equal(documentCommandFromRibbon('doc.command.change-font-size', { direction: '1' }), undefined)
+})
+
+
+test('font-size ribbon rejects absent, scalar and array payloads without throwing', () => {
+  for (const params of [undefined, null, false, 1, '1', [], { direction: 0 }, { direction: '1' }]) {
+    assert.equal(documentCommandFromRibbon('doc.command.change-font-size', params), undefined)
+  }
 })

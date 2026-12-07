@@ -12,7 +12,7 @@ export function normalizeSheetPublicEmptyRows(value: unknown, rowCount: number):
 }
 
 export function sheetPublicEmptyRows(sheet: Pick<SpreadsheetSheet, 'rowCount' | 'metadata'>): number[] {
-  return normalizeSheetPublicEmptyRows(sheet.metadata?.publicCellDataEmptyRows, sheet.rowCount)
+  return normalizeSheetPublicEmptyRows(sheet.metadata?.publicCellDataEmptyRows, sheet.rowCount === undefined ? sheetAxisMaximum('row') : sheet.rowCount)
 }
 
 /** Called before the row count is published, alongside the authoritative sparse-cell permutation. */

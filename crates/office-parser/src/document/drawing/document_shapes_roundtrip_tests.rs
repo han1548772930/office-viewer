@@ -215,7 +215,10 @@ fn freehand_path_and_page_anchor_survive_native_reopen_without_project_source() 
         "OfficeStudioFreehand"
     );
     assert_eq!(shape["placement"]["positionV"]["relativeFrom"], 0);
-    assert_eq!(shape["placement"]["positionV"]["posOffset"], 90);
+    assert_eq!(
+        shape["placement"]["positionV"]["posOffset"].as_f64(),
+        Some(90.0)
+    );
 }
 
 #[test]

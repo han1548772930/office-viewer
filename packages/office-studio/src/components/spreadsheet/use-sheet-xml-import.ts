@@ -37,7 +37,8 @@ export function useSheetXmlImport(options: { state(): State; refresh(studio: Off
     let newWorksheet = false
     try { state.studio.assertCanEditWorksheet(state.unitId, state.sheetId); state.studio.assertCanEditRange(state.unitId, state.sheetId, selected) }
     catch { newWorksheet = true }
-    if (state.studio.getWorkbookModel(state.unitId)?.sheets.find(sheet => sheet.id === state.sheetId)?.chartSheet) newWorksheet = true
+    const sheet = state.studio.getWorkbookModel(state.unitId)?.sheets.find(sheet => sheet.id === state.sheetId)
+    if (sheet && readChartSheet(sheet)) newWorksheet = true
     return state.studio.executeCommandSync(SHEET_XML_IMPORT_COMMANDS.open, { unitId: state.unitId, sheetId: state.sheetId, newWorksheet,
       range: { startRow: selected.startRow, endRow: selected.startRow, startCol: selected.startCol, endCol: selected.startCol } })
   }

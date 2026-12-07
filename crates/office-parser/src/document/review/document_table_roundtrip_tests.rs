@@ -289,8 +289,8 @@ fn floating_table_positions_reopen_from_real_word_properties() {
     let style = &mut document["blocks"][0]["metadata"]["table"]["style"];
     let positioning = json!({
         "horizontal": { "anchor": "page", "align": "inside" },
-        "vertical": { "anchor": "margin", "offset": 0 },
-        "distances": { "top": 4, "right": 8, "bottom": 12, "left": 16 },
+        "vertical": { "anchor": "margin", "offset": 0.0 },
+        "distances": { "top": 4.0, "right": 8.0, "bottom": 12.0, "left": 16.0 },
         "allowOverlap": false,
     });
     style["positioning"] = positioning.clone();
@@ -1102,7 +1102,15 @@ fn deleted_merge_start_reopens_with_promoted_live_cell_and_nested_text_revisions
     let format = &archive["cellFormats"][0][0];
     assert_eq!(format["author"], "Format reviewer");
     assert_eq!(format["sourceAuthorId"], "remote-format");
-    assert_eq!(format["properties"]["before"][0]["name"], "w:keepNext");
+    assert!(
+        format["properties"]["before"]
+            .as_array()
+            .expect("prior native paragraph properties")
+            .iter()
+            .any(|property| property["name"] == "w:keepNext"
+                && property["attributes"]["w:val"] == "1"),
+        "archived paragraph retains its explicit keep-with-next rule"
+    );
 }
 
 #[test]

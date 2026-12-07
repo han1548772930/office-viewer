@@ -194,7 +194,7 @@ test('deleted-note format revisions remain visible and can be decided without ac
 
 test('comparison rejects unresolved format history rather than dropping an owner during structure changes', () => {
   const original = format(fixture(), { align: 'right' }), revised = fixture()
-  const before = cloneModel(original)
+  const before = structuredClone(original)
   assert.throws(() => applyDocumentComparison(original, revised, 'combine', {}, actor))
   assert.deepEqual(original, before)
 })

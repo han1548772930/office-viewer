@@ -1,4 +1,6 @@
 //! Reference and body markers retain source rPr and custom symbol runs.
+//! Reference: ONLYOFFICE core 17bd0351, OOXML/DocxFormat/Logic/RunContent.cpp
+//! CFootnoteReference / CEndnoteReference retain ID/customMarkFollows independently of run rPr.
 use office_io_common::document_note_source::NOTE_SAFE_INTEGER;
 use serde_json::{Value, json};
 
@@ -139,9 +141,14 @@ fn with_source_format(
         .cloned()
         .unwrap_or_default();
     metadata.insert("source".into(), json!({ "sourceFormat": format }));
-    if let Some(baseline) = &author.baseline {
-        metadata.insert("officeTextStyleBaseline".into(), baseline.clone());
-    }
+    // A native marker can have only source rPr (including moved/deleted symbols).
+    // Missing public style fields are not a request to clear that rPr. Use an
+    // empty editable baseline so explicit overrides still apply while absent
+    // fields retain their source formatting. Do not change legacy text-run rules.
+    metadata.insert(
+        "officeTextStyleBaseline".into(),
+        author.baseline.clone().unwrap_or_else(|| json!({})),
+    );
     result.insert("metadata".into(), Value::Object(metadata));
     Ok(Value::Object(result))
 }
@@ -385,4 +392,36 @@ pub(super) fn positioned_body_marker(
         author.custom_mark.is_some(),
         Some(id),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_marker_format_has_an_editable_baseline_and_keeps_explicit_overrides() {
+        let source = json!({"version": 1, "propertiesXml": "<w:rPr><w:b/></w:rPr>"});
+        let author = ReferenceProperties::default();
+        let retained =
+            with_source_format(&json!({}), &source, &author).expect("source-only marker");
+        assert_eq!(retained["metadata"]["officeTextStyleBaseline"], json!({}));
+        assert_eq!(retained["metadata"]["source"]["sourceFormat"], source);
+        let edited = with_source_format(&json!({"bold": false}), &source, &author)
+            .expect("explicit marker edit");
+        assert_eq!(
+            edited["bold"], false,
+            "explicit false still differs from the empty baseline"
+        );
+        let author = ReferenceProperties {
+            baseline: Some(json!({"bold": true})),
+            ..Default::default()
+        };
+        let edited = with_source_format(&json!({"bold": false}), &source, &author)
+            .expect("known baseline edit");
+        assert_eq!(
+            edited["metadata"]["officeTextStyleBaseline"],
+            json!({"bold": true})
+        );
+        assert_eq!(edited["bold"], false);
+    }
 }

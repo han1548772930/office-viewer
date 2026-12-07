@@ -10,7 +10,7 @@ import { isBlankSheetDataCell, sheetRangeIsBlank, sheetDataRegion, sheetStoredDa
 import { planSheetCurrentCellSelection } from '../src/features/sheet-workbench/sheet-current-cell-selection.ts'
 import { SheetCellShiftDimensions as Dimension } from '../src/features/sheet-workbench/sheet-cell-shift-command.ts'
 import { clearSpreadsheetCellContent, clearSheetViewCellContent } from '../src/features/sheet-workbench/sheet-clear-command.ts'
-import { normalizeSheetPublicEmptyRows, transformSheetPublicEmptyRows } from '../src/domain/sheet-sparse-storage.ts'
+import { normalizeSheetPublicEmptyRows, sheetPublicEmptyRows, transformSheetPublicEmptyRows } from '../src/domain/sheet-sparse-storage.ts'
 
 const range = (startRow, startCol, endRow = startRow, endCol = startCol, rangeType) => ({ startRow, startCol, endRow, endCol,
   ...(rangeType === undefined ? {} : { rangeType }) })
@@ -428,4 +428,13 @@ test('merge queries reject invalid point coordinates, cancellation and reentrant
   assert.throws(() => sheetCellMergeData(source, 1, 1, {
     assertCurrent() { if (changed) throw stale }, assertReadable() { changed = true },
   }), error => error === stale)
+})
+
+
+test('sparse empty rows accept omitted legacy dimensions but reject invalid explicit limits', () => {
+  assert.deepEqual(sheetPublicEmptyRows({ metadata: { publicCellDataEmptyRows: [1_048_575, 3, 3] } }), [3, 1_048_575])
+  for (const rowCount of [null, 0, -1, 1.5, 1_048_577]) {
+    assert.throws(() => sheetPublicEmptyRows({ rowCount, metadata: { publicCellDataEmptyRows: [0] } }), RangeError)
+  }
+  assert.throws(() => sheetPublicEmptyRows({ rowCount: 3, metadata: { publicCellDataEmptyRows: [3] } }), RangeError)
 })

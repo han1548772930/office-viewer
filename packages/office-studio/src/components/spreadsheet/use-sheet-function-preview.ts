@@ -72,13 +72,13 @@ export function useSheetFunctionPreview(options: SheetFunctionPreviewHost) {
     const timer = setTimeout(() => { void calculate() }, 120)
     onCleanup(() => { clearTimeout(timer); controller.abort(); subscription?.dispose(); context?.dispose() })
     state.value = { request, status: 'pending' }
-    async function calculate(): Promise<void> {
+    const calculate = async (): Promise<void> => {
       try {
         checkCurrent()
         if (studio && target.unitId && target.model) {
           if (!target.model || !target.historyOwner || target.historyGeneration === undefined) throw new ComputeError('COMPUTE_STALE_RESULT', '函数预览作者所有权缺失')
           context = captureSheetFunctionPreviewContext(studio, { unitId: target.unitId, sheetId: target.sheetId,
-            row: point!.row, column: point!.col, modelRevision: target.revision, userId: target.userId,
+            row: point.row, column: point.col, modelRevision: target.revision, userId: target.userId,
             model: target.model, historyOwner: target.historyOwner, historyGeneration: target.historyGeneration }, options.references(), checkCurrent)
         } else {
           const view = options.view(), owner = options.standaloneOwner(), revision = options.standaloneRevision()
@@ -90,7 +90,7 @@ export function useSheetFunctionPreview(options: SheetFunctionPreviewHost) {
             if (disposed || options.view() !== view || options.standaloneOwner() !== owner || options.standaloneRevision() !== revision
               || options.userId() !== user || options.region() !== region) throw new ComputeError('COMPUTE_STALE_RESULT', '独立工作簿预览来源已改变')
           }
-          context = { documentId, modelRevision: revision, owner, sheetId: target.sheetId, row: point!.row, column: point!.col,
+          context = { documentId, modelRevision: revision, owner, sheetId: target.sheetId, row: point.row, column: point.col,
             userId: user, region, clock: workbookFormulaClock(view), assertCurrent, dispose: () => {
               disposed = true; for (const stop of invalidationStops) stop(); invalidationStops.clear()
             }, onInvalidated: callback => {
@@ -114,12 +114,12 @@ export function useSheetFunctionPreview(options: SheetFunctionPreviewHost) {
           if (controller.signal.aborted || generation !== currentGeneration) return
           controller.abort(); state.value = undefined; refresh.value++
         })
-        const result = await computeService(studio).calculate(request!, context, controller.signal)
+        const result = await computeService(studio).calculate(request, context, controller.signal)
         checkCurrent(); context.assertCurrent()
-        state.value = { request: request!, status: 'ready', result }
+        state.value = { request: request, status: 'ready', result }
       } catch (error) {
         if (controller.signal.aborted || generation !== currentGeneration || options.request() !== request || !options.current()) return
-        state.value = { request: request!, status: 'error', error: error instanceof Error ? error.message : '无法计算函数预览。' }
+        state.value = { request: request, status: 'error', error: error instanceof Error ? error.message : '无法计算函数预览。' }
       }
     }
   }, { immediate: true, flush: 'sync' })

@@ -18,7 +18,7 @@ import type { NativeWorkbookProtectionTarget } from '../../domain/workbook-nativ
 import { prepareNativeSheetProtection, prepareNativeWorkbookProtection } from '../../features/sheet-protection/native-protection-update.ts'
 import { authorizeNativeEditableRangeChange, authorizeNativeProtectionChange, assertNativeWorkbookChanges } from '../../features/sheet-protection/sheet-native-capabilities.ts'
 import { authorizeNativeWorkbookProtection } from '../../features/sheet-protection/workbook-native-capabilities.ts'
-import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, removeSheetRangeProtectionRule,
+import { assertRangeProtectionChanges, assertWorksheetProtectionChanges, canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRanges, canViewWorksheetProtection, removeSheetRangeProtectionRule,
   setSheetRangeProtectionRule, setWorksheetProtectionRule } from '../../features/sheet-protection/range-protection.ts'
 
 export interface SheetProtectionUiContext {

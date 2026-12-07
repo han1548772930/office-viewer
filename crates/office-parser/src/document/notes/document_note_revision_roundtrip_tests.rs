@@ -1,6 +1,7 @@
-//! Deferred native roundtrip drafts; no snapshot cache is used as proof.
+//! Native note/revision roundtrips; no snapshot cache is used as proof.
 use std::io::{Cursor, Read, Write};
 
+use office_io_common::conditional_format_xml::{self, Element};
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -52,6 +53,45 @@ fn part(bytes: &[u8], name: &str) -> String {
         .read_to_string(&mut xml)
         .expect("native XML");
     xml
+}
+
+// Assert expanded XML names and attributes, not serializer prefix/attribute order.
+fn has_word_element(xml: &str, name: &str, attributes: &[(&str, &str)]) -> bool {
+    fn contains(node: &Element, name: &str, attributes: &[(&str, &str)]) -> bool {
+        (node.is(WORD, name)
+            && attributes
+                .iter()
+                .all(|(key, value)| node.attribute_ns(WORD, key) == Some(*value)))
+            || node
+                .children
+                .iter()
+                .any(|child| contains(child, name, attributes))
+    }
+    let root = conditional_format_xml::parse(xml).expect("valid namespace-aware native XML");
+    contains(&root, name, attributes)
+}
+
+fn word_text(xml: &str) -> String {
+    fn collect(node: &Element, output: &mut String) {
+        // Custom body symbols are real w:t runs too, but are not note text.
+        if node.is(WORD, "r")
+            && node
+                .attribute_ns("urn:office-studio:document-notes:1", "bodyMarker")
+                .is_some()
+        {
+            return;
+        }
+        if node.is(WORD, "t") {
+            output.push_str(&node.text);
+        }
+        for child in &node.children {
+            collect(child, output);
+        }
+    }
+    let root = conditional_format_xml::parse(xml).expect("valid native XML text");
+    let mut output = String::new();
+    collect(&root, &mut output);
+    output
 }
 
 fn edited_part(bytes: &[u8], target: &str, from: &str, to: &str) -> Vec<u8> {
@@ -109,11 +149,11 @@ fn note_revisions_keep_native_ids_interior_repeated_marks_and_authors_after_exte
         .expect("notes with positioned markers");
     let body = part(&bytes, "word/document.xml");
     assert!(
-        body.contains("w:footnoteReference w:id=\"7\""),
-        "retain destination native footnote ID"
+        has_word_element(&body, "footnoteReference", &[("id", "7")]),
+        "retain destination native footnote ID: {body}"
     );
     assert!(
-        body.contains("w:endnoteReference w:id=\"42\""),
+        has_word_element(&body, "endnoteReference", &[("id", "42")]),
         "retain destination native endnote ID"
     );
     for (kind, id) in [("footnote", "foot"), ("endnote", "end")] {
@@ -381,8 +421,12 @@ fn moved_body_symbols_adopt_the_destination_note_kind_without_changing_source_pr
             "native symbol follows the destination kind while the source note remains unchanged"
         );
         assert!(
-            fragment.contains("<w:b"),
-            "the moved symbol keeps its source text formatting"
+            has_word_element(
+                &format!("<w:root xmlns:w=\"{WORD}\">{fragment}</w:ins></w:root>"),
+                "b",
+                &[]
+            ),
+            "the moved symbol keeps its source text formatting: {fragment}"
         );
         let parsed = crate::parse_office_bytes(&bytes, "cross-kind-symbol.docx")
             .expect("cross-kind note symbols parse from native parts");
@@ -505,11 +549,15 @@ fn deleted_note_wrappers_keep_pure_references_and_their_real_native_bodies() {
         "one real wrapper per deleted reference"
     );
     assert!(
-        main.contains("<w:footnoteReference w:id=\"7\""),
+        has_word_element(&main, "footnoteReference", &[("id", "7")]),
         "footnote retains native ID"
     );
     assert!(
-        main.contains("<w:endnoteReference w:id=\"42\" w:customMarkFollows=\"1\""),
+        has_word_element(
+            &main,
+            "endnoteReference",
+            &[("id", "42"), ("customMarkFollows", "1")]
+        ),
         "custom endnote retains native ID and custom mark"
     );
     assert!(
@@ -519,8 +567,8 @@ fn deleted_note_wrappers_keep_pure_references_and_their_real_native_bodies() {
     for kind in ["footnote", "endnote"] {
         let note = part(&bytes, &format!("word/{kind}s.xml"));
         assert!(
-            note.contains(&format!("Removed {kind} content")),
-            "native note part retains the archived body"
+            word_text(&note).contains(&format!("Removed {kind} content")),
+            "native note part retains the archived body: {note}"
         );
     }
     let parsed =
@@ -617,7 +665,7 @@ fn a_live_move_keeps_its_native_origin_inside_a_deleted_source_note() {
         "the removed source body retains the original native move range"
     );
     assert!(
-        notes.contains("<w:footnoteReference w:id=\"7\""),
+        has_word_element(&notes, "footnoteReference", &[("id", "7")]),
         "the original range keeps the target note's identity"
     );
     let parsed = crate::parse_office_bytes(&bytes, "archived-source-move.docx")
@@ -754,11 +802,11 @@ fn moved_note_ranges_keep_both_native_story_owners_and_one_note_identity_after_e
         "destination reference has a native moveTo wrapper"
     );
     assert!(
-        main.contains("w:footnoteReference w:id=\"7\""),
-        "source retains the native note identity"
+        has_word_element(&main, "footnoteReference", &[("id", "7")]),
+        "source retains the native note identity: {main}"
     );
     assert!(
-        header.contains("w:footnoteReference w:id=\"7\""),
+        has_word_element(&header, "footnoteReference", &[("id", "7")]),
         "destination retains the same native note identity"
     );
     let external = edited_part(

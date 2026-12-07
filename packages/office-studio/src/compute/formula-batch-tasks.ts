@@ -18,6 +18,7 @@ export function validateFormulaBatchTask(value: unknown): asserts value is Formu
     || value.positions.length !== Number(value.params.expressionCount) * 3 || value.params.previousCells !== 0) {
     throw new ComputeError('COMPUTE_INVALID_INPUT', '公式字符串批次或真实表达式坐标无效')
   }
+  const positions = value.positions
   const { expressionCount, argumentPreview, ...params } = value.params
   validateFormulaRecalculationTask({ kind: 'formulaRecalculation', snapshot: value.snapshot, params })
   if (argumentPreview !== undefined) {
@@ -37,7 +38,7 @@ export function validateFormulaBatchTask(value: unknown): asserts value is Formu
         throw new ComputeError('COMPUTE_INVALID_INPUT', '函数参数预览的映射无效')
       }
       const owner = Number(argumentPreview.functionExpression) * 3, target = Number(item.expression) * 3
-      if (![0, 1, 2].every(offset => value.positions[owner + offset] === value.positions[target + offset])) {
+      if (![0, 1, 2].every(offset => positions[owner + offset] === positions[target + offset])) {
         throw new ComputeError('COMPUTE_INVALID_INPUT', '函数及参数预览必须使用同一真实单元格上下文')
       }
       expressions.add(Number(item.expression)); argumentsSeen.add(Number(item.argument))
