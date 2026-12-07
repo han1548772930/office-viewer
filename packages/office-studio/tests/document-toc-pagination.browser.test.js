@@ -32,7 +32,7 @@ beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
-  await expect.poll(() => page.evaluate(() => window.tocFixture?.ready())).toBe(true)
+  await page.waitForFunction(() => window.tocFixture?.ready(), undefined, { timeout: 90_000 })
 }, 120_000)
 afterEach(async () => { await page?.close() })
 
@@ -44,8 +44,9 @@ test.each(['classic', 'grid'])('the %s automatic TOC menu reflows real page labe
   assert.equal((await page.evaluate(() => window.tocFixture.settle())).status, 'settled')
   await expect.poll(() => page.evaluate(() => {
     const { labels } = window.tocFixture.layout(), fields = window.tocFixture.fields()
-    return fields.length === 12 && fields.every(field => field.page === String(labels[field.headingId]))
-  })).toBe(true)
+    return { count: fields.length, mismatches: fields.flatMap(field => field.page === String(labels[field.headingId])
+      ? [] : [{ ...field, expected: labels[field.headingId] }]) }
+  })).toEqual({ count: 12, mismatches: [] })
   assert.deepEqual(await page.evaluate(() => window.tocFixture.history()), { undo: 1, redo: 0 })
   const fields = await page.evaluate(() => window.tocFixture.fields())
   await page.evaluate(() => window.tocFixture.undo())

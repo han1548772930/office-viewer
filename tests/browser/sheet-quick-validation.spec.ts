@@ -82,6 +82,9 @@ test('editing a quick list keeps commas and quotes inside each option and commit
     book.getActiveSheet()!.setDataValidation('A1', {
       type: 'list', formula1: JSON.stringify(['Red', 'Green, dark', 'It"s blue']), renderMode: 'custom',
     })
+    studio.setSelections(book.getId(), book.getActiveSheet()!.getSheetId(), [
+      { startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 },
+    ])
     studio.editor.history.clear(book.getId())
   })
   const ribbon = page.getByTestId('workbench-ribbon')
@@ -89,7 +92,6 @@ test('editing a quick list keeps commas and quotes inside each option and commit
   await ribbon.getByRole('button', { name: '数据验证', exact: true }).click()
   await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
-  await panel.locator('.validation-rule-main').first().click()
   const input = panel.getByRole('textbox', { name: '数据验证列表选项', exact: true })
   await expect(input).toHaveValue('Red,"Green, dark","It""s blue"')
   await input.fill('Red,"Green, dark","It""s blue",Approved')

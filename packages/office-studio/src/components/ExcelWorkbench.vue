@@ -4698,7 +4698,7 @@ function functionPanelOwnerCurrent(target: SheetFunctionPanelTarget): boolean {
   if (functionPanelTarget.value !== target || target.studio !== studio || target.unitId !== workbook.value.id
     || target.userId !== userId.value || !workbenchActive.value || studio?.isDisposed) return false
   if (target.model && studio && target.unitId) return studio.activeWorkbookId === target.unitId && studio.editor.state.activeKind === 'workbook'
-    && studio.getWorkbookModel(target.unitId) === target.model && studio.getWorkbookRevision(target.unitId) === target.revision
+    && !!studio.getWorkbookModel(target.unitId) && studio.getWorkbookRevision(target.unitId) === target.revision
     && studio.editor.history.units[target.unitId] === target.historyOwner
     && studio.editor.history.captureSavepoint(target.unitId).generation === target.historyGeneration
   return target.standaloneOwner === standaloneFormulaOwner && standaloneInputGeneration === target.revision
@@ -4716,13 +4716,14 @@ function functionPanelCurrent(): boolean {
     const permissionGeneration = target.model && studio && target.unitId ? studio.getWorkbookProtectionPermissionGeneration(target.unitId) : undefined
     if (!canViewWorksheetProtection(sheet, target.userId) || !canEditWorksheetProtection(sheet, target.userId)
       || !canViewProtectedRanges(sheet, [range], target.userId) || !canEditProtectedRanges(sheet, [range], target.userId)) return false
-    const model = target.model ?? drawingWorkbook.value, modelSheet = model.sheets.find(candidate => candidate.id === target.sheetId)
+    const model = target.model && studio && target.unitId ? studio.getWorkbookModel(target.unitId) : drawingWorkbook.value
+    const modelSheet = model?.sheets.find(candidate => candidate.id === target.sheetId)
     if (target.model && studio && target.unitId) {
       studio.assertContentReadAllowed(target.unitId); studio.assertContentEditAllowed(target.unitId)
       studio.assertCanViewWorksheet(target.unitId, target.sheetId); studio.assertCanEditWorksheet(target.unitId, target.sheetId)
       studio.assertCanViewRange(target.unitId, target.sheetId, range); studio.assertCanEditRange(target.unitId, target.sheetId, range)
     }
-    if (!modelSheet || !canNativeCellEdit(model, modelSheet, position.row, position.col, nativeRangeAccess())) return false
+    if (!model || !modelSheet || !canNativeCellEdit(model, modelSheet, position.row, position.col, nativeRangeAccess())) return false
     const currentGeneration = target.model && studio && target.unitId ? studio.getWorkbookProtectionPermissionGeneration(target.unitId) : undefined
     return permissionGeneration === currentGeneration && functionPanelOpen.value && !contextReadOnly.value && functionPanelOwnerCurrent(target)
   } catch { return false }
@@ -5307,8 +5308,12 @@ watch([() => activeSheet.value?.nativeProtection, userId], () => {
 
 watch(selectedKey, () => {
   if (!applyingShortcutSelection) standaloneSelectionTabStart = undefined
-  nameError.value = ''; void nextTick(scrollToSelected)
+  nameError.value = ''
 }, { flush: 'sync' })
+watch([() => workbook.value.id, activeSheetId, selectedKey], ([unitId, sheetId, key], [previousUnitId, previousSheetId, previousKey]) => {
+  // A tab switch restores its own viewport, including a selection outside the visible area.
+  if (unitId === previousUnitId && sheetId === previousSheetId && key !== previousKey) scrollToSelected()
+}, { flush: 'post' })
 watch(selectedRanges, (next, previous) => {
   if (!applyingShortcutSelection && JSON.stringify(next) !== JSON.stringify(previous)) standaloneSelectionTabStart = undefined
   if (!applyingApiSelection && !applyingShortcutSelection) activeSelectionIndex.value = -1

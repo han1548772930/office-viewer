@@ -49,6 +49,24 @@ test('empty Canvas hosts tolerate both model-first and view-first worksheet navi
   assert.deepEqual(h.data.controls.value, [])
 })
 
+test('an empty standalone Canvas does not project cell data during selection or workbook changes', t => {
+  const view = shallowRef(sdk.toExcelWorkbookView(sdk.createBlankWorkbook()))
+  const sheetId = view.value.activeSheetId, navigation = shallowRef('A1'), scope = effectScope()
+  let cellReads = 0
+  Object.defineProperty(view.value.sheets[0], 'cells', { enumerable: true, get() { cellReads++; return {} } })
+  const standalone = { read: () => ({ view: view.value, unitId: 'empty-standalone', sheetId, userId: 'owner', region: 'zh-CN',
+    revision: 1, navigationKey: navigation.value, active: true }) }
+  const data = scope.run(() => canvas.useSlicerCanvasData({ studio: () => undefined, standalone: () => standalone,
+    unitId: () => 'empty-standalone', sheetId: () => sheetId, sheet: () => view.value.sheets[0], view: () => view.value, active: () => true }))
+  t.onTestFinished(() => scope.stop())
+  assert.deepEqual(data.controls.value, [])
+  assert.equal(cellReads, 0)
+  navigation.value = 'B2:B100002'
+  view.value = { ...view.value }
+  assert.deepEqual(data.controls.value, [])
+  assert.equal(cellReads, 0)
+})
+
 test('live slicer and timeline windows release a transitioning host and reload after navigation settles', async t => {
   const workbook = slicerDrawingWorkbook({ id: 'live-canvas-lifecycle', affine: false })
   const h = setup(t, workbook), hostId = h.sheetId.value

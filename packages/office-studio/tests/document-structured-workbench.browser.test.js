@@ -76,7 +76,7 @@ test('symbol and emoji popups execute the fixed value command in body and header
       const cell = popup.locator('button[data-character-key]').first(), characterTitle = await cell.getAttribute('aria-label')
       await expect.poll(() => cell.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(32)
       await page.mouse.move(0, 0); await cell.hover()
-      try { await expect(page.getByRole('tooltip', { name: characterTitle, exact: true })).toBeVisible() }
+      try { await expect(page.locator('.document-character-picker__shared-hint:visible')).toHaveText(characterTitle) }
       catch (error) {
         const state = await cell.evaluate(element => {
           const rect = element.getBoundingClientRect(), hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -223,18 +223,29 @@ test('shared character hints follow the current cell and scrolling or changing t
   await expect(variants).toHaveCount(0)
   await picker.locator('button[data-variants-trigger]').first().click()
   await expect(variants).toHaveCount(1)
-  await picker.locator('.document-character-picker__list').evaluate(list => {
-    const scroller = [list, ...list.querySelectorAll('*')].find(element => element.scrollHeight > element.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(element).overflowY))
-    if (!scroller) throw new Error('Virtual character list has no scroll owner')
-    scroller.scrollTop = scroller.scrollHeight / 2
-    scroller.dispatchEvent(new Event('scroll'))
-  })
+  const list = picker.locator('.document-character-picker__list')
+  const firstKey = await cells.first().getAttribute('data-character-key')
+  await list.hover({ position: { x: 12, y: 16 } })
+  await page.mouse.wheel(0, 960)
+  await expect.poll(() => cells.first().getAttribute('data-character-key')).not.toBe(firstKey)
   await expect(variants).toHaveCount(0); await expect(hints).toHaveCount(0)
   assert.ok(await picker.locator('button[data-character-key]').count() <= 140)
   await picker.locator('button[data-character-key]').first().focus(); await page.keyboard.press('End')
   const tail = await page.evaluate(() => window.documentStructuredFixture.emojiTail())
   await expect(picker.locator('button[data-character-key][data-character-value="' + tail + '"]')).toBeFocused()
-  await page.locator('[data-tab-id="view"]:visible').click()
+  const viewTab = page.locator('[data-tab-id="view"]:visible')
+  try { await viewTab.click({ timeout: 5_000 }) }
+  catch (error) {
+    const hit = await viewTab.evaluate(tab => {
+      const rect = tab.getBoundingClientRect(), point = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      const ancestors = []
+      for (let element = point; element && ancestors.length < 8; element = element.parentElement) ancestors.push({
+        tag: element.tagName, classes: element.className, pointerEvents: getComputedStyle(element).pointerEvents,
+      })
+      return ancestors
+    })
+    throw new Error(JSON.stringify(hit), { cause: error })
+  }
   await expect(hints).toHaveCount(0); await expect(variants).toHaveCount(0)
 })
 

@@ -71,14 +71,16 @@ function showHint(event: Event, item: DocumentCharacterItem, variants = false): 
   const element = event.currentTarget as HTMLElement | null, owner = root.value, view = owner?.ownerDocument.defaultView
   if (!element || !owner || !view) return
   const generation = hintGeneration, title = variants ? `${item.title}, ${labels.value.more}` : item.title
+  const fromFocus = event.type === 'focus'
   const reveal = () => {
     hintTimer = undefined; hintWindow = undefined
     if (disposed || hintGeneration !== generation || root.value !== owner || controlsDisabled.value || variantMenuKey.value || toneMenuOpen.value) return
     if (element.dataset.characterKey !== item.key && element.dataset.variantsTrigger !== item.key) return
+    if (!fromFocus && !element.matches(':hover')) return
     const anchor = characterAnchor(element, item.key)
     if (anchor) hint.value = { ...anchor, title }
   }
-  if (event.type === 'focus') reveal()
+  if (fromFocus) reveal()
   else { hintWindow = view; hintTimer = view.setTimeout(reveal, 120) }
 }
 function leaveHint(event: Event): void {
@@ -91,6 +93,12 @@ function onPickerFocus(event: FocusEvent): void {
   if (!target?.dataset.characterKey && !target?.dataset.variantsTrigger) closeHint()
 }
 function closeCharacterOverlays(): void { closeHint(); variantMenuKey.value = undefined; variantAnchor.value = undefined }
+function closeScrolledOverlays(): void {
+  // List alignment can dispatch scroll immediately after mouseenter. Let the
+  // pending hint recheck the hovered element instead of losing that entry.
+  if (hintTimer === undefined) closeHint()
+  variantMenuKey.value = undefined; variantAnchor.value = undefined
+}
 
 function invalidateNavigation(): number {
   if (focusFrame !== undefined) focusWindow?.cancelAnimationFrame(focusFrame)
@@ -212,7 +220,7 @@ function openVariants(event: MouseEvent, item: DocumentCharacterItem): void {
 function variantTitle(item: DocumentEmojiVariant): string { return documentLocalizedEmojiTitle(item, localeData.value) }
 function variantActive(value: string): boolean { return preferences.value.activeEmoji === value }
 function onScroll(event: Event): void {
-  closeCharacterOverlays()
+  closeScrolledOverlays()
   if (committedQuery.value.trim()) return
   const target = event.currentTarget
   if (target && typeof target === 'object' && 'scrollTop' in target && typeof target.scrollTop === 'number') {
@@ -290,7 +298,7 @@ watch(root, (owner, _previous, cleanup) => {
     const target = event.target as Node | null
     // The variant palette has its own bounded scroll area; scrolling it keeps the palette open.
     if (target && variantPopup.value?.contains(target)) { closeHint(); return }
-    closeCharacterOverlays()
+    closeScrolledOverlays()
   }
   const blur = () => closeCharacterOverlays()
   ownerDocument.addEventListener('pointerdown', outside, true)
@@ -352,7 +360,8 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
         </template>
       </Listy>
       <div v-else class="document-character-picker__empty" :style="{ height: `${listHeight}px` }" role="status">{{ mode === 'emoji' ? labels.noResults : text('no-symbols', labels.noSymbols) }}</div>
-      <Tooltip v-if="hint" :open="!controlsDisabled" :title="hint.title" :trigger="[]" placement="top" destroy-on-hidden :classes="{ root: 'document-character-picker__shared-hint' }">
+      <Tooltip v-if="hint" :open="!controlsDisabled" :title="hint.title" :trigger="[]" placement="top" destroy-on-hidden
+        :classes="{ root: 'document-character-picker__shared-hint' }" :styles="{ root: { pointerEvents: 'none' }, container: { pointerEvents: 'none' }, arrow: { pointerEvents: 'none' } }">
         <span class="document-character-picker__overlay-anchor" :style="hint.style" aria-hidden="true" />
       </Tooltip>
       <Popover v-if="variantItem && variantAnchor" :open="!controlsDisabled" :trigger="[]" placement="bottomRight" destroy-on-hidden>

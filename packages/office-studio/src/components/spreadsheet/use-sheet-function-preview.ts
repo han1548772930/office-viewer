@@ -52,7 +52,8 @@ export function useSheetFunctionPreview(options: SheetFunctionPreviewHost) {
     disposeService(); serviceStudio = studio
     return service = new SheetFunctionPreviewService(studio ? createStudioComputeClient(studio) : new OfficeComputeClient())
   }
-  watch([options.studio, options.view, options.target, options.request, options.references, options.open,
+  const liveModel = () => { const target = options.target(); return target?.unitId ? options.studio()?.getWorkbookModel(target.unitId) : undefined }
+  watch([options.studio, options.view, options.target, liveModel, options.request, options.references, options.open,
     options.active, options.current, options.userId, options.region, options.epoch, options.standaloneOwner,
     options.standaloneRevision, refresh], (_values, _previous, onCleanup) => {
     const currentGeneration = ++generation, request = options.request(), target = options.target(), studio = options.studio()
@@ -76,10 +77,11 @@ export function useSheetFunctionPreview(options: SheetFunctionPreviewHost) {
       try {
         checkCurrent()
         if (studio && target.unitId && target.model) {
-          if (!target.model || !target.historyOwner || target.historyGeneration === undefined) throw new ComputeError('COMPUTE_STALE_RESULT', '函数预览作者所有权缺失')
+          const model = studio.getWorkbookModel(target.unitId)
+          if (!model || !target.historyOwner || target.historyGeneration === undefined) throw new ComputeError('COMPUTE_STALE_RESULT', '函数预览作者所有权缺失')
           context = captureSheetFunctionPreviewContext(studio, { unitId: target.unitId, sheetId: target.sheetId,
             row: point.row, column: point.col, modelRevision: target.revision, userId: target.userId,
-            model: target.model, historyOwner: target.historyOwner, historyGeneration: target.historyGeneration }, options.references(), checkCurrent)
+            model, historyOwner: target.historyOwner, historyGeneration: target.historyGeneration }, options.references(), checkCurrent)
         } else {
           const view = options.view(), owner = options.standaloneOwner(), revision = options.standaloneRevision()
           const user = options.userId(), region = options.region(), documentId = target.unitId ?? options.standaloneDocumentId

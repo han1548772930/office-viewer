@@ -44,7 +44,13 @@ export function useSlicerCanvasData(context: SlicerCanvasDataContext, options: O
     void sourceChanged.value; void context.view()
     const studio = context.studio(), unitId = context.unitId(), sheetId = context.sheetId()
     if (!unitId || studio?.isDisposed || !context.active()) return []
-    const workbook = readPivotTablePanelWorkbook(host), userId = studio?.currentUserId ?? context.standalone?.()?.read().userId
+    const standalone = studio ? undefined : context.standalone?.()?.read()
+    // Without a hosted slicer there is no source to resolve. A standalone
+    // view-to-model conversion traverses every cell and must not run on each
+    // selection or workbook update just to discover an empty control list.
+    if (!studio && (!standalone?.active || standalone.unitId !== unitId || standalone.sheetId !== sheetId
+      || !standalone.view.slicers?.some(model => model.hostSheetId === sheetId))) return []
+    const workbook = readPivotTablePanelWorkbook(host), userId = studio?.currentUserId ?? standalone?.userId
     if (!workbook || !userId) return []
     if (studio && (studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
       || workbook.activeSheetId !== sheetId)) return []

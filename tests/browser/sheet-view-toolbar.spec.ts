@@ -109,7 +109,7 @@ test('freeze first row at a scrolled origin and undo through the same workbook h
   await ribbon.getByRole('button', { name: '冻结窗格选项', exact: true }).click()
   const menu = page.getByRole('menu', { name: '冻结窗格', exact: true })
   await expect(menu.getByRole('menuitem')).toHaveCount(6)
-  await menu.getByRole('menuitem', { name: '冻结首行', exact: true }).click()
+  await menu.getByRole('menuitem', { name: '冻结顶行', exact: true }).click()
   const frozen = await capture(page), sheet = frozen.model.sheets[0]!
   expect(sheet.frozenRows).toBe(1)
   expect(sheet.frozenFirstRow).toBeGreaterThan(0)
