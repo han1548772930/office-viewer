@@ -144,6 +144,67 @@ fn markers(value: &Value, found: &mut Vec<Value>) {
 }
 
 #[test]
+fn positioned_note_markers_survive_native_page_and_column_break_paragraphs() {
+    let mut model = fixture();
+    model["metadata"]["documentRevisions"]["changes"] = json!([]);
+    for (kind, id, block_kind) in [
+        ("footnote", "foot", "pageBreak"),
+        ("endnote", "end", "columnBreak"),
+    ] {
+        let break_id = format!("{id}-break");
+        let marker_id = format!("{id}-number");
+        let note = &mut model[format!("{kind}s")][id];
+        note["metadata"]["officeNoteSource"]["bodyMarkerLayout"]["occurrenceIds"] =
+            json!([marker_id]);
+        note["content"]["blocks"] = json!([
+            { "id": break_id, "type": block_kind, "runs": [], "metadata": {
+                "officeNoteBodyMarkers": { "version": 1, "kind": kind, "markers": [
+                    { "id": marker_id, "offset": 0, "noteReferenceCount": 0, "source": source(kind) }
+                ] },
+            } },
+            { "id": format!("{id}-text"), "type": "paragraph", "runs": [{ "text": "Lead New" }] },
+        ]);
+    }
+    let (bytes, _) = office_writer::export_docx_bytes(&model.to_string())
+        .expect("writing an imported break paragraph must consume its number marker");
+    let dto = crate::parser::parse_document_bytes(&bytes, "positioned-breaks.docx")
+        .expect("the resulting note parts reopen");
+    let dto = serde_json::to_value(dto).expect("the reopened parser payload serializes");
+    for (kind, id, break_attribute, break_value) in [
+        ("footnote", "foot", "pageBreak", "page"),
+        ("endnote", "end", "columnBreak", "column"),
+    ] {
+        let xml = part(&bytes, &format!("word/{kind}s.xml"));
+        let reference = format!("<w:{kind}Ref");
+        let boundary = format!("<w:br w:type=\"{break_value}\"/>");
+        let (start, tail) = xml
+            .split_once(&reference)
+            .expect("native number before boundary");
+        assert!(
+            !start.contains(&boundary),
+            "the numbered note begins before the break"
+        );
+        assert!(
+            tail.split_once("</w:p>")
+                .is_some_and(|(value, _)| value.contains(&boundary)),
+            "the number and physical break stay in the same native paragraph"
+        );
+        let break_block = dto["payload"]["data"]["blocks"]
+            .as_array()
+            .expect("native blocks")
+            .iter()
+            .find(|block| block["details"]["noteBodyMarkers"]["kind"] == kind)
+            .expect("the opened break has a current marker collection");
+        assert_eq!(break_block["details"][break_attribute], true);
+        let mut reopened = Vec::new();
+        markers(break_block, &mut reopened);
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0]["id"], format!("{id}-number"));
+        assert_eq!(reopened[0]["sourceOffset"], 0);
+    }
+}
+
+#[test]
 fn note_revisions_keep_native_ids_interior_repeated_marks_and_authors_after_external_reopen() {
     let (bytes, _) = office_writer::export_docx_bytes(&fixture().to_string())
         .expect("notes with positioned markers");

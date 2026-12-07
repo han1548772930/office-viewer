@@ -42,7 +42,7 @@ test.beforeEach(async ({ page }) => {
 
 test('header session preserves the body caret while inserting a field and restores the previous tab', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await bridge(page).focus(); await bridge(page).pressSequentially('body')
+  await bridge(page).focus(); await bridge(page).pressSequentially('Body')
   await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
   await ribbon(page).getByRole('button', { name: '页眉和页脚', exact: true }).click()
   const story = page.getByRole('textbox', { name: '编辑页眉', exact: true })
@@ -58,7 +58,7 @@ test('header session preserves the body caret while inserting a field and restor
   await expect(ribbon(page).getByRole('tab', { name: '开始', exact: true })).toHaveAttribute('aria-selected', 'true')
   await expect(bridge(page)).toBeFocused()
   await bridge(page).pressSequentially('!')
-  await expect.poll(async () => (await state(page)).text.trim()).toBe('body!')
+  await expect.poll(async () => (await state(page)).text.trim()).toBe('Body!')
 })
 
 test('compact position control edits the active section without closing the story session', async ({ page }) => {

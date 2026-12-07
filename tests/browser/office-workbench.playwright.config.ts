@@ -5,7 +5,7 @@ const workspaceRoot = fileURLToPath(new URL('../..', import.meta.url))
 
 export default defineConfig({
   testDir: '.',
-  testMatch: ['office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts'],
+  testMatch: ['office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts', 'office-sync-journal.spec.ts'],
   outputDir: '../../test-results/office-workbench',
   fullyParallel: false,
   workers: 1,

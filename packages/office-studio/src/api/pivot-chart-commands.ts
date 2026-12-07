@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import type { ChartModel, PivotChartControls, PivotTableModel, WorkbookModel } from '../domain/model.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { clonePivotCommandInput } from './pivot-command-runtime.ts'
@@ -32,7 +33,7 @@ export interface PivotChartTargetInput extends PivotChartCommandContext {
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const identity = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
-const contentSignature = (workbook: WorkbookModel): string => JSON.stringify({ ...workbook, activeSheetId: undefined, modified: undefined })
+const contentSignature = (workbook: WorkbookModel): string => JSON.stringify({ ...toRaw(workbook), activeSheetId: undefined, modified: undefined })
 
 /** Fixed Sheets commands name the host subUnitId; local callers also use sheetId. */
 export function resolvePivotChartTarget<T extends PivotChartTargetInput>(raw: T): T & PivotChartTarget {
@@ -120,8 +121,8 @@ function beforeChange(studio: OfficeStudio, input: PivotChartTarget, commandId: 
   // Both targets are captured before a listener can mutate or replace a report.
   studio.events.emit('BeforePivotChartChange', event)
   if (event.cancel) throw new Error('透视图修改已取消。')
-  assertCurrent?.()
   if (pivotEvent) {
+    assertCurrent?.()
     studio.events.emit('BeforePivotTableChange', pivotEvent)
     if (pivotEvent.cancel) throw new Error('关联透视表修改已取消。')
   }

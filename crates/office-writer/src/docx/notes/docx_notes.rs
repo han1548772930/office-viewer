@@ -47,7 +47,7 @@ mod positions;
 pub(super) use positions::{EventScope, NoteBoundary, NotePositions, optional_reference_count};
 #[path = "docx_note_body_positions.rs"]
 mod body_positions;
-pub(super) use body_positions::BodyMarkerEvent;
+pub(super) use body_positions::{BodyMarkerEvent, break_markers};
 #[path = "docx_note_columns.rs"]
 mod columns_writer;
 

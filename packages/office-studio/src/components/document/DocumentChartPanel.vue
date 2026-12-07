@@ -210,7 +210,7 @@ onDeactivated(() => { controller?.abort(); cancelWorkbookSource() })
 <template>
   <Drawer :open="open" :title="inserting?'插入图表':'编辑图表'" :size="560" :mask="false" :keyboard="!composing&&!gridOpen" :after-open-change="shown=>{if(!shown)emit('closed')}" @close="()=>{if(!composing&&!gridOpen)emit('close')}">
     <Alert v-if="error||props.error" :message="error||props.error" type="error" show-icon />
-    <Form v-if="draft&&settings" layout="vertical" :disabled="disabled" @finish="submit" @compositionstart.capture="composing=true" @compositionend.capture="composing=false">
+    <Form v-if="draft&&settings" :model="draft" layout="vertical" :disabled="disabled" @finish="submit" @compositionstart.capture="composing=true" @compositionend.capture="composing=false">
       <Tabs v-model:active-key="activeTab" :items="[{key:'style',label:'样式'},{key:'data',label:'数据'},{key:'position',label:'位置'}]" :animated="false" destroy-on-hidden>
         <template #contentRender="{item:tab}">
           <ChartSettingsFields v-if="tab.key==='style'" v-model:draft="settings" :projection="projection" :active="open" :session-key="session" panel-tab="style" :date1904="draft.data.date1904" :disabled="controlsDisabled" @resource-loading="resourceLoading=$event" />

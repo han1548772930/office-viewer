@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { Alert, Button, Checkbox, Form, FormItem, Input, Modal, Select, Upload } from 'antdv-next'
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import type { DocumentComparisonGranularity, DocumentComparisonMode, DocumentComparisonResult, DocumentComparisonSource } from '../../api/document-comparison-commands'
 import type { FDocument } from '../../api/facade'
 
 const props = defineProps<{ mode?: DocumentComparisonMode; documentApi?: FDocument; expectedRevision?: number; disabled?: boolean; existingChanges?: boolean }>()
 const emit = defineEmits<{ close: []; completed: [result: DocumentComparisonResult] }>()
+const formId = useId()
 type SourceKind = 'file' | 'url' | 'storage'
 const localFile = shallowRef<File>(), kind = ref<SourceKind>('file'), url = ref('')
 const granularity = ref<DocumentComparisonGranularity>('word'), reviewer = ref('')
@@ -66,25 +67,25 @@ async function apply(): Promise<void> {
     <p v-else>比较两份文档的最终正文，将差异标为待接受或拒绝的修订。</p>
     <p>支持结构和设置相同的 DOCX 正文及表格单元格中的文字差异；字段和段落、表格结构变化暂不支持。</p>
     <Form layout="vertical">
-      <FormItem label="修订稿来源">
-        <Select v-model:value="kind" :options="sourceOptions" :disabled="disabled || busy" aria-label="修订稿来源" />
+      <FormItem label="修订稿来源" :html-for="`${formId}-source`">
+        <Select :id="`${formId}-source`" v-model:value="kind" :options="sourceOptions" :disabled="disabled || busy" />
       </FormItem>
       <FormItem v-if="kind === 'file'" label="修订稿" :extra="localFile?.name">
         <Upload accept=".docx" :show-upload-list="false" :before-upload="choose" :disabled="disabled || busy">
           <Button :disabled="disabled || busy">选择 DOCX 文件</Button>
         </Upload>
       </FormItem>
-      <FormItem v-else-if="kind === 'url'" label="修订稿地址" extra="地址必须允许当前工作台读取文件。">
-        <Input v-model:value="url" :disabled="disabled || busy" aria-label="修订稿地址" placeholder="https://…" />
+      <FormItem v-else-if="kind === 'url'" label="修订稿地址" :html-for="`${formId}-url`" extra="地址必须允许当前工作台读取文件。">
+        <Input :id="`${formId}-url`" v-model:value="url" :disabled="disabled || busy" placeholder="https://…" />
       </FormItem>
       <FormItem v-else label="修订稿">
         <span>确认后从宿主存储选择 DOCX 文件。</span>
       </FormItem>
-      <FormItem label="比较单位">
-        <Select v-model:value="granularity" :options="granularityOptions" :disabled="disabled || busy" aria-label="比较单位" />
+      <FormItem label="比较单位" :html-for="`${formId}-granularity`">
+        <Select :id="`${formId}-granularity`" v-model:value="granularity" :options="granularityOptions" :disabled="disabled || busy" />
       </FormItem>
-      <FormItem label="新增修订的作者（可选）">
-        <Input v-model:value="reviewer" :maxlength="128" :disabled="disabled || busy" aria-label="新增修订的作者" />
+      <FormItem label="新增修订的作者（可选）" :html-for="`${formId}-reviewer`">
+        <Input :id="`${formId}-reviewer`" v-model:value="reviewer" :maxlength="128" :disabled="disabled || busy" />
       </FormItem>
       <FormItem v-if="needsConfirmation">
         <Checkbox v-model:checked="acceptExisting" :disabled="disabled || busy">接受原稿已有的修订后再比较</Checkbox>

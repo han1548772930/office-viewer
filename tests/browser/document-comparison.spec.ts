@@ -31,7 +31,7 @@ test(`compare two files from ${originalSource}, undo and reopen native Word chan
   const comparison = page.getByRole('dialog', { name: '比较文档', exact: true })
   await comparison.locator('input[type=file]').setInputFiles({ name: 'revised.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(files.revised) })
-  await comparison.getByRole('button', { name: '比较', exact: true }).click()
+  await comparison.getByRole('button', { name: /^比\s*较$/ }).click()
   await expect(comparison).toHaveCount(0)
   const reviews = page.getByRole('list', { name: '修订列表' })
   await expect(reviews.getByRole('listitem')).toHaveCount(2)
@@ -104,10 +104,12 @@ test('URL comparison downloads DOCX and uses the same working document and revie
   await page.getByRole('tab', { name: '协作' }).click()
   await page.getByRole('button', { name: '比较文档', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '比较文档', exact: true })
-  await dialog.getByRole('combobox', { name: '修订稿来源' }).click()
-  await page.getByRole('option', { name: '文档地址', exact: true }).click()
+  const source = dialog.getByRole('combobox', { name: '修订稿来源' })
+  await source.click()
+  await source.press('ArrowDown')
+  await source.press('Enter')
   await dialog.getByRole('textbox', { name: '修订稿地址' }).fill(new URL('/office-review/revision', page.url()).href)
-  await dialog.getByRole('button', { name: '比较', exact: true }).click()
+  await dialog.getByRole('button', { name: /^比\s*较$/ }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('list', { name: '修订列表' }).getByText('Gamma', { exact: true })).toBeVisible()
   const active = await evaluateWorkbench(page, async ({ officeAPI }) => {
@@ -202,11 +204,11 @@ test('locate and resolve whole paragraph changes after saving and reopening a co
   const dialog = page.getByRole('dialog', { name: '比较文档', exact: true })
   await dialog.locator('input[type=file]').setInputFiles({ name: 'whole-revised.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(revisedBytes) })
-  await dialog.getByRole('button', { name: '比较', exact: true }).click()
+  await dialog.getByRole('button', { name: /^比\s*较$/ }).click()
   const list = page.getByRole('list', { name: '修订列表' })
   await expect(list.getByText('删除段落', { exact: true })).toBeVisible()
   await expect(list.getByText('插入段落', { exact: true })).toBeVisible()
-  await list.getByRole('listitem').filter({ hasText: 'Retired 🙂' }).getByRole('button', { name: '定位' }).click()
+  await list.getByRole('listitem').filter({ hasText: 'Retired 🙂' }).getByRole('button', { name: /^定\s*位$/ }).click()
   const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const original = officeAPI.getActiveDocument()!
     const lines = (doc: typeof original) => doc.getModel().blocks.map(block => block.runs.map(run => run.text).join(''))

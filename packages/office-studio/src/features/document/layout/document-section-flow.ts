@@ -117,9 +117,8 @@ export interface DocumentFlowCheckpointScope { allPages?: boolean }
 export interface DocumentFlowTransitionRequest { cursor?: number; afterContent?: boolean }
 export type DocumentFlowTransitionPreview = (flow: DocumentSectionFlow, request: DocumentFlowTransitionRequest) => DocumentParagraphDestinationFrame | undefined
 
-export interface DocumentAuxiliaryFlowSegment {
-  beforePageOverflow?: (flow: DocumentSectionFlow) => void
-  onPageStart?: (flow: DocumentSectionFlow) => void
+export interface DocumentAuxiliaryFlowSegment extends Pick<DocumentSectionFlowOptions, 'beforePageOverflow' | 'onPageStart' | 'beforeColumnOverflow' | 'onColumnStart'> {
+  useSectionColumns?: boolean
   reservedBottom?: (page: LayoutPage) => number
   prefixHeight?: (page: LayoutPage) => number
   /** Undefined means this destination requires stateful decoration pagination. */
@@ -311,17 +310,19 @@ export class DocumentSectionFlow {
     const knownColumn = () => next ? { page: this.page, column: { ...next, ...this.insetGeometry(this.columnBases.get(next) ?? next) },
       location: { ...this.location, column: next.index }, fullContentHeight: this.fullColumnContentHeight(this.page, next.index),
       cursor: next.y, obstacles: this.wrapObstacles(this.page) } : undefined
+    const auxiliary = this.auxiliarySegment
+    const auxiliaryColumnHooks = auxiliary?.beforeColumnOverflow || auxiliary?.onColumnStart
     const unknown = () => {
-      const known = this.options.beforeColumnOverflow || this.options.onColumnStart ? undefined : knownColumn()
+      const known = this.options.beforeColumnOverflow || this.options.onColumnStart || auxiliaryColumnHooks ? undefined : knownColumn()
       if (!known) this.unknownPreviews++
       return known
     }
     const auxiliaryTransition = this.auxiliarySegment?.previewNextFrame
     if (auxiliaryTransition && (this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart)
-      || this.options.previewNextFrame && (this.auxiliarySegment?.beforePageOverflow || this.auxiliarySegment?.onPageStart) && !auxiliaryTransition) return unknown()
+      || this.options.previewNextFrame && (auxiliary?.beforePageOverflow || auxiliary?.onPageStart || auxiliaryColumnHooks) && !auxiliaryTransition) return unknown()
     const transition = auxiliaryTransition ?? this.options.previewNextFrame
     if (transition) return transition(this, request) ?? unknown()
-    if (this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart || this.auxiliarySegment?.beforePageOverflow
+    if (this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart || auxiliaryColumnHooks || auxiliary?.beforePageOverflow
       || this.auxiliarySegment?.onPageStart && !this.auxiliarySegment.previewPrefixHeight || this.pages.length >= 40_000) return unknown()
     return this.previewParagraphTransitions(request, () => ({ onPageStart: target => {
       const predict = this.auxiliarySegment?.previewPrefixHeight, predicted = predict?.(target.page)
@@ -347,7 +348,8 @@ export class DocumentSectionFlow {
   checkpoint(scope: DocumentFlowCheckpointScope = {}): DocumentFlowCheckpoint | undefined {
     const external = this.options.checkpoint?.(scope), auxiliary = this.auxiliarySegment?.checkpoint?.()
     if ((this.options.beforePageOverflow || this.options.onPageStart || this.options.beforeColumnOverflow || this.options.onColumnStart || this.options.replayPageFrame || this.options.checkpoint) && !external
-      || (this.auxiliarySegment?.beforePageOverflow || this.auxiliarySegment?.onPageStart) && !auxiliary) return undefined
+      || (this.auxiliarySegment?.beforePageOverflow || this.auxiliarySegment?.onPageStart
+        || this.auxiliarySegment?.beforeColumnOverflow || this.auxiliarySegment?.onColumnStart) && !auxiliary) return undefined
     const retainedPages = [...this.pages], pages = (scope.allPages ? this.pages : [this.page]).map(page => ({ page,
       value: { ...page, content: { ...page.content }, sections: [...page.sections] } })),
       sections = pages.flatMap(({ page }) => page.sections.map(section => ({ section, value: { ...section, columns: [...section.columns] } }))),
@@ -481,7 +483,7 @@ export class DocumentSectionFlow {
     branch.section.height = section.height
     branch.firstSectionPages.clear(); for (const [id, first] of this.firstSectionPages) branch.firstSectionPages.set(id, first)
     if (hooks.auxiliary) branch.auxiliarySegment = hooks.auxiliary
-    else if (this.auxiliarySegment) branch.auxiliarySegment = { prefixHeight: page => {
+    else if (this.auxiliarySegment) branch.auxiliarySegment = { useSectionColumns: this.auxiliarySegment.useSectionColumns, prefixHeight: page => {
       const predict = this.auxiliarySegment?.previewPrefixHeight, height = predict?.(page)
       if (predict && height === undefined) throw new DocumentFlowPreviewUnavailable()
       return height ?? this.auxiliarySegment?.prefixHeight?.(page) ?? 0
@@ -675,7 +677,7 @@ export class DocumentSectionFlow {
 
   private fullColumnContentHeight(page: LayoutPage, column: number): number {
     const columns = this.options.reservedColumnBottom?.get(page.index)
-    const maximum = this.auxiliarySegment ? this.pageContentCapacity(page)
+    const maximum = this.independentAuxiliaryColumn ? this.pageContentCapacity(page)
       : this.frameColumns.get(page.index)?.maximumHeights?.[column]
         ?? (columns?.sectionId === this.config.sectionId && columns.heights[column] !== undefined
           ? page.content.height - this.columnReservation(page, column) : this.pageContentCapacity(page))
@@ -700,17 +702,23 @@ export class DocumentSectionFlow {
     while (this.page.index < index) this.nextColumn()
   }
 
-  /** Endnotes consume full-width flow after every populated column of a section. */
+  private get independentAuxiliaryColumn(): boolean {
+    return !!this.auxiliarySegment && !this.auxiliarySegment.useSectionColumns
+  }
+
   beginAuxiliarySegment(segment: DocumentAuxiliaryFlowSegment): void {
-    const top = this.section.y + this.section.usedHeight
     this.auxiliarySegment = segment
+    if (segment.useSectionColumns) return
+    const top = this.section.y + this.section.usedHeight
     this.config = { ...this.config, columnCount: 1, columnGap: 0, columns: [{ width: this.page.content.width, paddingEnd: 0 }], columnSeparator: 'none' }
     this.activateSection(this.createSection(this.page, top))
   }
 
   endAuxiliarySegment(): void {
-    const top = this.section.y + this.section.usedHeight
+    const resetColumns = this.independentAuxiliaryColumn
     this.auxiliarySegment = undefined
+    if (!resetColumns) return
+    const top = this.section.y + this.section.usedHeight
     this.config = this.settings.get(this.config.sectionId)!
     this.activateSection(this.createSection(this.page, top))
   }
@@ -790,10 +798,13 @@ export class DocumentSectionFlow {
     const next = this.section.columns[this.column.index + 1]
     if (next) {
       const previous = this.column
+      this.auxiliarySegment?.beforeColumnOverflow?.(this)
+      if (this.column !== previous) return
       this.options.beforeColumnOverflow?.(this)
       if (this.column !== previous) return
       this.column = next; if (this.columnInsets.length) this.applyColumnInsets(next); this.cursor = next.y
       this.columnStartReason = explicit ? 'explicit' : 'overflow-column'
+      this.auxiliarySegment?.onColumnStart?.(this)
       this.options.onColumnStart?.(this)
       return
     }
@@ -946,7 +957,7 @@ export class DocumentSectionFlow {
 
   private columnReservation(page: LayoutPage, column: number): number {
     const columns = this.options.reservedColumnBottom?.get(page.index)
-    const value = !this.auxiliarySegment && columns?.sectionId === this.config.sectionId ? columns.heights[column] : undefined
+    const value = !this.independentAuxiliaryColumn && columns?.sectionId === this.config.sectionId ? columns.heights[column] : undefined
     if (value === undefined) return this.pageReservation(page)
     if (!Number.isFinite(value) || value < 0 || value > page.content.height) throw new RangeError('脚注栏预留空间必须位于真实页面内容高度内。')
     return value
@@ -970,14 +981,14 @@ export class DocumentSectionFlow {
         heights: preview.columnHeights, maximumHeights: preview.maximumColumnContentHeights, topOffsets: preview.columnTopOffsets }
       : this.frameColumns.get(page.index)
     const bounds = preview?.sectionFrame ?? this.sectionFrames.get(page.index) ?? page.content
-    const dimensions = this.auxiliarySegment ? [{ width: page.content.width, paddingEnd: 0 }]
+    const dimensions = this.independentAuxiliaryColumn ? [{ width: page.content.width, paddingEnd: 0 }]
       : frame ? documentSectionColumns({ columnCount: frame.count, columnGap: frame.gap, columnProperties: frame.columns }, bounds.width)
         : documentSectionColumns({ columnProperties: this.config.columns }, bounds.width)
     const available = bounds.y + bounds.height - (this.auxiliarySegment?.reservedBottom?.(page) ?? 0) - y
     let x = bounds.x
     const columns = dimensions.map((column, index): LayoutColumn => {
-      const cap = this.auxiliarySegment ? undefined : frame?.heights?.[index]
-      const topOffset = this.auxiliarySegment ? 0 : frame?.topOffsets?.[index] ?? 0
+      const cap = this.independentAuxiliaryColumn ? undefined : frame?.heights?.[index]
+      const topOffset = this.independentAuxiliaryColumn ? 0 : frame?.topOffsets?.[index] ?? 0
       if (cap !== undefined && (!Number.isFinite(cap) || cap < 0)
         && !(cap === Number.POSITIVE_INFINITY && available === Number.POSITIVE_INFINITY)) throw new RangeError('派生栏高度无效。')
       if (!Number.isFinite(topOffset) || topOffset < 0) throw new RangeError('派生栏起点无效。')

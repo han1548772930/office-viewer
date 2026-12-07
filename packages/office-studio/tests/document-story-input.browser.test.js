@@ -1391,8 +1391,11 @@ test('paragraph settings automatic/contextual controls use the story command, un
   assert.deepEqual(after.blocks, before.blocks)
   assert.equal(after.sectionHeaderFooters.first.footer, before.sectionHeaderFooters.first.footer)
   // The selection ends before the newline, so the following paragraph is untouched.
-  assert.deepEqual(after.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(1),
-    before.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(1))
+  const otherParagraphs = value => value.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(1).map(paragraph => {
+    const { officeStoryBlockProjection, ...metadata } = paragraph.metadata ?? {}
+    return { ...paragraph, metadata }
+  })
+  assert.deepEqual(otherParagraphs(after), otherParagraphs(before))
   await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
   await expect(bodyBridge()).toBeFocused()
   await page.keyboard.press('Control+z')

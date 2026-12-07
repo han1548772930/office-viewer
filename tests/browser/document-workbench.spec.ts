@@ -57,7 +57,7 @@ test('a chart data sheet is cancelled or adopted before one document transaction
   }
   await open.click()
   await enterFormula('=2+6')
-  await data.getByRole('button', { name: '取消', exact: true }).click()
+  await data.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(data).toBeHidden()
   await expect(open).toBeFocused()
 
@@ -69,7 +69,7 @@ test('a chart data sheet is cancelled or adopted before one document transaction
     return studio.editor.history.units[studio.activeDocumentId].undo.length
   })
   expect(draftHistory).toBe(before.undo)
-  await chart.getByRole('button', { name: '插入', exact: true }).click()
+  await chart.getByRole('button', { name: /^插\s*入$/ }).click()
   await expect(chart).toBeHidden()
 
   const result = await evaluateWorkbench(page, async ({ studio, officeAPI }) => {
@@ -100,9 +100,12 @@ test('revoking document edit rights closes a live chart data workbench', async (
   await chart.getByRole('button', { name: '编辑数据表', exact: true }).click()
   const data = page.getByRole('dialog', { name: '编辑图表数据', exact: true })
   await expect(data.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
-  await evaluateWorkbench(page, async ({ officeAPI }) => {
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const document = officeAPI.getActiveDocument()!
-    document.setPermissionRules([{ id: 'chart-grid-denied-edit', scope: 'document', action: 'edit', effect: 'deny' }])
+    document.setPermissionRules([{
+      id: 'chart-grid-denied-edit', scope: 'document', action: 'edit', effect: 'deny',
+      userIds: [studio.currentUserId],
+    }])
   })
   await expect(data).toBeHidden()
   await expect(chart.getByRole('button', { name: '编辑数据表', exact: true })).toBeDisabled()
@@ -212,23 +215,7 @@ test('Canvas clipboard accepts a binary image and the image is part of content h
   await expect.poll(async () => (await snapshot(page)).hasPng).toBe(true)
 })
 
-test('table insertion modal applies dimensions and Ctrl+Z removes the inserted table', async ({ page }) => {
-  await page.getByTestId('workbench-ribbon').getByRole('tab', { name: '插入', exact: true }).click()
-  await page.getByTestId('workbench-ribbon').getByRole('button', { name: '表格', exact: true }).click()
-  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
-  const dialog = page.locator('.ant-modal')
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('spinbutton').nth(0).fill('2')
-  await dialog.getByRole('spinbutton').nth(1).fill('3')
-  await dialog.getByRole('button', { name: /插\s*入/ }).click()
-  await expect(dialog).toBeHidden()
-  await expect.poll(async () => (await snapshot(page)).blocks).toContain('table')
-  await page.getByTestId('workbench-ribbon').getByRole('tab', { name: '开始', exact: true }).click()
-  await page.getByTestId('workbench-ribbon').getByRole('button', { name: '撤销', exact: true }).click()
-  await expect.poll(async () => (await snapshot(page)).blocks).not.toContain('table')
-})
-
-test('document context actions use the antdv-next menu and preserve paragraph/table groups', async ({ page }) => {
+test('document context menus group paragraph and table actions and preserve table insertion history', async ({ page }) => {
   let paragraphPoint: { x: number; y: number } | undefined
   await expect.poll(async () => {
     paragraphPoint = await page.evaluate(() => {
@@ -247,13 +234,12 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
   }).toBeDefined()
   if (!paragraphPoint) throw new Error('Document paragraph is not present in the current layout')
   await page.mouse.click(paragraphPoint.x, paragraphPoint.y, { button: 'right' })
-  const menu = page.locator('.document-context-menu .ant-menu')
+  const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: '段落设置', exact: true }) })
   await expect(menu).toBeVisible()
-  await expect(menu).toHaveAttribute('role', 'menu')
   await expect(menu.getByRole('menuitem')).toContainText(['复制', '剪切', '粘贴', '选择性粘贴', '删除', '段落设置', '分节设置'])
   await expect(menu.getByRole('separator')).toHaveCount(2)
   await page.keyboard.press('Escape')
-  await expect(page.locator('.document-context-menu')).toBeHidden()
+  await expect(menu).toBeHidden()
   await expect(page.getByLabel('文档文字输入')).toBeFocused()
 
   await page.getByTestId('workbench-ribbon').getByRole('tab', { name: '插入', exact: true }).click()
@@ -262,7 +248,7 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
   const dialog = page.locator('.ant-modal')
   await expect(dialog).toBeVisible()
   await dialog.getByRole('spinbutton').nth(0).fill('2')
-  await dialog.getByRole('spinbutton').nth(1).fill('2')
+  await dialog.getByRole('spinbutton').nth(1).fill('3')
   await dialog.getByRole('button', { name: /插\s*入/ }).click()
   await expect(dialog).toBeHidden()
   await expect.poll(async () => (await snapshot(page)).blocks).toContain('table')
@@ -282,7 +268,7 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
     if (!layout || !table) return undefined
     const viewport = table.getBoundingClientRect()
     const firstCell = layout.cells[0]
-    if (!firstCell) return undefined
+    if (!firstCell || layout.cells.length !== 6) return undefined
     const zoom = 1
     const centeredOffset = Math.max(0, (table.clientWidth - layout.width * zoom) / 2)
     const point = {
@@ -295,10 +281,13 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
   }).toBeDefined()
   if (!tablePoint) throw new Error('Inserted table cell is not present in the document layout')
   await page.mouse.click(tablePoint.x, tablePoint.y, { button: 'right' })
-  const groupedMenu = page.locator('.document-context-menu .ant-menu')
-  await expect(groupedMenu).toBeVisible()
-  await expect(groupedMenu.getByRole('separator')).toHaveCount(3)
-  await expect(groupedMenu.getByRole('menuitem')).toContainText(['复制', '段落设置', '在上方插入行', '删除表格'])
+  await expect(menu).toBeVisible()
+  await expect(menu.getByRole('separator')).toHaveCount(3)
+  await expect(menu.getByRole('menuitem')).toContainText(['复制', '段落设置', '在上方插入行', '删除表格'])
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await page.getByLabel('文档文字输入').press('Control+Z')
+  await expect.poll(async () => (await snapshot(page)).blocks).not.toContain('table')
 })
 
 

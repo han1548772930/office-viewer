@@ -43,7 +43,7 @@ pub(super) fn prepare(
         get(get(value, "metadata"), "officeNoteSource"),
         "bodyMarkerLayout",
     );
-    for paragraph in text_fields::story_paragraphs(blocks)? {
+    for paragraph in text_fields::note_marker_paragraphs(blocks)? {
         let empty = serde_json::json!({ "version": 1, "kind": expected_kind, "markers": [] });
         let stored = get(paragraph.block, "metadata").get("officeNoteBodyMarkers");
         let deletions =
@@ -174,4 +174,48 @@ pub(super) fn prepare(
     let explicit = !plan.is_empty() || !layout.is_null();
     context.note_body_markers = plan;
     Ok(explicit)
+}
+
+pub(in super::super) fn break_markers(
+    context: &mut WriteContext<'_>,
+    block: &Value,
+) -> Result<String, ExportError> {
+    let events = get(block, "id")
+        .as_str()
+        .and_then(|id| context.note_body_markers.remove(id));
+    let Some(events) = events else {
+        if get(block, "metadata")
+            .get("officeNoteBodyMarkers")
+            .is_some()
+        {
+            return Err(invalid("break marker has no matching note owner"));
+        }
+        return Ok(String::new());
+    };
+    // Native break-only paragraphs have no editable text or reference offsets.
+    // Deletions retain their ordinal relative to the visible markers.
+    let visible = events
+        .iter()
+        .filter(|event| event.deleted_order.is_none())
+        .count();
+    let mut events = events.into_iter().enumerate().collect::<Vec<_>>();
+    events.sort_by_key(|(index, event)| {
+        (
+            event.deleted_order.unwrap_or(*index),
+            event.deleted_order.is_none(),
+        )
+    });
+    let mut xml = String::new();
+    for (_, event) in events {
+        if event.offset != 0
+            || event.rank != 0
+            || event.deleted_order.is_some_and(|rank| rank > visible)
+        {
+            return Err(invalid(
+                "break marker must use the structural paragraph boundary",
+            ));
+        }
+        xml.push_str(&event.xml);
+    }
+    Ok(xml)
 }

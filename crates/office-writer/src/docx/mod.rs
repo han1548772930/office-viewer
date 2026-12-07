@@ -1454,16 +1454,8 @@ impl<'a> WriteContext<'a> {
                 Ok(format!("<w:p>{watermark}{contents}</w:p>"))
             }
             "divider" => Ok(self.paragraph(block)?),
-            "pageBreak" => watermark_writer::break_events(
-                self,
-                block,
-                "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>".to_owned(),
-            ),
-            "columnBreak" => watermark_writer::break_events(
-                self,
-                block,
-                "<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>".to_owned(),
-            ),
+            "pageBreak" => self.break_paragraph(block, "page"),
+            "columnBreak" => self.break_paragraph(block, "column"),
             "sectionBreak" => {
                 if self.relationship_owner != "word/document.xml" {
                     return Err(ExportError::invalid("辅助内容区不能包含正文分节符。"));
@@ -1662,6 +1654,12 @@ impl<'a> WriteContext<'a> {
             structures::paragraph_properties(paragraph_properties, block, &mut self.warnings)?;
         let paragraph_properties = paragraph_borders::properties(&paragraph_properties, block)?;
         Ok(paragraph_properties)
+    }
+
+    fn break_paragraph(&mut self, block: &Value, kind: &str) -> Result<String, ExportError> {
+        let markers = note_writer::break_markers(self, block)?;
+        let original = format!("<w:p>{markers}<w:r><w:br w:type=\"{kind}\"/></w:r></w:p>");
+        watermark_writer::break_events(self, block, original)
     }
 
     fn paragraph(&mut self, block: &Value) -> Result<String, ExportError> {

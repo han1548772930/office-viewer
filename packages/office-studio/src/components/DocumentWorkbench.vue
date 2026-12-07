@@ -4545,7 +4545,8 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
     <div v-if="notice" class="document-notice" role="status"><span>{{ notice }}</span><Tooltip title="关闭提示"><Button type="text" aria-label="关闭提示" @click="notice = ''"><X :size="14" /></Button></Tooltip></div>
     <Dropdown v-if="documentContextMenu" :key="`${documentContextMenu.left}:${documentContextMenu.top}`" :open="true" :trigger="['click']" :auto-focus="true" placement="bottomLeft" destroy-on-hidden
       @open-change="(value, info) => { if (!value && info.source !== 'menu') documentContextMenu = undefined }">
-      <span class="document-context-anchor" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }" aria-hidden="true" />
+      <span class="document-context-anchor" :style="{ left: `${documentContextMenu.left}px`, top: `${documentContextMenu.top}px` }" aria-hidden="true"
+        tabindex="-1" @focus="canvasRef?.focus()" />
       <template #popupRender>
         <div class="document-context-menu" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.context.menu-label', 'Document context menu')" @pointerdown.stop @contextmenu.prevent>
           <Menu class="office-command-menu" mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem"

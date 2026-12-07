@@ -97,7 +97,7 @@ function officePart(bytes: Buffer, path: string): string {
 }
 
 async function upload(page: Page, bytes: Buffer, name = 'numbering-evidence.docx'): Promise<void> {
-  await page.getByLabel('选择 Office 文件', { exact: true }).setInputFiles({ name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: bytes })
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: bytes })
   await expect(page.locator('.document-workbench')).toBeVisible()
   await expect(page.getByRole('button', { name: '重命名当前文件', exact: true })).toHaveText(name)
   await expect(page.locator('.workspace-task-strip')).toBeHidden()

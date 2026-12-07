@@ -38,7 +38,7 @@ for (const mode of ['readOnly', 'comments', 'forms'] as const) test(`${mode} sur
     await page.getByRole('button', { name: '编辑答复', exact: true }).click()
     const editor = page.getByRole('dialog', { name: '答复', exact: true })
     await editor.getByRole('textbox', { name: '答复' }).fill('填写🙂')
-    await editor.getByRole('button', { name: '确定' }).click()
+    await editor.getByRole('button', { name: /^确\s*定$/ }).click()
     await expect(editor).toHaveCount(0)
   }
 

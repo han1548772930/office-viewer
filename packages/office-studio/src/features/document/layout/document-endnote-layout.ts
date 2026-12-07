@@ -49,8 +49,18 @@ export class DocumentEndnoteLayout {
       && (final || label.settings.position === 'sectEnd' && !documentSectionSuppressesEndnotes(this.model, sectionId)
         && this.sections.indexOf(label.reference.sectionId) <= sectionIndex))
     if (!references.length) return
-    if (this.decorations.requiresPagination('endnote', flow.page.content.width, sectionId, flow.fullPageContentHeight)) {
-      this.finishPaginatedSection(flow, result, sectionId, references)
+    // ONLYOFFICE sdkjs 9d213886, word/Editor/Document.js:3664 passes the actual
+    // section column bounds to the endnotes controller, including continuation.
+    const columns = flow.section.columns.length > 1
+    const needsDecorationPagination = this.decorations.requiresPagination('endnote', columns ? flow.column.width : flow.page.content.width,
+      sectionId, flow.fullPageContentHeight)
+    if (columns || needsDecorationPagination) {
+      this.finishPaginatedSection(flow, result, sectionId, references, columns)
+      if (needsDecorationPagination) {
+        result.diagnostics ??= []
+        result.diagnostics.push({ code: 'DOCUMENT_NOTE_DECORATION_PAGINATED', noteKind: 'endnote',
+          message: '超页尾注分隔故事按真实块流跨页显示；最终 Office 续页位置尚待文件样本验收。' })
+      }
       return
     }
     const separatorPages = new Set<number>(), groupPages = new Set<number>(), prefix = new Map<number, number>(), rawNotes: DocumentLayout[] = []
@@ -153,12 +163,18 @@ export class DocumentEndnoteLayout {
     }
   }
 
-  private finishPaginatedSection(flow: DocumentSectionFlow, result: DocumentLayout, sectionId: string, references: readonly DocumentNoteLabel[]): void {
-    const rawNotes: DocumentLayout[] = [], segment: DocumentAuxiliaryFlowSegment = {}
+  private finishPaginatedSection(flow: DocumentSectionFlow, result: DocumentLayout, sectionId: string,
+    references: readonly DocumentNoteLabel[], columns: boolean): void {
+    const rawNotes: DocumentLayout[] = [], segment: DocumentAuxiliaryFlowSegment = { useSectionColumns: columns }
     let sourceNoteId = references[0]!.reference.note.id
-    const pagination = new DocumentNoteStoryPagination(rawNotes, (target, key) => this.decorations.append(target, result, 'endnote', key, sectionId, sourceNoteId))
+    const pagination = new DocumentNoteStoryPagination(rawNotes,
+      (target, key) => this.decorations.append(target, result, 'endnote', key, sectionId, sourceNoteId), columns)
     segment.beforePageOverflow = target => pagination.beforePageOverflow(target)
     segment.onPageStart = target => pagination.onPageStart(target)
+    if (columns) {
+      segment.beforeColumnOverflow = segment.beforePageOverflow
+      segment.onColumnStart = segment.onPageStart
+    }
     segment.previewNextFrame = (target, request) => pagination.previewNextFrame(target, request, (branch, key) =>
       this.decorations.append(branch, createDocumentFlowResult(branch), 'endnote', key, sectionId, sourceNoteId))
     segment.checkpoint = () => pagination.checkpoint(result)
@@ -182,8 +198,5 @@ export class DocumentEndnoteLayout {
       }
       for (const page of pagination.noticePages) this.noticePages.add(page)
     } finally { flow.endAuxiliarySegment() }
-    result.diagnostics ??= []
-    result.diagnostics.push({ code: 'DOCUMENT_NOTE_DECORATION_PAGINATED', noteKind: 'endnote',
-      message: '超页尾注分隔故事按真实块流跨页显示；最终 Office 续页位置尚待文件样本验收。' })
   }
 }

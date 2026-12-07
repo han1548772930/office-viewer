@@ -148,7 +148,19 @@ fn parse_document_impl(
         .unwrap_or(bytes);
     let mut native_embeds = if is_docx {
         crate::document_native_embeds::prepare(watermark_input, budget)
-            .map_err(ParseFailure::office_file)?
+            .map_err(|details| {
+                if details.starts_with("OFFICE_NATIVE_EMBED_LIMIT:")
+                    || details.starts_with("DOCX_CUSTOM_XML_RESOURCE_LIMIT:")
+                {
+                    ParseFailure::new(
+                        crate::model::ParseErrorCode::ParserFailure,
+                        "Embedded objects exceed the document parser resource limit",
+                        Some(details),
+                    )
+                } else {
+                    ParseFailure::office_file(details)
+                }
+            })?
     } else {
         crate::document_native_embeds::Restoration::default()
     };

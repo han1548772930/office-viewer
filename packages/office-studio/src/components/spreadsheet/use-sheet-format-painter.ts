@@ -126,17 +126,20 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
       if (!sheet) throw new Error('找不到目标工作表。')
       let result: SheetFormatPainterResult
       if (useWorker) {
+        performance.mark('painter:worker-start')
         const model = applyExcelWorkbookView(createBlankWorkbook(), toRaw(current), region)
         model.id = unitId()
         const target = model.sheets.find(item => item.id === targetId)!
         const outcome = await planSheetRangeInWorker(model, { operation: 'formatPainter', sheetId: targetId, ranges, source, mergeConfirmed: input.mergeConfirmed },
           { ...options, compute: rangeTask.compute, revision: 0, userId: user, region, assertCurrent,
             ...sheetFormatPainterTaskWork(source, ranges, target.mergedRanges) })
+        performance.mark('painter:worker-end')
         assertCurrent()
         if (!outcome.details.formatPainter) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '格式刷计算结果缺失')
         result = outcome.details.formatPainter.result
         assertSheetRangesEditable(sheet, outcome.details.formatPainter.permissionRanges, user)
         candidate = await toExcelWorkbookViewAsync(outcome.workbook, { check: assertCurrent })
+        performance.mark('painter:view-end')
         if (current.id === undefined) delete candidate.id
       } else {
         result = applySheetViewFormatPainterCommand(sheet, source, ranges, { mergeConfirmed: input.mergeConfirmed,
@@ -148,6 +151,7 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         }
       }
       const prepared = result.applied && result.changed ? await (context.prepareView?.(candidate, cloneModel(toRaw(current))) ?? candidate) : candidate
+      performance.mark('painter:prepare-end')
       assertCurrent()
       return { result, prepared }
     }
@@ -173,11 +177,14 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
     if (!result.applied) return false
     if (result.changed) {
       const expected = viewSignature(prepared)
+      performance.mark('painter:publish-start')
       context.applyView(prepared)
+      performance.mark('painter:apply-view-end')
       if (!host.sameTarget() || viewSignature(context.workbook()) !== expected) return true
       const published = context.workbook()
       context.changed(!context.prepareView && result.contentChanged, { current: () => host.sameTarget() && context.workbook() === published
         && viewSignature(context.workbook()) === expected })
+      performance.mark('painter:publish-end')
     }
     if (host.sameTarget() && targetId === context.sheetId()) context.selection(result.ranges)
     return true

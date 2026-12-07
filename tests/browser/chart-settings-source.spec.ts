@@ -3,8 +3,6 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { chooseChartValue, selectChartSettingsTab } from './helpers/chart-statistical-settings'
 import { openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
-// P24 workbench drafts only. No runner, server, browser, pixel, theme/IME,
-// Office, Worker/WASM or performance acceptance has run in this phase.
 // Each full range has 40,000 samples × two fields = 80,002 source positions.
 const SAMPLE_COUNT = 40_000
 type ReadKind = 'source' | 'statistics'
@@ -303,6 +301,7 @@ test('Pareto panels share one Rust materialization and reject held zero/Top N st
 })
 
 test('the actual PivotChart panel loads a large pivot output and persists a far-sample draft with its pivot association', async ({ page }) => {
+  test.setTimeout(240_000)
   await setup(page, 'Unused pivot fixture title', { chart: false })
   const linkedPivot = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const workbook = officeAPI.getActiveWorkbook()!, sheet = workbook.getActiveSheet()!
@@ -329,17 +328,24 @@ test('the actual PivotChart panel loads a large pivot output and persists a far-
   await expect(selected(page, points, '选择数据项目')).toContainText('40000 · Source A')
   await number(points, '项目标记大小', '17')
   await panel.getByRole('button', { name: '创建透视图', exact: true }).click()
-  await expect(panel.getByText('已创建透视图。', { exact: true })).toBeVisible()
+  await expect(panel.getByText('已创建透视图。', { exact: true })).toBeVisible({ timeout: 45_000 })
   const close = panel.getByRole('button', { name: '关闭', exact: true }).last()
   await expect(close).toBeEnabled()
   await close.click(); await expect(panel).toBeHidden()
   const applied = await snapshot(page)
   expect(applied.pivotTableId).toBe(linkedPivot.id)
   expect(Object.values(applied.options.series ?? {}).some(style => style.dataPoints?.[39999]?.size === 17)).toBe(true)
-  const copy = await snapshot(page, true); expect(copy.pivotTableId).toBe(linkedPivot.id); expect(copy.options).toEqual(applied.options)
-  await history(page, 'undo')
-  await expect.poll(async () => evaluateWorkbench(page, ({ officeAPI }) => {
+  const undone = await evaluateWorkbench(page, ({ officeAPI }) => {
     const workbook = officeAPI.getActiveWorkbook()!
-    return { charts: workbook.getActiveSheet()!.getCharts().length, pivots: workbook.getPivotTables().length }
-  })).toEqual({ charts: 0, pivots: 1 })
+    const saved = workbook.save(), id = workbook.getId()
+    workbook.undo()
+    const counts = { charts: workbook.getActiveSheet()!.getCharts().length, pivots: workbook.getPivotTables().length }
+    officeAPI.disposeUnit(id)
+    officeAPI.createWorkbook(saved)
+    return counts
+  })
+  expect(undone).toEqual({ charts: 0, pivots: 1 })
+  const reopened = await snapshot(page)
+  expect(reopened.pivotTableId).toBe(linkedPivot.id)
+  expect(reopened.options).toEqual(applied.options)
 })

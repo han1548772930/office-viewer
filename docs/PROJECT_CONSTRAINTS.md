@@ -15,11 +15,12 @@
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |
-| `D:\rust_test\web-apps` | `f79972a400c3a696490094961772d1f86fac1b82` | 工作台、菜单、控制器、状态和 SDK 调用；10.0 开发来源 |
-| `D:\rust_test\onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | C++ core、格式转换和 x2t/WASM 构建 |
-| `D:\rust_test\onlyoffice-web-comp` | `99dbe255893b82fba46b82b337c571eb7d41f668` | SDK 集成、Worker、字体资源、保存与实例管理；所带 SDK 为 9.4.0 build 129 |
-| `D:\rust_test\sdkjs` | `9d2138866d929be32f1d107e8b5bfae36156e097` | Sheets / Docs 模型、命令、布局与绘制；10.0 源码 |
+| `../web-apps` | `f79972a400c3a696490094961772d1f86fac1b82` | 工作台、菜单、控制器、状态和 SDK 调用；10.0 开发来源 |
+| `../onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | C++ core、格式转换和 x2t/WASM 构建 |
+| `../onlyoffice-web-comp` | `99dbe255893b82fba46b82b337c571eb7d41f668` | SDK 集成、Worker、字体资源、保存与实例管理；所带 SDK 为 9.4.0 build 129 |
+| `../sdkjs`（若已检出） | `9d2138866d929be32f1d107e8b5bfae36156e097` | Sheets / Docs 模型、命令、布局与绘制；10.0 源码 |
 
+- 路径相对 `office-viewer` 仓库根目录。当前工作区的三个固定参考仓库位于 `E:\rust_test`。
 - 参考仓库版本不同，私有 API、枚举、格式不能假定兼容；控制器调用不等于已经核实 SDK 算法。
 - 用户已授权直接采用有用代码。保留来源路径/提交、原始版权、许可证及要求的声明；在相关源码和 `third_party` 记录依赖、修改和适配。现有许可文件及法律声明保留。
 - C++ 算法可以直接转为 Rust。保持整数/浮点、编码/字节序、数值边界、错误与文件语义，移除全局状态和平台耦合，分别进入 parser/writer/compute/IO 模块。不要只包一层调用就记为 Rust 移植。

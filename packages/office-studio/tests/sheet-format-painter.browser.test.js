@@ -7,7 +7,6 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__sheet-format-painter-test__'
-// New large painter cases remain drafts until the unified browser/WASM stage.
 const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets format painter</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
@@ -45,7 +44,8 @@ for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells
 Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 let base = copy(initial), pointerId = 0
-const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], emitted = [], valueChanges = [], canceled = new Set()
+let emitted = 0, painted
+const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], valueChanges = [], canceled = new Set()
 const unitKey = createWorkspaceUnitKey()
 const direction = computed(() => studio.regionalSettings.locale.value === 'ar-SA' ? 'rtl' : 'ltr')
 studio.events.addEvent('CommandExecuted', event => executed.push(copy(event)))
@@ -72,9 +72,10 @@ function findComponent(vnode, name) {
 let conditionalReentry
 window.painterFixture = {
   snapshot: (id) => copy(id ? studio.getWorkbookModel(id) : current()),
+  cell: (key, sheetId) => copy(current().sheets.find(sheet => sheet.id === sheetId)?.cells[key] ?? null),
   revision: () => studio.getWorkbookRevision(current().id),
   state: () => copy(studio.sheetFormatPainter.state), source: () => studio.sheetFormatPainter.getSource(),
-  history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, emits: emitted.length } },
+  history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, emits: emitted } },
   commands: () => copy(executed), notifications: () => copy(notices), requests: () => copy(requests),
   valueChanges: () => copy(valueChanges),
   conditionalPreview: () => copy(findComponent(workbenchRef.value?.$?.subTree, 'SpreadsheetCanvas')?.props.conditionalFormatPreview ?? []),
@@ -98,8 +99,13 @@ window.painterFixture = {
   variant: value => { variant.value = value },
   selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
-  uiPaint: ranges => workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
-    ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol })) }),
+  uiPaint(ranges) {
+    painted = false
+    void workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
+      ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }))
+    }).then(() => { painted = true })
+  },
+  paintFinished: () => painted,
   setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
   mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
   mutateStandalone: () => { const model = copy(current()); model.sheets[0].cells['10:13'] = createCell(10, 13, 'new standalone revision'); replace(model) },
@@ -174,7 +180,7 @@ window.painterFixture = {
       cell.cachedDataType ??= null
       cell.hyperlink ??= null
     }
-    replace(applyExcelWorkbookView(model, toExcelWorkbookView(model))); studio.editor.history.clear(model.id); executed.length = 0; emitted.length = 0; requests.length = 0; valueChanges.length = 0
+    replace(applyExcelWorkbookView(model, toExcelWorkbookView(model))); studio.editor.history.clear(model.id); executed.length = 0; emitted = 0; requests.length = 0; valueChanges.length = 0
   },
   protect: (target, viewState = 'othersCanView') => {
     const model = copy(current())
@@ -217,7 +223,7 @@ createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme:
     key: standalone ? 'standalone-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
     modelValue: standalone ? view.value : undefined, studioWorkbookModel: standalone ? undefined : studio.editor.workbook.model,
     studio: standalone ? undefined : studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-    'onUpdate:modelValue': value => { emitted.push(copy(value)); if (standalone) { base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
+    'onUpdate:modelValue': value => { emitted++; if (standalone) { base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
     onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(), onNotify: value => notices.push(copy(value)),
   }),
 }) }).mount('#app')
@@ -232,7 +238,7 @@ beforeAll(async () => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false, ws: false }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
@@ -256,7 +262,7 @@ const snapshot = () => page.evaluate(() => window.painterFixture.snapshot())
 const state = () => page.evaluate(() => window.painterFixture.state())
 const history = () => page.evaluate(() => window.painterFixture.history())
 const revision = () => page.evaluate(() => window.painterFixture.revision())
-const cell = async (key, sheetId = 'painter-main') => (await snapshot()).sheets.find(sheet => sheet.id === sheetId)?.cells[key]
+const cell = (key, sheetId = 'painter-main') => page.evaluate(({ key, sheetId }) => window.painterFixture.cell(key, sheetId) ?? undefined, { key, sheetId })
 const contents = model => Object.fromEntries(model.sheets.map(sheet => [sheet.id, Object.fromEntries(Object.entries(sheet.cells).map(([key, { value, formula, dataType, cachedDataType, richText, metadata, hyperlink }]) => [key, { value, formula, dataType, cachedDataType, richText, metadata, hyperlink }]))]))
 async function select(address) {
   const input = page.getByRole('textbox', { name: '名称框', exact: true })
@@ -309,18 +315,34 @@ for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' 
   if (standalone) { await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible() }
   await page.evaluate(() => window.painterFixture.seed('large-range'))
   await select('A1'); const before = await snapshot(); await arm()
+  const debug = process.env.OFFICE_TEST_FORMAT_PAINTER_PROFILE ? await page.context().newCDPSession(page) : undefined
+  await debug?.send('Profiler.enable')
+  await debug?.send('Profiler.start')
   await page.evaluate(() => window.painterFixture.uiPaint([{ startRow: 5, endRow: 100_005, startCol: 1, endCol: 1 }]))
-  await expect.poll(async () => (await snapshot()).sheets[0].cells['100005:1']?.style.fill, { timeout: 120_000 }).toBe('#abcdef')
+  try { await page.waitForFunction(() => window.painterFixture.paintFinished(), undefined, { polling: 250, timeout: debug ? 40_000 : 120_000 }) }
+  finally {
+    if (debug) {
+      const { profile } = await debug.send('Profiler.stop')
+      const { writeFileSync } = await import('node:fs')
+      writeFileSync(process.env.OFFICE_TEST_FORMAT_PAINTER_PROFILE, JSON.stringify(profile))
+      console.log(await page.evaluate(() => performance.getEntriesByType('mark').filter(entry => entry.name.startsWith('painter:')).map(entry => [entry.name, entry.startTime])))
+    }
+  }
+  assert.deepEqual(await page.evaluate(() => window.painterFixture.notifications()), [])
+  assert.equal((await cell('100005:1'))?.style.fill, '#abcdef')
   if (standalone) assert.equal((await history()).emits, 1)
   else assert.equal((await history()).undo, 1)
   await expect(grid()).not.toHaveClass(/format-painter-active/)
-  const final = await snapshot()
   if (!standalone) {
-    await command('sheet.command.undo'); assert.deepEqual(contents(await snapshot()), contents(before))
-    await command('sheet.command.redo'); assert.deepEqual((await snapshot()).sheets[0].cells['100005:1'], final.sheets[0].cells['100005:1'])
-    assert.ok((await page.evaluate(() => window.painterFixture.commands())).some(event => event.id === 'sheet.command.apply-format-painter-async'))
-    await page.evaluate(model => window.painterFixture.reopen(model), final)
-    await expect.poll(async () => (await snapshot()).sheets[0].cells['100005:1'].style.fill).toBe('#abcdef')
+    const final = await page.evaluateHandle(() => window.painterFixture.snapshot())
+    try {
+      const lastCell = await cell('100005:1')
+      await command('sheet.command.undo'); assert.deepEqual(contents(await snapshot()), contents(before))
+      await command('sheet.command.redo'); assert.deepEqual(await cell('100005:1'), lastCell)
+      assert.ok((await page.evaluate(() => window.painterFixture.commands())).some(event => event.id === 'sheet.command.apply-format-painter-async'))
+      await final.evaluate(model => { window.painterFixture.reopen(model) })
+      await expect.poll(async () => (await cell('100005:1'))?.style.fill).toBe('#abcdef')
+    } finally { await final.dispose() }
   }
 }, 180_000)
 

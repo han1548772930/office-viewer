@@ -6,8 +6,6 @@ type JournalModule = typeof import('../../packages/office-studio/src/features/co
 const sourcePath = fileURLToPath(new URL('../../packages/office-studio/src/features/collaboration/sync-journal.ts', import.meta.url))
 const modulePath = '/@fs' + (sourcePath.startsWith('/') ? '' : '/') + sourcePath.replaceAll('\\', '/')
 
-// Deferred browser draft: uses a real IDB transaction, including a failed put
-// after the first participant's request has already been queued.
 test('joint journal commits together and aborts every record on a later put failure', async ({ page }) => {
   await page.goto('/')
   const result = await page.evaluate(async modulePath => {

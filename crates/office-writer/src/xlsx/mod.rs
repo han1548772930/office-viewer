@@ -2902,8 +2902,8 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     chart_sheets::prepare_drawing_order(&mut workbook);
     table::prepare_identities(&mut workbook.tables, &[])?;
     formula_calendar::future::prepare(&mut workbook)?;
-    let mut formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     calculated_columns::prepare(&mut workbook, &mut warnings)?;
+    let mut formula_calendar_source = formula_calendar::prepare(&mut workbook, &mut warnings)?;
     let native_cell_metadata = cell_metadata::prepare(&mut workbook, package)?;
     let cell_image_bodies = images::prepare_cells(&mut workbook)?;
     shapes::validate(&workbook)?;

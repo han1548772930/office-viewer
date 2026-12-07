@@ -5,11 +5,14 @@
 
 use std::collections::BTreeMap;
 
-use super::{MAX_FORMULA, bracket_end, callable_head, identifier, identifier_end, quoted_end};
+use super::{
+    MAX_FORMULA, bracket_end, callable_head, identifier, identifier_end, native_local_name,
+    quoted_end,
+};
 use crate::{ExportError, xlsx::WorkbookInput};
 
 const MAX_BINDING_DEPTH: usize = 64;
-type Bindings = BTreeMap<String, Option<String>>;
+type Bindings = BTreeMap<String, String>;
 
 fn prefix(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -109,7 +112,7 @@ fn project(
             .then(|| bindings.get(&binder_id(head.name)))
             .flatten();
         let callable = !explicit && local.is_none() && tail.starts_with('(');
-        if let Some(Some(replacement)) = local {
+        if let Some(replacement) = local {
             out.push_str(replacement);
         } else {
             if callable
@@ -140,19 +143,13 @@ fn project(
                 index + 1 < args.len() && (intrinsic_name == "LAMBDA" || index % 2 == 0);
             let trimmed = arg.trim();
             if declaration && identifier_end(trimmed, 0) == Some(trimmed.len()) {
+                let lead = arg.len() - arg.trim_start().len();
+                let parameter = native_local_name(trimmed);
+                out.push_str(&arg[..lead]);
+                out.push_str(&parameter);
+                out.push_str(&arg[lead + trimmed.len()..]);
                 if intrinsic_name == "LAMBDA" {
-                    let lead = arg.len() - arg.trim_start().len();
-                    let parameter = if trimmed.to_ascii_lowercase().starts_with("_xlpm.") {
-                        trimmed.to_owned()
-                    } else {
-                        format!("_xlpm.{trimmed}")
-                    };
-                    out.push_str(&arg[..lead]);
-                    out.push_str(&parameter);
-                    out.push_str(&arg[lead + trimmed.len()..]);
-                    child.insert(binder_id(trimmed), Some(parameter));
-                } else {
-                    out.push_str(arg);
+                    child.insert(binder_id(trimmed), parameter);
                 }
             } else {
                 project(arg, &child, depth + 1, out)?;
@@ -160,7 +157,7 @@ fn project(
             if intrinsic_name == "LET" && index % 2 == 1 && index + 1 < args.len() {
                 let name = args[index - 1].trim();
                 if identifier_end(name, 0) == Some(name.len()) {
-                    child.insert(binder_id(name), None);
+                    child.insert(binder_id(name), native_local_name(name));
                 }
             }
         }
@@ -238,7 +235,7 @@ mod tests {
             .expect("add prefixes");
         assert_eq!(
             native,
-            "=_xlfn.LET(SEQUENCE,_xlfn.LAMBDA(_xlpm.value,_xlpm.value+1),SEQUENCE(1)+_xlfn.MAP(A1:A2,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)))"
+            "=_xlfn.LET(_xlpm.SEQUENCE,_xlfn.LAMBDA(_xlpm.value,_xlpm.value+1),_xlpm.SEQUENCE(1)+_xlfn.MAP(A1:A2,_xlfn.LAMBDA(_xlpm.x,_xlpm.x+1)))"
         );
         assert!(
             native_formula(&native)

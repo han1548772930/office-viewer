@@ -69,6 +69,12 @@ pub(super) struct TextFieldPlan {
     pub has_fields: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ParagraphScope {
+    Text,
+    NoteMarkers,
+}
+
 fn offset(value: &Value, name: &str) -> Result<usize, ExportError> {
     get(value, name)
         .as_u64()
@@ -81,6 +87,7 @@ fn collect<'a>(
     blocks: &'a [Value],
     output: &mut Vec<Paragraph<'a>>,
     absolute: &mut usize,
+    scope: ParagraphScope,
 ) -> Result<(), ExportError> {
     for block in blocks {
         let metadata = get(block, "metadata");
@@ -89,14 +96,19 @@ fn collect<'a>(
                 "正文包含未映射的原生字段；来源已保留，需补齐范围映射后才能导出 DOCX。",
             ));
         }
-        if get(block, "type").as_str() == Some("table") {
+        let kind = get(block, "type").as_str();
+        let note_break = matches!(scope, ParagraphScope::NoteMarkers)
+            && matches!(kind, Some("pageBreak" | "columnBreak"));
+        if kind == Some("table") {
             for group in super::table_writer::content_groups(get(metadata, "table"))? {
-                collect(group.blocks, output, absolute)?;
+                collect(group.blocks, output, absolute, scope)?;
             }
-        } else if !matches!(
-            get(block, "type").as_str(),
-            Some("image" | "divider" | "pageBreak" | "columnBreak" | "sectionBreak")
-        ) {
+        } else if note_break
+            || !matches!(
+                kind,
+                Some("image" | "divider" | "pageBreak" | "columnBreak" | "sectionBreak")
+            )
+        {
             let id = get(block, "id")
                 .as_str()
                 .map(str::to_owned)
@@ -131,11 +143,19 @@ fn collect<'a>(
     Ok(())
 }
 
-pub(super) fn story_paragraphs(blocks: &[Value]) -> Result<Vec<Paragraph<'_>>, ExportError> {
+fn paragraphs(blocks: &[Value], scope: ParagraphScope) -> Result<Vec<Paragraph<'_>>, ExportError> {
     let mut output = Vec::new();
     let mut absolute = 0;
-    collect(blocks, &mut output, &mut absolute)?;
+    collect(blocks, &mut output, &mut absolute, scope)?;
     Ok(output)
+}
+
+pub(super) fn story_paragraphs(blocks: &[Value]) -> Result<Vec<Paragraph<'_>>, ExportError> {
+    paragraphs(blocks, ParagraphScope::Text)
+}
+
+pub(super) fn note_marker_paragraphs(blocks: &[Value]) -> Result<Vec<Paragraph<'_>>, ExportError> {
+    paragraphs(blocks, ParagraphScope::NoteMarkers)
 }
 
 fn boolean(value: &Value, name: &str) -> Result<bool, ExportError> {
@@ -230,7 +250,7 @@ impl TextFieldPlan {
         }
         let mut paragraphs = Vec::new();
         let mut absolute = 0;
-        collect(blocks, &mut paragraphs, &mut absolute)?;
+        collect(blocks, &mut paragraphs, &mut absolute, ParagraphScope::Text)?;
         let mut by_id = HashMap::new();
         for (index, paragraph) in paragraphs.iter().enumerate() {
             if by_id.insert(paragraph.id.clone(), index).is_some() {

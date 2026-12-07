@@ -103,7 +103,9 @@ pub(super) fn prepare(
             if let Some(source) = unresolved.filter(|_| unresolved_valid) {
                 cell_metadata::preserve_unresolved(&cell, source, &part)?;
             }
-            let native = metadata.get("nativeFormula").or_else(|| unresolved.filter(|_| unresolved_valid));
+            let native = metadata
+                .get("nativeFormula")
+                .or_else(|| unresolved.filter(|_| unresolved_valid));
             let generated = metadata.get("tableCalculatedColumn");
             let Some(formula) = cell
                 .formula
@@ -185,9 +187,14 @@ pub(super) fn prepare(
                 continue;
             }
             let attrs = if unresolved_valid {
-                let mut attrs = native.and_then(|source| source.get("attributes"))
-                    .cloned().unwrap_or_else(|| json!({}));
-                if let Some(attrs) = attrs.as_object_mut() { attrs.remove("t"); attrs.remove("ref"); }
+                let mut attrs = native
+                    .and_then(|source| source.get("attributes"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                if let Some(attrs) = attrs.as_object_mut() {
+                    attrs.remove("t");
+                    attrs.remove("ref");
+                }
                 attributes(Some(&attrs))?
             } else if native_valid {
                 attributes(native.and_then(|source| source.get("attributes")))?
@@ -230,26 +237,35 @@ pub(super) fn prepare(
     Ok(has_dynamic)
 }
 
-pub(super) fn xml_attributes(cell: &CellInput, reference: &str) -> String {
-    let Some(marker) = cell
+pub(super) fn array_marker(cell: &CellInput) -> Option<&Value> {
+    let marker = cell
         .metadata
         .as_ref()
-        .and_then(|metadata| metadata.get("nativeFormula"))
-    else {
-        return String::new();
-    };
-    if marker.get("type").and_then(Value::as_str) != Some("array")
-        || marker.get("formula").and_then(Value::as_str) != cell.formula.as_deref()
-    {
-        return String::new();
-    }
-    // `prepare` validated the marker, including the current anchor coordinates.
+        .and_then(|metadata| metadata.get("nativeFormula"))?;
+    (marker.get("type").and_then(Value::as_str) == Some("array")
+        && cell.formula.as_ref().is_some()
+        && marker.get("formula").and_then(Value::as_str) == cell.formula.as_deref())
+    .then_some(marker)
+}
+
+pub(super) fn array_end(
+    marker: &Value,
+    cell: &CellInput,
+) -> Result<Option<(u32, u32)>, ExportError> {
     let size = marker
         .get("dynamic")
         .and_then(|properties| properties.get("footprint"))
         .or_else(|| marker.get("fixed"))
         .or_else(|| marker.get("retained"));
-    let reference = match footprint_end(size, cell) {
+    footprint_end(size, cell)
+}
+
+pub(super) fn xml_attributes(cell: &CellInput, reference: &str) -> String {
+    let Some(marker) = array_marker(cell) else {
+        return String::new();
+    };
+    // `prepare` validated the marker, including the current anchor coordinates.
+    let reference = match array_end(marker, cell) {
         Ok(Some((row, col))) if cell.row != Some(row) || cell.col != Some(col) => {
             format!("{reference}:{}", cell_ref(row, col))
         }

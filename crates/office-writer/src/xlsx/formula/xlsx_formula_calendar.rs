@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "xlsx_formula_calendar_functions.rs"]
 mod functions;
+#[path = "xlsx_formula_calendar_arrays.rs"]
+mod arrays;
 #[path = "xlsx_formula_builtin_names.rs"]
 mod builtin_names;
 #[path = "xlsx_future_formulas.rs"]
@@ -261,7 +263,7 @@ impl Projection<'_> {
                 let binder = intrinsic && ((normalized == "LET" && index % 2 == 0 && index + 1 < arguments.len())
                     || (normalized == "LAMBDA" && index + 1 < arguments.len()));
                 if binder {
-                    let spelling = if normalized == "LAMBDA" { lambda_parameter(argument) } else { argument.trim().to_owned() };
+                    let spelling = native_local_name(argument);
                     mapped_arguments.push(spelling.clone());
                     // LET's value uses the previous scope; its new name becomes
                     // visible to subsequent bindings and the final expression.
@@ -373,7 +375,7 @@ impl Projection<'_> {
 fn local_identifier(value: &str) -> String {
     let lower = value.to_lowercase(); lower.strip_prefix("_xlpm.").unwrap_or(&lower).to_owned()
 }
-fn lambda_parameter(value: &str) -> String {
+fn native_local_name(value: &str) -> String {
     let value = value.trim();
     let name = value.get(..6).filter(|prefix| prefix.eq_ignore_ascii_case("_xlpm.")).map_or(value, |_| &value[6..]);
     format!("_xlpm.{name}")
@@ -459,7 +461,7 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
     }
     let mut projection = Projection { workbook, frames, names: author_names, global_names: BTreeMap::new(), tables: BTreeMap::new(),
         alias_sheet: Mirror { id: format!("office-calendar:{alias_name}"), name: alias_name },
-        aliases: BTreeMap::new(), alias_cells: serde_json::Map::new(), variable_prefix: prefix, calls: 0, bytes: 0, cells: 0 };
+        aliases: BTreeMap::new(), alias_cells: serde_json::Map::new(), variable_prefix: format!("_xlpm.{prefix}"), calls: 0, bytes: 0, cells: 0 };
     let mut imported_tables = Vec::new();
     let calendars = projection.frames.keys().copied().collect::<Vec<_>>();
     let mut table_names = workbook.tables.iter().map(|table| table.name.to_lowercase()).chain(projection.names.iter().map(|name| name.name.to_lowercase())).collect::<BTreeSet<_>>();
@@ -486,9 +488,13 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
     }
     // INDIRECT lookup ranges are built only when an emitted expression uses them.
     let mut helpers = Vec::new(); let mut helper_sources = Vec::new(); let original_names = projection.names.clone();
+    let arrays = workbook.sheets.iter().map(arrays::CalendarArrays::collect).collect::<Result<Vec<_>, _>>()?;
+    let no_arrays = arrays::CalendarArrays::default();
     for frame in &calendars {
         for (owner, original) in workbook.sheets.iter().enumerate() {
             let mirror = projection.mirror(*frame, owner).clone();
+            let owned_arrays = arrays[owner].get(frame).unwrap_or(&no_arrays);
+            let cached_children = owned_arrays.cached_children(original)?;
             let mut cells = serde_json::Map::new();
             for (key, cell) in &original.cells {
                 let parsed = cell_from_entry(key, cell).ok_or_else(|| ExportError::invalid("FORMULA_CALENDAR_PROJECTION_INVALID: invalid sparse cell"))?;
@@ -499,6 +505,20 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
                 let address = format!("{}{}", column_name(col), row + 1);
                 let author_reference = format!("{}{address}", quote_sheet(&original.name));
                 let context = formula_source(cell); let retained = date_source(cell, workbook.date1904); let date = uses_calendar(cell, workbook.date1904);
+                let cached = parsed.value.as_ref().and_then(number).map(|value| {
+                    let source = retained.and_then(|retained| number(&retained["value"]).zip(retained["date1904"].as_bool()));
+                    if date { source.map_or_else(|| calendar_serial(value, workbook.date1904, *frame), |(value, before)| calendar_serial(value, before, *frame)) } else { value }
+                });
+                if cached_children.contains(&(row, col)) {
+                    if parsed.formula.is_some() {
+                        return Err(ExportError::invalid("ARRAY_FORMULA_INVALID: calendar array child contains a separate formula"));
+                    }
+                    projection.charge(256)?;
+                    let value = cached.map_or_else(|| parsed.value.unwrap_or(Value::Null), |value| json!(value));
+                    cells.insert(format!("{row}:{col}"), json!({ "row": row, "col": col, "value": value,
+                        "dataType": parsed.cached_data_type.or(parsed.data_type) }));
+                    continue;
+                }
                 let expression = if let Some(context) = context {
                     let calendar = context["date1904"].as_bool().unwrap();
                     if calendar == *frame {
@@ -518,14 +538,10 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
                     } else { converted }
                 } else { author_reference };
                 projection.charge(expression.len() + 256)?;
-                let cached = parsed.value.as_ref().and_then(number).map(|value| {
-                    let source = retained.and_then(|retained| number(&retained["value"]).zip(retained["date1904"].as_bool()));
-                    if date { source.map_or_else(|| calendar_serial(value, workbook.date1904, *frame), |(value, before)| calendar_serial(value, before, *frame)) } else { value }
-                });
-                let value = cached.map_or_else(|| parsed.value.unwrap_or(Value::Null), |value| json!(value));
-                let native_array = parsed.metadata.as_ref().and_then(|metadata| metadata.get("nativeFormula"))
-                    .filter(|marker| marker.get("type").and_then(Value::as_str) == Some("array") && marker.get("formula").and_then(Value::as_str) == parsed.formula.as_deref())
+                let native_array = super::calculated_columns::array_marker(&parsed)
+                    .filter(|_| owned_arrays.owns_anchor(row, col))
                     .cloned().map(|mut marker| { marker["formula"] = json!(format!("={expression}")); json!({ "nativeFormula": marker }) });
+                let value = cached.map_or_else(|| parsed.value.unwrap_or(Value::Null), |value| json!(value));
                 cells.insert(format!("{row}:{col}"), json!({ "row": row, "col": col, "formula": format!("={expression}"), "value": value,
                     "dataType": "formula", "cachedDataType": parsed.cached_data_type.or(parsed.data_type), "metadata": native_array }));
             }
@@ -561,6 +577,7 @@ fn build(workbook: &mut WorkbookInput, warnings: &mut Vec<ExportWarning>) -> Res
             let Some(context) = cell.formula_source.as_ref() else { continue; };
             let calendar = context["date1904"].as_bool().unwrap(); let mirror = projection.mirror(calendar, owner);
             let reference = format!("{}{}{}", quote_sheet(&mirror.name), column_name(cell.col), cell.row + 1);
+            let reference = arrays[owner].get(&calendar).unwrap_or(&no_arrays).result_reference(cell.row, cell.col, reference);
             let formula = if context["dateResult"].as_bool() == Some(true) { functions::convert(&reference, calendar, workbook.date1904, &format!("{}author_", projection.variable_prefix)) } else { reference };
             cell.projected_formula = Some(format!("={formula}")); cell.calculation_sheet = Some(mirror.name.clone());
             let calculation = helper_indices.get(mirror.id.as_str()).and_then(|index| helpers[*index].cells.get(&format!("{}:{}", cell.row, cell.col)))
@@ -666,13 +683,13 @@ mod tests {
     #[test]
     fn let_value_reads_the_outer_lambda_before_the_new_local_shadows_it() {
         let formula = projected("=LAMBDA(Temp,LET(Temp,TEMP+1,Temp))(2)", json!({}));
-        assert_eq!(formula, "=_xlfn.LAMBDA(_xlpm.Temp,_xlfn.LET(Temp,_xlpm.Temp+1,Temp))(2)");
+        assert_eq!(formula, "=_xlfn.LAMBDA(_xlpm.Temp,_xlfn.LET(_xlpm.Temp,_xlpm.Temp+1,_xlpm.Temp))(2)");
     }
 
     #[test]
     fn lexical_callbacks_keep_their_names_without_builtin_date_projection() {
         let formula = projected("=LET(DAY,LAMBDA(value,value+1),DAY(60))", json!({}));
-        assert_eq!(formula, "=_xlfn.LET(DAY,_xlfn.LAMBDA(_xlpm.value,_xlpm.value+1),DAY(60))");
+        assert_eq!(formula, "=_xlfn.LET(_xlpm.DAY,_xlfn.LAMBDA(_xlpm.value,_xlpm.value+1),_xlpm.DAY(60))");
     }
 
     #[test]
