@@ -85,7 +85,7 @@ function assertStory(value, result, flow, output) {
     assert.ok(output.reservations.has(content.page)); assert.equal(page.isParityBlank, false)
     for (const line of content.lines) {
       assert.ok(line.y >= page.content.y - 1e-6 && line.y + line.height <= page.content.y + page.content.height + 1e-6)
-      if (line.clip) assert.ok(line.y >= line.clip.y - 1e-6 && line.y + line.height <= line.clip.y + line.clip.height + 1e-6)
+      if (line.clip) assert.ok(line.y >= line.clip.y - 1e-6 && line.y + line.height <= line.clip.y + line.clip.height + 1e-6, JSON.stringify({ page: content.page, kind: content.kind, host: content.host, contentY: content.y, column: line.column, target: line.target, y: line.y, height: line.height, clip: line.clip }))
     }
   }
 }
@@ -185,10 +185,16 @@ test('returning to wide pages after the transition retains real story reservatio
 })
 
 test('beneath-text positioning and multicolumn note bodies reuse the same committed story publication after a late switch', () => {
-  const value = fixture({ note: 'B'.repeat(220), columnCount: 2, position: 'beneathText' }), before = structuredClone(value)
+  const value = fixture({ note: 'B'.repeat(220), continuation: 'C'.repeat(18), columnCount: 2, position: 'beneathText' }), before = structuredClone(value)
   const { flow, result, output } = run(value)
   assertStory(value, result, flow, output)
-  assert.ok(notes(result).some(content => content.lines.some(line => line.column === 1)))
-  for (const content of result.noteDecorations.filter(content => content.page > 0)) assert.equal(content.width, flow.pages[content.page].content.width)
+  assert.ok(notes(result).some(content => content.page === 0))
+  assert.ok(notes(result).some(content => content.lines.some(line => line.column === 1)),
+    JSON.stringify(notes(result).map(content => ({ page: content.page, columns: content.columns?.map(column => column.index), lines: content.lines.map(line => [line.column, line.start, line.end]) }))))
+  for (const content of result.noteDecorations.filter(content => content.page > 0)) {
+    const page = flow.pages[content.page], gap = Math.min(48, page.content.width / 4), width = (page.content.width - gap) / 2
+    assert.equal(content.width, width)
+    assert.ok(content.x === page.content.x || content.x === page.content.x + width + gap)
+  }
   assert.deepEqual(value, before)
 })

@@ -6,7 +6,7 @@ import { createDocumentContentControl } from '../src/features/document/services/
 import { validateDocumentForms } from '../src/features/document/services/document-form-validation.ts'
 import { documentFormCombLayoutContext, documentGlyphSourceRangeRect } from '../src/features/document/layout/document-form-comb-layout.ts'
 import { wrapRuns, positionLine } from '../src/features/document/layout/document-text-layout.ts'
-import { documentVisualCaretForPoint, documentVisualHit } from '../src/features/document/layout/document-visual-caret.ts'
+import { documentVisualCaretForPoint, documentVisualCaretStops, documentVisualHit } from '../src/features/document/layout/document-visual-caret.ts'
 import { documentContentControlGeometry } from '../src/features/document/layout/content-control-geometry.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { DocumentTextScenePainter } from '../src/features/document/rendering/document-text-scene.ts'
@@ -46,6 +46,11 @@ test('internal caret stops retain UTF-16 boundaries and distinguish content end 
   assert.equal(documentVisualCaretForPoint(line, { offset: 4 }).x, 48)
   assert.equal(documentVisualCaretForPoint(line, { offset: 4, bidiAffinity: 'trailing' }).x, 88)
   assert.equal(documentVisualHit(line, 28).offset, 3)
+  const edge = documentVisualHit(line, 88)
+  assert.deepEqual(edge, { x: 88, offset: 4, affinity: 'trailing' })
+  assert.equal(documentVisualCaretForPoint(line, { offset: edge.offset, bidiAffinity: edge.affinity }).x, 88)
+  const stops = documentVisualCaretStops(line)
+  assert.equal(new Set(stops.map(stop => `${stop.offset}:${stop.x}`)).size, stops.length)
 })
 test('minimum cell width accommodates wide glyphs while exact width stays fixed', () => {
   const model = fixture('W1', [0, 2])
@@ -105,4 +110,24 @@ test('a comb containing one space keeps its cell widths during paragraph justifi
   const line = positionLine(raw, { blockId: 'p' }, 0, 0, 200, 24, 0, 'justify', true)
   assert.equal(line.glyphs.find(glyph => glyph.comb).width, 80)
   assert.equal(line.glyphs.at(-1).width, 104)
+})
+
+test('caret deduplication keeps ordinary edges and both visual positions at a bidi boundary', () => {
+  const line = { x: 0, start: 0, end: 4, glyphs: [
+    { x: 0, width: 8, offset: 0, end: 1, direction: 'ltr' },
+    { x: 8, width: 8, offset: 2, end: 3, direction: 'rtl' },
+    { x: 16, width: 8, offset: 1, end: 2, direction: 'rtl' },
+    { x: 24, width: 8, offset: 3, end: 4, direction: 'ltr' },
+  ] }
+  for (const offset of [1, 3]) {
+    assert.equal(documentVisualCaretForPoint(line, { offset, bidiAffinity: 'leading' }).x, 24)
+    assert.equal(documentVisualCaretForPoint(line, { offset, bidiAffinity: 'trailing' }).x, 8)
+  }
+  const stops = documentVisualCaretStops(line)
+  assert.equal(stops.filter(stop => stop.x === 16 && stop.offset === 2).length, 1)
+  assert.equal(new Set(stops.map(stop => `${stop.offset}:${stop.x}`)).size, stops.length)
+  const ordinary = { x: 0, start: 0, end: 2, glyphs: [line.glyphs[0], { x: 8, width: 8, offset: 1, end: 2, direction: 'ltr' }] }
+  assert.deepEqual(documentVisualCaretStops(ordinary), [
+    { x: 0, offset: 0, affinity: 'leading' }, { x: 8, offset: 1, affinity: 'leading' }, { x: 16, offset: 2, affinity: 'trailing' },
+  ])
 })

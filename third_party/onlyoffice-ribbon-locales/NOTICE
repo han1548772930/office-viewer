@@ -1,0 +1,9 @@
+ONLYOFFICE Ribbon locale adaptation
+Copyright Ascensio System SIA, 2009-2026. AGPLv3 and additional terms in LICENSE.
+Source: ONLYOFFICE/web-apps f79972a400c3a696490094961772d1f86fac1b82,
+apps/spreadsheeteditor/main/locale and apps/documenteditor/main/locale.
+Modified 2026-12-07: selected existing toolbar labels mapped to project command IDs;
+independent Persian/Vietnamese, missing labels and workbook window labels added.
+Exact upstream key mapping and absent source keys are in source-map.json.
+No runtime dependency or upstream GUI code added. Uses the existing Vue i18n catalog.
+Appropriate Legal Notices apply; no rights to ONLYOFFICE trademarks are granted.

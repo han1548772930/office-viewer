@@ -131,12 +131,17 @@ test('independent columns cross a bounded-to-story boundary with the same real p
   }
 })
 
-test('multicolumn footnotes keep full-width story decorations when activation is rolled back', () => {
-  const value = fixture('footnote', 'B'.repeat(500), { columnCount: 2 }), known = run(value, 'footnote', true), unknown = run(value, 'footnote', false)
+test('multicolumn footnotes keep column-sized story decorations when activation is rolled back', () => {
+  const value = fixture('footnote', 'B'.repeat(500), { columnCount: 2, continuation: 'C'.repeat(18) }), known = run(value, 'footnote', true), unknown = run(value, 'footnote', false)
   assert.deepEqual(geometry(unknown), geometry(known)); assertComplete(unknown, value.footnotes.note.content.blocks[0])
   assert.ok(content(unknown).some(item => item.lines.some(line => line.column === 1)))
-  for (const decoration of unknown.result.noteDecorations.filter(item => item.page >= 2))
-    assert.equal(decoration.width, unknown.flow.pages[decoration.page].content.width)
+  // sdkjs 9d213886 word/Editor/Footnotes.js ContinueElementsFromPreviousColumn
+  // lays out each separator inside that note column's X/XLimit frame.
+  for (const decoration of unknown.result.noteDecorations.filter(item => item.page >= 2)) {
+    const page = unknown.flow.pages[decoration.page], gap = Math.min(48, page.content.width / 4), width = (page.content.width - gap) / 2
+    assert.equal(decoration.width, width)
+    assert.ok(decoration.x === page.content.x || decoration.x === page.content.x + width + gap)
+  }
 })
 
 test('a retained prepared mode is restored with frame geometry after a flow checkpoint', () => {

@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
 // DOC-11 integration drafts. Execution is deferred until the unified validation phase.
-let server, api, editor, controls, code, search
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-command-integration', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  editor = await server.ssrLoadModule('/packages/office-studio/src/api/document-editor-commands.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  code = await server.ssrLoadModule('/packages/office-studio/src/features/document/code-blocks/code-blocks.ts')
-  search = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-search.ts')
-})
-afterAll(async () => { await server?.close() })
+import { FDocument } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+const api = { FDocument, OfficeStudio, createBlankDocument }
+import * as editor from '../src/api/document-editor-commands.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as code from '../src/features/document/code-blocks/code-blocks.ts'
+import * as search from '../src/features/document/services/document-search.ts'
 
 const copy = value => structuredClone(value)
 const selection = (start, end = start, blockId = 'p') => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })

@@ -66,7 +66,7 @@ test('fixed children resolve through their anchor before that anchor is visited 
   assert.equal(sheet.cells['1:1'].metadata.formulaSpill, undefined)
   assert.equal(sheet.cells['1:2'].formula, null)
   assert.equal(sheet.cells['2:2'].metadata.formulaSpillOwner.row, 1)
-  assert.throws(() => assertFormulaSpillContentEdit(workbook.sheets[0], [{ startRow: 2, endRow: 2, startCol: 2, endCol: 2 }]), /固定数组/)
+  assert.throws(() => assertFormulaSpillContentEdit(workbook.sheets[0], [{ startRow: 2, endRow: 2, startCol: 2, endCol: 2 }]), /固定数组|无法修改数组公式的一部分/)
   assert.doesNotThrow(() => assertFormulaSpillContentEdit(sheet, [{ ...fixedRange, endRow: 1 }, { ...fixedRange, startRow: 2 }]))
 })
 
@@ -74,7 +74,7 @@ test('shared input transaction replaces a fixed array as one candidate and never
   const workbook = fixedWorkbook(), before = structuredClone(workbook), sheet = workbook.sheets[0]
   const transaction = arrayRange => planSheetCellInputTransaction(workbook,
     { unitId: workbook.id, sheetId: sheet.id, row: 1, column: 1, input: '=SEQUENCE(2,2)', arrayRange }, defaults)
-  assert.throws(() => transaction({ ...fixedRange, endRow: 1 }), /固定数组/)
+  assert.throws(() => transaction({ ...fixedRange, endRow: 1 }), /固定数组|无法修改数组公式的一部分/)
   const plan = transaction(fixedRange)
   assert.equal(plan.result.accepted, true)
   assert.deepEqual(workbook, before)

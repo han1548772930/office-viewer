@@ -79,6 +79,12 @@ test('publication failure after the second model write restores models, revision
   assert.deepEqual(['source', 'target'].map(id => studio.getWorkbookRevision(id)), revision)
   assert.deepEqual(['source', 'target'].map(id => studio.getSelectionState(id, studio.getWorkbookModel(id).activeSheetId)), selections)
   assert.equal(studio.editor.history.isDirty('source'), false); assert.equal(studio.editor.history.isDirty('target'), false)
+  for (const [index, documentId] of ['source', 'target'].entries()) {
+    assert.equal(studio.computeClient.isCurrent({ documentId, modelRevision: revision[index] }), true)
+    assert.equal(studio.chartStatisticsService.isCurrent({ documentId, modelRevision: revision[index] }), true)
+    assert.equal(studio.computeClient.isCurrent({ documentId, modelRevision: revision[index] + 1 }), false)
+    assert.throws(() => studio.computeClient.setDocumentRevision(documentId, revision[index] - 1))
+  }
   reject = false
   assert.equal(studio.commitWorkbookCandidates('move', inputs), true)
   studio.editor.history.undo('source')

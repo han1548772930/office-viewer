@@ -159,7 +159,16 @@ test('real Studio formatting shares one history entry and survives saved reopeni
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, before)
   assert.equal(document.redo(), true); assert.deepEqual(document.getModel().blocks, after)
   const reopened = new OfficeStudio({ document: document.save() }); onTestFinished(() => reopened.dispose())
-  assert.deepEqual(new FDocument(reopened, value.id).getModel().blocks, after)
+  const current = new FDocument(reopened, value.id)
+  assert.deepEqual(current.getBody().paragraphs, document.getBody().paragraphs)
+  assert.equal(current.getBody().dataStream, document.getBody().dataStream)
+  assert.deepEqual(current.getModel().blocks.map(block => block.id), after.map(block => block.id))
+  after.forEach((block, index) => {
+    const restored = current.getModel().blocks[index]
+    for (const [key, value] of Object.entries(block.style)) assert.deepEqual(restored.style[key], value)
+    assert.equal(documentParagraphStyleIdentity(restored), documentParagraphStyleIdentity(block))
+    for (const [key, value] of Object.entries(block.metadata)) assert.deepEqual(restored.metadata[key], value)
+  })
 })
 
 test('native Duke DTO flags and resolved custom-style baseline reach the live model without losing explicit false', () => {

@@ -1,20 +1,13 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
 // DOC-11 implementation drafts. These assertions have not been run or accepted.
-let server, models, modelUtils, controls, presentation, properties, commandState
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-presentation', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  models = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  presentation = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-control-presentation.ts')
-  properties = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-control-properties.ts')
-  commandState = await server.ssrLoadModule('/packages/office-studio/src/features/document/commands/content-control-command-state.ts')
-})
-afterAll(async () => { await server?.close() })
+import * as models from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as presentation from '../src/features/document/services/content-control-presentation.ts'
+import * as properties from '../src/features/document/services/content-control-properties.ts'
+import * as commandState from '../src/features/document/commands/content-control-command-state.ts'
 
 function fixture(text = 'NAME') {
   const model = models.createBlankDocument()

@@ -1,5 +1,6 @@
-import type { DocumentModel, DocumentPageField, DocumentSectionHeaderFooter } from '../../../domain/model'
+import type { DocumentBlock, DocumentModel, DocumentPageField, DocumentSectionHeaderFooter } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
+import { documentStructuredChildContainers } from '../model/document-structural-blocks'
 import { documentDefaultStyle } from '../model/document-default-style'
 import { resolveDocumentPageFieldResult } from '../model/document-page-field-result'
 import { DOCUMENT_STORY_KEYS, documentStoryDefaultStyle, documentStoryFieldCache, documentStoryTextEdit, editDocumentStoryLocks, editDocumentStoryParagraphs, isDocumentTextBoundary, validateDocumentStoryContent, validateDocumentStoryLocks } from '../model/document-story'
@@ -37,8 +38,21 @@ export interface SectionHeaderFooterPatch extends Partial<DocumentSectionHeaderF
   blockFormats?: Partial<Record<DocumentPageField['story'], DocumentStoryBlockFormat>>
 }
 
+// ONLYOFFICE sdkjs 9d213886, word/Editor/StructuredDocumentTags/BlockLevel.js:
+// GetAllSectPrParagraphs delegates to the owned content. Structural body
+// wrappers likewise retain section markers in their author order. Table
+// cells and auxiliary stories have separate flows and cannot create body sections.
+function* sectionBodyBlocks(blocks: readonly DocumentBlock[]): Generator<DocumentBlock> {
+  for (const block of blocks) {
+    yield block
+    for (const children of documentStructuredChildContainers(block)) yield* sectionBodyBlocks(children)
+  }
+}
+
 export function documentSectionIds(model: DocumentModel): string[] {
-  return [DEFAULT_DOCUMENT_SECTION_ID, ...model.blocks.filter(block => block.type === 'sectionBreak').map(block => block.id)]
+  const ids = [DEFAULT_DOCUMENT_SECTION_ID]
+  for (const block of sectionBodyBlocks(model.blocks)) if (block.type === 'sectionBreak') ids.push(block.id)
+  return ids
 }
 
 export function applySectionHeaderFooter(
@@ -261,7 +275,7 @@ export function resolveSectionHeaderFooter(model: DocumentModel, sectionId: stri
 
 export function sectionIdForBlock(model: DocumentModel, blockId: string): string {
   let sectionId = DEFAULT_DOCUMENT_SECTION_ID
-  for (const block of model.blocks) {
+  for (const block of sectionBodyBlocks(model.blocks)) {
     if (block.id === blockId) return block.type === 'sectionBreak' ? block.id : sectionId
     if (block.type === 'sectionBreak') sectionId = block.id
   }

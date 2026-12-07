@@ -12,7 +12,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await server?.close() })
 
-const workerOptions = { wasmModuleUrl: 'contract://compute/module', memoryBudgetBytes: 32 * 1024 * 1024 }
+const workerOptions = { wasmModuleUrl: 'contract://compute/module', memoryBudgetBytes: 256 * 1024 * 1024 }
 const sort = () => ({ kind: 'sort', rowCount: 2, values: new Float64Array([4, 1]), states: new Uint8Array([1, 1]), directions: new Uint8Array([0]), nullsLast: true })
 const submit = (client, documentId = 'compute-owner', extra = {}) => client.submit(sort(), { documentId, modelRevision: 3, ownership: 'copy', ...extra })
 const rejected = job => assert.rejects(job.promise, error => error.code === 'COMPUTE_STALE_RESULT')

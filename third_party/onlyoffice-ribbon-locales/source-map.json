@@ -1,0 +1,326 @@
+{
+  "commit": "f79972a400c3a696490094961772d1f86fac1b82",
+  "keys": {
+    "sheet.menu.cell-protection": [
+      "spreadsheeteditor",
+      "SSE.Views.Toolbar.textTabProtect"
+    ],
+    "sheet.operation.open-native-workbook-protection": [
+      "spreadsheeteditor",
+      "SSE.Views.WBProtection.txtProtectWB"
+    ],
+    "sheet.operation.open-native-protection": [
+      "spreadsheeteditor",
+      "SSE.Views.WBProtection.txtProtectSheet"
+    ],
+    "sheet.operation.open-native-editable-ranges": [
+      "spreadsheeteditor",
+      "SSE.Views.WBProtection.txtAllowRanges"
+    ],
+    "office.operation.open-signatures": [
+      "spreadsheeteditor",
+      "SSE.Views.FileMenuPanels.ProtectDoc.txtView"
+    ],
+    "sheet.operation.open-text-to-columns": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.capBtnTextToCol"
+    ],
+    "sheet.operation.open-remove-duplicates": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.capBtnTextRemDuplicates"
+    ],
+    "sheet.operation.open-goal-seek": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.capGoalSeek"
+    ],
+    "sheet.operation.open-solver": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    "sheet.operation.open-text-import": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.mniFromFile"
+    ],
+    "sheet.operation.open-xml-import": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.mniFromXMLFile"
+    ],
+    "sheet.operation.open-external-workbook-links": [
+      "spreadsheeteditor",
+      "SSE.Views.DataTab.capDataExternalLinks"
+    ],
+    "sheet.operation.open-cell-thread": [
+      "spreadsheeteditor",
+      "SSE.Views.Toolbar.capBtnAddComment"
+    ],
+    "sheet.operation.open-cell-note": [
+      "spreadsheeteditor",
+      "SSE.Views.Toolbar.capBtnAddComment"
+    ],
+    "sheet.operation.open-workbook-revisions": [
+      "spreadsheeteditor",
+      "Common.Views.ReviewChanges.txtHistory"
+    ],
+    "doc-font-size-increase": [
+      "documenteditor",
+      "DE.Views.Toolbar.tipIncFont"
+    ],
+    "doc-font-size-decrease": [
+      "documenteditor",
+      "DE.Views.Toolbar.tipDecFont"
+    ],
+    "doc-change-case": [
+      "documenteditor",
+      "DE.Views.Toolbar.tipChangeCase"
+    ],
+    "doc-review-toggle": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtTurnon"
+    ],
+    "doc-review-open": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtView"
+    ],
+    "doc-review-previous": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.hintPrev"
+    ],
+    "doc-review-next": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.hintNext"
+    ],
+    "doc-review-accept": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtAccept"
+    ],
+    "doc-review-reject": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtReject"
+    ],
+    "doc-review-compare": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtCompare"
+    ],
+    "doc-review-combine": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtCombine"
+    ],
+    "doc-open-signatures": [
+      "documenteditor",
+      "DE.Views.FileMenuPanels.ProtectDoc.txtView"
+    ],
+    "doc-open-spelling": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtSpelling"
+    ],
+    "doc-review-autocorrect": [
+      "documenteditor",
+      "Common.Views.AutoCorrectDialog.textTitle"
+    ],
+    "doc-open-mail-merge": [
+      "documenteditor",
+      "Common.Views.ReviewChanges.txtMailMerge"
+    ]
+  },
+  "independentLocales": [
+    "fa-IR",
+    "vi-VN"
+  ],
+  "missingUpstreamKeys": [
+    [
+      "ar-SA",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "ca-ES",
+      "sheet.operation.open-goal-seek",
+      "SSE.Views.DataTab.capGoalSeek"
+    ],
+    [
+      "ca-ES",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "ca-ES",
+      "doc-open-mail-merge",
+      "Common.Views.ReviewChanges.txtMailMerge"
+    ],
+    [
+      "id-ID",
+      "sheet.operation.open-goal-seek",
+      "SSE.Views.DataTab.capGoalSeek"
+    ],
+    [
+      "id-ID",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "pl-PL",
+      "sheet.operation.open-goal-seek",
+      "SSE.Views.DataTab.capGoalSeek"
+    ],
+    [
+      "pl-PL",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "pl-PL",
+      "sheet.operation.open-xml-import",
+      "SSE.Views.DataTab.mniFromXMLFile"
+    ],
+    [
+      "pl-PL",
+      "sheet.operation.open-external-workbook-links",
+      "SSE.Views.DataTab.capDataExternalLinks"
+    ],
+    [
+      "sk-SK",
+      "sheet.operation.open-goal-seek",
+      "SSE.Views.DataTab.capGoalSeek"
+    ],
+    [
+      "sk-SK",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "sk-SK",
+      "sheet.operation.open-xml-import",
+      "SSE.Views.DataTab.mniFromXMLFile"
+    ],
+    [
+      "sk-SK",
+      "sheet.operation.open-external-workbook-links",
+      "SSE.Views.DataTab.capDataExternalLinks"
+    ],
+    [
+      "sk-SK",
+      "doc-review-combine",
+      "Common.Views.ReviewChanges.txtCombine"
+    ],
+    [
+      "sk-SK",
+      "doc-open-mail-merge",
+      "Common.Views.ReviewChanges.txtMailMerge"
+    ],
+    [
+      "vi-VN",
+      "sheet.menu.cell-protection",
+      "SSE.Views.Toolbar.textTabProtect"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-native-workbook-protection",
+      "SSE.Views.WBProtection.txtProtectWB"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-native-protection",
+      "SSE.Views.WBProtection.txtProtectSheet"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-native-editable-ranges",
+      "SSE.Views.WBProtection.txtAllowRanges"
+    ],
+    [
+      "vi-VN",
+      "office.operation.open-signatures",
+      "SSE.Views.FileMenuPanels.ProtectDoc.txtView"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-text-to-columns",
+      "SSE.Views.DataTab.capBtnTextToCol"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-remove-duplicates",
+      "SSE.Views.DataTab.capBtnTextRemDuplicates"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-goal-seek",
+      "SSE.Views.DataTab.capGoalSeek"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-text-import",
+      "SSE.Views.DataTab.mniFromFile"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-xml-import",
+      "SSE.Views.DataTab.mniFromXMLFile"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-external-workbook-links",
+      "SSE.Views.DataTab.capDataExternalLinks"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-cell-thread",
+      "SSE.Views.Toolbar.capBtnAddComment"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-cell-note",
+      "SSE.Views.Toolbar.capBtnAddComment"
+    ],
+    [
+      "vi-VN",
+      "sheet.operation.open-workbook-revisions",
+      "Common.Views.ReviewChanges.txtHistory"
+    ],
+    [
+      "vi-VN",
+      "doc-change-case",
+      "DE.Views.Toolbar.tipChangeCase"
+    ],
+    [
+      "vi-VN",
+      "doc-review-compare",
+      "Common.Views.ReviewChanges.txtCompare"
+    ],
+    [
+      "vi-VN",
+      "doc-review-combine",
+      "Common.Views.ReviewChanges.txtCombine"
+    ],
+    [
+      "vi-VN",
+      "doc-open-signatures",
+      "DE.Views.FileMenuPanels.ProtectDoc.txtView"
+    ],
+    [
+      "vi-VN",
+      "doc-review-autocorrect",
+      "Common.Views.AutoCorrectDialog.textTitle"
+    ],
+    [
+      "vi-VN",
+      "doc-open-mail-merge",
+      "Common.Views.ReviewChanges.txtMailMerge"
+    ],
+    [
+      "zh-HK",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ],
+    [
+      "zh-TW",
+      "sheet.operation.open-solver",
+      "SSE.Views.DataTab.capSolver"
+    ]
+  ]
+}

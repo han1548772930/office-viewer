@@ -156,7 +156,9 @@ test('a DOCX attachment opens an isolated document and commits only its actual n
       assert.equal(kind, 'document')
       assert.equal(options.format, 'docx')
       assert.equal(model.name, 'Changed Word document')
-      return { bytes: after, warnings: [] }
+      return { bytes: after, warnings: [], context: createWasmTaskControl('export', crypto.randomUUID(), model.id, options.modelRevision, options.budget),
+        metrics: { elapsedMs: 0, boundary: { inputCopies: 0, inputBytes: 0, outputCopies: 0, outputBytes: 0, rustBufferClones: 0, controlDtoConversions: 0, jsonConversions: 0 },
+          transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: 0, outputBytes: 0, structuredResultMessages: 0 } } }
     },
     dispose() {},
   }) })

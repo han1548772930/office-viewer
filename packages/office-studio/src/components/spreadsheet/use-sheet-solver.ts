@@ -74,7 +74,8 @@ export function useSheetSolver(options: { state(): State; refresh(studio: Office
     }, release: () => close(false) })
     cleanup(registration.dispose)
   }, { immediate: true, flush: 'sync' })
-  watch([editable, busy], ([valid, working]) => { const owner = request.value
+  // Observe the owner too: opening and retiring within one tick can leave editable false.
+  watch([request, editable, busy], ([_request, valid, working]) => { const owner = request.value
     if (owner && !valid && (!working || !currentHost(owner))) close(false)
   }, { flush: 'post' })
   function pick(field: SolverPicker) { if (!busy.value && editable.value) { picking.value = field; void nextTick(options.focus) } }

@@ -130,6 +130,13 @@ test('localized production Ribbons use a non-English catalog value for every vis
   })
   const messages = createOfficeMessages()
 
+  const missing = new Set()
+  for (const source of [sheetTabs, docTabs]) for (const tab of source) for (const group of tab.groups) {
+    for (const item of group.items) {
+      if (!messages['en-US'][`doc.items.${item.id}`] && !messages['en-US'][`items.${item.id}`]) missing.add(`${item.id}: ${item.title}`)
+    }
+  }
+  assert.deepEqual([...missing], [], 'every Ribbon entry requires a catalog key')
   for (const locale of supportedOfficeLocales.filter(value => value !== 'en-US')) {
     for (const [namespace, source] of [['sheet', sheetTabs], ['doc', docTabs]]) {
       const localized = localizeRibbon(source, namespace, createOfficeTranslator(locale))

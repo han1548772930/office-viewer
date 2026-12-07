@@ -4,6 +4,8 @@ import { test } from 'vitest'
 import { createOfficeRevocationCheck, officeRevocationEvidence } from '../src/features/signatures/office-signature-revocation.ts'
 import { createOfficeOcspCheck } from '../src/features/signatures/office-signature-ocsp.ts'
 import { requestOfficeOcsp } from '../src/features/signatures/office-signature-online-ocsp.ts'
+import { signatureMaterialBytes } from '../src/features/signatures/office-signature-material.ts'
+import { verifyOfficeSignatureValue } from '../src/features/signatures/office-signature-crypto.ts'
 import { verifyOfficeTimestamp } from '../src/features/signatures/office-signature-timestamp.ts'
 import { requestOfficeTimestamp } from '../src/features/signatures/office-signature-tsa-request.ts'
 import { OFFICE_CRL_ALL_REASONS } from '../src/features/signatures/office-signature-types.ts'
@@ -99,11 +101,22 @@ test('issuer authentication, complete coverage, historical compromise and delta 
 test('only a trusted timestamp authority with a dedicated certificate and matching public signature can establish time', async () => {
   const key = await signingKey()
   const signer = await certificate(key, { subject: 'Fixture TSA', serial: '04', timestamp: true })
+  // The untrusted path verifies the TSA's self-signature as well as its token.
+  const certificateBody = new TextEncoder().encode('Fixture TSA certificate')
+  const certificateSignature = new Uint8Array(await subtle.sign(rsa, key.privateKey, certificateBody))
+  const signedCertificate = pack(signer.bytes, certificateBody, certificateSignature)
+  signer.bytes = signedCertificate.bytes
+  signer.material.signedCertificate = signedCertificate.spans[1]
+  signer.material.certificateSignature = signedCertificate.spans[2]
+  signer.material.info.verificationAlgorithm = algorithm
   const attr = Uint8Array.of(49, 2, 2, 0)
   const value = new Uint8Array(await subtle.sign(rsa, key.privateKey, attr))
   const { bytes, spans: [, signedAttributes, signatureValue] } = pack(signer.bytes, attr, value)
   const token = { bytes, material: { certificates: [signer.material], signerIndex: 0, algorithm,
     generatedAtMs: 80000, signedAttributes, signatureValue, ecdsaSignatures: [], revocationLists: [] } }
+  assert.equal(await verifyOfficeSignatureValue(subtle, signer, algorithm, value, attr), true)
+  assert.equal(await verifyOfficeSignatureValue(subtle, { material: signer.material, bytes }, algorithm,
+    signatureMaterialBytes(bytes, signatureValue), signatureMaterialBytes(bytes, signedAttributes)), true)
   assert.equal((await verifyOfficeTimestamp(subtle, token, [], 90000)).trust, 'untrusted')
   assert.equal((await verifyOfficeTimestamp(subtle, token, [signer], 70000)).trust, 'invalid')
   const trusted = await verifyOfficeTimestamp(subtle, token, [signer], 90000)

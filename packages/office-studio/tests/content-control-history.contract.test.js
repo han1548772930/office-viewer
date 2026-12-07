@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
 // Deferred DOC-11 API/history integration drafts. Internal snapshots are not DOCX roundtrip evidence.
-let server, api, modelUtils, controls, commandState
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-history', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  commandState = await server.ssrLoadModule('/packages/office-studio/src/features/document/commands/content-control-command-state.ts')
-})
-afterAll(async () => { await server?.close() })
+import { FDocument } from '../src/api/facade.ts'
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+const api = { FDocument, FOffice, OfficeStudio, createBlankDocument }
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as commandState from '../src/features/document/commands/content-control-command-state.ts'
 
 // Active facade models may contain Vue proxies; use the project's JSON snapshot contract.
 const copy = value => structuredClone(value)

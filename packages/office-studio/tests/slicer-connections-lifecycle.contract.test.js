@@ -251,6 +251,8 @@ test('cutting a disconnected cache source moves its retained source and field co
 
 test('an unresolved foreign connection fails the whole detached paste without changing the destination', () => {
   const source = slicerConnectionsWorkbook(), snapshot = capture(source), destination = slicerConnectionsWorkbook()
+  // A complete capture includes backing cells; remove them to exercise an unresolved source.
+  delete snapshot.objectData
   destination.id = 'destination-unit'; destination.pivotTables = []; destination.charts = []; destination.slicers = []; destination.pivotCaches = []; destination.slicerCaches = []
   const before = json(destination)
   assert.throws(() => planPaste(destination, snapshot), /数据源|连接|报告|来源/)

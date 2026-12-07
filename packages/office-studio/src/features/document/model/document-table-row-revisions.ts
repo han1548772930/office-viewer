@@ -11,7 +11,7 @@ import { documentTableCellBlocks, documentTableContinuationEntries } from './doc
 import { rebuildDocumentTableRows } from './document-table-row-structure'
 import { documentTextFieldRanges } from './document-text-fields'
 
-interface DocumentTableRowRevisionAuthor {
+export interface DocumentTableRowRevisionAuthor {
   id: string
   tableId: string
   rowId: string

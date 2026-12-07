@@ -1483,7 +1483,10 @@ export class OfficeStudio {
 
   getWorkbookModel(id: string): WorkbookModel | undefined {
     if (this.disposed) return undefined
-    return id === this._activeWorkbookId ? this.editor.workbook.model : this.workbooks.get(id)
+    // Activation sets the target ID before the editor store is replaced. During
+    // that transition the previous editor model still belongs to its own unit.
+    return id === this._activeWorkbookId && this.editor.workbook.model.id === id
+      ? this.editor.workbook.model : this.workbooks.get(id)
   }
 
   nativeEditableRangeAccess(unitId: string): NativeEditableRangeAccess {
@@ -3350,7 +3353,18 @@ export class OfficeStudio {
     }, rollback: () => {
       if (!started) return
       this.replaceWorkbookModel(id, current, false)
+      // Failed publication restores the public revision. Retire every provisional
+      // compute owner before reopening that revision; old request IDs stay stale.
+      this.chartStatisticsService.forgetDocument(id)
+      this.slicerMemberQueryService.forgetDocument(id)
+      this.computeClient.forgetDocument(id)
+      this.formulaCoordinator.forgetDocument(id)
+      this.formulaCandidateService.forgetDocument(id)
       this.workbookRevisions.set(id, revision)
+      this.formulaCoordinator.invalidate(id, revision)
+      this.formulaCandidateService.setRevision(id, revision)
+      this.numericIndexService.setDocumentRevision(id, revision)
+      this.chartStatisticsService.setDocumentRevision(id, revision)
       for (const [key, previous] of [['units', selections], ['tabStarts', tabStarts]] as const) {
         const restored = { ...this.sheetSelections[key] }
         if (previous === undefined) delete restored[id]; else restored[id] = previous

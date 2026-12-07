@@ -138,7 +138,7 @@ test('archive captures the detached reference bytes outside public command data'
   assert.deepEqual(state.externalReferences, [{ uri, bytes: Uint8Array.of(2, 4, 6) }])
   assert.deepEqual(current().nativeSignature, candidate)
   assert.equal(history(), start + 1)
-  await assert.rejects(() => workbook.archiveSignature(request, { ...trust,
+  await assert.rejects(async () => workbook.archiveSignature(request, { ...trust,
     externalReferences: [{ uri, bytes: original }, { uri, bytes: original }] }), error => error.code === 'SIGNATURE_INVALID_INPUT')
   assert.equal(state.archiveCalls, 1)
 })

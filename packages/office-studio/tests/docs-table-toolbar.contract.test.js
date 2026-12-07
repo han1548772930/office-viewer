@@ -1,36 +1,24 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
+import { afterEach, test } from 'vitest'
 import { createPinia } from 'pinia'
-import { createServer } from 'vite'
 
-let vite
-let api
-let commands
-let models
-let controlService
-let clipboard
-let toolbar
-let ribbon
-let ribbonSchema
-let useEditorStore
-let tableInsertion
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+const api = { FOffice, OfficeStudio, cloneModel, createBlankDocument }
+import * as commands from '../src/features/document/commands/document-commands.ts'
+import * as models from '../src/features/document/model/document-model.ts'
+import * as controlService from '../src/features/document/services/content-controls.ts'
+import * as clipboard from '../src/features/document/services/document-clipboard.ts'
+import * as toolbar from '../src/components/document/document-toolbar-state.ts'
+import * as ribbon from '../src/components/document/document-ribbon.ts'
+import * as tableInsertion from '../src/features/document/commands/table-insertion.ts'
+import * as ribbonSchema from '../src/platform/ribbon/ribbon-schema.ts'
+import { useEditorStore } from '../src/stores/editorStore.ts'
 const studios = new Set()
-beforeAll(async () => {
-  vite = await createServer({ cacheDir: 'node_modules/.vite/docs-table-toolbar', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  api = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
-  commands = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-  models = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  controlService = await vite.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  clipboard = await vite.ssrLoadModule('/packages/office-studio/src/features/document/services/document-clipboard.ts')
-  toolbar = await vite.ssrLoadModule('/packages/office-studio/src/components/document/document-toolbar-state.ts')
-  ribbon = await vite.ssrLoadModule('/packages/office-studio/src/components/document/document-ribbon.ts')
-  tableInsertion = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/table-insertion.ts')
-  ribbonSchema = await vite.ssrLoadModule('/packages/office-studio/src/platform/ribbon/ribbon-schema.ts')
-  ;({ useEditorStore } = await vite.ssrLoadModule('/packages/office-studio/src/stores/editorStore.ts'))
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await vite?.close() })
 
 function fixture(rows = 3, columns = 3) {
   const model = api.createBlankDocument()
@@ -326,6 +314,15 @@ test('flat and envelope table creation keep a footnote block host through histor
     assert.equal(document.undo(), true); assert.deepEqual(document.getModel(), before); assert.equal(document.redo(), true)
     const saved = document.save(), reopened = openInsertionDocument(api.cloneModel(saved)).document
     assert.equal(reopened.getSnapshot().footnotes.note.body.dataStream, saved.footnotes.note.body.dataStream)
+    const reopenedBody = reopened.getSnapshot().footnotes.note.body
+    for (const [index, section] of saved.footnotes.note.body.sectionBreaks.entries()) {
+      for (const [key, value] of Object.entries(section)) assert.deepEqual(reopenedBody.sectionBreaks[index][key], value)
+    }
+    const reopenedTable = models.tableForBlock(reopened.getModel().footnotes.note.content.blocks.find(block => block.type === 'table'))
+    for (const row of reopenedTable.rows) for (const cell of row.cells) {
+      const source = cell.style.univerBodyCellSectionSource
+      assert.ok(reopenedBody.sectionBreaks.some(section => section.sectionId === source.sectionId && section.startIndex === source.startIndex))
+    }
     assert.deepEqual(tablePersistence(reopened.getModel().footnotes.note.content.blocks.find(block => block.type === 'table').metadata.table), tablePersistence(document.getModel().footnotes.note.content.blocks.find(block => block.type === 'table').metadata.table))
   }
 })
@@ -650,7 +647,7 @@ test('the ribbon exposes clipboard modes, real character pickers, and only suppo
   assert.deepEqual(paste.children.map(item => [item.commandId, item.params]), ['source', 'destination', 'text'].map(value => ['doc.command.paste-special', { value }]))
   assert.equal(items.find((item) => item.id === 'doc-symbol').params, 'symbol')
   assert.equal(items.find((item) => item.id === 'doc-emoji').params, 'emoji')
-  assert.deepEqual(items.find((item) => item.id === 'doc-controls').children.map((item) => item.params), ['richText', 'text', 'picture', 'checkbox', 'comboBox', 'dropDownList', 'date', 'repeatingSection', 'group', 'docPartObj'])
+  assert.deepEqual(items.find((item) => item.id === 'doc-controls').children.map((item) => item.params), ['richText', 'text', 'picture', 'signature', 'checkbox', 'comboBox', 'dropDownList', 'date', 'repeatingSection', 'group', 'docPartObj'])
 })
 
 test('font and background colors use separate stateful swatch menus with independent reset commands', () => {
@@ -689,6 +686,6 @@ test('clipboard reads preserve HTML when available and fall back to the plain-te
 function tablePersistence(table) {
   return { columnWidths: table.columnWidths, style: { align: 'left', borders: {}, indent: 0, ...Object.fromEntries(Object.entries(table.style).filter(([key]) => key !== 'univerBodyTableSource')) }, headerRowCount: table.headerRowCount, titleRow: table.titleRow,
     rows: table.rows.map(row => ({ id: row.id, height: row.height, heightRule: row.heightRule, allowSplit: row.allowSplit ?? true,
-      cells: row.cells.map(cell => ({ id: cell.id, rowSpan: cell.rowSpan, colSpan: cell.colSpan, style: Object.fromEntries(Object.entries(cell.style).filter(([key]) => key !== 'univerBodyCellSource')),
+      cells: row.cells.map(cell => ({ id: cell.id, rowSpan: cell.rowSpan, colSpan: cell.colSpan, style: Object.fromEntries(Object.entries(cell.style).filter(([key]) => key !== 'univerBodyCellSource' && key !== 'univerBodyCellSectionSource')),
         blocks: cell.blocks.map(block => ({ id: block.id, type: block.type, level: block.level, text: models.runText(block.runs), style: { hanging: 0, indentEnd: 0, indentFirstLine: 0, indentStart: 0, spacingRule: 'auto', ...block.style } })) })) })) }
 }

@@ -1,31 +1,26 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
 // DOC-11 complete-block drafts. No test, browser, Office or performance acceptance has been executed.
-let server, domain, model, controls, repeating, ranges, rows, fields, insertion, interaction, permissions, hosts, editor, layout, pictureAnchors, geometry, api, tableSelections
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-blocks', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  model = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  repeating = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/repeating-content-control-blocks.ts')
-  ranges = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/content-control-block-range.ts')
-  rows = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/content-control-table-rows.ts')
-  fields = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-text-fields.ts')
-  insertion = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/content-control-insertion.ts')
-  interaction = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/content-control-interaction.ts')
-  permissions = await server.ssrLoadModule('/packages/office-studio/src/features/document/permissions/content-control-permissions.ts')
-  hosts = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-block-host.ts')
-  editor = await server.ssrLoadModule('/packages/office-studio/src/api/document-editor-commands.ts')
-  layout = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
-  pictureAnchors = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-picture-input-anchor.ts')
-  geometry = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/content-control-geometry.ts')
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  tableSelections = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-selection.ts')
-})
-afterAll(async () => { await server?.close() })
+import * as domain from '../src/domain/model.ts'
+import * as model from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as repeating from '../src/features/document/services/repeating-content-control-blocks.ts'
+import * as ranges from '../src/features/document/model/content-control-block-range.ts'
+import * as rows from '../src/features/document/model/content-control-table-rows.ts'
+import * as fields from '../src/features/document/model/document-text-fields.ts'
+import * as insertion from '../src/features/document/controllers/content-control-insertion.ts'
+import * as interaction from '../src/features/document/controllers/content-control-interaction.ts'
+import * as permissions from '../src/features/document/permissions/content-control-permissions.ts'
+import * as hosts from '../src/features/document/services/document-block-host.ts'
+import * as editor from '../src/api/document-editor-commands.ts'
+import * as layout from '../src/features/document/layout/document-layout.ts'
+import * as pictureAnchors from '../src/features/document/layout/document-picture-input-anchor.ts'
+import * as geometry from '../src/features/document/layout/content-control-geometry.ts'
+import { FDocument } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+const api = { FDocument, OfficeStudio }
+import * as tableSelections from '../src/features/document/model/document-table-selection.ts'
 const copy = value => structuredClone(value)
 const permission = { documentId: 'block-control', userId: 'editor' }
 function paragraph(id, text = '') { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }

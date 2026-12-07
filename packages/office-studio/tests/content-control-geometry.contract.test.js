@@ -1,20 +1,13 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
 // DOC-11 layout and Canvas-scene drafts; no browser or renderer acceptance is implied.
-let server, models, modelUtils, controls, geometry, rendering, documentScene
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-geometry', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  models = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  geometry = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/content-control-geometry.ts')
-  rendering = await server.ssrLoadModule('/packages/office-studio/src/features/document/rendering/content-control-scene.ts')
-  documentScene = await server.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-scene.ts')
-})
-afterAll(async () => { await server?.close() })
+import * as models from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as geometry from '../src/features/document/layout/content-control-geometry.ts'
+import * as rendering from '../src/features/document/rendering/content-control-scene.ts'
+import * as documentScene from '../src/features/document/rendering/document-scene.ts'
 
 function fixture(text = 'ABCDEFGH') {
   const model = models.createBlankDocument()

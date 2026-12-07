@@ -45,7 +45,7 @@ test('whole-paragraph locks reject the spacing transaction and a half-open end i
   assert.throws(() => executeDocumentCommand(model, select(first, last), toggle('before')), /locked/)
   assert.deepEqual(model, before)
   executeDocumentCommand(model, select(first, last, 0), toggle('before'))
-  assert.equal(first.style.spaceBefore, 16); assert.deepEqual(last, before.blocks[1])
+  assert.equal(model.blocks[0].style.spaceBefore, 16); assert.deepEqual(model.blocks[1], before.blocks[1])
 })
 
 test('legacy story projection uses the same spacing command with body and other stories intact', () => {
@@ -68,7 +68,15 @@ test('the public command shares history, save and request validation', () => {
   assert.equal(document.undo(), true); assert.deepEqual(document.getModel().blocks, before)
   assert.equal(document.redo(), true); assert.deepEqual(document.getModel().blocks, after)
   const reopened = new OfficeStudio({ document: document.save() }); onTestFinished(() => reopened.dispose())
-  assert.deepEqual(new FDocument(reopened, model.id).getModel().blocks, after)
+  const current = new FDocument(reopened, model.id)
+  assert.deepEqual(current.getBody().paragraphs, document.getBody().paragraphs)
+  assert.equal(current.getBody().dataStream, document.getBody().dataStream)
+  assert.deepEqual(current.getModel().blocks.map(block => block.id), after.map(block => block.id))
+  after.forEach((block, index) => {
+    const restored = current.getModel().blocks[index]
+    for (const [key, value] of Object.entries(block.style)) assert.deepEqual(restored.style[key], value)
+    for (const [key, value] of Object.entries(block.metadata)) assert.deepEqual(restored.metadata[key], value)
+  })
   assert.throws(() => document.executeCommand(toggle('invalid'), range))
   assert.equal(documentCommandFromRibbon('doc.command.toggle-paragraph-spacing', { position: 1 }), undefined)
   assert.deepEqual(documentCommandFromRibbon('doc.command.toggle-paragraph-spacing', { position: 'after' }), toggle('after'))

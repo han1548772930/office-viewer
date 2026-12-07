@@ -36,9 +36,14 @@ test('scoped permissions hide content immediately and paragraph navigation skips
   assert.deepEqual(documentAccessibleParagraphPoint(model, model, targets, { blockId: 'three', offset: 0 }, -1, permission), { blockId: 'one', offset: 0 })
 })
 
-test('table announcements expose logical sparse columns and merge extents rather than storage indices', () => {
+test('table announcements expose logical columns and merge extents rather than storage indices', () => {
   const table = createTable(2, 4), active = paragraph('cell', 'Merged cell')
-  table.rows[0].cells = [{ id: 'merged', blocks: [active], style: {}, columnIndex: 1, rowSpan: 2, colSpan: 2 }]
+  // Store the merged anchor first while retaining a complete logical grid.
+  table.rows[0].cells = [
+    { id: 'merged', blocks: [active], style: {}, columnIndex: 1, rowSpan: 2, colSpan: 2 },
+    { ...table.rows[0].cells[0], columnIndex: 0, rowSpan: 2 },
+    { ...table.rows[0].cells[3], columnIndex: 3, rowSpan: 2 },
+  ]
   table.rows[1].cells = []
   const model = document({ ...paragraph('table', ''), type: 'table', metadata: { table } })
   const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell', offset: 0 }

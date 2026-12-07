@@ -67,7 +67,8 @@ export function useSheetTextImport(options: { state(): State; refresh(studio: Of
     })
     cleanup(registration.dispose)
   }, { immediate: true, flush: 'sync' })
-  watch([editable, busy], ([valid, working]) => { if (request.value && !valid && (!working || !hostCurrent(request.value))) close(false) }, { flush: 'post' })
+  // Observe the owner too: opening and retiring within one tick can leave editable false.
+  watch([request, editable, busy], ([_request, valid, working]) => { if (request.value && !valid && (!working || !hostCurrent(request.value))) close(false) }, { flush: 'post' })
   async function load(draft: SheetTextImportDraft) {
     const owner = request.value
     if (!owner || busy.value || !editable.value) return

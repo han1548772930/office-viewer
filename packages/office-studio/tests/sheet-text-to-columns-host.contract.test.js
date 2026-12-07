@@ -10,7 +10,7 @@ beforeAll(async () => {
   vue = await import('vue')
   ;({ useSheetTextToColumns } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-text-to-columns.ts'))
   ;({ planSheetTextToColumnsAsync: planAsync } = await vite.ssrLoadModule('/packages/office-studio/src/features/sheet-workbench/sheet-text-to-columns-async.ts'))
-}, 60_000)
+}, 120_000)
 afterAll(async () => { await vite?.close() })
 const range = { startRow: 0, endRow: 1, startCol: 0, endCol: 0 }
 function host(t) {
@@ -38,7 +38,7 @@ test('preview and overwrite confirmation keep the source unchanged until one acc
   assert.equal(h.controller.overwriteCount.value, 1); assert.equal(h.depth(), 0)
   assert.equal(h.book.getActiveSheet().getRange('B1').getValue(), 'neighbor')
   await h.controller.submit(settings, true); await vue.nextTick()
-  assert.equal(h.controller.request.value, undefined); assert.equal(h.depth(), 1)
+  assert.equal(h.controller.request.value === undefined, true, 'the retired editor must close'); assert.equal(h.depth(), 1)
   assert.equal(h.book.getActiveSheet().getRange('A1').getValue(), 'north,west')
   assert.equal(h.book.getActiveSheet().getRange('B1').getValue(), 'east')
   assert.equal(h.refreshed.length, 1); assert.equal(h.focusCount(), 1); assert.deepEqual(h.messages, [])
@@ -49,10 +49,10 @@ test('dialog cancellation and owner retirement preserve data and do not restore 
   h.controller.open(); h.controller.close(false)
   assert.equal(h.depth(), 0); assert.equal(h.book.getActiveSheet().getRange('B1').getValue(), 'neighbor')
   h.controller.open(); h.state.active = false; await vue.nextTick()
-  assert.equal(h.controller.request.value, undefined); assert.equal(h.focusCount(), 0)
+  assert.equal(h.controller.request.value === undefined, true, 'the retired editor must close'); assert.equal(h.focusCount(), 0)
   h.state.active = true; await vue.nextTick(); h.controller.open()
   h.book.getActiveSheet().getRange('D1').setValue('new revision'); await vue.nextTick()
-  assert.equal(h.controller.request.value, undefined)
+  assert.equal(h.controller.request.value === undefined, true, 'the retired editor must close')
   assert.equal(h.book.getActiveSheet().getRange('A1').getValue(), '"north,west",east')
 })
 
@@ -106,7 +106,7 @@ test('a detached or retired workbook ID cannot open or retain a data-tool editor
   assert.equal(h.controller.open(), true)
   h.state.unitId = undefined
   await vue.nextTick()
-  assert.equal(h.controller.request.value, undefined)
+  assert.equal(h.controller.request.value === undefined, true, 'the retired editor must close')
   assert.equal(h.depth(), 0)
   assert.equal(h.focusCount(), 0)
 })

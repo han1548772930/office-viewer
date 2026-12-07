@@ -83,12 +83,13 @@ test('canceling clear preserves pending marks and reentrant navigation cannot re
   cancel.dispose()
   let navigated = false
   studio.events.addEvent('DocumentInputStateChanged', event => {
-    if (!navigated && event.unitId === model.id && event.state?.valid === false) {
+    if (!navigated && event.unitId === model.id && event.state?.valid === true && event.state.modelRevision === document.getModelRevision()) {
       navigated = true; document.setInputSelection(range(point(other, 2)))
       document.executeCommand({ id: 'doc.command.format-text', patch: { fontSize: 31 } }, range(point(other, 2)))
     }
   })
   const result = document.clearFormatting(selection)
+  assert.equal(navigated, true)
   assert.equal(result.changed, true); assert.equal(result.selectionCurrent, false)
   assert.equal(document.getInputState().location.selection.focus.blockId, other.id)
   assert.equal(document.getInputState().marks.fontSize, 31)
@@ -147,13 +148,20 @@ test('old snapshots use stable defaults and repeated clear does not split runs o
   delete model.defaultStyle
   model.blocks = [block]
   const before = structuredClone(model), run = block.runs[0], selection = range(point(block, 2), point(block, 7))
-  clear(model, selection); clear(model, selection)
+  clear(model, selection)
+  // Clearing authors the Normal style identity so imported style inheritance cannot return.
+  before.blocks[0].metadata.documentParagraphStyleIdentity = 'named:normal'
+  assert.deepEqual(model, before)
+  clear(model, selection)
   assert.deepEqual(model, before); assert.equal(block.runs[0], run)
   assert.equal(block.runs.length, 1); assert.equal(block.runs[0].eastAsiaFontFamily, 'Aptos')
   const blank = createParagraph('  '); model.blocks = [blank]
   const caret = collapsedSelection(point(blank, 1)), emptyBefore = structuredClone(model)
   assert.equal(documentClearFormattingState(model, caret, context(model)).available, true)
-  assert.deepEqual(clear(model, caret), caret); assert.deepEqual(model, emptyBefore)
+  assert.deepEqual(clear(model, caret), caret)
+  emptyBefore.blocks[0].metadata.documentParagraphStyleIdentity = 'named:normal'
+  assert.deepEqual(model, emptyBefore)
+  clear(model, caret); assert.deepEqual(model, emptyBefore)
 })
 
 test('new documents persist their default style and keep independent default objects', () => {

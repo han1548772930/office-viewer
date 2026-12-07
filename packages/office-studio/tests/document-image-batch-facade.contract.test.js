@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
 
 // Deferred DOC-07 integration contracts. This batch did not start Vite or run tests.
-let server, OfficeStudio, FDocument, FOffice, domain, models, atoms, imageModel, batch, layoutApi, layoutEngine, commands, controls, sections, stories, codec
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument, FOffice } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as models from '../src/features/document/model/document-model.ts'
+import * as atoms from '../src/features/document/images/document-image-atom.ts'
+import * as imageModel from '../src/features/document/images/document-image-model.ts'
+import * as batch from '../src/features/document/images/document-image-batch.ts'
+import * as layoutApi from '../src/api/document-image-layout.ts'
+import * as layoutEngine from '../src/features/document/layout/document-layout.ts'
+import * as commands from '../src/api/document-image-commands.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
+import * as stories from '../src/features/document/model/document-story-blocks.ts'
+import * as codec from '../src/api/document-body-codec.ts'
 const studios = new Set(), bindings = new Set(), copy = value => structuredClone(value)
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
 const measurer = { measure: text => Array.from(text).length * 8 }, options = { measurer }
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`)
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-image-batch-facade', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument, FOffice } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, models, atoms, imageModel, batch, layoutApi, layoutEngine, commands, controls, sections, stories, codec] = await Promise.all([
-    'domain/model', 'features/document/model/document-model', 'features/document/images/document-image-atom',
-    'features/document/images/document-image-model', 'features/document/images/document-image-batch', 'api/document-image-layout',
-    'features/document/layout/document-layout', 'api/document-image-commands', 'features/document/services/content-controls',
-    'features/document/services/section-header-footer', 'features/document/model/document-story-blocks', 'api/document-body-codec',
-  ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
+
 afterEach(() => { for (const binding of bindings) binding.dispose(); bindings.clear(); for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const paragraph = (id, text = '') => ({ ...models.createParagraph(text), id })
 const image = (id, x, y, layer = 0, patch = {}) => ({ ...paragraph(id), type: 'image', runs: [], metadata: { image: {
   src: png, alt: id, resourceId: id + '-resource', width: 100, height: 60, intrinsicWidth: 1, intrinsicHeight: 1, layer,

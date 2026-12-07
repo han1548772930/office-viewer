@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
 
 // DOC-08 drafts; execution belongs to the unified validation phase.
-let server, OfficeStudio, FDocument, domain, modelUtils, hyperlinks, codec, controls, hosts, publicBody, layout, scene, sections, segments, fields
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as hyperlinks from '../src/features/document/services/document-hyperlinks.ts'
+import * as codec from '../src/api/document-body-codec.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as hosts from '../src/features/document/services/document-block-host.ts'
+import * as publicBody from '../src/api/document-public-body.ts'
+import * as layout from '../src/features/document/layout/document-layout.ts'
+import * as scene from '../src/features/document/rendering/document-scene.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
+import * as segments from '../src/api/document-segments.ts'
+import * as fields from '../src/features/document/model/document-text-fields.ts'
 const studios = new Set()
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-hyperlinks', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, modelUtils, hyperlinks, codec, controls, hosts, publicBody, layout, scene, sections, segments, fields] = await Promise.all([
-    'domain/model', 'features/document/model/document-model', 'features/document/services/document-hyperlinks',
-    'api/document-body-codec', 'features/document/services/content-controls', 'features/document/services/document-block-host',
-    'api/document-public-body', 'features/document/layout/document-layout', 'features/document/rendering/document-scene',
-    'features/document/services/section-header-footer', 'api/document-segments', 'features/document/model/document-text-fields',
-  ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
+
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 
 const copy = value => structuredClone(value)
 const scalarSelection = selection => ({ anchor: scalarPoint(selection.anchor), focus: scalarPoint(selection.focus) })

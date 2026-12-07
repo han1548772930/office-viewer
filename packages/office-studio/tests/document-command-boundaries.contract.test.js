@@ -8,6 +8,8 @@ import { createBlankDocument } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { createParagraph, collapsedSelection } from '../src/features/document/model/document-model.ts'
 import { watch } from 'vue'
+import { DEFAULT_DOCUMENT_SECTION_ID } from '../src/features/document/services/section-header-footer.ts'
+import { documentSectionSetup } from '../src/features/document/services/document-settings.ts'
 
 describe('command boundaries', () => {
   let server
@@ -145,10 +147,12 @@ describe('command boundaries', () => {
     ]) {
       const model = documentWith([paragraph('one', 'Alpha Beta'), paragraph('kept', 'Tail')])
       const kept = snapshot(model.blocks[1])
+      const setup = structuredClone(documentSectionSetup(model, DEFAULT_DOCUMENT_SECTION_ID))
+      delete setup.pageNumberStart; delete setup.sectionStart
       const inserted = commands.executeDocumentCommand(model, selection('one', 5, 'one', 5), command)
       const marker = model.blocks[1]
       assert.equal(marker.type, command.id === 'doc.command.insert-column-break' ? 'columnBreak' : 'sectionBreak')
-      if (command.id === 'doc.command.insert-section-break') assert.deepEqual(marker.sectionBreak, { type: command.type })
+      if (command.id === 'doc.command.insert-section-break') assert.deepEqual(marker.sectionBreak, { type: command.type, setup })
       assert.equal(model.blocks[0].runs.map((run) => run.text).join(''), 'Alpha')
       assert.equal(model.blocks[2].runs.map((run) => run.text).join(''), ' Beta')
       assert.deepEqual(snapshot(model.blocks[3]), kept)
@@ -171,7 +175,7 @@ describe('command boundaries', () => {
       const model = documentWith([table])
       const before = snapshot(model)
       const point = { blockId: 'table', row: 0, col: 0, cellBlockId: 'cell-p', offset: 2 }
-      assert.throws(() => commands.executeDocumentCommand(model, { anchor: point, focus: point }, command), /document body/)
+      assert.throws(() => commands.executeDocumentCommand(model, { anchor: point, focus: point }, command), { name: 'RangeError', message: /顶层正文/ })
       assert.deepEqual(snapshot(model), before)
     }
   })

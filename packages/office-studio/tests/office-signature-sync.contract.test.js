@@ -86,3 +86,24 @@ test('a restored signed snapshot cannot carry an unconfirmed author edit through
   assert.throws(() => session.publish(), error => error.code === 'SIGNATURE_CONTENT_LOCKED')
   assert.equal(publications, 0); session.dispose()
 })
+
+
+test('activating signed workbooks keeps each author/source pair and rejects later content edits', t => {
+  const studio = new OfficeStudio({ initialFormulaComputing: CalculationMode.NO_CALCULATION })
+  t.onTestFinished(() => studio.dispose())
+  const baseline = createBlankWorkbook(); baseline.id = 'signed-activation'; baseline.nativeSignature = signature
+  const plain = studio.activeWorkbookId, plainBefore = structuredClone(studio.getWorkbookModel(plain))
+  studio.createWorkbook(baseline, false)
+  const signedBefore = structuredClone(studio.getWorkbookModel(baseline.id))
+  for (const id of [baseline.id, plain, baseline.id]) {
+    studio.activateWorkbook(id)
+    assert.equal(studio.getWorkbookModel(id).id, id)
+    assert.equal(studio.getWorkbookRevision(id), 0)
+    assert.equal(studio.editor.history.units[id]?.undo.length ?? 0, 0)
+  }
+  assert.deepEqual(studio.getWorkbookModel(plain), plainBefore)
+  assert.deepEqual(studio.getWorkbookModel(baseline.id), signedBefore)
+  assert.throws(() => studio.commitWorkbook(baseline.id, 'change signed author', draft => { draft.sheets[0].name = 'Changed' }),
+    error => error.code === 'SIGNATURE_CONTENT_LOCKED')
+  assert.deepEqual(studio.getWorkbookModel(baseline.id), signedBefore)
+})

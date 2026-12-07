@@ -95,7 +95,7 @@ test('custom LAMBDA host reads the changing input from the same trial and discar
 })
 test('queued controls are sent after their own run, and stale handles cannot control the next job', async () => {
   const port = { onmessage: null, onerror: null, messages: [], postMessage(message, transfer = []) { this.messages.push(structuredClone(message, { transfer })) }, terminate() {} }
-  const client = new OfficeComputeClient({ workerFactory: () => port })
+  const client = new OfficeComputeClient({ workerFactory: () => port, wasmModuleUrl: 'contract://goal-seek/module' })
   try {
     const job = client.submit(await task(), { documentId: 'goal-book', modelRevision: 0, ownership: 'transfer' })
     const cancelled = assert.rejects(job.promise, error => error.code === 'COMPUTE_CANCELLED')

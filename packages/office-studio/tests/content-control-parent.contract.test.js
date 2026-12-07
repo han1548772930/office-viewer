@@ -1,21 +1,16 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
 // S19 drafts only. No browser, Office or performance acceptance is implied.
-let server, domain, modelUtils, controls, interaction, sourceOrder, codec, api
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-parent', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  interaction = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/content-control-interaction.ts')
-  sourceOrder = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/content-control-source-order.ts')
-  codec = await server.ssrLoadModule('/packages/office-studio/src/api/document-body-codec.ts')
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-})
-afterAll(async () => { await server?.close() })
+import * as domain from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as interaction from '../src/features/document/controllers/content-control-interaction.ts'
+import * as sourceOrder from '../src/features/document/model/content-control-source-order.ts'
+import * as codec from '../src/api/document-body-codec.ts'
+import { FDocument } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+const api = { FDocument, OfficeStudio }
 
 const copy = value => structuredClone(value)
 const order = value => ({ univerBodySdtOrder: { version: 1, order: value } })

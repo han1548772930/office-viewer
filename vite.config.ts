@@ -9,6 +9,7 @@ export default defineConfig({
   server: {
     hmr: testServer ? false : undefined,
     ws: testServer ? false : undefined,
-    watch: { ignored: ['**/target/**', '**/test-results/**', '**/.research.local/**'] },
+    // Each unit suite owns a fixed SSR graph; file watchers only serve interactive development.
+    watch: process.env.VITEST === 'true' ? null : { ignored: ['**/target/**', '**/test-results/**', '**/.research.local/**', '**/.codex-artifacts/**'] },
   },
 })

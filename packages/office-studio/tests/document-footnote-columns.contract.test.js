@@ -45,7 +45,13 @@ test('unbounded decoration measurement remains legal while physical per-column c
     pageNumber: 1, pageNumberStart: 1, sectionPageIndex: 0, isParityBlank: false, maximumContentHeight: Infinity }
   const probe = new DocumentSectionFlow(source, { pageFrame: () => frame })
   assert.equal(probe.fullPageContentHeight, Infinity)
-  assert.throws(() => new DocumentSectionFlow(source, { pageFrame: () => ({ ...frame, columnCount: 2, columnHeights: [Infinity, 100] }) }), /栏高度/)
+  const unbounded = new DocumentSectionFlow(source, { pageFrame: () => ({ ...frame, columnCount: 2, columnHeights: [Infinity, 100] }) })
+  assert.deepEqual(unbounded.section.columns.map(column => column.height), [Infinity, 100])
+  for (const height of [Infinity, NaN, -1]) {
+    assert.throws(() => new DocumentSectionFlow(source, { pageFrame: () => ({ ...frame,
+      content: { ...frame.content, height: 240 }, maximumContentHeight: 240,
+      columnCount: 2, columnHeights: [height, 100] }) }), /栏高度/)
+  }
 })
 
 test('unequal note prefixes and suffixes survive speculative next-column measurement and rollback', () => {
@@ -108,7 +114,7 @@ test('explicit note columns can differ from the body and retain source order wit
   const before = structuredClone(source), result = layoutDocument(source, { measure: text => [...text].length * 6 })
   const fragments = result.auxiliaryContent.filter(item => item.host.kind === 'note' && item.host.noteId === 'explicit')
   const lines = fragments.flatMap(item => item.lines).filter(line => !line.repeatedHeader)
-  assert.deepEqual(lines.map(line => line.target.blockId), value.footnotes.note.content.blocks.map(block => block.id))
+  assert.deepEqual(lines.map(line => line.target.blockId), source.footnotes.explicit.content.blocks.map(block => block.id))
   assert.ok(new Set(fragments.filter(item => item.page === 0).map(item => item.columns[0].index)).size > 1)
   const page = result.pages[0]
   assert.equal(page.sections[0].columns.length, 1)

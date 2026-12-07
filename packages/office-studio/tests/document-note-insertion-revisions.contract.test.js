@@ -90,7 +90,7 @@ test('note graph permissions deny structural acceptance and rejection before eit
   insertDocumentNote(model, selection, 'footnote', { noteId: 'added', text: 'Owned' })
   reconcileDocumentRevisionsAfterEdit(before, model, actor)
   model.permissionRules = [{ id: 'note-lock', scope: 'entity', targetId: 'footnote:added', action: 'edit', effect: 'deny', userIds: ['author'] }]
-  const source = cloneModel(model)
+  const source = structuredClone(model)
   for (const decision of ['accept', 'reject']) assert.throws(() => resolveDocumentRevisions(model, decision, { all: true }, actor))
   assert.deepEqual(model, source)
 })

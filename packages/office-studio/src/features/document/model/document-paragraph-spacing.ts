@@ -3,12 +3,8 @@ import { documentDefaultStyle } from './document-default-style'
 import { DOCUMENT_NAMED_PARAGRAPH_STYLES, type DocumentNamedParagraphStyle } from './document-model'
 
 export type DocumentParagraphSpacingPosition = 'before' | 'after'
-export const DOCUMENT_PARAGRAPH_SPACING_FLAGS = ['beforeAutoSpacing', 'afterAutoSpacing', 'contextualSpacing'] as const
-export const DOCUMENT_PARAGRAPH_AUTO_SPACING = 14 * 96 / 72
-export const DOCUMENT_PARAGRAPH_SPACING_INPUT_MAXIMUM = 558.8 * 96 / 25.4
-export const DOCUMENT_LINE_SPACING_MINIMUM = .3 * 96 / 25.4
-export const DOCUMENT_LINE_SPACING_DEFAULT = 5 * 96 / 25.4
-export const DOCUMENT_LINE_SPACING_INPUT_MAXIMUM = 1320 * 96 / 25.4
+export * from './document-paragraph-spacing-constants'
+import { DOCUMENT_PARAGRAPH_SPACING_FLAGS } from './document-paragraph-spacing-constants'
 export function assertDocumentParagraphSpacingPosition(position: unknown): asserts position is DocumentParagraphSpacingPosition {
   if (position !== 'before' && position !== 'after') throw new RangeError('Paragraph spacing position must be before or after')
 }

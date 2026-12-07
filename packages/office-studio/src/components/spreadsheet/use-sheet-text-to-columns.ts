@@ -98,7 +98,8 @@ export function useSheetTextToColumns(options: {
     })
     cleanup(registration.dispose)
   }, { immediate: true, flush: 'sync' })
-  watch([editable, busy], ([valid, working]) => { const owner = request.value; if (owner && !valid && (!working || !currentHost(owner))) close(false) }, { flush: 'post' })
+  // Observe the owner too: opening and retiring within one tick can leave editable false.
+  watch([request, editable, busy], ([_request, valid, working]) => { const owner = request.value; if (owner && !valid && (!working || !currentHost(owner))) close(false) }, { flush: 'post' })
   async function submit(settings: SheetTextToColumnsOptions, allowOverwrite: boolean): Promise<void> {
     const owner = request.value
     if (!owner || busy.value || !editable.value) return

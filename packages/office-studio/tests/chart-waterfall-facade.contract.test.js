@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { waterfallLayoutFixture } from './fixtures/chart-waterfall-fixtures.js'
 
 // P18 integration drafts. The production Facade/service/decoder consume fixed
 // transport tuples; no Rust/WASM, server, tests or browser have been started.
-let server, api
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-})
-afterAll(async () => { await server?.close() })
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { chartLinearGradient } from '../src/features/charts/chart-color.ts'
+const api = { FOffice, OfficeStudio, chartLinearGradient }
 
 function transport() {
   const revisions = new Map(), expected = [], calls = []

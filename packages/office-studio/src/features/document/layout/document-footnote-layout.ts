@@ -120,7 +120,9 @@ export function layoutDocumentFootnotes(model: DocumentModel, bodyFlow: Document
           const states = reservedColumnDecorations.get(physical)
           const prefixes = noteColumns.map(column => decorations.measure('footnote', states?.get(column.index)?.separator
             ?? (local === 0 && column.index <= (reference.column ?? 0) ? 'separator' : 'continuationSeparator'), column.width, page.sectionId)?.height ?? 0)
-          const suffixes = noteColumns.map(column => states?.get(column.index)?.notice
+          // A page-level reservation also applies before per-column feedback
+          // exists. Otherwise publication adds a notice over already laid out text.
+          const suffixes = noteColumns.map(column => (states?.get(column.index)?.notice ?? reservedNoticePages.has(physical))
             ? decorations.measure('footnote', 'continuationNotice', column.width, page.sectionId)?.height ?? 0 : 0)
           const capacities = prefixes.map((prefix, index) => page.content.height - prefix - suffixes[index]!)
           if (capacities.some(height => height <= 0)) throw new RangeError('脚注栏分隔内容没有留下可用高度。')

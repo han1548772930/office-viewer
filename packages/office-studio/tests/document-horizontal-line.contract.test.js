@@ -1,25 +1,26 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
 
 // DOC-02 drafts; execution belongs to the unified validation phase.
-let server, OfficeStudio, FDocument, domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer, pagination
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as borders from '../src/features/document/model/document-horizontal-line.ts'
+import * as codec from '../src/api/document-body-codec.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as hosts from '../src/features/document/services/document-block-host.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
+import * as layout from '../src/features/document/layout/document-layout.ts'
+import * as scene from '../src/features/document/rendering/document-scene.ts'
+import * as menus from '../src/components/document/document-structure-ribbon.ts'
+import * as ribbon from '../src/components/document/document-ribbon.ts'
+import * as tableSelections from '../src/features/document/model/document-table-selection.ts'
+import * as normalizer from '../src/parser/documentNormalizer.ts'
+import * as pagination from '../src/features/document/model/document-paragraph-pagination.ts'
 const studios = new Set()
-beforeAll(async () => {
-  server = await createServer({ configFile: process.cwd() + '/vite.config.ts', root: process.cwd(), cacheDir: 'node_modules/.vite/document-horizontal-line', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, modelUtils, borders, codec, controls, hosts, sections, layout, scene, menus, ribbon, tableSelections, normalizer, pagination] = await Promise.all([
-    'domain/model', 'features/document/model/document-model', 'features/document/model/document-horizontal-line',
-    'api/document-body-codec', 'features/document/services/content-controls', 'features/document/services/document-block-host',
-    'features/document/services/section-header-footer', 'features/document/layout/document-layout',
-    'features/document/rendering/document-scene', 'components/document/document-structure-ribbon',
-    'components/document/document-ribbon', 'features/document/model/document-table-selection', 'parser/documentNormalizer', 'features/document/model/document-paragraph-pagination',
-  ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
+
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 
 const copy = value => structuredClone(value)
 const range = (blockId, start = 0, end = start) => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })

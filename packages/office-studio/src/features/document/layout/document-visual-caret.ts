@@ -28,8 +28,21 @@ export function documentVisualCaretStops(line: Pick<LayoutStoryLine, 'glyphs' | 
     const label = line.glyphs.find(glyph => glyph.note?.role === 'bodyLabel')
     stops.push({ x: label ? label.x + label.width : line.x, offset: line.start, affinity: 'leading' })
   }
-  stops.sort((a, b) => a.x - b.x || a.offset - b.offset || (a.affinity === 'leading' ? -1 : 1))
-  return stops.filter((stop, index) => index === 0 || stop.x !== stops[index - 1]!.x || stop.offset !== stops[index - 1]!.offset)
+  stops.sort((a, b) => a.x - b.x || a.offset - b.offset || (a.affinity === b.affinity ? 0 : a.affinity === 'leading' ? -1 : 1))
+  const leadingPositions = new Map<number, Set<number>>()
+  for (const stop of stops) if (stop.affinity === 'leading') {
+    const positions = leadingPositions.get(stop.offset) ?? new Set<number>()
+    positions.add(stop.x); leadingPositions.set(stop.offset, positions)
+  }
+  const unique: DocumentVisualCaret[] = []
+  for (const stop of stops) {
+    const previous = unique.at(-1)
+    if (!previous || stop.x !== previous.x || stop.offset !== previous.offset) unique.push(stop)
+    // A comb's content end and outer edge share an offset. At its outer edge,
+    // the next glyph's leading stop must not erase the trailing affinity.
+    else if (stop.affinity === 'trailing' && (leadingPositions.get(stop.offset)?.size ?? 0) > 1) unique[unique.length - 1] = stop
+  }
+  return unique
 }
 export function documentVisualCaretForPoint(line: Pick<LayoutStoryLine, 'glyphs' | 'x' | 'start' | 'end'>, point: Pick<DocumentPoint, 'offset' | 'bidiAffinity'>): DocumentVisualCaret {
   const stops = documentVisualCaretStops(line), exact = stops.filter(stop => stop.offset === point.offset)

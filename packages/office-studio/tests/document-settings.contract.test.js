@@ -9,7 +9,7 @@ import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, docum
 import { saveDocumentSnapshot } from '../src/features/document/services/document-facade.ts'
 import { DOCUMENT_MODERN_WIDTHS, DOCUMENT_PAPER_SIZES, documentModernWidth, documentPaperSize } from '../src/components/document/document-page-settings.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
-import { sectionIdForBlock } from '../src/features/document/services/section-header-footer.ts'
+import { documentSectionIds, sectionIdForBlock } from '../src/features/document/services/section-header-footer.ts'
 
 const workbenchSource = readFileSync(new URL('../src/components/DocumentWorkbench.vue', import.meta.url), 'utf8')
 const canvasSource = readFileSync(new URL('../src/components/document/DocumentCanvasViewport.vue', import.meta.url), 'utf8')
@@ -171,11 +171,21 @@ test('paragraph settings flow through the normal document command mutation', () 
 
 test('paragraph patches reject unknown fields, wrong flags and out-of-range geometry without mutating the block', () => {
   const block = createParagraph('Keep model fidelity')
-  const before = JSON.parse(JSON.stringify(block))
+  const before = structuredClone(block)
   for (const field of ['indent', 'indentStart', 'indentEnd', 'indentFirstLine', 'hanging', 'spaceBefore', 'spaceAfter']) {
     assert.doesNotThrow(() => validateDocumentParagraphStylePatch({ [field]: 0 }))
     assert.doesNotThrow(() => validateDocumentParagraphStylePatch({ [field]: 100 }))
-    assert.throws(() => applyDocumentParagraphStylePatch(block, { [field]: 100.1 }), /between 0 and 100/)
+    if (field === 'indent') assert.throws(() => applyDocumentParagraphStylePatch(block, { [field]: 100.1 }), /between 0 and 100/)
+    else {
+      const candidate = structuredClone(block)
+      applyDocumentParagraphStylePatch(candidate, { [field]: 100.1 })
+      assert.equal(candidate.style[field], 100.1)
+    }
+    if (['indentStart', 'indentEnd', 'indentFirstLine'].includes(field)) {
+      const candidate = structuredClone(block)
+      applyDocumentParagraphStylePatch(candidate, { [field]: -125 })
+      assert.equal(candidate.style[field], -125)
+    } else assert.throws(() => applyDocumentParagraphStylePatch(block, { [field]: -1 }), /non-negative/)
     assert.throws(() => applyDocumentParagraphStylePatch(block, { [field]: NaN }), /finite/)
   }
   for (const patch of [{ unknown: 1 }, { metadata: 1 }, { wordWrap: 'true' }, { snapToGrid: 0 }, { align: undefined }, { indentStart: undefined }]) assert.throws(() => applyDocumentParagraphStylePatch(block, patch))
@@ -282,7 +292,7 @@ test('document context menu uses antdv-next Menu for clipboard, layout and table
   assert.match(workbenchSource, /if \(!editingHost\.value && supportsDocumentTableOfContents\(model\.value\) && selection\.value\.focus\.row == null\) layoutActions\.push/)
   assert.match(workbenchSource, /disabled: !canEditContextSelection\.value/)
   assert.match(workbenchSource, /import \{[^}]*Menu[^}]*\} from 'antdv-next'/)
-  assert.match(workbenchSource, /<Menu mode="vertical" :selectable="false" :items="documentContextMenuItems" @click="selectDocumentContextMenuItem" \/>/)
+  assert.match(workbenchSource, /<Menu\b[^>]*mode="vertical"[^>]*:selectable="false"[^>]*:items="documentContextMenuItems"[^>]*@click="selectDocumentContextMenuItem"[^>]*\/>/)
   assert.match(workbenchSource, /commandId: 'doc\.command\.copy'/)
   assert.match(workbenchSource, /commandId: 'doc\.command\.cut'/)
   assert.match(workbenchSource, /commandId: 'doc\.command\.paste'/)
@@ -296,4 +306,25 @@ test('document context menu uses antdv-next Menu for clipboard, layout and table
   assert.match(workbenchSource, /function selectDocumentContextMenuItem\(info: \{ key: string \| number; commandId\?: string; params\?: unknown \}/)
   assert.doesNotMatch(workbenchSource, /class="document-context-menu"[^>]*role="menu"/)
   assert.match(workbenchSource, /@context-menu="openDocumentContextMenu"/)
+})
+
+
+test('nested body sections retain source order and validate settings atomically without absorbing table sections', () => {
+  const model = createBlankDocument(), first = createParagraph('Before'), after = createParagraph('After'), tail = createParagraph('Tail')
+  const section = { ...createParagraph(), type: 'sectionBreak', runs: [], sectionBreak: { type: 'nextPage', setup: { columnCount: 2, columnGap: 12, marginLeft: 30 } } }
+  const wrapper = { ...createParagraph(), type: 'quote', children: [first, section, after] }
+  const table = { ...createParagraph(), type: 'table', metadata: { table: { rows: [{ cells: [{ blocks: [{ ...section, id: 'cell-section' }] }] }] } } }
+  model.blocks = [wrapper, table, tail]
+  assert.deepEqual(documentSectionIds(model), ['first', section.id])
+  assert.equal(sectionIdForBlock(model, first.id), 'first')
+  assert.equal(sectionIdForBlock(model, after.id), section.id)
+  assert.equal(sectionIdForBlock(model, tail.id), section.id)
+  assert.equal(documentSectionSetup(model, section.id).marginLeft, 30)
+  applyDocumentSectionSetupPatch(model, section.id, { marginLeft: 40, columnGap: 20, pageNumberStart: 7 })
+  assert.equal(documentEffectiveSectionSetup(model, section.id).pageNumberStart, 7)
+  assert.equal(section.sectionBreak.setup.marginLeft, 40)
+  assert.equal(documentSectionSetup(model, section.id).columnGap, 20)
+  const before = structuredClone(model)
+  assert.throws(() => applyDocumentSectionSetupPatch(model, section.id, { marginLeft: model.page.width }))
+  assert.deepEqual(model, before)
 })

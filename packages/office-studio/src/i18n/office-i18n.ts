@@ -4,6 +4,7 @@ import { getAntdvLocale } from './antdv-locales.ts'
 export { supportedOfficeLocales, type OfficeLocale } from './regional-settings.ts'
 import { createI18n } from 'vue-i18n'
 import { completeRibbonMessages } from './ribbon-labels'
+import { officeRibbonFeatureLocales } from './ribbon-feature-locales.ts'
 import { workbenchAdditions } from './workbench-additions.ts'
 import type { RibbonTab } from '../platform/ribbon/ribbon-schema.ts'
 import { coreEnUS } from './core/locales/en-US.ts'
@@ -244,6 +245,7 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...appLabels[locale],
       ...workbenchAdditions[locale],
     }
+    Object.assign(messages[locale], officeRibbonFeatureLocales[locale])
     completeRibbonMessages(messages[locale], locale)
   }
   return messages

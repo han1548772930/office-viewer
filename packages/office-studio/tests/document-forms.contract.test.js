@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
-// DOC-11 implementation drafts; execution awaits the unified validation phase.
-let server, api, modelUtils, controls, formats, forms, bindings, properties
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-forms', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  const service = name => server.ssrLoadModule(`/packages/office-studio/src/features/document/services/${name}.ts`)
-  controls = await service('content-controls'); formats = await service('document-text-form-format')
-  forms = await service('document-form-validation'); bindings = await service('content-control-bindings')
-  properties = await service('content-control-properties')
-})
-afterAll(async () => { await server?.close() })
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+const api = { OfficeStudio, FDocument, createBlankDocument }
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as formats from '../src/features/document/services/document-text-form-format.ts'
+import * as forms from '../src/features/document/services/document-form-validation.ts'
+import * as bindings from '../src/features/document/services/content-control-bindings.ts'
+import * as properties from '../src/features/document/services/content-control-properties.ts'
 function fixture(value = '12', patch = {}) {
   const model = api.createBlankDocument(); model.id = 'forms'; model.contentControls = []
   model.blocks = [modelUtils.createParagraph(value)]; model.blocks[0].id = 'source'

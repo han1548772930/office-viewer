@@ -3,14 +3,15 @@ import { DEFAULT_DOCUMENT_SECTION_ID, documentSectionIds } from './section-heade
 import { validateDocumentNoteSettings } from '../notes/document-note-settings'
 import { markDocumentParagraphPaginationAuthored } from '../model/document-paragraph-pagination'
 import { cloneModel } from '../../../domain/serialization'
-import { tableForBlock } from '../model/document-model'
+import { findDocumentBlock, tableForBlock } from '../model/document-model'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
 import { documentStoredBlockHosts } from '../model/document-block-host'
 import { documentTableGrid } from '../model/document-table-grid'
 import { documentTableColumnWidths } from '../model/document-table-style'
 import { documentSectionColumns, validateDocumentSectionColumns, type DocumentSectionColumn } from '../model/document-section-columns'
 import { DOCUMENT_PARAGRAPH_BORDER_FIELDS, documentParagraphBorderValue, type DocumentParagraphBorderField, type DocumentParagraphBorderValue } from '../model/document-horizontal-line'
-import { DOCUMENT_LINE_SPACING_MINIMUM, DOCUMENT_PARAGRAPH_SPACING_FLAGS, documentExplicitParagraphSpacingPatch, markDocumentParagraphSpacingAuthored } from '../model/document-paragraph-spacing'
+import { DOCUMENT_LINE_SPACING_MINIMUM, DOCUMENT_PARAGRAPH_SPACING_FLAGS } from '../model/document-paragraph-spacing-constants'
+import { documentExplicitParagraphSpacingPatch, markDocumentParagraphSpacingAuthored } from '../model/document-paragraph-spacing'
 
 export type DocumentParagraphStylePatch = Partial<DocumentParagraphStyle> & Partial<Record<DocumentParagraphBorderField, DocumentParagraphBorderValue>>
 export type DocumentSectionSetupPatch = Partial<DocumentSectionSetup>
@@ -203,7 +204,7 @@ export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: 
   if (!documentSectionIds(model).includes(sectionId)) throw new RangeError(`Unknown document section: ${sectionId}`)
   const section = sectionId === DEFAULT_DOCUMENT_SECTION_ID
     ? undefined
-    : model.blocks.find(block => block.type === 'sectionBreak' && block.id === sectionId)
+    : findDocumentBlock(model, sectionId)
   if (sectionId !== DEFAULT_DOCUMENT_SECTION_ID && !section) throw new RangeError(`Unknown document section: ${sectionId}`)
   if (Object.values(patch).every(value => value === undefined)) return
   // Validate the effective geometry before publishing a mutation. The first
@@ -228,10 +229,12 @@ export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: 
     ...model,
     page: prospectivePage,
     sectionSetup: sectionId === DEFAULT_DOCUMENT_SECTION_ID ? { ...prospectiveSetup, ...firstSectionPatch } : model.sectionSetup,
-    blocks: sectionId === DEFAULT_DOCUMENT_SECTION_ID ? model.blocks : model.blocks.map(block => block !== section ? block : {
-      ...block,
-      sectionBreak: { ...block.sectionBreak!, setup: { ...block.sectionBreak?.setup, ...(equalIntent ? { columnProperties: undefined } : {}), ...ownedPatch } },
-    }),
+    blocks: sectionId === DEFAULT_DOCUMENT_SECTION_ID ? model.blocks : cloneModel(model.blocks),
+  }
+  if (section) {
+    const prospectiveSection = findDocumentBlock(prospective, sectionId)!
+    prospectiveSection.sectionBreak = { ...section.sectionBreak!,
+      setup: { ...section.sectionBreak?.setup, ...(equalIntent ? { columnProperties: undefined } : {}), ...ownedPatch } }
   }
   for (const id of sectionId === DEFAULT_DOCUMENT_SECTION_ID ? documentSectionIds(model) : [sectionId]) documentEffectiveSectionSetup(prospective, id)
   if (sectionId === DEFAULT_DOCUMENT_SECTION_ID) {
@@ -260,7 +263,7 @@ export function documentSectionSetup(model: DocumentModel, sectionId: string): D
     setup.orientation ??= (setup.width ?? model.page.width) > (setup.height ?? model.page.height) ? 'landscape' : 'portrait'
     return setup
   }
-  const block = model.blocks.find(candidate => candidate.id === sectionId)
+  const block = findDocumentBlock(model, sectionId)
   const setup: DocumentSectionSetup = { ...model.page, columnCount: 1, columnGap: 18, columnSeparator: 'none', sectionStart: block?.sectionBreak?.type, pageNumberStart: 1, ...block?.sectionBreak?.setup }
   if (setup.columnProperties) setup.columnCount = setup.columnProperties.length
   setup.orientation ??= (setup.width ?? model.page.width) > (setup.height ?? model.page.height) ? 'landscape' : 'portrait'
@@ -301,7 +304,7 @@ export function documentEffectiveSectionSetup(model: DocumentModel, sectionId: s
   }
   const columns = documentSectionColumns(source, contentWidth), columnCount = columns.length, columnGap = source.columnGap ?? 18
   const explicit = sectionId === DEFAULT_DOCUMENT_SECTION_ID ? model.sectionSetup
-    : model.blocks.find(block => block.id === sectionId)?.sectionBreak?.setup
+    : findDocumentBlock(model, sectionId)?.sectionBreak?.setup
   return {
     sectionId, page, orientation: modern ? (metadata.documentPageOrientation === 'landscape' ? 'landscape' : 'portrait') : source.orientation ?? (page.width > page.height ? 'landscape' : 'portrait'),
     columnCount, columnGap, columns, columnSeparator: source.columnSeparator ?? 'none',

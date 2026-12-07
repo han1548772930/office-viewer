@@ -87,7 +87,7 @@ test('a target read guard that replaces its workbook cannot publish the source c
 })
 
 test('a verified identity change retires shared source authority and leaves both workbooks untouched', async t => {
-  const runtime = fixture(t, true, { currentUserId: 'local', bindServerIdentityOnFirstLogin: true })
+  const runtime = fixture(t, true, { bindServerIdentityOnFirstLogin: true })
   const { studio, sourceStudio, targetId, sourceId, sourceSheetId } = runtime
   const receipt = await references.captureSheetExternalFormulaRange(studio, targetId, sourceId, sourceSheetId, range)
   const before = copy(studio.getWorkbookModel(targetId)), source = copy(sourceStudio.getWorkbookModel('formula-lifetime-source'))

@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
 
 // Deferred real Studio/Facade/owner and scoped-read contracts. No tests were run in this implementation phase.
-let server, OfficeStudio, FDocument, domain, documentModel, controller, editors, sections
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as documentModel from '../src/features/document/model/document-model.ts'
+import * as controller from '../src/features/document/controllers/document-header-footer-editor.ts'
+import * as editors from '../src/api/document-header-footer-editors.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
 const studios = new Set(), copy = value => structuredClone(value)
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-header-footer-runtime', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, documentModel, controller, editors, sections] = await Promise.all(['domain/model', 'features/document/model/document-model',
-    'features/document/controllers/document-header-footer-editor', 'api/document-header-footer-editors',
-    'features/document/services/section-header-footer'].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
+
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const point = (id = 'p', offset = 0) => ({ blockId: id, offset })
 const selection = (offset = 0) => ({ anchor: point('p', offset), focus: point('p', offset) })
 const paragraph = (id, text = '') => ({ ...documentModel.createParagraph(text), id })

@@ -326,9 +326,9 @@ test('external guests accept scoped credentials, edit, rename and lose access af
     await expect.poll(async () => { try { return (await request.get(serviceURL + '/health', { timeout: 2000 })).ok() } catch { return false } }, { timeout: 15_000 }).toBe(true)
   }
   try {
-    const ownerToken = await memberToken(binary, env, 'external-owner'); await start()
+    const ownerToken = await memberToken(binary, env, 'invitation-owner'); await start()
     const owner = await ownerContext.newPage(), guest = await guestContext.newPage()
-    const unit = await openBrowserClient(owner, serviceURL, ownerToken, 'external-owner')
+    const unit = await openBrowserClient(owner, serviceURL, ownerToken, 'invitation-owner')
     const invitation = await owner.evaluate(async modulePath => {
       const { createExternalAccessRequest } = await import(modulePath) as Library
       const { api, plugin, unit } = (window as TestWindow).officeCollaborationClient!

@@ -1,22 +1,13 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 
-let server
-let api
-let commands
-let controls
-let modelUtils
-
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/content-control-boundaries', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  commands = await server.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-})
-afterAll(async () => { await server?.close() })
+import { FOffice } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { createBlankDocument } from '../src/domain/model.ts'
+const api = { FOffice, OfficeStudio, createBlankDocument }
+import * as commands from '../src/features/document/commands/document-commands.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
 
 function fixture(text = 'Left NAME right') {
   const model = api.createBlankDocument()
@@ -128,7 +119,8 @@ test('the public facade preserves moved anchors through undo, redo, save and reo
   const reopened = new api.OfficeStudio({ document: snapshot })
   assert.equal(api.FOffice.newAPI(reopened).getActiveDocument().getContentControl('name').getText(), 'NAME')
   const before = structuredClone(document.getModel())
-  assert.throws(() => document.insertText(document.getSnapshot().body.dataStream.indexOf('A'), '\n'), /cannot split a content control/)
+  assert.throws(() => document.insertText(document.getSnapshot().body.dataStream.indexOf('A'), '\n'),
+    { name: 'RangeError', message: /cannot split a content control|无法把内容控件 name 映射到同一段落/ })
   assert.deepEqual(document.getModel(), before)
   assert.equal(document.undo(), true)
   assert.equal(document.getText(), '😀NAME', 'a rejected edit must not add a history entry')
