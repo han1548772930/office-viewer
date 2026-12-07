@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict'
-import { beforeAll, afterAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as sdk from '../src/index.ts'
+import { OfficeComputeClient } from '../src/compute/client.ts'
+import * as worker from '../src/compute/sheet-range.worker.ts'
+import * as rangeTasks from '../src/compute/sheet-range-tasks.ts'
+import * as rangeProtocol from '../src/compute/sheet-range-protocol.ts'
+import * as taskProtocol from '../src/platform/wasm/task-protocol.ts'
+import * as errors from '../src/compute/errors.ts'
+import * as tasks from '../src/compute/tasks.ts'
 import { installSheetRangeSubmit, deferred } from './fixtures/sheet-range-compute.js'
 
-// Drafts only. Unified validation must additionally run real Worker/WASM and browser families.
-let server, sdk, dependencies, OfficeComputeClient
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  const modules = await Promise.all(['index', 'compute/client', 'compute/sheet-range.worker', 'compute/sheet-range-tasks',
-    'compute/sheet-range-protocol', 'platform/wasm/task-protocol', 'compute/errors', 'compute/tasks'].map(path => server.ssrLoadModule(`/packages/office-studio/src/${path}.ts`)))
-  sdk = modules[0]; OfficeComputeClient = modules[1].OfficeComputeClient
-  dependencies = { ...modules[2], ...modules[3], ...modules[4], ...modules[5], ...modules[6], ...modules[7] }
-})
-afterAll(async () => { await server?.close() })
+const dependencies = { ...worker, ...rangeTasks, ...rangeProtocol, ...taskProtocol, ...errors, ...tasks }
 const copy = value => JSON.parse(JSON.stringify(value)), range = (r, c, er = r, ec = c) => ({ startRow: r, startCol: c, endRow: er, endCol: ec })
 function runtime(t, options = {}) {
   const workbook = sdk.createBlankWorkbook(); workbook.id = 'range-api-book'; workbook.calculationMode = 'manual'

@@ -44,7 +44,7 @@ for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells
 Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 let base = copy(initial), pointerId = 0
-let emitted = 0, painted
+let emitted = 0
 const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], valueChanges = [], canceled = new Set()
 const unitKey = createWorkspaceUnitKey()
 const direction = computed(() => studio.regionalSettings.locale.value === 'ar-SA' ? 'rtl' : 'ltr')
@@ -100,12 +100,10 @@ window.painterFixture = {
   selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
   uiPaint(ranges) {
-    painted = false
     void workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
       ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }))
-    }).then(() => { painted = true })
+    }).then(() => console.info('painter-fixture:completed'))
   },
-  paintFinished: () => painted,
   setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
   mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
   mutateStandalone: () => { const model = copy(current()); model.sheets[0].cells['10:13'] = createCell(10, 13, 'new standalone revision'); replace(model) },
@@ -315,19 +313,10 @@ for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' 
   if (standalone) { await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible() }
   await page.evaluate(() => window.painterFixture.seed('large-range'))
   await select('A1'); const before = await snapshot(); await arm()
-  const debug = process.env.OFFICE_TEST_FORMAT_PAINTER_PROFILE ? await page.context().newCDPSession(page) : undefined
-  await debug?.send('Profiler.enable')
-  await debug?.send('Profiler.start')
-  await page.evaluate(() => window.painterFixture.uiPaint([{ startRow: 5, endRow: 100_005, startCol: 1, endCol: 1 }]))
-  try { await page.waitForFunction(() => window.painterFixture.paintFinished(), undefined, { polling: 250, timeout: debug ? 40_000 : 120_000 }) }
-  finally {
-    if (debug) {
-      const { profile } = await debug.send('Profiler.stop')
-      const { writeFileSync } = await import('node:fs')
-      writeFileSync(process.env.OFFICE_TEST_FORMAT_PAINTER_PROFILE, JSON.stringify(profile))
-      console.log(await page.evaluate(() => performance.getEntriesByType('mark').filter(entry => entry.name.startsWith('painter:')).map(entry => [entry.name, entry.startTime])))
-    }
-  }
+  await Promise.all([
+    page.waitForEvent('console', { predicate: message => message.text() === 'painter-fixture:completed', timeout: 120_000 }),
+    page.evaluate(() => window.painterFixture.uiPaint([{ startRow: 5, endRow: 100_005, startCol: 1, endCol: 1 }])),
+  ])
   assert.deepEqual(await page.evaluate(() => window.painterFixture.notifications()), [])
   assert.equal((await cell('100005:1'))?.style.fill, '#abcdef')
   if (standalone) assert.equal((await history()).emits, 1)

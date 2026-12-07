@@ -1,5 +1,6 @@
-import { describe, test, afterAll, beforeAll } from 'vitest'
+import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
+import * as api from '../src/index.ts'
 import { createChartDefinition, defaultChartLegend, updateChartDefinition } from '../src/features/charts/chart-engine.ts'
 import { deriveChartData } from '../src/features/charts/chart-derived.ts'
 import { layoutDerivedChartData } from '../src/features/charts/chart-layout.ts'
@@ -9,11 +10,8 @@ import { chartAxisPointerCommands } from '../src/features/charts/chart-axis-poin
 import { chartCommonControls } from '../src/features/charts/chart-settings-controls.ts'
 import { ChartLegendPositions, ChartLegendSelectModes, chartLegendPatch, chartLegendGeometry, chartLegendItems, chartLegendRelationScene, chartLegendSankeyScene, chartLegendViewData, chartLegendViewLayout, reconcileChartLegendSelection, toggleChartLegendSelection } from '../src/features/charts/chart-legend.ts'
 import { chartNativeLegendHit, chartNativeLegendNames } from '../src/features/charts/echarts-legend.ts'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
 
 describe('legend', () => {
-  // Written for the later unified verification phase. Nothing in this file has run.
   const palette = ['#ff0000', '#008800', '#0000ff']
   function model(patch = {}) {
     return { id: 'legend-chart', sheetId: 'sheet', type: 'bar', revision: 0,
@@ -193,14 +191,6 @@ describe('legend', () => {
 })
 
 describe('legend facade', () => {
-  // Drafts only; server/test execution belongs to the later unified phase.
-  let server, api
-  beforeAll(async () => {
-    server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-    api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  })
-  afterAll(async () => { await server?.close() })
-
   function setup() {
     const studio = new api.OfficeStudio(), facade = api.FOffice.newAPI(studio), workbook = facade.getActiveWorkbook(), sheet = workbook.getActiveSheet()
     sheet.getRange('A1:C3').setValues([['Region', 'Revenue', 'Costs'], ['North', 7, 3], ['South', 4, 2]])

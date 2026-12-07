@@ -10,18 +10,20 @@ import type { WasmTaskMetrics } from '../../packages/office-studio/src/platform/
 type StoryBlockSummary = { type: string; text: string; children: StoryBlockSummary[][] }
 type NoteSummary = { id: string; text: string; blocks: StoryBlockSummary[];
   references: Array<{ blockPath: number[]; textOffset: number; ordinal: number }> }
+type NoteKind = 'footnote' | 'endnote'
+type DefaultWordDecorations = Record<NoteKind, Array<'separator' | 'continuationSeparator'>>
 type Summary = {
   text: string[]; tables: unknown[]; controls: Array<{ id: string; type: string; alias?: string; tag?: string;
     dataBinding?: { xpath?: string; storeItemID?: string } }>
-  notes: Record<'footnote' | 'endnote', NoteSummary[]>
-  decorations: Record<'footnote' | 'endnote', Record<'separator' | 'continuationSeparator' | 'continuationNotice', StoryBlockSummary[]>>
+  notes: Record<NoteKind, NoteSummary[]>
+  decorations: Record<NoteKind, Record<'separator' | 'continuationSeparator' | 'continuationNotice', StoryBlockSummary[]>>
   watermark?: unknown
 }
 type ExportResult = {
   id: string; bytes: number[]; baselineBytes: number[]; unchanged: boolean
   source: Summary; first: Summary; after: Summary; plan: DocumentWatermarkPageAnchorPlan
   pages: Array<{ index: number; sectionId: string; pageNumber: number; isParityBlank: boolean }>; coveredPages: number[]
-  warnings: unknown[][]; diagnostics: Array<Array<{ code: string; severity: string }>>
+  warnings: unknown[][]; diagnostics: Array<Array<{ code: string; severity: string; message: string }>>
   metrics: Record<'baseline' | 'write' | 'again' | 'firstParse' | 'afterParse', WasmTaskMetrics>
 }
 type ReopenResult = { summary: Summary; diagnostics: unknown[]; metrics: WasmTaskMetrics; pages: unknown[] }
@@ -39,7 +41,7 @@ async function fixture(page: Page): Promise<void> {
   await page.goto('/packages/office-studio/tests/fixtures/document-watermark-office.html')
   await page.waitForFunction(() => 'documentWatermarkOffice' in window)
 }
-function expectNoteGraph(actual: Summary, expected: Summary): void {
+function expectNoteGraph(actual: Summary, expected: Summary, defaults?: DefaultWordDecorations): void {
   for (const kind of ['footnote', 'endnote'] as const) {
     expect(actual.notes[kind]).toHaveLength(expected.notes[kind].length)
     expect(new Set(actual.notes[kind].map(note => note.id)).size).toBe(actual.notes[kind].length)
@@ -54,7 +56,14 @@ function expectNoteGraph(actual: Summary, expected: Summary): void {
       expect(target.text).toBe(source.text)
       expect(target.blocks).toEqual(source.blocks)
     }
-    expect(actual.decorations[kind]).toEqual(expected.decorations[kind])
+    const decorations = { ...actual.decorations[kind] }
+    for (const decoration of defaults?.[kind] ?? []) {
+      if (expected.decorations[kind][decoration].length === 0) {
+        expect(decorations[decoration]).toEqual([{ type: 'paragraph', text: '', children: [] }])
+        decorations[decoration] = []
+      }
+    }
+    expect(decorations).toEqual(expected.decorations[kind])
   }
 }
 function zipParts(bytes: Buffer): Map<string, string> {
@@ -187,7 +196,8 @@ if (!wordReportPath) for (const id of caseIds) test(`${id}: production layout an
   expect(value.after.notes).toEqual(value.first.notes)
   expectNoteGraph(value.after, value.first)
   expect(value.warnings).toEqual([[], [], []])
-  expect(value.diagnostics.flat().filter(item => item.severity === 'error' || item.code === 'DOCX_WATERMARK_NATIVE_CHANGED')).toEqual([])
+  expect(value.diagnostics.flat().filter(item => item.severity === 'error' || item.code === 'DOCX_WATERMARK_NATIVE_CHANGED'
+    || item.message.startsWith('DOCX_WATERMARK_NATIVE_CHANGED:'))).toEqual([])
   expect(nativeSource.projections.length).toBeGreaterThan(0)
   expect(nativeSource.unprojectedRules ?? []).toEqual([])
   expect(new Set(native.controlIds).size).toBe(native.controlIds.length)
@@ -195,6 +205,36 @@ if (!wordReportPath) for (const id of caseIds) test(`${id}: production layout an
   for (const name of ['write', 'again'] as const) expect(value.metrics[name].boundary.outputCopies).toBe(1)
   for (const name of ['firstParse', 'afterParse'] as const) expect(value.metrics[name].transport.inputTransfers).toBe(1)
 })
+
+async function wordDefaultDecorations(page: Page, parts: Map<string, string>): Promise<DefaultWordDecorations> {
+  return page.evaluate((noteParts) => {
+    const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    const result: DefaultWordDecorations = { footnote: [], endnote: [] }
+    const parser = new DOMParser()
+    for (const [kind, xml] of noteParts) {
+      if (!xml) continue
+      const native = parser.parseFromString(xml, 'application/xml')
+      for (const note of native.getElementsByTagNameNS(ns, kind)) {
+        const type = note.getAttributeNS(ns, 'type')
+        if (type !== 'separator' && type !== 'continuationSeparator') continue
+        const paragraph = note.firstElementChild
+        const properties = paragraph?.firstElementChild
+        const spacing = properties?.firstElementChild
+        const run = paragraph?.lastElementChild
+        const marker = run?.firstElementChild
+        // Word SaveAs2 supplies these standard separator rules in empty stories.
+        if (note.children.length === 1 && paragraph?.localName === 'p' && paragraph.children.length === 2
+          && properties?.localName === 'pPr' && properties.children.length === 1
+          && spacing?.localName === 'spacing' && spacing.attributes.length === 2
+          && spacing.getAttributeNS(ns, 'line') === '240' && spacing.getAttributeNS(ns, 'lineRule') === 'auto'
+          && run?.localName === 'r' && run.children.length === 1 && marker?.namespaceURI === ns
+          && marker.localName === type && marker.attributes.length === 0 && marker.children.length === 0
+          && !note.textContent?.trim()) result[kind].push(type)
+      }
+    }
+    return result
+  }, (['footnote', 'endnote'] as const).map(kind => [kind, parts.get(`word/${kind}s.xml`)] as const))
+}
 
 if (wordReportPath) {
   const report = JSON.parse(await readFile(wordReportPath, 'utf8')) as { cases: Array<{ id: string; status: string;
@@ -209,8 +249,12 @@ if (wordReportPath) {
     await mkdir(info.outputDir, { recursive: true })
     await writeFile(info.outputPath('word-reopen.json'), JSON.stringify(result, null, 2), 'utf8')
     for (const text of contract.source.text) expect(result.summary.text.some(value => value.includes(text))).toBe(true)
-    expect(result.summary.controls).toEqual(contract.source.controls)
-    expectNoteGraph(result.summary, contract.source)
+    // The COM matrix verifies native w:id. Word can remove the editor's private ID attribute.
+    const controlSemantics = (controls: Summary['controls']) => controls.map(({ id: _id, ...control }) => control)
+      .sort((a, b) => (a.tag ?? '').localeCompare(b.tag ?? ''))
+    expect(new Set(result.summary.controls.map(control => control.id)).size).toBe(result.summary.controls.length)
+    expect(controlSemantics(result.summary.controls)).toEqual(controlSemantics(contract.source.controls))
+    expectNoteGraph(result.summary, contract.source, await wordDefaultDecorations(page, zipParts(bytes)))
     expect(result.pages).toHaveLength(row.pageCount!)
     expect(result.metrics.transport.inputTransfers).toBe(1)
   })

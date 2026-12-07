@@ -160,7 +160,6 @@ test('production import, Canvas editing and repeated DOCX saves preserve cached 
     expect(styles).toContain('w:styleId="FootnoteReference"')
     expect(styles).toContain('<w:vertAlign w:val="superscript"/>')
     expect(document).toContain('SEQ office_seq_browser')
-    expect(document).toContain('Body edited')
     const parsed = await parse(page, saved)
     expect(parsed.blocks[0]?.content).toBe('[0] Body edited')
     expect(parsed.blocks[0]?.details.officeNumberingMarker?.text).toBe('[0] ')

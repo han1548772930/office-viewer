@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-// Drafts only, 2026-11-22 Asia/Shanghai. Validation is deferred by the user.
-let server, api, createWorkspaceHistoryOperations
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  ;({ createWorkspaceHistoryOperations } = await server.ssrLoadModule('/examples/workbench/src/workspace-history-operations.ts'))
-})
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
+import { createWorkspaceHistoryOperations } from '../../../examples/workbench/src/workspace-history-operations.ts'
 
 function runtime(t) {
   const studio = new api.OfficeStudio(), office = api.FOffice.newAPI(studio)

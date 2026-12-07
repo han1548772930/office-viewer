@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { afterEach, beforeAll, test } from 'vitest'
+import * as apiModule from '../src/index.ts'
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 
-let server
-let apiModule, formulaRecalculationOptions
+let formulaRecalculationOptions
 const studios = new Set()
 function createStudio(options = {}) {
   const studio = new apiModule.OfficeStudio({ ...options, formulaRecalculationOptions })
@@ -20,11 +18,7 @@ afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear(
 
 beforeAll(async () => {
   formulaRecalculationOptions = await nodeComputeWorkerOptions()
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  apiModule = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
 })
-
-afterAll(async () => { await server?.close() })
 
 test('statistical aggregates update references through content history and manual saved reopening', async () => {
   const studio = createStudio()

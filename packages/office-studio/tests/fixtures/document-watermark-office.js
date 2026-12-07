@@ -273,7 +273,7 @@ window.documentWatermarkOffice = {
           pageNumber: page.pageNumber, isParityBlank: page.isParityBlank })), coveredPages: [endPage],
         expectedNoteTextPages: noteTextPages(layout),
         warnings: [baseline.warnings, write.warnings, again.warnings],
-        diagnostics: [first.model.diagnostics ?? [], after.model.diagnostics ?? []],
+        diagnostics: [first.diagnostics, after.diagnostics],
         metrics: { baseline: baseline.metrics, write: write.metrics, again: again.metrics,
           firstParse: first.task.metrics, afterParse: after.task.metrics } }
     } finally { resetOfficeWriter(); resetParser() }
@@ -281,7 +281,7 @@ window.documentWatermarkOffice = {
   async reopen(bytes, id) {
     try {
       const result = await read(new Uint8Array(bytes), id), layout = await layoutFor(result.model)
-      return { summary: summary(result.model), diagnostics: result.model.diagnostics ?? [], metrics: result.task.metrics,
+      return { summary: summary(result.model), diagnostics: result.diagnostics, metrics: result.task.metrics,
         nativeNotes: { footnotes: result.model.footnotes, endnotes: result.model.endnotes },
         pages: layout.pages.map(page => ({ index: page.index, pageNumber: page.pageNumber, isParityBlank: page.isParityBlank })) }
     } finally { resetParser() }

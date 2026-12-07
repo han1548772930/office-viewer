@@ -1,20 +1,9 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as fixture from './fixtures/pivot-filter-fixture.js'
+import * as nativeFilters from '../src/features/sheet-sort-filter/sort-filter-engine.ts'
 
-// Real command/history/cancellation/save/reopen drafts. This Vite setup and every test remain unexecuted.
-let server, api, fixture, nativeFilters
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, fixture, nativeFilters] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/tests/fixtures/pivot-filter-fixture.js'),
-    server.ssrLoadModule('/packages/office-studio/src/features/sheet-sort-filter/sort-filter-engine.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 const authored = book => { const snapshot = json(book.save()); delete snapshot.modified; return snapshot }
 function setup(t, kind = 'pivot', condition = false) {

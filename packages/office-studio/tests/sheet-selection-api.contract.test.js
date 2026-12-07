@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as module from '../src/index.ts'
 import { parseSheetA1Range, splitSheetA1Reference } from '../src/features/sheet-workbench/sheet-a1-reference.ts'
 import { parseSheetSelectionShortcut } from '../src/api/sheet-selection-commands.ts'
 
-let server, module
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  module = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-})
-afterAll(async () => { await server?.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
 const coords = (startRow, startColumn, endRow = startRow, endColumn = startColumn, rangeType) => ({ startRow, startColumn, endRow, endColumn,
   ...(rangeType === undefined ? {} : { rangeType }) })

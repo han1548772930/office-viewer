@@ -1,19 +1,9 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
 import { TREEMAP_TABLE } from './fixtures/chart-treemap-fixtures.js'
 import { chartHierarchyGoldenTransport as transport } from './fixtures/chart-hierarchy-facade-transport.js'
 
-// P26 Facade/service drafts with independent materialized transport tuples.
-// No server, test, compiler, Worker, WASM or browser has been started.
-let server, api
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-})
-afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 function base(studio) {
   const workbook = api.FOffice.newAPI(studio).getActiveWorkbook(), sheet = workbook.getActiveSheet()

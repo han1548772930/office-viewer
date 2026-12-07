@@ -8,6 +8,23 @@ from pathlib import Path
 import fitz
 
 
+def normalized_page_text(page):
+    lines = []
+    text = page.get_text("dict", flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
+    for block in text["blocks"]:
+        for line in block.get("lines", []):
+            spans = line["spans"]
+            if len(spans) > 1:
+                marker, body = spans[:2]
+                # Word may attach the raised note number to the first body word.
+                if (re.fullmatch(r"[0-9]+|[ivxlcdm]+", marker["text"].strip(), re.I)
+                        and marker["size"] < body["size"] and marker["origin"][1] < body["origin"][1]):
+                    lines.append(marker["text"] + " " + "".join(span["text"] for span in spans[1:]))
+                    continue
+            lines.append("".join(span["text"] for span in spans))
+    return " ".join(" ".join(lines).split())
+
+
 def inspect(case):
     contract = json.loads(Path(case["contractPath"]).read_text(encoding="utf-8"))
     result = {"id": case["id"], "status": "failed", "coveredPages": contract["coveredPages"]}
@@ -19,7 +36,7 @@ def inspect(case):
             pages = []
             page_text = []
             for index, page in enumerate(pdf):
-                page_text.append(' '.join(page.get_text().split()))
+                page_text.append(normalized_page_text(page))
                 images = page.get_image_info(hashes=True, xrefs=True)
                 pages.append({"physicalPage": index + 1, "imageCount": len(images),
                               "images": [{"bbox": list(image["bbox"]), "width": image["width"],
