@@ -15,7 +15,7 @@ const fixturePath = '/__document-embedding-test__', run = promisify(execFile)
 let vite, browser, page, baseURL, service, serviceURL, token, directory, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-embedding.html', import.meta.url), 'utf8')
-  vite = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, root: process.cwd(), cacheDir: 'node_modules/.vite-docs/document-embedding',
+  vite = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-embedding.html'], include: ['vue', 'pinia', 'antdv-next'] }, root: process.cwd(), cacheDir: 'node_modules/.vite-docs/document-embedding',
     plugins: [vue(), { name: 'document-embedding-fixture', configureServer(server) {
       server.middlewares.use(fixturePath, async (_request, response, next) => {
         try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await server.transformIndexHtml(fixturePath, fixture)) }
@@ -323,8 +323,15 @@ test('moving the parent flow keeps the live child editor and its content history
   await input.fill('CHILD HISTORY'); await input.press('Enter'); await expect.poll(childText).toBe('CHILD HISTORY')
   const [before] = await page.evaluate(() => window.documentEmbeddingFixture.frames())
   assert.equal((await childHistory()).undo, 1)
+  const preparation = await page.evaluate(() => window.documentEmbeddingFixture.parentLayoutState().preparationOwner)
+  assert.ok(preparation)
   await page.evaluate(() => window.documentEmbeddingFixture.moveParent())
-  await expect.poll(async () => (await page.evaluate(() => window.documentEmbeddingFixture.frames()))[0]?.rectangle.y).not.toBe(before.rectangle.y)
+  assert.equal(await page.evaluate(() => window.documentEmbeddingFixture.parentLayoutState().preparationOwner), preparation)
+  try { await expect.poll(async () => (await page.evaluate(() => window.documentEmbeddingFixture.frames()))[0]?.rectangle.y).not.toBe(before.rectangle.y) }
+  catch (error) { throw new Error(error.message + '\nParent flow: ' + JSON.stringify(await page.evaluate(() => ({
+    block: window.documentEmbeddingFixture.parent().blocks[0], frames: window.documentEmbeddingFixture.frames(),
+    history: window.documentEmbeddingFixture.parentHistory(), layout: window.documentEmbeddingFixture.parentLayoutState(),
+  })))) }
   const [after] = await page.evaluate(() => window.documentEmbeddingFixture.frames())
   assert.equal(after.key, before.key); await expect.poll(sessions).toBe(1)
   assert.equal((await childHistory()).undo, 1); assert.equal((await parentHistory()).undo, 1)

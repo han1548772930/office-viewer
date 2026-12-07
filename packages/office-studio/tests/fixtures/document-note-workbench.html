@@ -1,0 +1,125 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs notes</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { createApp, h, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import { ConfigProvider, theme } from 'antdv-next'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument } from '/packages/office-studio/src/api/facade'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
+import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
+import { setNativeDocumentReviewProtection } from '/packages/office-studio/src/features/document/model/document-review-protection'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+const copy = value => cloneDocsFixtureModel(value)
+const paragraph = (id, text = '') => { const block = createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
+const story = blocks => projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
+const image = (id, anchorBlockId) => ({ ...paragraph(id), type: 'image', runs: [], metadata: {
+  image: { src: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="90"><rect width="180" height="90" fill="#ff00ff"/></svg>'), width: 180, height: 90, alt: 'Note picture' },
+  anchorBlockId, anchorOffset: 0,
+} })
+const initial = createBlankDocument(); initial.id = 'note-browser'; initial.name = '注释工作台行为草稿'
+initial.page = { width: 620, height: 540, marginTop: 45, marginBottom: 40, marginLeft: 48, marginRight: 48 }
+initial.blocks = Array.from({ length: 50 }, (_, index) => paragraph('body-' + index, 'Body paragraph ' + index + ' keeps a real document scroll position.'))
+initial.blocks.push(paragraph('outside', 'Outside observer selection'))
+const reference = paragraph('note-reference', '1'); reference.runs[0].metadata = { note: { type: 'footnote', noteId: 'linked' } }; reference.runs[0].verticalAlign = 'superscript'
+initial.blocks.splice(1, 0, reference)
+// These empty paragraphs belong to the fixture's real source stories. Opening
+// the Workbench must never fabricate or persist a temporary paragraph for an image.
+initial.footnotes = {
+  orphan: { id: 'orphan', text: '', referenceBlockId: '', referenceRunId: '', content: story([paragraph('orphan-anchor'), image('orphan-image', 'orphan-anchor')]) },
+  linked: { id: 'linked', text: 'SECRET note content', referenceBlockId: reference.id, referenceRunId: reference.runs[0].id, content: story([paragraph('linked-note', 'SECRET note content')]) },
+}
+const separator = paragraph('separator-anchor'); separator.metadata = { noteSeparator: { version: 1, widthFraction: 1 / 3, color: '#1f2937' } }
+const separatorContent = story([separator]); separatorContent.metadata = { univerNoteDecorationSource: { version: 1, kind: 'footnote', type: 'separator', noteId: 'public-separator' } }
+const dormant = story([paragraph('dormant-anchor'), image('dormant-image', 'dormant-anchor')]); dormant.metadata = {
+  univerNoteDecorationSource: { version: 1, kind: 'footnote', type: 'separator', noteId: 'public-extra-separator' },
+}
+initial.noteSettings = { footnote: { separator: separatorContent, metadata: { officeDormantNoteDecorations: { version: 1, contents: [dormant] } } } }
+let studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
+const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), variant = ref('classic'), workbench = ref()
+const commands = [], notices = [], observed = []
+let subscription, cancellation, reentry
+function observe() {
+  subscription?.dispose()
+  const stop = watch(() => studio.editor.document.model, () => { model.value = api.value.getModel() }, { flush: 'sync' })
+  const after = studio.events.addEvent('CommandExecuted', event => { if (event.unitId === api.value.id && event.kind === 'document' && event.id.startsWith('doc.command.')) commands.push(event.id) })
+  subscription = { dispose() { stop(); after.dispose() } }
+}
+observe()
+function selectBody() { const point = { blockId: 'body-25', offset: 2 }; return api.value.setInputSelection({ anchor: point, focus: point }) }
+function outside() { const point = { blockId: 'outside', offset: 0 }; return api.value.setInputSelection({ anchor: point, focus: point }) }
+function armCommitObserver() {
+  reentry?.dispose()
+  reentry = studio.events.addEvent('CommandExecuted', event => {
+    if (event.unitId !== api.value.id || event.id !== 'doc.command.insert-text') return
+    reentry.dispose(); reentry = undefined
+    const before = copy(api.value.getInputState()), revision = api.value.getModelRevision(); outside()
+    observed.push({ before, after: copy(api.value.getInputState()), revision, latestRevision: api.value.getModelRevision() })
+  })
+}
+function armReturnObserver() {
+  reentry?.dispose()
+  reentry = studio.events.addEvent('DocumentInputStateChanged', event => {
+    const location = event.state?.location
+    if (event.unitId !== api.value.id || !event.state?.valid || location?.kind !== 'body' || location.host
+      || location.selection.focus.blockId !== 'body-25' || location.selection.focus.offset !== 2) return
+    reentry.dispose(); reentry = undefined
+    const before = copy(api.value.getInputState()), revision = api.value.getModelRevision(); outside()
+    observed.push({ before, after: copy(api.value.getInputState()), revision, latestRevision: api.value.getModelRevision() })
+  })
+}
+function replace(source) {
+  subscription?.dispose(); cancellation?.dispose(); reentry?.dispose(); cancellation = undefined; reentry = undefined
+  studio.dispose(); studio = new OfficeStudio({ document: source, currentUserId: 'editor' }); studio.toggleDarkMode(dark.value); studio.activateDocument(source.id)
+  api.value = new FDocument(studio, source.id); model.value = api.value.getModel(); observe()
+}
+window.noteWorkbenchFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  openTrackedMarker: () => {
+    const source = copy(initial), note = source.footnotes.linked.content.blocks[0]
+    const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    note.metadata.officeNoteBodyMarkers = { version: 1, kind: 'footnote', markers: [{
+      id: 'browser-note-marker', offset: 2, noteReferenceCount: 0,
+      source: { version: 1, sourceXml: '<w:footnoteRef xmlns:w="' + word + '"/>',
+        sourceFormat: { version: 1, propertiesXml: '<w:rPr/>', namespaces: { w: word } } }
+    }] }
+    setNativeDocumentReviewProtection(source, { edit: 'trackedChanges', enforcement: '1' })
+    replace(source)
+  },
+  markerClientPoint: () => {
+    const core = workbench.value?.$refs.canvasRef?.$?.setupState, scroll = document.querySelector('.document-scroll')
+    const layout = core?.layout, viewport = core?.viewport
+    const glyph = layout?.auxiliaryContent?.flatMap(entry => entry.lines).flatMap(line => line.glyphs)
+      .find(glyph => glyph.note?.markerId === 'browser-note-marker')
+    if (!glyph || !scroll || !viewport) return null
+    const rect = scroll.getBoundingClientRect(), offset = sceneOffset(layout, { ...viewport, scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft })
+    const scale = viewport.zoom / 100
+    return { x: rect.left + offset.x + (glyph.x + glyph.width / 2) * scale,
+      y: rect.top + offset.y + (glyph.y + glyph.height / 2) * scale }
+  },
+  viewportState: () => { const state = workbench.value?.$.setupState, core = workbench.value?.$refs.canvasRef?.$?.setupState
+    return copy({ inspection: state?.blockHostInspection, host: state?.editingHost,
+      viewport: core?.viewport, restore: core?.pendingScrollRestore && { offset: core.pendingScrollRestore.offset,
+        host: core.pendingScrollRestore.host, selection: core.pendingScrollRestore.selection },
+      reveal: core?.pendingCaretReveal, sourceMatches: core?.layoutSource === core?.displayModel }) },
+  snapshot: () => copy(model.value), input: () => { const value = api.value.getInputState(); return value ? copy(value) : null },
+  history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
+  commands: () => [...commands], notices: () => [...notices], observed: () => copy(observed), listenerErrors: () => studio.getEventListenerErrors().map(value => String(value.error)),
+  selectBody, selectRange: selection => api.value.setInputSelection(selection), outside, armCommitObserver, armReturnObserver, setRules: rules => api.value.setPermissionRules(rules),
+  undo: () => api.value.undo(), redo: () => api.value.redo(), appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
+  cancel: id => { cancellation?.dispose(); cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === id) event.cancel = true }) },
+  clearCancellation: () => { cancellation?.dispose(); cancellation = undefined },
+  saveReopen: () => { const saved = copy(api.value.saveModel()); replace(saved); return saved },
+  replaceSource: () => { const value = copy(initial); value.id = 'replacement-note-browser'; replace(value) },
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
+  default: () => h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, permissionUserId: 'editor',
+    canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
+    'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message),
+  }),
+}) })
+app.use(createDocsFixtureI18n()).mount('#app'); window.addEventListener('pagehide', () => { subscription?.dispose(); cancellation?.dispose(); reentry?.dispose(); app.unmount(); studio.dispose() }, { once: true })
+</script></body></html>

@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 // Shared navigation for statistical-type drafts. Importing this helper runs nothing.
@@ -95,9 +96,8 @@ export async function applyStatisticalSettings(editor: Locator) {
 }
 
 export async function statisticalChartSnapshot(page: Page, reopen = false) {
-  return page.evaluate(async createCopy => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), current = officeAPI.getActiveWorkbook()!
+  return evaluateWorkbench(page, async ({ officeAPI }, createCopy) => {
+    const current = officeAPI.getActiveWorkbook()!
     const workbook = createCopy ? officeAPI.createWorkbook({ ...current.save(), id: crypto.randomUUID() }, { makeCurrent: false }) : current
     try {
       const chart = workbook.getActiveSheet()!.getCharts()[0]!, info = chart.getInfo()
@@ -110,9 +110,8 @@ export async function statisticalChartSnapshot(page: Page, reopen = false) {
   }, reopen)
 }
 export async function statisticalChartHistory(page: Page, action: 'undo' | 'redo') {
-  await page.evaluate(async operation => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }, operation) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     if (operation === 'undo') workbook.undo(); else workbook.redo()
   }, action)
 }

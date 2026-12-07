@@ -323,8 +323,11 @@ const composing = ref(false)
 const bodyBridgeVersion = ref(0)
 const focused = ref(false)
 const caretVisible = ref(true)
+// Content commits replace the model snapshot. Keep the document's Worker
+// factories stable so relayout retains its text preparation cache and clients.
+const documentWorkerUnitId = computed(() => props.model.id)
 const documentWorkerFactories = computed<DocumentTextWorkerFactories | undefined>(() => {
-  const studio = props.studio, unitId = props.model.id
+  const studio = props.studio, unitId = documentWorkerUnitId.value
   return studio ? { computeClientFactory: (options?: ComputeClientOptions) => studio.createComputeClient(options),
     mathWorkerFactory: () => studio.createAuxiliaryWorker('documentMath', unitId),
     paginationWorkerFactory: () => studio.createAuxiliaryWorker('documentPagination', unitId) } : undefined

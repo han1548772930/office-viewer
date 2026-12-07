@@ -1,12 +1,11 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 
 // Draft: Word mapping XML + embedded CSV -> preview -> template and output DOCX reopens.
 test('a mapped field inside a native IF uses the imported alias while ordinary fields use the header', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const model = officeAPI.createDocument({}, { makeCurrent: false }).getModel(), paragraph = model.blocks[0]!
     const text = 'Dear placeholder / direct', instruction = 'IF  = "Alice" "Chosen" "No"'
     const code = [

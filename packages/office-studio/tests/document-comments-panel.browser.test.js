@@ -74,7 +74,8 @@ beforeEach(async () => {
   errors.length = 0
   page = await browser.newPage({ viewport: { width: 520, height: 800 } })
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL, { waitUntil: 'commit' })
+  const scriptError = new Promise((_, reject) => page.once('pageerror', reject))
+  await Promise.race([scriptError, page.goto(baseURL, { waitUntil: 'domcontentloaded' })])
   await expect(page.getByRole('heading', { name: 'Comments', exact: true })).toBeVisible()
 })
 

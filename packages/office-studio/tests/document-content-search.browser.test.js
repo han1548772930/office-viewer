@@ -85,7 +85,7 @@ beforeAll(async () => {
     vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     })
-  } }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  } }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
@@ -94,7 +94,10 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } }); page.on('pageerror', error => errors.push(error.message))
-  await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 }); await expect.poll(() => page.evaluate(() => !!window.documentContentSearchFixture)).toBe(true)
+  // Module scripts finish before DOMContentLoaded; a commit alone only receives the HTML.
+  const scriptError = new Promise((_, reject) => page.once('pageerror', reject))
+  await Promise.race([scriptError, page.goto(baseURL, { waitUntil: 'domcontentloaded', timeout: 90_000 })])
+  assert.equal(await page.evaluate(() => !!window.documentContentSearchFixture), true)
 }, 120_000)
 
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
@@ -108,7 +111,7 @@ async function allStories() {
 }
 
 test('the footer shows actual formula worker counts only after the layout delay', async () => {
-  const trigger = page.getByRole('button', { name: '文档统计', exact: true })
+  const trigger = page.locator('.document-statusbar .page-status')
   await expect(trigger).toContainText('第 1 页')
   const progress = page.locator('.layout-progress[data-layout-phase="math"]')
   await page.evaluate(() => window.documentContentSearchFixture.holdFormulaLayout())

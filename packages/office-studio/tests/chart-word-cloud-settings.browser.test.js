@@ -38,13 +38,13 @@ window.wordCloudSettingsFixture={config,loading,updates,close:async()=>{active.v
 let server, browser, page, url
 const errors = []
 beforeAll(async () => {
-  server = await createServer({ cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-word-cloud-settings.browser.test'), configFile: false, root: process.cwd(), plugins: [vue(), { name: 'word-cloud-settings-resource-fixture',
+  server = await createServer({ optimizeDeps: { entries: ['packages/office-studio/src/features/charts/views/ChartWordCloudSettings.vue', 'packages/office-studio/src/features/charts/chart-word-cloud.ts'] }, cacheDir: resolve(process.cwd(), 'node_modules/.vite-chart/chart-word-cloud-settings.browser.test'), configFile: false, root: process.cwd(), plugins: [vue(), { name: 'word-cloud-settings-resource-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) }
       catch (error) { next(error) }
     }) } }], resolve: { alias: { vue: resolve(process.cwd(), 'packages/office-studio/node_modules/vue'),
       'antdv-next': resolve(process.cwd(), 'packages/office-studio/node_modules/antdv-next') } },
-    server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   url = `http://127.0.0.1:${address.port}${fixturePath}`

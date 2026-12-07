@@ -136,9 +136,18 @@ export function readDocumentBody(value: unknown, resources: UniverDocumentBodyRe
     identities.add(block.id); return block
   }
   const paragraphAt = (position: number) => {
-    let terminal = stream.indexOf(T.paragraph, position)
-    while (terminal >= 0 && latexAt(terminal)) terminal = stream.indexOf(T.paragraph, latexAt(terminal)!.end)
-    return terminal < 0 ? {} : paragraphs.get(terminal) ?? {}
+    // ONLYOFFICE sdkjs/word/Editor/Serialize2.js writes paragraphs and tables as separate records.
+    // Paragraph properties cannot cross a table/cell or nested block boundary.
+    // An unterminated prefix before a table belongs to its own outer paragraph.
+    for (let offset = position; offset < stream.length; offset++) {
+      const formula = latexAt(offset)
+      if (formula) { offset = formula.end - 1; continue }
+      const token = stream[offset]!
+      if (token === T.paragraph) return paragraphs.get(offset) ?? {}
+      if (token === T.section || token === T.tableStart || token === T.rowStart || token === T.cellStart
+        || token === T.blockStart || token === T.groupStart || token === T.columnStart || containerEnds.has(token)) return {}
+    }
+    return {}
   }
   const readBlocks = (until?: string, depth = 0): DocumentBlock[] => {
     if (depth > 64) throw new RangeError('文档结构嵌套超过预算。')

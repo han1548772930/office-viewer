@@ -11,11 +11,11 @@ const fixturePath = '/__document-image-batch-test__', ids = ['a', 'b', 'c']
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-images.html'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-image-batch-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     }) },
-  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
@@ -81,10 +81,9 @@ test('the three multi-image roots and eight ordered alignment leaves remain avai
   await page.keyboard.press('Escape'); await expect(input()).toBeFocused(); assert.equal((await history()).undo, 0)
 })
 
-test('each of the eight menu leaves changes real Canvas geometry once and undo restores the original objects', async () => {
-  const labels = ['左对齐', '水平居中', '右对齐', '顶部对齐', '垂直居中', '底部对齐', '水平分布', '垂直分布']
-  for (const [index, label] of labels.entries()) {
-    await load(); await select(); const before = await images(), frames = await rectangles()
+for (const [index, label] of ['左对齐', '水平居中', '右对齐', '顶部对齐', '垂直居中', '底部对齐', '水平分布', '垂直分布'].entries())
+  test(`image alignment ${label} changes real Canvas geometry once and undo restores the original objects`, async () => {
+    await select(); const before = await images(), frames = await rectangles()
     await toolbar().getByRole('button', { name: '对齐与分布', exact: true }).click()
     await page.getByRole('menuitem', { name: label, exact: true }).click(); await expect(input()).toBeFocused()
     await expect.poll(async () => (await history()).undo).toBe(1)
@@ -101,15 +100,14 @@ test('each of the eight menu leaves changes real Canvas geometry once and undo r
       near(coordinate(sorted.at(-1)) + size(sorted.at(-1)), Math.max(...frames.map(rectangle => coordinate(rectangle) + size(rectangle))))
     }
     await page.evaluate(() => window.documentImageFixture.undo()); assert.deepEqual(await images(), before)
-  }
-}, 90_000)
+  }, 90_000)
 
 test('a right-click inside a multi-selection preserves it and batch deletion uses one undo before save/reopen', async () => {
   await select(); const before = await images(); await clickImage('a', undefined, { button: 'right' }); await count(3)
   await page.mouse.move(4, 4)
   const menu = page.locator('[aria-label="图片右键菜单"]')
   await expect(menu).toBeVisible(); await expect(menu.getByRole('menuitem')).toHaveCount(3)
-  for (const label of ['排列', '对齐与分布', '删除选中的图片']) await expect(menu.getByRole('menuitem', { name: label, exact: true })).toBeVisible()
+  await expect(menu.getByRole('menuitem')).toHaveText(['排列', '对齐与分布', '删除选中的图片'])
   await page.keyboard.press('Escape'); await expect(menu).toBeHidden(); await expect(input()).toBeFocused()
   await clickImage('a', undefined, { button: 'right' }); await menu.getByRole('menuitem', { name: '删除选中的图片', exact: true }).click()
   await expect.poll(async () => (await images()).map(image => image.imageId)).toEqual(['d']); assert.equal((await history()).undo, 1)

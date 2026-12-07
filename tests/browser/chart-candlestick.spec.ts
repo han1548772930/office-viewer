@@ -1,15 +1,15 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page } from '@playwright/test'
 import { openStatisticalDataPanel } from './helpers/chart-statistical-settings'
-import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, chartSettingsPanel, chooseChartValue,
+import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, chooseChartValue,
   openStatisticalSettings, openStatisticalTypePanel, selectedChartValue, statisticalChartHistory,
   statisticalChartSnapshot, statisticalPaint } from './helpers/chart-statistical-settings'
 
 // P25 workbench drafts only. No test, server, browser, theme/IME, Office or benchmark ran.
 async function insertCandlestick(page: Page, title: string, mode: 'ohlc' | 'hlc' | 'empty-hlc' = 'ohlc', legacy = false) {
   await bootStatisticalWorkbench(page)
-  await page.evaluate(async ({ name, mode, legacy }) => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, { name, mode, legacy }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     const rows = mode === 'empty-hlc' ? [['First', null, null, null, null], ['Second', null, null, null, null]]
       : [['Rising', 10, 15, 8, 12], ['Falling', 12, 14, 7, 9], ['Doji', 11, 13, 10, 11], ['Gap', null, 13, 9, 10]]
     const table = [['Date', 'Open', 'High', 'Low', 'Close'], ...rows], range = 'A1:E' + table.length
@@ -92,9 +92,7 @@ test('explicit HLC keeps an empty Open selection with four legacy value fields a
   expect(statisticalPaint(applied.paint).filter(command => command.kind === 'line' && command.color === 'rgba(78, 85, 101, 1)' && command.width === 1
     && command.x1 !== command.x2 && command.y1 === command.y2).map(command => command.x2! - command.x1!)).toEqual([16, 16, 16, 16])
   expect(await statisticalChartSnapshot(page, true)).toMatchObject({ options: applied.options, raw: applied.raw, layout: applied.layout, paint: applied.paint })
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('B2').setValues([[99]])
   })
   const refreshed = await statisticalChartSnapshot(page)

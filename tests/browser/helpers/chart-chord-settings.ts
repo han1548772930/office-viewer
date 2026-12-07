@@ -37,7 +37,7 @@ export async function chordSourceVersion(hitbox: Locator): Promise<number> {
 export interface ChordWorkbenchGeometry {
   layout: {
     frame: { x: number; y: number; width: number; height: number }
-    chord: {
+    chord?: {
       center: { x: number; y: number }; innerRadius: number; outerRadius: number
       nodes: Array<{ start: number; end: number }>
       links: Array<{ sourceStart: number; sourceEnd: number }>
@@ -49,6 +49,7 @@ export async function chordScreenPoint(hitbox: Locator, snapshot: ChordWorkbench
   const box = await hitbox.boundingBox()
   if (!box) throw new Error('Chord hitbox is unavailable')
   const { frame, chord } = snapshot.layout
+  if (!chord) throw new Error('Chord layout is unavailable')
   const mark = kind === 'node' ? chord.nodes[index]! : chord.links[index]!
   const angle = 'start' in mark ? (mark.start + mark.end) / 2 : (mark.sourceStart + mark.sourceEnd) / 2
   const radius = kind === 'node' ? (chord.innerRadius + chord.outerRadius) / 2 : chord.innerRadius * 0.9

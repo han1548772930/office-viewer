@@ -1,15 +1,13 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page } from '@playwright/test'
 import type { DocumentModel } from '../../packages/office-studio/src/domain/model'
 import type { DocumentTable } from '../../packages/office-studio/src/features/document/model/document-model'
 
-type RuntimeModule = typeof import('../../examples/workbench/src/runtime')
 const ribbon = (page: Page) => page.getByTestId('workbench-ribbon')
 const bridge = (page: Page) => page.getByLabel('文档文字输入')
 
 async function state(page: Page): Promise<{ model: DocumentModel; text: string }> {
-  return page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find((entry) => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { studio, officeAPI } = await import(path) as RuntimeModule
+  return evaluateWorkbench(page, async ({ studio, officeAPI }) => {
     return JSON.parse(JSON.stringify({ model: studio.getDocumentModel(studio.activeDocumentId), text: officeAPI.getActiveDocument()?.getText() ?? '' }))
   })
 }
@@ -104,9 +102,7 @@ test('table context edits real rows and columns, restores a valid caret, and rec
 test('a locked cell control prevents deleting its table and the failed command creates no undo step', async ({ page }) => {
   await insertTable(page)
   await bridge(page).focus(); await bridge(page).pressSequentially('保护')
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find((entry) => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
     const document = officeAPI.getActiveDocument()!
     const table = document.getModel().blocks.find((block) => block.type === 'table')!.metadata.table as DocumentTable
     document.addContentControl({ id: 'protected-cell', type: 'text', blockId: table.rows[0]!.cells[0]!.blocks[0]!.id, startOffset: 0, endOffset: 2, lock: 'sdtLocked' })

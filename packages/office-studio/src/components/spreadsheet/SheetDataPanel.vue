@@ -498,7 +498,7 @@ async function applySort(): Promise<void> {
             <Radio value="keep">保持当前选区</Radio><Radio value="extend">扩展选定区域</Radio>
           </RadioGroup>
         </FormItem>
-        <FormItem label="排序方向"><Select v-model:value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" /></FormItem>
+        <FormItem label="排序方向" :html-for="`${formId}-range-orientation`"><Select :id="`${formId}-range-orientation`" v-model:value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" /></FormItem>
         <div class="data-actions"><Button :disabled="composing" @click="close">取消</Button><Button type="primary" :disabled="controlsDisabled" @click="confirmSortRange">确认区域</Button></div>
       </template>
       <template v-else>
@@ -560,7 +560,7 @@ async function applySort(): Promise<void> {
         <div class="data-actions"><Button type="primary" :disabled="controlsDisabled" @click="runFilter('apply')">应用筛选</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-column')">清除此列条件</Button><Button :disabled="controlsDisabled" @click="runFilter('clear-all')">清除全部条件</Button><Button v-if="table" :disabled="controlsDisabled" @click="reapplyTableFilter">重新应用筛选</Button><Button danger :disabled="controlsDisabled" @click="runFilter('remove')">{{ table ? '移除表格筛选' : '移除筛选区域' }}</Button></div>
       </template>
       <template v-if="range && sortRangeReady && mode === 'sort'">
-        <FormItem v-if="!table" label="排序方向"><Select :value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" @update:value="changeSortOrientation" /></FormItem>
+        <FormItem v-if="!table" label="排序方向" :html-for="`${formId}-sort-orientation`"><Select :id="`${formId}-sort-orientation`" :value="sortOrientation" aria-label="排序方向" :disabled="controlsDisabled" :options="sortOrientations" @update:value="changeSortOrientation" /></FormItem>
         <FormItem :label="sortOrientation === 'leftToRight' ? '数据包含标题列' : '数据包含标题行'"><Switch v-model:checked="hasHeader" :aria-label="sortOrientation === 'leftToRight' ? '排序包含标题列' : '排序包含标题行'" :disabled="controlsDisabled || !!table" /></FormItem>
         <FormItem v-if="!table" label="区分大小写"><Switch v-model:checked="sortCaseSensitive" aria-label="排序区分大小写" :disabled="controlsDisabled" /></FormItem>
         <FormItem label="比较语言" name="sort-locale"><Select v-model:value="locale" aria-label="排序比较语言" :disabled="controlsDisabled" :options="[{ label: '中文', value: 'zh-CN' }, { label: '英语', value: 'en-US' }]" /></FormItem>
@@ -569,8 +569,8 @@ async function applySort(): Promise<void> {
             <InputNumber v-if="numericRowKeys && sortBounds" :id="`${formId}-field-${index}`" :value="key.column + 1" :min="sortBounds.start + 1" :max="sortBounds.end + 1" :precision="0" aria-label="排序行号" :disabled="controlsDisabled" @update:value="value => changeSortRow(key, value ?? null)" />
             <Select v-else :id="`${formId}-field-${index}`" v-model:value="key.column" aria-label="排序键" :disabled="controlsDisabled" :options="fieldOptions" />
           </FormItem>
-          <FormItem class="data-sort-item" :label="`排序依据 ${index + 1}`"><Select :value="key.by?.kind ?? 'value'" :aria-label="`排序依据 ${index + 1}`" :disabled="controlsDisabled" :options="sortMethods" @update:value="value => changeSortMethod(key, value)" /></FormItem>
-          <FormItem v-if="key.by" class="data-sort-item" :label="`排序颜色 ${index + 1}`"><Select :value="key.by.color ?? 'none'" :aria-label="`排序颜色 ${index + 1}`" :disabled="controlsDisabled" :options="sortColorOptions(key)" @update:value="value => changeSortColor(key, value)" /></FormItem>
+          <FormItem class="data-sort-item" :label="`排序依据 ${index + 1}`" :html-for="`${formId}-method-${index}`"><Select :id="`${formId}-method-${index}`" :value="key.by?.kind ?? 'value'" :aria-label="`排序依据 ${index + 1}`" :disabled="controlsDisabled" :options="sortMethods" @update:value="value => changeSortMethod(key, value)" /></FormItem>
+          <FormItem v-if="key.by" class="data-sort-item" :label="`排序颜色 ${index + 1}`" :html-for="`${formId}-color-${index}`"><Select :id="`${formId}-color-${index}`" :value="key.by.color ?? 'none'" :aria-label="`排序颜色 ${index + 1}`" :disabled="controlsDisabled" :options="sortColorOptions(key)" @update:value="value => changeSortColor(key, value)" /></FormItem>
           <FormItem class="data-sort-item" :label="`排序方向 ${index + 1}`" :html-for="`${formId}-direction-${index}`"><Select :id="`${formId}-direction-${index}`" v-model:value="key.direction" :aria-label="`排序方向 ${index + 1}`" :disabled="controlsDisabled" :options="key.by ? sortColorDirections : sortValueDirections" /></FormItem>
           <Button :aria-label="`移除排序条件 ${index + 1}`" :disabled="controlsDisabled || keys.length === 1" @click="keys.splice(index, 1)">移除</Button>
         </div>

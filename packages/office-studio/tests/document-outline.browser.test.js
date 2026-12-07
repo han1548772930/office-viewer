@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
@@ -5,42 +6,7 @@ import vue from '@vitejs/plugin-vue'
 import { createServer } from 'vite'
 
 const fixturePath = '/__document-outline-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Document outline interaction fixture</title></head><body>
-<div id="app"></div><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { createApp, h, reactive } from 'vue'
-import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
-import { Button, ConfigProvider, theme } from 'antdv-next'
-import DocumentOutline from '/packages/office-studio/src/components/document/DocumentOutline.vue'
-const state = reactive({
-  model: { kind: 'document', name: '大纲交互文档', blocks: Array.from({ length: 24 }, (_, index) => ({
-    id: 'heading-' + (index + 1), type: 'heading', level: index % 3 + 1,
-    runs: [{ id: 'run-' + index, text: '标题 ' + (index + 1) }], style: {}, metadata: {},
-  })), page: {}, modified: false, wordCount: 0 },
-  activeId: 'heading-1', mode: 'side-bar', width: 256, dark: false, disabled: false,
-})
-const navigations = []
-window.outlineFixture = {
-  snapshot: () => ({ model: JSON.stringify(state.model), navigations: [...navigations] }),
-  activate: (id) => { state.activeId = id },
-  mode: (value) => { state.mode = value },
-  rename: (id, text) => { state.model.blocks.find((block) => block.id === id).runs[0].text = text },
-  remove: (id) => { state.model.blocks = state.model.blocks.filter((block) => block.id !== id) },
-  width: (value) => { state.width = value },
-  appearance: (value) => { state.dark = value },
-  disabled: (value) => { state.disabled = value },
-  title: () => { state.model.blocks.unshift({ id: 'real-title', type: 'paragraph', level: 0,
-    runs: [{ id: 'title-run', text: '作者文档标题' }], style: {}, metadata: { namedStyleType: 'title' } }) },
-}
-createApp({ render: () => h(ConfigProvider, { theme: { algorithm: state.dark ? theme.darkAlgorithm : theme.defaultAlgorithm } }, { default: () =>
- h('main', { style: { position: 'relative', display: 'flex', width: '960px', height: '280px' } }, [
-  h(DocumentOutline, { model: state.model, activeId: state.activeId, mode: state.mode, maxHeight: 240, maxWidth: state.width, disabled: state.disabled,
-    onNavigate: (item) => { navigations.push(item.id); state.activeId = item.id },
-  }),
-  h(Button, { id: 'outside', style: { position: 'absolute', left: '600px', top: '30px' } }, { default: () => '外部按钮' }),
-]) }) }).use(createDocsFixtureI18n()).mount('#app')
-</script></body></html>`
+
 
 let server
 let browser
@@ -48,8 +14,9 @@ let page
 let baseURL
 
 beforeAll(async () => {
+  const fixture = await readFile(new URL('./fixtures/document-outline.html', import.meta.url), 'utf8')
   server = await createServer({
-    configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
+    configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-outline.html'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1),
     root: process.cwd(),
     publicDir: false,
     logLevel: 'error',

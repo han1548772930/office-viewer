@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 import { insertHierarchyChart } from './helpers/chart-hierarchy-settings'
 import { applyStatisticalSettings, changeChartNumber, chooseChartValue, openStatisticalSettings, openStatisticalTypePanel,
@@ -20,7 +21,7 @@ test('signed hierarchy, hidden default center and conditional node/center contro
     { name: 'North', value: 13, self: -5, children: [{ name: 'Leaf B', value: 12, self: 12, children: [] }, { name: 'Leaf C', value: 6, self: 6, children: [] }] },
     { name: 'South', value: 9, self: 3, children: [{ name: 'Leaf A', value: 6, self: 6, children: [] }] },
   ])
-  expect(before.layout.sunburst.filter((node: { depth: number }) => node.depth === 0).map((node: { value: number }) => node.value)).toEqual([13, 9])
+  expect(before.layout.sunburst!.filter((node: { depth: number }) => node.depth === 0).map((node: { value: number }) => node.value)).toEqual([13, 9])
   await expect(editor.getByRole('combobox', { name: '图例位置', exact: true })).toHaveCount(0)
   await expect(type.getByRole('switch', { name: '显示中心标签', exact: true })).toHaveAttribute('aria-checked', 'false')
   await expect(type.getByRole('textbox', { name: '中心标签数字格式', exact: true })).toHaveCount(0)
@@ -82,9 +83,8 @@ test('category/value, placement, format and gradient/pattern backgrounds reset i
 
 test('live six-method resets and signed source updates refresh the semantic center through history and internal reopen', async ({ page }) => {
   const title = 'Sunburst live source draft'; await insertHierarchyChart(page, title, 'sunburst')
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
     await chart.setHierarchyFields([0, 1]); await chart.setValueField(2)
     await chart.setCenterLabel({ visible: true, fontSize: 21, format: '0.00' }); await chart.setSunburstLabel({ visible: false })
     await chart.resetSunburstLabel()
@@ -92,9 +92,8 @@ test('live six-method resets and signed source updates refresh the semantic cent
   const independent = await statisticalChartSnapshot(page)
   expect(independent.options.sunburst.label).toBeUndefined(); expect(independent.options.sunburst.centerLabel.fontSize).toBe(21)
   expect(words(independent.paint)).toContain('22.00')
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C3').setValue(2)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+ officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C3').setValue(2)
   })
   const changed = await statisticalChartSnapshot(page)
   expect(semantic(changed.raw.hierarchy)).toEqual([
@@ -105,9 +104,8 @@ test('live six-method resets and signed source updates refresh the semantic cent
   expect(await statisticalChartSnapshot(page, true)).toMatchObject({ options: changed.options, raw: changed.raw, layout: changed.layout, paint: changed.paint })
   await statisticalChartHistory(page, 'undo'); await expect.poll(async () => semantic((await statisticalChartSnapshot(page)).raw.hierarchy)).toEqual(semantic(independent.raw.hierarchy))
   await statisticalChartHistory(page, 'redo'); await expect.poll(async () => semantic((await statisticalChartSnapshot(page)).raw.hierarchy)).toEqual(semantic(changed.raw.hierarchy))
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); await officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!.resetCenterLabel()
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+ await officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!.resetCenterLabel()
   })
   expect((await statisticalChartSnapshot(page)).options.sunburst.centerLabel).toBeUndefined()
 })
@@ -116,7 +114,8 @@ test('actual residual bitmap hover, leave and reentry change only source version
   const title = 'Sunburst residual hover draft', hitbox = await insertHierarchyChart(page, title, 'sunburst'), before = await statisticalChartSnapshot(page)
   const box = await hitbox.boundingBox()
   if (!box) throw new Error('Sunburst hitbox is unavailable')
-  const node = before.layout.sunburst.find((entry: { isSunburstResidual?: boolean }) => entry.isSunburstResidual)
+  const node = before.layout.sunburst!.find((entry: { isSunburstResidual?: boolean }) => entry.isSunburstResidual)
+  if (!node) throw new Error('Sunburst residual layout is unavailable')
   const angle = (node.start + node.end) / 2, radius = (node.inner + node.outer) / 2, plot = before.layout.plot
   const point = { x: box.x + (plot.x + plot.width / 2 + Math.cos(angle) * radius) / before.layout.frame.width * box.width,
     y: box.y + (plot.y + plot.height / 2 + Math.sin(angle) * radius) / before.layout.frame.height * box.height }

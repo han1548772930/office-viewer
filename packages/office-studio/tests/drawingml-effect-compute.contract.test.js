@@ -66,6 +66,10 @@ test('signature preparation is explicit in both task and result, and never silen
   assert.throws(() => validateTask({ ...input, params: { ...input.params, sourceTransform: 'unknown' } }), /无效/)
   const output = { kind: input.kind, engineVersion: 'drawingml-effects-1', width: 2, height: 1, pixels: new Uint8Array(8) }
   assert.equal(readDrawingMLEffectOutput(output, input.params), null)
-  assert.ok(readDrawingMLEffectOutput({ ...output, sourceTransform: 'signatureWhiteRemoval' }, input.params))
+  const normalized = readDrawingMLEffectOutput({ ...output, sourceTransform: 'signatureWhiteRemoval' }, input.params)
+  assert.equal(normalized?.sourceTransform, 'signatureWhiteRemoval')
+  // The Worker normalizes before transfer; the client must accept that exact normalized DTO.
+  assert.deepEqual(readDrawingMLEffectOutput(normalized, input.params), normalized)
+  assert.equal(normalized.pixels, output.pixels)
   assert.equal(readDrawingMLEffectOutput({ ...output, sourceTransform: 'signatureWhiteRemoval' }, task().params), null)
 })

@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page } from '@playwright/test'
 import { applyStatisticalSettings, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
@@ -6,9 +7,8 @@ async function insertRadar(page: Page, title: string, configured = false) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async ({ name, configured }) => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, { name, configured }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B5').setValues([['Direction', 'Score'], ['North', 0], ['East', 25], ['South', 50], ['West', 100]])
     const builder = sheet.newChart('radar').setSource('A1:B5').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(100, 100).setSize(500, 340).setTitle(name).setLegend({ visible: false }).setYAxis({ min: 0, max: 100 })
@@ -21,13 +21,12 @@ async function insertRadar(page: Page, title: string, configured = false) {
 }
 
 async function snapshot(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const commands = await chart.getComputedRenderCommands()
     return { contents: JSON.stringify(workbook.save()), revision: chart.getInfo().revision, options: JSON.parse(JSON.stringify(chart.getOptions())), data: chart.getData(),
       layout: await chart.getComputedLayout(), commands: JSON.stringify(commands),
-      labels: commands.filter((command: { kind: string }) => command.kind === 'text').map((command: { text: string; font: string }) => ({ text: command.text, font: command.font })) }
+      labels: commands.filter((command): command is Extract<typeof command, { kind: 'text' }> => command.kind === 'text').map((command: { text: string; font: string }) => ({ text: command.text, font: command.font })) }
   })
 }
 
@@ -40,18 +39,16 @@ async function openSettings(page: Page, title: string) {
 }
 
 async function history(page: Page, action: 'undo' | 'redo') {
-  await page.evaluate(async operation => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }, operation) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     if (operation === 'undo') workbook.undo()
     else workbook.redo()
   }, action)
 }
 
 async function reopen(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     return { options: JSON.parse(JSON.stringify(chart.getOptions())), data: chart.getData(), commands: JSON.stringify(await chart.getComputedRenderCommands()) }
   })

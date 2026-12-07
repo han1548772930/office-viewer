@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page } from '@playwright/test'
 import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, chooseChartValue,
   openStatisticalSettings, openStatisticalTypePanel, selectedChartValue, statisticalChartHistory,
@@ -6,9 +7,8 @@ import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, 
 // P26 workbench drafts. None of these source/Worker/Canvas/history assertions ran.
 async function insertTreemap(page: Page, title: string) {
   await bootStatisticalWorkbench(page)
-  await page.evaluate(async name => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, name) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:C8').setValues([
       ['Region', 'Category', 'Weight'], ['South', 'Leaf A', 8], ['North', 'Leaf B', 12], [null, 'Leaf C', 6],
       ['South', null, 3], ['South', 'Leaf A', -2], ['South', 'Dropped', -4], ['North', null, -5],
@@ -47,8 +47,8 @@ test('signed source carries scoped names and materializes residuals, while paren
     { name: 'South', value: 9, self: 3, children: [{ name: 'Leaf A', value: 6, self: 6, children: [] }] },
   ])
   expect(before.raw.hierarchy.map((node: HierarchyNode) => node.paletteIndex)).toEqual([1, 0])
-  expect(before.layout.treemap.filter((rect: { isTreemapResidual?: boolean }) => rect.isTreemapResidual)
-    .map((rect: { value: number; node: HierarchyNode }) => ({ value: rect.value, owner: rect.node.name }))).toEqual([{ value: 3, owner: 'South' }])
+  expect(before.layout.treemap!.filter(rect => rect.renderNode.isTreemapResidual)
+    .map(rect => ({ value: rect.renderNode.value, owner: rect.node.name }))).toEqual([{ value: 3, owner: 'South' }])
   await expect(editor.getByRole('combobox', { name: '图例位置', exact: true })).toHaveCount(0)
   const type = await openStatisticalTypePanel(page, editor)
   await expect(selectedChartValue(page, type, '父级标签布局')).toHaveText('独立标题带')
@@ -111,9 +111,8 @@ test('leaf category/value, numeric format, gradient and pattern backgrounds rese
 test('live Facade resets preserve independent options and a signed source edit invalidates the tree through history and internal reopen', async ({ page }) => {
   const title = 'Treemap live source draft'
   await insertTreemap(page, title)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
     await chart.setHierarchyFields([0, 1]); await chart.setValueField(2)
     await chart.setTreemapLabel({ visible: false, format: '0.00' }); await chart.setParentLabelLayout('none')
     await chart.resetParentLabelLayout()
@@ -121,9 +120,8 @@ test('live Facade resets preserve independent options and a signed source edit i
   const independent = await statisticalChartSnapshot(page)
   expect(independent.options.treemap.label).toEqual({ visible: false, format: '0.00' })
   expect(independent.options.treemap.parentLabelLayout).toBeUndefined(); expect(words(independent.paint)).toContain('North')
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     await sheet.getCharts()[0]!.resetTreemapLabel(); sheet.getRange('C3').setValue(2)
   })
   const changed = await statisticalChartSnapshot(page)

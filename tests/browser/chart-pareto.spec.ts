@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator } from '@playwright/test'
 import { chartSelectDropdown, chooseChartValue, openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
@@ -13,9 +14,8 @@ test('Pareto hollow markers and combined label masks apply atomically and surviv
   page.on('pageerror', error => errors.push(error.message))
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Cause', 'Count'], ['A', 4], ['B', 4], ['C', 4]])
     await sheet.insertChart(sheet.newChart('pareto').setSource('A1:B4').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(100, 110).setSize(540, 350).setTitle('Pareto combined label draft')
@@ -25,9 +25,8 @@ test('Pareto hollow markers and combined label masks apply atomically and surviv
   })
   const hitbox = page.getByRole('button', { name: 'Pareto combined label draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const layout = await chart.getComputedLayout(), commands = await chart.getComputedRenderCommands()
     return { contents: JSON.stringify(workbook.save()), options: JSON.parse(JSON.stringify(chart.getOptions())), revision: chart.getInfo().revision,
       categories: layout.categories, cumulative: layout.series.at(-1)!.points.map(point => point.value), paint: JSON.stringify(commands),
@@ -72,18 +71,16 @@ test('Pareto hollow markers and combined label masks apply atomically and surviv
   expect(applied.labels.some((label: string) => label.includes('33.34'))).toBe(false)
   expect(applied.markerStrokes.length).toBeGreaterThan(50)
   expect(applied.markerStrokes.every((stroke: { x1: number; x2: number; y1: number; y2: number }) => [stroke.x1, stroke.x2, stroke.y1, stroke.y2].every(Number.isFinite))).toBe(true)
-  const restored = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  const restored = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     return { options: JSON.parse(JSON.stringify(chart.getOptions())), paint: JSON.stringify(await chart.getComputedRenderCommands()) }
   })
   expect(restored.options).toEqual(applied.options)
   expect(restored.paint).toBe(applied.paint)
   for (const action of ['undo', 'redo'] as const) {
-    await page.evaluate(async operation => {
-      const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-      const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+    await evaluateWorkbench(page, ({ officeAPI }, operation) => {
+    const workbook = officeAPI.getActiveWorkbook()!
       if (operation === 'undo') workbook.undo()
       else workbook.redo()
     }, action)
@@ -99,9 +96,8 @@ test('Pareto bar, cumulative-line and materialized-point settings publish one is
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B6').setValues([['Cause', 'Count'], ['A', -5], ['B', 9], ['A', 8], ['zero', 0], ['negative', -1]])
     await sheet.insertChart(sheet.newChart('pareto').setSource('A1:B6').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(100, 100).setSize(520, 330).setTitle('Pareto style draft').setIncludeZeroValues(false)
@@ -111,9 +107,8 @@ test('Pareto bar, cumulative-line and materialized-point settings publish one is
   })
   const hitbox = page.getByRole('button', { name: 'Pareto style draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), options: chart.getOptions(), revision: chart.getInfo().revision,
       categories: chart.getLayout().categories, raw: chart.getData(), paint: JSON.stringify(chart.getRenderCommands()) }
   })
@@ -166,25 +161,20 @@ test('Pareto bar, cumulative-line and materialized-point settings publish one is
   expect(applied.options.pareto!.cumulativeLineStyle!.dataPoints![1]).toEqual({ size: 13, shape: 'diamond', border: { width: 0 } })
   expect(applied.paint).not.toBe(before.paint)
   expect(JSON.parse(applied.paint).some((command: { kind: string; width?: number }) => command.kind === 'line' && command.width === 6)).toBe(true)
-  const restored = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  const restored = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     return { options: chart.getOptions(), categories: chart.getLayout().categories, paint: JSON.stringify(chart.getRenderCommands()) }
   })
   expect(restored.options).toEqual(applied.options)
   expect(restored.categories).toEqual(applied.categories)
   expect(restored.paint).toBe(applied.paint)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).options).toEqual(before.options)
   await expect.poll(async () => (await snapshot()).categories).toEqual(before.categories)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await snapshot()).options).toEqual(applied.options)
@@ -195,9 +185,8 @@ test('Pareto bar, cumulative-line and materialized-point settings publish one is
 test('Pareto reset buttons clear complete dedicated styles while cancel and undo preserve authored values', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Cause', 'Count'], ['A', 20], ['B', 10], ['zero', 0]])
     await sheet.insertChart(sheet.newChart('pareto').setSource('A1:B4').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(120, 100).setSize(480, 300).setTitle('Pareto reset draft').setPalette(['purple', 'red', 'green', 'orange'])
@@ -206,9 +195,8 @@ test('Pareto reset buttons clear complete dedicated styles while cancel and undo
   })
   const hitbox = page.getByRole('button', { name: 'Pareto reset draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), options: chart.getOptions(), layout: chart.getLayout(), paint: chart.getRenderCommands() }
   })
   async function open() {
@@ -236,15 +224,11 @@ test('Pareto reset buttons clear complete dedicated styles while cancel and undo
   expect(reset.layout.series.at(-1)!.color).toBe('orange')
   expect(reset.layout.series.at(-1)!.points).toHaveLength(3)
   expect(reset.paint.some(command => command.kind === 'line' && command.width === 2)).toBe(true)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).options).toEqual(before.options)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await snapshot()).options).toEqual(reset.options)

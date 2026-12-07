@@ -32,7 +32,7 @@ window.accessibilityFixture={
 }
 createApp({render:()=>h(ConfigProvider,{theme:{algorithm:dark.value?theme.darkAlgorithm:theme.defaultAlgorithm}},()=>[0,1].map(index=>h('section',{'data-owner':index},[
  h(DocumentCanvasViewport,{ref:index?undefined:view,model:model.value,selection:selection.value,zoom:100,
-  permissionContext:permission,readOnly:readOnly.value,onCommand:command=>{commands.push(command)},
+  permissionContext:{...permission,readOnly:readOnly.value},onCommand:command=>{commands.push(command)},
   'onUpdate:selection':value=>{selection.value=value}}),
  h(Button,{'data-after-editor':index},()=> '下一项')
 ]))) }).use(createOfficeI18n()).mount('#app')
@@ -115,6 +115,7 @@ test('editable Tab still runs the office command and Escape permits keyboard foc
   await expect(next).toBeFocused()
   assert.equal(await page.evaluate(() => window.accessibilityFixture.commands().length), 1)
   await page.evaluate(() => window.accessibilityFixture.readOnly(true))
+  await expect(input).toHaveAttribute('readonly', '')
   await input.focus()
   await page.keyboard.press('Tab')
   await expect(next).toBeFocused()

@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
@@ -12,9 +13,8 @@ async function insertDateChart(page: Page, title: string, mode: 'ordinary' | 're
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async ({ name, mode }) => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, { name, mode }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     const table = [['Date', 'Units', 'Size'], [45382, 30, 3], [45322, 10, 1], [45351, 20, 2], [45322, 11, 4]]
     sheet.getRange('A1:C5').setValues(table)
     const builder = sheet.newChart(mode === 'bubble' ? 'bubble' : 'line').setSource('A1:C5').setCategoryField(0)
@@ -34,13 +34,12 @@ async function insertDateChart(page: Page, title: string, mode: 'ordinary' | 're
 }
 
 async function snapshot(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const info = chart.getInfo(), commands = await chart.getComputedRenderCommands()
     return { contents: JSON.stringify(workbook.save()), revision: info.revision, axes: { x: info.xAxis, y: info.yAxis },
       options: JSON.parse(JSON.stringify(chart.getOptions())), data: chart.getData(), layout: await chart.getComputedLayout(),
-      commands: JSON.stringify(commands), dates: commands.filter((command: { kind: string; text?: string }) => command.kind === 'text' && /^2024-\d{2}-\d{2}$/.test(command.text ?? '')).map((command: { text: string }) => command.text) }
+      commands: JSON.stringify(commands), dates: commands.filter((command): command is Extract<typeof command, { kind: 'text' }> => command.kind === 'text' && /^2024-\d{2}-\d{2}$/.test(command.text ?? '')).map((command: { text: string }) => command.text) }
   })
 }
 
@@ -62,17 +61,15 @@ function selected(page: Page, panel: Locator, name: string) {
   return panel.locator('.ant-form-item').filter({ has: page.getByRole('combobox', { name, exact: true }) }).last().locator('.ant-select-content-has-value')
 }
 async function history(page: Page, action: 'undo' | 'redo') {
-  await page.evaluate(async operation => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }, operation) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     if (operation === 'undo') workbook.undo()
     else workbook.redo()
   }, action)
 }
 async function reopen(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     const info = chart.getInfo()
     return { axes: { x: info.xAxis, y: info.yAxis }, options: JSON.parse(JSON.stringify(chart.getOptions())), data: chart.getData(), commands: JSON.stringify(await chart.getComputedRenderCommands()) }
@@ -98,7 +95,7 @@ test('antd date basic and major units alter calendar geometry once, preserve sou
   expect(applied.dates).toEqual(['2024-01-01', '2024-03-01'])
   expect(applied.layout.dateOrder).toEqual([1, 3, 2, 0])
   const points = applied.layout.series[0].points
-  expect(points.map((point: { categoryIndex: number; xValue: number }) => [point.categoryIndex, point.xValue])).toEqual([[1, 45322], [3, 45322], [2, 45351], [0, 45382]])
+  expect(points.map(point => [point.categoryIndex, point.xValue])).toEqual([[1, 45322], [3, 45322], [2, 45351], [0, 45382]])
   expect(points[0].x).toBe(points[1].x)
   expect(points[2].x - points[0].x).toBeCloseTo(points[3].x - points[2].x)
   expect(applied.data).toEqual(before.data)

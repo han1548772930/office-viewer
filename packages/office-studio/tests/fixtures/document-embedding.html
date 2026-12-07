@@ -173,9 +173,35 @@ function scrollToEmbedding(page = 0, delta = -20) {
   element.dispatchEvent(new Event('scroll'))
   return true
 }
+const preparationOwners = new WeakMap()
+let nextPreparationOwner = 0
+function preparationOwner(viewport) {
+  const preparation = viewport?.$?.setupState.textPreparation
+  if (!preparation) return undefined
+  if (!preparationOwners.has(preparation)) preparationOwners.set(preparation, ++nextPreparationOwner)
+  return preparationOwners.get(preparation)
+}
 window.documentEmbeddingFixture = {
   boot, ids, ready: () => !!rootLayout()?.lines.length, frames: () => copy(frames()), entries: () => copy(entries()),
   canvasPaints: () => copy(canvasPaints),
+  parentLayoutState: () => {
+    const owner = workbench.value?.$?.setupState, viewport = workbench.value?.$refs.canvasRef
+    return copy({ model: owner?.model?.blocks[0], viewport: viewport?.$?.props?.model?.blocks[0],
+      lines: rootLayout()?.lines.filter(line => line.target.blockId === 'parent-body').map(line => ({ y: line.y, height: line.height })),
+      viewportError: viewport?.$?.setupState.error, preparationOwner: preparationOwner(viewport),
+      generation: viewport?.$?.setupState.layoutGeneration,
+      preparation: viewport?.$?.setupState.layoutPreparationProgress,
+      pagination: viewport?.$?.setupState.textPreparation?.pagination ? {
+        request: viewport.$.setupState.textPreparation.pagination.pending?.context.type,
+        epoch: viewport.$.setupState.textPreparation.pagination.epoch,
+        batch: viewport.$.setupState.textPreparation.pagination.lastBatch,
+      } : undefined,
+      sourceIsCurrent: viewport?.$?.setupState.layoutSource === viewport?.$?.props.model,
+      preview: !!viewport?.$?.setupState.preview,
+      publication: { complete: owner?.footerLayoutPublication?.complete, pending: owner?.footerLayoutPublication?.pending,
+        generation: owner?.footerLayoutPublication?.layoutGeneration },
+      input: api.value?.getInputState(), notices })
+  },
   parent: () => copy(model.value), child: () => copy(childModel()), parentHistory: () => history(studio.value, ids.parent),
   childHistory: () => { const child = view(); return child?.mode === 'reference' ? history(child.studio, child.embedding.childId) : undefined },
   sessions: () => views().filter(entry => entry.active.value).length,

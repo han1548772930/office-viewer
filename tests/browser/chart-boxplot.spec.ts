@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { chooseChartValue, openRenderedChartSettings, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
@@ -13,9 +14,8 @@ async function insertBoxplot(page: Page, title: string, mode: 'ordinary' | 'larg
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async ({ name, mode }) => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, { name, mode }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     const samples = mode === 'large' ? Array.from({ length: 17_000 }, (_value, index) => index === 16_999 ? 100 : 1)
       : [100, null, -100, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 100, -100]
     const table = [['Sample', 'Measurements'], ...samples.map((value, index) => [`Sample ${index + 1}`, value])]
@@ -41,27 +41,27 @@ async function insertBoxplot(page: Page, title: string, mode: 'ordinary' | 'larg
 }
 
 async function snapshot(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const [layout, commands] = await Promise.all([chart.getComputedLayout(), chart.getComputedRenderCommands()])
     return { contents: JSON.stringify(workbook.save()), revision: chart.getInfo().revision, options: JSON.parse(JSON.stringify(chart.getOptions())),
       raw: chart.getData(), layout, paint: JSON.stringify(commands) }
   })
 }
 async function reopen(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
-    const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
-    const [layout, commands] = await Promise.all([chart.getComputedLayout(), chart.getComputedRenderCommands()])
-    return { options: JSON.parse(JSON.stringify(chart.getOptions())), raw: chart.getData(), layout, paint: JSON.stringify(commands) }
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
+    const reopened = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false })
+    try {
+      const chart = reopened.getActiveSheet()!.getCharts()[0]!
+      const [layout, commands] = await Promise.all([chart.getComputedLayout(), chart.getComputedRenderCommands()])
+      return { options: JSON.parse(JSON.stringify(chart.getOptions())), raw: chart.getData(), layout, paint: JSON.stringify(commands) }
+    } finally { officeAPI.disposeUnit(reopened.getId()) }
   })
 }
 async function history(page: Page, action: 'undo' | 'redo') {
-  await page.evaluate(async operation => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }, operation) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     if (operation === 'undo') workbook.undo()
     else workbook.redo()
   }, action)
@@ -127,9 +127,7 @@ test('null samples report a Form error and an inlier preset activates at its ori
   const preset = await snapshot(page)
   expect(preset.options.series[1].dataPoints[3]).toMatchObject({ color: 'gold', shape: 'diamond', size: 20, fillOpacity: 0.6 })
   expect(drawCommands(preset.paint).some(command => command.fill === 'rgba(255, 215, 0, 0.6)')).toBe(false)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('B2:B5').setValues([[1], [null], [-100], [200]])
   })
   const refreshed = await snapshot(page)
@@ -147,6 +145,8 @@ test('null samples report a Form error and an inlier preset activates at its ori
 })
 
 test('a source sample beyond the bounded selector remains directly editable and resettable through close, apply, history and reopen', async ({ page }) => {
+  // 17,000 samples include multiple complete saves, reopen checks and history replays.
+  test.slow()
   const title = 'Boxplot long source draft', hitbox = await insertBoxplot(page, title, 'large'), before = await snapshot(page)
   let { editor, samples } = await openSamples(page, title)
   await number(samples, '原始样本序号', '17000')

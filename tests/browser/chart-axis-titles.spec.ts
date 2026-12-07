@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page } from '@playwright/test'
 import { applyStatisticalSettings, chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
@@ -6,9 +7,8 @@ async function insertChart(page: Page, title: string, configured = false) {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async ({ name, configured }) => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, { name, configured }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Month', 'Units'], ['January', 10], ['February', 20], ['March', 40]])
     const builder = sheet.newChart('line').setSource('A1:B4').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(100, 100).setSize(540, 400).setTitle(name).setLegend({ visible: false })
@@ -26,14 +26,13 @@ async function insertChart(page: Page, title: string, configured = false) {
 }
 
 async function snapshot(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const info = chart.getInfo(), commands = await chart.getComputedRenderCommands()
     return { contents: JSON.stringify(workbook.save()), revision: info.revision,
       axes: JSON.parse(JSON.stringify({ x: info.xAxis, y: info.yAxis })), options: JSON.parse(JSON.stringify(chart.getOptions())), data: chart.getData(),
       layout: await chart.getComputedLayout(), commands: JSON.stringify(commands),
-      titles: commands.filter((command: { kind: string; text?: string }) => command.kind === 'text'
+      titles: commands.filter((command): command is Extract<typeof command, { kind: 'text' }> => command.kind === 'text'
         && ['Physical months', 'Physical units'].includes(command.text ?? '')) }
   })
 }
@@ -49,18 +48,16 @@ async function openAxes(page: Page, title: string, both = false) {
 }
 
 async function history(page: Page, operation: 'undo' | 'redo') {
-  await page.evaluate(async action => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }, action) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     if (action === 'undo') workbook.undo()
     else workbook.redo()
   }, operation)
 }
 
 async function reopen(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     const info = chart.getInfo()
     return { axes: JSON.parse(JSON.stringify({ x: info.xAxis, y: info.yAxis })), options: JSON.parse(JSON.stringify(chart.getOptions())), data: chart.getData(), commands: JSON.stringify(await chart.getComputedRenderCommands()) }

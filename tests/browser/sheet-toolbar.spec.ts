@@ -1,12 +1,11 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Page, type Locator } from '@playwright/test'
 import type { WorkbookModel } from '../../packages/office-studio/src/domain/model'
 type RuntimeModule = typeof import('../../examples/workbench/src/runtime')
 
 const ribbon = (page: Page): Locator => page.getByTestId('workbench-ribbon')
 async function state(page: Page): Promise<WorkbookModel> {
-  return page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(path) as RuntimeModule
+  return evaluateWorkbench(page, ({ studio }) => {
     return JSON.parse(JSON.stringify(studio.getWorkbookModel(studio.activeWorkbookId)))
   })
 }
@@ -18,8 +17,8 @@ async function address(page: Page, text: string) {
 async function control(page: Page, name: string, role: 'button' | 'combobox' = 'button'): Promise<Locator> {
   let target = ribbon(page).getByRole(role, { name, exact: true })
   if (await target.count() && await target.isVisible()) return target
-  const menu = page.getByRole('dialog', { name: '更多功能', exact: true })
-  if (!await menu.isVisible()) await ribbon(page).getByRole('button', { name: '更多功能', exact: true }).click()
+  const menu = page.getByRole('dialog', { name: '更多', exact: true })
+  if (!await menu.isVisible()) await ribbon(page).getByRole('button', { name: '更多', exact: true }).click()
   target = menu.getByRole(role, { name, exact: true })
   await expect(target).toBeVisible()
   return target
@@ -49,9 +48,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(10000))
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const workbook = officeAPI.createWorkbook({ id: 'sheet-toolbar-workbook', name: '格式与顶部交互' })
     const sheet = workbook.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([[1234.5, 10], [.25, 20], [61.5, 30], ['1234.5', 40]])
@@ -196,9 +193,7 @@ test('number-format controls change rendered domain display, decimal places and 
   await format(page, '货币')
   await expect.poll(async () => (await cell(page, '3:0'))?.value).toBe('1234.5')
   await expect.poll(async () => (await cell(page, '3:0'))?.display).toBe('1234.5')
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save())) as WorkbookModel
     officeAPI.disposeUnit(saved.id!)
     officeAPI.createWorkbook(saved)
@@ -244,9 +239,7 @@ test('the explicit function picker preserves parameter validation and saves the 
   await expect.poll(async () => (await cell(page, '0:2'))?.formula).not.toBe('=SUM(A1:A2)')
   await click(page, '重做')
   await expect.poll(async () => (await cell(page, '0:2'))?.value).toBe(1234.75)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save())) as WorkbookModel
     officeAPI.disposeUnit(saved.id!)
     officeAPI.createWorkbook(saved)
@@ -275,9 +268,7 @@ test('function argument fields reject missing required values and commit each co
 test('function categories insert batch totals in one reversible history action and retain the selected source cells', async ({ page }) => {
   await address(page, 'A1:B4')
   const before = await state(page)
-  const depth = await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(path) as RuntimeModule
+  const depth = await evaluateWorkbench(page, ({ studio }) => {
     return studio.editor.history.units[studio.activeWorkbookId]!.undo.length
   })
   await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
@@ -288,9 +279,7 @@ test('function categories insert batch totals in one reversible history action a
   await expect.poll(async () => (await cell(page, '4:1'))?.formula).toBe('=SUM(B1:B4)')
   await expect.poll(async () => (await cell(page, '4:1'))?.value).toBe(100)
   expect((await state(page)).sheets[0]!.cells['3:0']?.value).toBe(before.sheets[0]!.cells['3:0']?.value)
-  expect(await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(path) as RuntimeModule
+  expect(await evaluateWorkbench(page, ({ studio }) => {
     return studio.editor.history.units[studio.activeWorkbookId]!.undo.length
   })).toBe(depth + 1)
   await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
@@ -334,9 +323,7 @@ test('calculation options validates the iteration draft and saves one reversible
   await expect.poll(async () => (await state(page)).calculationSettings).toEqual(enabled)
   await click(page, '重做')
   await expect.poll(async () => (await state(page)).calculationSettings).toEqual(disabled)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = officeAPI.getActiveWorkbook()!.save()
     officeAPI.createWorkbook({ ...saved, id: 'calculation-options-reopened' })
   })
@@ -549,9 +536,7 @@ test('information menu evaluates its selected predicate through editing, history
   await expect.poll(async () => (await cell(page, '0:2'))?.formula).toBeUndefined()
   await click(page, '重做')
   await expect.poll(async () => (await cell(page, '0:2'))?.value).toBe(true)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save())) as WorkbookModel
     officeAPI.disposeUnit(saved.id!)
     officeAPI.createWorkbook(saved)
@@ -561,9 +546,7 @@ test('information menu evaluates its selected predicate through editing, history
 })
 
 test('formula menus and the open parameter form follow the whole selection permission', async ({ page }) => {
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save())) as WorkbookModel
     saved.sheets[0]!.rangeProtectionRules = [{ id: 'formula-locked', permissionId: 'formula-locked-permission', ownerUserId: 'owner',
       editState: 'onlyMe', viewState: 'othersCanView', allowedUserIds: [],
@@ -576,9 +559,7 @@ test('formula menus and the open parameter form follow the whole selection permi
   await functionParameters(page, 'ABS')
   const dialog = page.getByRole('dialog', { name: '插入函数', exact: true })
   await dialog.getByRole('textbox', { name: '函数参数表达式', exact: true }).fill('-5')
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C1:D1').activate()
   })
   await expect(dialog.getByRole('textbox', { name: '函数参数表达式', exact: true })).toBeDisabled()
@@ -654,9 +635,7 @@ test('data-validation cell popup replaces the input draft and retains list choic
   await popup.getByRole('checkbox', { name: 'Draft', exact: true }).click()
   await expect.poll(async () => (await cell(page, '0:1'))?.value).toBe('Draft')
 
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save())) as WorkbookModel
     officeAPI.disposeUnit(saved.id!)
     officeAPI.createWorkbook(saved)
@@ -691,9 +670,7 @@ test('validation picks a sheet range into the draft before applying it to the ex
 })
 
 test('text rotation, vertical text and shrink-to-fit redraw and participate in undo/redo', async ({ page }) => {
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as RuntimeModule
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValues([['A long heading that should be compressed to fit this worksheet column']])
   })
   await address(page, 'A1')

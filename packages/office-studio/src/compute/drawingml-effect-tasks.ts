@@ -40,5 +40,6 @@ export function readDrawingMLEffectOutput(value: unknown, params: DrawingMLEffec
   if (!isRecord(value) || value.kind !== 'drawingmlEffects' || value.engineVersion !== DRAWINGML_EFFECT_ENGINE || value.width !== params.width || value.height !== params.height
     || (value.sourceTransform ?? undefined) !== params.sourceTransform
     || !(value.pixels instanceof Uint8Array) || value.pixels.length !== params.width * params.height * 4 || !isCompleteArrayBufferView(value.pixels)) return null
-  return { kind: 'drawingmlEffects', engineVersion: DRAWINGML_EFFECT_ENGINE, width: params.width, height: params.height, pixels: value.pixels }
+  return { kind: 'drawingmlEffects', engineVersion: DRAWINGML_EFFECT_ENGINE, width: params.width, height: params.height, pixels: value.pixels,
+    ...(params.sourceTransform ? { sourceTransform: params.sourceTransform } : {}) }
 }

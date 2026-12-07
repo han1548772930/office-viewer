@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { openStatisticalDataPanel } from './helpers/chart-statistical-settings'
 import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, chartSettingsPanel, chooseChartValue,
@@ -7,9 +8,8 @@ import { applyStatisticalSettings, bootStatisticalWorkbench, changeChartNumber, 
 // P25 workbench drafts only. Source/Worker/Canvas assertions are unexecuted expectations.
 async function insertHistogram(page: Page, title: string) {
   await bootStatisticalWorkbench(page)
-  await page.evaluate(async name => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, name) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     const table = [['Row', 'Value', 'Other'], ['A', 0, 40], ['B', 1, 30], ['C', 2, 20], ['D', 3, 10], ['E', 4, 0], ['Missing', null, 70]]
     sheet.getRange('A1:C7').setValues(table)
     const builder = sheet.newChart('histogram').setSource('A1:C7').setCategoryField(0).setHistogramField(1)

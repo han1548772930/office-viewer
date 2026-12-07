@@ -1,0 +1,113 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
+import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import { ConfigProvider, theme } from 'antdv-next'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument } from '/packages/office-studio/src/api/facade'
+import { decodeDocumentBody } from '/packages/office-studio/src/api/document-body-codec'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { blocksFromHtml, createRun, normalizeDocument } from '/packages/office-studio/src/features/document/model/document-model'
+import { documentHyperlinks } from '/packages/office-studio/src/features/document/services/document-hyperlinks'
+import { resolveDocumentHyperlinkOperation } from '/packages/office-studio/src/api/document-public-body'
+import { documentSegmentIdForHost } from '/packages/office-studio/src/api/document-segments'
+import { documentModelForBlockHost } from '/packages/office-studio/src/features/document/services/document-block-host'
+import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
+import { documentStoryParagraphs } from '/packages/office-studio/src/features/document/model/document-story'
+import { createTextMeasurer, caretRect, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+const copy = value => cloneDocsFixtureModel(value)
+const decoded = decodeDocumentBody({
+  dataStream: 'Alpha Beta\rBookmark target\rHeading target\r\n',
+  paragraphs: [{ startIndex: 10, paragraphId: 'link-text' }, { startIndex: 26, paragraphId: 'bookmark-target' },
+    { startIndex: 41, paragraphId: 'heading-target', paragraphStyle: { headingId: 'heading-alias', namedStyleType: 3 } }],
+  sectionBreaks: [{ startIndex: 42, sectionId: 'first' }],
+  textRuns: [{ st: 0, ed: 6, ts: { bl: 1, cl: { rgb: '#883311' } } }, { st: 6, ed: 10, ts: { it: 1, ul: { s: 0 }, cl: { rgb: '#114488' } } }],
+  customRanges: [{ rangeType: 3, rangeId: 'bookmark-range', startIndex: 11, endIndex: 25, properties: { bookmarkId: 'bookmark-alias' } }],
+})
+const initial = normalizeDocument({ ...createBlankDocument(), id: 'hyperlink-browser', name: '链接文档',
+  blocks: decoded.content.blocks, metadata: decoded.content.metadata, contentControls: decoded.contentControls })
+initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'Header link',
+  storyContent: { header: { runs: [createRun('Header ', { bold: true }), createRun('link', { italic: true })],
+    paragraphs: documentStoryParagraphs('Header link', initial.defaultStyle.paragraph) } } } }
+let studio = new OfficeStudio({ document: initial, currentUserId: 'local-user' })
+studio.activateDocument(initial.id)
+const documentApi = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(documentApi.value.getModel())
+const dark = ref(false), variant = ref('classic'), visible = ref(true), workbench = ref(), commands = []
+let stopWatching
+function observe() {
+  stopWatching?.()
+  stopWatching = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
+  studio.events.addEvent('CommandExecuted', event => { if (event.kind === 'document') commands.push(event.id) })
+}
+observe()
+const selection = (start, end = start, blockId = 'link-text') => ({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } })
+function replace(next) {
+  studio.editor.document.replace(normalizeDocument(next)); model.value = documentApi.value.getModel()
+}
+window.documentHyperlinkFixture = {
+  diagnose: () => { const state = workbench.value.$.setupState; return copy({ modal: state.modalOpen, story: state.currentStoryRange, hyperlink: state.hyperlinkState,
+    host: state.editingHost, target: state.hyperlinkDialog, selection: state.selection, input: documentApi.value.getInputState() }) },
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  snapshot: () => copy(model.value), commands: () => commands.filter(id => id.startsWith('docs.command.')),
+  links: (host) => copy(documentHyperlinks(host ? documentModelForBlockHost(model.value, host) : model.value)),
+  history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit.undo.length, redo: unit.redo.length } },
+  select: (start, end = start, blockId = 'link-text') => documentApi.value.setInputSelection(selection(start, end, blockId)),
+  selectStory: async (start, end = start) => {
+    while (!window.documentHyperlinkFixture.ready()) await new Promise(resolve => requestAnimationFrame(resolve))
+    return documentApi.value.setInputSelection(selection(0), { sectionId: 'first', story: 'header', start, end })
+  },
+  input: () => copy(documentApi.value.getInputState()),
+  add: (target, start = 0, end = 10) => documentApi.value.executeCommand({ id: 'docs.command.add-hyper-link', payload: target }, selection(start, end)),
+  publicLink: host => {
+    const segmentId = host ? documentSegmentIdForHost(model.value, host) : ''
+    const range = documentApi.value.getBody(segmentId).customRanges.find(range => range.rangeType === 0)
+    return { unitId: documentApi.value.id, linkId: range.rangeId, startIndex: range.startIndex, endIndex: range.endIndex,
+      ...(segmentId ? { segmentId } : {}) }
+  },
+  operation: (id, params) => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', id, params),
+  resolveOperation: (id, params) => {
+    const resolved = resolveDocumentHyperlinkOperation(model.value, id, params)
+    return resolved?.kind === 'link' ? copy({ id: resolved.link.id, label: resolved.link.label, selection: resolved.link.selection, host: resolved.host }) : resolved
+  },
+  importHtml: html => replace({ ...createBlankDocument(), id: documentApi.value.id, blocks: blocksFromHtml(html) }),
+  publicReopen: () => {
+    const body = documentApi.value.getBody(), decoded = decodeDocumentBody(body)
+    replace({ ...model.value, blocks: decoded.content.blocks, metadata: decoded.content.metadata, contentControls: decoded.contentControls })
+    return copy(body)
+  },
+  appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
+  rebind: () => { documentApi.value = new FDocument(studio, documentApi.value.id) },
+  replaceSame: () => { const next = copy(model.value); next.name += ' changed'; replace(next) },
+  replaceId: () => { const next = copy(initial); next.id = 'hyperlink-replacement'; studio.createDocument(next); studio.activateDocument(next.id); documentApi.value = new FDocument(studio, next.id); model.value = documentApi.value.getModel() },
+  denyTail: () => { const next = copy(model.value); next.permissionRules = [{ id: 'locked-link-tail', scope: 'paragraph', targetId: 'link-text', action: 'edit', effect: 'deny', userIds: [] }]; replace(next) },
+  denyView: () => { const next = copy(model.value); next.permissionRules = [{ id: 'hidden-link-source', scope: 'paragraph', targetId: 'link-text', action: 'view', effect: 'deny', userIds: [] }]; replace(next) },
+  show: value => { visible.value = value },
+  point: (offset = 1) => {
+    const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
+    const layout = workbench.value.$refs.canvasRef.getLayout()
+    const transform = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
+    const caret = caretRect(layout, { blockId: 'link-text', offset })
+    return { x: bounds.left + transform.x + caret.x + 1, y: bounds.top + transform.y + caret.y + caret.height / 2 }
+  },
+  saveReopen: () => {
+    const saved = copy(documentApi.value.save()); stopWatching(); studio.dispose()
+    studio = new OfficeStudio({ document: saved, currentUserId: 'local-user' }); studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id)
+    documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel(); observe()
+    return saved
+  },
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+  default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, {
+    ref: workbench, key: 'editor', modelValue: model.value, documentApi: documentApi.value, ribbonVariant: variant.value,
+    canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo,
+    'onUpdate:modelValue': value => { model.value = value },
+    onUndo: () => documentApi.value.undo(), onRedo: () => documentApi.value.redo(),
+  }) : h('div', { key: 'away' }, '工作台暂时隐藏') }),
+}) })
+app.use(createDocsFixtureI18n()).mount('#app')
+window.addEventListener('pagehide', () => { stopWatching(); app.unmount(); studio.dispose() }, { once: true })
+</script></body></html>

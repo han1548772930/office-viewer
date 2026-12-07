@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { WorkbookModel } from '../../packages/office-studio/src/domain/model'
 type Runtime = typeof import('../../examples/workbench/src/runtime')
@@ -6,9 +7,7 @@ type GridLayout = typeof import('../../packages/office-studio/src/rendering/spre
 
 test('cross-workbook Paste Link commits the native catalog with the cell and restores both on undo and redo', async ({ page }) => {
   await seed(page)
-  const result = await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const source = officeAPI.createWorkbook({ id: 'paste-link-source', name: 'Link source.xlsx' })
     const sourceSheet = source.getActiveSheet()!; sourceSheet.getRange('A1:B1').setValues([[47, 'linked text']])
     await sourceSheet.getRange('A1:B1').copyAsync()
@@ -38,9 +37,8 @@ test('startup never fetches an authored target, asks once, and honors a persiste
   await seed(page)
   let remoteCalls = 0
   await page.route('https://example.invalid/**', route => { remoteCalls++; return route.abort() })
-  const create = async (updateMode: 'always' | 'never') => page.evaluate(async mode => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, relationshipId = 'rIdBook'
+  const create = async (updateMode: 'always' | 'never') => evaluateWorkbench(page, ({ officeAPI }, mode) => {
+    const relationshipId = 'rIdBook'
     officeAPI.createWorkbook({ id: `external-${mode}`, name: `External ${mode}`, externalLinks: { updateMode: mode, links: [{ relationshipId,
       relationships: [{ id: relationshipId, kind: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath', target: 'https://example.invalid/trusted.xlsx' }],
       sheetNames: ['Data'], definedNames: [], sheets: [{ sheetId: 0, cells: [{ row: 0, col: 0, kind: 'n', value: '49' }] }] }] } })
@@ -90,9 +88,8 @@ test('all six data dialogs exclude competing API openings in either direction an
   ] as const
   const before = await snapshot(page), depth = (await historyState(page)).undo
   for (const [command, title, cancel] of commands) {
-    expect(await page.evaluate(async command => {
-      const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-      const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
+    expect(await evaluateWorkbench(page, ({ officeAPI }, command) => {
+    const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
       if (command === 'sheet.operation.open-text-import') return sheet.getRange('A1').openTextImportDialog({ text: 'a;b', delimiter: 4, detectNumbers: false })
       return officeAPI.executeCommandSync(command, { unitId: book.getId(), sheetId: sheet.getSheetId(), range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } })
     }, command)).toBe(true)
@@ -104,9 +101,8 @@ test('all six data dialogs exclude competing API openings in either direction an
       await expect(dialog.getByRole('checkbox', { name: '分号', exact: true })).toBeChecked()
       await expect(dialog.getByRole('checkbox', { name: '识别数字', exact: true })).not.toBeChecked()
     }
-    const competing = await page.evaluate(async ids => {
-      const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-      const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
+    const competing = await evaluateWorkbench(page, ({ officeAPI }, ids) => {
+    const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!
       return ids.map(id => officeAPI.executeCommandSync(id, { unitId: book.getId(), sheetId: sheet.getSheetId(), range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }))
     }, commands.filter(([id]) => id !== command).map(([id]) => id))
     expect(competing).toEqual(commands.filter(([id]) => id !== command).map(() => false))
@@ -183,9 +179,8 @@ test('ordinary XML date order is explicit and the selected order survives the pr
 
 test('XML facade applies at an existing origin and retains values across public save/reopen', async ({ page }) => {
   await seed(page)
-  const result = await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!, range = sheet.getRange('J10')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!, range = sheet.getRange('J10')
     const xml = '<data><value>true</value><number>12.5</number></data>', preview = await range.previewXmlImport(xml)
     const imported = await range.importXml(xml), saved = book.save()
     officeAPI.createWorkbook({ ...saved, id: 'xml-public-reopen' })
@@ -199,9 +194,8 @@ test('XML facade applies at an existing origin and retains values across public 
 
 test('data validation extends a partial selection only on Apply and updates matching rules in one edit', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:A2').setDataValidation({ type: 'whole', operator: 'between', formula1: '1', formula2: '10' })
     sheet.getRange('A8:A9').setDataValidation({ type: 'whole', operator: 'between', formula1: '1', formula2: '10' })
   })
@@ -209,7 +203,9 @@ test('data validation extends a partial selection only on Apply and updates matc
   const name = page.getByRole('textbox', { name: '名称框', exact: true }), ribbon = page.getByTestId('workbench-ribbon')
   await name.fill('A1:A4'); await name.press('Enter'); await ribbon.getByRole('tab', { name: '数据', exact: true }).click()
   await ribbon.getByRole('button', { name: '数据验证', exact: true }).first().click()
+  await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.locator('.validation-sidebar')
+  await panel.getByRole('button', { name: '编辑选区', exact: true }).click()
   await panel.getByRole('button', { name: '扩展现有设置', exact: true }).click()
   expect((await snapshot(page)).sheets[0]!.dataValidations).toEqual(before.sheets[0]!.dataValidations)
   expect((await historyState(page)).undo).toBe(depth)
@@ -228,9 +224,8 @@ test('data validation extends a partial selection only on Apply and updates matc
 // Solver draft: needs the matching production WASM; do not run during implementation.
 test('Solver uses Ant constraint fields and accepts a reversible multivariable result', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     workbook.setCalculationMode('manual')
     workbook.getActiveSheet()!.getRange('A1:E1').setValues([[1, 1, { f: '=A1+B1', v: 2 }, { f: '=E1+1', v: 13 }, { f: '=3*A1+2*B1+7', v: 12 }]])
   })
@@ -262,9 +257,7 @@ test('Solver uses Ant constraint fields and accepts a reversible multivariable r
 // Goal-seek draft: run only in the unified validation phase with fresh WASM.
 test('goal seek uses the Ant range picker and accepts one reversible edit while cancel preserves author cells', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const book = officeAPI.getActiveWorkbook()!
     book.setCalculationMode('manual')
     book.getActiveSheet()!.getRange('A1:C1').setValues([[1, { f: '=A1*2', v: 2 }, { f: '=B1+1', v: 3 }]])
@@ -310,9 +303,7 @@ test('goal seek uses the Ant range picker and accepts one reversible edit while 
 
 test('text wizard previews qualified numeric fields and confirms overwrite before one reversible edit', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:B2').setValues([['"1.234,5";0', 'old'], ['"north;west";east', null]])
   })
   const name = page.getByRole('textbox', { name: '名称框', exact: true })
@@ -346,9 +337,7 @@ test('text wizard previews qualified numeric fields and confirms overwrite befor
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe('"1.234,5";0')
   await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['0:0']?.value).toBe(1234.5)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = officeAPI.getActiveWorkbook()!.save()
     officeAPI.createWorkbook({ ...JSON.parse(JSON.stringify(saved)), id: 'text-wizard-reopened' })
   })
@@ -357,9 +346,7 @@ test('text wizard previews qualified numeric fields and confirms overwrite befor
 
 test('large text wizard cancels an active request without publishing partial cells', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1').setValue(`${'x'.repeat(2_000_000)},end`)
   })
   const name = page.getByRole('textbox', { name: '名称框', exact: true })
@@ -378,9 +365,7 @@ test('large text wizard cancels an active request without publishing partial cel
 
 test('remove duplicates selects keys, preserves outside cells and supports undo/redo and snapshot reopen', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:C4').setValues([
       ['Key', 'Value', 'Outside'], ['north', 1, 'x'], ['north', 2, 'y'], ['south', 3, 'z'],
     ])
@@ -407,9 +392,7 @@ test('remove duplicates selects keys, preserves outside cells and supports undo/
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('north')
   await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('south')
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.createWorkbook({ ...officeAPI.getActiveWorkbook()!.save(), id: 'dedup-browser-reopened' })
   })
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.cells['2:0']?.value).toBe('south')
@@ -431,25 +414,19 @@ test('remove duplicates cancellation leaves the workbook unchanged', async ({ pa
 })
 
 async function snapshot(page: Page): Promise<WorkbookModel> {
-  return page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(path) as Runtime
+  return evaluateWorkbench(page, ({ studio }) => {
     return JSON.parse(JSON.stringify(studio.getWorkbookModel(studio.activeWorkbookId))) as WorkbookModel
   })
 }
 async function historyState(page: Page): Promise<{ revision: number; undo: number; redo: number }> {
-  return page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { studio } = await import(path) as Runtime
+  return evaluateWorkbench(page, ({ studio }) => {
     const history = studio.editor.history.units[studio.activeWorkbookId]
     if (!history) throw new Error('Active worksheet history is missing')
     return { revision: history.revision, undo: history.undo.length, redo: history.redo.length }
   })
 }
 async function calculationSettled(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
     await officeAPI.getActiveWorkbook()!.waitForCalculation()
   })
 }
@@ -478,9 +455,7 @@ async function seed(page: Page): Promise<void> {
   await page.addInitScript(() => performance.setResourceTimingBufferSize(10000))
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const book = officeAPI.createWorkbook({ id: 'toolbar-data', name: '筛选与排序' })
     book.getActiveSheet()!.getRange('A1:C5').setValues([['地区', '销售', '货号'], ['东', 10, 'a'], ['西', 20, 'b'], ['东', 30, 'c'], ['西', 40, 'd']])
   })
@@ -518,9 +493,7 @@ async function option(page: Page, control: Locator, label: string): Promise<void
 
 for (const choice of ['keep', 'extend'] as const) test(`ordinary sort offers ONLYOFFICE range choices and ${choice} uses one history`, async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:C5').clearContent(); sheet.getRange('A1:B3').setValues([['row-c', 'c'], ['row-a', 'a'], ['row-b', 'b']])
   })
@@ -557,9 +530,7 @@ for (const choice of ['keep', 'extend'] as const) test(`ordinary sort offers ONL
 
 test('ordinary sort from one cell expands related records without the range-choice dialog', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:C5').clearContent(); sheet.getRange('A1:B3').setValues([['row-c', 'c'], ['row-a', 'a'], ['row-b', 'b']])
   })
@@ -607,9 +578,7 @@ test('toolbar value filtering, clearing, undo and snapshot reopening use the liv
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click()
   await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   await expect.poll(async () => (await snapshot(page)).sheets[0]!.autoFilter?.filteredRows).toEqual([1, 2, 3, 4])
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const original = officeAPI.getActiveWorkbook()!, data = JSON.parse(JSON.stringify(original.save())) as WorkbookModel
     officeAPI.disposeUnit(original.getId()); officeAPI.createWorkbook(data)
   })
@@ -620,9 +589,7 @@ test('toolbar value filtering, clearing, undo and snapshot reopening use the liv
 test('filter heading controls open the clicked column and apply multiple colors through one history transaction', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('B2').setBackground('#ff0000'); sheet.getRange('B4').setBackground('#00ff00')
     sheet.setAutoFilter('A1:C5')
@@ -758,9 +725,7 @@ test('the custom two-condition form applies AND and OR atomically and preserves 
 
 test('date tree group checks preserve both timestamps and cancellation leaves model and history unchanged', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('B2:B5').setValues([[45292], [45292.5], [45293], [45323]])
     sheet.getRange('B2:B5').setNumberFormat('yyyy-mm-dd hh:mm')
@@ -831,9 +796,7 @@ test('custom multi-key sorting keeps headers and complete rows and is one revers
 
 test('custom sort combines a cell color with another level on the same column and restores it from history', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('K18:L21').setValues([['Key', 'ID'], [4, 'blue'], [7, 'red-high'], [2, 'red-low']])
     sheet.getRange('K19').setBackground('#0000ff'); sheet.getRange('K20:K21').setBackground('#ff0000')
@@ -863,9 +826,7 @@ test('custom sort combines a cell color with another level on the same column an
 
 test('horizontal custom sort moves complete columns and reopens the applied worksheet state without sorting again', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('K18:N19').setValues([['Key', 'b', 'A', 'B'], ['Value', 11, 22, 33]])
   })
   await selectAddress(page, 'K18:N19')
@@ -886,9 +847,7 @@ test('horizontal custom sort moves complete columns and reopens the applied work
     criteria: [{ column: 17, direction: 'ascending' }] })
   expect([10, 11, 12, 13].map(col => sorted.cells[`18:${col}`]?.value)).toEqual(['Value', 22, 11, 33])
   await panel.locator('.ant-modal-close').click()
-  const reopened = await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { officeAPI, studio } = await import(path) as Runtime
+  const reopened = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save()))
     const book = officeAPI.createWorkbook({ ...saved, id: 'horizontal-sort-reopened' }), sheet = book.getActiveSheet()!
     return { sortInfo: studio.getWorkbookModel(book.getId())!.sheets[0]!.sortInfo, values: sheet.getRange('K19:N19').getValues() }
@@ -934,9 +893,7 @@ test('a single-row smart filter extends downward without absorbing adjacent colu
 
 async function seedStructuredTable(page: Page): Promise<void> {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI, studio } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const book = officeAPI.createWorkbook({ id: 'toolbar-structured-table', name: '表格筛选' }), sheet = book.getActiveSheet()!
     sheet.getRange('C3:E8').setValues([['Region', 'Sales', 'ID'], ['East', 30, 'a'], ['West', 10, 'b'], ['East', 20, 'c'], ['West', 40, 'd'], ['TOTAL', 100, 'summary']])
     sheet.getRange('H1:H2').setValues([['Other filter'], ['keep']]); sheet.setAutoFilter('H1:H2')
@@ -1003,9 +960,7 @@ test('table filter button visibility preserves criteria and draft cancellation p
   const panel = page.getByRole('dialog', { name: 'Orders · 排序与筛选', exact: true })
   await panel.getByRole('checkbox', { name: 'East', exact: true }).uncheck(); await panel.locator('.ant-modal-close').click()
   expect(await snapshot(page)).toEqual(before); expect(await historyState(page)).toEqual(depth)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const table = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getTableById('orders')!
     table.setFilterCriteria(0, { kind: 'values', selectedItems: ['East'] }); table.setShowAutoFilter(false)
   })
@@ -1021,9 +976,7 @@ test('table filter button visibility preserves criteria and draft cancellation p
 
 test('headerless table filters include row zero through the shared panel and preserve totals on reopen', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = officeAPI.getActiveWorkbook()!.save(), sheet = saved.sheets[0]!, table = saved.tables![0]!
     const cells: typeof sheet.cells = {}
     for (let row = 3; row <= 7; row++) for (let column = 2; column <= 4; column++) {
@@ -1044,9 +997,7 @@ test('headerless table filters include row zero through the shared panel and pre
   await expect.poll(async () => (await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([0, 2])
   expect((await snapshot(page)).sheets[0]!.cells['4:2']?.value).toBe('TOTAL')
   await panel.locator('.ant-modal-close').click()
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.createWorkbook({ ...officeAPI.getActiveWorkbook()!.save(), id: 'toolbar-headerless-table-reopened' })
   })
   expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([0, 2])
@@ -1109,9 +1060,7 @@ test('nested condition Form edits real AND/OR predicates and preserves them thro
 
 test('date condition keeps invalid ISO and composition drafts and applies the Excel compatibility date after composition ends', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('D4:D7').setValues([[59], [60], [61], [61.5]])
   })
   const panel = await openStructuredCondition(page)
@@ -1131,9 +1080,7 @@ test('date condition keeps invalid ISO and composition drafts and applies the Ex
 
 test('table left-column insertion shifts the trailing row band, closes the old owner and retains one undo/redo identity', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('H4').setValue('tail'); sheet.getRange('C1').setValue('above')
   })
@@ -1173,9 +1120,7 @@ test('table right-column insertion appends after the active last column and dele
   const removed = await snapshot(page)
   expect(removed.tables![0]!.columns.map(column => column.id)).toEqual([before.tables![0]!.columns[0]!.id, before.tables![0]!.columns[2]!.id, appended.tables![0]!.columns[3]!.id])
   expect(removed.sheets[0]!.cells['3:3']?.value).toBe('a')
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getTableById('orders')!.removeColumnsAt(3, 2)
   })
   await page.locator('[data-filter-table="orders"][data-filter-column="2"]').click()
@@ -1184,9 +1129,7 @@ test('table right-column insertion appends after the active last column and dele
 
 test('table-column partial merge confirmation cancels without mutation and confirms with one reversible transaction', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = officeAPI.getActiveWorkbook()!.save()
     saved.sheets[0]!.mergedRanges = [{ startRow: 1, endRow: 3, startCol: 7, endCol: 7 }]
     officeAPI.createWorkbook({ ...saved, id: 'table-column-merge' })
@@ -1211,9 +1154,7 @@ test('table-column partial merge confirmation cancels without mutation and confi
 
 test('table row controls insert several data rows through the column band and keep one save/undo/redo result', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('C12').setValue('tail'); sheet.getRange('B12').setValue('left')
   })
@@ -1260,9 +1201,7 @@ test('table calculated-column form fills data only, appends before totals and st
 
 test('table-row split-merge confirmation cancels unchanged and commits the confirmed row shift as one undo item', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const book = officeAPI.getActiveWorkbook()!, saved = book.save()
     saved.sheets[0]!.mergedRanges = [{ startRow: 11, endRow: 11, startCol: 1, endCol: 2 }]
     officeAPI.createWorkbook({ ...saved, id: 'table-row-merge-live' })
@@ -1299,9 +1238,7 @@ async function openTableConfig(page: Page, action: string, title: string): Promi
 
 test('table settings keep fixed action order and rename formulas with one undo item and an internal reopening', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
   })
   await calculationSettled(page)
@@ -1319,9 +1256,7 @@ test('table settings keep fixed action order and rename formulas with one undo i
   await ribbon.getByRole('tab', { name: '开始', exact: true }).click(); await ribbon.getByRole('button', { name: /^撤\s*销$/ }).click()
   expect((await snapshot(page)).tables).toEqual(before.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Orders[Sales])')
   await ribbon.getByRole('button', { name: /^重\s*做$/ }).click()
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const book = officeAPI.getActiveWorkbook()!, saved = book.save(); officeAPI.disposeUnit(book.getId()); officeAPI.createWorkbook(saved)
   })
   expect((await snapshot(page)).tables).toEqual(renamed.tables); expect((await snapshot(page)).sheets[0]!.cells['0:9']?.formula).toBe('=SUM(Revenue[Sales])')
@@ -1329,9 +1264,8 @@ test('table settings keep fixed action order and rename formulas with one undo i
 
 test('resizing through the range dialog preserves intersecting fields and body/tail coordinates while hydrating new headings', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('B3').setValue('Region'); sheet.getRange('F3').setValue('Extra'); sheet.getRange('C12').setValue('tail')
   })
   const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '调整表格范围', '调整表格范围')
@@ -1382,9 +1316,7 @@ test('settings combine header/filter flags and CSE calculation over the final re
 
 test('deleting a table cancels unchanged then preserves data, invalidates references and restores the definition with one undo', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
   })
   await calculationSettled(page)
@@ -1410,9 +1342,7 @@ test('configuration modal blocks composition submission and rejects a document r
   await expect(modal.getByRole('button', { name: '应用表格配置', exact: true })).toBeDisabled()
   await expect(modal.getByRole('button', { name: /^取\s*消$/ })).toBeDisabled()
   await input.dispatchEvent('compositionend'); await expect(modal.getByRole('button', { name: '应用表格配置', exact: true })).toBeEnabled()
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C12').setValue('new revision')
   })
   await modal.getByRole('button', { name: '应用表格配置', exact: true }).click()
@@ -1422,9 +1352,7 @@ test('configuration modal blocks composition submission and rejects a document r
 // Deferred auto-expansion/input/Tab coverage; no browser has been started for this batch.
 async function seedAutoExpandingTable(page: Page, totals = false, merge = false): Promise<void> {
   await seedStructuredTable(page)
-  await page.evaluate(async ({ totals, merge }) => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }, { totals, merge }) => {
     const book = officeAPI.getActiveWorkbook()!, saved = book.save(), table = saved.tables![0]!, sheet = saved.sheets[0]!
     table.showTotalsRow = totals; table.autoFilter = null
     if (!totals) table.range.endRow = 6
@@ -1556,9 +1484,7 @@ test('custom table theme color controls persist changed header and automatic tex
 
 test('deleting a custom table theme uses a default fallback and a single undo restores the saved definition', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
     await officeAPI.getActiveWorkbook()!.getActiveSheet()!.addTableTheme('orders', { name: 'table-custom-1', headerRowStyle: { bg: { rgb: '#123456' } } })
   })
   const before = await snapshot(page), depth = await historyState(page), modal = await openTableConfig(page, '表格样式', '表格样式')
@@ -1575,9 +1501,7 @@ test('deleting a custom table theme uses a default fallback and a single undo re
 
 test('table theme dialog exposes the fixed eleven-custom limit while retaining selection and deletion', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
     const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     for (let index = 1; index <= 11; index++) await sheet.addTableTheme('orders', { name: `table-custom-${index}`, firstRowStyle: { bg: { rgb: '#ffffff' } } })
   })
@@ -1591,9 +1515,7 @@ test('table theme dialog exposes the fixed eleven-custom limit while retaining s
 // Deferred table-conversion browser drafts; conversion is separate from fixed table deletion.
 test('converting a table cancels untouched, then preserves data/totals/formatting and changes structured references with one undo', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setFormula('=SUM(Orders[Sales])')
   })
   await calculationSettled(page)
@@ -1617,9 +1539,7 @@ test('converting a table cancels untouched, then preserves data/totals/formattin
 
 test('unprojected native table styles produce a real conversion error and keep all table resources and history', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = officeAPI.getActiveWorkbook()!.save(), table = saved.tables![0]!
     table.styleName = 'NativeUnknown'; table.nativeStyleSource = { styleXml: '<tableStyle name="NativeUnknown"/>', differentialFormatsXml: [] }
     officeAPI.createWorkbook({ ...saved, id: 'toolbar-native-convert' })
@@ -1632,9 +1552,7 @@ test('unprojected native table styles produce a real conversion error and keep a
 
 test('table conversion obeys final dependent-cell permissions rather than removing a protected formula owner', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!; sheet.getRange('J1').setFormula('=SUM(Orders[Sales])')
     const saved = book.save(); saved.sheets[0]!.rangeProtectionRules = [{ id: 'dependent', permissionId: 'dependent', ownerUserId: 'owner', allowedUserIds: [],
       editState: 'onlyMe', viewState: 'othersCanView', ranges: [{ startRow: 0, endRow: 0, startCol: 9, endCol: 9 }] }]
@@ -1651,9 +1569,8 @@ test('table conversion obeys final dependent-cell permissions rather than removi
 test('public table creation applies configured captions, calculated arrays, filters and theme with one undo and real header controls', async ({ page }) => {
   await seed(page)
   const before = await snapshot(page), depth = await historyState(page)
-  const info = await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!, E = officeAPI.Enum
+  const info = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const book = officeAPI.getActiveWorkbook()!, sheet = book.getActiveSheet()!, E = officeAPI.Enum
     const id = await book.addTable(sheet.getSheetId(), 'Orders', { startRow: 0, endRow: 4, startColumn: 0, endColumn: 2 }, 'public-orders', {
       tableStyleId: 'table-default-3', columns: [{ id: 'region', displayName: '地区', showFilterButton: false }, { id: 'sales', displayName: '销售', dataType: 'number' },
         { id: 'double', displayName: '倍数', formula: '[@销售]*2', formulaIsArray: true }],
@@ -1677,18 +1594,15 @@ test('public table creation applies configured captions, calculated arrays, filt
 
 test('headerless public table options preserve first-row data and fixed resetFilter changes rows without revealing hidden buttons', async ({ page }) => {
   await seed(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     await sheet.addTable('RawData', { startRow: 1, endRow: 4, startColumn: 0, endColumn: 2 }, 'raw-table', { showHeader: false, showAutoFilter: false })
     await sheet.setTableFilter('raw-table', 0, { filterType: 'manual', values: ['东'] })
   })
   const filtered = await snapshot(page)
   expect(filtered.tables![0]!.showHeaderRow).toBe(false); expect(filtered.tables![0]!.autoFilter?.filteredRows).toEqual([2, 4])
   expect(filtered.sheets[0]!.cells['1:0']?.value).toBe('东'); await expect(page.locator('[data-filter-table="raw-table"]')).toHaveCount(0)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
     await officeAPI.getActiveWorkbook()!.getActiveSheet()!.resetFilter('raw-table', 0)
   })
   expect((await snapshot(page)).tables![0]!.autoFilter?.filteredRows).toEqual([]); await expect(page.locator('[data-filter-table="raw-table"]')).toHaveCount(0)
@@ -1772,9 +1686,8 @@ test('hiding a manually typed numeric footer stores its current author cell and 
 
 test('rich totals author formatting, link and extension metadata survive hide/show without being converted to a label', async ({ page }) => {
   await seedStructuredTable(page)
-  await page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
-    const { officeAPI } = await import(path) as Runtime, saved = officeAPI.getActiveWorkbook()!.save(), cell = saved.sheets[0]!.cells['7:3']!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const saved = officeAPI.getActiveWorkbook()!.save(), cell = saved.sheets[0]!.cells['7:3']!
     cell.value = null; cell.richText = [{ text: 'Total', style: { bold: true, color: '#123456' } }, { text: ' sales', style: { italic: true } }]
     cell.authoredStyle = { fill: '#abcdef', border: { top: { style: 'double', color: '#123456' } } }; cell.hyperlink = 'https://example.test/sales'
     cell.metadata = { authorExtension: { source: 'team' } }; officeAPI.createWorkbook({ ...saved, id: 'rich-footer-source' })

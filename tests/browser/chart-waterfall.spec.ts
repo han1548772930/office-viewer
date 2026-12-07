@@ -1,11 +1,11 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { applyStatisticalSettings, chooseChartValue, openStatisticalSettings } from './helpers/chart-statistical-settings'
 
 // P18 workbench drafts. No server, browser, screenshot or pixel check has run.
 async function snapshot(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const [layout, commands] = await Promise.all([chart.getComputedLayout(), chart.getComputedRenderCommands()])
     return { contents: JSON.stringify(workbook.save()), options: JSON.parse(JSON.stringify(chart.getOptions())),
       revision: chart.getInfo().revision, raw: chart.getData(), layout, paint: JSON.stringify(commands) }
@@ -13,9 +13,8 @@ async function snapshot(page: Page) {
 }
 
 async function reopen(page: Page) {
-  return page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  return evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     const [layout, commands] = await Promise.all([chart.getComputedLayout(), chart.getComputedRenderCommands()])
     return { options: JSON.parse(JSON.stringify(chart.getOptions())), raw: chart.getData(), layout, paint: JSON.stringify(commands) }
@@ -23,9 +22,7 @@ async function reopen(page: Page) {
 }
 
 async function history(page: Page, action: 'undo' | 'redo') {
-  await page.evaluate(async operation => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }, operation) => {
     officeAPI.getActiveWorkbook()![operation]()
   }, action)
 }
@@ -54,9 +51,8 @@ test('waterfall role, source-total and connector edits publish one apply with sh
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:C3').setValues([['Label', 'First', 'Second'], ['A', 10, 4], ['B', -3, -2]])
     await sheet.insertChart(sheet.newChart('waterfall').setSource('A1:C3').setCategoryField(0).setValueFields([1, 2])
       .setAbsolutePosition(100, 100).setSize(520, 330).setTitle('Waterfall source draft')
@@ -67,7 +63,7 @@ test('waterfall role, source-total and connector edits publish one apply with sh
   const hitbox = page.getByRole('button', { name: 'Waterfall source draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
   const before = await snapshot(page), version = Number(await hitbox.getAttribute('data-source-version'))
-  expect(before.layout.waterfall.points.filter((point: { synthetic: boolean }) => point.synthetic)
+  expect(before.layout.waterfall!.points.filter((point: { synthetic: boolean }) => point.synthetic)
     .map((point: { value: number }) => point.value)).toEqual([9, 9])
   const editor = await openWaterfall(page, 'Waterfall source draft')
   await editor.getByRole('textbox', { name: '角色显示名称', exact: true }).fill('Gain')
@@ -92,10 +88,10 @@ test('waterfall role, source-total and connector edits publish one apply with sh
   expect(applied.options.waterfall.pointRoles).toEqual([{ seriesIndex: 2, dataPointIndex: 0, role: 'total' }])
   expect(applied.options.waterfall.styles.positive).toMatchObject({ name: 'Gain', fillOpacity: 0.55, dataPoints: { 0: { fillOpacity: 0.35 } } })
   expect(applied.options.waterfall.connector).toMatchObject({ width: 3, opacity: 0.65, dashType: 'solid' })
-  expect(applied.layout.waterfall.points.filter((point: { synthetic: boolean }) => point.synthetic)
+  expect(applied.layout.waterfall!.points.filter((point: { synthetic: boolean }) => point.synthetic)
     .map((point: { value: number }) => point.value)).toEqual([2, 2])
   expect(applied.layout.series[1].points[0]).toMatchObject({ dataPointIndex: 0, categoryIndex: 3, baseValue: 0, value: 4, waterfallRole: 'subtotal' })
-  expect(applied.layout.waterfall.connectors).toHaveLength(3)
+  expect(applied.layout.waterfall!.connectors).toHaveLength(3)
   expect(applied.paint).not.toBe(before.paint)
   expect(JSON.parse(applied.paint).some((command: { kind: string; width?: number }) => command.kind === 'line' && command.width === 3)).toBe(true)
   const restored = await reopen(page)
@@ -114,9 +110,8 @@ test('stacked waterfall clears source roles, paints one independently styled glo
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:C3').setValues([['Label', 'First', 'Second'], ['A', 10, 4], ['B', -3, -2]])
     await sheet.insertChart(sheet.newChart('waterfall').setSource('A1:C3').setCategoryField(0).setValueFields([1, 2])
       .setAbsolutePosition(100, 100).setSize(520, 330).setTitle('Waterfall global draft')
@@ -150,8 +145,8 @@ test('stacked waterfall clears source roles, paints one independently styled glo
   expect(stacked.layout.series.map((series: { points: unknown[] }) => series.points.length)).toEqual([2, 2])
   expect(stacked.layout.series[0].points[1]).toMatchObject({ baseValue: 12, value: -3, dataPointIndex: 1, categoryIndex: 1 })
   expect(stacked.layout.series[1].points[1]).toMatchObject({ baseValue: 14, value: -2, dataPointIndex: 1, categoryIndex: 1 })
-  expect(stacked.layout.waterfall.points.at(-1)).toMatchObject({ seriesPosition: 0xffff_ffff, synthetic: true, baseValue: 0, value: 9, dataPointIndex: 2 })
-  expect(stacked.layout.waterfall.connectors).toHaveLength(1)
+  expect(stacked.layout.waterfall!.points.at(-1)).toMatchObject({ seriesPosition: 0xffff_ffff, synthetic: true, baseValue: 0, value: 9, dataPointIndex: 2 })
+  expect(stacked.layout.waterfall!.connectors).toHaveLength(1)
   expect(JSON.parse(stacked.paint).some((command: { kind: string; text?: string }) => command.kind === 'text' && command.text === 'Grand total')).toBe(true)
   editor = await openWaterfall(page, 'Waterfall global draft')
   await editor.getByRole('switch', { name: '显示自动合计', exact: true }).click()
@@ -160,8 +155,8 @@ test('stacked waterfall clears source roles, paints one independently styled glo
   const hidden = await snapshot(page)
   expect(hidden.revision).toBe(stacked.revision + 1)
   expect(hidden.layout.categories).toEqual(['A', 'B'])
-  expect(hidden.layout.waterfall.points).toHaveLength(4)
-  expect(hidden.layout.waterfall.points.some((point: { synthetic: boolean }) => point.synthetic)).toBe(false)
+  expect(hidden.layout.waterfall!.points).toHaveLength(4)
+  expect(hidden.layout.waterfall!.points.some((point: { synthetic: boolean }) => point.synthetic)).toBe(false)
   expect(hidden.options.waterfall.styles).toEqual(stacked.options.waterfall.styles)
   expect(hidden.raw).toEqual(before.raw)
   await history(page, 'undo')
@@ -179,9 +174,8 @@ test('stacked waterfall clears source roles, paints one independently styled glo
 test('waterfall role, point, connector and source-total resets stay isolated on cancel and survive apply without reinitializing defaults', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Label', 'Value'], ['A', 6], ['B', -2], ['C', 4]])
     await sheet.insertChart(sheet.newChart('waterfall').setSource('A1:B4').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(100, 100).setSize(480, 300).setTitle('Waterfall reset draft').setPalette(['purple', 'red'])
@@ -222,7 +216,7 @@ test('waterfall role, point, connector and source-total resets stay isolated on 
   expect(reset.raw).toEqual(before.raw)
   expect(before.layout.series[0].points[2]).toMatchObject({ baseValue: 0, value: 4, waterfallRole: 'subtotal' })
   expect(reset.layout.series[0].points[2]).toMatchObject({ baseValue: 4, value: 4, waterfallRole: 'positive' })
-  expect(reset.layout.waterfall.connectors).toHaveLength(2)
+  expect(reset.layout.waterfall!.connectors).toHaveLength(2)
   expect(reset.paint).not.toBe(before.paint)
   expect(await reopen(page)).toEqual({ options: reset.options, raw: reset.raw, layout: reset.layout, paint: reset.paint })
   await history(page, 'undo')

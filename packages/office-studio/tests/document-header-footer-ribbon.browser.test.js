@@ -127,7 +127,7 @@ for (const variant of ['classic', 'grid']) test(`${variant} header/footer contro
   }))
   assert.deepEqual(rows.map(row => row.height), [24, 24])
   for (const row of rows) assert.ok(Math.abs((row.labelTop + row.labelBottom) / 2 - (row.inputTop + row.inputBottom) / 2) <= 1)
-  if (variant === 'grid') assert.equal(rows[1].top - rows[0].top, 28)
+  if (variant === 'grid') assert.ok(Math.abs(rows[1].top - rows[0].top - 28) < 0.001, 'grid rows retain the 28px pitch after browser subpixel rounding')
   for (const button of await controls.locator('button').all()) {
     await expect(button).toHaveCSS('border-width', '0px')
     await button.hover()

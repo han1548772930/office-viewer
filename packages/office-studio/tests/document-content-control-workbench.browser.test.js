@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
@@ -8,271 +9,21 @@ import { chooseAntSelect } from './ant-select-browser-helpers.js'
 // Deferred DOC-11 browser drafts mount the real Workbench, facade and antdv-next overlays.
 // Synthetic composition proves event guards only; real Windows IME, Office samples and both renderers remain unaccepted.
 const fixturePath = '/__document-content-control-workbench-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs content controls</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { createApp, h, ref, shallowRef, watch } from 'vue'
-import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
-import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
-import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { FDocument } from '/packages/office-studio/src/api/facade'
-import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
-import { createBlankDocument } from '/packages/office-studio/src/domain/model'
-import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
-import { documentContentControlSelectionForId } from '/packages/office-studio/src/features/document/controllers/content-control-interaction'
-const copy = value => cloneDocsFixtureModel(value)
-const initial = createBlankDocument(); initial.id = 'sdt-browser'; initial.name = '内容控件行为草稿'
-initial.page = { width: 620, height: 540, marginTop: 52, marginBottom: 40, marginLeft: 48, marginRight: 48 }
-const paragraph = (id, text) => { const block = createParagraph(text); block.id = id; return block }
-initial.blocks = [paragraph('check-p', '☐'), paragraph('date-p', '03 Sep 2026'), paragraph('list-p', 'Alpha'), paragraph('combo-p', 'Free'), paragraph('text-p', 'Name'), paragraph('outside', 'Outside')]
-initial.blocks[0].runs[0].fontFamily = 'Segoe UI Symbol'
-const list = [{ value: 'A', displayText: 'Alpha' }, { value: 'B', displayText: 'Alpha' }]
-initial.contentControls = [
-  { id: 'check', type: 'checkbox', blockId: 'check-p', startOffset: 0, endOffset: 1, alias: '确认', checked: false, value: 'false', lock: 'unlocked', checkbox: { checked: false, checkedState: { value: '2612', font: 'Segoe UI Symbol' }, uncheckedState: { value: '2610', font: 'Segoe UI Symbol' } } },
-  { id: 'date', type: 'date', blockId: 'date-p', startOffset: 0, endOffset: 11, alias: '截止日期', value: '2026-09-03', dateValue: '2026-09-03', dateFormat: 'dd MMM yyyy', lock: 'unlocked' },
-  { id: 'list', type: 'dropDownList', blockId: 'list-p', startOffset: 0, endOffset: 5, alias: '候选项', value: 'A', items: list, lock: 'unlocked' },
-  { id: 'combo', type: 'comboBox', blockId: 'combo-p', startOffset: 0, endOffset: 4, alias: '可输入候选', value: 'Free', items: [{ value: 'A', displayText: 'Alpha' }], lock: 'unlocked' },
-  { id: 'text', type: 'text', blockId: 'text-p', startOffset: 0, endOffset: 4, alias: '姓名', lock: 'unlocked' },
-]
-const storyContent = (id, text) => { const block = paragraph(id, text); return { blocks: [block], runs: copy(block.runs), paragraphs: [{ startOffset: 0, endOffset: text.length, style: {} }] } }
-initial.sectionHeaderFooters = { first: { header: '☐', footer: '', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '', differentFirstPage: false, differentOddEven: false, linkToPrevious: false, storyContent: { header: storyContent('header-p', '☐') } } }
-const noteReference = paragraph('note-reference', '1'); noteReference.runs[0].metadata = { note: { type: 'footnote', noteId: 'note' } }; noteReference.runs[0].verticalAlign = 'superscript'
-initial.blocks.push(noteReference)
-initial.footnotes = { note: { id: 'note', text: 'Alpha', referenceBlockId: noteReference.id, referenceRunId: noteReference.runs[0].id, content: storyContent('note-p', 'Alpha') } }
-initial.contentControls.push({ id: 'header-parent', type: 'group', blockId: 'header-p', startOffset: 0, endOffset: 1, alias: '页眉上层', lock: 'unlocked' },
-  { id: 'header-check', type: 'checkbox', blockId: 'header-p', startOffset: 0, endOffset: 1, alias: '页眉确认', value: 'false', checked: false, parentId: 'header-parent', checkbox: copy(initial.contentControls[0].checkbox), lock: 'unlocked' },
-  { id: 'note-list', type: 'dropDownList', blockId: 'note-p', startOffset: 0, endOffset: 5, alias: '脚注候选', value: 'A', items: [{ value: 'A', displayText: 'Alpha' }, { value: 'B', displayText: 'Beta' }], lock: 'unlocked' })
-let studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), variant = ref('classic'), workbench = ref(), commands = [], notices = []
-let unsubscribe, cancellation, reentry
-const observerInputs = []
-let savedImageFileReader
-const pendingImageReads = []
-function holdImageReads() {
-  const Original = window.FileReader
-  if (savedImageFileReader) throw new Error('Image reads are already held')
-  savedImageFileReader = Original
-  window.FileReader = class {
-    result = null; error = null; onload = null; onerror = null; onabort = null; readyState = 0
-    readAsArrayBuffer(file) {
-      const reader = new Original()
-      reader.onload = () => { this.result = reader.result; pendingImageReads.push(() => this.onload?.(new Event('load'))) }
-      reader.onerror = () => { this.error = reader.error; this.onerror?.(new Event('error')) }
-      reader.readAsArrayBuffer(file)
-    }
-    abort() { this.onabort?.(new Event('abort')) }
-  }
-}
-function releaseImageReads() {
-  if (savedImageFileReader) window.FileReader = savedImageFileReader
-  savedImageFileReader = undefined
-  for (const release of pendingImageReads.splice(0)) release()
-}
-function observe() {
-  unsubscribe?.dispose()
-  const stopModel = watch(() => studio.editor.document.model, () => { model.value = api.value.getModel() }, { flush: 'sync' })
-  const after = studio.events.addEvent('CommandExecuted', event => {
-    if (event.unitId === api.value.id && event.kind === 'document' && event.id.startsWith('doc.command.')) commands.push(event.id)
-  })
-  unsubscribe = { dispose() { stopModel(); after.dispose() } }
-}
-observe()
-function select(id, host) { const control = api.value.getContentControl(id).getInfo(); return api.value.setInputSelection({ anchor: { blockId: control.blockId, offset: control.startOffset }, focus: { blockId: control.blockId, offset: control.endOffset } }, undefined, host) }
-function selectLogical(id, host) {
-  const selection = documentContentControlSelectionForId(api.value.getModel(), id, host)
-  if (!selection) throw new Error('The content control has no current logical selection')
-  api.value.setInputSelection(selection, undefined, host)
-  return copy(selection)
-}
-function selectRange(id, start, end = start, host) { const control = api.value.getContentControl(id).getInfo(); return api.value.setInputSelection({ anchor: { blockId: control.blockId, offset: start }, focus: { blockId: control.blockId, offset: end } }, undefined, host) }
-function outside() { return api.value.setInputSelection({ anchor: { blockId: 'outside', offset: 0 }, focus: { blockId: 'outside', offset: 0 } }) }
-function prepareGlossary() {
-  const source = paragraph('glossary-source', 'Standard terms 😀')
-  source.runs[0].bold = true
-  studio.commitDocument(api.value.id, 'Seed the Word glossary fixture', draft => {
-    draft.metadata.documentGlossaryEntries = [
-      { id: 'terms', name: 'Acme terms', gallery: 'docParts', category: 'General', blocks: [source] },
-      { id: 'other', name: 'Other library', gallery: 'autoTxt', category: 'General', blocks: [paragraph('glossary-other', 'Other')] },
-    ]
-  })
-  api.value.getContentControl('text').update({ type: 'docPartObj', docPart: { gallery: 'Quick Parts', category: 'General', unique: true } })
-}
-function prepareTableBinding() {
-  const value = api.value.getContentControl('text').getText()
-  const table = api.value.insertTableFromData([[value]], { tableId: 'binding-table', position: 'documentEnd' })
-  if (!table) throw new Error('The binding fixture table was not inserted')
-  const block = api.value.getModel().blocks.find(block => block.id === table.getId()).metadata.table.rows[0].cells[0].blocks[0]
-  const dataBinding = { storeItemID: '{TABLE-BINDING}', xpath: '/value', cachedResult: value, dirty: false }
-  api.value.getContentControl('text').update({ dataBinding })
-  api.value.addContentControl({ id: 'table-source', type: 'richText', blockId: block.id, startOffset: 0, endOffset: value.length,
-    value, temporary: true, dataBinding })
-  return table.getId()
-}
-function prepareRepeatingRows() {
-  const table = api.value.insertTableFromData([['Header', 'H'], ['A', 'A2'], ['B', 'B2'], ['Tail', 'T']],
-    { tableId: 'repeating-row-table', position: 'documentEnd' })
-  if (!table) throw new Error('The repeating row fixture table was not inserted')
-  table.selectRows(1, 2)
-  return table.getId()
-}
-function prepareRepeatingTableScope(scope) {
-  const table = api.value.insertTableFromData([['A', 'B'], ['C', 'D']], { tableId: 'repeating-table-scope', position: 'documentEnd' })
-  if (!table) throw new Error('The repeating structure fixture table was not inserted')
-  if (scope === 'cell') table.selectCell(0, 1)
-  else table.selectTable()
-  return table.getId()
-}
-function prepareRepeatingBlocks() {
-  const first = api.value.appendParagraph('Block A').getInfo().blockId
-  const table = api.value.insertTableFromData([['Nested', 'Table']], { tableId: 'repeating-block-table', position: 'documentEnd' })
-  if (!table) throw new Error('The repeating block fixture table was not inserted')
-  const last = api.value.appendParagraph('Block B').getInfo().blockId
-  api.value.setInputSelection({ anchor: { blockId: first, offset: 0 }, focus: { blockId: last, offset: 7 } })
-  const blocks = api.value.getModel().blocks, start = blocks.findIndex(block => block.id === first), end = blocks.findIndex(block => block.id === last)
-  return blocks.slice(start, end + 1).map(block => block.id)
-}
-function prepareParentTable() {
-  const table = api.value.insertTableFromData([['L😀R']], { tableId: 'parent-selection-table', position: 'documentEnd' })
-  if (!table) throw new Error('The parent selection fixture table was not inserted')
-  const block = api.value.getModel().blocks.find(block => block.id === table.getId()).metadata.table.rows[0].cells[0].blocks[0]
-  api.value.addContentControl({ id: 'table-parent', type: 'group', blockId: block.id, startOffset: 0, endOffset: 4, alias: '表格上层' })
-  api.value.addContentControl({ id: 'table-child', type: 'text', blockId: block.id, startOffset: 1, endOffset: 3, value: '😀', alias: '表格子控件', parentId: 'table-parent' })
-  const target = { blockId: table.getId(), row: 0, col: 0, cellBlockId: block.id }
-  api.value.setInputSelection({ anchor: { ...target, offset: 1 }, focus: { ...target, offset: 3 } })
-  return target
-}
-function preparePicture(inTable = false) {
-  let target
-  if (inTable) {
-    const table = api.value.insertTableFromData([['P']], { tableId: 'picture-selection-table', position: 'documentEnd' })
-    if (!table) throw new Error('The picture fixture table was not inserted')
-    const block = api.value.getModel().blocks.find(block => block.id === table.getId()).metadata.table.rows[0].cells[0].blocks[0]
-    target = { blockId: table.getId(), row: 0, col: 0, cellBlockId: block.id }
-  } else target = { blockId: api.value.appendParagraph('P').getInfo().blockId }
-  api.value.addContentControl({ id: 'picture-control', type: 'picture', blockId: target.cellBlockId ?? target.blockId,
-    startOffset: 0, endOffset: 1, value: 'P', placeholder: 'Choose picture', alias: '图片控件' })
-  api.value.setInputSelection({ anchor: { ...target, offset: 0 }, focus: { ...target, offset: 1 } })
-  return target
-}
-function prepareXmlAlias() {
-  const blockId = api.value.appendParagraph('A / A').getInfo().blockId, storeItemID = '{XML-ALIAS}'
-  api.value.addContentControl({ id: 'xml-peer', type: 'richText', blockId, startOffset: 0, endOffset: 1, value: 'A',
-    alias: '同段落关联', placeholder: 'Peer😀', dataBinding: { storeItemID, xpath: '/root/value/text()', cachedResult: 'A', dirty: false } })
-  api.value.addContentControl({ id: 'xml-source', type: 'comboBox', blockId, startOffset: 4, endOffset: 5, value: 'A',
-    alias: '同段落来源', placeholder: 'Source😀', temporary: true, items: [{ value: 'A', displayText: 'A' }],
-    dataBinding: { storeItemID, xpath: '/root/value', cachedResult: 'A', dirty: false } })
-  api.value.setCustomXmlParts([{ partName: 'customXml/alias.xml', storeItemID, xml: '<root><value>A</value></root>' }])
-  return blockId
-}
-function armObserver(mode, commandId = 'doc.command.select-content-control-item', controlId = 'combo') {
-  reentry?.dispose()
-  reentry = studio.events.addEvent('CommandExecuted', event => {
-    if (event.unitId !== api.value.id || event.id !== commandId || event.params?.controlId !== controlId) return
-    reentry.dispose(); reentry = undefined
-    const before = copy(api.value.getInputState()), revisionBefore = api.value.getModelRevision()
-    if (mode === 'selection') outside()
-    else if (mode === 'revision') api.value.getContentControl('text').update({ alias: 'observer title' })
-    else throw new Error('Unknown observer scenario')
-    observerInputs.push({ before, after: copy(api.value.getInputState()), revisionBefore, revisionAfter: api.value.getModelRevision() })
-  })
-}
-function armParentSelectionObserver() {
-  reentry?.dispose()
-  reentry = studio.events.addEvent('DocumentInputStateChanged', event => {
-    const location = event.state?.location
-    if (event.unitId !== api.value.id || !event.state?.valid || location?.kind !== 'body'
-      || location.selection.focus.blockId !== 'parent-selection-table'
-      || location.selection.anchor.offset !== 0 || location.selection.focus.offset !== 4) return
-    reentry.dispose(); reentry = undefined
-    const before = copy(api.value.getInputState()), revisionBefore = api.value.getModelRevision()
-    outside()
-    observerInputs.push({ before, after: copy(api.value.getInputState()), revisionBefore, revisionAfter: api.value.getModelRevision() })
-  })
-}
-window.contentControlFixture = {
-  diagnose: () => {
-    const state = workbench.value?.$.setupState
-    return copy({ selection: state?.selection, host: state?.editingHost, activeControl: state?.activeContentControlId, input: api.value.getInputState(), notices, commands })
-  },
-  inputReady: () => {
-    const canvas = workbench.value?.$refs.canvasRef?.$props, state = api.value.getInputState()
-    return !!canvas && state?.valid && state.location.kind === 'body' && canvas.model === api.value.getModel()
-      && JSON.stringify(canvas.selection) === JSON.stringify(state.location.selection) && JSON.stringify(canvas.host) === JSON.stringify(state.location.host)
-  },
-  snapshot: () => copy(model.value), history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }), commands: () => [...commands], notices: () => [...notices],
-  observeOverlay: () => {
-    const element = document.querySelector('.content-control-overlay'), owner = element.__vueParentComponent, events = []
-    for (const [name, prop] of [['selection', 'onSelection'], ['command', 'onCommand'], ['focus', 'onFocus']]) {
-      const handler = owner.vnode.props[prop]
-      owner.vnode.props[prop] = request => { events.push({ name, controlId: request?.controlId, selection: copy(request?.selection), input: copy(request?.inputSession), command: copy(request?.command) }); return handler?.(request) }
-    }
-    window.controlOverlayEvents = events
-  },
-  overlay: () => {
-    const owner = document.querySelector('.content-control-overlay').__vueParentComponent
-    return copy({ events: window.controlOverlayEvents, host: owner.props.host, activeControlId: owner.props.activeControlId,
-      popupMode: owner.props.popupMode, selection: owner.props.selection, sourceCurrent: owner.props.source === api.value.getModel() })
-  },
-  input: () => { const state = api.value.getInputState(); return state ? copy(state) : null }, observerInputs: () => copy(observerInputs), armObserver, armParentSelectionObserver,
-  listenerErrors: () => studio.getEventListenerErrors().map(failure => String(failure.error)),
-  select: id => select(id), selectLogical, logicalSelection: id => copy(documentContentControlSelectionForId(api.value.getModel(), id)),
-  selectValueLabel: label => {
-    const control = api.value.getModel().contentControls.find(control => control.alias === label)
-    if (!control) throw new Error('The value control was not found: ' + label)
-    return selectLogical(control.id, workbench.value?.$refs.canvasRef?.$props.host)
-  },
-  seedRepeatedHeaderValue: () => {
-    studio.commitDocument(api.value.id, 'Seed a repeated header value field', draft => {
-      const header = draft.sectionHeaderFooters.first
-      header.header = 'A outside'; header.storyContent.header = storyContent('header-p', header.header)
-      const control = draft.contentControls.find(control => control.id === 'header-check')
-      Object.assign(control, { type: 'dropDownList', alias: '页眉候选', value: 'A', items: [{ value: 'A' }, { value: 'B' }] })
-      delete control.checked; delete control.checkbox
-      const next = paragraph('next-page', 'Second physical body page'); next.style = { ...next.style, pageBreakBefore: true }; draft.blocks.push(next)
-    })
-    return selectRange('header-check', 3, 3, { kind: 'story', sectionId: 'first', story: 'header' })
-  },
-  scrollToPage: index => workbench.value?.$refs.canvasRef?.scrollToPage(index),
-  bodyPoint: (id, page) => {
-    const canvas = workbench.value?.$refs.canvasRef, layout = canvas?.getLayout(), scroll = document.querySelector('.document-scroll')
-    const lines = page === undefined ? layout?.lines : layout?.auxiliaryContent?.flatMap(content => content.lines)
-    const line = lines?.find(line => line.target.blockId === id && line.glyphs.length && (page === undefined || line.page === page)), glyph = line?.glyphs[0]
-    if (!line || !glyph || !scroll) return null
-    const zoom = canvas.$props.zoom / 100, rect = scroll.getBoundingClientRect()
-    return { x: rect.x + Math.max(0, (scroll.clientWidth - layout.width * zoom) / 2) - scroll.scrollLeft + (glyph.x + glyph.width / 2) * zoom,
-      y: rect.y - scroll.scrollTop + (line.y + line.height / 2) * zoom }
-  },
-  selectRange, outside, prepareGlossary, prepareTableBinding, prepareParentTable, preparePicture, prepareXmlAlias, prepareRepeatingRows, prepareRepeatingTableScope, prepareRepeatingBlocks,
-  holdImageReads, releaseImageReads, imageReadCount: () => pendingImageReads.length,
-  selectTable: () => api.value.getTable('binding-table').selectCell(0, 0),
-  openHost: area => area === 'header' ? select('header-check', { kind: 'story', sectionId: 'first', story: 'header' }) : select('note-list', { kind: 'note', noteKind: 'footnote', noteId: 'note' }),
-  update: (id, patch) => api.value.getContentControl(id).update(patch), setChecked: checked => api.value.getContentControl('check').setChecked(checked),
-  setRules: rules => api.value.setPermissionRules(rules), undo: () => api.value.undo(), redo: () => api.value.redo(), appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
-  setLocale: locale => studio.regionalSettings.setLocale(locale),
-  cancel: id => { cancellation?.dispose(); cancellation = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === id) event.cancel = true }) },
-  saveReopen: () => { const saved = copy(api.value.saveModel()); unsubscribe?.dispose(); cancellation?.dispose(); reentry?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return saved },
-  replaceSource: () => { const source = copy(initial); source.id = 'replacement-sdt'; unsubscribe?.dispose(); cancellation?.dispose(); reentry?.dispose(); studio.dispose(); studio = new OfficeStudio({ document: source, currentUserId: 'editor' }); studio.toggleDarkMode(dark.value); studio.activateDocument(source.id); api.value = new FDocument(studio, source.id); model.value = api.value.getModel(); observe() },
-}
-const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(DocumentWorkbench, {
-  ref: workbench, modelValue: model.value, documentApi: api.value, permissionUserId: 'editor', canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-  'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message),
-}) }) })
-app.use(createDocsFixtureI18n()).mount('#app'); window.addEventListener('pagehide', () => { if (savedImageFileReader) window.FileReader = savedImageFileReader; unsubscribe?.dispose(); cancellation?.dispose(); reentry?.dispose(); app.unmount(); studio.dispose() }, { once: true })
-</script></body></html>`
+
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  const fixture = await readFile(new URL('./fixtures/document-content-control-workbench.html', import.meta.url), 'utf8')
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-content-control-workbench.html'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-content-control-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
-  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath; browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => !!window.contentControlFixture, undefined, { timeout: 90_000 }); await expect(inputBridge()).toBeAttached({ timeout: 90_000 }) }, 120_000)
+beforeEach(async () => { errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 }); page.on('pageerror', error => errors.push(error.message)); await Promise.race([page.goto(baseURL, { waitUntil: 'domcontentloaded', timeout: 90_000 }), page.waitForEvent('pageerror', { timeout: 90_000 }).then(error => { throw error })]); await page.waitForFunction(() => !!window.contentControlFixture, undefined, { timeout: 90_000 }); await expect(inputBridge()).toBeAttached({ timeout: 90_000 }) }, 120_000)
 
 afterEach(async () => { const listenerErrors = await page?.evaluate(() => window.contentControlFixture?.listenerErrors() ?? []); await page?.close(); assert.deepEqual(errors, []); assert.deepEqual(listenerErrors ?? [], []) })
 
@@ -400,6 +151,11 @@ test('the signature library saves, reuses and removes artwork without putting ga
   await expect(inputBridge()).toBeFocused()
 })
 
+async function expectNoSignatureError(dialog) {
+  try { await expect(dialog.getByRole('alert')).toHaveCount(0) }
+  catch (error) { throw new Error(error.message + '\nSignature error: ' + JSON.stringify(await dialog.getByRole('alert').allTextContents())) }
+}
+
 test('uploaded signature white removal uses computed PNG alpha and unchecking restores the original source', async () => {
   const original = await page.evaluate(() => {
     const canvas = document.createElement('canvas'); canvas.width = 4; canvas.height = 1
@@ -418,8 +174,11 @@ test('uploaded signature white removal uses computed PNG alpha and unchecking re
   }
   await upload()
   await dialog.getByRole('checkbox', { name: '移除白色背景', exact: true }).check()
-  await expect(dialog.getByRole('button', { name: '应用签名', exact: true })).toBeEnabled()
-  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  try { await expect(dialog.getByRole('button', { name: '应用签名', exact: true })).toBeEnabled() }
+  catch (error) {
+    throw new Error(error.message + '\nSignature state: ' + await dialog.innerText())
+  }
+  await expectNoSignatureError(dialog)
   await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
   const signed = await snapshot(), field = control(signed, 'picture-control')
   const src = signed.blocks.find(block => block.id === field.metadata.pictureBlockId).metadata.image.src
@@ -434,7 +193,7 @@ test('uploaded signature white removal uses computed PNG alpha and unchecking re
   assert.deepEqual(alpha, [255, 128, 0, 128])
   dialog = await openSignatureField(); await upload()
   const checkbox = dialog.getByRole('checkbox', { name: '移除白色背景', exact: true })
-  await checkbox.check(); await expect(checkbox).toBeEnabled(); await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await checkbox.check(); await expect(checkbox).toBeEnabled(); await expectNoSignatureError(dialog)
   await checkbox.uncheck(); await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
   const restored = await snapshot(), restoredField = control(restored, 'picture-control')
   assert.equal(restored.blocks.find(block => block.id === restoredField.metadata.pictureBlockId).metadata.image.src, original)
@@ -1531,7 +1290,8 @@ test('hovered header value is anchored on the second physical replica and commit
   const before = await snapshot(), historyBefore = await history(), commands = (await page.evaluate(() => window.contentControlFixture.commands())).length
   const button = valueButton('页眉候选')
   await page.mouse.move(point.x, point.y)
-  await expect(button).toHaveAttribute('data-content-control-origin', 'hover')
+  try { await expect(button).toHaveAttribute('data-content-control-origin', 'hover') }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(point => ({ state: window.contentControlFixture.diagnose(), overlay: window.contentControlFixture.overlay(), point, currentPoint: window.contentControlFixture.bodyPoint('header-p', 1), hit: document.elementFromPoint(point.x, point.y)?.outerHTML }), point))) }
   await expect(button).toHaveAttribute('data-content-control-page', '1')
   await button.click()
   const editor = page.locator('.content-control-editor'); await expect(editor).toBeVisible()
@@ -1551,18 +1311,29 @@ test('screen ink follows hover, selection priority and hidden appearance without
   await page.addInitScript(() => {
     // Observe the actual Canvas2D driver, not a WebGPU request silently using fallback.
     Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined })
-    const proto = CanvasRenderingContext2D.prototype, setTransform = proto.setTransform, fillRect = proto.fillRect
-    window.sdtInk = []
-    proto.setTransform = function (...args) {
-      if (this.canvas.dataset.renderBackend === 'canvas2d') window.sdtInk = []
-      return setTransform.apply(this, args)
-    }
+    const proto = CanvasRenderingContext2D.prototype, fillRect = proto.fillRect, drawImage = proto.drawImage
+    const surfaces = new WeakMap()
+    const records = canvas => { let value = surfaces.get(canvas); if (!value) { value = []; surfaces.set(canvas, value) }; return value }
+    Object.defineProperty(window, 'sdtInk', { get: () => [...document.querySelectorAll('canvas[data-render-backend="canvas2d"]')].flatMap(canvas => records(canvas)) })
     proto.fillRect = function (...args) {
-      if (this.canvas.dataset.renderBackend === 'canvas2d' && typeof this.fillStyle === 'string') {
+      const ink = records(this.canvas), [x, y, width, height] = args, transform = this.getTransform()
+      if (x === 0 && y === 0 && Math.round(width * transform.a) === this.canvas.width && Math.round(height * transform.d) === this.canvas.height) ink.length = 0
+      if (typeof this.fillStyle === 'string') {
         const color = this.fillStyle.replaceAll(' ', '').match(/^rgba\((19,99,53|176,64,32),([0-9.]+)\)$/)
-        if (color && Number(color[2]) > 0.3) window.sdtInk.push((color[1] === '19,99,53' ? 'text:' : 'date:') + (Number(color[2]) > 0.7 ? 'selected' : 'hovered'))
+        if (color && Number(color[2]) > 0.3) ink.push((color[1] === '19,99,53' ? 'text:' : 'date:') + (Number(color[2]) > 0.7 ? 'selected' : 'hovered'))
       }
       return fillRect.apply(this, args)
+    }
+    proto.drawImage = function (...args) {
+      // Retained caret frames render the actual ink into a backing Canvas,
+      // then present it with drawImage; follow that real draw rather than
+      // assuming every border is repainted directly on the visible surface.
+      const [source, x, y, width, height] = args
+      if (source instanceof HTMLCanvasElement && args.length === 5 && x === 0 && y === 0
+        && width === this.canvas.width && height === this.canvas.height) {
+        const ink = records(this.canvas); ink.length = 0; ink.push(...records(source))
+      }
+      return drawImage.apply(this, args)
     }
   })
   await page.reload()
@@ -1576,12 +1347,14 @@ test('screen ink follows hover, selection priority and hidden appearance without
     fixture.update('date', { color: '#b04020', appearance: 'boundingBox' })
     fixture.outside()
   })
+  await page.waitForFunction(() => window.contentControlFixture.inputReady())
   const ink = () => page.evaluate(() => [...new Set(window.sdtInk)])
   const at = id => page.evaluate(id => window.contentControlFixture.bodyPoint(id), id)
   const baseline = await history()
   const date = await at('date-p')
   await page.mouse.move(date.x, date.y)
-  await expect.poll(ink).toEqual(['date:hovered'])
+  try { await expect.poll(ink).toEqual(['date:hovered']) }
+  catch (error) { throw new Error(error.message + '\n' + JSON.stringify(await page.evaluate(point => ({ state: window.contentControlFixture.diagnose(), overlay: window.contentControlFixture.overlay(), point, hit: document.elementFromPoint(point.x, point.y)?.outerHTML, ink: window.sdtInk }), date))) }
   await page.evaluate(() => window.contentControlFixture.selectRange('text', 1))
   await expect.poll(ink).toEqual(['text:selected'])
   await page.evaluate(() => window.contentControlFixture.outside())

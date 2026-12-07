@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { chooseChartValue, selectChartSettingsTab } from './helpers/chart-statistical-settings'
 import { openRenderedChartSettings } from './helpers/chart-statistical-settings'
@@ -14,9 +15,8 @@ async function setup(page: Page, title: string, options: { chart?: boolean; twoS
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async ({ title, options, count }) => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, { title, options, count }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     const neededRows = count + 4, availableRows = sheet.getMaxRows()
     if (availableRows < neededRows) sheet.insertRowsAfter(availableRows - 1, neededRows - availableRows)
     const samples = Array.from({ length: count }, (_value, index) => [
@@ -45,9 +45,8 @@ async function setup(page: Page, title: string, options: { chart?: boolean; twoS
 /** Hold after the real service has returned to exercise the UI's own stale
  * completion guard, independently of the real provider's cancellation. */
 async function trackReads(page: Page) {
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     const state = { calls: [] as Array<any>, next: undefined as { kind: ReadKind; mode: ReadMode } | undefined, synchronousDataReads: 0 }
     ;(globalThis as any).__chartSettingsReadDraft = state
     const prototype = Object.getPrototypeOf(sheet)
@@ -121,13 +120,13 @@ async function choose(page: Page, panel: Locator, label: string, value: string) 
 async function applyAndClose(panel: Locator) {
   await panel.getByRole('button', { name: '应用', exact: true }).click()
   const close = panel.getByRole('button', { name: '关闭', exact: true }).last()
-  await expect(close).toBeEnabled(); await expect(panel).toBeVisible()
+  // Full 40,000-row publication takes about 18 seconds on the validation host.
+  await expect(close).toBeEnabled({ timeout: 45_000 }); await expect(panel).toBeVisible()
   await close.click(); await expect(panel).toBeHidden()
 }
 async function snapshot(page: Page, reopen = false) {
-  return page.evaluate(async createCopy => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), current = officeAPI.getActiveWorkbook()!
+  return evaluateWorkbench(page, async ({ officeAPI }, createCopy) => {
+    const current = officeAPI.getActiveWorkbook()!
     const workbook = createCopy ? officeAPI.createWorkbook({ ...current.save(), id: crypto.randomUUID() }, { makeCurrent: false }) : current
     try {
       const chart = workbook.getActiveSheet()!.getCharts()[0]!, info = chart.getInfo()
@@ -142,9 +141,8 @@ async function snapshot(page: Page, reopen = false) {
   }, reopen)
 }
 async function history(page: Page, action: 'undo' | 'redo') {
-  await page.evaluate(async operation => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await evaluateWorkbench(page, ({ officeAPI }, operation) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     if (operation === 'undo') workbook.undo(); else workbook.redo()
   }, action)
 }
@@ -209,11 +207,11 @@ test('closing cancels a pending full-source read and reopening starts a fresh re
   await expect(selected(page, points, '选择数据项目')).toHaveText('40000 · Source A 40000 · 100')
   await releaseRead(page, 0); await expect.poll(async () => (await reads(page)).calls[0]?.phase).toBe('returned')
   await expect(selected(page, points, '选择数据项目')).toHaveText('40000 · Source A 40000 · 100')
-  const completed = await reads(page), current = completed.calls.filter(call => !call.aborted)
+  const completed = await reads(page), current = completed.calls.filter((call: { aborted?: boolean }) => !call.aborted)
   expect(current).toHaveLength(1)
   expect(current[0]).toMatchObject({ kind: 'source', phase: 'returned', type: 'boxplot', sourceCount: SAMPLE_COUNT, firstCategory: 'Source A 1' })
   expect(completed.calls[0]).toMatchObject({ aborted: true, phase: 'returned', sourceCount: SAMPLE_COUNT })
-  for (const call of completed.calls.slice(1).filter(call => call.aborted)) expect(call).toMatchObject({ kind: 'source', phase: 'failed', code: 'COMPUTE_CANCELLED', type: 'boxplot' })
+  for (const call of completed.calls.slice(1).filter((call: { aborted?: boolean }) => call.aborted)) expect(call).toMatchObject({ kind: 'source', phase: 'failed', code: 'COMPUTE_CANCELLED', type: 'boxplot' })
   expect(completed.synchronousDataReads).toBe(0)
   await panel.getByRole('button', { name: '关闭', exact: true }).last().click(); await expect(panel).toBeHidden()
 })
@@ -248,9 +246,7 @@ test('the insert modal reads a full source and stores the last raw-sample style 
   const points = await seriesPoints(page, panel)
   await number(points, '原始样本序号', '40000'); await number(points, '项目标记大小', '17')
   await expect(selected(page, points, '选择数据项目')).toHaveText('40000 · Source A 40000 · 100')
-  await expect.poll(async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await expect.poll(async () => evaluateWorkbench(page, ({ officeAPI }) => {
     return officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts().length
   })).toBe(0)
   await panel.getByRole('button', { name: '插入', exact: true }).click(); await expect(panel).toBeHidden()
@@ -258,9 +254,7 @@ test('the insert modal reads a full source and stores the last raw-sample style 
   expect(applied.raw.count).toBe(SAMPLE_COUNT); expect(applied.options.series![1]!.dataPoints![39999]!.size).toBe(17)
   const copy = await snapshot(page, true); expect(copy.raw).toEqual(applied.raw); expect(copy.options).toEqual(applied.options)
   await history(page, 'undo')
-  await expect.poll(async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await expect.poll(async () => evaluateWorkbench(page, ({ officeAPI }) => {
     return officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts().length
   })).toBe(0)
 })
@@ -310,9 +304,8 @@ test('Pareto panels share one Rust materialization and reject held zero/Top N st
 
 test('the actual PivotChart panel loads a large pivot output and persists a far-sample draft with its pivot association', async ({ page }) => {
   await setup(page, 'Unused pivot fixture title', { chart: false })
-  const linkedPivot = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, sheet = workbook.getActiveSheet()!
+  const linkedPivot = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, sheet = workbook.getActiveSheet()!
     const pivot = await workbook.addPivotTable({ unitId: workbook.getId(), subUnitId: sheet.getSheetId(), sheetName: sheet.getSheetName(),
       range: { startRow: 0, startColumn: 0, endRow: 40_000, endColumn: 1 } }, 'existing',
     { unitId: workbook.getId(), subUnitId: sheet.getSheetId(), row: 0, col: 3 })
@@ -345,9 +338,8 @@ test('the actual PivotChart panel loads a large pivot output and persists a far-
   expect(Object.values(applied.options.series ?? {}).some(style => style.dataPoints?.[39999]?.size === 17)).toBe(true)
   const copy = await snapshot(page, true); expect(copy.pivotTableId).toBe(linkedPivot.id); expect(copy.options).toEqual(applied.options)
   await history(page, 'undo')
-  await expect.poll(async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  await expect.poll(async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     return { charts: workbook.getActiveSheet()!.getCharts().length, pivots: workbook.getPivotTables().length }
   })).toEqual({ charts: 0, pivots: 1 })
 })

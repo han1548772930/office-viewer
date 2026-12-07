@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 
 // Draft: real parser and writer Workers, Review menu, content history and reimport.
@@ -5,9 +6,7 @@ for (const originalSource of ['facade', 'workbench'] as const) {
 test(`compare two files from ${originalSource}, undo and reopen native Word changes`, async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const files = await page.evaluate(async origin => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const files = await evaluateWorkbench(page, async ({ officeAPI }, origin) => {
     const active = officeAPI.getActiveDocument()!
     const source = active.getModel()
     const block = source.blocks.find(item => item.type === 'paragraph')!
@@ -23,9 +22,7 @@ test(`compare two files from ${originalSource}, undo and reopen native Word chan
   if (originalSource === 'workbench') {
     await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: 'original.docx',
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(files.original) })
-    await expect.poll(() => page.evaluate(async () => {
-      const runtime = '/src/runtime.ts'
-      const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+    await expect.poll(() => evaluateWorkbench(page, async ({ officeAPI }) => {
       return officeAPI.getActiveDocument()?.getText().trim()
     })).toBe('Characters stay.')
   }
@@ -41,9 +38,7 @@ test(`compare two files from ${originalSource}, undo and reopen native Word chan
   await expect(reviews.getByText('Characters', { exact: true })).toBeVisible()
   await expect(reviews.getByText('Character', { exact: true })).toBeVisible()
 
-  const history = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const history = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const original = officeAPI.getActiveDocument()!
     const afterCompare = original.getText().trim()
     const undone = original.undo(), afterUndo = original.getText().trim(), noPending = original.getReviewState().items.length
@@ -67,9 +62,7 @@ test(`compare two files from ${originalSource}, undo and reopen native Word chan
 test('combine two DOCX branches and reopen both authors without replacing the working document', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const model = officeAPI.getActiveDocument()!.getModel(), block = model.blocks.find(item => item.type === 'paragraph')!
     const file = async (name: string, text: string, addition: string, author: string) => {
       const startOffset = text.indexOf(addition)
@@ -98,9 +91,7 @@ test('combine two DOCX branches and reopen both authors without replacing the wo
 test('URL comparison downloads DOCX and uses the same working document and review list', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const fixture = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const fixture = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const model = officeAPI.getActiveDocument()!.getModel(), block = model.blocks.find(item => item.type === 'paragraph')!
     const file = (name: string, text: string) => officeAPI.exportDocBySnapshotAsync({ ...model, id: undefined, name,
       blocks: [{ ...block, id: 'url-p', metadata: {}, runs: [{ ...block.runs[0]!, id: 'url-r', text }] }], metadata: {}, comments: undefined })
@@ -119,9 +110,7 @@ test('URL comparison downloads DOCX and uses the same working document and revie
   await dialog.getByRole('button', { name: '比较', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('list', { name: '修订列表' }).getByText('Gamma', { exact: true })).toBeVisible()
-  const active = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const active = await evaluateWorkbench(page, async ({ officeAPI }) => {
     return officeAPI.getActiveDocument()?.id
   })
   expect(active).toBe(fixture.unitId)
@@ -131,9 +120,7 @@ test('URL comparison downloads DOCX and uses the same working document and revie
 test('compare, reopen and reject a manual break and tab in the same DOCX paragraph', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const model = officeAPI.getActiveDocument()!.getModel(), block = model.blocks.find(item => item.type === 'paragraph')!
     const file = (name: string, text: string) => officeAPI.exportDocBySnapshotAsync({ ...model, id: undefined, name,
       blocks: [{ ...block, id: 'break-p', metadata: {}, runs: [{ ...block.runs[0]!, id: 'break-r', text }] }], metadata: {}, comments: undefined })
@@ -157,9 +144,7 @@ test('compare, reopen and reject a manual break and tab in the same DOCX paragra
 test('host storage compares a matching cell and restores its original text after a native DOCX reimport', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const model = officeAPI.getActiveDocument()!.getModel(), paragraph = model.blocks.find(item => item.type === 'paragraph')!
     const block = (id: string, text: string) => ({ ...paragraph, id, metadata: {}, runs: [{ ...paragraph.runs[0]!, id: `${id}-run`, text }] })
     const file = (name: string, text: string) => officeAPI.exportDocBySnapshotAsync({ ...model, id: undefined, name, comments: undefined,
@@ -201,9 +186,7 @@ test('host storage compares a matching cell and restores its original text after
 test('locate and resolve whole paragraph changes after saving and reopening a comparison DOCX', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const revisedBytes = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const revisedBytes = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const model = officeAPI.getActiveDocument()!.getModel(), paragraph = model.blocks.find(item => item.type === 'paragraph')!
     const file = (name: string, lines: string[]) => officeAPI.exportDocBySnapshotAsync({ ...model, id: undefined, name, comments: undefined,
       blocks: lines.map((text, i) => ({ ...paragraph, id: `whole-${i}`, metadata: {},
@@ -224,9 +207,7 @@ test('locate and resolve whole paragraph changes after saving and reopening a co
   await expect(list.getByText('删除段落', { exact: true })).toBeVisible()
   await expect(list.getByText('插入段落', { exact: true })).toBeVisible()
   await list.getByRole('listitem').filter({ hasText: 'Retired 🙂' }).getByRole('button', { name: '定位' }).click()
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
     const original = officeAPI.getActiveDocument()!
     const lines = (doc: typeof original) => doc.getModel().blocks.map(block => block.runs.map(run => run.text).join(''))
     const undoCompare = original.undo(), undone = lines(original), redoCompare = original.redo()

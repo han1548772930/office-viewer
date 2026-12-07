@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 import { applyStatisticalSettings, chooseChartValue, openRenderedChartSettings } from './helpers/chart-statistical-settings'
 
@@ -9,9 +10,8 @@ test('an explicit gradient editor keeps vector, alpha and stop order in one undo
   await page.goto('/')
   const grid = page.getByRole('grid', { name: '工作表画布' })
   await expect(grid).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Category', 'Units'], ['A', 10], ['B', 20], ['C', 30]])
     await sheet.insertChart(sheet.newChart('column').setSource('A1:B4').setValueFields([1]).setAbsolutePosition(100, 100).setSize(520, 330)
       .setTitle('Explicit gradient draft').setAutoGradientFill(false).setAllSeriesStyle({ color: { type: 'linear-gradient', start: { x: 0, y: 0 }, end: { x: 1, y: 1 },
@@ -19,9 +19,8 @@ test('an explicit gradient editor keeps vector, alpha and stop order in one undo
   })
   const hitbox = page.getByRole('button', { name: 'Explicit gradient draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), color: chart.getOptions().allSeriesStyle?.color,
       revision: chart.getInfo().revision, paint: JSON.stringify(chart.getRenderCommands()), data: chart.getData() }
   })
@@ -50,24 +49,19 @@ test('an explicit gradient editor keeps vector, alpha and stop order in one undo
   ] })
   expect(applied.paint).not.toBe(before.paint)
   expect(applied.data).toEqual(before.data)
-  const reopened = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  const reopened = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const chart = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     return { color: chart.getOptions().allSeriesStyle?.color, described: chart.getDescription().series[1]?.color, paint: JSON.stringify(chart.getRenderCommands()) }
   })
   expect(reopened.color).toEqual(applied.color)
   expect(reopened.described).toEqual(applied.color)
   expect(reopened.paint).toBe(applied.paint)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).color).toEqual(before.color)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await snapshot()).color).toEqual(applied.color)
@@ -78,17 +72,15 @@ test('an explicit gradient editor keeps vector, alpha and stop order in one undo
 test('a type switch retains a solid-only point gradient until the author resets it and cancel publishes no content', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Category', 'Units'], ['A', 10], ['B', 20], ['C', 30]])
     await sheet.insertChart(sheet.newChart('column').setSource('A1:B4').setValueFields([1]).setTitle('Inactive gradient draft')
       .setAbsolutePosition(120, 100).setSize(480, 300).setSeries(1, { color: 'red', dataPoints: { 0: { color: { type: 'linear-gradient',
         start: { x: 0, y: 0 }, end: { x: 1, y: 0 }, stops: [{ offset: 0, color: 'red' }, { offset: 1, color: 'blue' }] } } } }).build())
   })
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), type: chart.getType(), pointColor: chart.getOptions().series?.[1]?.dataPoints?.[0]?.color }
   })
   const before = await snapshot(), hitbox = page.getByRole('button', { name: 'Inactive gradient draft', exact: true })
@@ -115,9 +107,7 @@ test('a type switch retains a solid-only point gradient until the author resets 
   await editor.getByRole('button', { name: '应用', exact: true }).click()
   await expect.poll(async () => (await snapshot()).type).toBe('line')
   await expect.poll(async () => (await snapshot()).pointColor).toBeUndefined()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).type).toBe('column')

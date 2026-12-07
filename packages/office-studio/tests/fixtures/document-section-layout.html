@@ -1,0 +1,347 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs 节布局</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { computed, createApp, h, ref, shallowRef, watch } from 'vue'
+import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import { ConfigProvider, theme } from 'antdv-next'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { createOfficeStudioAsync } from '/packages/office-studio/src/api/office-studio-async'
+import legacySectionSnapshot from '/tests/fixtures/docs/legacy-section-snapshot.json'
+import objectColumnSnapshot from '/tests/fixtures/docs/continuous-object-columns.office.json'
+import rowContinuationSnapshot from '/tests/fixtures/docs/unequal-table-row-continuation.office.json'
+import { FDocument } from '/packages/office-studio/src/api/facade'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createParagraph, createRun, normalizeDocument, runText } from '/packages/office-studio/src/features/document/model/document-model'
+import { EMPTY_SECTION_HEADER_FOOTER, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious } from '/packages/office-studio/src/features/document/services/section-header-footer'
+import { DOCUMENT_STORY_KEYS, documentStoryDefaultStyle } from '/packages/office-studio/src/features/document/model/document-story'
+import { documentTextFields, setDocumentTextFields } from '/packages/office-studio/src/features/document/model/document-text-fields'
+import { hydrateDocumentTocsFromNativeFields } from '/packages/office-studio/src/features/document/toc/document-native-toc'
+import { documentTocHighlightLayout } from '/packages/office-studio/src/features/document/toc/document-toc-layout'
+import { replaceStoryRange, storyBuffer } from '/packages/office-studio/src/features/document/services/story-editor'
+import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { WorkbenchDisplayKey } from '/packages/office-studio/src/platform/workbench-display'
+import { DocumentSectionFlow } from '/packages/office-studio/src/features/document/layout/document-section-flow'
+import { appendDocumentBlocks } from '/packages/office-studio/src/features/document/layout/document-block-layout'
+import { exportOfficeModel } from '/packages/office-studio/src/services/exportService'
+import { parseOfficeFile } from '/packages/office-studio/src/services/wasmAdapter'
+import { createOfficeMessages, OfficeDirectionKey, OfficeLocaleKey, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
+const copy = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+const initial = createBlankDocument(); initial.id = 'section-layout-browser'; initial.name = '节布局编辑'
+initial.page = { width: 440, height: 360, marginLeft: 40, marginRight: 40, marginTop: 40, marginBottom: 40 }
+initial.sectionSetup = { columnCount: 2, columnGap: 24, columnSeparator: 'line' }
+const first = createParagraph('列'.repeat(240), { fontSize: 12 }); first.id = 'body'
+const boundary = { ...createParagraph(), id: 'section-two', type: 'sectionBreak', runs: [], sectionBreak: { type: 'evenPage', setup: { width: 620, height: 420, pageNumberStart: 3 } } }
+const last = createParagraph('Second section', { fontSize: 12 }); last.id = 'after'
+for (const block of [first, last]) Object.assign(block.style, { spaceBefore: 0, spaceAfter: 0, lineHeight: 20, spacingRule: 'exact', wordWrap: true })
+initial.blocks = [first, boundary, last]
+initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'Odd', evenPageHeader: 'Even', differentOddEven: true } }
+let studio = new OfficeStudio({ document: normalizeDocument(initial), currentUserId: 'local-user' })
+studio.activateDocument(initial.id)
+const documentApi = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(documentApi.value.getModel())
+const fieldCacheAdapter = shallowRef(studio.getDocumentFieldCacheAdapter(initial.id)), standalone = ref(false), workbenchGeneration = ref(0)
+const dark = ref(false), variant = ref('classic'), locale = ref('zh-CN'), notices = [], commands = [], cacheEvents = [], contentEvents = []
+const primary = ref('#3064c7'), mountedWorkbench = ref(null), display = ref({ chrome: 'full', zoom: 100 })
+let reentrantReplacements = 0
+let cancelTocCommands = false
+let stopWatching
+function observe() {
+  stopWatching?.()
+  stopWatching = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
+  studio.events.addEvent('CommandExecuted', event => commands.push(copy(event)))
+  studio.events.addEvent('BeforeCommandExecute', event => {
+    if (cancelTocCommands && ['doc.command.insert-table-of-contents', 'doc.command.update-table-of-contents'].includes(event.id)) event.cancel = true
+  })
+}
+observe()
+const bodySelection = () => ({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } })
+const layout = () => layoutDocument(model.value, createTextMeasurer())
+function resetDocumentHost(source, useStandalone = false, prepare) {
+  const next = new OfficeStudio({ document: normalizeDocument(source), currentUserId: 'local-user' }), api = new FDocument(next, source.id)
+  next.activateDocument(source.id)
+  prepare?.(api)
+  const unit = next.editor.history.units[source.id]
+  const before = { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: next.editor.history.isDirty(source.id), input: copy(api.getInputState()) }
+  stopWatching?.(); studio.dispose(); studio = next
+  documentApi.value = api; model.value = api.getModel(); fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(source.id)
+  standalone.value = useStandalone; workbenchGeneration.value++; commands.length = 0; cacheEvents.length = 0; contentEvents.length = 0; observe()
+  return before
+}
+function adoptPreparedStudio(next) {
+  stopWatching?.(); studio.dispose(); studio = next
+  documentApi.value = new FDocument(next, next.activeDocumentId); model.value = documentApi.value.getModel()
+  fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(next.activeDocumentId)
+  standalone.value = false; workbenchGeneration.value++; commands.length = 0; observe()
+}
+async function importFixtureFile(file) {
+  const applied = await studio.editor.importFile(file)
+  if (!applied) throw new Error('Internal snapshot file did not open')
+  documentApi.value = new FDocument(studio, studio.activeDocumentId); model.value = documentApi.value.getModel()
+  fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(studio.activeDocumentId); workbenchGeneration.value++
+}
+function position(pageIndex, x, y) {
+  const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect(), current = liveCanvasLayout()
+  scroll.scrollTop = Math.max(0, y - 120); scroll.dispatchEvent(new Event('scroll'))
+  scroll.scrollLeft = Math.max(0, x - scroll.clientWidth / 2); scroll.dispatchEvent(new Event('scroll'))
+  const offset = sceneOffset(current, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
+  return { page: pageIndex, x: bounds.left + offset.x + x, y: bounds.top + offset.y + y }
+}
+function liveCanvasLayout() {
+  const current = mountedWorkbench.value?.$refs?.canvasRef?.getLayout()
+  if (!current) throw new Error('Mounted Docs Canvas layout is not available')
+  return current
+}
+async function currentCanvasLayout() {
+  while (true) {
+    const state = mountedWorkbench.value?.$.setupState
+    if (state?.footerLayoutPublication?.complete && state.footerLayoutPublication.source === state.model) return liveCanvasLayout()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  }
+}
+function liveTocTab(blockId) {
+  const current = liveCanvasLayout()
+  for (const line of current.lines.filter(line => line.target.blockId === blockId)) {
+    const glyph = line.glyphs.find(glyph => glyph.tab)
+    if (glyph) return { current, line, glyph }
+  }
+  throw new Error('Mounted TOC row has no right tab')
+}
+function canvasTabPoint(blockId, fraction, top = false) {
+  const { current, line, glyph } = liveTocTab(blockId), scroll = document.querySelector('.document-scroll')
+  const scale = display.value.zoom / 100, x = glyph.x + glyph.width * fraction, y = top ? line.y + 2 : line.y + line.height / 2
+  scroll.scrollTop = Math.max(0, y * scale - 120); scroll.dispatchEvent(new Event('scroll'))
+  const bounds = scroll.getBoundingClientRect(), offset = sceneOffset(current, { width: scroll.clientWidth, height: scroll.clientHeight,
+    scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: display.value.zoom })
+  return { x: bounds.left + offset.x + x * scale, y: bounds.top + offset.y + y * scale, start: glyph.offset, end: glyph.end }
+}
+function liveTocGeometry() {
+  const current = liveCanvasLayout(), input = documentApi.value.getInputState()
+  const highlight = input?.valid && input.location.kind === 'body' ? documentTocHighlightLayout(model.value, current, input.location.selection) : undefined
+  return { zoom: display.value.zoom, highlight: highlight && copy(highlight),
+    rows: model.value.blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => {
+      const { line, glyph } = liveTocTab(block.id)
+      const field = documentTextFields(block).find(field => field.field === 'PAGEREF')
+      const digits = current.lines.filter(line => line.target.blockId === block.id).flatMap(line => line.glyphs)
+        .filter(glyph => glyph.offset >= field.startOffset && glyph.end <= field.endOffset)
+      const column = current.pages[line.page].sections.find(section => section.fragment === line.sectionFragment).columns[line.column ?? 0]
+      return { id: block.id, start: glyph.offset, end: glyph.end, width: glyph.width, leader: glyph.tab.leader, leaderText: glyph.tab.leaderText,
+        page: line.page, x: line.x, columnX: column.x, columnWidth: column.width, pageRight: digits.at(-1).x + digits.at(-1).width }
+    }) }
+}
+async function sampleCanvasContext(blockId) {
+  const point = canvasTabPoint(blockId, 0.5, true)
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  const canvas = document.querySelector('.document-surface canvas'), bounds = canvas?.getBoundingClientRect()
+  if (!canvas || !bounds?.width || !bounds.height) throw new Error('Docs Canvas is not ready for a pixel sample')
+  const sx = Math.floor((point.x - bounds.left) * canvas.width / bounds.width), sy = Math.floor((point.y - bounds.top) * canvas.height / bounds.height)
+  if (sx < 0 || sy < 0 || sx >= canvas.width || sy >= canvas.height) throw new Error('TOC context probe is outside the rendered viewport')
+  return { point, backend: document.querySelector('.backend-announcement')?.textContent, dpr: window.devicePixelRatio }
+}
+window.documentSectionFixture = {
+  diagnose: () => { const state = mountedWorkbench.value.$.setupState; return copy({ selection: state.selection, host: state.editingHost, selectedToc: state.selectedTocId,
+    activeTab: state.activeTab, toolbar: state.toolbarState, tocActions: state.selectedTocActionStates, notices, input: documentApi.value.getInputState(),
+    story: { location: state.storyLocation, range: state.currentStoryRange, key: state.storyKey, page: state.storyPage?.page },
+    layout: { complete: state.tocLayoutPublication?.complete, pending: state.tocLayoutPublication?.pending,
+      sourceCurrent: state.tocLayoutPublication?.source === state.model, layoutSourceCurrent: state.layoutSource === state.model,
+      stories: state.layout?.pageHeaderFooters?.map(entry => ({ page: entry.page, sectionId: entry.sectionId, headerStory: entry.headerStory })) } }) },
+  canvasStatus: blockId => { const state = mountedWorkbench.value?.$.setupState, current = mountedWorkbench.value?.$refs?.canvasRef?.getLayout(); return copy({ model: model.value.id,
+    active: state?.model?.id, source: state?.footerLayoutPublication?.source?.id, same: state?.footerLayoutPublication?.source === state?.model,
+    complete: state?.footerLayoutPublication?.complete, pending: state?.footerLayoutPublication?.pending, lines: current?.lines.map(line => line.target),
+    backend: document.querySelector('.backend-announcement')?.textContent, canvasError: document.querySelector('.canvas-error')?.textContent, notices }) },
+  snapshot: () => copy(model.value), input: () => copy(documentApi.value.getInputState()),
+  section: (sectionId = 'section-two') => copy(resolveSectionHeaderFooter(model.value, sectionId)),
+  links: (sectionId = 'section-two') => {
+    const section = resolveSectionHeaderFooter(model.value, sectionId)
+    return Object.fromEntries(DOCUMENT_STORY_KEYS.map(story => [story, sectionStoryLinkedToPrevious(section, story)]))
+  },
+  text: () => runText(model.value.blocks.find(block => block.id === 'body').runs),
+  tocText: () => model.value.blocks.filter(block => block.metadata.documentToc).map(block => runText(block.runs)),
+  selectBody: (blockId, start = 0, end = start) => documentApi.value.setInputSelection({ anchor: { blockId, offset: start }, focus: { blockId, offset: end } }),
+  pointInBlock: async blockId => {
+    const line = (await currentCanvasLayout()).lines.find(line => line.target.blockId === blockId && line.glyphs.length)
+    if (!line) throw new Error('Requested block has no Canvas line')
+    const glyph = line.glyphs[0]
+    return position(line.page, glyph.x + 1, line.y + line.height / 2)
+  },
+  canvasReady: blockId => {
+    const state = mountedWorkbench.value?.$.setupState, current = mountedWorkbench.value?.$refs?.canvasRef?.getLayout()
+    const block = model.value.blocks.find(block => block.id === blockId)
+    return !!block && state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model
+      && !!current?.lines.some(line => line.target.blockId === blockId)
+      && ['webgpu', 'canvas2d'].includes(document.querySelector('.backend-announcement')?.textContent)
+  },
+  canvasTabPoint, canvasGeometry: liveTocGeometry, sampleCanvasContext,
+  zoom: value => { display.value = { ...display.value, zoom: value } },
+  bodyFields: () => copy(documentTextFields(model.value.blocks.find(block => block.id === 'body'))),
+  remount: () => { workbenchGeneration.value++ },
+  redo: () => documentApi.value.redo(),
+  cacheNotifications: () => ({ cache: cacheEvents.length, content: contentEvents.length }),
+  openFieldCommands: () => commands.filter(event => event.id === 'doc.command.refresh-header-footer-fields' && event.params?.command?.onOpen === true).length,
+  seedFieldDocument: useStandalone => {
+    const source = createBlankDocument(); source.id = 'field-cache-browser'; source.name = '字段缓存'
+    const paragraph = createParagraph('old tail'); paragraph.id = 'body'
+    setDocumentTextFields(paragraph, [{ id: 'date-year', field: 'DATE', instruction: 'DATE \\@ "yyyy"', cachedResult: 'old', startOffset: 0, endOffset: 3 }])
+    source.blocks = [paragraph]
+    return resetDocumentHost(source, useStandalone, api => {
+      api.executeCommand({ id: 'doc.command.insert-text', text: '-draft' }, { anchor: { blockId: 'body', offset: 8 }, focus: { blockId: 'body', offset: 8 } })
+      api.undo()
+      api.executeCommand({ id: 'doc.command.format-text', patch: { bold: true } }, { anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } })
+    })
+  },
+  seedNativeToc: unresolved => {
+    const source = createBlankDocument(); source.id = 'native-toc-browser'; source.name = '原生目录'
+    source.page = { width: 440, height: 360, marginLeft: 40, marginRight: 40, marginTop: 40, marginBottom: 40 }
+    const first = createParagraph(); first.id = 'toc-one'; first.runs = [createRun('Alpha\t', { fontFamily: 'Georgia', italic: true }), createRun('9', { bold: true, color: '#aa0022' })]
+    const second = createParagraph('Beta\t99'); second.id = 'toc-two'
+    for (const row of [first, second]) row.metadata.source = { details: { style: { tabStops: [{ alignment: 'right', leader: 'hyphen', positionTwips: 4800 }] } } }
+    const heading = createParagraph('Revised heading'); heading.id = 'body'; heading.type = 'heading'; heading.level = 1
+    const other = createParagraph('Beta'); other.id = 'after'; other.type = 'heading'; other.level = 2
+    heading.metadata.source = { details: { bookmarks: unresolved ? [] : [{ name: '_TocFirst', childIndex: 0 }] } }
+    other.metadata.source = { details: { bookmarks: [{ name: '_TocSecond', childIndex: 0 }] } }
+    setDocumentTextFields(first, [
+      { id: 'native-toc', field: 'TOC', instruction: 'TOC \\o "1-3" \\h \\z \\u', cachedResult: 'Alpha\t9\nBeta\t99', startOffset: 0, endBlockId: second.id, endOffset: 7, containsNestedFields: true },
+      { id: 'page-one', field: 'PAGEREF', instruction: 'PAGEREF _TocFirst \\h', cachedResult: '9', startOffset: 6, endOffset: 7 },
+    ])
+    setDocumentTextFields(second, [{ id: 'page-two', field: 'PAGEREF', instruction: 'PAGEREF _TocSecond \\h', cachedResult: '99', startOffset: 5, endOffset: 7 }])
+    source.blocks = [first, second, heading, { ...createParagraph(), id: 'break', type: 'pageBreak', runs: [] }, other]
+    source.contentControls = [{ id: 'wrapper', type: 'group', blockId: first.id, startOffset: 0, endOffset: 7, lock: unresolved ? 'unlocked' : 'sdtLocked' },
+      { id: 'page-control', type: 'richText', parentId: 'wrapper', blockId: first.id, startOffset: 6, endOffset: 7 }]
+    source.comments = { page: { id: 'page', unitId: source.id, resolved: false, messages: [], anchor: [{ blockId: first.id, startOffset: 6, endOffset: 7, text: '9' }], referenceText: '9', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z' } }
+    hydrateDocumentTocsFromNativeFields(source)
+    return resetDocumentHost(source)
+  },
+  seedTocInsertion: (level = 1) => {
+    const source = createBlankDocument(); source.id = 'toc-insertion-browser'; source.name = '目录插入'
+    source.blocks = [{ ...createParagraph('BeforeAfter'), id: 'body' },
+      { ...createParagraph('Alpha'), id: 'heading-alpha', type: 'heading', level },
+      { ...createParagraph('Beta'), id: 'heading-beta', type: 'heading', level: level + 1 }]
+    return resetDocumentHost(source, false, api => api.setInputSelection({ anchor: { blockId: 'body', offset: 6 }, focus: { blockId: 'body', offset: 6 } }))
+  },
+  cancelTocCommands: value => { cancelTocCommands = value },
+  history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: studio.editor.history.isDirty(documentApi.value.id) } },
+  geometry: async () => (await currentCanvasLayout()).pages.map(page => ({ x: page.x, y: page.y, width: page.width, height: page.height, number: page.pageNumber, blank: page.isParityBlank, sectionId: page.sectionId })),
+  sectionColumns: async () => (await currentCanvasLayout()).pages[0].sections[0].columns.map(column => ({ x: column.x, width: column.width })),
+  balanceGeometry: async () => (await currentCanvasLayout()).pages[0].sections.map(section => ({ y: section.y, height: section.usedHeight, columns: section.columns.map(column => column.usedHeight) })),
+  seedUnequalContinuous: () => {
+    const source = copy(initial); source.id = 'unequal-balanced-browser'; source.page.height = 500
+    source.sectionSetup = { columnProperties: [{ width: 100, paddingEnd: 20 }, { width: 240, paddingEnd: 0 }] }
+    source.blocks[0].runs[0].text = 'A'.repeat(120)
+    source.blocks[1].sectionBreak = { type: 'continuous', setup: { columnCount: 1, columnGap: 0 } }
+    return resetDocumentHost(source)
+  },
+  seedObjectContinuous: () => {
+    return resetDocumentHost(copy(objectColumnSnapshot))
+  },
+  seedTableRowContinuation: () => resetDocumentHost(copy(rowContinuationSnapshot)),
+  tableRowContinuationGeometry: async () => {
+    const current = await currentCanvasLayout(), root = documentApi.value.getModel(), block = root.blocks.find(block => block.type === 'table'), table = block.metadata.table
+    const flow = new DocumentSectionFlow(root), normal = { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [], pageHeaderFooters: [], headings: [], tableFragments: [], containers: [] }
+    appendDocumentBlocks(root.blocks, flow, normal, createTextMeasurer(), { balanceColumns: false })
+    const fragments = current.tableFragments.filter(fragment => fragment.tableId === block.id && !fragment.repeatedHeader)
+    const last = fragments.at(-1), normalLast = normal.tableFragments.filter(fragment => fragment.tableId === block.id && !fragment.repeatedHeader).at(-1)
+    return copy({ lastPage: last.page, height: current.pages[last.page].sections.find(section => section.fragment === last.sectionFragment).usedHeight,
+      normalHeight: normal.pages[normalLast.page].sections.find(section => section.fragment === normalLast.sectionFragment).usedHeight,
+      rows: table.rows.map(row => row.cells.flatMap(cell => cell.blocks).map(block => runText(block.runs)).join('')),
+      renderedRows: table.rows.map(row => current.lines.filter(line => !line.repeatedHeader && row.cells.some(cell => cell.blocks.some(block => block.id === line.target.cellBlockId)))
+        .flatMap(line => line.glyphs).map(glyph => glyph.text).join('')),
+      fragments: fragments.map(fragment => ({ page: fragment.page, column: fragment.column, width: fragment.width, rows: fragment.rows
+        .filter(row => row.y < fragment.y + fragment.height && row.y + row.height > fragment.y).map(row => row.row) })) })
+  },
+  tableRowContinuationPoint: async row => {
+    const current = await currentCanvasLayout(), line = current.lines.find(line => line.target.row === row && !line.repeatedHeader), glyph = line.glyphs[0]
+    return { ...position(line.page, glyph.x + 1, line.y + line.height / 2), offset: glyph.offset }
+  },
+  objectBalanceGeometry: async () => {
+    await document.fonts.ready
+    const current = await currentCanvasLayout(), root = documentApi.value.getModel(), flow = new DocumentSectionFlow(root)
+    const normal = { width: 0, height: 0, pages: flow.pages, pageContent: [], lines: [], cells: [], images: [], dividers: [], columnSeparators: [], pageHeaderFooters: [], headings: [], tableFragments: [], containers: [] }
+    appendDocumentBlocks(root.blocks, flow, normal, createTextMeasurer(), { balanceColumns: false })
+    return copy({ height: current.pages[0].sections[0].usedHeight, normalHeight: normal.pages[0].sections[0].usedHeight,
+      sections: current.pages[0].sections.map(section => ({ y: section.y, height: section.usedHeight })),
+      images: current.images.map(image => ({ id: image.blockId, alt: image.alt, x: image.x, y: image.y, width: image.width, height: image.height, column: image.column })),
+      cells: current.cells.map(cell => ({ id: cell.cellId, table: cell.tableId, row: cell.row, column: cell.columnIndex })),
+      containers: current.containers?.map(container => ({ id: container.blockId, kind: container.kind })),
+      text: current.lines.flatMap(line => line.glyphs).map(glyph => glyph.text).join('') })
+  },
+  flowImagePoint: () => { const image = liveCanvasLayout().images.find(image => image.alt === 'Flow image'); return position(image.page, image.x + image.width / 2, image.y + image.height / 2) },
+  resizeFlowImage: (width, height) => documentApi.value.getImages().find(image => image.getImage()?.alt === 'Flow image').setSize(width, height),
+  objectUndo: () => documentApi.value.undo(), objectRedo: () => documentApi.value.redo(),
+  objectOfficeReopen: async () => {
+    const source = documentApi.value.getModel(), before = copy(source), revision = documentApi.value.getModelRevision()
+    const result = await exportOfficeModel('document', source, { modelRevision: revision, isCurrent: () => documentApi.value.getModelRevision() === revision })
+    if (JSON.stringify(source) !== JSON.stringify(before)) throw new Error('Object export mutated the source document')
+    const parsed = await parseOfficeFile(new File([result.bytes], 'object-balanced.docx'))
+    if (parsed.kind !== 'document') throw new Error('Actual native reparse must produce a document')
+    resetDocumentHost(parsed.model); return { warnings: result.warnings, bytes: result.bytes.byteLength }
+  },
+  openLegacySnapshot: async asFile => {
+    if (asFile) {
+      const file = new File([JSON.stringify(legacySectionSnapshot)], 'legacy.office.json', { type: 'application/json' })
+      const before = copy(model.value)
+      await importFixtureFile(file)
+      return { before, task: studio.editor.parser.status }
+    }
+    const next = await createOfficeStudioAsync({ document: copy(legacySectionSnapshot), currentUserId: 'local-user' })
+    adoptPreparedStudio(next)
+    return { before: copy(legacySectionSnapshot) }
+  },
+  storyGlyphs: async (pageIndex, area = 'header') => (await currentCanvasLayout()).pageHeaderFooters[pageIndex][area + 'LayoutLines'].flatMap(line => line.glyphs)
+    .map(glyph => ({ text: glyph.text, start: glyph.offset, end: glyph.end, color: glyph.run.color, bold: glyph.run.bold, italic: glyph.run.italic, underline: glyph.run.underline, href: glyph.run.href })),
+  pointInColumn: column => {
+    const line = liveCanvasLayout().lines.find(line => line.target.blockId === 'body' && line.column === column && line.glyphs.length)
+    if (!line) throw new Error('Requested column has no text')
+    const glyph = line.glyphs[0]
+    return { ...position(line.page, glyph.x + 1, line.y + line.height / 2), offset: glyph.offset }
+  },
+  pageHeaderPoint: async pageIndex => { const page = (await currentCanvasLayout()).pages[pageIndex]; return position(pageIndex, page.x + page.width / 2, page.y + 12) },
+  setup: (sectionId, patch) => documentApi.value.executeCommand({ id: 'doc.command.set-section-setup', sectionId, patch }, bodySelection()),
+  permissions: rules => documentApi.value.executeCommand({ id: 'doc.command.set-document-permission-rules', rules }, bodySelection()),
+  unlinkEvenStories: () => documentApi.value.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'section-two', patch: { storyLinkToPrevious: { evenPageHeader: false, evenPageFooter: false } } }, bodySelection()),
+  selectStory: (story, start = 0, end = start) => documentApi.value.setInputSelection(bodySelection(), { sectionId: 'section-two', story, start, end }),
+  seedMixedPageField: () => {
+    documentApi.value.executeCommand({ id: 'doc.command.set-section-setup', sectionId: 'section-two', patch: { pageNumberStart: 19 } }, bodySelection())
+    documentApi.value.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'section-two', patch: { storyLinkToPrevious: { evenPageHeader: false } } }, bodySelection())
+    const source = documentApi.value.getModel(), section = resolveSectionHeaderFooter(source, 'section-two'), defaults = documentStoryDefaultStyle(source)
+    const field = { field: 'PAGE', instruction: 'PAGE', cachedResult: '19', metadata: { retained: { source: 'mixed-cache' }, officeStoryFieldCache: { version: 1, runs: [
+      createRun('1', { ...defaults.text, bold: true, color: '#aa0000' }), createRun('9', { ...defaults.text, italic: true, color: '#0000aa', href: 'https://example.org/field' }),
+    ] } } }
+    return documentApi.value.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'section-two', patch: replaceStoryRange(section, 'evenPageHeader', 0, storyBuffer(section, 'evenPageHeader').value.length, field, source) }, bodySelection())
+  },
+  replaceOnNextStorySelection: () => {
+    const api = documentApi.value
+    const subscription = api.onInputStateChanged(event => {
+      const state = event.state
+      if (!state?.valid || state.location.kind !== 'story' || state.location.range.story !== 'evenPageHeader' || state.location.range.start !== 0 || state.location.range.end !== 1) return
+      subscription.dispose(); reentrantReplacements++
+      const source = api.getModel(), section = resolveSectionHeaderFooter(source, 'section-two')
+      api.executeCommand({ id: 'doc.command.set-section-header-footer', sectionId: 'section-two', patch: replaceStoryRange(section, 'evenPageHeader', 0, storyBuffer(section, 'evenPageHeader').value.length, 'Observer replacement', source) }, bodySelection())
+    })
+  },
+  reentrantReplacements: () => reentrantReplacements,
+  appearance: (isDark, ribbonVariant, colorPrimary) => {
+    dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = ribbonVariant
+    if (colorPrimary) { primary.value = colorPrimary; const current = studio.getCurrentTheme(); current.primary[600] = colorPrimary; studio.setTheme(current) }
+  },
+  saveReopen: () => {
+    const saved = copy(documentApi.value.save()), next = new OfficeStudio({ document: saved, currentUserId: 'local-user' })
+    next.setTheme(studio.getCurrentTheme()); next.toggleDarkMode(dark.value)
+    stopWatching?.(); studio.dispose(); studio = next; studio.activateDocument(saved.id)
+    documentApi.value = new FDocument(studio, saved.id); model.value = documentApi.value.getModel()
+    fieldCacheAdapter.value = studio.getDocumentFieldCacheAdapter(saved.id); workbenchGeneration.value++; observe()
+    return copy(documentApi.value.getModel())
+  },
+  notices: () => [...notices], commands: () => copy(commands),
+}
+const direction = computed(() => 'ltr'), messages = createOfficeMessages(), translate = (key, fallback) => messages[locale.value][key] ?? fallback
+const app = createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: primary.value } } }, {
+  default: () => h(DocumentWorkbench, { ref: mountedWorkbench, key: workbenchGeneration.value, modelValue: model.value, documentApi: standalone.value ? undefined : documentApi.value,
+    fieldCacheAdapter: standalone.value ? fieldCacheAdapter.value : undefined, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value, showHeader: true,
+    'onUpdate:modelValue': value => { model.value = value }, onDocumentCacheChange: value => cacheEvents.push(copy(value)), onDocumentChange: value => contentEvents.push(copy(value)),
+    onUndo: () => documentApi.value.undo(), onRedo: () => documentApi.value.redo(), onNotify: message => notices.push(message), onImportFile: importFixtureFile }),
+}) })
+app.provide(OfficeLocaleKey, locale); app.provide(OfficeDirectionKey, direction); app.provide(OfficeTranslatorKey, translate)
+app.provide(WorkbenchDisplayKey, display)
+app.use(createDocsFixtureI18n()).mount('#app')
+window.addEventListener('pagehide', () => { stopWatching?.(); app.unmount(); studio.dispose() }, { once: true })
+</script></body></html>

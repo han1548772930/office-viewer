@@ -9,11 +9,11 @@ const fixturePath = '/__document-drawing-clipboard__'
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/document-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-drawing-clipboard', configureServer(vite) {
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-images.html'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), { name: 'document-drawing-clipboard', configureServer(vite) {
     vite.middlewares.use(fixturePath, async (_request, response, next) => {
       try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
     })
-  } }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  } }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen(); const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Missing fixture server')
   baseURL = 'http://127.0.0.1:' + address.port + fixturePath
@@ -35,7 +35,7 @@ async function clickDrawing(kind, id, additive = false) {
 }
 
 test('the Draw tab creates and erases one editable stroke per pointer gesture', async () => {
-  await page.goto(baseURL + '?drawings&ribbon=classic')
+  await page.goto(baseURL + '?drawings&ribbon=classic', { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => window.documentImageFixture?.ready())
   await page.getByRole('tab', { name: '绘图', exact: true }).click()
   await page.getByRole('button', { name: '笔', exact: true }).first().click()
@@ -62,7 +62,7 @@ test('the Draw tab creates and erases one editable stroke per pointer gesture', 
 }, 60_000)
 
 test.each([false, true])('real Canvas mixed drawings copy, cut, undo, paste and public reopen preserve editable authors, grouped=%s', async group => {
-  await page.goto(baseURL + '?drawings&ribbon=' + (group ? 'grid' : 'classic'))
+  await page.goto(baseURL + '?drawings&ribbon=' + (group ? 'grid' : 'classic'), { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => window.documentImageFixture?.ready())
   await clickDrawing('shape', 'shape')
   await expect(page.getByRole('tab', { name: '形状格式', exact: true })).toHaveAttribute('aria-selected', 'true')

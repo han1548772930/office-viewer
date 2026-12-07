@@ -16,7 +16,15 @@ beforeAll(async () => {
   if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
   url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-show-data-as-ui-workbench.html`
   browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
+  // Resolve the cold Vite workbench graph during setup; interaction budgets stay bounded.
+  const startup = await browser.newPage({ viewport: { width: 1440, height: 1200 } })
+  try {
+    await startup.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
+    await startup.goto(url, { timeout: 120_000 })
+    await startup.waitForFunction(() => !!window.showAsUIFixture)
+    await startup.evaluate(() => window.showAsUIFixture.dispose())
+  } finally { await startup.close() }
+}, 120_000)
 beforeEach(async () => {
   errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))

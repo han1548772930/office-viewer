@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 import { chooseChartValue, selectChartSettingsTab } from './helpers/chart-statistical-settings'
 import { openRenderedChartSettings } from './helpers/chart-statistical-settings'
@@ -7,18 +8,16 @@ test('gradient reset and manual plot controls remain drafts until one undoable a
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Category', 'Units'], ['A', 10], ['B', 20], ['C', 30]])
     await sheet.insertChart(sheet.newChart('area').setSource('A1:B4').setValueFields([1]).setAbsolutePosition(100, 100)
       .setSize(500, 320).setTitle('Gradient plot draft').build())
   })
   const hitbox = page.getByRole('button', { name: 'Gradient plot draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), authored: chart.getOptions().autoGradientFill, gradient: chart.getDescription().autoGradientFill,
       plotArea: chart.getOptions().plotArea, plot: chart.getLayout().plot, revision: chart.getInfo().revision }
   })
@@ -53,25 +52,20 @@ test('gradient reset and manual plot controls remain drafts until one undoable a
   expect(applied.revision).toBe(before.revision + 1)
   expect(applied.plot.width).toBe(300)
   expect(applied.plot.height).toBe(160)
-  const reopened = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  const reopened = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const saved = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false }).getActiveSheet()!.getCharts()[0]!
     return { options: saved.getOptions(), gradient: saved.getDescription().autoGradientFill, plot: saved.getLayout().plot }
   })
   expect(reopened.options.plotArea).toEqual(applied.plotArea)
   expect(reopened.gradient).toBe(false)
   expect(reopened.plot).toEqual(applied.plot)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).plotArea).toBeUndefined()
   await expect.poll(async () => (await snapshot()).gradient).toBe(true)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await snapshot()).plotArea).toEqual(applied.plotArea)
@@ -81,18 +75,16 @@ test('gradient reset and manual plot controls remain drafts until one undoable a
 test('an invalid manual rectangle reports its constraint and publishes no chart content or history', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Category', 'Units'], ['A', 10], ['B', 20], ['C', 30]])
     await sheet.insertChart(sheet.newChart('column').setSource('A1:B4').setValueFields([1]).setTitle('Invalid plot draft').build())
   })
   const hitbox = page.getByRole('button', { name: 'Invalid plot draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
   const editor = await openRenderedChartSettings(page, hitbox)
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), revision: chart.getInfo().revision, plotArea: chart.getOptions().plotArea }
   })
   const before = await snapshot()
@@ -113,15 +105,11 @@ test('an invalid manual rectangle reports its constraint and publishes no chart 
   }
   await editor.getByRole('button', { name: '应用', exact: true }).click()
   await expect.poll(async () => (await snapshot()).plotArea).toEqual({ left: 0.2, top: 0.2, width: 0.6, height: 0.6 })
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).plotArea).toBeUndefined()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect(hitbox).toHaveCount(0)
@@ -132,9 +120,8 @@ test('hover at worksheet zoom/scroll changes only the raster and pointer cancell
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Date', 'Units'], [59, 10], [60, 20], [63, 30]])
     await sheet.insertChart(sheet.newChart('line').setSource('A1:B4').setValueFields([1]).setUseDateAxis(true)
       .setAbsolutePosition(120, 100).setSize(420, 280).setTitle('Pointer draft')
@@ -143,14 +130,13 @@ test('hover at worksheet zoom/scroll changes only the raster and pointer cancell
   const hitbox = page.getByRole('button', { name: 'Pointer draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
   const slider = page.getByRole('slider', { name: '工作表缩放' })
-  await slider.press('Home')
-  for (let index = 0; index < 14; index++) await slider.press('ArrowRight')
+  await page.getByRole('button', { name: '恢复工作表缩放', exact: true }).click()
+  for (let index = 0; index < 5; index++) await page.getByRole('button', { name: '放大工作表', exact: true }).click()
   await expect(slider).toHaveAttribute('aria-valuenow', '150')
   await page.locator('.canvas-scroll').evaluate(element => { element.scrollLeft = 60; element.scrollTop = 40 })
   await expect.poll(() => hitbox.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(630)
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     const info = chart.getInfo(), plot = chart.getLayout().plot
     return { contents: JSON.stringify(workbook.save()), revision: info.revision, position: info.position,
       plot: { x: plot.x - info.position.x, y: plot.y - info.position.y, width: plot.width, height: plot.height } }
@@ -194,18 +180,16 @@ test('pattern controls edit a detached draft, apply a real solid override, and p
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布' })).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Category', 'Units'], ['A', 10], ['B', 20], ['C', 30]])
     await sheet.insertChart(sheet.newChart('column').setSource('A1:B4').setValueFields([1]).setAbsolutePosition(100, 100).setSize(420, 280)
       .setTitle('Pattern draft').setAllSeriesStyle({ fillOpacity: 1, fillPattern: { preset: 'horz', foregroundColor: '#ff0000', backgroundColor: '#ffff00' } }).build())
   })
   const hitbox = page.getByRole('button', { name: 'Pattern draft', exact: true })
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
-  const snapshot = async () => page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
+  const snapshot = async () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, chart = workbook.getActiveSheet()!.getCharts()[0]!
     return { contents: JSON.stringify(workbook.save()), pattern: chart.getOptions().allSeriesStyle?.fillPattern,
       red: chart.getRenderCommands().filter(command => command.kind === 'polygon' && command.fill === 'rgba(255, 0, 0, 1)').length }
   })
@@ -231,16 +215,13 @@ test('pattern controls edit a detached draft, apply a real solid override, and p
   await editor.getByRole('button', { name: '应用', exact: true }).click()
   await expect.poll(async () => (await snapshot()).pattern).toBeNull()
   await expect.poll(async () => (await snapshot()).red).toBe(0)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await snapshot()).pattern).toEqual(before.pattern)
   await expect.poll(async () => (await snapshot()).red).toBeGreaterThan(0)
-  const reopened = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  const reopened = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     const saved = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false })
     return saved.getActiveSheet()!.getCharts()[0]!.getOptions().allSeriesStyle?.fillPattern
   })
@@ -253,9 +234,7 @@ test('inserts a radar chart from the worksheet and keeps its type across a saved
   await page.goto('/')
   const grid = page.getByRole('grid', { name: '工作表画布' })
   await expect(grid).toBeVisible()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:B4').setValues([
       ['Category', 'Units'], ['A', 6], ['B', 3], ['C', 9],
     ])
@@ -268,9 +247,7 @@ test('inserts a radar chart from the worksheet and keeps its type across a saved
   await dialog.getByRole('button', { name: '插入', exact: true }).click()
   await expect(page.locator('.chart-hitbox')).toHaveAttribute('data-rendered', 'true')
 
-  const saved = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  const saved = await evaluateWorkbench(page, ({ officeAPI }) => {
     const workbook = officeAPI.getActiveWorkbook()!
     const reopened = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false })
     const chart = reopened.getActiveSheet()!.getCharts()[0]!
@@ -296,11 +273,8 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
   await nameBox.fill('A1:C4')
   await nameBox.press('Enter')
   await grid.press('Control+V')
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))
-    if (!resource) throw new Error('Workbench runtime module was not loaded')
-    const { officeAPI } = await import(resource.name)
-    officeAPI.getActiveWorkbook().getActiveSheet().getRange('A1:C4').setValues([
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('A1:C4').setValues([
       ['项目', '一月', '二月'], ['甲', 100, 150], ['乙', 200, 250], ['丙', 300, 350],
     ])
   })
@@ -393,9 +367,7 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
   })
   expect((await chartSettings()).revision).toBe(beforeSettingsRevision + 1)
   expect((await chartSettingsState()).undo).toBe(beforeSettings.undo + 1)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => {
@@ -403,16 +375,12 @@ test('inserts, moves, resizes and refreshes an editable chart on the worksheet c
     return author
   }).toEqual(beforeAuthorSettings)
   expect((await chartSettingsState()).undo).toBe(beforeSettings.undo)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await chartSettings()).title).toBe('Quarterly revenue')
   expect((await chartSettingsState()).undo).toBe(beforeSettings.undo + 1)
-  const reopenedChart = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find((entry) => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name)
+  const reopenedChart = await evaluateWorkbench(page, ({ officeAPI }) => {
     const workbook = officeAPI.getActiveWorkbook()!
     const reopened = officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false })
     return reopened.getActiveSheet()!.getCharts()[0]!.getInfo()

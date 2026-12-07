@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 
 type WorkbenchSnapshot = {
@@ -34,9 +35,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('a chart data sheet is cancelled or adopted before one document transaction and reopens from DOCX', async ({ page }) => {
-  const before = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { studio } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const before = await evaluateWorkbench(page, async ({ studio }) => {
     const history = studio.editor.history.units[studio.activeDocumentId]
     return { undo: history.undo.length, chartCount: studio.getDocumentModel(studio.activeDocumentId)?.charts?.length ?? 0 }
   })
@@ -66,18 +65,14 @@ test('a chart data sheet is cancelled or adopted before one document transaction
   await enterFormula('=1/2')
   await data.getByRole('button', { name: '采用数据', exact: true }).click()
   await expect(data).toBeHidden()
-  const draftHistory = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { studio } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const draftHistory = await evaluateWorkbench(page, async ({ studio }) => {
     return studio.editor.history.units[studio.activeDocumentId].undo.length
   })
   expect(draftHistory).toBe(before.undo)
   await chart.getByRole('button', { name: '插入', exact: true }).click()
   await expect(chart).toBeHidden()
 
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { studio, officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ studio, officeAPI }) => {
     const document = officeAPI.getActiveDocument()!
     const chart = document.getModel().charts?.at(-1)
     const history = studio.editor.history.units[studio.activeDocumentId].undo.length
@@ -105,9 +100,7 @@ test('revoking document edit rights closes a live chart data workbench', async (
   await chart.getByRole('button', { name: '编辑数据表', exact: true }).click()
   const data = page.getByRole('dialog', { name: '编辑图表数据', exact: true })
   await expect(data.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
-  await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
     const document = officeAPI.getActiveDocument()!
     document.setPermissionRules([{ id: 'chart-grid-denied-edit', scope: 'document', action: 'edit', effect: 'deny' }])
   })
@@ -389,15 +382,13 @@ test('DOCX review-only protection tracks Canvas typing and survives saving and r
   await page.keyboard.insertText('Old text')
   await expect.poll(async () => (await snapshot(page)).text).toBe('Old text')
 
-  const imported = await page.evaluate(async () => {
+  const imported = await evaluateWorkbench(page, async ({ officeAPI: office }) => {
     type Studio = import('../../packages/office-studio/src/api/office-studio').OfficeStudio
     const root = document.querySelector<HTMLElement>('.document-workbench')
     let component = root?.__vueParentComponent
     while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
     const studio = component?.props.studio as Studio | undefined
     if (!studio) throw new Error('The document workbench is required')
-    const runtime = '/src/runtime.ts'
-    const { officeAPI: office } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
     const source = studio.getDocumentModel(studio.activeDocumentId)
     if (!source) throw new Error('The fixture document is missing')
     const bytes = await office.exportDocBySnapshotAsync({ ...source, name: 'review-only-source', metadata: { ...source.metadata,
@@ -422,15 +413,13 @@ test('DOCX review-only protection tracks Canvas typing and survives saving and r
   await bridge.press('Control+Y')
   await expect.poll(async () => (await snapshot(page)).text).toBe('新🙂Old text')
 
-  const reopened = await page.evaluate(async () => {
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI: office }) => {
     type Studio = import('../../packages/office-studio/src/api/office-studio').OfficeStudio
     const root = document.querySelector<HTMLElement>('.document-workbench')
     let component = root?.__vueParentComponent
     while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
     const studio = component?.props.studio as Studio | undefined
     if (!studio) throw new Error('The document workbench is required')
-    const runtime = '/src/runtime.ts'
-    const { officeAPI: office } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
     const doc = office.getActiveDocument()
     if (!doc) throw new Error('The imported document is missing')
     const denied = (action: () => unknown) => { try { action(); return false } catch { return true } }

@@ -81,7 +81,7 @@ test('the Ant move dialog converts an existing chart in one history entry and un
   expect(converted.chart.id).toBe(before.chart.id); expect(converted.chart.source.sheetId).toBe(before.sheetId)
   expect(converted.undo).toBe(before.undo + 1)
   await page.evaluate(async () => {
-    const { officeAPI } = await import('/src/runtime.ts') as Runtime; await officeAPI.getActiveWorkbook()!.undo()
+    const { officeAPI } = await import(/* @vite-ignore */ ['/src', 'runtime.ts'].join('/')) as Runtime as Runtime; await officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await inspect(page)).type).toBe(0)
   expect((await inspect(page)).chart).toEqual(before.chart)
@@ -90,7 +90,7 @@ test('the Ant move dialog converts an existing chart in one history entry and un
 test('manual zoom disables fit and public save/reopen keeps the page and source grid', async ({ page }) => {
   await create(page, true)
   const result = await page.evaluate(async () => {
-    const { officeAPI } = await import('/src/runtime.ts') as Runtime, book = officeAPI.getActiveWorkbook()!, report = book.getActiveSheet()!
+    const { officeAPI } = await import(/* @vite-ignore */ ['/src', 'runtime.ts'].join('/')) as Runtime as Runtime, book = officeAPI.getActiveWorkbook()!, report = book.getActiveSheet()!
     report.zoom(0.75)
     const saved = book.savePublicSnapshot(), reopened = officeAPI.createWorkbook({ ...saved, id: 'chart-sheet-reopened' })
     const page = reopened.getSheetByName('Report')!, chart = page.getPrimaryChart()!
@@ -117,7 +117,7 @@ test('the chart-sheet type Ribbon entry updates the fallback primary and keeps i
 test('real XLSX writer and parser reopen a native chart page and a fully selectable source merge', async ({ page }, testInfo) => {
   await create(page, true)
   const exported = await page.evaluate(async () => {
-    const { officeAPI } = await import('/src/runtime.ts') as Runtime, book = officeAPI.getActiveWorkbook()!
+    const { officeAPI } = await import(/* @vite-ignore */ ['/src', 'runtime.ts'].join('/')) as Runtime as Runtime, book = officeAPI.getActiveWorkbook()!
     const primary = book.getActiveSheet()!.getPrimaryChart()!, source = book.getSheetBySheetId(primary.getInfo().source.sheetId!)!
     source.getRange('D5').setValue('Imported merge'); source.getRange('D5:F7').merge()
     const file = await officeAPI.exportSheetByUnitIdAsync(book.id)
@@ -139,7 +139,7 @@ test('real XLSX writer and parser reopen a native chart page and a fully selecta
   expect(reopened.primaryId).toBe(reopened.chart.id); expect(reopened.chart.title).toBe('Page chart')
   await page.getByRole('tab', { name: exported.sourceName, exact: true }).click()
   const range = await page.evaluate(async ({ layoutURL, viewURL }) => {
-    const { studio } = await import('/src/runtime.ts') as Runtime
+    const { studio } = await import(/* @vite-ignore */ ['/src', 'runtime.ts'].join('/')) as Runtime as Runtime
     const { SpreadsheetGeometry } = await import(layoutURL) as typeof import('../../packages/office-studio/src/rendering/spreadsheet/layout')
     const { toExcelWorkbookView } = await import(viewURL) as typeof import('../../packages/office-studio/src/services/excelViewAdapter')
     const book = studio.editor.workbook.model, view = toExcelWorkbookView(book)
@@ -151,7 +151,7 @@ test('real XLSX writer and parser reopen a native chart page and a fully selecta
   const grid = page.getByRole('grid', { name: '工作表画布', exact: true }), bounds = (await grid.boundingBox())!
   await page.mouse.click(bounds.x + range.member.x + range.member.width / 2, bounds.y + range.member.y + range.member.height / 2)
   await expect.poll(() => page.evaluate(async () => {
-    const { studio } = await import('/src/runtime.ts') as Runtime
+    const { studio } = await import(/* @vite-ignore */ ['/src', 'runtime.ts'].join('/')) as Runtime as Runtime
     return studio.getSelectionState()?.ranges.map(({ startRow, endRow, startColumn, endColumn }) => [startRow, endRow, startColumn, endColumn])
   })).toEqual([[4, 6, 3, 5]])
   await grid.press('F2')

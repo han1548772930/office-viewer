@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 
 // Native OOXML + password Worker + Canvas/Workbench drafts; run in unified validation.
@@ -7,9 +8,7 @@ for (const mode of ['readOnly', 'comments', 'forms'] as const) test(`${mode} sur
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   await expect(bridge).toBeVisible()
 
-  const initial = await page.evaluate(async mode => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const initial = await evaluateWorkbench(page, async ({ officeAPI }, mode) => {
     const active = officeAPI.getActiveDocument()
     if (!active) throw new Error('Expected an active document')
     const source = active.getModel()
@@ -43,9 +42,7 @@ for (const mode of ['readOnly', 'comments', 'forms'] as const) test(`${mode} sur
     await expect(editor).toHaveCount(0)
   }
 
-  const result = await page.evaluate(async mode => {
-    const runtime = '/src/runtime.ts'
-    const { officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }, mode) => {
     const document = officeAPI.getActiveDocument()!
     const model = document.getModel(), [answer] = model.contentControls ?? []
     if (!answer) throw new Error('The form field disappeared')
@@ -73,9 +70,7 @@ for (const mode of ['readOnly', 'comments', 'forms'] as const) test(`${mode} sur
 test('an XML-backed form fill persists permitted aliases and atomically rejects a locked alias', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  const result = await page.evaluate(async () => {
-    const runtime = '/src/runtime.ts'
-    const { studio, officeAPI } = await import(/* @vite-ignore */ runtime) as typeof import('../../examples/workbench/src/runtime')
+  const result = await evaluateWorkbench(page, async ({ studio, officeAPI }) => {
     const original = officeAPI.getActiveDocument()!.getModel()
     const paragraph = original.blocks.find(block => block.type === 'paragraph')!
     const blocks = ['origin', 'locked'].map(id => ({ ...paragraph, id, runs: [{ ...paragraph.runs[0]!, id: `${id}-r`, text: 'old' }] }))

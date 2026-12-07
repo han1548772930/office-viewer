@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 import { chordHistorySavepoint, chordScreenPoint, chordSourceVersion, chordTooltip, hoverChord, insertChordChart,
   openChordSettings, setChordAppearance } from './helpers/chart-chord-settings'
@@ -91,9 +92,8 @@ test('mapping excludes endpoints from weight choices, allows count and diagnoses
 
 test('font/color and group resets remain independent and preserve authored theme tokens', async ({ page }) => {
   const title = 'Chord independent resets draft'; await insertChordChart(page, title, false, true)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
+  await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
     await chart.setChordLayout({ padAngle: 7, clockwise: false })
     await chart.setChordLabel({ color: 'gray.700', fontSize: 18, bold: true, italic: true, family: 'Georgia', rotation: 27, distance: 15 })
     await chart.setChordRibbon({ color: 'target', opacity: 0.3, width: 2, type: 'dotted' }); await chart.setChordEmphasis({ focus: 'self' })
@@ -132,9 +132,8 @@ test('node/ribbon aggregate tooltips keep keyboard focus and history, cache hove
   await expect(chordTooltip(page)).toContainText('B — A'); await expect(chordTooltip(page)).toContainText('Weight：5.00')
   expect((await statisticalChartSnapshot(page)).contents).toBe(before.contents); expect(await chordHistorySavepoint(page)).toBe(history)
   await page.keyboard.press('Escape'); await expect(chordTooltip(page)).toBeHidden()
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C2:C5').setValues([[4], [6], [8], [2]])
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+ officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C2:C5').setValues([[4], [6], [8], [2]])
   })
   await expect(hitbox).toHaveAttribute('aria-busy', 'false')
   await hoverChord(page, hitbox); await expect(chordTooltip(page)).toContainText('Weight：10.00')
@@ -145,9 +144,8 @@ test('node/ribbon aggregate tooltips keep keyboard focus and history, cache hove
 
 test('viewable protected Chord keeps tooltip interaction while edit commands fail without changing history', async ({ page }) => {
   const title = 'Chord read-only tooltip draft', hitbox = await insertChordChart(page, title)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!, sheet = workbook.getActiveSheet()!
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!, sheet = workbook.getActiveSheet()!
     const snapshot = workbook.save(), protectedSheet = snapshot.sheets.find(candidate => candidate.id === sheet.getSheetId())
     if (!protectedSheet) throw new Error('Protected Chord sheet is missing')
     // Loading another owner's viewable workbook is a valid entry path. The
@@ -160,9 +158,8 @@ test('viewable protected Chord keeps tooltip interaction while edit commands fai
   await expect(hitbox).toHaveClass(/chart-view-only/)
   const before = await statisticalChartSnapshot(page), history = await chordHistorySavepoint(page)
   await hoverChord(page, hitbox); await expect(chordTooltip(page)).toContainText('Weight：5.00')
-  const message = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
+  const message = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const chart = officeAPI.getActiveWorkbook()!.getActiveSheet()!.getCharts()[0]!
     try { await chart.setChordNode({ opacity: 0.2 }); return 'Unexpected success' }
     catch (error) { return error instanceof Error ? error.message : String(error) }
   })
@@ -199,7 +196,12 @@ test('theme, zoom, scroll, blur and workbench disposal clear tooltips and preser
   await expect(hitbox).toHaveAttribute('data-rendered', 'true')
   const snapshot = await statisticalChartSnapshot(page), point = await chordScreenPoint(hitbox, snapshot)
   await page.mouse.move(point.x, point.y); await expect(chordTooltip(page)).toContainText('Weight：5.00')
-  expect(snapshot.contents).toBe(before.contents); expect(await chordHistorySavepoint(page)).toBe(history)
+  // ONLYOFFICE persists worksheet zoomScale (WorksheetChildOther.cpp: CSheetView::toXML).
+  // Theme/hover leave author content unchanged, while the explicit zoom edit survives saving.
+  const expected = JSON.parse(before.contents), actual = JSON.parse(snapshot.contents)
+  expect(actual.sheets[0].zoom).toBe(1.1)
+  expected.sheets[0].zoom = 1.1
+  expect(actual).toEqual(expected); expect(await chordHistorySavepoint(page)).toBe(history)
   await statisticalChartHistory(page, 'undo'); await expect(hitbox).toHaveCount(0); await expect(chordTooltip(page)).toBeHidden()
   await expect(page.locator('.chart-render-error')).toHaveCount(0)
 })

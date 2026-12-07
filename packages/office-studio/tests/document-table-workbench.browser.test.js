@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
@@ -7,125 +8,15 @@ import { createServer } from 'vite'
 // Deferred DOC-06 browser drafts. ClipboardEvent and CompositionEvent assertions
 // cover event wiring only; system clipboard permissions and real Windows IME need separate acceptance.
 const fixturePath = '/__document-table-workbench-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Docs table contracts</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { createApp, h, KeepAlive, ref, shallowRef } from 'vue'
-import { cloneModel as cloneDocsFixtureModel } from '/packages/office-studio/src/domain/serialization'
-import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
-import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { FDocument } from '/packages/office-studio/src/api/facade'
-import { FDocumentTable } from '/packages/office-studio/src/api/document-tables'
-import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
-import { createBlankDocument } from '/packages/office-studio/src/domain/model'
-import { blocksFromHtml, createParagraph, createRun, createTable, documentHtml, normalizeDocument, tableForBlock, runText } from '/packages/office-studio/src/features/document/model/document-model'
-import { documentTableGrid } from '/packages/office-studio/src/features/document/model/document-table-grid'
-import { documentSegmentIdForHost } from '/packages/office-studio/src/api/document-segments'
-import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
-import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
-import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
-import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
-const copy = value => cloneDocsFixtureModel(value)
-const initial = createBlankDocument(); initial.id = 'table-browser'; initial.name = '表格行为草稿'
-initial.page = { width: 620, height: 460, marginTop: 40, marginBottom: 40, marginLeft: 40, marginRight: 40 }
-const block = createParagraph(); block.id = 'table'; block.type = 'table'; block.runs = []
-const table = createTable(10, 3); table.columnWidths = [140, 140, 140]; table.headerRowCount = 1
-table.style = { layout: 'fixed', width: 420, cellMargin: { top: 4, right: 4, bottom: 4, left: 4 } }
-table.rows.forEach((row, r) => { row.id = 'row-' + r; row.height = r % 2 ? 74 : 54; row.heightRule = r % 2 ? 'atLeast' : 'exact'; row.allowSplit = r % 2 === 1
-  row.cells.forEach((cell, c) => { cell.id = 'cell-' + r + '-' + c; cell.blocks = [createParagraph('R' + r + 'C' + c)]; cell.blocks[0].id = 'p-' + r + '-' + c
-    cell.style.margin = { top: 3 + r, right: 4 + c, bottom: 5 + r, left: 6 + c }
-    cell.style.borders = { top: { width: c + 1, color: c ? '#008800' : '#880000', style: c ? 'dash' : 'dot' } }
-  })
-})
-table.columnTypes = { 2: { type: 'dropdown', dropdownOptions: [{ id: 'first', label: '同名', color: '#ff0000' }, { id: 'second', label: '同名', color: '#0000ff' }] } }
-table.rows[0].cells[2].blocks[0].runs = [createRun('同名')]; table.rows[0].cells[2].style.selectedDropdownOptionId = 'first'
-table.rows[1].cells[2].blocks[0].runs = [createRun('同名')]; table.rows[1].cells[2].style.selectedDropdownOptionId = 'first'
-block.metadata = { table }; initial.blocks = [createParagraph('Before'), block, createParagraph('After')]; initial.blocks[0].id = 'before'; initial.blocks[2].id = 'after'
-let studio = new OfficeStudio({ document: normalizeDocument(initial), currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), visible = ref(true), dark = ref(false), variant = ref('classic'), workbench = ref(), notices = [], commands = []
-let unsubscribe, currentSegmentId = ''
-function observe() {
-  unsubscribe?.()
-  const changed = studio.events.addEvent('ContentChanged', event => { if (event.unitId === api.value.id) model.value = api.value.getModel() })
-  const executed = studio.events.addEvent('CommandExecuted', event => { if (event.unitId === api.value.id && event.kind === 'document') commands.push(event.id) })
-  unsubscribe = () => { changed.dispose(); executed.dispose() }
-}
-observe()
-const tableApi = () => new FDocumentTable(api.value, 'table', currentSegmentId)
-function geometry(row, column, page) {
-  const layout = workbench.value.$refs.canvasRef.getLayout(), scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
-  const owner = documentTableGrid(tableApi().getSource()).cellAt(row, column)
-  const host = currentSegmentId ? api.value.getSegmentHost(currentSegmentId) : undefined
-  const cells = host ? (layout.auxiliaryContent ?? []).filter(content => content.host.kind === host.kind && content.host.story === host.story && content.host.sectionId === host.sectionId).flatMap(content => content.cells) : layout.cells
-  const cell = cells.find(cell => cell.cellId === owner.cell.id && (page === undefined ? !cell.repeatedHeader : cell.page === page))
-  if (!cell) throw new Error('Missing fixture cell')
-  scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll'))
-  const visible = cell.clip ? { x: Math.max(cell.x, cell.clip.x), y: Math.max(cell.y, cell.clip.y), width: Math.min(cell.x + cell.width, cell.clip.x + cell.clip.width) - Math.max(cell.x, cell.clip.x), height: Math.min(cell.y + cell.height, cell.clip.y + cell.clip.height) - Math.max(cell.y, cell.clip.y) } : cell
-  const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollTop: scroll.scrollTop, scrollLeft: scroll.scrollLeft, zoom: 100 })
-  return { x: bounds.left + offset.x + visible.x + visible.width / 2, y: bounds.top + offset.y + visible.y + visible.height / 2 }
-}
-window.documentTableFixture = {
-  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
-  snapshot: () => copy(model.value), commands: () => commands.filter(id => !id.startsWith('doc.operation.')), notices: () => [...notices], point: geometry,
-  history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
-  select: range => tableApi().selectRange(range),
-  hostSource: () => copy(tableApi().getSource()),
-  hostTables: () => api.value.getTables(currentSegmentId).map(table => ({ id: table.getId(), source: copy(table.getSource()) })),
-  hostFragments: () => {
-    const layout = layoutDocument(model.value, createTextMeasurer())
-    return copy((layout.auxiliaryContent ?? []).flatMap(content => content.tableFragments))
-  },
-  hostSetup: (story, isDark, ribbonLayout) => {
-    const next = copy(initial), source = copy(next.blocks.find(block => block.id === 'table'))
-    source.metadata.table.rows = source.metadata.table.rows.slice(0, 3)
-    source.metadata.table.rows.forEach(row => { row.height = 36; row.heightRule = 'exact'; row.cells = row.cells.slice(0, 2) })
-    source.metadata.table.columnWidths = [140, 140]; source.metadata.table.style.width = 280; delete source.metadata.table.columnTypes
-    next.page = { width: 620, height: 800, marginTop: 220, marginBottom: 220, marginLeft: 40, marginRight: 40 }
-    const first = createParagraph('Body untouched'), tail = createParagraph('Second page untouched'); first.id = 'host-body'; tail.id = 'host-tail'
-    next.blocks = [first, { ...createParagraph(), id: 'host-break', type: 'pageBreak', runs: [] }, tail]
-    const projected = projectDocumentStoryBlocks({ blocks: [source], runs: [], paragraphs: [] })
-    next.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, differentFirstPage: story.startsWith('firstPage'), differentOddEven: story.startsWith('evenPage'),
-      [story]: projected.text, storyContent: { [story]: projected.content } } }
-    const noteKind = ['footnote', 'endnote'].includes(story) ? story : undefined
-    if (noteKind) {
-      next.page.marginTop = 40; next.page.marginBottom = 40
-      const reference = createRun('1'); reference.metadata = { note: { type: noteKind, noteId: 'geometry-note' } }; first.runs.push(reference)
-      next.sectionHeaderFooters = undefined
-      source.metadata.table.columnWidths = []; delete source.metadata.table.style.width
-      source.metadata.table.rows.forEach(row => row.cells.forEach(cell => { cell.style.margin = { top: 8, right: 8, bottom: 8, left: 8 } }))
-      if (noteKind === 'endnote') next.blocks[1] = { ...next.blocks[1], type: 'sectionBreak', sectionBreak: { type: 'nextPage', setup: { width: 520, columnCount: 2, columnGap: 20 } } }
-      const noteContent = projectDocumentStoryBlocks({ blocks: [source], runs: [], paragraphs: [] }, 'display').content
-      next[noteKind === 'footnote' ? 'footnotes' : 'endnotes'] = { 'geometry-note': { id: 'geometry-note', text: '', referenceBlockId: first.id, referenceRunId: reference.id, content: noteContent } }
-      next.noteSettings = { [noteKind]: noteKind === 'footnote' ? { columnCount: 3 } : { position: 'docEnd' } }
-    }
-    unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: next, currentUserId: 'editor' }); studio.activateDocument(next.id)
-    api.value = new FDocument(studio, next.id); model.value = api.value.getModel(); observe()
-    const host = noteKind ? { kind: 'note', noteKind, noteId: 'geometry-note' } : { kind: 'story', sectionId: 'first', story }
-    currentSegmentId = documentSegmentIdForHost(model.value, host); dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = ribbonLayout
-    return { segmentId: currentSegmentId, body: copy(model.value.blocks), expectedNestedWidth: noteKind === 'footnote' ? 58 : noteKind === 'endnote' ? 89 : undefined }
-  },
-  permission: rules => { api.value.setPermissionRules(rules) },
-  selectText: (row, column, offset = 0) => { const source = tableApi().getSource(), owner = documentTableGrid(source).cellAt(row, column), paragraph = owner.cell.blocks[0]; api.value.setInputSelection({ anchor: { blockId: 'table', row: owner.row, col: owner.cellIndex, cellBlockId: paragraph.id, offset }, focus: { blockId: 'table', row: owner.row, col: owner.cellIndex, cellBlockId: paragraph.id, offset } }, undefined, currentSegmentId ? api.value.getSegmentHost(currentSegmentId) : undefined) },
-  appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
-  show: value => { visible.value = value },
-  scrollTo: (row, column) => { const layout = layoutDocument(model.value, createTextMeasurer()), source = tableForBlock(model.value.blocks.find(block => block.id === 'table')), owner = documentTableGrid(source).cellAt(row, column), cell = layout.cells.find(cell => cell.cellId === owner.cell.id && !cell.repeatedHeader), scroll = document.querySelector('.document-scroll'); scroll.scrollTop = Math.max(0, cell.y - 100); scroll.dispatchEvent(new Event('scroll')) },
-  clipboard: (type, text = '', html = '') => { const input = document.querySelector('.document-input-bridge textarea') ?? document.querySelector('textarea.document-input-bridge'), data = new DataTransfer(); if (text) data.setData('text/plain', text); if (html) data.setData('text/html', html); const event = new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true }); input.dispatchEvent(event); return { prevented: event.defaultPrevented, text: data.getData('text/plain'), html: data.getData('text/html') } },
-  htmlRoundtrip: html => { const blocks = blocksFromHtml(html), first = tableForBlock(blocks[0]); const serialized = documentHtml({ ...model.value, blocks }); const reopened = blocksFromHtml(serialized); return { source: copy(first), html: serialized, reopened: copy(tableForBlock(reopened[0])) } },
-  saveReopen: () => { const saved = copy(api.value.saveModel()); unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); model.value = api.value.getModel(); observe(); return copy(model.value) },
-}
-  const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, { ref: workbench, key: 'workbench', modelValue: model.value, documentApi: api.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-  'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message) }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台暂时隐藏') }) }) })
-app.use(createDocsFixtureI18n()).mount('#app')
-window.addEventListener('pagehide', () => { unsubscribe?.(); app.unmount(); studio.dispose() }, { once: true })
-</script></body></html>`
+
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  const fixture = await readFile(new URL('./fixtures/document-table-workbench.html', import.meta.url), 'utf8')
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-table-workbench.html'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'document-table-workbench-fixture',
     configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => { try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) } }) },
-  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')

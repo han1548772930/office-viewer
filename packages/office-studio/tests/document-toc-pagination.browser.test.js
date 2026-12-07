@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
@@ -7,68 +8,19 @@ import vue from '@vitejs/plugin-vue'
 // Unexecuted real Canvas/Ant/Facade/history drafts. Synthetic FontFaceSet
 // notifications verify lifecycle wiring; they do not claim real font/IME coverage.
 const fixturePath = '/__document-toc-pagination__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { createApp, h, KeepAlive, ref, shallowRef, watch } from 'vue'
-import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
-import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { FDocument } from '/packages/office-studio/src/api/facade'
-import { waitForDocumentTocPagination } from '/packages/office-studio/src/api/document-toc-pagination'
-import { createBlankDocument } from '/packages/office-studio/src/domain/model'
-import { createParagraph, runText } from '/packages/office-studio/src/features/document/model/document-model'
-import { documentTextFieldRanges } from '/packages/office-studio/src/features/document/model/document-text-fields'
-import { documentTocPageNumbers } from '/packages/office-studio/src/features/document/toc/document-toc'
-import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
-const initial = createBlankDocument(); initial.id = 'toc-canvas'; initial.name = '目录重排'
-initial.page = { ...initial.page, width: 420, height: 380, marginTop: 30, marginBottom: 30, marginLeft: 30, marginRight: 30 }
-initial.blocks = [{ ...createParagraph('正文输入位置'), id: 'body' }, ...Array.from({ length: 12 }, (_, index) => ({
-  ...createParagraph('章节标题 ' + (index + 1)), id: 'heading-' + index, type: 'heading', level: index % 3 + 1,
-}))]
-const studio = new OfficeStudio({ document: initial, currentUserId: 'editor' }); studio.activateDocument(initial.id)
-const api = new FDocument(studio, initial.id), model = shallowRef(api.getModel()), workbench = ref(), dark = ref(false), variant = ref('classic'), visible = ref(true)
-const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
-api.setInputSelection({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } })
-const state = () => workbench.value?.$.setupState
-window.tocFixture = {
-  ready: () => state()?.tocLayoutPublication?.complete === true && state().tocLayoutPublication.source === state().model,
-  layout: () => { const publication = state()?.tocLayoutPublication; return publication && { complete: publication.complete, fontVersion: publication.fontVersion,
-    generation: publication.layoutGeneration, labels: documentTocPageNumbers(publication.layout.headings, publication.layout.pages) } },
-  fields: () => documentTextFieldRanges(api.getModel()).filter(range => range.field.field === 'PAGEREF').map(range => ({
-    headingId: range.block.metadata.documentToc.headingId, page: range.field.cachedResult })),
-  history: () => ({ undo: studio.editor.history.units[api.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.id]?.redo.length ?? 0 }),
-  settle: () => waitForDocumentTocPagination(studio, api.id),
-  undo: () => api.undo(), redo: () => api.redo(), show: value => { visible.value = value },
-  appearance: (isDark, layout) => { dark.value = isDark; studio.toggleDarkMode(isDark); variant.value = layout },
-  insert: () => studio.executeCommand('doc.command.insert-table-of-contents', { unitId: api.id, title: '目录' }),
-  openDialog: () => api.openTableOfContentsDialog(),
-  tocText: () => api.getModel().blocks.filter(block => block.metadata.documentToc?.role === 'entry').map(block => runText(block.runs)),
-  selectToc: () => { const block = api.getModel().blocks.find(block => block.metadata.documentToc?.role === 'entry');
-    return api.setInputSelection({ anchor: { blockId: block.id, offset: 0 }, focus: { blockId: block.id, offset: 0 } }) },
-  renameFirstHeading: () => { const selection = { anchor: { blockId: 'heading-0', offset: 0 }, focus: { blockId: 'heading-0', offset: 0 } };
-    api.setInputSelection(selection); return api.executeCommand({ id: 'doc.command.insert-text', text: '新标题 ' }, selection) },
-}
-const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-  default: () => h(KeepAlive, null, { default: () => visible.value ? h(DocumentWorkbench, {
-    ref: workbench, modelValue: model.value, documentApi: api, ribbonVariant: variant.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo,
-    'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.undo(), onRedo: () => api.redo(),
-  }) : null }),
-}) })
-app.use(createDocsFixtureI18n()).mount('#app')
-window.addEventListener('pagehide', () => { stop(); app.unmount(); studio.dispose() }, { once: true })
-</script></body></html>`
+
 
 let server, browser, page, baseURL, errors
 beforeAll(async () => {
-  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/src/components/DocumentWorkbench.vue'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
+  const fixture = await readFile(new URL('./fixtures/document-toc-pagination.html', import.meta.url), 'utf8')
+  server = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/document-toc-pagination.html'], include: ['vue', 'pinia', 'antdv-next'] }, cacheDir: 'node_modules/.vite-docs/' + fixturePath.slice(1), root: process.cwd(), plugins: [vue(), {
     name: 'toc-pagination-fixture', configureServer(vite) {
       vite.middlewares.use(fixturePath, async (_req, res, next) => {
         try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
         catch (error) { next(error) }
       })
     },
-  }], server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  }], server: { host: '127.0.0.1', port: 0, hmr: false, watch: null }, logLevel: 'error' })
   await server.listen()
   const address = server.httpServer.address()
   if (!address || typeof address === 'string') throw new Error('Vite did not allocate a fixture port')

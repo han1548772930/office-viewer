@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test } from '@playwright/test'
 
 // Draft: exercises the served dictionaries, Worker, Workbench, editing history and session ignores together.
@@ -80,9 +81,7 @@ test('spelling navigates from body to header and replaces only the header word',
   await panel.getByRole('button', { name: '替换', exact: true }).click()
   await expect(panel.getByText('1 / 1', { exact: true })).toBeVisible()
   await expect(panel.getByText('speling', { exact: true })).toBeVisible()
-  await expect.poll(() => page.evaluate(async () => {
-    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
-    const { studio, officeAPI } = await import(path) as typeof import('../../examples/workbench/src/runtime')
+  await expect.poll(() => evaluateWorkbench(page, async ({ studio, officeAPI }) => {
     const model = studio.getDocumentModel(studio.activeDocumentId)
     const content = model?.sectionHeaderFooters?.first?.storyContent?.header
     return { body: officeAPI.getActiveDocument()?.getText().trim(), header: content?.blocks?.[0]?.runs.map(run => run.text).join('') }

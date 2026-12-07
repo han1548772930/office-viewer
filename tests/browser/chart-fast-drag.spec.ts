@@ -1,3 +1,4 @@
+import { evaluateWorkbench } from './helpers/workbench-runtime'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 type Position = { left: number; top: number }
@@ -64,9 +65,8 @@ async function setup(page: Page, title: string) {
   })
   await page.goto('/')
   await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
-  await page.evaluate(async title => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
+  await evaluateWorkbench(page, async ({ officeAPI }, title) => {
+    const sheet = officeAPI.getActiveWorkbook()!.getActiveSheet()!
     sheet.getRange('A1:B4').setValues([['Category', 'Units'], ['A', 10], ['B', 20], ['C', 30]])
     await sheet.insertChart(sheet.newChart('column').setSource('A1:B4').setCategoryField(0).setValueFields([1])
       .setAbsolutePosition(100, 100).setSize(460, 300).setLegend({ visible: false }).setTitle(title).build())
@@ -123,19 +123,16 @@ test('fast captured chart moves cross the authored rectangle while held and comm
   expect(applied.undo).toBe(before.undo + 1)
   expect(applied.chart.revision).toBe(before.chart.revision + 1)
   await expect.poll(async () => hitbox.evaluate(element => element.hasPointerCapture(window.__chartFastDragProbe.pointerId))).toBe(false)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); officeAPI.getActiveWorkbook()!.undo()
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+ officeAPI.getActiveWorkbook()!.undo()
   })
   await expect.poll(async () => (await author(page)).chart.position).toEqual(before.chart.position)
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); officeAPI.getActiveWorkbook()!.redo()
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+ officeAPI.getActiveWorkbook()!.redo()
   })
   await expect.poll(async () => (await author(page)).chart.position).toEqual(applied.chart.position)
-  const reopened = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name), workbook = officeAPI.getActiveWorkbook()!
+  const reopened = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const workbook = officeAPI.getActiveWorkbook()!
     return officeAPI.createWorkbook({ ...workbook.save(), id: crypto.randomUUID() }, { makeCurrent: false })
       .getActiveSheet()!.getCharts()[0]!.getInfo().position
   })
@@ -171,9 +168,8 @@ test('a workbook revision cancels a fast captured preview before pointerup and p
   const before = await author(page), initial = await position(object), start = await begin(page, hitbox)
   await page.mouse.move(start.x + 620, start.y + 160)
   await expect.poll(() => position(object)).toEqual({ left: initial.left + 620, top: initial.top + 160 })
-  await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setValue('Unrelated revision')
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+ officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').setValue('Unrelated revision')
   })
   await expect.poll(() => position(object)).toEqual(initial)
   await page.mouse.up()
@@ -181,9 +177,8 @@ test('a workbook revision cancels a fast captured preview before pointerup and p
   expect(final.chart.position).toEqual(before.chart.position)
   expect(final.undo).toBe(before.undo + 1)
   expect(final.chart.revision).toBe(before.chart.revision)
-  const unrelated = await page.evaluate(async () => {
-    const resource = performance.getEntriesByType('resource').find(entry => /\/src\/runtime\.ts(?:\?|$)/.test(entry.name))!
-    const { officeAPI } = await import(resource.name); return officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').getValue()
+  const unrelated = await evaluateWorkbench(page, ({ officeAPI }) => {
+ return officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('J1').getValue()
   })
   expect(unrelated).toBe('Unrelated revision')
   expect((await page.evaluate(() => window.__chartFastDragProbe)).errors).toEqual([])
@@ -199,7 +194,8 @@ for (const outcome of ['published', 'rejected'] as const) {
       const original = studio.commitChartChange
       let release!: () => void
       const wait = new Promise<void>(resolve => { release = resolve })
-      const gate = window.__chartReleaseGate = { entered: false, release }
+      const gate: Window['__chartReleaseGate'] = { entered: false, release }
+      window.__chartReleaseGate = gate
       studio.commitChartChange = async (...args: Parameters<typeof original>) => {
         if (args[1] !== 'Update chart' || args[2] !== chartId) return original.apply(studio, args)
         studio.commitChartChange = original
