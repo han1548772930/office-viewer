@@ -618,6 +618,10 @@ fn helper_fingerprint(sheet: &SheetInput, tables: &[table::TableInput], sheets: 
 }
 
 #[cfg(test)]
+#[path = "xlsx_formula_calendar_array_tests.rs"]
+mod array_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

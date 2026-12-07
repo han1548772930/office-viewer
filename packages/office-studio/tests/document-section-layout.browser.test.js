@@ -31,6 +31,17 @@ afterAll(async () => { await browser?.close(); await server?.close() })
 beforeEach(async () => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
   page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker
+    window.docsWorkerErrors = []
+    window.Worker = class extends NativeWorker {
+      constructor(url, options) {
+        super(url, options)
+        this.addEventListener('error', event => window.docsWorkerErrors.push({ url: String(url),
+          message: event.message, filename: event.filename, line: event.lineno, column: event.colno }))
+      }
+    }
+  })
   await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible({ timeout: 90_000 })
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.canvasReady('body')), { timeout: 90_000 }).toBe(true)
@@ -39,7 +50,7 @@ afterEach(async ({ task }) => {
   try {
     if (task.result?.state === 'fail') console.log('DOCS_SECTION_FAILURE', task.name,
       JSON.stringify(await page.evaluate(() => ({ canvas: window.documentSectionFixture.canvasStatus('body'),
-        section: window.documentSectionFixture.snapshot().sectionSetup,
+        section: window.documentSectionFixture.snapshot().sectionSetup, workerErrors: window.docsWorkerErrors,
         alert: [...document.querySelectorAll('[role="alert"]')].map(element => element.textContent) })).catch(error => ({ error: error.message }))))
     assert.deepEqual(errors, [])
   } finally { await page?.close() }
@@ -328,8 +339,12 @@ test.each(['classic', 'grid'])('real images, a table and an independent column g
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(before)
   await page.evaluate(async () => window.documentSectionFixture.objectRedo())
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
-  await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  const savedSource = await page.evaluate(() => window.documentSectionFixture.snapshot())
+  const reopenedSource = await page.evaluate(async () => window.documentSectionFixture.saveReopen())
   await waitForFixtureLayout()
+  const reopenedGeometry = await page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())
+  if (JSON.stringify(changed) !== JSON.stringify(reopenedGeometry)) console.log('DOCS_OBJECT_REOPEN',
+    JSON.stringify({ savedSource, reopenedSource, changed, reopenedGeometry }))
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
 })
 
@@ -344,6 +359,7 @@ test('balanced object flow retains text input, native image dimensions, table co
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   assert.equal(await page.evaluate(async () => window.documentSectionFixture.resizeFlowImage(90, 100)), true)
   const exported = await page.evaluate(async () => window.documentSectionFixture.objectOfficeReopen()); assert.ok(exported.bytes > 0)
+  await waitForFixtureLayout()
   await expect.poll(async () => {
     try { return (await page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).images.length } catch { return 0 }
   }).toBe(2)
@@ -390,6 +406,7 @@ test('source-row continuation remains editable after actual native DOCX export a
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows[9].includes('Office😀'))).toBe(true)
   const changed = await page.evaluate(async () => window.documentSectionFixture.tableRowContinuationGeometry())
   assert.ok((await page.evaluate(async () => window.documentSectionFixture.objectOfficeReopen())).bytes > 0)
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows)).toEqual(changed.renderedRows)
   const reopened = await page.evaluate(async () => window.documentSectionFixture.tableRowContinuationGeometry())
   assert.deepEqual(reopened.rows, changed.rows); assert.ok(reopened.fragments.some(fragment => fragment.width === 200 && fragment.column === 1))
