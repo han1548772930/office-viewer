@@ -151,7 +151,7 @@
 | goalSeek / solver 数值计算 | 部分实现 | 完善数值边界及全部权限组合 |
 | Bidi、shaping 和完整分页 Worker | 部分实现 | Docs 同字体有界合批，16 段样本入站复制 16,735,756 降至 1,046,574 字节。完整分页回溯和大文档内存待验收 |
 | 图形效果、图表和迷你图计算 | 已接通 | 验证复杂组合和两渲染后端 |
-| 四 WASM 匹配产物 | 部分实现 | bridge 顶点、compute 迷你图/签名白底、parser/writer 修订/窗口/筛选及签名验证改动待统一重建四模块，运行协议和 Office 往返验收 |
+| 四 WASM 匹配产物 | 部分实现 | Netlify 已改为 parser→compute→writer→bridge 顺序构建，失败即停，本地并行保留；云端构建及内存未验收。bridge 顶点、compute 迷你图/签名白底、parser/writer 修订/窗口/筛选及签名验证改动待统一重建四模块，运行协议和 Office 往返验收 |
 | 复制账本、取消和内存基准 | 待完成 | 同数据集测量 JS/Worker/WASM/GPU |
 
 <a id="validation"></a>

@@ -3,6 +3,7 @@
   publish = "examples/workbench/dist"
   # Vite aliases the library to its source; the example needs the four WASM
   # packages but does not require a separate library distribution build.
+  # Build WASM packages sequentially on Netlify before starting Vite.
   command = "pnpm run build:netlify"
 
 [build.environment]
