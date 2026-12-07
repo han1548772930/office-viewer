@@ -68,6 +68,14 @@ function select(id, start = 0, end = start, host) {
 window.documentLatexFixture = {
   inputValid: () => api.value?.getInputState()?.valid === true,
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  layoutState: () => {
+    const owner = workbench.value?.$?.setupState, viewport = workbench.value?.$refs.canvasRef?.$?.setupState
+    return copy({ error: viewport?.error, progress: viewport?.layoutPreparationProgress,
+      generation: viewport?.layoutGeneration, sourceIsCurrent: viewport?.layoutSource === owner?.model,
+      publication: { complete: owner?.footerLayoutPublication?.complete, pending: owner?.footerLayoutPublication?.pending },
+      lines: workbench.value?.$refs.canvasRef?.getLayout()?.lines.map(line => ({ target: line.target,
+        glyphs: line.glyphs.map(glyph => ({ text: glyph.text, latexError: glyph.latexError })) })), notices })
+  },
   noteId, notices, select, dark: value => { dark.value = value; studio?.toggleDarkMode(value) },
   setLocale(value) { locale.value = value; i18n.global.locale.value = value },
   openPopup: (request = {}, local = false) => studio?.executeCommandSync(local ? DOCUMENT_LATEX_POPUP_OPERATIONS.localOpen : DOCUMENT_LATEX_POPUP_OPERATIONS.open,

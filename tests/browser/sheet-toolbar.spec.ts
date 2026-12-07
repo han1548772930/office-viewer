@@ -345,7 +345,8 @@ test('Alt equals opens an uncommitted automatic sum in the formula input and com
 })
 
 test('function categories start automatic range editing while the explicit picker retains scalar and zero-argument parameters', async ({ page }) => {
-  test.setTimeout(300_000)
+  // This single UI transaction matrix exercises more than 90 function forms.
+  test.setTimeout(600_000)
   await address(page, 'C1')
   await ribbon(page).getByRole('tab', { name: '公式', exact: true }).click()
   await click(page, '数学')
@@ -545,7 +546,7 @@ test('information menu evaluates its selected predicate through editing, history
   await expect.poll(async () => (await cell(page, '0:2'))?.value).toBe(true)
 })
 
-test('formula menus and the open parameter form follow the whole selection permission', async ({ page }) => {
+test('formula insertion retains its original target while menus follow the whole selection permission', async ({ page }) => {
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const saved = JSON.parse(JSON.stringify(officeAPI.getActiveWorkbook()!.save())) as WorkbookModel
     saved.sheets[0]!.rangeProtectionRules = [{ id: 'formula-locked', permissionId: 'formula-locked-permission', ownerUserId: 'owner',
@@ -562,8 +563,8 @@ test('formula menus and the open parameter form follow the whole selection permi
   await evaluateWorkbench(page, ({ officeAPI }) => {
     officeAPI.getActiveWorkbook()!.getActiveSheet()!.getRange('C1:D1').activate()
   })
-  await expect(dialog.getByRole('textbox', { name: '函数参数表达式', exact: true })).toBeDisabled()
-  await expect(dialog.getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('textbox', { name: '函数参数表达式', exact: true })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: '插入到公式栏', exact: true })).toBeEnabled()
   await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
   await expect(ribbon(page).getByRole('button', { name: /^数\s*学$/ })).toBeDisabled()
   await expect(ribbon(page).getByRole('button', { name: '编辑公式', exact: true })).toBeDisabled()
@@ -581,8 +582,8 @@ test('Data Ribbon applies STOP validation and blocks invalid cell entry without 
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
   await expect(panel).toBeVisible()
   expect((await state(page)).sheets[0]?.dataValidations ?? []).toHaveLength(0)
-  await panel.getByRole('button', { name: '添加规则', exact: true }).click()
-  await expect.poll(async () => (await state(page)).sheets[0]?.dataValidations?.[0]).toMatchObject({ type: 'decimal', operator: 'equal', formula1: '100', ranges: [{ startRow: 0, endRow: 1, startCol: 0, endCol: 0 }] })
+  // An empty selection opens an uncommitted rule draft.
+  await expect(panel.locator('#sheet-validation-range')).toHaveValue('A1:A2')
   await panel.locator('#sheet-validation-type').click()
   await page.locator('.ant-select-dropdown:visible').getByText('整数', { exact: true }).click()
   await panel.locator('#sheet-validation-operator').click()
@@ -615,7 +616,7 @@ test('data-validation cell popup replaces the input draft and retains list choic
   await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
   await expect(panel).toBeVisible()
-  await panel.getByRole('button', { name: '添加规则', exact: true }).click()
+  expect((await state(page)).sheets[0]?.dataValidations ?? []).toHaveLength(0)
   await panel.locator('#sheet-validation-type').click()
   await page.locator('.ant-select-dropdown:visible').getByText('下拉列表', { exact: true }).click()
   await panel.getByRole('textbox', { name: '数据验证列表选项', exact: true }).fill('Draft,Review,Approved')
@@ -648,12 +649,20 @@ test('data-validation cell popup replaces the input draft and retains list choic
 })
 
 test('validation picks a sheet range into the draft before applying it to the existing rule', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', error => pageErrors.push(error.message))
   await address(page, 'A1')
   await ribbon(page).getByRole('tab', { name: '数据', exact: true }).click()
   await click(page, '数据验证')
   await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
-  await panel.getByRole('button', { name: '添加规则', exact: true }).click()
+  await panel.locator('#sheet-validation-type').click()
+  await page.locator('.ant-select-dropdown:visible').getByText('整数', { exact: true }).click()
+  await panel.locator('#sheet-validation-operator').click()
+  await page.locator('.ant-select-dropdown:visible').getByText('大于', { exact: true }).click()
+  await panel.getByRole('textbox', { name: '数据验证规则值', exact: true }).fill('10')
+  await panel.getByRole('button', { name: /应\s*用/ }).click()
+  await panel.locator('.validation-rule-main').click()
   const picker = panel.locator('[data-pick-target="range"]')
   const firstRule = async () => (await state(page)).sheets[0]?.dataValidations?.[0]
   const original = await firstRule()
@@ -667,6 +676,7 @@ test('validation picks a sheet range into the draft before applying it to the ex
   expect(await firstRule()).toEqual(original)
   await panel.getByRole('button', { name: /应\s*用/ }).click()
   await expect.poll(firstRule).toMatchObject({ id: original!.id, ranges: [{ startRow: 3, startCol: 3, endRow: 4, endCol: 4 }] })
+  expect(pageErrors).toEqual([])
 })
 
 test('text rotation, vertical text and shrink-to-fit redraw and participate in undo/redo', async ({ page }) => {

@@ -9,7 +9,7 @@ const fixturePath = '/__sheet-embedding-test__'
 let vite, browser, page, url, errors
 beforeAll(async () => {
   const fixture = await readFile(new URL('./fixtures/sheet-embedding.html', import.meta.url), 'utf8')
-  vite = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'node_modules/.vite-sheets/sheet-embedding',
+  vite = await createServer({ configFile: false, optimizeDeps: { entries: ['packages/office-studio/tests/fixtures/sheet-embedding.html'], include: ['vue', 'pinia', 'antdv-next'] }, root: process.cwd(), cacheDir: 'node_modules/.vite-sheets/sheet-embedding',
     plugins: [vue(), { name: 'sheet-embedding-fixture', configureServer(server) {
       server.middlewares.use(fixturePath, async (_request, response, next) => {
         try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await server.transformIndexHtml(fixturePath, fixture)) }
@@ -40,7 +40,7 @@ const inline = () => page.locator('[data-sheet-embedding-host]').first()
 const childText = () => page.evaluate(() => window.sheetEmbeddingFixture.childText())
 const childGrid = () => page.locator('.sheet-embedding-runtime [role="grid"]').first()
 async function load(query = '', denied = false) {
-  await page.goto(url + query); await page.waitForFunction(() => !!window.sheetEmbeddingFixture)
+  await page.goto(url + query, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => !!window.sheetEmbeddingFixture)
   await page.evaluate(() => window.sheetEmbeddingFixture.boot())
   if (denied) return
   await expect(inline()).toBeVisible()

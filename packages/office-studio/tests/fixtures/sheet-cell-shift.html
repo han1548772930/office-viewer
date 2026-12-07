@@ -35,9 +35,13 @@ window.cellShiftFixture = {
     candidate.sheets[0].cells['2:0'] = { ...createCell(2, 0, '合并来源'), authoredStyle: {} }
   }),
   newer: () => book().getActiveSheet().getRange('A10').setValue('较新内容'),
-  protect: () => studio.commitWorkbook(book().getId(), 'fixture protection', candidate => {
-    candidate.sheets[0].rangeProtectionRules = [{ id: 'tail', ranges: [{ startRow: 20, endRow: 20, startCol: 1, endCol: 1 }], allowedUserIds: ['owner'] }]
-  }),
+  protect: () => {
+    // Import a workbook protected by another user; the editor cannot author their rule.
+    const candidate = copy(studio.editor.workbook.model)
+    candidate.sheets[0].rangeProtectionRules = [{ id: 'tail', permissionId: 'tail-permission', ownerUserId: 'owner',
+      editState: 'onlyMe', viewState: 'othersCanView', allowedUserIds: [], ranges: [{ startRow: 20, endRow: 20, startCol: 1, endCol: 1 }] }]
+    api.disposeUnit(candidate.id); api.createWorkbook(candidate)
+  },
   filtered: () => studio.commitWorkbook(book().getId(), 'fixture filtered tail', candidate => {
     candidate.sheets[0].cells['0:0'] = createCell(0, 0, 'Filter')
     candidate.sheets[0].cells['1:0'] = createCell(1, 0, 'Keep')

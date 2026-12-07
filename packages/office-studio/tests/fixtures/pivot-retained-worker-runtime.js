@@ -41,6 +41,11 @@ export function createPivotRetainedWorkerRuntime() {
   const client = new OfficeComputeClient({ workerFactory() {
     const worker = new Worker(new URL('../../src/compute/compute.worker.ts', import.meta.url), { type: 'module', name: 'pivot-retained-real-worker' })
     workers.push(worker)
+    const terminate = worker.terminate.bind(worker)
+    worker.terminate = () => {
+      terminate()
+      for (const listener of [...listeners]) listener({ type: 'fixture-transport-released', worker })
+    }
     worker.addEventListener('message', event => {
       events.push(event.data)
       for (const listener of [...listeners]) listener(event.data)
@@ -87,7 +92,8 @@ export function createPivotRetainedWorkerRuntime() {
         }
         const requested = change === 'none' ? [] : pendingPivotReports(before, candidate).map(request => request.id)
         const sourceBefore = JSON.stringify(candidate.sheets.find(sheet => sheet.id === 'show-data').cells)
-        const expectedOrdinary = calculatePivotReport(candidate, ordinary), expectedOwned = calculatePivotReport(candidate, owned)
+        // Recompute the oracle from changed source cells, bypassing the retained owned report.
+        const expectedOrdinary = calculatePivotReport(candidate, ordinary, {}), expectedOwned = calculatePivotReport(candidate, owned, {})
         if (change !== 'none') await prepare(candidate, before)
         const actualPacket = packet(candidate.id)
         if (!actualPacket) throw new Error('Production pivot Worker returned no result')
@@ -107,9 +113,24 @@ export function createPivotRetainedWorkerRuntime() {
       const { before, candidate } = pair(8192), authored = clone(candidate), controller = new AbortController()
       client.setDocumentRevision(candidate.id, 0)
       let triggered = false
+      let cancellationWorker
+      // A rejected job can still own memory until the Worker acknowledges cancellation
+      // or the grace timer retires it. Observe that boundary before recovery submission.
+      const release = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { listeners.delete(observeRelease); reject(new Error('Canceled Worker did not release its task')) }, 10_000)
+        function observeRelease(event) {
+          if (!triggered) return
+          if (event.type === 'fixture-transport-released' && event.worker === cancellationWorker
+            || ['cancelled', 'result', 'error'].includes(event.type) && event.context?.unitId === candidate.id) {
+            clearTimeout(timer); listeners.delete(observeRelease); resolve()
+          }
+        }
+        listeners.add(observeRelease)
+      })
+      release.catch(() => {})
       const observe = event => {
         if (triggered || event.type !== 'progress' || event.context.unitId !== candidate.id || event.context.kind !== 'pivotReport' || event.ratio !== 0) return
-        triggered = true
+        triggered = true; cancellationWorker = workers.at(-1)
         if (action === 'cancel') controller.abort()
         else if (action === 'revision') client.setDocumentRevision(candidate.id, 1)
         else if (action === 'close') client.forgetDocument(candidate.id)
@@ -121,6 +142,7 @@ export function createPivotRetainedWorkerRuntime() {
           error => ({ code: error.code, message: error.message }))
         const unchanged = JSON.stringify(candidate) === JSON.stringify(authored)
         listeners.delete(observe); client.forgetDocument(candidate.id)
+        await release
         const recovery = pair(256); client.setDocumentRevision(recovery.candidate.id, 0)
         await prepare(recovery.candidate, recovery.before)
         return { triggered, rejected, unchanged, recoveryEngineVersion: packet(recovery.candidate.id)?.engineVersion,

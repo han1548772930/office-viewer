@@ -77,6 +77,15 @@ export function calculateSheetAxisAutoFit(sheet: ExcelSheetView, axis: 'row' | '
       maximum = Math.max(maximum, axis === 'column' ? size.width + 12 + indent + arrowSpace : size.height * scale + 6)
       continue
     }
+    // ONLYOFFICE WorksheetView's _updateRowHeight uses text height directly for
+    // unrotated cells. For plain unwrapped text, horizontal advances cannot affect
+    // that height. Keep rich text, pictures, wrapping and shrink-to-fit on layout.
+    if (axis === 'row' && direction === 0 && sheetCellWrapStrategy(cell) !== 'wrap'
+      && !sheetCellShrinkToFit(cell) && !cell.richText?.length) {
+      const lineCount = presentation.text.split(/\r\n|\r|\n/u).length
+      maximum = Math.max(maximum, base.lineHeight * lineCount + 6)
+      continue
+    }
     const widthOf = (text: string) => options.measure(text, base.font)
     const rich = layoutSheetCellRichText(cell, presentation.text, { width: availableWidth, height: Infinity,
       wrap: axis === 'row' && sheetCellWrapStrategy(cell) === 'wrap', stacked: direction === 'v', measure: options.measure })

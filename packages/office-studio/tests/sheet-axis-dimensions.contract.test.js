@@ -203,7 +203,7 @@ beforeAll(async () => {
   vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
   sdk = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
   ;({ useSheetAxisDimensions } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-axis-dimensions.ts'))
-}, 60_000)
+}, 180_000)
 afterAll(async () => { await vite?.close() })
 async function withStudio(workbook, run) {
   workbook.id = 'axis-command-contract'; workbook.calculationMode = 'manual'

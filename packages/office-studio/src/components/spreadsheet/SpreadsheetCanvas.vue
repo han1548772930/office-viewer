@@ -2698,7 +2698,7 @@ function onKeydown(event: KeyboardEvent) {
       headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
     if (event.defaultPrevented) return
   }
-  if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && (fillDrag || pendingFillPress || headerDrag.value || headerSelectionDrag)) {
+  if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && (resizeDrag.value || freezeDrag.value || fillDrag || pendingFillPress || headerDrag.value || headerSelectionDrag)) {
     event.preventDefault(); event.stopPropagation(); clearPointerGesture(); return
   }
   if (!props.selectedSlicerId || props.editingKey || event.isComposing || event.keyCode === 229) return

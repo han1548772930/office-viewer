@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 import { layoutDocumentCooperatively } from './document-layout'
+import { LatexFormulaError } from '../latex/latex-parser'
 import type { LayoutMeasurer } from './document-layout-types'
 import { captureDocumentGraph } from './document-pagination-graph'
 import { DOCUMENT_PAGINATION_PROTOCOL, DOCUMENT_PAGINATION_MAX_INPUTS, DocumentPaginationError,
@@ -37,7 +38,7 @@ async function run(context: Extract<DocumentPaginationRequest, { type: 'run' }>)
   if (active || context.epoch <= epoch || context.requestId <= lastRequestId) throw new DocumentPaginationError('DOC_PAGINATION_PROTOCOL', '分页任务发生重入或轮次失效。')
   active = true; epoch = context.epoch; lastRequestId = context.requestId
   // Reclaim a conservative minimum for optional pending preparations.
-  for (const [key, entry] of cache) if (entry.value === null) { cache.delete(key); cacheBytes = Math.max(0, cacheBytes - key.length * 2 - 24) }
+  for (const [key, entry] of cache) if (entry.value === null && !entry.error) { cache.delete(key); cacheBytes = Math.max(0, cacheBytes - key.length * 2 - 24) }
   const metrics: DocumentPaginationMetrics = { engine: 'shared-typescript-pagination', passes: totalPasses, elapsedMs: 0, measurementRequests: totalRequests,
     input: owner!.input, measurements: totalMeasurements, output: emptyMetrics(), estimatedPeakBytes: peakBytes }
   const maximum = owner!.maximumBytes
@@ -49,7 +50,12 @@ async function run(context: Extract<DocumentPaginationRequest, { type: 'run' }>)
       let discoveryBytes = 0
       const request = (input: DocumentPaginationInputSpec, fallback: unknown): unknown => {
         const key = JSON.stringify(input), existing = cache.get(key)
-        if (existing) return existing.value === null ? undefined : existing.value
+        if (existing) {
+          // Reconstruct the typed error inside this realm so the shared text
+          // layout produces its ordinary error glyph without aborting pagination.
+          if (existing.error) throw new LatexFormulaError(existing.error.message, existing.error.offset)
+          return existing.value === null ? undefined : existing.value
+        }
         if (!missing.has(key)) {
           const bytes = key.length * 4 + 128
           if (owner!.input.estimatedBytes + cacheBytes + bytes * 2 > maximum)

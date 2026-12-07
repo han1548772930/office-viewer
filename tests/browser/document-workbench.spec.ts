@@ -31,7 +31,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
   await expect(page.locator('.document-workbench')).toBeVisible()
-  await page.getByRole('textbox', { name: '文档画布编辑区' }).waitFor()
+  await page.getByRole('region', { name: '文档画布编辑区', exact: true }).waitFor()
 })
 
 test('a chart data sheet is cancelled or adopted before one document transaction and reopens from DOCX', async ({ page }) => {
@@ -266,7 +266,7 @@ test('document context actions use the antdv-next menu and preserve paragraph/ta
   await dialog.getByRole('button', { name: /插\s*入/ }).click()
   await expect(dialog).toBeHidden()
   await expect.poll(async () => (await snapshot(page)).blocks).toContain('table')
-  const table = page.getByRole('textbox', { name: '文档画布编辑区' })
+  const table = page.getByRole('region', { name: '文档画布编辑区', exact: true })
   const tableBounds = await table.boundingBox()
   if (!tableBounds) throw new Error('Document canvas is not visible')
   let tablePoint: { x: number; y: number } | undefined

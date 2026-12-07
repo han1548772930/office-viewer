@@ -22,14 +22,28 @@ beforeAll(async () => {
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
+const fixtureQueries = new Map([
+  ['persisted malformed source is selectable and repairable', '?invalid'],
+  ['locked formulas disable all context mutations', '?locked'],
+])
+beforeEach(async ({ task }) => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
-  page.on('pageerror', error => errors.push(error.message)); await load()
+  page.on('pageerror', error => errors.push(error.message)); await load(fixtureQueries.get(task.name))
 }, 120_000)
 
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture); await page.waitForFunction(() => window.documentLatexFixture.ready())
+  await page.goto(baseURL + query, { waitUntil: 'commit', timeout: 90_000 })
+  await page.waitForFunction(() => !!window.documentLatexFixture, undefined, { timeout: 90_000 })
+  try {
+    await page.waitForFunction(() => window.documentLatexFixture.ready() || window.documentLatexFixture.layoutState().error,
+      undefined, { timeout: 90_000 })
+    const state = await page.evaluate(() => window.documentLatexFixture.layoutState())
+    assert.equal(state.error, '', JSON.stringify(state))
+  } catch (error) {
+    console.log('DOCS_LATEX_LAYOUT', JSON.stringify(await page.evaluate(() => window.documentLatexFixture.layoutState())))
+    throw error
+  }
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const source = () => page.getByRole('textbox', { name: 'LaTeX 源码', exact: true })
@@ -124,12 +138,20 @@ test('Ant source composition suppresses Escape and Ctrl+Enter until the final in
   assert.equal((await formulas())[0].formula.latex, 'x_2')
 })
 
-test('persisted malformed source is selectable and repairable while locked formulas disable all context mutations', async () => {
-  await load('?invalid'); await editFormula(); await expect(source()).toHaveValue('  \\bad')
+test('persisted malformed source is selectable and repairable', async () => {
+  await editFormula(); await expect(source()).toHaveValue('  \\bad')
   await expect(panel()).toContainText('第 3 个位置'); await expect(apply()).toBeDisabled()
   await source().fill('\\frac{a}{b}'); await apply().click(); await expect(panel()).toBeHidden()
   assert.equal((await formulas())[0].formula.latex, '\\frac{a}{b}')
-  await load('?locked'); await clickFormula('p', 0.8, { button: 'right' })
+  assert.equal((await page.evaluate(() => window.documentLatexFixture.history())).undo, 1)
+  await page.evaluate(() => window.documentLatexFixture.undo())
+  assert.equal((await formulas())[0].formula.latex, '  \\bad')
+  await page.evaluate(() => window.documentLatexFixture.redo())
+  assert.equal((await formulas())[0].formula.latex, '\\frac{a}{b}')
+})
+
+test('locked formulas disable all context mutations', async () => {
+  await clickFormula('p', 0.8, { button: 'right' })
   for (const title of ['编辑公式', '删除公式', '将公式转为源文本']) await expect(page.getByRole('menuitem', { name: title, exact: true })).toHaveClass(/ant-(?:dropdown-)?menu-item-disabled/)
   assert.equal((await page.evaluate(() => window.documentLatexFixture.history())).undo, 0)
 })

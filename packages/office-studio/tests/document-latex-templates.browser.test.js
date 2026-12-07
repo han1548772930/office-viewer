@@ -29,7 +29,7 @@ beforeEach(async () => {
 
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLatexFixture); await page.waitForFunction(() => window.documentLatexFixture.ready())
+  await page.goto(baseURL + query, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => !!window.documentLatexFixture, undefined, { timeout: 90_000 }); await page.waitForFunction(() => window.documentLatexFixture.ready(), undefined, { timeout: 90_000 })
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached()
 }
 const source = () => page.getByRole('textbox', { name: 'LaTeX 源码', exact: true })

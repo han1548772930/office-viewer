@@ -133,8 +133,13 @@ async function boot() {
     shape.metadata[OFFICE_EMBEDDED_SHEET_DRAWING] = { ...anchor, snapshot: { revision: 7, model: copy(unitType === 1 ? root.getDocumentModel(childId) : root.getWorkbookModel(childId)) } }
   })
   if (query.has('frozen')) facade.getWorkbook(ids.parent).getSheetBySheetId(ids.sheet).setFreeze({ rows: 14, columns: 4 })
-  if (query.has('deny-host')) root.commitWorkbook(ids.parent, 'fixture host denial', value => value.sheets[0].worksheetProtection = {
-    id: 'deny', permissionId: 'deny', unitType: 'worksheet', ownerUserId: 'owner', editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] })
+  if (query.has('deny-host')) {
+    // Imported owner-authored policy, not a rule created by the restricted editor.
+    const protectedSnapshot = copy(model())
+    protectedSnapshot.sheets[0].worksheetProtection = { id: 'deny', permissionId: 'deny', unitType: 'worksheet',
+      ownerUserId: 'owner', editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] }
+    root.editor.workbook.replace(protectedSnapshot)
+  }
   root.editor.history.clear(ids.parent); root.editor.history.markSaved(ids.parent)
   root.editor.history.clear(ids.book); root.editor.history.markSaved(ids.book); root.editor.history.clear(ids.doc); root.editor.history.markSaved(ids.doc)
   modelView.value = toExcelWorkbookView(model())
@@ -159,8 +164,12 @@ window.sheetEmbeddingFixture = {
   setAncestorTransform(value) { const element = document.getElementById('sheet-embed-stage'); element.style.transformOrigin = '17% 23%'; element.style.transform = value },
   async scroll(left, top) { const element = parentCanvas()?.setupState.scroller; element.scrollLeft = left; element.scrollTop = top; element.dispatchEvent(new Event('scroll')); await settled() },
   async selectHost() { setSheetDrawingSelection(slot.value, ids.parent, ids.sheet, [{ kind: 'shape', id: ids.shape }]); await settled() },
-  async denyHost(value) { slot.value.commitWorkbook(ids.parent, 'fixture host view', draft => { draft.sheets[0].worksheetProtection = value
-    ? { id: 'deny', permissionId: 'deny', unitType: 'worksheet', ownerUserId: 'owner', editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] } : undefined }); await settled() },
+  async denyHost(value) {
+    const snapshot = copy(model())
+    snapshot.sheets[0].worksheetProtection = value
+      ? { id: 'deny', permissionId: 'deny', unitType: 'worksheet', ownerUserId: 'owner', editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [] } : undefined
+    slot.value.editor.workbook.replace(snapshot); await settled()
+  },
   async denyRange(value) { slot.value.commitWorkbook(ids.parent, 'fixture range view', draft => { draft.sheets[0].rangeProtectionRules = value
     ? [{ id: 'deny', permissionId: 'deny', ownerUserId: 'owner', editState: 'onlyMe', viewState: 'noOneElseCanView', allowedUserIds: [], ranges: [{ startRow: 2, endRow: 2, startCol: 3, endCol: 3 }] }] : [] }); await settled() },
   async denyChild(value) { slot.value.commitWorkbook(ids.book, 'fixture child view', draft => { for (const sheet of draft.sheets) sheet.worksheetProtection = value

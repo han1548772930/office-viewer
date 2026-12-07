@@ -18,7 +18,11 @@ export type DocumentPaginationValue = number | string | DocumentBidiParagraph | 
 export type DocumentPaginationInputSpec = {
   [Kind in DocumentPaginationInput['kind']]: Omit<Extract<DocumentPaginationInput, { kind: Kind }>, 'key'>
 }[DocumentPaginationInput['kind']]
-export interface DocumentPaginationAnswer { key: string; value: DocumentPaginationValue }
+export interface DocumentPaginationAnswer {
+  key: string; value: DocumentPaginationValue
+  /** A persisted formula may be invalid; retain its selectable error glyph. */
+  error?: { message: string; offset: number }
+}
 export interface DocumentPaginationContext { protocol: 2; ownerId: string; documentId: string; modelRevision: number; requestId: number }
 export interface DocumentPaginationGraphMetrics { estimatedBytes: number; controlBytes: number; bufferBytes: number; bufferCopies: number }
 export interface DocumentPaginationMetrics {
@@ -81,6 +85,12 @@ export function assertDocumentPaginationInput(value: unknown): asserts value is 
 
 export function assertDocumentPaginationAnswer(input: DocumentPaginationInput, answer: unknown): asserts answer is DocumentPaginationAnswer {
   if (!record(answer) || answer.key !== input.key) invalid('文档度量结果身份不匹配。')
+  if (answer.error !== undefined) {
+    if (input.kind !== 'math' || answer.value !== null || !record(answer.error)
+      || typeof answer.error.message !== 'string' || answer.error.message.length > 65_536
+      || !integer(answer.error.offset) || answer.error.offset > input.source.length) invalid('文档数学错误结果无效。')
+    return
+  }
   const value = answer.value
   if (input.kind === 'measure') { if (!finite(value)) invalid('文档文字宽度无效。'); return }
   if (input.kind === 'font') { if (typeof value !== 'string' || value.length > 4096) invalid('文档字体结果无效。'); return }

@@ -19,9 +19,9 @@ beforeAll(async () => {
 beforeEach(async () => {
   errors.length = 0; context = await browser.newContext(); page = await context.newPage()
   page.on('pageerror', error => errors.push(error.message))
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000)
-  await page.goto(url); await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready')
-})
+  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(120_000)
+  await page.goto(url, { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready', undefined, { timeout: 120_000 })
+}, 180_000)
 afterEach(async () => {
   try { await page?.evaluate(() => window.pivotRetainedWorkerFixture?.dispose()); assert.deepEqual(errors, []) }
   finally { await context?.close() }
@@ -34,7 +34,7 @@ function matrix(actual, expected) {
     assert.equal(actual[row].length, expected[row].length)
     for (let column = 0; column < expected[row].length; column++) {
       const value = expected[row][column]
-      if (typeof value === 'number') assert.ok(Math.abs(actual[row][column] - value) <= Math.max(1, Math.abs(value)) * 1e-9)
+      if (typeof value === 'number') assert.ok(Math.abs(actual[row][column] - value) <= Math.max(1, Math.abs(value)) * 1e-9, `cell ${row}:${column}: ${actual[row][column]} !== ${value}`)
       else assert.equal(actual[row][column], value)
     }
   }

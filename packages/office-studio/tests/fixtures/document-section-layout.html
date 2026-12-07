@@ -148,7 +148,10 @@ window.documentSectionFixture = {
   canvasStatus: blockId => { const state = mountedWorkbench.value?.$.setupState, current = mountedWorkbench.value?.$refs?.canvasRef?.getLayout(); return copy({ model: model.value.id,
     active: state?.model?.id, source: state?.footerLayoutPublication?.source?.id, same: state?.footerLayoutPublication?.source === state?.model,
     complete: state?.footerLayoutPublication?.complete, pending: state?.footerLayoutPublication?.pending, lines: current?.lines.map(line => line.target),
-    backend: document.querySelector('.backend-announcement')?.textContent, canvasError: document.querySelector('.canvas-error')?.textContent, notices }) },
+    backend: document.querySelector('.backend-announcement')?.textContent,
+    canvasError: mountedWorkbench.value?.$refs?.canvasRef?.$?.setupState.error,
+    preparation: mountedWorkbench.value?.$refs?.canvasRef?.$?.setupState.layoutPreparationProgress,
+    generation: mountedWorkbench.value?.$refs?.canvasRef?.$?.setupState.layoutGeneration, notices }) },
   snapshot: () => copy(model.value), input: () => copy(documentApi.value.getInputState()),
   section: (sectionId = 'section-two') => copy(resolveSectionHeaderFooter(model.value, sectionId)),
   links: (sectionId = 'section-two') => {

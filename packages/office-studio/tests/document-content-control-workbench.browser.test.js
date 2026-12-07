@@ -173,11 +173,21 @@ test('uploaded signature white removal uses computed PNG alpha and unchecking re
     await expect(dialog.getByRole('checkbox', { name: '移除白色背景', exact: true })).toBeEnabled()
   }
   await upload()
+  const started = Date.now()
   await dialog.getByRole('checkbox', { name: '移除白色背景', exact: true }).check()
   try { await expect(dialog.getByRole('button', { name: '应用签名', exact: true })).toBeEnabled() }
   catch (error) {
-    throw new Error(error.message + '\nSignature state: ' + await dialog.innerText())
+    const state = await dialog.evaluate(element => {
+      let owner = element.__vueParentComponent
+      while (owner && owner.type.__name !== 'DocumentSignatureFormDialog') owner = owner.parent
+      const state = owner?.setupState
+      return { busy: state?.busy, disabled: owner?.props.disabled, ready: state?.ready, composing: state?.composing,
+        error: state?.error, removeWhite: state?.removeWhite, elapsed: performance.now(),
+        resources: performance.getEntriesByType('resource').filter(entry => /compute|wasm/.test(entry.name)).map(entry => ({ name: entry.name, startTime: entry.startTime, duration: entry.duration })) }
+    })
+    throw new Error(error.message + '\nSignature state: ' + JSON.stringify(state) + '\n' + await dialog.innerText())
   }
+  console.log('SIGNATURE_WHITE_REMOVAL_READY_MS', Date.now() - started)
   await expectNoSignatureError(dialog)
   await dialog.getByRole('button', { name: '应用签名', exact: true }).click(); await expect(dialog).toBeHidden()
   const signed = await snapshot(), field = control(signed, 'picture-control')

@@ -229,7 +229,7 @@ for (const variant of ['classic', 'grid']) {
     await expect(checkbox('C1')).toBeDisabled(); const before = await snapshot(), oldHistory = await history()
     await grid().focus(); await grid().press('Space'); assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), oldHistory)
     await page.evaluate(() => window.validationCellFixture.protectCheckbox(true)); await expect(checkbox('C1')).toHaveCount(0)
-    await expect(grid().getByRole('gridcell')).toHaveText('C1 '); await expect(feedback('prompt', 'C1')).toHaveCount(0)
+    await expect(grid().getByRole('gridcell')).toHaveText('C1 无权查看'); await expect(feedback('prompt', 'C1')).toHaveCount(0)
     await hoverCell(0, 2); await expect(feedback('invalid', 'C1')).toHaveCount(0)
   })
 
@@ -301,6 +301,7 @@ for (const variant of ['classic', 'grid']) {
     await expect(feedback('invalid', 'E1')).toContainText('Use an integer from 1 through 5'); await expect(feedback('prompt', 'E1')).toHaveCount(0)
     assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), oldHistory)
     await page.locator('.canvas-scroll').evaluate(element => { element.scrollTop = 64; element.dispatchEvent(new Event('scroll')) })
+    await page.clock.runFor(20)
     await expect(feedback('invalid', 'E1')).toHaveCount(0)
   })
 

@@ -107,7 +107,7 @@ export function layoutSheetCellText(text: string, options: SheetTextLayoutOption
     return Number.isFinite(measured) ? Math.max(0, measured) : 0
   }
   for (const { text: paragraph, start: offset } of textParagraphs(text)) {
-    const glyphs = sheetTextGraphemes(paragraph)
+    const glyphs = options.wrap ? sheetTextGraphemes(paragraph) : []
     if (!options.wrap || !glyphs.length) lines.push({ text: paragraph, width: measure(paragraph, offset), start: offset, end: offset + paragraph.length, paragraphEnd: true })
     else {
       const breaks = glyphs.flatMap((glyph, index) => breakBetween(glyph.text, glyphs[index + 1]?.text) ? [index + 1] : [])

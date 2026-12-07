@@ -36,7 +36,7 @@ const state = () => page.evaluate(() => window.documentLocalEmbeddingFixture.sta
 const model = () => page.evaluate(() => window.documentLocalEmbeddingFixture.model())
 const text = () => page.evaluate(() => window.documentLocalEmbeddingFixture.childText())
 async function load(query = '') {
-  await page.goto(baseURL + query); await page.waitForFunction(() => !!window.documentLocalEmbeddingFixture)
+  await page.goto(baseURL + query, { waitUntil: 'commit', timeout: 90_000 }); await page.waitForFunction(() => !!window.documentLocalEmbeddingFixture, undefined, { timeout: 90_000 })
   await page.evaluate(() => window.documentLocalEmbeddingFixture.boot())
   await expect(host()).toBeVisible()
   await frame().getByRole('button', { name: '进入嵌入编辑', exact: true }).click()

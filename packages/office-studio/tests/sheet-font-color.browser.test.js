@@ -41,6 +41,7 @@ window.sheetColorFixture = {
   snapshot: () => copy(studio.editor.workbook.model),
   history: () => { const unit = studio.editor.history.units[studio.activeWorkbookId]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   commands: () => copy(commands), notifications: () => copy(notifications),
+  themeColors: () => { const token = theme.getDesignToken(studio.workbenchTheme.config.value); return { color: token.colorText, background: token.colorPrimary } },
   cancellations: () => copy(cancellations), styleAt: (row, col) => copy(sheetViewCellAt(view.value.sheets[0], row, col)),
   cancelColors: value => { canceled.value = value },
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
@@ -169,6 +170,15 @@ async function chooseColorFormat(panel, label) {
 async function mainSwatch(field = 'color') {
   const item = await homeItem(field === 'background' ? 'sheet.menu.fill' : 'sheet.menu.text-color')
   return item.locator('.sheet-color-bar').evaluate(element => getComputedStyle(element).backgroundColor)
+}
+
+async function defaultSwatch(field) {
+  return page.evaluate(field => {
+    const probe = document.createElement('span')
+    probe.style.color = window.sheetColorFixture.themeColors()[field]
+    document.body.append(probe)
+    try { return getComputedStyle(probe).color } finally { probe.remove() }
+  }, field)
 }
 
 test('45 presets format Canvas cells through one command and survive undo, redo and snapshot reopen', async () => {
@@ -349,7 +359,7 @@ test('the main color remembers the applied choice while the palette follows sele
 
 test('No Fill clears the stored background and the remembered fill can be applied again', async () => {
   await selectRange('A1')
-  assert.equal(await mainSwatch('background'), 'rgb(48, 100, 199)')
+  assert.equal(await mainSwatch('background'), await defaultSwatch('background'))
   let panel = await openColor('background')
   await panel.getByRole('button', { name: '#FAC815', exact: true }).click()
   panel = await openColor('background')
@@ -424,7 +434,7 @@ test('recent colors and content history remain separate across workbooks', async
   await panel.getByRole('button', { name: '#3F83F8', exact: true }).click()
   await page.evaluate(() => window.sheetColorFixture.newWorkbook())
   await selectRange('A1')
-  assert.equal(await mainSwatch(), 'rgb(0, 0, 0)')
+  assert.equal(await mainSwatch(), await defaultSwatch('color'))
   assert.deepEqual(await history(), { undo: 0, redo: 0 })
   panel = await openColor()
   await panel.getByRole('button', { name: '#F05252', exact: true }).click()

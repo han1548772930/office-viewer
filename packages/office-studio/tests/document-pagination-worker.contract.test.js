@@ -7,7 +7,8 @@ import { layoutDocument } from '../src/features/document/layout/document-layout.
 import { createDocumentPaginationWorker } from '../src/features/document/layout/document-pagination.worker.ts'
 import { DocumentPaginationClient } from '../src/features/document/layout/document-pagination-client.ts'
 import { captureDocumentGraph } from '../src/features/document/layout/document-pagination-graph.ts'
-import { assertDocumentPaginationRequest, assertDocumentPaginationMetrics } from '../src/features/document/layout/document-pagination-protocol.ts'
+import { createLatexFormulaRun, LatexFormulaError } from '../src/features/document/latex/latex-formula.ts'
+import { assertDocumentPaginationAnswer, assertDocumentPaginationRequest, assertDocumentPaginationMetrics } from '../src/features/document/layout/document-pagination-protocol.ts'
 
 // Protocol drafts use the real complete engine with actual structuredClone
 // transfers. They do not establish real-browser timing or WASM acceptance.
@@ -161,4 +162,48 @@ test('abort, stale ownership and timeout terminate the real owner and clear all 
     await assert.rejects(() => pagination.begin(model, measurer), error => error.code === (reason === 'stale' ? 'DOC_TEXT_STALE' : reason === 'timeout' ? 'DOC_TEXT_TIMEOUT' : 'DOC_TEXT_CANCELLED'))
     assert.equal(transport.terminated, 1); assert.ok([...transport.listeners.values()].every(listeners => listeners.size === 0))
   }
+})
+
+
+test('persisted invalid math crosses the pagination boundary as a selectable error glyph without losing source', async () => {
+  const model = createBlankDocument(); model.id = 'invalid-math-worker'
+  const run = createLatexFormulaRun('x^2'); run.metadata.latexFormula.latex = '  \\bad'
+  const paragraph = createParagraph(''); paragraph.runs = [run]; model.blocks = [paragraph]
+  const before = structuredClone(model)
+  const prepared = { ...measurer, math() { throw new LatexFormulaError('Undefined control sequence \\bad', 2) } }
+  const { pagination, transport } = client(model)
+  try {
+    await pagination.begin(model, prepared)
+    const first = await pagination.layout(prepared, () => false)
+    assert.deepEqual(first.layout, layoutDocument(model, prepared))
+    const glyph = first.layout.lines.flatMap(line => line.glyphs).find(glyph => glyph.latexError)
+    assert.ok(glyph); assert.equal(glyph.offset, 0); assert.equal(glyph.end, 1)
+    assert.equal(glyph.latexError.offset, 2); assert.ok(glyph.width > 0)
+    const answers = transport.received.filter(message => message.type === 'answers').flatMap(message => message.answers)
+    const error = answers.find(answer => answer.error)
+    assert.equal(error.value, null); assert.equal(error.error.offset, 2)
+    const requests = transport.received.filter(message => message.type === 'answers').length
+    assert.deepEqual((await pagination.layout(prepared, () => false)).layout, first.layout)
+    assert.equal(transport.received.filter(message => message.type === 'answers').length, requests)
+    assert.deepEqual(model, before)
+  } finally { pagination.dispose() }
+  assert.equal(transport.terminated, 1)
+})
+
+test('pagination admits only bounded math errors and still rejects unrelated measurement failures', async () => {
+  const input = { key: 'math-key', kind: 'math', source: 'bad', display: false }
+  const answer = { key: input.key, value: null, error: { message: 'Unknown command', offset: 0 } }
+  assert.doesNotThrow(() => assertDocumentPaginationAnswer(input, answer))
+  for (const invalid of [{ ...answer, value: 1 }, { ...answer, error: { message: 'bad', offset: 4 } },
+    { ...answer, error: { message: 'bad', offset: -1 } }, { ...answer, error: { message: 7, offset: 0 } },
+    { ...answer, error: { message: 'bad', offset: 0.5 } }]) assert.throws(() => assertDocumentPaginationAnswer(input, invalid))
+  assert.throws(() => assertDocumentPaginationAnswer({ key: input.key, kind: 'measure', text: 'x', font: '12px Arial' }, answer))
+  const model = createBlankDocument(); model.id = 'unexpected-math-error'
+  const paragraph = createParagraph(''); paragraph.runs = [createLatexFormulaRun('x')]; model.blocks = [paragraph]
+  const prepared = { ...measurer, math() { throw new Error('worker unavailable') } }, { pagination, transport } = client(model)
+  try {
+    await pagination.begin(model, prepared)
+    await assert.rejects(() => pagination.layout(prepared, () => false), /worker unavailable/)
+  } finally { pagination.dispose() }
+  assert.equal(transport.terminated, 1)
 })

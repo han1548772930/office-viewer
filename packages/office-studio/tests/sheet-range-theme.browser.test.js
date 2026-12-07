@@ -35,7 +35,11 @@ const nameBox = () => page.getByRole('textbox', { name: '名称框', exact: true
 const dialog = () => page.getByRole('dialog', { name: '范围主题', exact: true })
 const snapshot = () => page.evaluate(() => window.rangeThemeFixture.snapshot())
 async function select(address) { await nameBox().fill(address); await nameBox().press('Enter') }
-async function open() { await page.getByRole('button', { name: '范围主题', exact: true }).click(); await expect(dialog()).toBeVisible() }
+async function open() {
+  const button = page.getByRole('button', { name: '范围主题', exact: true })
+  if (!await button.isVisible()) await page.getByRole('button', { name: '更多功能', exact: true }).click()
+  await button.click(); await expect(dialog()).toBeVisible()
+}
 async function choose(name) {
   const combobox = dialog().getByRole('combobox', { name: '主题', exact: true })
   await combobox.fill(name); await chooseAntSelect(page, combobox, name)

@@ -66,7 +66,10 @@ const rangeSelectionTarget = ref<ValidationRangeTarget | null>(null)
 const pickedValue = computed(() => rangeSelectionTarget.value && validationPickedAddress(rangeSelectionTarget.value, props.canvasRanges ?? []))
 const panel = ref<HTMLElement>()
 const { token } = theme.useToken()
-const getPopupContainer = (trigger: HTMLElement) => trigger.closest<HTMLElement>('.validation-sidebar') ?? trigger.parentElement ?? trigger
+const popupHost = ref<HTMLElement>()
+// Select teleports append anchors to their target. Keep them outside the sidebar's
+// conditional form/list siblings so unmounting a form cannot remove Vue's next anchor.
+const getPopupContainer = (trigger: HTMLElement) => popupHost.value ?? trigger.ownerDocument.body
 const busy = ref(false)
 const composing = ref(false)
 const disabled = computed(() => busy.value || props.context.disabled)
@@ -507,6 +510,7 @@ function columnLabel(index: number): string {
         <Button type="primary" :loading="busy" :disabled="disabled || composing" html-type="submit">{{ t('common.apply', '应用') }}</Button>
       </div>
     </Form>
+    <div ref="popupHost" class="validation-popup-host" />
   </aside>
 </template>
 

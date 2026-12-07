@@ -1,4 +1,5 @@
 import { toRaw } from 'vue'
+import { LatexFormulaError } from '../latex/latex-parser'
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentLayout, LayoutMeasurer } from './document-layout-types'
 import type { DocumentTextPreparationOptions } from './document-text-preparation'
@@ -89,7 +90,15 @@ export class DocumentPaginationClient {
       case 'bidi': value = measurer.bidi?.(input.text, input.direction); break
       case 'shape': value = measurer.shape?.(input.text, input.font, input.direction, input.context); break
       case 'nativeShape': value = measurer.nativeShape?.(input.text, input.font, input.direction); break
-      case 'math': value = measurer.math?.(input.source, input.display); break
+      case 'math':
+        try { value = measurer.math?.(input.source, input.display) }
+        catch (error) {
+          if (!(error instanceof LatexFormulaError)) throw error
+          const answer: DocumentPaginationAnswer = { key: input.key, value: null, error: { message: error.message, offset: error.offset } }
+          assertDocumentPaginationAnswer(input, answer)
+          return answer
+        }
+        break
       default: throw new DocumentPaginationError('DOC_PAGINATION_PROTOCOL', '文档度量请求种类无效。')
     }
     const answer = { key: input.key, value: value ?? null }

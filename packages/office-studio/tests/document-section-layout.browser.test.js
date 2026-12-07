@@ -35,7 +35,26 @@ beforeEach(async () => {
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible({ timeout: 90_000 })
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.canvasReady('body')), { timeout: 90_000 }).toBe(true)
 }, 120_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+afterEach(async ({ task }) => {
+  try {
+    if (task.result?.state === 'fail') console.log('DOCS_SECTION_FAILURE', task.name,
+      JSON.stringify(await page.evaluate(() => ({ canvas: window.documentSectionFixture.canvasStatus('body'),
+        section: window.documentSectionFixture.snapshot().sectionSetup,
+        alert: [...document.querySelectorAll('[role="alert"]')].map(element => element.textContent) })).catch(error => ({ error: error.message }))))
+    assert.deepEqual(errors, [])
+  } finally { await page?.close() }
+})
+// Initializing an independent fixture starts fresh Workers; the assertions on
+// subsequent user operations retain their ordinary behavior timeout.
+async function waitForFixtureLayout() {
+  await page.waitForFunction(() => {
+    const state = window.documentSectionFixture.canvasStatus('body')
+    return state.canvasError || state.complete && state.same
+  }, undefined, { timeout: 90_000 })
+  const state = await page.evaluate(() => window.documentSectionFixture.canvasStatus('body'))
+  assert.equal(state.canvasError, '', JSON.stringify(state))
+}
+
 const inputState = () => page.evaluate(async () => window.documentSectionFixture.input())
 const observableStoryFields = fields => fields.map(field => ({ story: field.story, field: field.field, offset: field.offset,
   instruction: field.instruction ?? field.field, cachedResult: field.cachedResult, locked: field.locked === true,
@@ -109,6 +128,7 @@ test.each(['classic', 'grid'])('custom TOC insertion retains a canceled draft an
   await bridge.press('Control+Shift+z')
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.snapshot())).toEqual(inserted)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.tocText())).toEqual(['Alpha', 'Beta'])
 })
 
@@ -155,6 +175,7 @@ test('a same-ID Studio replacement closes the old TOC draft without changing the
 
 test('an update command rejected by BeforeCommand keeps the real TOC dialog available for retry', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedNativeToc(false))
+  await waitForFixtureLayout()
   await renderedNativeToc()
   await page.evaluate(async () => window.documentSectionFixture.selectBody('toc-one', 6))
   const update = page.getByTestId('workbench-ribbon').getByRole('button', { name: '更新目录', exact: true })
@@ -192,6 +213,7 @@ test('Canvas input in the second column retains logical positions through edit, 
   await page.keyboard.press('Control+Shift+z')
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
 })
@@ -235,6 +257,7 @@ test.each(['classic', 'grid'])('Ant section column controls update actual unequa
   const events = await page.evaluate(async () => window.documentSectionFixture.commands())
   assert.ok(events.filter(event => event.id === 'doc.command.set-section-setup').length >= 4)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.snapshot().sectionSetup.columnProperties)).toEqual(columns)
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.sectionColumns()).map(column => column.width))).toEqual([100, 220])
@@ -254,6 +277,7 @@ test('switching an unequal section back to Ant equal mode keeps later page resiz
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.sectionColumns()).map(column => column.width))).toEqual([168, 168])
   await drawer.locator('.ant-drawer-close').click()
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await page.evaluate(async () => window.documentSectionFixture.setup('first', { width: 540 }))
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.sectionColumns()).map(column => column.width))).toEqual([218, 218])
   assert.equal((await page.evaluate(async () => window.documentSectionFixture.snapshot())).sectionSetup.columnProperties, undefined)
@@ -261,6 +285,7 @@ test('switching an unequal section back to Ant equal mode keeps later page resiz
 
 test.each(['classic', 'grid'])('unequal balanced Canvas input keeps its logical offset, shared history and public reopening in %s', async variant => {
   await page.evaluate(value => { window.documentSectionFixture.seedUnequalContinuous(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.canvasReady('body'))).toBe(true)
   const geometry = await page.evaluate(async () => window.documentSectionFixture.balanceGeometry())
   assert.equal(geometry[1].y, geometry[0].y + geometry[0].height)
@@ -276,6 +301,7 @@ test.each(['classic', 'grid'])('unequal balanced Canvas input keeps its logical 
   await page.keyboard.press('Control+Shift+z'); await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   const savedGeometry = await page.evaluate(async () => window.documentSectionFixture.balanceGeometry())
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.balanceGeometry())).toEqual(savedGeometry)
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
@@ -283,6 +309,7 @@ test.each(['classic', 'grid'])('unequal balanced Canvas input keeps its logical 
 
 test.each(['classic', 'grid'])('real images, a table and an independent column group participate in balanced Canvas selection, resize and history in %s', async variant => {
   await page.evaluate(value => { window.documentSectionFixture.seedObjectContinuous(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await waitForFixtureLayout()
   try { await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.canvasReady('body'))).toBe(true) }
   catch (error) { throw new Error(JSON.stringify(await page.evaluate(() => window.documentSectionFixture.canvasStatus('body'))), { cause: error }) }
   const before = await page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry()), previous = await page.evaluate(async () => window.documentSectionFixture.history())
@@ -302,11 +329,13 @@ test.each(['classic', 'grid'])('real images, a table and an independent column g
   await page.evaluate(async () => window.documentSectionFixture.objectRedo())
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
 })
 
 test('balanced object flow retains text input, native image dimensions, table contents and editable column sources through actual Office reopening', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedObjectContinuous())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.canvasReady('body'))).toBe(true)
   const point = await page.evaluate(async () => window.documentSectionFixture.pointInColumn(1)), before = await page.evaluate(async () => window.documentSectionFixture.text())
   await page.mouse.click(point.x, point.y); await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
@@ -327,6 +356,7 @@ test('balanced object flow retains text input, native image dimensions, table co
 
 test.each(['classic', 'grid'])('a table begun on earlier pages reflows its final source rows through real Canvas editing, history and saving in %s', async variant => {
   await page.evaluate(value => { window.documentSectionFixture.seedTableRowContinuation(); window.documentSectionFixture.appearance(value === 'grid', value) }, variant)
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => {
     try { return (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows.length } catch { return 0 }
   })).toBe(10)
@@ -345,11 +375,13 @@ test.each(['classic', 'grid'])('a table begun on earlier pages reflows its final
   await page.evaluate(async () => window.documentSectionFixture.objectRedo())
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.tableRowContinuationGeometry())).toEqual(changed)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.tableRowContinuationGeometry())).toEqual(changed)
 })
 
 test('source-row continuation remains editable after actual native DOCX export and reopening', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedTableRowContinuation())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => {
     try { return (await window.documentSectionFixture.tableRowContinuationGeometry()).renderedRows.length } catch { return 0 }
   })).toBe(10)
@@ -368,6 +400,9 @@ test.each([false, true])('real Rust snapshot preparation restores unequal Canvas
   if (asFile) await page.locator('input[type="file"][accept*=".office.json"]').setInputFiles({ name: 'legacy.office.json', mimeType: 'application/json',
     buffer: readFileSync(new URL('../../../tests/fixtures/docs/legacy-section-snapshot.json', import.meta.url)) })
   else result = await page.evaluate(async () => window.documentSectionFixture.openLegacySnapshot(false))
+  await page.waitForFunction(() => window.documentSectionFixture.snapshot().metadata?.geometryStatus === 'native-section-geometry',
+    undefined, { timeout: 90_000 })
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.sectionColumns()).map(column => column.width))).toEqual([100, 240])
   assert.equal((await page.evaluate(async () => window.documentSectionFixture.snapshot())).metadata.geometryStatus, 'native-section-geometry')
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
@@ -381,6 +416,7 @@ test.each([false, true])('real Rust snapshot preparation restores unequal Canvas
   await page.keyboard.press('Control+z'); await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(before)
   await page.keyboard.press('Control+Shift+z'); await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.text())).toBe(edited)
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.sectionColumns()).map(column => column.width))).toEqual([100, 240])
 })
@@ -431,6 +467,7 @@ test('F9 restores an edited native body result as one undoable command and ignor
 
 test('mounted TOC Canvas tab halves preserve one UTF-16 offset and numeric typing marks through zoom and Ctrl navigation', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedNativeToc(false))
+  await waitForFixtureLayout()
   assertNativeTocStops(await renderedNativeToc())
   const before = await page.evaluate(async () => window.documentSectionFixture.snapshot())
   const bridge = page.getByLabel('文档文字输入', { exact: true })
@@ -463,6 +500,7 @@ test('mounted TOC Canvas tab halves preserve one UTF-16 offset and numeric typin
 
 test('real Canvas context pixels follow antdv-next primary/theme changes and clear for story or body selection outside the TOC', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedNativeToc(false))
+  await waitForFixtureLayout()
   await renderedNativeToc()
   await page.evaluate(async () => window.documentSectionFixture.selectBody('body', 0))
   const before = await page.evaluate(async () => window.documentSectionFixture.snapshot())
@@ -494,6 +532,7 @@ test('real Canvas context pixels follow antdv-next primary/theme changes and cle
 
 test('TOC page-only dialog recomputes real Canvas gaps through keyboard undo/redo and internal save/reopen', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedNativeToc(false))
+  await waitForFixtureLayout()
   const before = await renderedNativeToc(); assertNativeTocStops(before)
   await page.evaluate(async () => window.documentSectionFixture.selectBody('toc-one', 6))
   await page.getByTestId('workbench-ribbon').getByRole('button', { name: '更新目录', exact: true }).click()
@@ -521,6 +560,7 @@ test('TOC page-only dialog recomputes real Canvas gaps through keyboard undo/red
 
 test('native TOC full-update dialog preserves numeric anchors and formatting, keyboard history, navigation and internal reopen', async () => {
   await page.evaluate(async () => { window.documentSectionFixture.seedNativeToc(false); window.documentSectionFixture.appearance(true, 'grid') })
+  await waitForFixtureLayout()
   await page.evaluate(async () => window.documentSectionFixture.selectBody('toc-one', 7, 6))
   const ribbon = page.getByTestId('workbench-ribbon'), update = ribbon.getByRole('button', { name: '更新目录', exact: true })
   await expect(update).toBeEnabled(); await update.click()
@@ -552,6 +592,7 @@ test('native TOC full-update dialog preserves numeric anchors and formatting, ke
   await page.keyboard.down('Control'); await page.mouse.click(point.x, point.y); await page.keyboard.up('Control')
   await expect.poll(async () => (await inputState())?.location.selection.focus.blockId).toBe('body')
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.tocText())).toEqual(['Revised heading\t1', 'Beta\t2'])
   assertNativeTocStops(await renderedNativeToc())
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
@@ -559,6 +600,7 @@ test('native TOC full-update dialog preserves numeric anchors and formatting, ke
 
 test('unresolved native TOC targets disable update while antdv-next Ribbon and Layout menu keep deletion executable', async () => {
   await page.evaluate(async () => window.documentSectionFixture.seedNativeToc(true))
+  await waitForFixtureLayout()
   await page.evaluate(async () => window.documentSectionFixture.selectBody('toc-one', 0))
   const ribbon = page.getByTestId('workbench-ribbon')
   await expect(ribbon.getByRole('button', { name: '更新目录', exact: true })).toBeDisabled()
@@ -684,6 +726,7 @@ test('first-page options retarget the public input story and keep variant associ
   await expect.poll(async () => (await inputState())?.location.range.story).toBe('firstPageHeader')
   await expect(header).toHaveValue('Cover'); await expect(link).not.toBeChecked()
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   const reopenedPage = await openSecondSectionHeader()
   await expect.poll(() => page.evaluate(index => window.documentSectionFixture.storyGlyphs(index).then(glyphs => glyphs.map(glyph => glyph.text).join('')), reopenedPage)).toBe('Cover')
   links = await page.evaluate(async () => window.documentSectionFixture.links())
@@ -716,6 +759,7 @@ test('Canvas live field glyphs keep mixed cache formats through a story shortcut
   await page.keyboard.press('Control+y')
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.section().pageFields)).toEqual(formatted)
   await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await waitForFixtureLayout()
   await page.evaluate(async () => window.documentSectionFixture.appearance(true, 'grid')); await openSecondSectionHeader()
   await expect(header).toBeFocused(); await expect(header).toHaveClass(/ant-input/)
   assert.deepEqual((await glyphs()).map(glyph => [glyph.text, glyph.color, glyph.bold, glyph.italic]), [

@@ -317,7 +317,9 @@ test('a parent composition makes the child inert and blocks focus theft until co
 })
 
 test('moving the parent flow keeps the live child editor and its content history', async () => {
-  await load('?target=active'); const canvas = inline().getByRole('grid')
+  await load('?target=active')
+  await page.waitForFunction(() => !!document.querySelector('[data-document-embedding] [role="grid"]'))
+  const canvas = inline().getByRole('grid')
   await expect(canvas).toBeVisible(); await canvas.focus(); await canvas.press('F2')
   const input = inline().locator('.canvas-cell-input input, .canvas-cell-input textarea')
   await input.fill('CHILD HISTORY'); await input.press('Enter'); await expect.poll(childText).toBe('CHILD HISTORY')

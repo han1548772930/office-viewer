@@ -37,7 +37,7 @@ async function insertTable(page: Page): Promise<void> {
 test.beforeEach(async ({ page }) => {
   await page.goto('/')
   await page.getByRole('tab', { name: '文档', exact: true }).click()
-  await expect(page.getByRole('textbox', { name: '文档画布编辑区' })).toBeVisible()
+  await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
 })
 
 test('header session preserves the body caret while inserting a field and restores the previous tab', async ({ page }) => {
