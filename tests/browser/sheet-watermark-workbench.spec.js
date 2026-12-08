@@ -1,32 +1,19 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { beforeAll, afterAll, beforeEach, afterEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-// Deferred real Ant/Canvas/editor drafts. Synthetic composition is not Windows IME acceptance; unavailable GPU must skip its own scenario.
-const fixturePath = '/__sheet-watermark-test__'
-let server, browser, page, url, errors
-beforeAll(async () => {
-  const fixture = await readFile(new URL('./fixtures/sheet-watermark.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'node_modules/.vite-drawing/sheet-watermark-workbench', plugins: [vue(), { name: 'sheet-watermark-fixture', configureServer(vite) {
-    vite.middlewares.use(fixturePath, async (_request, response, next) => {
-      try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
-    })
-  } }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No fixture server port')
-  url = 'http://127.0.0.1:' + address.port + fixturePath; browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
+const fixturePath=fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-watermark.html', import.meta.url))
+const url='/@fs/'+fixturePath.replaceAll('\\','/')
+let page, errors
+test.use({ viewport:{width:1440,height:960}, deviceScaleFactor: 1.25 })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors = []; 
   page.on('pageerror', error => errors.push(error.message)); await page.goto(url)
   await page.waitForFunction(() => !!window.sheetWatermarkFixture)
   await expect(page.locator('.spreadsheet-canvas canvas').first()).toHaveAttribute('data-render-backend', /canvas2d|webgpu/)
 })
-afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
+test.afterEach(() => assert.deepEqual(errors, []))
 const dialog = () => page.getByRole('dialog', { name: '工作簿水印', exact: true })
 const author = () => page.evaluate(() => window.sheetWatermarkFixture.author())
 const history = () => page.evaluate(() => window.sheetWatermarkFixture.history())
@@ -107,9 +94,9 @@ test('Canvas2D consumes the real transparent viewport image with the fixed logic
   assert.deepEqual(result.phase, { x: 20.5, y: 40.25 }); assert.ok(result.period.width > 200); assert.ok(result.period.height > 100)
 })
 
-test('WebGPU consumes the identical watermark scene when a real adapter is available', async context => {
+test('WebGPU consumes the identical watermark scene when a real adapter is available', async () => {
   const result = await page.evaluate(() => window.sheetWatermarkFixture.trial('webgpu'))
-  if (result.backend !== 'webgpu') context.skip()
+  if (result.backend !== 'webgpu') test.skip(true, 'No real WebGPU adapter available')
   assert.equal(result.backend, 'webgpu'); assert.equal(result.width, 375); assert.equal(result.height, 200)
   assert.deepEqual(result.phase, { x: 20.5, y: 40.25 })
 })

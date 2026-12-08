@@ -237,7 +237,7 @@ pub(super) fn record(
     let entry = ControlSourceEntry {
         native_id: control.numeric_id.to_string(),
         id: control.id.clone(),
-        properties_signature: contract::properties_signature(
+        properties_signature: contract::normalized_properties_signature(
             native.child("sdtPr"),
             native.child("sdtEndPr"),
         )

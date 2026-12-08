@@ -56,9 +56,9 @@ function guardKey(event: KeyboardEvent) {
 
 <template>
   <Modal :open="open" :title="t('document.code-block.title')" :ok-text="t('common.apply')" :cancel-text="t('common.cancel')" :width="640"
-    :keyboard="!composing" :closable="!composing" :mask-closable="!composing" :ok-button-props="{ disabled: composing }" :cancel-button-props="{ disabled: composing }"
+    :keyboard="!composing" :closable="{ afterClose: () => emit('closed'), disabled: composing }" :mask-closable="!composing" :ok-button-props="{ disabled: composing }" :cancel-button-props="{ disabled: composing }"
     :focus-trigger-after-close="false" destroy-on-hidden
-    :after-close="() => emit('closed')" :after-open-change="afterOpenChange"
+    :after-open-change="afterOpenChange"
     @ok="apply" @cancel="() => { if (!composing) emit('update:open', false) }">
     <Form :model="{ language, fontFamily, lineNumbers, tabSize, wrap, source }" layout="vertical" class="code-block-panel" :style="{ '--code-panel-color': token.colorTextSecondary }"
       @compositionstart="composing = true" @compositionend="composing = false" @keydown.capture="guardKey">

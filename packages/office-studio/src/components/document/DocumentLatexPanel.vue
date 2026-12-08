@@ -99,11 +99,11 @@ function afterOpenChange(open: boolean) {
 </script>
 
 <template>
-  <Modal :open="open" :title="t(initial ? 'document.latex.editTitle' : 'document.latex.title')" :ok-text="t('common.apply')" :cancel-text="t('common.cancel')" :width="compact ? 'calc(100vw - 24px)' : 600"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="t(initial ? 'document.latex.editTitle' : 'document.latex.title')" :ok-text="t('common.apply')" :cancel-text="t('common.cancel')" :width="compact ? 'calc(100vw - 24px)' : 600"
     :ok-button-props="{ disabled: !canApply, size: compact ? 'large' : 'middle' }" :cancel-button-props="{ size: compact ? 'large' : 'middle' }"
     :keyboard="!composing" :mask-closable="false" :focus-trigger-after-close="false" :mask="false" :scroll-lock="false"
     :focusable="{ trap: false, focusTriggerAfterClose: false }" :wrap-props="{ style: { pointerEvents: 'none' } }" :style="{ pointerEvents: 'auto', top: `${panelTop}px`, maxWidth: 'calc(100vw - 24px)' }" destroy-on-hidden
-    @ok="apply" @cancel="emit('update:open', false)" :after-close="() => emit('closed')" :after-open-change="afterOpenChange">
+    @ok="apply" @cancel="emit('update:open', false)" :after-open-change="afterOpenChange">
     <div class="latex-panel-body" :class="{ 'latex-panel-body--compact': compact }" :style="{ maxHeight: `max(64px, calc(100dvh - ${panelTop + 144}px))` }" :data-document-latex-mobile-popup="compact || undefined">
     <Form layout="vertical" class="latex-panel" :style="{ '--latex-panel-color': token.colorTextSecondary, '--latex-panel-border': token.colorBorder, '--latex-panel-background': token.colorBgContainer }" @keydown.capture="guardKey">
       <Alert v-if="error" :title="error" type="error" role="alert" show-icon />

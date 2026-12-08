@@ -1,28 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-// Deferred real ExcelWorkbench/Canvas/Ant contracts. Native Windows IME, both rendering backends and Office files remain unaccepted.
-const fixturePath = '/__sheet-images-test__'
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  const fixture = await readFile(new URL('./fixtures/sheet-images.html', import.meta.url), 'utf8')
-  server = await createServer({ configFile: false, root: process.cwd(), cacheDir: 'node_modules/.vite-drawing/sheet-image-workbench', plugins: [vue(), {
-    name: 'sheet-images-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_request, response, next) => {
-      try { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
-    }) },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate a port')
-  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-images.html', import.meta.url))
+const baseURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page, errors
+test.use({ viewport: { width: 1440, height: 960 }, deviceScaleFactor: 1.25 })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors = []; 
   page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL)
   await page.waitForFunction(() => !!window.sheetImageFixture)
   await expect(page.locator('.spreadsheet-canvas canvas').first()).toBeAttached()
@@ -31,10 +17,11 @@ beforeEach(async () => {
     return canvas && canvas.width > 1 && canvas.height > 1 && surface && surface.width > 300 && surface.height > 200
   })
 })
-afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })
+test.afterEach(() => assert.deepEqual(errors, []))
 const images = (sheetId = 'source') => page.evaluate(sheetId => window.sheetImageFixture.images(sheetId), sheetId)
 const datum = async id => (await images()).find(image => image.id === id)
 const history = () => page.evaluate(() => window.sheetImageFixture.history())
+const runBold = run => page.evaluate(run => window.sheetImageFixture.richTextFont(run, 'bold'), run)
 const editor = () => page.getByRole('dialog', { name: '图片属性', exact: true })
 const near = (actual, expected, tolerance = 0.15) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} != ${expected}`)
 async function clickImage(id = 'a', options = {}) {
@@ -104,12 +91,12 @@ test('Ribbon HTML paste retains two inline pictures and rich text through one hi
   await pasteBody()
   const cell = await page.evaluate(() => window.sheetImageFixture.cell()), body = cell.metadata.publicBody
   assert.equal(cell.value, 'ABCD'); assert.equal(Object.keys(body.drawings).length, 2); assert.equal(body.body.customBlocks.length, 2)
-  assert.equal(cell.richText[0].font.bold, true); assert.equal((await history()).undo, 1)
+  assert.equal(await runBold(cell.richText[0]), true); assert.equal((await history()).undo, 1)
   await page.evaluate(() => window.sheetImageFixture.undo()); assert.equal(await page.evaluate(() => !!window.sheetImageFixture.cell()), false)
   await page.evaluate(() => window.sheetImageFixture.redo()); await page.evaluate(() => window.sheetImageFixture.reopenPublic())
   const reopened = await page.evaluate(() => window.sheetImageFixture.cell())
   assert.equal(reopened.value, 'ABCD'); assert.deepEqual(reopened.metadata.publicBody.drawingsOrder, body.drawingsOrder)
-  assert.equal(Object.keys(reopened.metadata.publicBody.drawings).length, 2); assert.equal(reopened.richText[0].font.bold, true)
+  assert.equal(Object.keys(reopened.metadata.publicBody.drawings).length, 2); assert.equal(await runBold(reopened.richText[0]), true)
 })
 
 test('Canvas text replacement uses the Ant input and undo restores all original body pictures', async () => {

@@ -84,7 +84,8 @@ async function submit(remove = false) {
 <template>
   <Modal :open="open" :title="mode === 'unlock' ? '解锁可编辑区域' : '允许编辑区域'" :confirm-loading="busy"
     :ok-button-props="{ disabled: !canSubmit }" :ok-text="mode === 'unlock' ? '解锁' : '保存区域'" cancel-text="关闭"
-    :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }" @ok="() => submit()" @cancel="close" :after-close="() => emit('closed')">
+    :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }" :closable="{ afterClose: () => emit('closed') }"
+    @ok="() => submit()" @cancel="close">
     <Form layout="vertical" @finish="() => submit()">
       <Alert v-if="mode === 'manage' && sheetLocked" show-icon type="info" message="撤销工作表保护后可新增、修改或删除区域。" />
       <FormItem label="区域">

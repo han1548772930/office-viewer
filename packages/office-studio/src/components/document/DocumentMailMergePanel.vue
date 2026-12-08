@@ -130,7 +130,7 @@ onBeforeUnmount(() => task?.abort())
 </script>
 
 <template>
-  <Modal :open="open" title="邮件合并" :width="720" :footer="null" :after-close="afterClose" @cancel="close">
+  <Modal :closable="{ afterClose: afterClose }" :open="open" title="邮件合并" :width="720" :footer="null" @cancel="close">
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Alert v-if="outputError" type="error" :message="outputError" show-icon />
     <Form :model="draft" layout="vertical">

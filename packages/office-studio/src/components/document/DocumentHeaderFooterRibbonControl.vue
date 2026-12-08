@@ -129,8 +129,8 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
         <template #content><Menu class="office-command-menu" :selectable="false" :items="pageItems" @click="({ key }) => runPageAction(key)" /></template>
       </Popover>
       <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="insertionDisabled" @mousedown.prevent @click="dateOpen = true"><span class="header-footer-ribbon-control__caption"><CalendarClock :size="14" /><span>日期和时间</span></span></Button>
-      <Modal v-model:open="dateOpen" :width="360" title="日期和时间" ok-text="插入" :ok-button-props="{ disabled: dateActionDisabled }"
-        :focus-trigger-after-close="false" :after-close="onDateClosed" @ok="insertDateTime">
+      <Modal :closable="{ afterClose: onDateClosed }" v-model:open="dateOpen" :width="360" title="日期和时间" ok-text="插入" :ok-button-props="{ disabled: dateActionDisabled }"
+        :focus-trigger-after-close="false" @ok="insertDateTime">
         <Form :model="{ format: dateFormat, automatic: automaticDateTime }" layout="vertical" @finish="insertDateTime">
           <FormItem name="format" label="日期和时间格式"><Select v-model:value="dateFormat" :options="dateFormatOptions" :disabled="dateActionDisabled" aria-label="日期和时间格式" /></FormItem>
           <FormItem name="automatic"><Checkbox v-model:checked="automaticDateTime" :disabled="dateActionDisabled">自动更新</Checkbox></FormItem>

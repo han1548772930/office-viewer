@@ -19,6 +19,7 @@ import { createWorkspaceUnitKey } from './workspace-unit-key'
 
 export function useWorkspaceController() {
   const editor = useEditorStore(studio.pinia)
+  const workspaceActive = ref(!studio.isDisposed)
   const notice = ref<{ type: NoticeType; message: string } | null>(null)
   const exportTask = ref<ExportTask | null>(null)
   const diagnosticsOpen = ref(false)
@@ -224,19 +225,30 @@ export function useWorkspaceController() {
   watch(activeFileName, (name) => { document.title = `${name} · Office Studio` }, { immediate: true })
   const routeHash = (kind: WorkspaceKind) => kind === 'document' ? '#docs' : '#sheets'
   function readProductRoute() {
+    if (!workspaceActive.value) return
     const kind = location.hash === '#docs' ? 'document' : 'workbook'
     if (location.hash !== routeHash(kind)) history.replaceState(history.state, '', routeHash(kind))
     switchWorkspace(kind)
   }
   watch(() => editor.state.activeKind, kind => {
+    if (!workspaceActive.value) return
     if (location.hash !== routeHash(kind)) history.pushState(null, '', routeHash(kind))
   }, { flush: 'sync' })
+  const lifecycle = studio.events.addEvent('LifeCycleChanged', event => {
+    if (event.stage !== 'disposed') return
+    // Retire the cached editor hosts before the Studio releases their models
+    // and history owners. A replacement empty model is not a new open unit.
+    workspaceActive.value = false
+    files.dispose()
+    if (noticeTimer) clearTimeout(noticeTimer)
+  })
   onMounted(() => {
     readProductRoute()
     window.addEventListener('hashchange', readProductRoute)
     window.addEventListener('pagehide', onPageHide)
   })
   onUnmounted(() => {
+    lifecycle.dispose()
     files.dispose()
     window.removeEventListener('hashchange', readProductRoute)
     window.removeEventListener('pagehide', onPageHide)
@@ -244,7 +256,7 @@ export function useWorkspaceController() {
   })
 
   return {
-    editor, studio, notice, activeFileName, workbookKey, documentApi, modified,
+    editor, studio, workspaceActive, notice, activeFileName, workbookKey, documentApi, modified,
     exportTask, diagnosticsOpen, renameOpen, renameValue, renameError, pendingNewKind,
     files, showNotice, undoContent, redoContent, cancelImport, switchWorkspace, requestNew, createNew,
     requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,

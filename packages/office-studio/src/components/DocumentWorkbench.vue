@@ -4567,8 +4567,8 @@ const tableInsertionDisabled = computed(() => !inputStateActive.value || documen
       :can-clear="!selectedContentControl?.showingPlaceholder" :fonts="documentFontList.families" :error="modalError"
       :is-current="() => !!pictureReplacementRequest && pictureRequestCurrent(pictureReplacementRequest)" :apply="replaceSelectedPicture" :after-close="onInsertModalClosed" />
     <Modal v-else v-model:open="modalOpen" :title="modalTitle" ok-text="确定" cancel-text="取消" :width="440" destroy-on-hidden
-      :focus-trigger-after-close="modalKind === 'image' && !pictureReplacementRequest" :after-close="onInsertModalClosed"
-      :keyboard="!insertModalComposing" :closable="!insertModalComposing" :mask-closable="!insertModalComposing" :cancel-button-props="{ disabled: insertModalComposing }"
+      :focus-trigger-after-close="modalKind === 'image' && !pictureReplacementRequest"
+      :keyboard="!insertModalComposing" :closable="{ afterClose: onInsertModalClosed, disabled: insertModalComposing }" :mask-closable="!insertModalComposing" :cancel-button-props="{ disabled: insertModalComposing }"
       :confirm-loading="pictureImageBusy" :ok-button-props="{ disabled: insertModalComposing || pictureImageBusy || !insertModalAvailable }" @ok="confirmModal">
       <Form layout="vertical" class="insert-form" :model="insertModalFormModel" :disabled="pictureImageBusy || !insertModalAvailable" @submit.prevent @compositionstart="insertModalComposing = true" @compositionend="insertModalComposing = false">
         <FormItem v-if="modalKind === 'link' && hyperlinkDialog?.link" name="label" :html-for="`${insertModalFormId}-label`" :label="t('document.hyperlink.label', '显示文字')"><Input :id="`${insertModalFormId}-label`" v-model:value="modalLabel" :disabled="!insertModalAvailable" @press-enter="confirmModal" /></FormItem>

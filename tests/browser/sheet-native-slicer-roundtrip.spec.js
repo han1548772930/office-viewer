@@ -88,9 +88,32 @@ test('Excel native table slicer and pivot timeline retain filtering, history and
     expect(reopened.tableHidden).toEqual([2, 3, 5])
     // Disposing while the host is mounted must retire its observers safely.
     await runtime.evaluate(runtime => runtime.studio.dispose())
+    await expect(page.locator('.app-shell')).toHaveCount(0)
     expect(errors).toEqual([])
   } finally {
     await imported?.dispose()
     await runtime.dispose()
   }
+})
+
+test('disposing Studio retires both cached workspace editors before their models are released', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto('/')
+  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
+  const runtime = await page.evaluateHandle(() => import('/src/runtime.ts'))
+  try {
+    await runtime.evaluate(({ officeAPI }) => officeAPI.setActiveKind('document'))
+    await expect(page.locator('.document-workbench')).toBeVisible()
+    await runtime.evaluate(({ officeAPI }) => officeAPI.setActiveKind('workbook'))
+    await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeVisible()
+    await runtime.evaluate(({ studio }) => studio.dispose())
+    await expect(page.locator('.app-shell')).toHaveCount(0)
+    await page.keyboard.press('Control+z')
+    await page.keyboard.press('Control+s')
+    await page.evaluate(() => { location.hash = '#docs' })
+    await expect(page.locator('.excel-workbench, .document-workbench')).toHaveCount(0)
+    expect(await runtime.evaluate(({ studio }) => Object.keys(studio.editor.history.units))).toEqual([])
+    expect(errors).toEqual([])
+  } finally { await runtime.dispose() }
 })

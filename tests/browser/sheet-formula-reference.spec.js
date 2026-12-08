@@ -1,68 +1,21 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-const fixturePath = '/__sheet-formula-reference-test__'
-const fixture = readFileSync(new URL('./fixtures/sheet-selection-input.html', import.meta.url), 'utf8')
-  .replace("['First', 'Second']", '["First", "O\'Neil Data"]')
-  .replace('window.selectionInputFixture = {', `
-let referenceReadGuard
-let previewRegistration, previewCalls = 0, previewResolvers = []
-window.functionPreviewFixture = {
-  registerPending: () => {
-    previewRegistration?.dispose(); previewCalls = 0; previewResolvers = []
-    previewRegistration = studio.registerAsyncFormulaFunction('PENDING_PREVIEW', () => {
-      previewCalls++
-      return new Promise(resolve => previewResolvers.push(resolve))
-    })
-  },
-  calls: () => previewCalls,
-  release: value => { const pending = previewResolvers; previewResolvers = []; for (const resolve of pending) resolve(value) },
-  reopenCurrent: () => {
-    const id = studio.activeWorkbookId, model = copy(studio.getWorkbookModel(id))
-    studio.disposeUnit(id); studio.createWorkbook(model, true)
-  },
-}
-window.formulaReferenceAuthorityFixture = {
-  setSourceReadable: readable => {
-    referenceReadGuard?.dispose(); referenceReadGuard = undefined
-    const owner = foreignSource, unitId = owner?.activeWorkbookId
-    if (!owner || !unitId) throw new Error('Open an independent reference source first')
-    if (!readable) referenceReadGuard = owner.registerContentReadGuard(unitId, () => { throw new Error('Reference source read denied') })
-    owner.notifyContentReadPermissionChanged(unitId)
-  },
-}
-window.selectionInputFixture = {`)
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-formula-reference',
-    configFile: false, root: process.cwd(), plugins: [vue(), {
-      name: 'sheet-formula-reference-fixture', configureServer(vite) {
-        vite.middlewares.use(fixturePath, async (_req, res, next) => {
-          try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
-          catch (error) { next(error) }
-        })
-      },
-    }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen()
-  const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
-  baseURL = `http://127.0.0.1:${address.port}${fixturePath}`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-selection-input.html', import.meta.url))
+const baseURL = '/@fs/' + fixturePath.replaceAll('\\', '/') + '?formulaReference'
+let page, errors
+test.use({ viewport: { width: 1440, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors = []; 
   page.setDefaultTimeout(12_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
   await page.evaluate(() => window.selectionInputFixture.seed())
 })
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+test.afterEach(() => assert.deepEqual(errors, []))
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const formula = () => page.getByRole('textbox', { name: '公式编辑', exact: true })
@@ -118,6 +71,7 @@ test('Escape on a peer sheet restores the author without publishing the referenc
 })
 
 test('external formula pointer picking keeps the author active and saves the native relationship on the same edit', async () => {
+  test.setTimeout(40_000)
   const sourceId = await page.evaluate(() => window.selectionInputFixture.openReferenceSource())
   const before = await snapshot(), depth = await history()
   const sourceBefore = await page.evaluate(id => window.selectionInputFixture.snapshot(id), sourceId)
@@ -131,6 +85,7 @@ test('external formula pointer picking keeps the author active and saves the nat
   await expect(formula()).toHaveValue('=SUM()'); await expect(formula()).toBeFocused()
   assert.deepEqual(await history(), depth)
   await button.click(); await expect(picker.getByRole('grid')).toBeVisible()
+  await picker.getByRole('grid').click({ trial: true })
   const rect = row => page.evaluate(({ row, sourceId }) => window.selectionInputFixture.rect(row, 0, false, sourceId), { row, sourceId })
   const start = await rect(0), end = await rect(1)
   await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
@@ -151,7 +106,7 @@ test('external formula pointer picking keeps the author active and saves the nat
   const reopened = await page.evaluate(id => window.selectionInputFixture.nativeReferenceRoundtrip(id), sourceId)
   assert.equal(reopened.sheets[0].cells['3:2'].formula, expression)
   assert.deepEqual(reopened.externalLinks.links[0].sheets[0].cells.map(cell => cell.value), ['41', '1'])
-}, 40_000)
+})
 
 test('function argument range picking keeps canceled parameters and inserts an accepted peer range into the original cell', async () => {
   await select('E7')
@@ -187,6 +142,7 @@ test('function argument range picking keeps canceled parameters and inserts an a
 })
 
 test('the function wizard keeps shared-source picks with the parameter draft and commits only accepted ranges', async () => {
+  test.setTimeout(40_000)
   await page.evaluate(() => window.selectionInputFixture.openReferenceSource(true))
   const before = await snapshot(), depth = await history()
   await select('E7')
@@ -235,7 +191,7 @@ test('the function wizard keeps shared-source picks with the parameter draft and
   assert.equal((await history()).undo, depth.undo + 1)
   await grid().press('Control+z'); assert.equal((await snapshot()).externalLinks, undefined)
   await grid().press('Control+y'); assert.equal((await snapshot()).externalLinks.links.length, 1)
-}, 40_000)
+})
 
 test('source read permission changes clear a shared preview and require a fresh selection after access returns', async () => {
   await page.evaluate(() => window.selectionInputFixture.openReferenceSource(true))

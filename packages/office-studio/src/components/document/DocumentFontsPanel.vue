@@ -61,7 +61,7 @@ async function apply() {
 </script>
 
 <template>
-  <Modal :open="open" title="文档字体资源" :width="800" :focus-trigger-after-close="false" :after-close="() => emit('closed')" @cancel="emit('update:open', false)">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="文档字体资源" :width="800" :focus-trigger-after-close="false" @cancel="emit('update:open', false)">
     <Alert v-if="error" type="error" show-icon :message="error" />
     <div class="font-assets">
       <div v-for="asset in assets" :key="asset.id" class="font-asset" :style="{ borderColor: token.colorBorderSecondary }">

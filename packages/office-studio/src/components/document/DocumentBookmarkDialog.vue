@@ -43,7 +43,7 @@ function guardKey(event: KeyboardEvent) {
 
 <template>
   <Modal :open="open" title="书签" :width="520" :footer="null" :focus-trigger-after-close="false" destroy-on-hidden
-    :keyboard="!composing" :closable="!composing" :mask="{ closable: !composing }" :after-close="() => emit('closed')"
+    :keyboard="!composing" :closable="{ afterClose: () => emit('closed'), disabled: composing }" :mask="{ closable: !composing }"
     :after-open-change="value => { if (value && open && !disabled) nameInput?.focus() }" @cancel="close">
     <Form layout="vertical" :disabled="disabled" data-document-bookmark-dialog :style="{ color: token.colorText }"
       @submit.prevent @keydown.capture="guardKey" @compositionstart="composing = true" @compositionend="composing = false">

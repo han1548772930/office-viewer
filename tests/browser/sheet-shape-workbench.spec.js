@@ -1,32 +1,24 @@
-// Deferred real Workbench/Ant/Canvas2D drafts. No Vite server or browser was launched.
-// Synthetic composition events here do not claim Windows native IME acceptance.
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { beforeAll, beforeEach, afterEach, afterAll, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { json, sheetShapeWorkbook } from './fixtures/sheet-shape-model-fixture.js'
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-let server, browser, context, page, url
-const failures = []
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/sheet-drawing-workbench.html"] }, configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    cacheDir: 'node_modules/.vite-drawing/sheet-shape-workbench',
-    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  failures.length = 0; context = await browser.newContext({ viewport: { width: 1600, height: 1000 } }); page = await context.newPage()
+const fixturePath=fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-drawing-workbench.html', import.meta.url))
+const url='/@fs/'+fixturePath.replaceAll('\\','/')
+let page
+const failures=[]
+test.use({ viewport:{width:1600,height:1000} })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  failures.length = 0; 
   page.on('pageerror', error => failures.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.sheetDrawingFixture)
-  await page.evaluate(model => window.sheetDrawingFixture.mount({ model, currentUserId: 'editor' }), json(sheetShapeWorkbook()))
+  await page.evaluate(async () => {
+    const { json, sheetShapeWorkbook } = await import('./sheet-shape-model-fixture.js')
+    window.sheetDrawingFixture.mount({ model: json(sheetShapeWorkbook()), currentUserId: 'editor' })
+  })
 }, 60_000)
-afterEach(async () => { try { await page?.evaluate(() => window.sheetDrawingFixture.dispose()); assert.deepEqual(failures, []) } finally { await context?.close() } })
-afterAll(async () => { await browser?.close(); await server?.close() })
+test.afterEach(async () => { await page.evaluate(() => window.sheetDrawingFixture?.dispose()); assert.deepEqual(failures, []) })
 const state = () => page.evaluate(() => window.sheetDrawingFixture.state())
 const confirm = () => page.getByRole('dialog').getByRole('button', { name: /^(确定|确 定|OK)$/ })
 async function clickShape(id, twice = false) {

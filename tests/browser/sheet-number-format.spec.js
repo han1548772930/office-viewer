@@ -1,153 +1,27 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
-import { SHEET_NUMBER_FORMAT_COMMANDS } from '../src/features/sheet-workbench/sheet-number-format-command.ts'
-import { createSheetOutlineState } from '../src/features/sheet-outline/sheet-outline.ts'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
+import { createSheetOutlineState } from '../../packages/office-studio/src/features/sheet-outline/sheet-outline.ts'
 
-const fixturePath = '/__sheet-number-format-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets number format commands</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { computed, createApp, h, ref, watch } from 'vue'
-import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { CalculationMode } from '/packages/office-studio/src/api/formula-public-contract'
-import { FOffice } from '/packages/office-studio/src/api/facade'
-import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model'
-import { toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
-import { refreshWorkbookCellStyles, setSheetCellStyleProperties } from '/packages/office-studio/src/features/sheet-workbench/sheet-style-inheritance'
-const copy = value => JSON.parse(JSON.stringify(value))
-const initial = createBlankWorkbook()
-initial.id = 'sheet-number-format-fixture'; initial.name = '数字格式'; initial.calculationMode = 'manual'
-const sheet = initial.sheets[0]
-sheet.rowCount = 200; sheet.columnCount = 26
-sheet.cells['0:0'] = createCell(0, 0, 12.25)
-sheet.cells['0:1'] = { ...createCell(0, 1, '00123'), dataType: 'text' }
-sheet.cells['0:2'] = { ...createCell(0, 2, .1225), formula: '=A1/100', dataType: 'formula', cachedDataType: 'number' }
-sheet.cells['0:3'] = { ...createCell(0, 3, null), formula: '=UNSUPPORTED()', dataType: 'formula', cachedDataType: null, display: 'source 25%' }
-sheet.cells['1:0'] = createCell(1, 0, .25)
-const studio = new OfficeStudio({ workbook: initial, currentUserId: 'local-user', initialFormulaComputing: CalculationMode.NO_CALCULATION })
-const studioTheme = studio.getCurrentTheme()
-studioTheme.primary[600] = '#3064c7'
-studio.setTheme(studioTheme)
-const api = FOffice.newAPI(studio)
-// Hosts may set the date system only on the workbook; Canvas and both editors must inherit it.
-const viewFor = model => {
-  const result = toExcelWorkbookView(model)
-  for (const sheet of result.sheets) delete sheet.date1904
-  return result
-}
-const view = ref(viewFor(studio.editor.workbook.model))
-const dark = ref(false), variant = ref('classic'), canceled = ref(false), commands = [], notifications = []
-const direction = computed(() => ['ar-SA', 'fa-IR'].includes(studio.regionalSettings.locale.value) ? 'rtl' : 'ltr')
-watch(() => studio.editor.workbook.model, model => { view.value = viewFor(model) }, { flush: 'sync' })
-studio.events.addEvent('CommandExecuted', event => { commands.push(copy(event)) })
-studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && event.id === 'sheet.command.set-number-format') event.cancel = true })
-window.sheetFormatFixture = {
-  snapshot: () => copy(studio.editor.workbook.model),
-  revision: () => studio.getWorkbookRevision(studio.activeWorkbookId),
-  history: () => {
-    const unit = studio.editor.history.units[studio.activeWorkbookId]
-    return { undo: unit.undo.length, redo: unit.redo.length }
-  },
-  isDirty: () => studio.editor.history.isDirty(studio.activeWorkbookId),
-  formatFromApi: (address, pattern) => api.getActiveWorkbook().getActiveSheet().getRange(address).setNumberFormat(pattern),
-  select: (ranges, primary, activeRangeIndex) => {
-    const model = studio.editor.workbook.model
-    studio.setSelections(model.id, model.activeSheetId, ranges.map(range => ({ rangeType: 0, ...range })), { primary, activeRangeIndex })
-  },
-  selected: () => copy(studio.getSelectionState()),
-  save: () => copy(api.getActiveWorkbook().save()),
-  commands: () => copy(commands),
-  notifications: () => copy(notifications),
-  cancelFormats: value => { canceled.value = value },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
-  region: value => { studio.regionalSettings.setRegion(value) },
-  seedCells: (entries, date1904 = false, options = {}) => {
-    const next = copy(studio.editor.workbook.model)
-    next.date1904 = date1904
-    next.sheets[0].cells = {}
-    Object.assign(next.sheets[0], options)
-    for (const { row = 0, column = 0, value, pattern = 'General' } of entries) {
-      const cell = createCell(row, column, value)
-      setSheetCellStyleProperties(cell, { numberFormat: pattern })
-      next.sheets[0].cells[row + ':' + column] = cell
-    }
-    refreshWorkbookCellStyles(next, undefined, false, studio.regionalSettings.region.value)
-    studio.editor.workbook.replace(next)
-    studio.editor.history.clear(studio.activeWorkbookId)
-  },
-  variant: value => { variant.value = value },
-  externalUpdate: ({ cells = [], date1904 }) => {
-    const next = copy(studio.editor.workbook.model)
-    if (date1904 !== undefined) next.date1904 = date1904
-    for (const { row = 0, column = 0, changes } of cells) {
-      const key = row + ':' + column
-      const previous = next.sheets[0].cells[key] ?? createCell(row, column, null)
-      next.sheets[0].cells[key] = { ...previous, ...changes, style: { ...previous.style, ...changes.style } }
-      if (changes.style) setSheetCellStyleProperties(next.sheets[0].cells[key], changes.style)
-    }
-    studio.editor.workbook.replace(next)
-  },
-  reopen: snapshot => { api.createWorkbook({ ...JSON.parse(snapshot), id: 'sheet-number-format-reopened' }) },
-  restrictFirstCell: () => {
-    const workbook = api.getActiveWorkbook(), sheet = workbook.getActiveSheet()
-    sheet.getRange('A1').setValue(12)
-    sheet.setDataValidation('A1', { type: 'whole', operator: 'between', formula1: '1', formula2: '20',
-      allowBlank: false, errorStyle: 'stop', error: '请输入 1 到 20 之间的整数。' })
-    studio.editor.history.clear(workbook.getId())
-  },
-  denyEdit: () => {
-    const next = copy(studio.editor.workbook.model)
-    next.sheets[0].rangeProtectionRules = [{ id: 'denied-format', permissionId: 'denied-format-permission',
-      ownerUserId: 'remote-owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', description: '',
-      ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 3 }] }]
-    studio.editor.workbook.replace(next)
-  },
-}
-createApp({ render: () => h(ConfigProvider, {
-  direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } },
-}, { default: () => h(ExcelWorkbench, {
-  modelValue: view.value, studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-  'onUpdate:modelValue': value => { studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
-  onUndo: () => { api.getActiveWorkbook().undo() },
-  onRedo: () => { api.getActiveWorkbook().redo() },
-  onNotify: value => { notifications.push(copy(value)) },
-}) }) }).mount('#app')
-window.addEventListener('pagehide', () => studio.dispose(), { once: true })
-</script></body></html>`
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-number-format', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-number-format-fixture',
-    configureServer(vite) {
-      vite.middlewares.use(fixturePath, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
-      })
-    },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen()
-  const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
-  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-number-format.html', import.meta.url))
+const baseURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page, errors
+const commandIds = {}
+test.use({ viewport: { width: 1440, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
   errors = []
-  page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.goto(baseURL)
   await expect(grid()).toBeVisible()
   await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.formatTestMount = 'original' })
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+  Object.assign(commandIds, await page.evaluate(() => window.sheetCommandIds))
+})
+test.afterEach(() => assert.deepEqual(errors, []))
 
 const snapshot = () => page.evaluate(() => window.sheetFormatFixture.snapshot())
 const history = () => page.evaluate(() => window.sheetFormatFixture.history())
@@ -508,7 +382,7 @@ test('number-format entries preserve cell and formula drafts until cancel, then 
         const button = (await homeItem(id)).getByRole('button')
         await expect(button).toBeDisabled(); await button.evaluate(element => element.click())
       }
-      for (const id of [...Object.values(SHEET_NUMBER_FORMAT_COMMANDS), 'sheet.operation.open-custom-number-format', 'sheet.operation.open.numfmt.panel']) {
+      for (const id of [...Object.values(commandIds.SHEET_NUMBER_FORMAT_COMMANDS), 'sheet.operation.open-custom-number-format', 'sheet.operation.open.numfmt.panel']) {
         await page.getByTestId('workbench-ribbon').evaluate((element, commandId) => element.__vueParentComponent.emit('execute', commandId, { pattern: '0.0000' }), id)
       }
       await expect(input).toHaveValue('99.875'); await expect(grid()).not.toBeFocused()
@@ -565,7 +439,7 @@ test('the ordered format menu and percent button apply their distinct defaults t
   ])
 })
 
-test.each(['classic', 'grid'])('%s number-format state follows the primary while presets affect only the active range', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} number-format state follows the primary while presets affect only the active range`, async () => {
   await page.evaluate(variant => {
     window.sheetFormatFixture.variant(variant)
     window.sheetFormatFixture.seedCells([
@@ -608,7 +482,7 @@ test.each(['classic', 'grid'])('%s number-format state follows the primary while
   assert.deepEqual((await snapshot()).sheets[0].cells, after.sheets[0].cells)
 })
 
-test.each(['classic', 'grid'])('%s custom formats and percent shortcuts retain every selected range', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} custom formats and percent shortcuts retain every selected range`, async () => {
   await page.evaluate(variant => {
     window.sheetFormatFixture.variant(variant)
     window.sheetFormatFixture.seedCells([
@@ -643,7 +517,7 @@ test.each(['classic', 'grid'])('%s custom formats and percent shortcuts retain e
   await expect(grid()).toBeFocused()
 })
 
-test.each(['classic', 'grid'])('%s a merged primary uses its content owner for number-format state', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} a merged primary uses its content owner for number-format state`, async () => {
   await page.evaluate(variant => {
     window.sheetFormatFixture.variant(variant)
     window.sheetFormatFixture.seedCells([
@@ -963,7 +837,7 @@ test('name and formula input composition does not navigate or commit, and addres
   await address.dispatchEvent('compositionstart')
   assert.equal(await dispatchKey(address, { key: 'Enter' }), false)
   await address.dispatchEvent('compositionend'); await address.press('Enter')
-  await expect(cellText()).toHaveText('B2 ')
+  await expect(cellText()).toHaveText('B2 空白')
   await address.fill('XFE1'); await address.press('Enter')
   const error = page.locator('.formula-error.ant-alert')
   await expect(error).toBeVisible(); await expect(address).toHaveAttribute('aria-invalid', 'true')
@@ -996,11 +870,11 @@ test('a rejected cell edit keeps its selected address when the name box requests
   await input.fill('5'); await input.press('Enter')
   assert.equal((await snapshot()).sheets[0].cells['0:0'].value, 5)
   await selectRange('B2')
-  await expect(cellText()).toHaveText('B2 ')
+  await expect(cellText()).toHaveText('B2 空白')
   assert.deepEqual(await history(), { undo: 1, redo: 0 })
 })
 
-test.each(['classic', 'grid'])('%s sorting uses the current primary column and preserves complete rows through history and reopening', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} sorting uses the current primary column and preserves complete rows through history and reopening`, async () => {
   await page.evaluate(value => {
     window.sheetFormatFixture.variant(value)
     window.sheetFormatFixture.seedCells([
@@ -1027,7 +901,7 @@ test.each(['classic', 'grid'])('%s sorting uses the current primary column and p
   assert.deepEqual((await snapshot()).sheets[0].cells, sorted.sheets[0].cells)
 })
 
-test.each(['classic', 'grid'])('%s sorting keeps collapsed and manually hidden rows in place through history and reopening', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} sorting keeps collapsed and manually hidden rows in place through history and reopening`, async () => {
   await page.evaluate(({ variant, outline }) => {
     window.sheetFormatFixture.variant(variant)
     window.sheetFormatFixture.seedCells([
@@ -1061,7 +935,7 @@ test.each(['classic', 'grid'])('%s sorting keeps collapsed and manually hidden r
   assert.deepEqual(reopened.sheets[0].outline, before.sheets[0].outline); assert.deepEqual(reopened.sheets[0].hiddenRows, [3])
 })
 
-test.each(['classic', 'grid'])('%s clear and reapply filter actions require actual criteria and clear returns them to disabled', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} clear and reapply filter actions require actual criteria and clear returns them to disabled`, async () => {
   const range = { startRow: 0, endRow: 2, startCol: 0, endCol: 0 }
   await page.evaluate(({ variant, range }) => {
     window.sheetFormatFixture.variant(variant)

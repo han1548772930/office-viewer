@@ -72,8 +72,8 @@ function apply() {
     :cancel-text="t('common.cancel', 'Cancel')"
     :width="500"
     :ok-button-props="{ disabled: disabled || composing || currentUpdateState?.available === false }"
-    :focus-trigger-after-close="false" :after-close="() => emit('closed')"
-    :keyboard="!composing" :closable="!composing" :mask-closable="!composing" :cancel-button-props="{ disabled: composing }"
+    :focus-trigger-after-close="false"
+    :keyboard="!composing" :closable="{ afterClose: () => emit('closed'), disabled: composing }" :mask-closable="!composing" :cancel-button-props="{ disabled: composing }"
     destroy-on-hidden
     @ok="apply"
     @cancel="emit('update:open', false)"

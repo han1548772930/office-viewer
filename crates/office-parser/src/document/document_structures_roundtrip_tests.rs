@@ -5,6 +5,9 @@ use std::io::{Cursor, Read, Write};
 use serde_json::{Value, json};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+#[path = "document_structure_property_roundtrip_tests.rs"]
+mod property_roundtrip_tests;
+
 fn paragraph(id:&str,text:&str)->Value{json!({"id":id,"type":"paragraph","level":0,"runs":[{"text":text}],"style":{},"metadata":{}})}
 fn container(kind:&str,id:&str)->Value{
     let mut value=json!({"id":id,"type":kind,"level":0,"runs":[],"style":{},"metadata":{},"children":[paragraph(&format!("{id}-p"),&format!("{id} current text"))]});

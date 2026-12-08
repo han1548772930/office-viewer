@@ -1074,27 +1074,24 @@ for (const variant of ['classic', 'grid']) test(`a directly opened conditional e
   assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
 })
 
-for (const variant of ['classic', 'grid']) for (const mode of ['history', 'reopen']) test(
-  `condition-panel ${mode} invalidation preserves a competing focus and gives a fresh owner to reopening in ${variant}`, async () => {
+for (const variant of ['classic', 'grid']) for (const mode of ['history', 'reopen']) for (const retainedHost of [true, false]) test(
+  retainedHost ? `condition-panel ${mode} invalidation preserves a competing focus and gives a fresh owner to reopening in ${variant}`
+    : `condition-panel ${mode} invalidation retires the workspace host and its draft in ${variant}`, async () => {
+    if (retainedHost) { await page.goto(baseURL + '?retainedHost'); await expect(grid()).toBeVisible() }
     await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-boundary') }, variant)
     await select('G7'); const original = await conditionalRules(); await openConditionalPanel(); await editConditionalRule('A1:A4', '=A1>8')
     const name = page.getByRole('textbox', { name: '名称框', exact: true }); await name.focus(); await expect(name).toBeFocused()
-    await page.evaluate(() => {
-      window.focusTrace = []
-      window.tracedName = document.activeElement
-      window.tracedName.addEventListener('blur', () => window.focusTrace.push({ kind: 'blur-event', connected: window.tracedName.isConnected, disabled: window.tracedName.disabled, stack: new Error().stack }))
-      const blur = HTMLElement.prototype.blur
-      HTMLElement.prototype.blur = function (...args) { window.focusTrace.push({ kind: 'blur-call', target: this.outerHTML.slice(0, 400), stack: new Error().stack }); return blur.apply(this, args) }
-      const original = HTMLElement.prototype.focus
-      HTMLElement.prototype.focus = function (...args) {
-        window.focusTrace.push({ target: this.outerHTML.slice(0, 400), stack: new Error().stack })
-        return original.apply(this, args)
-      }
-    })
+    const previousName = await name.elementHandle()
     await page.evaluate(value => { if (value === 'history') window.painterFixture.clearHistory(); else window.painterFixture.reopenSameId() }, mode)
     await expect(conditionalPanel()).toBeHidden()
-    console.log('conditional-focus-trace', JSON.stringify(await page.evaluate(() => ({ calls: window.focusTrace, connected: window.tracedName.isConnected, active: document.activeElement?.outerHTML.slice(0, 400) }))))
-    await expect(name).toBeFocused()
+    if (retainedHost) {
+      assert.equal(await previousName.evaluate(element => element.isConnected), true)
+      await expect(name).toBeFocused()
+    } else {
+      await expect.poll(() => previousName.evaluate(element => element.isConnected)).toBe(false)
+      await expect(name).toBeVisible()
+    }
+    await previousName.dispose()
     assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await conditionalRules(), original); assert.equal((await history()).undo, 0)
     await openConditionalPanel(); await editConditionalRule()
     await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A2:A5')

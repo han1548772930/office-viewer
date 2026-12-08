@@ -134,9 +134,9 @@ onUnmounted(cancelContent)
 watch(disabled, value => { if (value) { imageController?.abort(); imageController = undefined; imageBusy.value = false } })
 </script>
 <template>
-  <Modal :open="Boolean(request)" title="文档作者水印" :width="620" :mask="{ closable: false }" :focus-trigger-after-close="false"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" title="文档作者水印" :width="620" :mask="{ closable: false }" :focus-trigger-after-close="false"
     :confirm-loading="busy" :keyboard="!composition" :ok-button-props="{ disabled: disabled || composition || Boolean(contentRequest) }"
-    ok-text="应用" cancel-text="取消" destroy-on-hidden :after-close="() => emit('closed')" @ok="apply" @cancel="emit('cancel')">
+    ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="apply" @cancel="emit('cancel')">
     <Form v-if="request" :model="draft" layout="vertical" :disabled="disabled" @submit.prevent="apply" @compositionstart="composition = true" @compositionend="composition = false">
       <Alert v-if="readonlyReason" type="warning" :title="readonlyReason" show-icon />
       <FormItem label="水印对象"><Select v-model:value="selectedId" :options="options" :disabled="busy" aria-label="作者水印对象" /></FormItem>

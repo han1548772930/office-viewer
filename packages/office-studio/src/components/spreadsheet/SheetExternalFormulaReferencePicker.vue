@@ -33,7 +33,7 @@ watch([() => props.open, () => props.owner, () => props.studio, () => props.targ
 }, { flush: 'sync' })
 onBeforeUnmount(() => importing.value?.abort())
 
-watch([() => props.open, source], ([open, next], [wasOpen, previous]) => {
+watch([() => props.open, source, () => props.sources], ([open, next], [wasOpen, previous]) => {
   if (!open) {
     sourceId.value = undefined; composing.value = false
   } else if (!next) {

@@ -48,7 +48,7 @@ function clearUnlinkedStories() {
 </script>
 
 <template>
-  <Modal :open="open" :title="t('doc.header-footer.title', '页眉和页脚')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.close', '关闭')" :width="560" @ok="emit('update:open', false)" @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="t('doc.header-footer.title', '页眉和页脚')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.close', '关闭')" :width="560" @ok="emit('update:open', false)" @cancel="emit('update:open', false)">
     <Form layout="horizontal" label-align="start" :colon="false" class="header-footer-panel" :style="panelStyle">
       <FormItem class="header-footer-panel__row" :label="t('doc.header-footer.current-section', '当前节')"><Input :value="`${sections.indexOf(sectionId) + 1}`" readonly /></FormItem>
       <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-first', '首页不同')"><Switch :checked="section.differentFirstPage" :disabled="readOnly" @change="updateOption('differentFirstPage', $event)" /></FormItem>

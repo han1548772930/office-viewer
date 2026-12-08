@@ -158,8 +158,8 @@ onBeforeUnmount(() => { cancelTasks(); releaseUpload(); if (canvas.value) { canv
 </script>
 
 <template>
-  <Modal :open="open" title="填写签名" :width="660" destroy-on-hidden :focus-trigger-after-close="false" :after-close="afterClose"
-    :keyboard="!composing" :closable="!composing" :mask="{ closable: !composing }" @cancel="!composing && emit('update:open', false)">
+  <Modal :open="open" title="填写签名" :width="660" destroy-on-hidden :focus-trigger-after-close="false"
+    :keyboard="!composing" :closable="{ afterClose: afterClose, disabled: composing }" :mask="{ closable: !composing }" @cancel="!composing && emit('update:open', false)">
     <Form layout="vertical" :model="form" :disabled="unavailable" @submit.prevent @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem v-if="savedImages.length" label="保存的签名"><Space wrap align="start">
         <Space v-for="(image, index) in savedImages" :key="index" orientation="vertical">

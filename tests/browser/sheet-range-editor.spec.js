@@ -1,157 +1,22 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
-import { SHEET_MERGE_COMMAND_IDS } from '../src/features/sheet-workbench/sheet-merge-command.ts'
-import { SHEET_CLEAR_COMMAND_IDS } from '../src/features/sheet-workbench/sheet-clear-command.ts'
 
-const fixturePath = '/__sheet-range-editor-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets range editing</title><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { createApp, h, ref, watch } from 'vue'
-import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { FOffice } from '/packages/office-studio/src/api/facade'
-import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { createBlankWorkbook, createCell } from '/packages/office-studio/src/domain/model'
-import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
-import { prepareSheetViewFormulaModels } from '/packages/office-studio/src/features/sheet-workbench/sheet-view-formulas'
-import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/spreadsheet/layout'
-import { createSpreadsheetScene } from '/packages/office-studio/src/rendering/spreadsheet/scene'
-const copy = value => JSON.parse(JSON.stringify(value))
-const initial = createBlankWorkbook()
-initial.id = 'range-edit-fixture'; initial.name = '范围编辑'; initial.calculationMode = 'manual'
-const sheet = initial.sheets[0]
-sheet.defaultColumnWidth = 90; sheet.defaultRowHeight = 26
-sheet.cells['0:0'] = createCell(0, 0, null)
-sheet.cells['0:1'] = { ...createCell(0, 1, '首项'), richText: [{ text: '首项', style: { italic: true } }], metadata: { vendor: 'kept' } }
-sheet.cells['0:1'].style.font.bold = true; sheet.cells['0:1'].style.fill = '#abcdef'
-sheet.cells['0:2'] = { ...createCell(0, 2, 11), formula: '=5+6', display: '11', dataType: 'formula', cachedDataType: 'number', hyperlink: 'https://example.test', metadata: { formulaError: 'obsolete', extension: 'kept' } }
-sheet.cells['0:2'].style.font.italic = true
-for (const cell of Object.values(sheet.cells)) {
-  cell.style.wrapStrategy ??= cell.style.wrap ? 'wrap' : 'overflow'
-  cell.authoredStyle = copy(cell.style); cell.styleMaterialized = true
-}
-// A standalone parent has no previous domain model; use its formal DTO path.
-Object.assign(initial, prepareSheetViewFormulaModels(toExcelWorkbookView(initial)).workbook)
-const studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
-const standalone = new URLSearchParams(location.search).has('standalone')
-let base = copy(initial)
-let canceledProtection = false
-const standaloneUndo = [], standaloneRedo = []
-const view = ref(toExcelWorkbookView(initial)), dark = ref(false), variant = ref('classic'), notices = [], requests = [], emitted = [], valueChanges = []
-watch(() => studio.editor.workbook.model, model => { if (!standalone) view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
-studio.events.addEvent('SheetMergeConfirmationRequested', event => requests.push(copy(event)))
-studio.events.addEvent('SheetValueChanged', event => valueChanges.push(copy(event)))
-studio.events.addEvent('BeforeCommandExecute', event => {
-  if (canceledProtection && ['sheet.command.set-range-protection', 'sheet.command.remove-range-protection', 'sheet.command.add-worksheet-protection', 'sheet.command.delete-worksheet-protection'].includes(event.id)) event.cancel = true
-})
-const current = () => standalone ? base : studio.editor.workbook.model
-window.rangeEditorFixture = {
-  snapshot: () => copy(current()), notifications: () => copy(notices), requests: () => copy(requests),
-  revision: () => studio.getWorkbookRevision(current().id), valueChanges: () => copy(valueChanges),
-  history: () => { const unit = studio.editor.history.units[studio.activeWorkbookId]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, emits: emitted.length } },
-  appearance: (value, layout) => { dark.value = value; studio.toggleDarkMode(value); variant.value = layout },
-  command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: current().sheets[0].id, ranges, ...extra }),
-  apiClear: (method, address) => api.getActiveWorkbook().getActiveSheet().getRange(address)[method](),
-  change: () => api.getActiveWorkbook().getActiveSheet().getRange('D3').setValue('new revision'),
-  permissions: patch => studio.setWorkbookProtectionPermissions(current().id, patch),
-  cancelProtection: value => { canceledProtection = value },
-  standaloneHistory: () => ({ undo: standaloneUndo.length, redo: standaloneRedo.length }),
-  protect: () => {
-    const model = copy(current()); model.sheets[0].rangeProtectionRules = [{ id: 'locked', permissionId: 'locked-p', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 2 }] }]
-    if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else studio.editor.workbook.replace(model)
-  },
-  seed: (mode) => {
-    const model = copy(initial), sheet = model.sheets[0]
-    if (mode === 'merged') {
-      sheet.cells = { '0:0': createCell(0, 0, 'first'), '4:4': createCell(4, 4, 'second') }
-      sheet.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }, { startRow: 4, endRow: 4, startCol: 4, endCol: 5 }]
-      sheet.cells['0:0'].style.font.bold = true
-    }
-    if (mode === 'filtered') {
-      sheet.cells = {}; for (let row = 0; row < 3; row++) sheet.cells[row + ':0'] = createCell(row, 0, 'row ' + row)
-      sheet.hiddenRows = [2]; sheet.autoFilter = { range: { startRow: 0, endRow: 2, startCol: 0, endCol: 0 }, columns: { 0: { kind: 'values', selectedItems: ['row 2'] } }, filteredRows: [1] }
-    }
-    if (mode === 'hyperlink-selection') {
-      sheet.cells['0:2'].hyperlink = null
-    }
-    if (mode === 'rich-hyperlinks') {
-      sheet.defaultColumnWidth = 270
-      sheet.cells = { '0:0': createCell(0, 0, 'First  /  Second') }
-    }
-    if (mode === 'find-column') {
-      sheet.cells = { '1:0': createCell(1, 0, 'alpha'), '1:1': createCell(1, 1, 'alpha') }
-    }
-    if (mode === 'find-workbook') {
-      sheet.cells = {}; sheet.name = '空表'
-      model.sheets = [
-        { ...copy(sheet), id: 'find-before', name: '前表', cells: { '0:0': createCell(0, 0, 'alpha') } },
-        sheet,
-        { ...copy(sheet), id: 'find-after', name: '后表', cells: { '0:0': createCell(0, 0, 'alpha') } },
-      ]
-    }
-    for (const sheet of model.sheets) for (const cell of Object.values(sheet.cells)) {
-      cell.style.wrapStrategy ??= cell.style.wrap ? 'wrap' : 'overflow'
-      cell.authoredStyle = copy(cell.style); cell.styleMaterialized = true
-    }
-    if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else { studio.editor.workbook.replace(model); studio.editor.history.clear(studio.activeWorkbookId) }
-    emitted.length = 0
-  },
-  save: () => JSON.stringify(current()),
-  reopen: value => api.createWorkbook({ ...JSON.parse(value), id: 'range-edit-reopened' }),
-  switchWorkbook: () => { const model = createBlankWorkbook(); model.id = 'range-other'; model.name = '其他工作簿'; api.createWorkbook(model) },
-  rect: address => {
-    const position = parseCellKey(address), element = document.querySelector('.spreadsheet-canvas'), scroll = element.querySelector('.canvas-scroll')
-    const bounds = element.getBoundingClientRect(), geometry = new SpreadsheetGeometry(view.value.sheets[0])
-    const rect = geometry.cellRect(position.row, position.col, { width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1 })
-    return { x: bounds.left + rect.x + Math.min(12, rect.width / 2), y: bounds.top + rect.y + rect.height / 2 }
-  },
-  hyperlinkPoint: (key, offset) => {
-    const element = document.querySelector('.spreadsheet-canvas'), scroll = element.querySelector('.canvas-scroll'), bounds = element.getBoundingClientRect()
-    const scene = createSpreadsheetScene(new SpreadsheetGeometry(view.value.sheets[0]), {
-      width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 1,
-    }, { activeCell: key, selectedCells: [] })
-    const hit = scene.hyperlinkHits.find(item => item.key === key && item.offset === offset)
-    if (!hit) throw new Error('No drawable hyperlink at the requested text offset')
-    return { x: bounds.left + hit.x + hit.width / 2, y: bounds.top + hit.y }
-  },
-}
-createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-  default: () => h(ExcelWorkbench, { modelValue: view.value, studio: standalone ? undefined : studio,
-    canUndo: standalone ? standaloneUndo.length > 0 : studio.editor.canUndo, canRedo: standalone ? standaloneRedo.length > 0 : studio.editor.canRedo, ribbonVariant: variant.value,
-    'onUpdate:modelValue': value => { emitted.push(copy(value)); if (standalone) { standaloneUndo.push(copy(base)); standaloneRedo.length = 0; base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
-    onUndo: () => { if (!standalone) return api.getActiveWorkbook().undo(); const previous = standaloneUndo.pop(); if (previous) { standaloneRedo.push(copy(base)); base = previous; view.value = toExcelWorkbookView(base) } },
-    onRedo: () => { if (!standalone) return api.getActiveWorkbook().redo(); const next = standaloneRedo.pop(); if (next) { standaloneUndo.push(copy(base)); base = next; view.value = toExcelWorkbookView(base) } },
-    onNotify: value => notices.push(copy(value)),
-  }),
-}) }).mount('#app')
-window.addEventListener('pagehide', () => studio.dispose(), { once: true })
-</script></body></html>`
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-range-editor', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-range-editor-fixture', configureServer(vite) { vite.middlewares.use(fixturePath, async (_req, res, next) => {
-      try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
-    }) },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen()
-  const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
-  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-range-editor.html', import.meta.url))
+const baseURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page, errors
+const commandIds = {}
+test.use({ viewport: { width: 1800, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors = []; 
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+  Object.assign(commandIds, await page.evaluate(() => window.sheetCommandIds))
+})
+test.afterEach(() => assert.deepEqual(errors, []))
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const modal = () => page.getByRole('dialog', { name: '合并单元格', exact: true })
 const snapshot = () => page.evaluate(() => window.rangeEditorFixture.snapshot())
@@ -166,6 +31,15 @@ async function menu(id, label) {
   await page.locator('.ribbon-command-menu:visible').getByRole('menuitem', { name: label === '全部合并' ? '合并单元格' : label, exact: true }).click()
 }
 async function command(id) { await page.locator('[data-ribbon-item="' + id + '"]:visible').first().getByRole('button').click() }
+async function homeItem(id) {
+  const visible = page.locator('.ribbon-visible-groups [data-ribbon-item="' + id + '"]:visible, .ribbon-grid-toolbar [data-ribbon-item="' + id + '"]:visible').first()
+  if (await visible.count()) return visible
+  const overflow = page.locator('.ribbon-overflow-panel:visible')
+  if (!await overflow.count()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
+  const item = overflow.locator('[data-ribbon-item="' + id + '"]')
+  await expect(item).toBeVisible()
+  return item
+}
 async function contextClear(label, address = 'A1') {
   const point = await page.evaluate(value => window.rangeEditorFixture.rect(value), address)
   await page.mouse.click(point.x, point.y, { button: 'right' })
@@ -314,9 +188,8 @@ test('Delete, right-click format clear and public clear share content, topology 
   assert.equal((await history()).undo, 2)
 })
 
-test('Home clear-format preserves editing and composing drafts, then clears through the existing history and internal save paths', async () => {
-  for (const standalone of [false, true]) for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) {
-    await page.goto(baseURL + (standalone ? '?standalone=1' : '')); await expect(grid()).toBeVisible()
+for (const standalone of [false, true]) for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) test(`Home clear-format preserves editing and composing drafts, then clears through the existing history and internal save paths (${standalone ? 'standalone' : 'Studio'}/${host}/${variant})`, async () => {
+    if (standalone) await page.goto(baseURL + '?standalone=1'); await expect(grid()).toBeVisible()
     await page.evaluate(value => window.rangeEditorFixture.appearance(false, value), variant); await select('B1')
     const before = await snapshot(), depth = await history(), revision = await page.evaluate(() => window.rangeEditorFixture.revision())
     const input = host === 'cell' ? page.locator('.canvas-cell-input input, .canvas-cell-input textarea') : page.getByRole('textbox', { name: '公式编辑', exact: true })
@@ -353,25 +226,23 @@ test('Home clear-format preserves editing and composing drafts, then clears thro
     if (standalone) {
       assert.equal((await history()).emits, depth.emits + 1)
       assert.deepEqual(JSON.parse(saved).sheets[0].cells, painted.sheets[0].cells)
-      continue
+      return
     }
     await command('sheet.command.undo'); assert.deepEqual(await snapshot(), before)
     await command('sheet.command.redo'); assert.deepEqual(await snapshot(), painted)
     await page.evaluate(value => window.rangeEditorFixture.reopen(value), saved); await expect(grid()).toBeVisible()
     assert.deepEqual((await snapshot()).sheets[0].cells, painted.sheets[0].cells)
-  }
 })
 
-test('Home content clear and every clear intent preserve input drafts, then clear values with one history or standalone publication', async () => {
-  for (const standalone of [false, true]) for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) {
-    await page.goto(baseURL + (standalone ? '?standalone=1' : '')); await expect(grid()).toBeVisible()
+for (const standalone of [false, true]) for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) test(`Home content clear and every clear intent preserve input drafts, then clear values with one history or standalone publication (${standalone ? 'standalone' : 'Studio'}/${host}/${variant})`, async () => {
+    if (standalone) await page.goto(baseURL + '?standalone=1'); await expect(grid()).toBeVisible()
     await page.evaluate(value => window.rangeEditorFixture.appearance(false, value), variant); await select('B1')
     const before = await snapshot(), depth = await history(), revision = await page.evaluate(() => window.rangeEditorFixture.revision())
     const input = host === 'cell' ? page.locator('.canvas-cell-input input, .canvas-cell-input textarea') : page.getByRole('textbox', { name: '公式编辑', exact: true })
     if (host === 'cell') await grid().press('F2')
     if (host === 'formula') await input.focus()
     await input.fill('未提交清值草稿')
-    const clear = page.locator('[data-ribbon-item="sheet.command.clear-content"]:visible').first().getByRole('button')
+    const clear = (await homeItem('sheet.command.clear-content')).getByRole('button', { name: '清除内容', exact: true })
     for (const composing of [false, true]) {
       if (composing) {
         await input.dispatchEvent('compositionstart')
@@ -379,7 +250,7 @@ test('Home content clear and every clear intent preserve input drafts, then clea
       }
       await expect(clear).toBeDisabled(); await clear.evaluate(element => element.click())
       for (const intent of [
-        ...SHEET_CLEAR_COMMAND_IDS.map(commandId => ({ commandId, params: undefined })),
+        ...commandIds.SHEET_CLEAR_COMMAND_IDS.map(commandId => ({ commandId, params: undefined })),
         { commandId: 'sheet.command.clear-range', params: { options: { contentsOnly: true } } },
         { commandId: 'sheet.command.clear-range', params: { options: { formatOnly: true } } },
       ]) {
@@ -391,7 +262,9 @@ test('Home content clear and every clear intent preserve input drafts, then clea
       assert.deepEqual(await page.evaluate(() => window.rangeEditorFixture.valueChanges()), [])
     }
     await input.dispatchEvent('compositionend', { data: '未提交清值草稿' }); await expect(clear).toBeDisabled()
-    await input.press('Escape'); await expect(grid()).toBeFocused(); await expect(clear).toBeEnabled(); await clear.click()
+    await input.press('Escape'); await expect(grid()).toBeFocused()
+    const applyClear = (await homeItem('sheet.command.clear-content')).getByRole('button', { name: '清除内容', exact: true })
+    await expect(applyClear).toBeEnabled(); await applyClear.click()
     await expect(grid()).toBeFocused()
     const cleared = await snapshot(), cell = cleared.sheets[0].cells['0:1']
     assert.equal(cell.value, null); assert.equal(cell.formula, null); assert.equal(cell.dataType, 'blank')
@@ -403,13 +276,12 @@ test('Home content clear and every clear intent preserve input drafts, then clea
     if (standalone) {
       assert.equal((await history()).emits, depth.emits + 1)
       assert.deepEqual(JSON.parse(saved).sheets[0].cells, cleared.sheets[0].cells)
-      continue
+      return
     }
     await command('sheet.command.undo'); assert.deepEqual(await snapshot(), before)
     await command('sheet.command.redo'); assert.deepEqual(await snapshot(), cleared)
     await page.evaluate(value => window.rangeEditorFixture.reopen(value), saved); await expect(grid()).toBeVisible()
     assert.deepEqual((await snapshot()).sheets[0].cells, cleared.sheets[0].cells)
-  }
 })
 
 test('toolbar protection creates a rule for the selected range and preserves existing rules through history and internal reopen', async () => {
@@ -498,9 +370,8 @@ test('new protection preserves cell and formula drafts and rejects protected sel
   await panel.locator('.ant-modal-footer').getByRole('button', { name: /^关\s*闭$/ }).click(); await expect(panel).toBeHidden()
 })
 
-test('merge commands preserve cell and formula drafts until Escape, then confirm through the existing history and internal save paths', async () => {
-  for (const standalone of [false, true]) for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) {
-    await page.goto(baseURL + (standalone ? '?standalone=1' : '')); await expect(grid()).toBeVisible()
+for (const standalone of [false, true]) for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) test(`merge commands preserve cell and formula drafts until Escape, then confirm through the existing history and internal save paths (${standalone ? 'standalone' : 'Studio'}/${host}/${variant})`, async () => {
+    if (standalone) await page.goto(baseURL + '?standalone=1'); await expect(grid()).toBeVisible()
     await page.evaluate(value => window.rangeEditorFixture.appearance(false, value), variant); await select('A1:C1')
     const before = await snapshot(), depth = await history(), revision = await page.evaluate(() => window.rangeEditorFixture.revision())
     const requests = await page.evaluate(() => window.rangeEditorFixture.requests())
@@ -515,7 +386,7 @@ test('merge commands preserve cell and formula drafts until Escape, then confirm
         await page.evaluate(value => window.rangeEditorFixture.appearance(true, value), variant)
       }
       await expect(merge).toBeDisabled(); await merge.evaluate(element => element.click())
-      for (const id of SHEET_MERGE_COMMAND_IDS) {
+      for (const id of commandIds.SHEET_MERGE_COMMAND_IDS) {
         await page.getByTestId('workbench-ribbon').evaluate((element, commandId) => element.__vueParentComponent.emit('execute', commandId), id)
       }
       await expect(input).toHaveValue('未提交合并草稿'); await expect(grid()).not.toBeFocused(); await expect(modal()).toBeHidden()
@@ -541,13 +412,12 @@ test('merge commands preserve cell and formula drafts until Escape, then confirm
     if (standalone) {
       assert.equal((await history()).emits, depth.emits + 1)
       assert.deepEqual(JSON.parse(saved).sheets[0], merged.sheets[0])
-      continue
+      return
     }
     await command('sheet.command.undo'); assert.deepEqual(await snapshot(), before)
     await command('sheet.command.redo'); assert.deepEqual(await snapshot(), merged)
     await page.evaluate(value => window.rangeEditorFixture.reopen(value), saved); await expect(grid()).toBeVisible()
     assert.deepEqual((await snapshot()).sheets[0], merged.sheets[0])
-  }
 })
 
 test('range clearing skips filter-hidden rows and processes manually hidden rows using the pre-edit filter scope', async () => {
@@ -656,7 +526,7 @@ test('standalone confirmation and clear keep explicit rich-text and style reset 
   assert.deepEqual((await snapshot()).sheets[0].mergedRanges, [])
 })
 
-test.each(['classic', 'grid'])('%s single replacement from an unmatched cell follows column order through history and internal reopen', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} single replacement from an unmatched cell follows column order through history and internal reopen`, async () => {
   await page.evaluate(value => { window.rangeEditorFixture.seed('find-column'); window.rangeEditorFixture.appearance(false, value) }, variant)
   await select('B1')
   const before = await snapshot()
@@ -686,7 +556,7 @@ test.each(['classic', 'grid'])('%s single replacement from an unmatched cell fol
   assert.deepEqual((await snapshot()).sheets[0].cells['1:0'], before.sheets[0].cells['1:0'])
 })
 
-test.each(['classic', 'grid'])('%s single replacement from an unmatched sheet follows workbook order through history and internal reopen', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} single replacement from an unmatched sheet follows workbook order through history and internal reopen`, async () => {
   await page.evaluate(value => { window.rangeEditorFixture.seed('find-workbook'); window.rangeEditorFixture.appearance(false, value) }, variant)
   await select('A1')
   const before = await snapshot()
@@ -781,7 +651,7 @@ test('cell input selects two independent hyperlink spans and Canvas opens the in
   await expect(grid()).toBeFocused()
 })
 
-test.each(['classic', 'grid'])('%s hyperlinks use the active range for restrictions and labels through history and internal reopen', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} hyperlinks use the active range for restrictions and labels through history and internal reopen`, async () => {
   await page.evaluate(value => { window.rangeEditorFixture.seed('hyperlink-selection'); window.rangeEditorFixture.appearance(false, value) }, variant)
   const before = await snapshot()
   await page.getByRole('tab', { name: /^插\s*入$/ }).click(); await select('A1')

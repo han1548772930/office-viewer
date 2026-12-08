@@ -185,8 +185,8 @@ onUnmounted(stop)
 </script>
 
 <template>
-  <Modal :open="open" title="编辑图表数据" :width="'min(1200px, calc(100vw - 24px))'" centered :mask-closable="false" :keyboard="!composing"
-    :destroy-on-hidden="true" :focus-trigger-after-close="false" :after-close="() => emit('closed')" :styles="{ body: { padding: 0 } }" @cancel="cancel">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="编辑图表数据" :width="'min(1200px, calc(100vw - 24px))'" centered :mask-closable="false" :keyboard="!composing"
+    :destroy-on-hidden="true" :focus-trigger-after-close="false" :styles="{ body: { padding: 0 } }" @cancel="cancel">
     <div class="document-chart-data-grid" data-document-chart-data-grid data-office-embedding-boundary @keydown.capture="keydown" @keydown.stop
       @compositionstart.capture="composing = true" @compositionend.capture="composing = false" @copy.capture="guardCopy" @cut.capture="guardCopy">
       <Alert v-if="error" :message="error" type="error" show-icon />

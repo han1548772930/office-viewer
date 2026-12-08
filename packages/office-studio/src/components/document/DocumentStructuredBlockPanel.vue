@@ -77,8 +77,8 @@ function command(value: DocumentStructureCommand) { if (!props.readOnly) emit('c
 </script>
 
 <template>
-  <Modal :open="open" :title="title" :width="600" ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: readOnly }"
-    :focus-trigger-after-close="false" :after-close="() => emit('closed')"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="title" :width="600" ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: readOnly }"
+    :focus-trigger-after-close="false"
     destroy-on-hidden @ok="submit" @cancel="emit('update:open', false)">
     <div class="structured-panel" :style="{ '--structure-border': token.colorBorderSecondary, '--structure-text': token.colorTextSecondary }">
       <Alert v-if="error" :title="error" type="error" show-icon />

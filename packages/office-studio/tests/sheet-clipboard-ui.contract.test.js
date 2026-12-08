@@ -1,33 +1,27 @@
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test, vi } from 'vitest'
 import { Window } from 'happy-dom'
-import { createServer } from 'vite'
 import { nextTick, shallowRef } from 'vue'
+import * as sdk from '../src/index.ts'
+import * as clipboardUi from '../src/components/spreadsheet/use-sheet-clipboard.ts'
+import * as clipboardContent from '../src/features/sheet-workbench/sheet-clipboard-content.ts'
+import * as clipboardModel from '../src/features/sheet-workbench/sheet-clipboard.ts'
+import * as richFonts from '../src/features/sheet-workbench/sheet-cell-rich-text-style.ts'
+import * as clipboardCells from '../src/features/sheet-workbench/sheet-clipboard-cell.ts'
+import * as imageSource from '../src/features/sheet-images/sheet-image-source.ts'
 import { sheetImagePng, sheetImageAt } from './fixtures/sheet-image-fixture.js'
 import { sheetClipboardObjectAxes } from '../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 
-// Draft only. This suite is written for the user's later unified verification pass.
-let server, sdk, clipboardUi, clipboardContent, clipboardModel, richFonts, clipboardCells, imageSource
 let formulaRecalculationOptions
 let clipboardWindow
 beforeAll(async () => {
   clipboardWindow = new Window()
   vi.stubGlobal('DOMParser', clipboardWindow.DOMParser)
   vi.stubGlobal('Node', clipboardWindow.Node)
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[sdk, clipboardUi, clipboardContent, clipboardModel, richFonts, clipboardCells, imageSource] = await Promise.all([
-    '/packages/office-studio/src/index.ts',
-    '/packages/office-studio/src/components/spreadsheet/use-sheet-clipboard.ts',
-    '/packages/office-studio/src/features/sheet-workbench/sheet-clipboard-content.ts',
-    '/packages/office-studio/src/features/sheet-workbench/sheet-clipboard.ts',
-    '/packages/office-studio/src/features/sheet-workbench/sheet-cell-rich-text-style.ts',
-    '/packages/office-studio/src/features/sheet-workbench/sheet-clipboard-cell.ts',
-    '/packages/office-studio/src/features/sheet-images/sheet-image-source.ts',
-  ].map(path => server.ssrLoadModule(path)))
   formulaRecalculationOptions = await nodeComputeWorkerOptions()
 })
-afterAll(async () => { await server?.close(); vi.unstubAllGlobals(); await clipboardWindow?.happyDOM.close() })
+afterAll(async () => { vi.unstubAllGlobals(); await clipboardWindow?.happyDOM.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
 const snapshotEqual = (actual, expected) => assert.deepEqual(actual === undefined ? actual : copy(actual), expected === undefined ? expected : copy(expected))
 const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, startCol: col, endRow, endCol })
@@ -186,6 +180,32 @@ test('drawing-only targets retain genuine focused-image clipboard paste and its 
     assert.deepEqual(h.current().sheets.map(sheet => copy(sheet.cells)), cells)
     assert.equal(h.history().undo, history.undo + (standalone ? 0 : 1))
   }
+})
+
+for (const standalone of [false, true]) test(`portable image HTML survives source disposal and still enforces target permissions (${standalone ? 'standalone' : 'Studio'})`, async t => {
+  const original = model(), source = original.sheets[0]
+  source.images = [sheetImageAt('portable-image', sheetClipboardObjectAxes(original, source))]
+  const author = host(t, { model: original, selectedImageIds: ['portable-image'] })
+  const copied = await author.ui.runClipboardCommand('sheet.command.copy')
+  assert.equal(copied.accepted, true)
+  author.owner.value.dispose()
+  const seen = [], content = { text: copied.plain, html: copied.html }
+  const target = host(t, { standalone, read: async () => content, permission: request => { seen.push(request); return true } })
+  target.select(range(5, 4))
+  const cells = target.current().sheets.map(sheet => copy(sheet.cells))
+  const result = await target.ui.runClipboardCommand('sheet.command.paste')
+  assert.equal(result.accepted, true); assert.equal(result.changed, true)
+  assert.equal(target.current().sheets[0].images.length, 1)
+  assert.deepEqual(target.current().sheets[0].images[0].resource, original.sheets[0].images[0].resource)
+  assert.deepEqual(target.current().sheets.map(sheet => copy(sheet.cells)), cells)
+  assert.ok(seen.some(request => request.phase === 'target' && request.point === 'edit'))
+  assert.equal(target.history().undo, standalone ? 0 : 1)
+  const beforeDenied = copy(target.current()), depth = target.history()
+  target.permission.value = request => request.phase === 'target' && request.point === 'edit'
+    ? { allowed: false, reason: 'Image target denied' } : true
+  await target.ui.runClipboardCommand('sheet.command.paste')
+  snapshotEqual(target.current(), beforeDenied); assert.deepEqual(target.history(), depth)
+  assert.match(target.calls.notices.at(-1).message, /Image target denied/)
 })
 
 test('fixed range generateHTML projects rich content without changing clipboard, selection, history or firing copy events', t => {

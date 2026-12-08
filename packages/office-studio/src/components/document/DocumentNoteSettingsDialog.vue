@@ -114,7 +114,7 @@ function resetDecoration(host: DocumentNoteDecorationHost) {
 </script>
 
 <template>
-  <Modal :open="open" :title="title" :width="760" :closable="!markComposing" :keyboard="!markComposing" :mask-closable="false" :focus-trigger-after-close="false" :after-close="() => emit('closed')" destroy-on-hidden @cancel="emit('update:open', false)">
+  <Modal :open="open" :title="title" :width="760" :closable="{ afterClose: () => emit('closed'), disabled: markComposing }" :keyboard="!markComposing" :mask-closable="false" :focus-trigger-after-close="false" destroy-on-hidden @cancel="emit('update:open', false)">
     <Alert v-if="error || draftError || stale" type="error" show-icon :message="error || draftError || '文档已变化，请重新打开注释设置以保留最新内容。'" />
     <Alert v-else-if="!settingsState.available" type="info" show-icon :message="settingsState.reason" />
     <Form :model="form" layout="vertical" class="note-settings-form" :disabled="!settingsState.available || stale || disabled">

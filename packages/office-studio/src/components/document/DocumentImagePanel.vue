@@ -57,8 +57,8 @@ function submit() {
 </script>
 
 <template>
-  <Modal v-if="picking" :open="open" :title="title" ok-text="确定" cancel-text="取消" :confirm-loading="busy" :focus-trigger-after-close="false" :keyboard="!composing" :closable="!composing" :mask-closable="!composing" :cancel-button-props="{ disabled: composing }" destroy-on-hidden
-    :after-open-change="focusFields" :auto-focus-button="null" :after-close="() => emit('closed')" :ok-button-props="{ disabled: readOnly || composing || (!file && !source.trim()) }" @update:open="value => emit('update:open', value)" @ok="submit">
+  <Modal v-if="picking" :open="open" :title="title" ok-text="确定" cancel-text="取消" :confirm-loading="busy" :focus-trigger-after-close="false" :keyboard="!composing" :closable="{ afterClose: () => emit('closed'), disabled: composing }" :mask-closable="!composing" :cancel-button-props="{ disabled: composing }" destroy-on-hidden
+    :after-open-change="focusFields" :auto-focus-button="null" :ok-button-props="{ disabled: readOnly || composing || (!file && !source.trim()) }" @update:open="value => emit('update:open', value)" @ok="submit">
     <Form layout="vertical" :disabled="readOnly || busy" @submit.prevent="submit" @compositionstart="composition(true)" @compositionend="composition(false)">
       <FormItem label="本地图片"><Upload accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" :show-upload-list="false" :before-upload="chooseFile" :disabled="readOnly || busy">
         <Button :disabled="readOnly || busy"><FileUp :size="15" />选择图片</Button>

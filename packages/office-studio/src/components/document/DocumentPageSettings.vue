@@ -50,8 +50,8 @@ function apply() {
 </script>
 
 <template>
-  <Modal :open="open" :title="t('doc.page-settings.title', '页面设置')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.cancel', '取消')" :ok-button-props="{ disabled }" :width="528"
-    :focus-trigger-after-close="false" :after-close="() => emit('closed')" destroy-on-hidden @ok="apply" @cancel="emit('update:open', false)">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="t('doc.page-settings.title', '页面设置')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.cancel', '取消')" :ok-button-props="{ disabled }" :width="528"
+    :focus-trigger-after-close="false" destroy-on-hidden @ok="apply" @cancel="emit('update:open', false)">
     <Form :model="draft" :disabled="disabled" layout="horizontal" class="page-settings-form">
       <div v-if="props.mode === 'traditional'">
       <fieldset>

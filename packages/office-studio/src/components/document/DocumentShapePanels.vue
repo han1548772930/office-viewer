@@ -18,7 +18,7 @@ const {selected,selectedId,viewable,graphics,formatOpen,objectsOpen,pickerOpen,t
   </SheetShapeFormatPanel>
   <DocumentShapeObjectList :open="objectsOpen" :shapes="viewable" :selected-id="selectedId" :editable="editor.editable" @select="editor.select" @close="editor.close" @closed="editor.closed"
     @patch="(id,patch)=>{if(editor.select(id))editor.patch(patch)}" @arrange="(id,arrange)=>{if(editor.select(id))editor.dispatch('doc.command.arrange-shapes',{shapeIds:[id],arrange})}" />
-  <Modal :open="pickerOpen" title="插入形状" :footer="null" :width="450" :after-close="editor.closed" @cancel="editor.close">
+  <Modal :closable="{ afterClose: editor.closed }" :open="pickerOpen" title="插入形状" :footer="null" :width="450" @cancel="editor.close">
     <Alert v-if="error" :message="error" type="error" show-icon /><SheetShapePicker allow-smart-art :disabled="!editor.canInsert.value" @insert="input=>editor.dispatch(UI.insert,input)" />
   </Modal>
   <SheetShapeTextDialog :open="textOpen" :value="textValue" :error="error" :disabled="!editor.editable()||!editor.current()" @update:value="textValue=$event" @confirm="editor.textConfirm" @cancel="editor.close" @closed="editor.closed" />

@@ -266,9 +266,13 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     void nextTick(() => { if (task === requestNumber && host.focusUnchanged() && current()) context.focus() })
   }
   function assertUiPermission(host: SheetClipboardHost, commandId: string, snapshot?: SheetClipboardSnapshot, mode?: SheetPasteMode,
-    target?: SheetClipboardLocation, originalSheets?: readonly SpreadsheetSheet[], previousPasteMode?: SheetPasteMode): void {
+    target?: SheetClipboardLocation, originalSheets?: readonly SpreadsheetSheet[], previousPasteMode?: SheetPasteMode,
+    imageClipboard?: SheetImageObjectClipboard): void {
     if (!context.permission) return
     const input = capabilityInput(snapshot, false, target ?? { unitId: host.unitId, sheetId: host.sheetId, range: host.range }, originalSheets, previousPasteMode)
+    // Portable HTML remains a real image source after its originating Studio closes.
+    // Evaluate the decoded source and exact target instead of requiring an internal cache entry.
+    if (imageClipboard) { input.imageClipboard = imageClipboard; input.imagePasteRanges = [target?.range ?? host.range] }
     const entry = sheetClipboardCommandCapability(sheetClipboardCapabilities(input), commandId, mode)
     if (entry?.disabled) throw new Error(entry.reason ?? '当前用户没有执行此剪贴板操作的权限。')
   }
@@ -348,10 +352,12 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
     assertCurrent(); store.setClipboard(snapshot); standaloneRecent.value = undefined
     return { accepted: true, clipboard: snapshot, plain: content.plain, html: content.html }
   }
-  function assertObjectPermissions(host: SheetClipboardHost, commandId: string, ranges: readonly CellRange[], edit: boolean): void {
+  function assertObjectPermissions(host: SheetClipboardHost, commandId: string, ranges: readonly CellRange[], edit: boolean,
+    imageClipboard?: SheetImageObjectClipboard): void {
     if (!canViewWorksheetProtection(host.sheet, context.userId()) || !canViewProtectedRanges(host.sheet, ranges, context.userId())) throw new Error('没有读取目标图片的权限。')
     if (edit && (!canEditWorksheetProtection(host.sheet, context.userId()) || !canEditProtectedRanges(host.sheet, ranges, context.userId()))) throw new Error('没有编辑目标图片的权限。')
-    for (const range of ranges) assertUiPermission(host, commandId, undefined, undefined, { unitId: host.unitId, sheetId: host.sheetId, range })
+    for (const range of ranges) assertUiPermission(host, commandId, undefined, undefined,
+      { unitId: host.unitId, sheetId: host.sheetId, range }, undefined, undefined, imageClipboard)
   }
   function publishStandaloneObjects(host: SheetClipboardHost, model: SheetClipboardHost['model'], task: number): boolean {
     // Floating image containers do not change cell formulas. Keep native copy/cut
@@ -579,7 +585,7 @@ export function useSheetClipboard(context: SheetClipboardUiContext) {
         }
       }
       const plan = planPasteSheetImageObjects(host.model, host.sheet, host.range, objectClipboard)
-      assertObjectPermissions(host, commandId, plan.ranges, true)
+      assertObjectPermissions(host, commandId, plan.ranges, true, objectClipboard)
       if (!host.current() || task !== requestNumber) return stalePaste()
       let result: SheetClipboardPasteResult
       if (host.studio) {

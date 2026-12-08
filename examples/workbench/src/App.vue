@@ -15,7 +15,7 @@ import { workspaceUnitRoute } from './workspace-unit-route'
 import { WorkbenchThemeKey } from '@office-studio/office-studio'
 
 const {
-  editor, studio, notice, activeFileName, workbookKey, documentApi, modified,
+  editor, studio, workspaceActive, notice, activeFileName, workbookKey, documentApi, modified,
   exportTask, diagnosticsOpen, renameOpen, renameValue, renameError, pendingNewKind,
   files, showNotice, undoContent, redoContent, cancelImport, switchWorkspace, requestNew, createNew,
   requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,
@@ -107,6 +107,7 @@ function onHeaderAction(action: WorkspaceHeaderAction): void {
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
+  if (!workspaceActive.value) return
   if (document.querySelector('[data-office-embedded-editor]')) return
   if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return
   const key = event.key.toLowerCase()
@@ -125,7 +126,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
 
 <template>
   <ConfigProvider :locale="componentLocale" :direction="direction" :theme="workbenchTheme">
-  <Layout class="app-shell" @dragover="onDragOver" @drop="onDrop">
+  <Layout v-if="workspaceActive" class="app-shell" @dragover="onDragOver" @drop="onDrop">
     <WorkspaceHeader
       :active-kind="editor.state.activeKind" :file-name="activeFileName" :modified="modified"
       :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage"

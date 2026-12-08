@@ -1,37 +1,21 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
 
-const fixturePath = '/__sheet-native-clipboard-test__'
-const fixture = readFileSync(new URL('./fixtures/sheet-clipboard.html', import.meta.url), 'utf8')
-let server, browser, context, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-native-clipboard', configFile: false,
-    root: process.cwd(), plugins: [vue(), { name: 'sheet-native-clipboard-fixture', configureServer(vite) {
-      vite.middlewares.use(fixturePath, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
-        catch (error) { next(error) }
-      })
-    } }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen()
-  const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
-  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
+const fixturePath=fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-clipboard.html', import.meta.url))
+const baseURL='/@fs/'+fixturePath.replaceAll('\\','/')
+let page, context, errors
+test.use({ viewport:{width:1440,height:900} })
+test.beforeEach(async ({ context: testContext }) => {
+  context = testContext
   errors = []
-  context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(baseURL).origin })
+
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://127.0.0.1:4193' })
   page = await openPage('clipboard-native-source')
   assert.equal(await page.evaluate(() => Object.hasOwn(navigator, 'clipboard')), false)
   await page.evaluate(() => navigator.clipboard.writeText(''))
 }, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await context?.close() } })
+test.afterEach(() => assert.deepEqual(errors, []))
 
 async function openPage(unit) {
   const opened = await context.newPage()
@@ -127,6 +111,7 @@ test('an independent page and workbook import native clipboard HTML without shar
 })
 
 test('a portable chart selection pastes after the source closes and reopens with editable XLSX backing data', async () => {
+  test.setTimeout(40_000)
   await page.evaluate(() => window.sheetClipboardFixture.addForeignChartData())
   await select(page, 'A1:H14'); await grid(page).press('Control+c')
   await expect.poll(() => page.evaluate(async () => {
@@ -153,9 +138,10 @@ test('a portable chart selection pastes after the source closes and reopens with
   assert.equal(reopenedBacking.cells['2:1'].formula, '=B4+13')
   assert.equal(reopenedBacking.cells['3:1'].value, 14)
   assert.equal(reopened.charts[0].source.sheetId, reopenedBacking.id)
-}, 40_000)
+})
 
 for (const kind of ['fixed', 'dynamic']) test('native portable chart copy keeps a ' + kind + ' array outside the visible data selection after source closure', async () => {
+  test.setTimeout(40_000)
   await page.evaluate(value => window.sheetClipboardFixture.addForeignArrayChartData(value), kind)
   await select(page, 'A1:H14'); await grid(page).press('Control+c')
   await expect.poll(() => page.evaluate(async () => {
@@ -182,13 +168,13 @@ for (const kind of ['fixed', 'dynamic']) test('native portable chart copy keeps 
   assert.equal(reopenedBacking.cells['2:1'].value, 20)
   assert.equal(reopened.charts[0].source.sheetId, reopenedBacking.id)
   if (kind === 'fixed') assert.deepEqual(reopenedBacking.cells['1:1'].metadata.nativeFormula.fixed, { rows: 3, columns: 1 })
-}, 40_000)
+})
 
 test('a denied native clipboard read keeps the range and history unchanged and reports the actual failure', async () => {
   const original = await snapshot(page)
   await page.evaluate(() => navigator.clipboard.writeText('unavailable\tclipboard'))
   await context.clearPermissions()
-  await context.grantPermissions([], { origin: new URL(baseURL).origin })
+  await context.grantPermissions([], { origin: 'http://127.0.0.1:4193' })
   assert.equal(await page.evaluate(async () => (await navigator.permissions.query({ name: 'clipboard-read' })).state), 'denied')
   await select(page, 'E5'); await ribbonButton(page, 'sheet.command.paste', '粘贴').click()
   await expect.poll(() => page.evaluate(() => window.sheetClipboardFixture.notifications().length)).toBeGreaterThan(0)

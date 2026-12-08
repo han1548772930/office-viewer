@@ -219,7 +219,7 @@ export function assertNativeWorkbookChanges(before: WorkbookModel, after: Workbo
       const oldCell = previous.cells[key], newCell = next.cells[key], cell = oldCell ?? newCell
       if (!cell || !inheritedStyleChanged && same(oldCell, newCell)) continue
       if (!same(content(oldCell), content(newCell))) assertNativeCellEdit(before, previous, cell.row, cell.col, rangeAccess)
-      if (!same(oldCell?.hyperlink, newCell?.hyperlink)) {
+      if (!same(oldCell?.hyperlink ?? null, newCell?.hyperlink ?? null)) {
         assertNativeSheetOperation(previous, 'insertHyperlinks'); assertNativeCellEdit(before, previous, cell.row, cell.col, rangeAccess)
       }
       const oldStyle = resolveSheetCellStyle(previous, cell.row, cell.col, oldCell, before)

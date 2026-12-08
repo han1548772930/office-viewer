@@ -26,6 +26,9 @@ use crate::{
 #[path = "document_oform_roles.rs"]
 mod oform;
 
+#[path = "document_control_source.rs"]
+mod source;
+
 #[derive(Default)]
 pub(crate) struct Restoration {
     pub controls: Vec<NativeDocumentContentControl>,
@@ -190,13 +193,17 @@ fn properties(
     if let Some(node) = child(properties, "textFormPr") {
         let mut text_form = Map::new();
         if let Some(maximum) = property_value(node, "maxCharacters") {
-            let maximum = maximum.parse::<i64>()
+            let maximum = maximum
+                .parse::<i64>()
                 .map_err(|_| "DOCX text-form maximum must be an integer")?;
             text_form.insert("maxCharacters".into(), json!(maximum));
         }
         if let Some(format) = child(node, "format") {
             let mut fields = Map::new();
-            fields.insert("type".into(), json!(word_attribute(format, "type").unwrap_or("none")));
+            fields.insert(
+                "type".into(),
+                json!(word_attribute(format, "type").unwrap_or("none")),
+            );
             insert_string(&mut fields, "value", word_attribute(format, "val"));
             insert_string(&mut fields, "symbols", word_attribute(format, "symbols"));
             text_form.insert("format".into(), Value::Object(fields));
@@ -204,23 +211,34 @@ fn properties(
         if let Some(comb_node) = child(node, "comb") {
             let mut comb = Map::new();
             if let Some(width) = word_attribute(comb_node, "width") {
-                let width = width.parse::<i64>().map_err(|_| "DOCX comb width must be an integer")?;
+                let width = width
+                    .parse::<i64>()
+                    .map_err(|_| "DOCX comb width must be an integer")?;
                 comb.insert("widthTwips".into(), json!(width));
             }
-            for (key, attribute) in [("widthRule", "wRule"), ("placeholderSymbol", "sym"), ("placeholderFont", "font")] {
+            for (key, attribute) in [
+                ("widthRule", "wRule"),
+                ("placeholderSymbol", "sym"),
+                ("placeholderFont", "font"),
+            ] {
                 insert_string(&mut comb, key, word_attribute(comb_node, attribute));
             }
             if let Some(border) = child(node, "combBorder") {
                 let style = match word_attribute(border, "val") {
-                    Some("nil" | "none") => Some("none"), Some("single") => Some("solid"),
-                    Some("dashed" | "dashSmallGap") => Some("dashed"), Some("dotted") => Some("dotted"),
-                    Some("double") => Some("double"), _ => None,
+                    Some("nil" | "none") => Some("none"),
+                    Some("single") => Some("solid"),
+                    Some("dashed" | "dashSmallGap") => Some("dashed"),
+                    Some("dotted") => Some("dotted"),
+                    Some("double") => Some("double"),
+                    _ => None,
                 };
                 if let Some(style) = style {
                     let mut fields = Map::new();
                     fields.insert("style".into(), json!(style));
                     insert_string(&mut fields, "color", word_attribute(border, "color"));
-                    if let Some(size) = word_attribute(border, "sz").and_then(|size| size.parse::<f64>().ok()) {
+                    if let Some(size) =
+                        word_attribute(border, "sz").and_then(|size| size.parse::<f64>().ok())
+                    {
                         fields.insert("widthPt".into(), json!(size / 8.0));
                     }
                     comb.insert("border".into(), Value::Object(fields));
@@ -362,38 +380,6 @@ fn properties(
         output.insert("rawSdtEndPr".into(), json!(raw));
     }
     Ok(Value::Object(output))
-}
-
-fn read_sources(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
-) -> Result<HashMap<String, ControlSourceEntry>, String> {
-    let Some(xml) = read_xml(archive, contract::CONTROL_SOURCE_PART)? else {
-        return Ok(HashMap::new());
-    };
-    let root = chart_xml::parse(&xml)?;
-    if root.name != "controls"
-        || root.namespace.as_deref() != Some(contract::CONTROL_SOURCE_NAMESPACE)
-    {
-        return Ok(HashMap::new());
-    }
-    if root.attrs.get("version").map(String::as_str) != Some("1") {
-        return Err("Native SDT source mapping has an invalid version".into());
-    }
-    let mut entries = Vec::new();
-    for node in &root.children {
-        if node.name != "control" || node.namespace != root.namespace || !node.children.is_empty() {
-            return Err("Native SDT source mapping has an unknown entry".into());
-        }
-        entries.push(
-            serde_json::from_str::<ControlSourceEntry>(&node.text)
-                .map_err(|error| error.to_string())?,
-        );
-    }
-    contract::validate_source_entries(&entries)?;
-    Ok(entries
-        .into_iter()
-        .map(|entry| (entry.native_id.clone(), entry))
-        .collect())
 }
 
 fn collect_blocks(
@@ -669,10 +655,15 @@ impl Walker<'_> {
                 .and_then(|node| word_attribute(node, "val"));
             let signature =
                 contract::properties_signature(child(node, "sdtPr"), child(node, "sdtEndPr"))?;
+            let normalized_signature = contract::normalized_properties_signature(
+                child(node, "sdtPr"),
+                child(node, "sdtEndPr"),
+            )?;
             let authored = native_id
                 .and_then(|id| self.sources.get(id))
                 .filter(|entry| {
-                    entry.properties_signature == signature
+                    (entry.properties_signature == signature
+                        || entry.properties_signature == normalized_signature)
                         && self.used_sources.insert(entry.native_id.clone())
                 });
             let mut value = properties(self.xml, source, node, &namespaces)?;
@@ -724,12 +715,17 @@ impl Walker<'_> {
                 metadata.remove("nativeSignatureForm");
             }
             // Role ownership is proved by native relationships, not by the authored property cache.
-            let role = self.roles.field_role(child(node, "sdtPr"), self.story.story == "body");
+            let role = self
+                .roles
+                .field_role(child(node, "sdtPr"), self.story.story == "body");
             if let Some(role) = role {
                 let metadata = &mut value["metadata"];
-                if !metadata.is_object() { *metadata = json!({}); }
+                if !metadata.is_object() {
+                    *metadata = json!({});
+                }
                 metadata["nativeOformRole"] = role;
-            } else if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut) {
+            } else if let Some(metadata) = value.get_mut("metadata").and_then(Value::as_object_mut)
+            {
                 metadata.remove("nativeOformRole");
             }
             let row_range = self.table.as_ref().and_then(|table| {
@@ -896,7 +892,7 @@ pub(crate) fn restore(
     source: &DocModel,
     archive: &mut ZipArchive<Cursor<&[u8]>>,
 ) -> Result<Restoration, String> {
-    let sources = read_sources(archive)?;
+    let sources = source::read(archive)?;
     let mut result = Restoration::default();
     let mut blocks = HashMap::new();
     collect_blocks(&document.blocks, None, &mut blocks);
@@ -907,7 +903,9 @@ pub(crate) fn restore(
     let roles = match oform::load(archive, stories[0].part) {
         Ok(roles) => roles,
         Err(error) => {
-            result.warnings.push(format!("OFORM relationships cannot be safely used or rewritten: {error}"));
+            result.warnings.push(format!(
+                "OFORM relationships cannot be safely used or rewritten: {error}"
+            ));
             oform::Roles::invalid()
         }
     };

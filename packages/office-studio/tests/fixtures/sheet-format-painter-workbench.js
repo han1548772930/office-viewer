@@ -34,6 +34,9 @@ for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells
 }
 Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
+// Embedded hosts may retain a component across unit replacement; the example
+// workspace deliberately remounts it when its history owner changes. Exercise both.
+const retainedHost = new URLSearchParams(location.search).has('retainedHost')
 let base = copy(initial), pendingStandaloneView, pointerId = 0
 let emitted = 0, disposed = false
 const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], valueChanges = [], canceled = new Set()
@@ -243,7 +246,7 @@ window.painterFixture = {
 }
 let app = createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
   default: () => h(ExcelWorkbench, { ref: workbenchRef,
-    key: standalone ? 'standalone-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
+    key: standalone ? 'standalone-painter' : retainedHost ? 'retained-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
     modelValue: standalone ? view.value : undefined, studioWorkbookModel: standalone ? undefined : studio.editor.workbook.model,
     studio: standalone ? undefined : studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { emitted++; if (standalone) { pendingStandaloneView = value; view.value = value } },

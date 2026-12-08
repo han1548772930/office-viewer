@@ -322,7 +322,7 @@ async function save(): Promise<void> {
 </script>
 
 <template>
-  <Modal
+  <Modal :closable="{ afterClose: afterClose }"
     :open="open && selected != null"
     :title="t('doc.content-control.properties', '内容控件属性')"
     :width="640"
@@ -330,7 +330,7 @@ async function save(): Promise<void> {
     :keyboard="!propertyComposing"
     :mask="{ closable: false }"
     :focusable="{ focusTriggerAfterClose: false }"
-    :after-close="afterClose"
+
     destroy-on-hidden
     @cancel="close"
   >

@@ -37,7 +37,7 @@ function apply() {
 </script>
 
 <template>
-  <Modal :open="open" :title="t('doc.notes.title', '脚注和尾注')" :width="720" :focus-trigger-after-close="false" :after-close="() => emit('closed')" @cancel="emit('update:open', false)">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="t('doc.notes.title', '脚注和尾注')" :width="720" :focus-trigger-after-close="false" @cancel="emit('update:open', false)">
     <Tabs v-model:active-key="active" :items="[{ key: 'footnote', label: `${t('doc.notes.footnotes', '脚注')} (${Object.keys(model.footnotes ?? {}).length})` }, { key: 'endnote', label: `${t('doc.notes.endnotes', '尾注')} (${Object.keys(model.endnotes ?? {}).length})` }]" />
     <Alert v-if="error || conflicts.length" type="error" show-icon :message="error || '注释已被其他操作修改，请在画布中核对后再应用。'" />
     <Form :model="drafts" class="notes-list" layout="vertical" @submit.prevent>

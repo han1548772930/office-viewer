@@ -15,9 +15,9 @@ function print() {
 }
 </script>
 <template>
-  <Modal :open="Boolean(request)" title="打印文档" :width="520" :mask="{ closable: false }" :focus-trigger-after-close="false" :keyboard="!composition"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" title="打印文档" :width="520" :mask="{ closable: false }" :focus-trigger-after-close="false" :keyboard="!composition"
     :confirm-loading="busy" :ok-button-props="{ disabled: disabled || composition }" ok-text="打印" :cancel-text="busy ? '取消准备' : '取消'" destroy-on-hidden
-    :after-close="() => emit('closed')" @ok="print" @cancel="emit('cancel')">
+    @ok="print" @cancel="emit('cancel')">
     <Form v-if="request" :model="draft" layout="vertical" :disabled="disabled" @submit.prevent="print" @compositionstart="composition = true" @compositionend="composition = false">
       <Alert v-if="readonlyReason" type="warning" :title="readonlyReason" show-icon />
       <FormItem label="打印范围"><Select v-model:value="draft.scope" aria-label="文档打印范围" :options="[{ value: 'all', label: `全部物理页（共 ${request.pageCount} 页）` }, { value: 'current', label: `当前物理页（第 ${draft.currentPage} 页）` }, { value: 'pages', label: '指定物理页范围' }]" /></FormItem>
