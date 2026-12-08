@@ -14,7 +14,7 @@ const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props
   stage = computed(() => props.progress?.stage === 'layout' ? '计算分页' : props.progress?.stage === 'media' ? '准备字体与媒体' : '绘制打印页面')
 </script>
 <template>
-  <Modal :open="open" title="打印设置" :width="1400" :mask="{ closable: false }" :keyboard="!printing" :focus-trigger-after-close="false" :after-close="() => emit('closed')" :styles="{ body: { padding: 0 } }" @cancel="emit('cancel')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="打印设置" :width="1400" :mask="{ closable: false }" :keyboard="!printing" :focus-trigger-after-close="false" :styles="{ body: { padding: 0 } }" @cancel="emit('cancel')">
     <div class="sheet-print-dialog">
       <div class="print-preview-column">
         <div class="print-preview-toolbar"><span>{{ pages }} 页</span><Pagination :current="pageIndex + 1" :total="pages" :page-size="1" :show-size-changer="false" size="small" :disabled="busy || printing || !pages" @change="emit('update:pageIndex', $event - 1)" />

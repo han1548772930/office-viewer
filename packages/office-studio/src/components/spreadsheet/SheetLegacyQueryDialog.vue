@@ -16,7 +16,7 @@ function submit(): void { if (!props.busy && selected.value?.range) emit('refres
 </script>
 
 <template>
-  <Modal :open="open" title="刷新旧版查询表" :footer="null" :mask="{ closable: !busy }" :keyboard="!busy" @cancel="emit('close')" @after-close="emit('closed')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="刷新旧版查询表" :footer="null" :mask="{ closable: !busy }" :keyboard="!busy" @cancel="emit('close')" >
     <Form layout="vertical" :disabled="busy" @finish="submit">
       <FormItem label="查询表" name="query"><Select v-model:value="name" aria-label="查询表" :options="choices" /></FormItem>
       <p v-if="selected?.range">将用宿主授权的数据源覆盖 {{ dataPanelAddress(selected.range) }} 的数据，不移动单元格。</p>

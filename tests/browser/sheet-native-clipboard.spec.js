@@ -14,7 +14,7 @@ test.beforeEach(async ({ context: testContext }) => {
   page = await openPage('clipboard-native-source')
   assert.equal(await page.evaluate(() => Object.hasOwn(navigator, 'clipboard')), false)
   await page.evaluate(() => navigator.clipboard.writeText(''))
-}, 60_000)
+})
 test.afterEach(() => assert.deepEqual(errors, []))
 
 async function openPage(unit) {

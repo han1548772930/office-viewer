@@ -32,8 +32,8 @@ function revisionDescription(row: WorkbookRevisionRow): string {
 </script>
 
 <template>
-  <Modal :open="open" title="工作簿修订" width="min(620px, 95vw)" :footer="null" destroy-on-hidden
-    :after-close="() => emit('closed')" @cancel="emit('update:open', false)">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="工作簿修订" width="min(620px, 95vw)" :footer="null" destroy-on-hidden
+    @cancel="emit('update:open', false)">
     <Alert v-if="error" type="error" :message="error" show-icon />
     <Empty v-if="!rows.length" description="没有可查看的修订" />
     <ul v-else class="revision-list" :style="{ '--office-revision-border': token.colorBorderSecondary, '--office-revision-secondary': token.colorTextSecondary }">

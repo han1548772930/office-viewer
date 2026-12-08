@@ -9,11 +9,11 @@ let page, errors
 test.use({ viewport:{width:1440,height:900} })
 test.beforeEach(async ({ page: testPage }) => {
   page = testPage
-  errors = []; 
+  errors = [];
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
+})
 test.afterEach(() => assert.deepEqual(errors, []))
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')

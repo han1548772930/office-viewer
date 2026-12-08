@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { resolve } from 'node:path'
-import { createServer, type ViteDevServer } from 'vite'
+import { fileURLToPath } from 'node:url'
 // Deferred actual Ant/Canvas/output contracts. The fixture intercepts only the
 // final system dialog; page planning, fonts, Canvas and PNG encoding are real.
 declare global { interface Window { sheetPrintFixture: {
@@ -8,17 +7,7 @@ declare global { interface Window { sheetPrintFixture: {
   configure(value: Record<string, unknown>): void; captures(): Array<{ pages: Array<{ width: number; height: number; ink: number; cssWidth: string; cssHeight: string }>; shell: boolean; pageStyle: string }>
   screenshot(headers: boolean): string | false; clipboard(): Promise<boolean>; revoke(): void; pageGrid(): Promise<boolean>; appearance(dark: boolean): void; undo(): boolean
 } } }
-let fixtureServer: ViteDevServer, fixtureURL: string
-test.beforeAll(async () => {
-  fixtureServer = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    cacheDir: 'test-results/vite-cache/sheet-print-browser',
-    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await fixtureServer.listen()
-  const address = fixtureServer.httpServer?.address()
-  if (!address || typeof address === 'string') throw new Error('No print fixture port allocated')
-  fixtureURL = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-print.html`
-})
-test.afterAll(async () => { await fixtureServer?.close() })
+const fixtureURL = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-print.html', import.meta.url)).replaceAll('\\', '/')
 test.beforeEach(async ({ page }) => { await page.goto(fixtureURL); await page.waitForFunction(() => !!window.sheetPrintFixture) })
 test('Ribbon print opens an actual Canvas preview with independent temporary preferences', async ({ page }) => {
   const before = await page.evaluate(() => ({ author: window.sheetPrintFixture.author(), history: window.sheetPrintFixture.history() }))
@@ -27,6 +16,9 @@ test('Ribbon print opens an actual Canvas preview with independent temporary pre
   await page.evaluate(() => window.sheetPrintFixture.configure({ scale: 'FitPage' }))
   await expect.poll(() => page.evaluate(() => window.sheetPrintFixture.runtime().layout.scale)).toBe('FitPage')
   expect(await page.evaluate(() => ({ author: window.sheetPrintFixture.author(), history: window.sheetPrintFixture.history() }))).toEqual(before)
+  await page.getByRole('dialog', { name: '打印设置' }).getByRole('button', { name: /^取\s*消$/u }).click()
+  await expect(page.getByRole('dialog', { name: '打印设置' })).toBeHidden()
+  await expect(page.getByRole('grid', { name: '工作表画布', exact: true })).toBeFocused()
 })
 test('headless facade prints all real pages into an isolated frame and releases it after afterprint', async ({ page }) => {
   await page.evaluate(() => window.sheetPrintFixture.print()); await expect.poll(() => page.evaluate(() => window.sheetPrintFixture.captures().length)).toBe(1)

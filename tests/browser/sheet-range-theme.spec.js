@@ -1,35 +1,22 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
-import { OPEN_SHEET_RANGE_THEME_OPERATION, SHEET_RANGE_THEME_COMMANDS } from '../src/features/sheet-workbench/sheet-range-theme-command.ts'
-
-// Drafts only. No dev server or browser was started while writing these scenarios.
-const route = '/__sheet-range-theme__', fixture = readFileSync(new URL('./fixtures/sheet-range-theme.html', import.meta.url), 'utf8')
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-range-theme', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-range-theme-fixture', configureServer(vite) {
-      vite.middlewares.use(route, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(route, fixture)) }
-        catch (error) { next(error) }
-      })
-    },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); baseURL = `http://127.0.0.1:${server.httpServer.address().port}${route}`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 900 } })
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
+import { fileURLToPath } from 'node:url'
+import { test, expect } from '@playwright/test'
+const baseURL='/@fs/'+fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-range-theme.html',import.meta.url)).replaceAll('\\','/')
+let page, errors
+test.use({viewport:{width:1600,height:900}})
+let OPEN_SHEET_RANGE_THEME_OPERATION
+const SHEET_RANGE_THEME_COMMANDS={}
+test.beforeEach(async ({ page: testPage }) => {
+  page=testPage
+  errors = [];
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+  const ids=await page.evaluate(() => window.rangeThemeCommandIds)
+  OPEN_SHEET_RANGE_THEME_OPERATION=ids.OPEN_SHEET_RANGE_THEME_OPERATION; Object.assign(SHEET_RANGE_THEME_COMMANDS,ids.SHEET_RANGE_THEME_COMMANDS)
+})
+test.afterEach(() => assert.deepEqual(errors, []))
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const nameBox = () => page.getByRole('textbox', { name: '名称框', exact: true })
 const dialog = () => page.getByRole('dialog', { name: '范围主题', exact: true })
@@ -87,9 +74,7 @@ test('a changed model rejects the captured dialog revision and sheet switching c
   assert.equal((await snapshot()).activeSheetId, 'other'); assert.equal((await snapshot()).sheets[1].rangeThemeRules?.length ?? 0, 0)
 })
 
-test('range-theme input sessions retain drafts and dialog cancellation returns Canvas focus through the Ant afterClose callback', async () => {
-  for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) {
-    await page.goto(baseURL); await expect(grid()).toBeVisible()
+for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid']) test(`${variant} ${host}: range-theme input sessions retain drafts and cancellation restores Canvas focus`, async () => {
     await page.evaluate(value => window.rangeThemeFixture.appearance(false, value), variant); await select('A1')
     const before = await snapshot(), depth = await page.evaluate(() => window.rangeThemeFixture.history())
     const input = host === 'cell' ? page.locator('.canvas-cell-input input, .canvas-cell-input textarea') : page.getByRole('textbox', { name: '公式编辑', exact: true })
@@ -123,7 +108,6 @@ test('range-theme input sessions retain drafts and dialog cancellation returns C
     await expect(dialog()).toBeHidden(); await expect(grid()).toBeFocused(); await expect(nameBox()).toHaveValue('A1')
     await expect(rangeTheme).toBeEnabled(); assert.deepEqual(await snapshot(), before)
     assert.deepEqual(await page.evaluate(() => window.rangeThemeFixture.history()), depth)
-  }
 })
 
 test('grid layout, dark theme and Canvas Ant input use the applied style and return focus after Escape', async () => {

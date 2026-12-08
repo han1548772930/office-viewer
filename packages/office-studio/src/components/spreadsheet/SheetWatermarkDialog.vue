@@ -108,8 +108,8 @@ async function confirm(): Promise<void> {
 }
 </script>
 <template>
-  <Modal :open="Boolean(request)" :title="title ?? '工作簿水印'" :width="620" :confirm-loading="busy" :focus-trigger-after-close="false" :mask="{ closable: false }" :keyboard="!composing" :ok-button-props="{ disabled: composing || formDisabled }"
-    ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')" :after-close="() => emit('closed')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" :title="title ?? '工作簿水印'" :width="620" :confirm-loading="busy" :focus-trigger-after-close="false" :mask="{ closable: false }" :keyboard="!composing" :ok-button-props="{ disabled: composing || formDisabled }"
+    ok-text="应用" cancel-text="取消" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')" >
     <Form v-if="draft && active && request" ref="form" layout="vertical" :model="draft" :preserve="false" :disabled="formDisabled" @finish="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <Alert v-if="globalOverride" type="info" title="当前画布由全局水印设置控制。使用工作簿水印后可查看此处的修改。" show-icon>
         <template #action><Button size="small" :disabled="formDisabled" @click="emit('use-workbook')">使用工作簿水印</Button></template>

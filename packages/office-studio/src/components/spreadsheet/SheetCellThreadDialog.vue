@@ -47,8 +47,8 @@ function save(): void {
 </script>
 
 <template>
-  <Modal :open="open" :title="[thread ? '线程评论' : '新建评论', address].filter(Boolean).join(' · ')"
-    :width="560" :after-close="() => emit('closed')" :mask="{ closable: false }" @cancel="emit('close')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="[thread ? '线程评论' : '新建评论', address].filter(Boolean).join(' · ')"
+    :width="560" :mask="{ closable: false }" @cancel="emit('close')">
     <Alert v-if="error" :message="error" type="error" show-icon />
     <Form v-if="anchors.length > 1" layout="vertical">
       <FormItem label="合并区域中的评论">

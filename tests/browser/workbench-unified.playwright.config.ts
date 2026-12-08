@@ -15,6 +15,8 @@ export default defineConfig({
     'sheet-image-workbench.spec.js', 'sheet-native-editable-range.spec.js',
     'sheet-clipboard.spec.js', 'sheet-native-clipboard.spec.js', 'sheet-shape-workbench.spec.js',
     'sheet-table-selector.spec.js', 'sheet-watermark-workbench.spec.js', 'workbench-shortcuts.spec.js',
+    'sheet-modal-focus.spec.js',
+    'sheet-range-theme.spec.js', 'sheet-range-theme-editor.spec.js', 'sheet-range-theme-structure.spec.js',
     'sheet-sparkline-settings.spec.js', 'sheet-sparkline-preparation.spec.js', 'sheet-slicer-drawing.spec.js',
     'slicer-settings-ui.spec.js', 'slicer-connections-ui.spec.js', 'timeline-settings-ui.spec.js', 'slicer-member-worker.spec.js',
     'sheet-native-slicer-roundtrip.spec.js',

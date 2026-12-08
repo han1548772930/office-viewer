@@ -119,8 +119,8 @@ function saveView(): void {
 </script>
 
 <template>
-  <Modal v-model:open="open" :title="`${workbook?.name ?? '工作簿'} · 窗口 ${index + 1}`" :width="width" centered :footer="null"
-    :mask="false" :destroy-on-hidden="true" :focusable="{ focusTriggerAfterClose: false }" :after-close="() => emit('closed')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" v-model:open="open" :title="`${workbook?.name ?? '工作簿'} · 窗口 ${index + 1}`" :width="width" centered :footer="null"
+    :mask="false" :destroy-on-hidden="true" :focusable="{ focusTriggerAfterClose: false }" >
     <div class="sheet-workbook-window" :class="{ 'hide-horizontal-scroll': source?.showHorizontalScroll === false, 'hide-vertical-scroll': source?.showVerticalScroll === false }"
       :style="{ background: token.colorBgContainer, height }" data-office-embedding-boundary data-sheet-workbook-window @keydown.stop="keydown">
       <div class="sheet-workbook-window-actions">

@@ -82,7 +82,7 @@ function afterClose(): void { void nextTick(() => { if (!stopped && !open.value)
 </script>
 <template>
   <div class="table-convert-action" :style="{ marginTop: `${token.marginXS}px` }"><Button :disabled="disabled || busy || !table" @click="show">转换为普通区域</Button></div>
-  <Modal :open="open" title="将表格转换为普通区域" :footer="null" :width="520" :keyboard="!blocked" @cancel="close" :after-close="afterClose">
+  <Modal :closable="{ afterClose: afterClose }" :open="open" title="将表格转换为普通区域" :footer="null" :width="520" :keyboard="!blocked" @cancel="close" >
     <Form layout="vertical" :disabled="disabled" :aria-busy="busy" @submit.prevent="submit">
       <p>保留数据、公式、汇总行和当前格式；移除表格筛选和关联切片器，将表格公式引用转换为普通单元格引用。可通过一次撤销恢复。</p>
       <Progress v-if="busy" :percent="percent" :status="'active'" :aria-label="progress?.phase === 'references' ? '正在转换表格引用' : '正在保留表格格式'" />

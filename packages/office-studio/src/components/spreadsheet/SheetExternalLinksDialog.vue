@@ -39,8 +39,8 @@ const accept = '.xlsx,.xlsm,.xlsb,.xls,.ods,.xml'
 </script>
 
 <template>
-  <Modal :open="open" title="工作簿外部链接" :width="625" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
-    @cancel="emit('close')" :after-close="() => emit('closed')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="工作簿外部链接" :width="625" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
+    @cancel="emit('close')" >
     <Form layout="vertical" :disabled="busy">
       <Alert v-if="startup" class="workbook-link-startup" type="warning" show-icon title="此工作簿包含其他文件的链接。"
         description="请只更新您信任的来源。若保持现有值，将继续使用文件保存的缓存。" />

@@ -8,6 +8,7 @@ interface ModalFixture {
   snapshot(): unknown
   history(): { undo: number; redo: number }
   selection(): unknown
+  undo(): boolean
   block(id: string): { runs: Array<{ text: string }> }
 }
 declare global { interface Window { documentStructuredFixture: ModalFixture } }
@@ -33,7 +34,7 @@ const entries = [
 for (const [index, entry] of entries.entries()) test(`${entry.name}: closing the actual Modal restores Canvas typing and one undoable edit`, async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto('/packages/office-studio/tests/fixtures/document-structured-workbench.html?blank', { waitUntil: 'commit' })
+  await page.goto('/packages/office-studio/tests/fixtures/document-structured-workbench.html?blank' + (entry.name === '邮件合并' ? '&modal-owner' : ''), { waitUntil: 'commit' })
   await page.waitForFunction(() => window.documentStructuredFixture?.ready(), undefined, { timeout: 60_000 })
   await page.evaluate(dark => {
     window.documentStructuredFixture.dark(dark)
@@ -58,7 +59,9 @@ for (const [index, entry] of entries.entries()) test(`${entry.name}: closing the
   await page.keyboard.insertText('Ω')
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.block('tail').runs.map(run => run.text).join(''))).toBe('OΩutside')
   expect(await page.evaluate(() => window.documentStructuredFixture.history())).toEqual({ undo: before.history.undo + 1, redo: 0 })
-  await page.keyboard.press('Control+z')
+  // This fixture exposes the public document history; unlike the application
+  // shell it does not wire DocumentWorkbench's undo event to its owner.
+  expect(await page.evaluate(() => window.documentStructuredFixture.undo())).toBe(true)
   await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.block('tail').runs.map(run => run.text).join(''))).toBe('Outside')
   expect(errors).toEqual([])
 })

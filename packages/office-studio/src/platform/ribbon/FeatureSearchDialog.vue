@@ -47,7 +47,7 @@ function select(value: unknown) {
 
 <template>
   <Modal :open="open" :title="t('feature-search.title', '搜索功能')" :width="560" :footer="null"
-    :closable="{ 'aria-label': t('common.close', '关闭') }" :focusable="{ focusTriggerAfterClose: false }" :after-close="restoreFocus"
+    :closable="{ 'aria-label': t('common.close', '关闭'), afterClose: restoreFocus }" :focusable="{ focusTriggerAfterClose: false }"
     destroy-on-hidden :after-open-change="(value: boolean) => { if (value && open) control?.focus() }" @cancel="emit('update:open', false)">
     <div ref="panel" class="feature-search-panel" :data-ribbon-editor-owner="editor?.ownerId">
       <label :for="inputId" class="feature-search-label">{{ t('feature-search.title', '搜索功能') }}</label>

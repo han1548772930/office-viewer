@@ -56,8 +56,8 @@ async function apply() {
 </script>
 
 <template>
-  <Modal :open="open" :title="title" :confirm-loading="busy" :ok-button-props="{ disabled: !canApply }" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
-    :ok-text="protectedSheet ? '撤销保护' : '保护'" cancel-text="取消" @ok="apply" @cancel="close" :after-close="() => emit('restore-focus')">
+  <Modal :closable="{ afterClose: () => emit('restore-focus') }" :open="open" :title="title" :confirm-loading="busy" :ok-button-props="{ disabled: !canApply }" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
+    :ok-text="protectedSheet ? '撤销保护' : '保护'" cancel-text="取消" @ok="apply" @cancel="close" >
     <Form layout="vertical" @finish="apply">
       <FormItem v-if="scope === 'workbook'" label="保护类型"><Select v-model:value="workbookTarget" :options="workbookTargets" :disabled="busy" /></FormItem>
       <FormItem label="密码" :help="sharedPassword ? '结构与窗口共用密码，请输入已有的工作簿保护密码。' : protectedSheet ? undefined : '留空时不设置密码。'">

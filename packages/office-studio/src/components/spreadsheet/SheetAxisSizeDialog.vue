@@ -21,9 +21,9 @@ function afterOpenChange(open: boolean): void { if (open) input.value?.focus() }
 </script>
 
 <template>
-  <Modal :open="Boolean(request)" :title="request?.axis === 'row' ? '行高' : '列宽'" ok-text="确定" cancel-text="取消" :width="360"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" :title="request?.axis === 'row' ? '行高' : '列宽'" ok-text="确定" cancel-text="取消" :width="360"
     :mask="{ closable: false }" :focus-trigger-after-close="false" :after-open-change="afterOpenChange"
-    @ok="confirm()" @cancel="emit('cancel')" :after-close="() => emit('closed')">
+    @ok="confirm()" @cancel="emit('cancel')" >
     <Form layout="vertical" :model="{ size: value }" @submit.prevent>
       <FormItem name="size" :label="request?.axis === 'row' ? '行高（像素）' : '列宽（像素）'" :validate-status="errorMessage ? 'error' : undefined" :help="errorMessage || undefined">
         <InputNumber ref="input" :value="value" :min="0" :max="maximum" :step="1" :aria-label="request?.axis === 'row' ? '行高' : '列宽'"

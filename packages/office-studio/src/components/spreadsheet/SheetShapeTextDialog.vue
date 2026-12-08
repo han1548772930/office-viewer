@@ -8,7 +8,7 @@ watch(() => props.open, () => { composing.value = false })
 function confirm() { if (!composing.value && !props.disabled) emit('confirm') }
 </script>
 <template>
-  <Modal :open="open" title="编辑形状文字" :keyboard="!composing" :mask-closable="false" :ok-button-props="{ disabled: composing || disabled }" :after-close="() => emit('closed')" @ok="confirm" @cancel="() => { if (!composing) emit('cancel') }">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="编辑形状文字" :keyboard="!composing" :mask-closable="false" :ok-button-props="{ disabled: composing || disabled }" @ok="confirm" @cancel="() => { if (!composing) emit('cancel') }">
     <Alert v-if="error" :message="error" type="error" show-icon />
     <Form :model="{ value }" layout="vertical" @finish="confirm">
       <FormItem label="文字"><Input.TextArea :value="value" :rows="8" :disabled="disabled" aria-label="形状文字" @update:value="emit('update:value', String($event ?? ''))" @compositionstart="composing = true" @compositionend="composing = false" @keydown.ctrl.enter.prevent="confirm" /></FormItem>

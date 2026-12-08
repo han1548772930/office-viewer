@@ -11,9 +11,9 @@ const names = computed(() => { try { return props.request ? sheetImageSaveNames(
 function confirm(): void { if (!config.value.fileNameParts.length) { draftError.value = '请至少选择一种文件名组成方式。'; return } emit('confirm', config.value) }
 </script>
 <template>
-  <Modal :open="Boolean(request)" :title="`批量保存图片${request ? `（${request.target}）` : ''}`" :width="440" :confirm-loading="busy"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="Boolean(request)" :title="`批量保存图片${request ? `（${request.target}）` : ''}`" :width="440" :confirm-loading="busy"
     :focus-trigger-after-close="false" :mask="{ closable: false }" destroy-on-hidden ok-text="保存" cancel-text="取消"
-    @ok="confirm" @cancel="emit('cancel')" :after-close="() => emit('closed')">
+    @ok="confirm" @cancel="emit('cancel')" >
     <Form layout="vertical" :model="draft" :preserve="false" :disabled="busy" @submit.prevent="confirm">
       <p>图片数量：{{ request?.entries.length ?? 0 }}</p>
       <FormItem label="文件名组成">

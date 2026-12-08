@@ -349,7 +349,7 @@ window.documentStructuredFixture = {
   },
 }
 const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-  default: () => h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo, ribbonVariant: variant.value, showHeader: true, showOutline: query.has('long-controls') ? false : undefined,
+  default: () => h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value, studio: query.has('modal-owner') ? studio : undefined, canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo, ribbonVariant: variant.value, showHeader: true, showOutline: query.has('long-controls') ? false : undefined,
     'onUpdate:modelValue': next => model.value = next, onNotify: message => notices.push(message) }),
 }) })
 const i18n = createOfficeI18n(); i18n.global.locale.value = locale.value

@@ -54,6 +54,33 @@ test('generic mutations cannot remove a credential or unlock a protected cell', 
   next = cloneModel(book); setSheetCellStyleProperties(next.sheets[0].cells['0:0'], { protection: { locked: false } })
   assert.throws(() => assertNativeWorkbookChanges(book, next), /撤销工作表保护/)
 })
+
+test('first text edits and clearing sparse unlocked cells do not require hyperlink permission', () => {
+  const { book, sheet } = source()
+  sheet.defaultStyle = { protection: { locked: false } }
+  const next = cloneModel(book)
+  next.sheets[0].cells['2:2'] = createCell(2, 2, 'Quarterly budget')
+  assert.doesNotThrow(() => assertNativeWorkbookChanges(book, next))
+  assert.doesNotThrow(() => assertNativeWorkbookChanges(next, book))
+
+  next.sheets[0].cells['2:2'].hyperlink = { target: 'https://example.com/budget' }
+  assert.throws(() => assertNativeWorkbookChanges(book, next), /insertHyperlinks/)
+})
+
+test('range password access permits sparse text edits while preserving hyperlink and outside-cell restrictions', () => {
+  const { book, sheet } = source()
+  sheet.nativeEditableRanges = [{ name: 'Budget', ranges: [{ startRow: 2, endRow: 2, startCol: 2, endCol: 2 }], credential: { legacyPasswordHash: '83AF' } }]
+  const next = cloneModel(book)
+  next.sheets[0].cells['2:2'] = createCell(2, 2, 'Quarterly budget')
+  const access = (_sheet, rule) => rule.name === 'Budget'
+  assert.throws(() => assertNativeWorkbookChanges(book, next), /锁定/)
+  assert.doesNotThrow(() => assertNativeWorkbookChanges(book, next, false, access))
+  next.sheets[0].cells['2:2'].hyperlink = { target: 'https://example.com/budget' }
+  assert.throws(() => assertNativeWorkbookChanges(book, next, false, access), /insertHyperlinks/)
+  next.sheets[0].cells['2:2'].hyperlink = null
+  next.sheets[0].cells['2:3'] = createCell(2, 3, 'Outside budget')
+  assert.throws(() => assertNativeWorkbookChanges(book, next, false, access), /锁定/)
+})
 test('public snapshot and detached view preserve native sheet and cell protection', () => {
   const { book, sheet } = source()
   sheet.nativeProtection.legacyPasswordHash = '83AF'

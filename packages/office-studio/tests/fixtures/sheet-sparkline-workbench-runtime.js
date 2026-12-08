@@ -120,7 +120,7 @@ function captureAfterClose() {
   function visit(node) {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) { node.forEach(visit); return }
-    const props = node.props ?? {}, candidate = props.afterClose ?? props['after-close']
+    const props = node.props ?? {}, candidate = props.closable?.afterClose ?? props.afterClose ?? props['after-close']
     if (typeof candidate === 'function' && typeof props.onCancel === 'function') callback = candidate
     if (node.component) visit(node.component.subTree)
     if (Array.isArray(node.children)) node.children.forEach(visit)

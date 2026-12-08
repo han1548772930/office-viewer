@@ -60,8 +60,8 @@ onDeactivated(() => emit('close'))
 <template>
   <Modal :open="!!target && active" title="移动图表" ok-text="移动" cancel-text="取消" :width="440" :confirm-loading="busy"
     :ok-button-props="{ disabled: !enabled }" :cancel-button-props="{ disabled: busy || composing }"
-    :mask="{ closable: false }" :closable="!busy && !composing" :keyboard="!busy && !composing" :focus-trigger-after-close="false"
-    @ok="apply" @cancel="cancel" :after-close="() => emit('closed', lastTarget)"
+    :mask="{ closable: false }" :closable="{ disabled: busy || composing, afterClose: () => emit('closed', lastTarget) }" :keyboard="!busy && !composing" :focus-trigger-after-close="false"
+    @ok="apply" @cancel="cancel"
     :after-open-change="open => { if (open) void nextTick(() => input?.focus()) }">
     <Form layout="vertical" :disabled="busy" @submit.prevent>
       <FormItem label="目标类型" name="kind"><Select v-model:value="kind" :options="[{ value: 'new', label: primary ? '图表工作表名称' : '新图表工作表' }, { value: 'existing', label: '已有工作表' }]" /></FormItem>

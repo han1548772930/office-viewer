@@ -8,7 +8,7 @@ let page, errors
 test.use({ viewport:{width:1440,height:960}, deviceScaleFactor: 1.25 })
 test.beforeEach(async ({ page: testPage }) => {
   page = testPage
-  errors = []; 
+  errors = [];
   page.on('pageerror', error => errors.push(error.message)); await page.goto(url)
   await page.waitForFunction(() => !!window.sheetWatermarkFixture)
   await expect(page.locator('.spreadsheet-canvas canvas').first()).toHaveAttribute('data-render-backend', /canvas2d|webgpu/)

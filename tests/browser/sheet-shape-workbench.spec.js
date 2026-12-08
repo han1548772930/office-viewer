@@ -9,7 +9,7 @@ const failures=[]
 test.use({ viewport:{width:1600,height:1000} })
 test.beforeEach(async ({ page: testPage }) => {
   page = testPage
-  failures.length = 0; 
+  failures.length = 0;
   page.on('pageerror', error => failures.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.sheetDrawingFixture)
@@ -17,7 +17,7 @@ test.beforeEach(async ({ page: testPage }) => {
     const { json, sheetShapeWorkbook } = await import('./sheet-shape-model-fixture.js')
     window.sheetDrawingFixture.mount({ model: json(sheetShapeWorkbook()), currentUserId: 'editor' })
   })
-}, 60_000)
+})
 test.afterEach(async () => { await page.evaluate(() => window.sheetDrawingFixture?.dispose()); assert.deepEqual(failures, []) })
 const state = () => page.evaluate(() => window.sheetDrawingFixture.state())
 const confirm = () => page.getByRole('dialog').getByRole('button', { name: /^(确定|确 定|OK)$/ })

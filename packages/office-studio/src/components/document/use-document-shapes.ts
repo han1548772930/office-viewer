@@ -10,7 +10,7 @@ import type { DocumentSelection } from '../../features/document/model/document-m
 import { documentId } from '../../features/document/model/document-model'
 import type { DocumentAuxiliaryBlockHost } from '../../features/document/model/document-block-host'
 import { sameDocumentBlockHost } from '../../features/document/model/document-block-host'
-import type { DocumentInputSession } from '../../features/document/model/document-input-session'
+import { sameDocumentInputLocation, type DocumentInputSession } from '../../features/document/model/document-input-session'
 import { documentShapePermissionTargets } from '../../features/document/shapes/document-shape-permissions'
 import { permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import { assertDocumentTextSelectionEditable } from '../../features/document/services/document-text-formatting'
@@ -37,6 +37,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
   const selectedId=ref<string>(),formatOpen=ref(false),objectsOpen=ref(false),pickerOpen=ref(false),textOpen=ref(false),smartArtOpen=ref(false),toolbarVisible=ref(true),
     error=ref(''),textValue=ref(''),busy=ref(false),target=shallowRef<DocumentShapeCanvasTarget>()
   let disposed=false,applying=false,actor='',controller:AbortController|undefined,closing:DocumentShapeCanvasTarget|undefined
+  let panelFocus: (() => void) | undefined, closingPanelFocus: (() => void) | undefined
   const smartArtComputer=new SheetSmartArtComputeService(() => environment.api()?.createAuxiliaryWorker('smartArt') ?? new Worker(new URL('../../features/sheet-shapes/sheet-smart-art.worker.ts', import.meta.url), { type: 'module' }))
   const selected=computed(()=>environment.source().shapes?.find(shape=>shape.id===selectedId.value)),
     userId=computed(()=>environment.permission().userId),
@@ -54,8 +55,31 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     if(!sameDocumentBlockHost(shape.placement.host,environment.host())&&!environment.navigate(shape))return false
     selectedId.value=shapeId;target.value=capture(shapeId);actor=environment.permission().userId;error.value='';return true
   }
-  function close(){controller?.abort();busy.value=false;closing=target.value;formatOpen.value=objectsOpen.value=pickerOpen.value=textOpen.value=smartArtOpen.value=false}
-  function closed(){const value=closing;closing=undefined;if(value&&current(value))void nextTick(()=>{if(current(value)&&!formatOpen.value&&!textOpen.value&&!objectsOpen.value&&!smartArtOpen.value)environment.focus()})}
+  // ONLYOFFICE web-apps f79972a4, Toolbar.onInsertShapeHide completes editing
+  // even when no shape was inserted. Bind that return to this document's live
+  // input session so a stale picker cannot steal focus from a newer selection.
+  function capturePanelFocus(): () => void {
+    const source = environment.source(), api = environment.api(), user = environment.permission().userId,
+      selection = JSON.stringify(environment.selection()), host = environment.host(), input = environment.session()
+    return () => {
+      const latest = environment.session()
+      if (disposed || environment.inactive() || source !== environment.source() || api !== environment.api()
+        || user !== environment.permission().userId || selection !== JSON.stringify(environment.selection())
+        || !sameDocumentBlockHost(host, environment.host())) return
+      if ((api || input) && (!input?.valid || !latest?.valid || input.modelRevision !== latest.modelRevision
+        || input.generation !== latest.generation || !sameDocumentInputLocation(input.location, latest.location))) return
+      environment.focus()
+    }
+  }
+  function close(){controller?.abort();busy.value=false;closing=target.value;closingPanelFocus=target.value?undefined:panelFocus;panelFocus=undefined;formatOpen.value=objectsOpen.value=pickerOpen.value=textOpen.value=smartArtOpen.value=false}
+  function closed(){
+    const value=closing,restore=closingPanelFocus;closing=undefined;closingPanelFocus=undefined
+    void nextTick(()=>{
+      if(formatOpen.value||textOpen.value||objectsOpen.value||pickerOpen.value||smartArtOpen.value)return
+      if(value&&current(value))environment.focus()
+      else if(!value)restore?.()
+    })
+  }
   function commit(command:DocumentCommand,checkTarget=true):boolean{
     if(disposed||environment.inactive()||checkTarget&&(!current()||!editable())){error.value='形状、内容区或输入位置已变化，请重新打开。';return false}
     const feedback={selectionCurrent:true,error:undefined as string|undefined};applying=true
@@ -71,6 +95,7 @@ export function useDocumentShapes(environment:{source():DocumentModel;model():Do
     if(mode!=='objects'&&mode!=='picker'&&!editable())return false
     if(mode==='picker'&&!canInsert.value)return false
     target.value=capture();actor=environment.permission().userId;error.value=''
+    panelFocus=mode==='picker'||mode==='objects'?capturePanelFocus():undefined
     if(mode==='format')formatOpen.value=true
     else if(mode==='text'){if(selected.value?.shapeData?.connector)return false;textValue.value=selected.value?.shapeData?.text?.text??'';textOpen.value=true}
     else if(mode==='objects')objectsOpen.value=true

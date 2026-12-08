@@ -253,8 +253,8 @@ onBeforeUnmount(() => { disposed = true; preparationController?.abort(); prepara
 
 <template>
   <Modal :key="modalSession" :open="open" :title="t(existing ? 'sheet.sparkline.title.edit' : 'sheet.sparkline.title.insert', existing ? '编辑迷你图' : '插入迷你图')"
-    :width="600" :footer="null" :root-style="appearance" :mask="{ closable: !composing }" :keyboard="!composing" :closable="!composing"
-    :focus-trigger-after-close="false" :after-close="afterClosed" destroy-on-hidden @cancel="modalBindings.cancel">
+    :width="600" :footer="null" :root-style="appearance" :mask="{ closable: !composing }" :keyboard="!composing" :closable="{ disabled: composing, afterClose: afterClosed }"
+    :focus-trigger-after-close="false"  destroy-on-hidden @cancel="modalBindings.cancel">
     <Form v-if="draft" :key="generation" :model="draft" layout="vertical" class="sparkline-form" data-testid="sparkline-panel" :style="appearance"
       @submit.prevent="bindings.apply" @compositionstart.capture="bindings.startComposition" @compositionend.capture="bindings.endComposition">
       <Alert v-if="stale" type="warning" title="内容、用户或历史已更改。当前草稿已保留，请重新读取后再应用。" show-icon>

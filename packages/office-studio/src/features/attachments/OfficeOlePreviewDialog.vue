@@ -66,8 +66,8 @@ async function save(): Promise<void> {
 
 <template>
   <Modal v-model:open="open" :title="preview?.name ?? loading?.name ?? '附件预览'" :width="1200" centered :footer="null"
-    :mask-closable="!editing" :closable="!saving" :keyboard="!saving && !discardOpen"
-    :destroy-on-hidden="true" :focus-trigger-after-close="false" :after-close="() => emit('focus')" :styles="{ body: { padding: 0 } }">
+    :mask-closable="!editing" :closable="{ disabled: saving, afterClose: () => emit('focus') }" :keyboard="!saving && !discardOpen"
+    :destroy-on-hidden="true" :focus-trigger-after-close="false" :styles="{ body: { padding: 0 } }">
     <div class="office-ole-preview" :style="{ background: token.colorBgContainer }" data-office-ole-preview data-office-embedding-boundary
       @keydown.stop="keydown" @copy.capture="guardCopy" @cut.capture="guardCopy">
       <div v-if="loading" class="office-ole-loading" role="status"><Spin /><span>{{ loading.editing ? '正在打开嵌入附件…' : '正在读取并准备附件预览…' }}</span><Button @click="close">取消</Button></div>

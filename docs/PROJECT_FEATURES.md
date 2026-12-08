@@ -8,6 +8,12 @@
 
 ## 当前统一验证
 
+- Docs 21 个真实弹层的关闭回调接入当前控件 API；形状插入未选对象时补齐 Canvas 焦点恢复，并检查文档、选区、用户及宿主会话，避免过期回调夺焦。按 ONLYOFFICE `Toolbar.js:2029` → `Main.js:1041` 的编辑完成行为核对。22/22 定向浏览器通过（15 入口、6 组件、1 过期焦点），仅复验失败项，专用测试服务已关闭。报告见 `.codex-artifacts/validation-20261208/docs-modal-focus-merged.json`；真实 Windows IME 仍未验收。
+- Sheets 插入与编辑剩余队列 42/42 通过：固定数组图表跨页原生剪贴板 1、形状绘制/文字/定位/IME 4、迷你图余下 7 组合及关闭/过期焦点 3、classic/grid 表格创建与保护/历史/重开 15、水印 9、快捷键 3。水印实测 Canvas2D 和真实 WebGPU 的 DPR 1.25 场景，两端均通过；不据此宣称完整后端或性能验收。报告见 `.codex-artifacts/validation-20261208/insert-table-watermark-remaining.json`，这些通过项不再重复执行。
+- Sheets 25 个弹层及共享搜索、扩展、图表移动、附件预览按当前 `antdv-next` 实现接入 `closable.afterClose`，恢复原有关闭后的清理/焦点回调。迷你图、表格、水印和形状闭环已过；共享搜索 classic/grid、Facade 扩展 IME/单次关闭/继续编辑、图表移动取消、打印关闭、计算选项和评论共 7 项也通过。报告见 `.codex-artifacts/validation-20261208/sheet-shared-modal-focus.json`；其余未覆盖入口保留未验收。停用打印测试的文件级 Vite 启动器，复用共享服务；完整 `pnpm run check:types` 通过，日志见 `modal-recovery-types.log`。
+- 原生保护修正稀疏空格首次写入时把缺省超链接与 `null` 误判为插入链接；相关契约 10 项通过，包括密码区域授权、区域外拒绝、普通文本清除及真实超链接限制。清理失效 Vite 缓存后，密码解锁恢复编辑并保留区域外保护、外部来源读取权限恢复要求重新选区两条浏览器也通过。报告见 `.codex-artifacts/validation-20261208/{native-protection-sparse-text,formula-unlock-current-source}.json`。
+- 外部公式鼠标拾取保留作者工作簿活动状态，同次编辑生成原生外链关系，真实 XLSX 保存重开通过。复用 `.codex-artifacts/validation-20261208/formula-unlock-resumed.json` 的这一通过项。
+- Docs 原生 Word 水印/分栏往返 15/15 通过，保留原 14 项，仅复验 `empty-column-minimum`。SDT 属性按语义规范化，customXml 通过主文档关系及命名空间定位 Word 改名的部件，并限制预算、拒绝重复来源；相关 18 项契约通过。parser/writer WASM 已重建并用于回读。报告见 `.codex-artifacts/validation-20261208/docs-watermark-word-reimport-merged.json` 与 `docs-current-handoff.json`；其余 Office 场景未验收。
 - 清除格式 8 组合、合并 8 组合、名称框/IME 两项及复制选区动画一项共 19 项通过；清除内容 8 组合修正实际按钮与溢出定位后通过。覆盖 Studio/独立宿主、单元格/公式栏、classic/grid 的草稿、历史与重开。报告见 `.codex-artifacts/validation-20261208/{range-input-matrix-resumed,clear-image-unlock-fixed}.json`；区域解锁继续定向复验。
 - 图片 HTML 粘贴修复以已解析的便携图片检查目标权限，来源 Studio 关闭后仍能粘贴且不绕过拒绝规则；仿射图片与两张行内图片/富文本的浏览器两项通过，相关剪贴板 UI 契约 72 项通过。契约移除旧独立 SSR 服务，直接导入现有源码。报告见 `.codex-artifacts/validation-20261208/{clear-image-unlock-fixed,clipboard-portable-image-ui}.json`。
 - 数字百分比编辑精度、后缀与 F2 光标经过真实历史和重开通过；函数参数拾取的取消保留及接受后回写原单元格通过。结果见 `.codex-artifacts/validation-20261208/{number-range-pending-resumed,input-media-interrupted-passed}.json` 的逐项记录；同批失败项继续修复，不重复已通过项。

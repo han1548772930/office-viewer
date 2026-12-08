@@ -181,10 +181,10 @@ function submitFromAddress(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <Modal :open="open" title="选择外部工作簿引用" ok-text="插入引用" cancel-text="取消" :width="860"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="选择外部工作簿引用" ok-text="插入引用" cancel-text="取消" :width="860"
     :keyboard="!composing" :mask="{ closable: false }" :focusable="{ focusTriggerAfterClose: false }"
     :confirm-loading="submitting" :ok-button-props="{ disabled: !selectionAllowed || composing || Boolean(importing) }"
-    root-class="sheet-external-formula-picker" destroy-on-hidden @ok="submit" @cancel="emit('cancel')" :after-close="() => emit('closed')">
+    root-class="sheet-external-formula-picker" destroy-on-hidden @ok="submit" @cancel="emit('cancel')" >
     <Form class="reference-fields" layout="vertical" :dir="direction" @submit.prevent>
       <FormItem label="源工作簿">
         <div class="source-file">

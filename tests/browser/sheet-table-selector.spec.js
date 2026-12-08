@@ -9,12 +9,12 @@ const SHEET_TABLE_COMMANDS={}
 test.use({ viewport:{width:1600,height:900} })
 test.beforeEach(async ({ page: testPage }) => {
   page = testPage
-  errors = []; 
+  errors = [];
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(baseURL); await expect(grid()).toBeVisible()
   Object.assign(SHEET_TABLE_COMMANDS, await page.evaluate(() => window.sheetTableCommandIds))
-}, 60_000)
+})
 test.afterEach(() => assert.deepEqual(errors, []))
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const createTableButton = () => page.locator(`.ribbon-visible-groups [data-ribbon-item="${SHEET_TABLE_COMMANDS.openSelector}"], .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="${SHEET_TABLE_COMMANDS.openSelector}"]`).getByRole('button')

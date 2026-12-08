@@ -16,8 +16,8 @@ function save(): void {
 </script>
 
 <template>
-  <Modal :open="open" :title="[note ? (editable ? '编辑批注' : '查看批注') : '添加批注', address].filter(Boolean).join(' · ')"
-    :width="480" :after-close="() => emit('closed')" @cancel="emit('close')">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="[note ? (editable ? '编辑批注' : '查看批注') : '添加批注', address].filter(Boolean).join(' · ')"
+    :width="480" @cancel="emit('close')">
     <Alert v-if="error" :message="error" type="error" show-icon />
     <Form :model="draft" layout="vertical" @finish="save">
       <FormItem v-if="anchors && anchors.length > 1" label="合并区域中的批注">

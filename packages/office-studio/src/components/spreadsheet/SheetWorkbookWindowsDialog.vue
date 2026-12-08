@@ -81,9 +81,9 @@ function save(): void {
 </script>
 
 <template>
-  <Modal :open="open" title="工作簿窗口" ok-text="应用" cancel-text="关闭" :width="560" :mask="{ closable: false }"
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" title="工作簿窗口" ok-text="应用" cancel-text="关闭" :width="560" :mask="{ closable: false }"
     :ok-button-props="{ disabled: !editable }" :focusable="{ focusTriggerAfterClose: false }" @ok="save"
-    @cancel="emit('update:open', false)" :after-close="() => emit('closed')">
+    @cancel="emit('update:open', false)" >
     <Form v-if="current" layout="vertical" @finish="save">
       <FormItem label="窗口">
         <SpaceCompact block>

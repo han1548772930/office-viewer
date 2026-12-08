@@ -20,8 +20,8 @@ onBeforeUnmount(() => { if (!props.entry.open) finished() })
 </script>
 <template>
   <Modal v-if="entry.kind === 'dialog'" :open="open" :title="entry.title" :width="entry.width" :footer="null" destroy-on-hidden
-    :keyboard="!composing" :closable="!composing" :mask-closable="!composing" :focus-trigger-after-close="false"
-    :after-close="finished" :after-open-change="value => { if (value) registry.ui.opened(entry) }" @cancel="close">
+    :keyboard="!composing" :closable="{ disabled: composing, afterClose: finished }" :mask-closable="!composing" :focus-trigger-after-close="false"
+    :after-open-change="value => { if (value) registry.ui.opened(entry) }" @cancel="close">
     <div ref="scope" @compositionstart="composing = true" @compositionend="composing = false"><component :is="component" v-if="component" v-bind="entry.props" /></div>
   </Modal>
   <Drawer v-else :open="open" :title="entry.title" :size="entry.width ?? 378" destroy-on-hidden :keyboard="!composing" :closable="!composing" :mask-closable="!composing"

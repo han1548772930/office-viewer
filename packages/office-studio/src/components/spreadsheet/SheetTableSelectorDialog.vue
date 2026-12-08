@@ -17,8 +17,8 @@ function cancel(): void { if (!composing.value) emit('cancel') }
 </script>
 
 <template>
-  <Modal :open="open" :width="300" :title="t('sheet.table.create', '创建表格')" :footer="null" :keyboard="!composing" :style="style"
-    :focus-trigger-after-close="false" :after-close="() => emit('closed')" @cancel="cancel">
+  <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :width="300" :title="t('sheet.table.create', '创建表格')" :footer="null" :keyboard="!composing" :style="style"
+    :focus-trigger-after-close="false" @cancel="cancel">
     <Form layout="vertical" class="sheet-table-selector" @submit.prevent="confirm">
       <FormItem :label="t('sheet.table.range', '表格范围')" name="range">
         <Input v-model:value="draft" :auto-focus="true" :disabled="!canSubmit" :aria-label="t('sheet.table.range', '表格范围')" @compositionstart="composing = true" @compositionend="composing = false" />
