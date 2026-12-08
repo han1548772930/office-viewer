@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { afterEach, test, vi } from 'vitest'
 import { createPinia } from 'pinia'
 import { buildDocumentEmojiGroups, buildDocumentEmojiLocale, documentEmojiLocaleTitleFallbacks } from '../../../scripts/generate-document-emojis.mjs'
 import * as catalog from '../src/features/document/model/document-character-catalog.ts'
@@ -10,11 +11,12 @@ import { FDocument } from '../src/api/facade.ts'
 import * as domain from '../src/domain/model.ts'
 import * as documentModel from '../src/features/document/model/document-model.ts'
 import metadata from '../src/features/document/model/document-character-source.generated.json'
+import { createDocumentEmojiLocaleLoader } from '../src/features/document/services/document-emoji-locale-loader.ts'
 
 // Deferred real catalog/generator/Pinia/public-API contracts, 2026-11-28.
 // The generator's pure functions are imported; this suite never downloads or generates files.
 const stores = new Set(), studios = new Set()
-afterEach(() => { for (const store of stores) { store.releaseStorage(); store.$dispose() } stores.clear(); for (const studio of studios) studio.dispose(); studios.clear() })
+afterEach(() => { vi.unstubAllGlobals(); for (const store of stores) { store.releaseStorage(); store.$dispose() } stores.clear(); for (const studio of studios) studio.dispose(); studios.clear() })
 const preferenceStore = () => { const store = preferences.useDocumentCharacterPreferencesStore(createPinia()); stores.add(store); return store }
 function memoryStorage(initial = null, rejectWrites = false) {
   let value = initial, reads = 0
@@ -110,7 +112,13 @@ test('uniform tones always select an existing family sequence and the full mixed
   for (const sample of [0, 0.5, 0.999999, 1, -1, Number.NaN]) assert.ok(known.has(characters.randomDocumentEmoji(() => sample, '🏿').emoji))
 })
 
-test('all 19 lazy locale modules cover every sequence, retain recorded missing titles and search localized, English and actual characters', async () => {
+test('all 19 lazy locale assets cover every sequence, retain recorded missing titles and search localized, English and actual characters', async () => {
+  vi.stubGlobal('fetch', async url => {
+    const name = new URL(url, 'http://localhost').pathname.split('/').at(-1)
+    assert.match(name, /^[a-z]{2}-[A-Z]{2}\.generated\.json$/)
+    const text = await readFile(new URL(`../src/features/document/model/emoji-locales/${name}`, import.meta.url), 'utf8')
+    return { ok: true, status: 200, json: async () => JSON.parse(text) }
+  })
   assert.deepEqual(Object.keys(metadata.localeMapping), catalog.DOCUMENT_CHARACTER_LOCALES)
   const variants = characters.documentEmojiVariants(), titles = new Map(variants.map(item => [item.emoji, item.title]))
   const locales = await Promise.all(catalog.DOCUMENT_CHARACTER_LOCALES.map(locale => characters.loadDocumentEmojiLocale(locale)))
@@ -127,6 +135,36 @@ test('all 19 lazy locale modules cover every sequence, retain recorded missing t
   }
   assert.deepEqual(characters.searchDocumentEmojis('no such emoji qz8920'), [])
   await assert.rejects(characters.loadDocumentEmojiLocale('invalid-locale'), /Unknown document emoji locale/)
+})
+
+test('locale assets merge concurrent requests, retain accepted data and retry each failed transport', async () => {
+  const data = { locale: 'fr-FR', emojiTitles: { '🦊': 'renard' }, emojiSearchIndex: { '🦊': 'renard' } }
+  let requests = 0, resolve
+  const load = createDocumentEmojiLocaleLoader({ '../model/emoji-locales/fr-FR.generated.json': '/assets/fr.json' }, async url => {
+    assert.equal(url, '/assets/fr.json'); requests++
+    if (requests === 1) throw new TypeError('network unavailable')
+    if (requests === 2) return { ok: false, status: 503, json: async () => data }
+    await new Promise(done => { resolve = done })
+    return { ok: true, status: 200, json: async () => data }
+  })
+  await assert.rejects(load('fr-FR'), /network unavailable/)
+  await assert.rejects(load('fr-FR'), /503/)
+  const first = load('fr-FR'), second = load('fr-FR')
+  assert.equal(first, second); await Promise.resolve(); assert.equal(requests, 3)
+  resolve(); assert.deepEqual(await first, data); assert.equal(await load('fr-FR'), await second)
+  assert.equal(requests, 3)
+})
+
+test('invalid locale payloads never enter the cache and a later valid response remains usable', async () => {
+  const valid = { locale: 'fr-FR', emojiTitles: { '🦊': 'renard' }, emojiSearchIndex: { '🦊': 'renard' } }
+  const invalid = [null, { ...valid, locale: 'en-US' }, { ...valid, emojiTitles: [] }, { ...valid, emojiSearchIndex: { '🦊': 42 } }]
+  let requests = 0
+  const load = createDocumentEmojiLocaleLoader({ '../model/emoji-locales/fr-FR.generated.json': '/assets/fr.json' }, async () => ({
+    ok: true, status: 200, json: async () => requests < invalid.length ? invalid[requests++] : valid,
+  }))
+  for (const _ of invalid) await assert.rejects(load('fr-FR'), /invalid data or a mismatched locale/)
+  assert.deepEqual(await load('fr-FR'), valid)
+  await assert.rejects(load('invalid-locale'), /Unknown document emoji locale/)
 })
 
 test('10-column rows and keyboard neighbors handle headers, short rows, offsets and RTL without indexing Unicode code units', () => {

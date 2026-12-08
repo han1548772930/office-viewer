@@ -46,7 +46,7 @@ import type { OfficeSignatureCommandOptions, OfficeSignatureCommandOutcome } fro
 import type { NativeSheetRangeIdentityProvider } from '../features/sheet-protection/sheet-native-editable-range-access.ts'
 import { registerSheetSolverCommands, sheetSolverCommandInput, SHEET_SOLVER_COMMAND, SHEET_SOLVER_SETTINGS_COMMAND, SHEET_SOLVER_RESET_COMMAND } from './sheet-solver-commands.ts'
 import { OPEN_SHEET_SOLVER_OPERATION } from './sheet-solver-editors.ts'
-import { createPinia } from 'pinia'
+import { createPinia, disposePinia } from 'pinia'
 import { ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 import { WorkbenchThemeService } from '../platform/workbench-theme-service'
 import type { WorkbenchTheme } from '../platform/workbench-theme-model'
@@ -3242,6 +3242,11 @@ export class OfficeStudio {
     this.documentFieldCacheAdapters.clear()
     this.documents.clear()
     this.recentDocumentPastes.clear()
+    this.workbookRevisions.clear()
+    this.pendingSheetSelection = undefined; this.publishedSheetSelection = undefined
+    // Child contexts and lifecycle observers have finished before the model
+    // stores and history authority release their retained content.
+    release(() => disposePinia(this.pinia))
   }
 
   private replaceWorkbookModel(id: string, model: WorkbookModel, publishSelection = true): void {

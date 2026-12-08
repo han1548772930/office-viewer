@@ -234,8 +234,8 @@ export async function generateDocumentCharacters() {
     ['document-emoji-ui.generated.ts', typedModule("import type { DocumentCharacterLocale, DocumentCharacterPickerLabels } from './document-character-catalog'", 'export const DOCUMENT_CHARACTER_PICKER_LABELS: Readonly<Record<DocumentCharacterLocale, DocumentCharacterPickerLabels>>', Object.fromEntries(Object.keys(CLDR_LOCALE_MAP).map(locale => [locale, uiLabels[locale]])))],
     ['document-character-source.generated.json', JSON.stringify(metadata, null, 2) + '\n'],
   ])
-  for (const result of localeResults) generated.set(`emoji-locales/${result.locale}.generated.ts`,
-    typedModule("import type { DocumentEmojiLocaleData } from '../document-character-catalog'", 'const data: DocumentEmojiLocaleData', result.data) + '\nexport default data\n')
+  for (const result of localeResults) generated.set(`emoji-locales/${result.locale}.generated.json`,
+    JSON.stringify({ _notice: sourceHeader.trim(), ...result.data }, null, 2) + '\n')
   for (const [relative, text] of generated) { const file = path.join(modelDirectory, relative); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, text, 'utf8') }
   const licensePath = path.join(workspace, 'third_party/unicode-data/LICENSE')
   await mkdir(path.dirname(licensePath), { recursive: true }); await writeFile(licensePath, license, 'utf8')

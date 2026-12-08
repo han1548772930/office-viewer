@@ -402,7 +402,8 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
 .document-character-picker__search { display: flex; align-items: center; gap: 4px; margin: 0; min-width: 0; }
 .document-character-picker__search > :deep(.ant-input-affix-wrapper) { min-width: 0; flex: 1; }
 .document-character-picker__utility.ant-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 32px; min-width: 32px; padding-inline: 4px; }
-.document-character-picker__list { min-width: 0; height: 200px; overflow: hidden; overscroll-behavior: contain; }
+/* Clip virtual filler hit testing as well as painting after a large scroll. */
+.document-character-picker__list { min-width: 0; height: 200px; overflow: hidden; clip-path: inset(0); overscroll-behavior: contain; }
 .document-character-picker__heading { display: flex; align-items: center; height: 24px; padding-inline: 4px; color: var(--character-secondary-text); font-size: 12px; line-height: 24px; }
 .document-character-picker__row { display: grid; grid-template-columns: repeat(var(--character-columns), minmax(0, 1fr)); align-items: center; gap: 4px; height: 32px; }
 .document-character-picker__cell { position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; height: 32px; }

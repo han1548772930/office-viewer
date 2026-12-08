@@ -16,6 +16,8 @@
 - 切片器设置新增按钮宽度，按画布的列数、间距和滚动条反推对象宽度。新契约 2 项、目标浏览器 4 项通过。覆盖 classic 切片器八项设置、classic 透视切片器和 grid 表格切片器的尺寸、历史与快照重开，以及时间线十项设置一次提交并保留共享筛选和来源。时间线的预置公式缓存以手动模式保留，设置事务仍校验内容版本。报告见 `.codex-artifacts/validation-20261208/{slicer-timeline-settings-resume,timeline-settings-classic-recheck}.json`。
 - Docs 字号按 ONLYOFFICE 接受点或逗号小数，中文字号选中后保留名称回显。相关字号契约 20 项、回显专项 1 项及字号浏览器 1 项通过。真实工作台页眉的自动段前间距、同样式间距、焦点、撤销重做及快照重开通过。停用旧独立服务的重复旧格式上传用例，复用已通过的生产工作台验证及保留原构造入口。报告见 `.codex-artifacts/validation-20261208/docs-{font-comma-contracts,font-name-contract,font-header-recheck,header-paragraph-recheck}.json`。
 - Docs 开始选项卡的行距菜单按固定源码组织六档倍数、段落侧栏及段前段后操作。经典模式由溢出入口打开侧栏时收起「更多」。classic/grid 菜单闭环、无 metadata 的独立工作台各 1 项及行距契约 3 项通过。其他语言实物、旧组件场景和原生 DOCX 往返待验收。报告见 `.codex-artifacts/validation-20261208/docs-{line-spacing-overflow,line-spacing-classic-recheck,standalone-metadata-recheck,line-spacing-layout-contracts}.json`。
+- 独立工作台 100,001 格格式刷完整发布、宿主原地修改回传快照后继续编辑两项通过，另有普通格式刷/合并确认/陈旧确认三项通过、快照契约 6 项通过。用户要求继续修复内存：已定位校验、图形、图表等重复全簿转换和逐属性响应式订阅，改为共用按内容版本失效的派生模型。相同 Edge/Canvas2D 样本、相同采样下，首次复测回收后 JS 堆 3,057,468,036 → 547,583,924 字节、操作 92.3 → 33.9 秒；仍在补受影响功能、卸载及最终内存复测，暂不记整体性能达标。证据见 `.codex-artifacts/validation-20261208/painter-{standalone-publication-fix.log,standalone-boundaries.json,memory-before-standalone.json,memory-shared-standalone.json}`。
+- Docs 列表级别修复 Select 输入标签关联，classic/grid 两条生产浏览器闭环及动态权限一项通过；覆盖混合选区、原生稀疏级别、Canvas 编号、一次历史、撤销重做、快照与 DOCX 往返。复杂分栏两条原生 DOCX 往返通过；公共快照把缺省表格布局误写为 auto 已纠正为 fixed，classic/grid 原失败两项、default/fixed/auto 契约三项通过。报告见 `.codex-artifacts/validation-20261208/docs-{list-level-accessible-recheck,list-level-live-permission,complex-section-recheck,object-table-width-browser-fixed,object-table-layout-modes}.json`；独立 Word、其余宿主和未执行 Docs 队列仍待验。
 
 - 同步至 `292ac8e9` 后重跑前端单元与契约，首轮 742 文件通过，8 个 Vite 初始化超时文件串行复测通过。合计 750 文件 11,513 项通过。四个 WASM 模块同批重建，Chrome 中 bridge 31 项、compute 56 项通过。生产文件套件 14 项通过，标准 Word/Excel 样本另存后浏览器回读 4/4。
 - 8 个曾初始化超时的 Node 契约改用 Vitest 直接导入，保留原 169 项和真实 Worker 场景。同机单进程前后均通过，耗时从 121.97 秒降至 67.98 秒。日志见 `.codex-artifacts/validation-20261207-cont-292ac8e9/contracts-speed-*.log`。
@@ -25,7 +27,7 @@
 - 当前执行约束：终止旧服务、重复队列和使用失效源码缓存的测试进程树，保留逐项结果并以新进程续测；主全量浏览器一条队列，另按失败项定向验证。全量未完成，真实 IME、完整 WebGPU/Canvas2D 对等、多 DPR 和大样本性能仍未验收。
 - Sheets 本轮续修：普通无换行行高避免无关宽度度量，行高/文本布局契约 62 项通过；行高拖拽 Escape 取消、保护尾部夹具、颜色主题默认值及滚动反馈定向浏览器 6 项通过，范围主题九区段编辑/历史/保护/IME 草稿 7 项通过。数据验证弹层移入独立宿主，避免表单切换破坏 DOM 插入锚点；STOP、列表保存重开、已有规则区域拾取三条闭环通过。
 - 嵌入工作台续修：子 context 在父命令 fallback 接入前注册本地菜单调度，关闭时只释放自身菜单；修复父菜单已挂载时子工作台报重复命令、Canvas 无法挂载。菜单/context 契约 33 项、Sheets 嵌入浏览器首轮 7 项通过，剩余的嵌入 Docs 自动高度定向复测通过。
-- 真实透视 Worker 19 个独立案例已通过，覆盖保留来源、取消及后续计算。Studio 的 100,001 格格式刷已实际通过 Worker 写入、一次历史、工具栏撤销重做及快照重开。单次诊断重做 14.2 秒，40,000 行透视图、独立工作台大范围发布和大样本内存仍在验收。格式刷宿主契约 7 项通过。报告见 `.codex-artifacts/validation-20261208/{painter-drawing-projection-recheck,resume-painter-host-contracts}.json`。
+- 真实透视 Worker 19 个独立案例已通过，覆盖保留来源、取消及后续计算。Studio 的 100,001 格格式刷已实际通过 Worker 写入、一次历史、工具栏撤销重做及快照重开。单次诊断重做 14.2 秒；独立工作台大范围发布已通过，40,000 行透视图和大样本性能/内存继续修复验收。格式刷宿主契约 7 项通过。报告见 `.codex-artifacts/validation-20261208/{painter-drawing-projection-recheck,resume-painter-host-contracts}.json`。
 
 - 覆盖目标包含全部共享、Sheets、Docs、Pro、插件/API，以及解析→模型→Canvas/UI→编辑历史→保存重开；以下批次通过不代表全范围验收。
 - 共享边界续修：DrawingML 签名去白底结果保留处理标记，通过 Worker/客户端双次归一化；公开文档读取不再跨表格/容器借用下一段属性。两项回归合计 23 项，相关图片/公式/结构/字面文本回归 48 项通过；真实签名浏览器复验由 Docs 子任务继续。排序面板补齐方向/依据/颜色下拉框与 Form 标签的关联，颜色多级排序及横向排序两条浏览器闭环通过。40,000 行图表/透视图准备仍有超时，保留未验收。

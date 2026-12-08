@@ -9,7 +9,7 @@ import { SheetValidationListReadCache } from '../../features/sheet-validation/va
 
 interface SheetValidationFeedbackState { studio?: OfficeStudio; model: ExcelWorkbookView; sheetId: string; userId: string; region: string; active: boolean; blocked: boolean }
 
-export function useSheetValidationFeedback(state: () => SheetValidationFeedbackState) {
+export function useSheetValidationFeedback(state: () => SheetValidationFeedbackState, readModel?: () => WorkbookModel | undefined) {
   const listCache = new SheetValidationListReadCache()
   if (getCurrentScope()) {
     watch(() => { const current = state(); return [current.studio, current.model.id, current.sheetId, current.userId, current.region, current.active] as const },
@@ -17,6 +17,7 @@ export function useSheetValidationFeedback(state: () => SheetValidationFeedbackS
     onScopeDispose(() => listCache.clear())
   }
   const source = computed(() => {
+    if (readModel) return readModel()
     const current = state()
     return current.studio && current.model.id ? current.studio.getWorkbookModel(current.model.id)
       : applyExcelWorkbookView(createBlankWorkbook(), current.model, current.region)

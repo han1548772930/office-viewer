@@ -6,6 +6,7 @@ import {
 import { DOCUMENT_DEFAULT_RECENT_EMOJIS, DOCUMENT_EMOJI_GROUPS } from '../model/document-emojis.generated'
 import { DOCUMENT_CHARACTER_PICKER_LABELS } from '../model/document-emoji-ui.generated'
 import { DOCUMENT_SYMBOL_GROUPS } from '../model/document-symbols.generated'
+import { createDocumentEmojiLocaleLoader } from './document-emoji-locale-loader'
 
 export { DOCUMENT_EMOJI_CATEGORIES, DOCUMENT_EMOJI_SKIN_TONES, DOCUMENT_SYMBOL_GROUPS }
 export const DOCUMENT_EMOJI_RECENT_LIMIT = 11
@@ -25,8 +26,10 @@ for (const family of emojiFamilies) for (const item of [family, ...(family.varia
   variantByEmoji.set(item.emoji, item)
 }
 const tonePattern = /[\u{1F3FB}-\u{1F3FF}]/gu
-const localeLoaders = import.meta.glob<DocumentEmojiLocaleData>('../model/emoji-locales/*.generated.ts', { import: 'default' })
-const localePromises = new Map<DocumentCharacterLocale, Promise<DocumentEmojiLocaleData>>()
+// Only URLs enter the initial module. JSON assets remain lazy and retryable even
+// when a browser retains the failed result of an ES module import.
+const localeUrls = import.meta.glob<string>('../model/emoji-locales/*.generated.json', { import: 'default', eager: true, query: '?url&no-inline' })
+const loadLocaleAsset = createDocumentEmojiLocaleLoader(localeUrls, url => fetch(url, { cache: 'no-cache' }))
 const localizedSearch = new WeakMap<DocumentEmojiLocaleData, ReadonlyMap<string, string>>()
 const englishSearch = new Map(emojiFamilies.map(family => [family.emoji,
   [family, ...(family.variants ?? [])].flatMap(item => [item.emoji, item.title]).join(' ').toLowerCase()]))
@@ -36,18 +39,9 @@ export function documentEmojiVariants(): readonly DocumentEmojiVariant[] { retur
 export function documentCharacterPickerLabels(locale: DocumentCharacterLocale) { return DOCUMENT_CHARACTER_PICKER_LABELS[locale] }
 export function documentEmojiGroup(category: (typeof DOCUMENT_EMOJI_CATEGORIES)[number]): readonly DocumentEmojiFamily[] { return DOCUMENT_EMOJI_GROUPS[category] }
 
-/** Each locale is a separate build module. A rejected import can be retried; UI owns stale-result guards. */
+/** Each locale is a separate data asset. UI owns stale-result guards. */
 export function loadDocumentEmojiLocale(locale: DocumentCharacterLocale): Promise<DocumentEmojiLocaleData> {
-  const existing = localePromises.get(locale)
-  if (existing) return existing
-  const loader = localeLoaders[`../model/emoji-locales/${locale}.generated.ts`]
-  if (!loader) return Promise.reject(new RangeError(`Unknown document emoji locale ${locale}`))
-  const pending = loader().then(data => {
-    if (data.locale !== locale) throw new TypeError('Document emoji locale module has a mismatched locale')
-    return data
-  }).catch(error => { localePromises.delete(locale); throw error })
-  localePromises.set(locale, pending)
-  return pending
+  return loadLocaleAsset(locale)
 }
 
 export function documentEmojiFamilyKey(value: string): string { return familyByEmoji.get(value)?.emoji ?? value }

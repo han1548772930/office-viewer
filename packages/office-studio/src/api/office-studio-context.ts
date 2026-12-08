@@ -155,6 +155,7 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
     hooks.release(context)
     for (const release of releases.splice(0)) release()
     commands.clear(); asynchronousCommands.clear()
+    windowModel = undefined
     releaseHistory()
     disposePinia(pinia)
   }

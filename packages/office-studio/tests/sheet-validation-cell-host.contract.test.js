@@ -9,6 +9,7 @@ import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { createSheetCellEditSession } from '../src/features/sheet-workbench/sheet-cell-edit-session.ts'
 import { COMMIT_SHEET_DATE_INPUT_COMMAND } from '../src/features/sheet-validation/validation-date-input.ts'
 import { createSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
+import { createSheetViewModelReader } from '../src/components/spreadsheet/sheet-view-model-reader.ts'
 
 let vite, OfficeStudio, FOffice, useSheetValidationCell
 beforeAll(async () => {
@@ -31,7 +32,8 @@ function host(standalone = false, configure = () => {}) {
   const state = shallowReactive({ studio, model: toExcelWorkbookView(studio?.getWorkbookModel(model.id) ?? model), sheetId: 'data', key: 'A1',
     userId: 'local-user', active: true, blocked: false, inputSession: null, region: 'en-US', currentYear: 2026, inputOwner: 'validation-owner' })
   const refreshed = [], focused = [], ended = [], openedRules = [], echoes = []
-  const options = { state: () => state, refresh: (api, id, current) => {
+  const readModel = createSheetViewModelReader(() => state.model, () => 0, () => state.region)
+  const options = { state: () => state, ...(standalone ? { readModel } : {}), refresh: (api, id, current) => {
     if (!current()) return
     refreshed.push(id); state.model = toExcelWorkbookView(api.getWorkbookModel(id))
   }, applyStandalone: (plan, model, current, expectEcho) => {

@@ -6,6 +6,7 @@ import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain
 import { cloneModel } from '../src/domain/serialization.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { COMMIT_SHEET_CHECKBOX_INPUT_COMMAND } from '../src/features/sheet-validation/validation-checkbox-input.ts'
+import { createSheetViewModelReader } from '../src/components/spreadsheet/sheet-view-model-reader.ts'
 
 // Real command/owner integration drafts. No runner, SSR server or Office sample has been executed.
 let vite, OfficeStudio, FOffice, useSheetValidationCheckbox
@@ -26,7 +27,8 @@ function host(standalone = false, configure = () => {}) {
   const state = shallowReactive({ studio, model: toExcelWorkbookView(studio?.getWorkbookModel(model.id) ?? model), sheetId: 'data', userId: 'local-user',
     active: true, blocked: false, inputSession: null, region: 'en-US', currentYear: 2026, inputOwner: 'checkbox-owner' })
   const refreshed = [], focused = [], snapshots = []
-  const options = { state: () => state, refresh: (api, id, current) => {
+  const readModel = createSheetViewModelReader(() => state.model, () => 0, () => state.region)
+  const options = { state: () => state, ...(standalone ? { readModel } : {}), refresh: (api, id, current) => {
     if (current()) { refreshed.push(id); state.model = toExcelWorkbookView(api.getWorkbookModel(id)) }
   }, applyStandalone: (plan, currentModel, current, published) => {
     if (!plan.result.accepted || !plan.result.changed || !plan.cell) return cloneModel(plan.result)
@@ -36,7 +38,7 @@ function host(standalone = false, configure = () => {}) {
     return cloneModel(plan.result)
   }, focus: () => focused.push(state.sheetId), canRestoreFocus: () => !state.blocked }
   const control = scope.run(() => useSheetValidationCheckbox(options)), book = studio && FOffice.newAPI(studio).getActiveWorkbook()
-  return { studio, scope, state, options, control, book, focused, refreshed, snapshots,
+  return { studio, scope, state, options, control, book, focused, refreshed, snapshots, readModel,
     current: () => studio?.getWorkbookModel(model.id), entry: (row = 0, column = 0) => control.entryAt(row, column),
     dispose: () => { scope.stop(); studio?.dispose() } }
 }
@@ -116,7 +118,9 @@ test('observer edits prevent the original gesture from publishing a stale view o
 test('standalone writes publish one actual snapshot and reject the old control after model replacement', async () => {
   const h = host(true)
   try {
-    const old = h.entry(); assert.equal((await old.activate()).accepted, true)
+    const baseline = h.readModel(), old = h.entry(); assert.equal((await old.activate()).accepted, true)
+    assert.equal(baseline.sheets[0].cells['0:0'].value, 0)
+    assert.equal(h.readModel().sheets[0].cells['0:0'].value, 1)
     assert.equal(h.state.model.sheets[0].cells.A1.rawValue, 1); assert.equal(h.snapshots.length, 1)
     assert.equal((await old.activate(false)).accepted, false); await nextTick(); assert.deepEqual(h.focused, ['data'])
     const next = h.entry(); h.state.model = cloneModel(h.state.model)

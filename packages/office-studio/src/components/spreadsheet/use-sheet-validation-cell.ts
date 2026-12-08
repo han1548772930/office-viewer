@@ -42,6 +42,7 @@ interface ValidationCellState {
 }
 interface ValidationCellOptions {
   state(): ValidationCellState
+  readModel?(): WorkbookModel | undefined
   refresh(studio: OfficeStudio, unitId: string, current: () => boolean): void
   applyStandalone(plan: SheetCellInputPlan, workbook: WorkbookModel, current: () => boolean,
     expectEcho: (snapshot: ExcelWorkbookView) => void): SheetCellInputCommandResult | Promise<SheetCellInputCommandResult>
@@ -69,6 +70,7 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
   const sourceTokens = new WeakMap<object, number>()
   let sourceSequence = 0
   const sourceModel = computed(() => {
+    if (options.readModel) return options.readModel()
     const state = options.state(), unitId = state.model.id
     return state.studio && unitId ? state.studio.getWorkbookModel(unitId)
       : copyWorkbookFormulaClock(toRaw(state.model), applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region))

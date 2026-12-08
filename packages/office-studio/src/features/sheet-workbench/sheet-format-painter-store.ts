@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { shallowRef } from 'vue'
+import { onScopeDispose, shallowRef } from 'vue'
 import { SheetFormatPainterSession, type SheetFormatPainterConfirmationRequest, type SheetFormatPainterMode,
   type SheetFormatPainterState } from './sheet-format-painter-session.ts'
 import type { SheetFormatPainterSource } from './sheet-format-painter.ts'
@@ -8,6 +8,7 @@ import type { SheetFormatPainterSource } from './sheet-format-painter.ts'
 export const useSheetFormatPainterStore = defineStore('sheet-format-painter-session', () => {
   const state = shallowRef<SheetFormatPainterState>({ mode: 'off', applying: false })
   const session = new SheetFormatPainterSession(next => { state.value = next })
+  onScopeDispose(() => session.cancel())
   const activate = (unitId: string, sheetId: string, capture: () => SheetFormatPainterSource | null, continuous = false, legacyToggle = false) => session.activate(unitId, sheetId, capture, continuous, legacyToggle)
   const setMode = (unitId: string, sheetId: string, capture: () => SheetFormatPainterSource | null, mode: SheetFormatPainterMode) => session.setMode(unitId, sheetId, capture, mode)
   const apply = (unitId: string, perform: (source: SheetFormatPainterSource, current: SheetFormatPainterState) => boolean, sessionId?: string) => session.apply(unitId, perform, sessionId)

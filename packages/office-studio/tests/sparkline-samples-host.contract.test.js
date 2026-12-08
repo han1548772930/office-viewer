@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createRenderer, h, nextTick, shallowReactive, shallowRef } from 'vue'
+import { createSheetViewModelReader } from '../src/components/spreadsheet/sheet-view-model-reader.ts'
 import { createSparklineSamplesHostReader } from '../src/api/sparkline-samples-context.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { CalculationMode } from '../src/api/formula-public-contract.ts'
@@ -46,6 +47,29 @@ test('a standalone in-place edit rebuilds the formula projection for its new rev
   assert.equal(next.context.formulaWorkbook.metadata.definedNames[0].formula, view.metadata.definedNames[0].formula)
   assert.throws(() => first.assertCurrent(), error => error.code === 'COMPUTE_STALE_RESULT')
   assert.equal(reader({ view, userId: 'reader', modelRevision: revision }).context.formulaWorkbook, next.context.formulaWorkbook)
+})
+
+test('a shared standalone derivation preserves missing-id sources, revisions and permission boundaries', () => {
+  const view = toExcelWorkbookView(sample()), reader = createSparklineSamplesHostReader(), revision = shallowRef(0)
+  delete view.id
+  const readStandaloneModel = createSheetViewModelReader(() => view, () => revision.value, () => 'en-US')
+  const capture = () => {
+    const version = revision.value
+    return reader({ view, userId: 'reader', modelRevision: version, readStandaloneModel, current: () => revision.value === version })
+  }
+  const first = capture()
+  assert.equal(first.context.formulaWorkbook, readStandaloneModel())
+  assert.equal(first.context.formulaWorkbook.id, first.documentId)
+  assert.equal(first.canReadSource(view.sheets[0], range), true)
+  view.sheets[0].rangeProtectionRules = [createSheetRangeProtectionRule({ id: 'private', permissionId: 'private',
+    viewState: 'noOneElseCanView', editState: 'onlyMe' }, [range], 'owner')]
+  Object.assign(view.sheets[0].cells.A1, { value: '7', rawValue: 7 }); revision.value++
+  const next = capture()
+  assert.equal(next.context.formulaWorkbook, readStandaloneModel())
+  assert.equal(next.context.formulaWorkbook.sheets[0].cells['0:0'].value, 7)
+  assert.equal(first.context.formulaWorkbook.sheets[0].cells['0:0'].value, 2)
+  assert.equal(next.canReadSource(view.sheets[0], range), false)
+  assert.throws(() => first.assertCurrent(), error => error.code === 'COMPUTE_STALE_RESULT')
 })
 
 test('explicitly loaded external sources retain native aliases and their own sheet permission scopes', () => {

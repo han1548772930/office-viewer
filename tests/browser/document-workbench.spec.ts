@@ -293,6 +293,97 @@ for (const variant of ['classic', 'grid'] as const) test(`Home line spacing in $
   expect(saved).toEqual([['auto', 1.5, 18], ['auto', 1.5, 18]])
 })
 
+for (const [variant, kind] of [['classic', 'numbered'], ['grid', 'bullet']] as const) {
+  test(`Home list level in ${variant} retains ${kind} identity, history and native DOCX content`, async ({ page }) => {
+    await evaluateWorkbench(page, ({ officeAPI }, { variant, kind }) => {
+      const base = officeAPI.getActiveDocument()!.getModel(), template = base.blocks[0]
+      const levels = [0, 1, 4].map(ilvl => ({ ilvl, start: 1, format: kind === 'bullet' ? 'bullet' : 'decimal',
+        text: kind === 'bullet' ? ['●', '○', '■'][[0, 1, 4].indexOf(ilvl)] : `%${ilvl + 1}.`,
+        indent: { left: 720 * (ilvl + 1), hanging: 360 } }))
+      const definition = { abstract: { abstractNumId: 7, levels }, instance: { numId: 9, abstractNumId: 7 }, levels }
+      const paragraph = (id: string, text: string, level?: number) => ({ ...template, id,
+        type: level === undefined ? 'paragraph' as const : kind, level: level ?? 0,
+        runs: [{ ...template.runs[0], id: `${id}-text`, text }],
+        metadata: level === undefined ? {} : { numberingListId: 'original-numbering', numberingDefinition: definition },
+      })
+      officeAPI.setRibbonType(variant)
+      officeAPI.createDocument({ ...base, id: `list-level-${variant}`, blocks: [
+        paragraph('list-first', 'First list paragraph', 0), paragraph('plain-middle', 'Plain paragraph stays unchanged'),
+        paragraph('list-last', 'Last list paragraph', 1),
+      ] })
+    }, { variant, kind })
+    const current = () => evaluateWorkbench(page, ({ officeAPI, studio }) => {
+      const doc = officeAPI.getActiveDocument()!
+      return { blocks: doc.getModel().blocks, undo: studio.editor.history.units[doc.id]?.undo.length ?? 0 }
+    })
+    const markers = () => page.evaluate(() => {
+      let component = document.querySelector<HTMLElement>('.document-workbench')?.__vueParentComponent
+      while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+      const state = component?.setupState as { canvasRef?: { getLayout(): DocumentLayout } } | undefined
+      return state?.canvasRef?.getLayout().lines.filter(line => line.marker).map(line => line.marker)
+    })
+    const before = await current(), bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+    await expect.poll(markers).toEqual(kind === 'numbered' ? ['1.', '1.'] : ['●', '○'])
+    await bridge.focus()
+    await bridge.press('Control+Home')
+    await bridge.press('Control+Shift+End')
+    const ribbon = page.locator('.document-workbench').getByTestId('workbench-ribbon')
+    const open = async () => {
+      const item = ribbon.locator(`[data-ribbon-item="doc-${kind}"]:visible`)
+      if (await item.count() === 0) {
+        const more = ribbon.getByRole('button', { name: '更多', exact: true })
+        if (await more.getAttribute('aria-expanded') !== 'true') await more.click()
+      }
+      await page.locator(`[data-ribbon-item="doc-${kind}"]:visible .ribbon-split-arrow`).click()
+      return page.locator('.doc-list-picker:visible')
+    }
+    const picker = await open(), level = picker.getByRole('combobox', { name: '更改列表级别', exact: true })
+    await expect(level).toBeEnabled()
+    await level.click()
+    const choices = picker.locator('.ant-select-dropdown:visible')
+    await expect(choices.locator('.ant-select-item-option-disabled')).toHaveCount(6)
+    await choices.getByText(kind === 'numbered' ? '5 · 1.' : '5 · ■', { exact: true }).click()
+    await expect.poll(async () => (await current()).blocks.map(block => block.level)).toEqual([4, 0, 4])
+    const after = await current()
+    expect(after.undo).toBe(before.undo + 1)
+    expect(after.blocks[1]).toEqual(before.blocks[1])
+    for (const index of [0, 2]) {
+      expect(after.blocks[index].metadata).toEqual(before.blocks[index].metadata)
+      expect(after.blocks[index].runs).toEqual(before.blocks[index].runs)
+    }
+    await expect.poll(markers).toEqual(kind === 'numbered' ? ['1.', '2.'] : ['■', '■'])
+    await expect(bridge).toBeFocused()
+    await bridge.press('Control+z')
+    await expect.poll(current).toEqual(before)
+    await bridge.press('Control+Shift+z')
+    await expect.poll(current).toEqual(after)
+
+    const reopened = await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
+      const doc = officeAPI.getActiveDocument()!, model = doc.saveModel()
+      const copy = officeAPI.createDocument({ ...model, id: 'list-level-snapshot' }, { makeCurrent: false })
+      const snapshot = copy.getModel().blocks
+      studio.disposeUnit(copy.id)
+      const bytes = await officeAPI.exportDocByUnitIdAsync(doc.id)
+      const imported = bytes && await officeAPI.importDocToUnitIdAsync(bytes)
+      const blocks = imported && officeAPI.getDocument(imported)?.getModel().blocks
+      if (!blocks) throw new Error('The list-level DOCX did not reopen')
+      return { snapshot, native: blocks.map(block => ({ text: block.runs.map(run => run.text).join(''),
+        type: block.type, level: block.level, definition: block.metadata.numberingDefinition })) }
+    })
+    expect(reopened.snapshot).toEqual(after.blocks)
+    expect(reopened.native.map(({ text, type, level }) => ({ text, type, level }))).toEqual(after.blocks.map(block => ({
+      text: block.runs.map(run => run.text).join(''), type: block.type, level: block.level,
+    })))
+    for (const index of [0, 2]) {
+      expect(reopened.native[index].definition).toMatchObject({ levels: [
+        { ilvl: 0, text: kind === 'numbered' ? '%1.' : '●' },
+        { ilvl: 1, text: kind === 'numbered' ? '%2.' : '○' },
+        { ilvl: 4, text: kind === 'numbered' ? '%5.' : '■' },
+      ] })
+    }
+  })
+}
+
 test('header nonbreaking shortcuts retain typing format, history and native DOCX content', async ({ page }) => {
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const base = officeAPI.getActiveDocument()!.getModel()

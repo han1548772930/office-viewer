@@ -10,6 +10,7 @@ import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '../..
 import { SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout'
 import { createSpreadsheetScene } from '../../src/rendering/spreadsheet/scene'
 import { createWorkspaceUnitKey } from '../../../../examples/workbench/src/workspace-unit-key'
+import { sheetDrawingWorkbook } from './sheet-drawing-model-fixture.js'
 const copy = value => JSON.parse(JSON.stringify(value))
 const initial = createBlankWorkbook(), sheet = initial.sheets[0]
 initial.id = 'painter-browser'; initial.name = '格式刷'; initial.calculationMode = 'manual'; initial.activeSheetId = sheet.id = 'painter-main'
@@ -34,7 +35,7 @@ for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells
 Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
 let base = copy(initial), pendingStandaloneView, pointerId = 0
-let emitted = 0
+let emitted = 0, disposed = false
 const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], valueChanges = [], canceled = new Set()
 const unitKey = createWorkspaceUnitKey()
 const direction = computed(() => studio.regionalSettings.locale.value === 'ar-SA' ? 'rtl' : 'ltr')
@@ -42,7 +43,8 @@ studio.events.addEvent('CommandExecuted', event => executed.push(copy(event)))
 studio.events.addEvent('SheetValueChanged', event => valueChanges.push(copy(event)))
 studio.events.addEvent('SheetFormatPainterConfirmationRequested', event => requests.push(copy(event)))
 studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.has(event.id)) event.cancel = true })
-document.addEventListener('pointerdown', event => { pointerId = event.pointerId }, true)
+const capturePointer = event => { pointerId = event.pointerId }
+document.addEventListener('pointerdown', capturePointer, true)
 const current = () => {
   if (!standalone) return studio.editor.workbook.model
   if (pendingStandaloneView) {
@@ -71,6 +73,29 @@ function findComponent(vnode, name) {
 }
 let conditionalReentry
 window.painterFixture = {
+  load: model => { replace(model); emitted = 0 },
+  seedSharedModel: () => {
+    const model = sheetDrawingWorkbook(), source = model.sheets[0]
+    source.images = []; source.cells['0:3'] = createCell(0, 3, 0)
+    source.dataValidations = [{ id: 'checkbox', type: 'checkbox', ranges: [{ startRow: 0, endRow: 0, startCol: 3, endCol: 3 }] }]
+    model.charts[0].position = { x: 600, y: 200 }; model.charts[0].size = { width: 450, height: 300 }
+    replace(model); emitted = 0
+  },
+  sharedModel: () => {
+    const setup = workbenchRef.value.$.setupState, model = setup.readStandaloneModel()
+    const chart = findComponent(workbenchRef.value.$.subTree, 'ChartOverlay')?.setupState.domainWorkbook
+    return { chartShared: chart === model, sparklineShared: setup.sparklineSourceHost?.context.formulaWorkbook === model,
+      activeSheetId: model.activeSheetId, chartValue: chart?.sheets[0]?.cells['1:1']?.value,
+      drawingCount: setup.shapeUi.objects.value.length }
+  },
+  dispose: () => {
+    if (disposed) return
+    disposed = true
+    app.unmount(); app = undefined; studio.dispose(); conditionalReentry?.dispose(); conditionalReentry = undefined
+    document.removeEventListener('pointerdown', capturePointer, true)
+    pendingStandaloneView = undefined; view.value = undefined; workbenchRef.value = undefined; base = copy(initial)
+    notices.length = executed.length = requests.length = valueChanges.length = 0; canceled.clear()
+  },
   snapshot: (id) => copy(id ? studio.getWorkbookModel(id) : current()),
   cell: (key, sheetId) => copy(current().sheets.find(sheet => sheet.id === sheetId)?.cells[key] ?? null),
   revision: () => studio.getWorkbookRevision(current().id),
@@ -216,7 +241,7 @@ window.painterFixture = {
     return hash >>> 0
   },
 }
-createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
+let app = createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
   default: () => h(ExcelWorkbench, { ref: workbenchRef,
     key: standalone ? 'standalone-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
     modelValue: standalone ? view.value : undefined, studioWorkbookModel: standalone ? undefined : studio.editor.workbook.model,
@@ -224,5 +249,6 @@ createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme:
     'onUpdate:modelValue': value => { emitted++; if (standalone) { pendingStandaloneView = value; view.value = value } },
     onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(), onNotify: value => notices.push(copy(value)),
   }),
-}) }).mount('#app')
-window.addEventListener('pagehide', () => studio.dispose(), { once: true })
+}) })
+app.mount('#app')
+window.addEventListener('pagehide', () => window.painterFixture.dispose(), { once: true })

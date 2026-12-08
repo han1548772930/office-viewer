@@ -4,6 +4,15 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   worker: { format: 'es' },
   plugins: [vue()],
+  experimental: {
+    renderBuiltUrl(filename, { type, hostType }) {
+      // Locale files travel with the library, including when its chunks are
+      // served from a nested path or a CDN instead of the application's root.
+      if (type === 'asset' && hostType === 'js' && /\.generated(?:-[\w-]+)?\.json$/.test(filename)) {
+        return { relative: true }
+      }
+    },
+  },
   build: {
     emptyOutDir: false,
     cssCodeSplit: false,

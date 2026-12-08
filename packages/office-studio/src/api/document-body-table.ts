@@ -169,7 +169,9 @@ export function documentTableToBody(table: DocumentTable, id: string, rows: Univ
   else delete result.backgroundColor
   result.tableColumns = table.columnWidths?.map(value => ({ size: size(value) })) ?? []
   result.align = style.align === 'center' ? 1 : style.align === 'right' ? 2 : 0
-  result.indent = px(style.indent ?? 0); result.layout = style.layout === 'fixed' ? 1 : 0
+  // The document model uses fixed/fill-width layout unless auto is explicit.
+  // Preserve that effective mode instead of enabling content auto-fit on save.
+  result.indent = px(style.indent ?? 0); result.layout = style.layout === 'auto' ? 0 : 1
   if (style.width !== undefined) result.size = size(style.width); else delete result.size
   if (style.cellMargin) result.cellMargin = marginToBody(style.cellMargin); else delete result.cellMargin
   const borders: UniverBodyRecord = {}

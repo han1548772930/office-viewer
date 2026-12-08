@@ -77,6 +77,7 @@ function activate(id) {
 }
 activate('first')
 window.documentWatermarkFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   presentation: () => copy(presentation), counters: () => ({ ...counters }), snapshot: () => copy(api.value.getModel()),
   author: () => copy(api.value.getWatermark()), authorOpen: () => api.value.openWatermarkEditor(),
   authorSet: value => api.value.setWatermark(value), authorPages: () => copy(authorPages),

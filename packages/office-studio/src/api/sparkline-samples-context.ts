@@ -33,7 +33,7 @@ function aliases(model: WorkbookModel): string[] {
 export function createSparklineSamplesHostReader() {
   const externalViews = new WeakMap<WorkbookModel, { revision: number; view: ExcelWorkbookView }>()
   const detachedModels = new WeakMap<ExcelWorkbookView, { revision: number; model: WorkbookModel }>()
-  return (options: { studio?: OfficeStudio; view: ExcelWorkbookView; userId: string; modelRevision?: number; current?(): boolean }): SparklineSamplesHost => {
+  return (options: { studio?: OfficeStudio; view: ExcelWorkbookView; userId: string; modelRevision?: number; readStandaloneModel?(): WorkbookModel; current?(): boolean }): SparklineSamplesHost => {
     const { studio, view, userId } = options, documentId = view.id ?? 'standalone-workbook'
     const region = studio?.regionalSettings.region.value, functions = studio?.getFormulaCustomFunctionGeneration(), customFunctions = studio?.getFormulaCustomFunctions()
     const owners = new Map<string, SourceOwner>()
@@ -47,7 +47,7 @@ export function createSparklineSamplesHostReader() {
     if (studio && !model) throw new ComputeError('COMPUTE_STALE_RESULT', '迷你图工作簿已关闭或被替换。')
     if (!model) {
       const revision = options.modelRevision ?? 0, cached = detachedModels.get(view)
-      model = cached?.revision === revision ? cached.model : undefined
+      model = options.readStandaloneModel?.() ?? (cached?.revision === revision ? cached.model : undefined)
       if (!model) {
         model = applyExcelWorkbookView(createBlankWorkbook(), view); model.id = documentId
         detachedModels.set(view, { revision, model })

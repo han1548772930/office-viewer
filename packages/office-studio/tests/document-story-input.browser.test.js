@@ -1255,16 +1255,16 @@ test('font-size keyboard and delayed Ribbon actions respect composition, disable
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
 })
 
+// Flat header typing formats and DOCX reopening are exercised by the production
+// workbench case "header nonbreaking shortcuts retain typing format, history and native DOCX content".
 test.each(['body', 'rich'])('nonbreaking shortcuts insert through the real %s editor, history and saveModel reopening', async kind => {
   await page.evaluate(value => window.documentStoryFixture.fontSizeDocument(value === 'rich'), kind)
   if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.externalBodySelection(2))
   else await (await homeItem('doc-header-footer')).getByRole('button').click()
-  const bridge = kind === 'flat' ? storyBridge() : bodyBridge()
+  const bridge = bodyBridge()
   await expect(bridge).toBeFocused()
-  if (kind === 'flat') await nativeSelection(2)
-  else if (kind === 'rich') { await bridge.press('Control+Home'); await bridge.press('ArrowRight'); await bridge.press('ArrowRight') }
+  if (kind === 'rich') { await bridge.press('Control+Home'); await bridge.press('ArrowRight'); await bridge.press('ArrowRight') }
   if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.formatBody({ fontSize: 29 }))
-  if (kind === 'flat') await page.evaluate(() => window.documentStoryFixture.formatStory({ fontSize: 29 }))
   const before = await snapshot(), depth = (await history()).undo
   const currentText = async () => {
     const value = await snapshot()
@@ -1278,8 +1278,8 @@ test.each(['body', 'rich'])('nonbreaking shortcuts insert through the real %s ed
   const after = await snapshot()
   if (kind === 'body') assert.deepEqual(after.sectionHeaderFooters, before.sectionHeaderFooters)
   else assert.deepEqual(after.blocks, before.blocks)
-  if (kind !== 'rich') {
-    const runs = kind === 'body' ? after.blocks[0].runs : after.sectionHeaderFooters.first.storyContent.header.runs
+  if (kind === 'body') {
+    const runs = after.blocks[0].runs
     assert.equal(runs.find(run => run.text.includes('\u00a0')).fontSize, 29)
     assert.equal(runs.find(run => run.text.includes('\u2011')).fontSize, 29)
   }
@@ -1373,34 +1373,6 @@ test('paragraph spacing add/remove entries update their labels and share product
   await expect.poll(async () => (await snapshot()).blocks[0].style.spaceBefore).toBe(16)
 })
 
-test('paragraph settings automatic/contextual controls use the story command, undo and saved reopening', async () => {
-  await openHeader(); await nativeSelection(1, 9)
-  const before = await snapshot(), point = await page.evaluate(() => window.documentStoryFixture.point('header', 1))
-  await page.mouse.click(point.x, point.y, { button: 'right' })
-  await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
-  const panel = page.locator('[data-document-paragraph-settings]')
-  await panel.getByRole('checkbox', { name: '自动段前间距', exact: true }).check()
-  await expect(panel.getByRole('spinbutton', { name: '段前 (px)', exact: true })).toBeDisabled()
-  await panel.getByRole('checkbox', { name: '不在相同样式的段落间添加间距', exact: true }).check()
-  await expect.poll(async () => {
-    const first = (await snapshot()).sectionHeaderFooters.first.storyContent.header.paragraphs[0].style
-    return first.contextualSpacing && first.beforeAutoSpacing
-  }).toBe(true)
-  const after = await snapshot()
-  assert.deepEqual(after.blocks, before.blocks)
-  assert.equal(after.sectionHeaderFooters.first.footer, before.sectionHeaderFooters.first.footer)
-  // The selection ends before the newline, so the following paragraph is untouched.
-  const otherParagraphs = value => value.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(1).map(paragraph => {
-    const { officeStoryBlockProjection, ...metadata } = paragraph.metadata ?? {}
-    return { ...paragraph, metadata }
-  })
-  assert.deepEqual(otherParagraphs(after), otherParagraphs(before))
-  await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
-  await expect(bodyBridge()).toBeFocused()
-  await page.keyboard.press('Control+z')
-  await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.paragraphs.every(paragraph => !paragraph.style.contextualSpacing)).toBe(true)
-  await page.keyboard.press('Control+y')
-  await expect.poll(async () => (await snapshot()).sectionHeaderFooters).toEqual(after.sectionHeaderFooters)
-  const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
-  assert.deepEqual(saved.sectionHeaderFooters, after.sectionHeaderFooters)
-})
+// Automatic/contextual header spacing, the following paragraph, restored focus,
+// undo/redo and reopening are covered by tests/browser/document-workbench.spec.ts:
+// "header paragraph settings retain the other paragraph and replay their own history".

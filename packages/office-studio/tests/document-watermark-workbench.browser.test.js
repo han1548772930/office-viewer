@@ -25,6 +25,9 @@ beforeEach(async () => {
   page.on('pageerror', error => errors.push(error.message)); await page.goto(url, { waitUntil: 'commit', timeout: 90_000 })
   await page.waitForFunction(() => !!window.documentWatermarkFixture, undefined, { timeout: 90_000 })
   await expect(page.locator('.document-surface canvas').first()).toHaveAttribute('data-render-backend', /canvas2d|webgpu/)
+  // The Canvas backend can exist while the real document pagination is pending.
+  // Start drawing/input assertions only after that layout has been published.
+  await page.waitForFunction(() => window.documentWatermarkFixture.ready(), undefined, { timeout: 90_000 })
 }, 120_000)
 
 afterEach(async () => { await page?.close(); assert.deepEqual(errors, []) })

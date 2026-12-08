@@ -2,7 +2,8 @@ import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { ExcelWorkbookView } from '../../services/excelViewAdapter.ts'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../../services/excelViewAdapter.ts'
-import { createBlankWorkbook } from '../../domain/model.ts'
+import { createBlankWorkbook, type WorkbookModel } from '../../domain/model.ts'
+import { cloneModel } from '../../domain/serialization.ts'
 import type { SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
 import type { SheetShapePlacement } from '../../domain/sheet-shapes.ts'
 import { bindSheetShapeEditor, type SheetShapeUiRequest } from '../../api/sheet-shape-editors.ts'
@@ -25,6 +26,7 @@ import { sheetSmartArtStableId } from '../../features/sheet-shapes/sheet-smart-a
 import { sheetSmartArtThemeFromShape } from '../../features/sheet-shapes/sheet-smart-art-theme.ts'
 
 interface Context {
+  readModel?(): WorkbookModel
   studio(): OfficeStudio | undefined; workbook(): ExcelWorkbookView; sheetId(): string; userId(): string; active(): boolean
   selected(): readonly SheetDrawingRef[]; select(refs: readonly SheetDrawingRef[]): void; finishEdit(): boolean
   applyView(view: ExcelWorkbookView): void; changed(): void; focus(): void
@@ -35,7 +37,7 @@ export function useSheetShapes(context: Context) {
   const smartArtOwner = shallowRef<NonNullable<typeof textOwner.value>>()
   let controller: AbortController | undefined
   const smartArtCompute=new SheetSmartArtComputeService(() => context.studio()?.createAuxiliaryWorker('smartArt', context.workbook().id) ?? new Worker(new URL('../../features/sheet-shapes/sheet-smart-art.worker.ts', import.meta.url), { type: 'module' }))
-  const model = () => context.studio()?.getWorkbookModel(context.workbook().id ?? '') ?? applyExcelWorkbookView(createBlankWorkbook(), context.workbook()),
+  const model = () => context.studio()?.getWorkbookModel(context.workbook().id ?? '') ?? context.readModel?.() ?? applyExcelWorkbookView(createBlankWorkbook(), context.workbook()),
     shape = computed(() => { const sheet = context.workbook().sheets.find(sheet => sheet.id === context.sheetId()); return sheet?.shapes?.find(shape => shape.id === targetId.value) }),
     selectedShape = computed(() => context.selected().length === 1 && context.selected()[0]?.kind === 'shape' ? context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.shapes?.find(shape => shape.id === context.selected()[0]!.id) : undefined),
     shapes = computed(() => context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.shapes ?? []),
@@ -70,7 +72,7 @@ export function useSheetShapes(context: Context) {
           const next = api.getWorkbookModel(unitId); if (next) context.applyView(toExcelWorkbookView(next))
         }
       } else {
-        const current = model(), sheet = current.sheets.find(sheet => sheet.id === sheetId)
+        const current = cloneModel(model()), sheet = current.sheets.find(sheet => sheet.id === sheetId)
         if (!sheet || !editable.value) return false
         const axes = sheetClipboardObjectAxes(current, sheet), before = structuredClone(current), isInsert = id === SHEET_SHAPE_COMMANDS.insert || id === SHEET_SHAPE_COMMANDS.menuInsert
         let ids: string[] = [], retiredIds: string[] = []
@@ -166,7 +168,7 @@ export function useSheetShapes(context: Context) {
         changed = api.executeCommandSync(SHEET_DRAWING_PROPERTIES_COMMAND, { unitId, sheetId, selection: [ref], properties, expectedRevision: api.getWorkbookRevision(unitId), expectedHistoryGeneration: api.editor.history.captureSavepoint(unitId).generation, host: { unitId, sheetId } }) === true
         if (changed && !api.isDisposed && context.workbook().id === unitId && context.sheetId() === sheetId && context.userId() === userId) context.applyView(toExcelWorkbookView(api.getWorkbookModel(unitId)!))
       } else {
-        const workbook = model(), sheet = workbook.sheets.find(sheet => sheet.id === sheetId)!, ranges = sheetDrawingRefAffectedRanges(workbook, sheetId, [ref]), before = JSON.stringify(workbook)
+        const workbook = cloneModel(model()), sheet = workbook.sheets.find(sheet => sheet.id === sheetId)!, ranges = sheetDrawingRefAffectedRanges(workbook, sheetId, [ref]), before = JSON.stringify(workbook)
         if (!canViewProtectedRanges(sheet, ranges, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有设置绘图完整范围属性的权限。')
         patchSheetDrawingProperties(workbook, sheetId, [ref], properties); changed = before !== JSON.stringify(workbook)
         if (changed) { const view = toExcelWorkbookView(workbook); if (!unitId) delete view.id; context.applyView(view) }

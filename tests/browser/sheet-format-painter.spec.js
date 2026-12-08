@@ -76,6 +76,34 @@ test('standalone in-place host updates remain editable and a model echo publishe
   assert.deepEqual(await page.evaluate(() => window.painterFixture.notifications()), [])
   const saved = JSON.parse(JSON.stringify(await snapshot()))
   assert.equal(saved.sheets[0].cells['10:13'].value, 'edited after external update')
+  await page.evaluate(() => window.painterFixture.mutateStandaloneView('host edited the returned snapshot'))
+  await select('N11')
+  await expect(page.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveValue('host edited the returned snapshot')
+  await grid().press('F2'); await expect(editor()).toHaveValue('host edited the returned snapshot')
+  await editor().fill('second edit after echo'); await editor().press('Enter')
+  await expect.poll(async () => (await cell('10:13')).value).toBe('second edit after echo')
+  assert.equal((await history()).emits, 2)
+})
+
+test('standalone shared consumers update chart data, checkbox values and drawing reads after a real cell edit', async () => {
+  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
+  await page.evaluate(() => window.painterFixture.seedSharedModel())
+  await expect.poll(() => page.evaluate(() => window.painterFixture.sharedModel())).toEqual({
+    chartShared: true, sparklineShared: true, activeSheetId: 'data', chartValue: 7, drawingCount: 2,
+  })
+  const checkbox = page.getByRole('checkbox', { name: 'D1 复选框', exact: true })
+  await expect(checkbox).not.toBeChecked(); await checkbox.check(); await expect(checkbox).toBeChecked()
+  await select('B2'); await grid().press('F2'); await editor().fill('12'); await editor().press('Enter')
+  await expect.poll(() => page.evaluate(() => window.painterFixture.sharedModel())).toEqual({
+    chartShared: true, sparklineShared: true, activeSheetId: 'data', chartValue: 12, drawingCount: 2,
+  })
+  const saved = await snapshot()
+  assert.equal(saved.sheets[0].cells['0:3'].value, 1)
+  assert.equal(saved.sheets[0].cells['1:1'].value, 12)
+  assert.equal((await history()).emits, 2)
+  await page.evaluate(value => window.painterFixture.load(value), saved)
+  await expect(checkbox).toBeChecked()
+  assert.equal((await page.evaluate(() => window.painterFixture.sharedModel())).chartValue, 12)
 })
 
 for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' : 'Studio'} UI painter publishes one complete Worker result`, async () => {

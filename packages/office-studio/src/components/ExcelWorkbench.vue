@@ -250,6 +250,8 @@ import { assertProtectionRangesAvailable, canEditProtectedRanges as rangeEditAll
 import { captureSheetProtectionUiHost, type SheetProtectionStandaloneContext } from './spreadsheet/sheet-protection-ui-host.ts'
 import { SHEET_FORMAT_PAINTER_COMMAND_IDS } from '../features/sheet-workbench/sheet-format-painter-session.ts'
 import { useSheetFormatPainter } from './spreadsheet/use-sheet-format-painter.ts'
+import { observeSheetViewSnapshot, rawSheetViewSnapshot, sheetViewSnapshotRevision } from './spreadsheet/sheet-view-snapshot.ts'
+import { createSheetViewModelReader } from './spreadsheet/sheet-view-model-reader.ts'
 import { applySheetConditionalFormatsCommand } from '../features/conditional-formatting/conditional-format-command.ts'
 import { useSheetConditionalFormattingWorkbench } from './spreadsheet/use-sheet-conditional-formatting-workbench.ts'
 import { useSheetValidationCell } from './spreadsheet/use-sheet-validation-cell.ts'
@@ -511,6 +513,11 @@ const nameError = ref('')
 const searchOpen = ref(false)
 const showFindResults = ref(false)
 const findWorkbookRevision = ref(0)
+const readStandaloneModel = createSheetViewModelReader(() => workbook.value, () => findWorkbookRevision.value, () => officeRegion.value)
+function readWorkbookModel(): WorkbookModel | undefined {
+  const studio = props.studio, unitId = workbook.value.id
+  return studio && unitId ? studio.getWorkbookModel(unitId) : readStandaloneModel()
+}
 const findResults = ref<InstanceType<typeof SheetFindResults>>()
 const replacePending = ref(false), replaceExamined = ref(0)
 let replacementController: AbortController | undefined
@@ -644,8 +651,9 @@ const standaloneFormulas = new SheetViewFormulaCoordinator(`${detachedFormulaDoc
     publishingStandaloneDerived = true
     try {
       workbook.value = view
-      const snapshot = cloneWorkbook(workbook.value)
-      autoHeightBaseline = snapshot
+      const rawSnapshot = cloneWorkbook(workbook.value)
+      const snapshot = props.studio ? rawSnapshot : observeSheetViewSnapshot(rawSnapshot)
+      autoHeightBaseline = rawSnapshot
       emit('update:modelValue', snapshot)
       if (current()) emit('update:model', snapshot)
     } finally { publishingStandaloneDerived = false }
@@ -671,7 +679,9 @@ const chartWorkbook = computed(() => workbook.value as ExcelWorkbookChartView)
 const sheetCharts = computed(() => (workbook.value.charts ?? []).filter(chart => chart.sheetId === activeSheetId.value))
 const focusedChart = computed(() => sheetCharts.value.find(chart => chart.id === focusedChartId.value) ?? null)
 const activeSheet = computed(() => availableSheets.value.find((sheet) => sheet.id === activeSheetId.value && sheet.visible !== false) ?? availableSheets.value.find(sheet => sheet.visible !== false))
-const selectionMergeGeometry = computed(() => activeSheet.value ? new SpreadsheetGeometry(activeSheet.value) : undefined)
+// Selection/comment expansion uses only merges and axes. Building the text
+// overflow index here would subscribe this second geometry to every cell.
+const selectionMergeGeometry = computed(() => activeSheet.value ? new SpreadsheetGeometry({ ...activeSheet.value, cells: {} }) : undefined)
 const cellNoteSession = shallowRef<{ studio?: OfficeStudio; target: SheetCellNoteTarget; note?: SheetCellNote; key: string; anchors: string[] }>()
 const cellNoteError = ref('')
 const cellNoteAccess = computed(() => selectedNoteAccess(selectedKey.value))
@@ -947,7 +957,7 @@ const sparklineSourceHost = computed(() => {
   const studio = props.studio, view = toRaw(workbook.value), sheetId = activeSheetId.value, user = userId.value,
     epoch = sparklineSourceEpoch.value, revision = standaloneInputGeneration, viewRevision = findWorkbookRevision.value
   if (!workbenchActive.value || studio?.isDisposed || studio && (!view.id || !studio.getWorkbookModel(view.id))) return undefined
-  return readSparklineSourceHost({ studio, view, userId: user, modelRevision: revision, current: () => props.studio === studio
+  return readSparklineSourceHost({ studio, view, userId: user, modelRevision: revision, readStandaloneModel, current: () => props.studio === studio
     && toRaw(workbook.value) === view && activeSheetId.value === sheetId && userId.value === user && workbenchActive.value
     && sparklineSourceEpoch.value === epoch && findWorkbookRevision.value === viewRevision
     && (studio !== undefined || standaloneInputGeneration === revision) })
@@ -1218,8 +1228,7 @@ const drawingWorkbook = computed(() => {
   if (current && current.activeSheetId === activeSheetId.value) return current
   // Local edits and received views both advance this revision. Normalizing the
   // detached snapshot must not subscribe drawing selection to every cell field.
-  void findWorkbookRevision.value
-  return applyExcelWorkbookView(createBlankWorkbook(), toRaw(workbook.value), officeRegion.value)
+  return readStandaloneModel()
 })
 function drawingPermissionRange(frame: DrawingAffineGeometry) {
   const bounds = drawingAffineBounds(frame)
@@ -1273,7 +1282,7 @@ function setEmbeddingContentHeight(shapeId: string, height: number | undefined):
   drawingEmbeddingHeights.value = next
 }
 watch([() => workbook.value.id, activeSheetId], () => { drawingEmbeddingHeights.value = new Map() })
-const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
+const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => workbook.value, readModel: readStandaloneModel, sheetId: () => activeSheetId.value,
   userId: () => userId.value, active: () => workbenchActive.value, selected: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs),
   finishEdit: () => !editComposing.value && !imageUiOpen.value && !printPending.value && !watermarkUi.pending.value && finishEdit(),
   applyView: applyCommandWorkbook, changed: () => { clearPainterSession(); commitHistory({ prepared: true, syncSelection: false }) },
@@ -1874,9 +1883,10 @@ const validationFeedbackHostBlocked = computed(() => !!selectedDrawingRefs.value
 const validationCellHostBlocked = computed(() => editComposing.value || validationFeedbackHostBlocked.value)
 const { read: validationFeedback, readTagOptions: validationTagOptions } = useSheetValidationFeedback(() => ({ studio: props.studio, model: workbook.value,
   sheetId: activeSheetId.value, userId: userId.value, region: officeRegion.value, active: workbenchActive.value,
-  blocked: validationFeedbackHostBlocked.value || validationCellOpen.value }))
+  blocked: validationFeedbackHostBlocked.value || validationCellOpen.value }), readWorkbookModel)
 const { entry: validationCellEntry, popup: validationCellPopup, open: validationCellOwnerOpen,
   receiveView: receiveValidationCellView } = useSheetValidationCell({
+  readModel: readWorkbookModel,
   state: () => ({ studio: props.studio, model: workbook.value, sheetId: activeSheetId.value, key: editingKey.value ?? selectedKey.value,
     userId: userId.value, active: workbenchActive.value, blocked: validationCellHostBlocked.value, inputSession: editSession.value,
     region: officeRegion.value, currentYear: new Date().getFullYear(), inputOwner: ribbonEditorOwner }),
@@ -1909,6 +1919,7 @@ const { entry: validationCellEntry, popup: validationCellPopup, open: validation
 })
 watch(validationCellOwnerOpen, value => { validationCellOpen.value = value }, { immediate: true, flush: 'sync' })
 const { entryAt: validationCheckboxAt, error: validationCheckboxError, clearError: clearValidationCheckboxError } = useSheetValidationCheckbox({
+  readModel: readWorkbookModel,
   state: () => ({ studio: props.studio, model: workbook.value, sheetId: activeSheetId.value, userId: userId.value,
     active: workbenchActive.value, blocked: validationCellHostBlocked.value || validationCellOpen.value || !!editingKey.value,
     inputSession: editSession.value, region: officeRegion.value, currentYear: new Date().getFullYear(), inputOwner: ribbonEditorOwner }),
@@ -2385,11 +2396,21 @@ watch(() => [props.studioWorkbookModel ? undefined : props.modelValue ?? props.m
 // Standalone parents may mutate their reactive DTO in place. Track those
 // mutations directly; complete equality and copies use raw JSON at publication.
 // Replacement DTOs are handled once by the identity watcher above.
-watch(() => props.studioWorkbookModel || externalWorkbookManaged.value ? undefined : props.modelValue ?? props.model,
+watch(() => {
+  const value = props.studioWorkbookModel || externalWorkbookManaged.value ? undefined : props.modelValue ?? props.model
+  return sheetViewSnapshotRevision(value) === undefined ? value : undefined
+},
   (value, previous) => {
     if (value && value === previous) receiveConditionalFormattingView(value,
       () => receiveValidationCellView(value, () => applyExternalWorkbook(value)))
   }, { deep: true })
+watch(() => {
+  const value = props.studioWorkbookModel || externalWorkbookManaged.value ? undefined : props.modelValue ?? props.model
+  return [value, sheetViewSnapshotRevision(value)] as const
+}, ([value, revision], [previous, previousRevision]) => {
+  if (value && value === previous && revision !== previousRevision) receiveConditionalFormattingView(value,
+    () => receiveValidationCellView(value, () => applyExternalWorkbook(value)))
+})
 watch(() => {
   const model = props.studioWorkbookModel, studio = props.studio, unitId = model?.id
   return [model, studio, unitId ? studio?.editor.history.units[unitId] : undefined, officeRegion.value, userId.value, workbenchActive.value] as const
@@ -2401,11 +2422,11 @@ watch(() => {
 }, { immediate: true })
 
 function cloneWorkbook(value: ExcelWorkbook): ExcelWorkbook {
-  return JSON.parse(JSON.stringify(toRaw(value))) as ExcelWorkbook
+  return JSON.parse(JSON.stringify(rawSheetViewSnapshot(value))) as ExcelWorkbook
 }
 
 function applyExternalWorkbook(value: ExcelWorkbook, fingerprint?: string) {
-  const current = toRaw(workbook.value), source = toRaw(value)
+  const current = toRaw(workbook.value), source = rawSheetViewSnapshot(value)
   // An acknowledged emitted projection needs no new publication. Serialize
   // raw DTOs here so equality and snapshot copies do not walk Vue proxies.
   if (workbookViewSource.retainsSession(current, source)
@@ -2486,14 +2507,15 @@ function commitHistory(options: { prepared?: boolean; formulasPrepared?: boolean
     return
   }
   standaloneInputGeneration++
-  findWorkbookRevision.value++
   workbook.value.activeSheetId = activeSheetId.value
   if (!options.prepared) refreshWorkbookViewAutoRowHeights(workbook.value, autoHeightBaseline, {
     measure: props.studio?.sheetTextMeasure ?? measureSpreadsheetText, region: officeRegion.value,
   })
-  const snapshot = cloneWorkbook(workbook.value)
+  findWorkbookRevision.value++
+  const rawSnapshot = cloneWorkbook(workbook.value)
+  const snapshot = props.studio ? rawSnapshot : observeSheetViewSnapshot(rawSnapshot)
   // The emitted snapshot is separate from the mutable view and doubles as the next measurement baseline.
-  autoHeightBaseline = snapshot
+  autoHeightBaseline = rawSnapshot
   options.onSnapshot?.(snapshot)
   emit('update:modelValue', snapshot)
   if (options.current && !options.current()) return
@@ -5546,7 +5568,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
           @host-wheel="scrollHost" @host-pointer="hostPointer" @content-height="setEmbeddingContentHeight" @return-focus="() => { closeDrawingEmbedding(); focusGrid() }" />
       </template>
     </SpreadsheetCanvas>
-        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :read-only="contextReadOnly" :studio="props.studio" :workbook="chartWorkbook" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :sheet-origin="sheetViewportOrigin" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !uiWatermarkPending && !printPending && !shapeUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
+        <ChartOverlay v-if="activeSheet" ref="chartOverlay" :read-only="contextReadOnly" :studio="props.studio" :workbook="chartWorkbook" :read-workbook-model="readWorkbookModel" :active-sheet-id="activeSheet.id" :zoom="zoom" :active="workbenchActive" :header-width="sheetViewportHeaders.width" :header-height="sheetViewportHeaders.height" :sheet-origin="sheetViewportOrigin" :restore-focus-allowed="!rangeThemePending && !cellShiftPending && !imageUiOpen && !uiWatermarkPending && !printPending && !shapeUiOpen && !outlineUiOpen && !pivotChartPanelOpen && !chartEditorOpen && !chartModalOpen" :open-chart-editor="openFocusedChartPanel" :open-pivot-chart-settings="openPivotChartFieldSettings"
           :selected-drawing-refs="selectedDrawingRefs" :drawing-order="drawingOrder" :drawing-visible="canViewDrawing" :drawing-selectable="ref=>!!drawingScene&&effectiveSheetDrawingProperties(drawingScene,ref).selectable!==false" :route-drawing-event="routeChartDrawingEvent"
           @drawing-command="runDrawingCommand"
           @select-chart="selectChart" @object-change="handleChartObjectChange"

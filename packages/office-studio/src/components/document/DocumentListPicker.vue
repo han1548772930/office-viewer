@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, useId } from 'vue'
 import { Button, Form, FormItem, InputNumber, Select } from 'antdv-next'
 import type { DocumentListNestingMenuState } from '../../features/document/commands/document-commands'
 import { listMarker, listPickerPresets, type ListKind, type ListPreset } from '../../features/document/model/document-lists'
@@ -11,6 +11,7 @@ const props = defineProps<{ kind: ListKind; active?: ListPreset; title: string; 
 const emit = defineEmits<{ insert: [value: ListPreset]; execute: [commandId: string, params?: Record<string, unknown>] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const themeStyle = useRibbonTheme()
+const levelInputId = useId()
 const numbering = ref<{ start: number | null }>({ start: 1 })
 const composing = ref(false)
 const levelLabel = computed(() => t('doc.list.change-level', '更改列表级别'))
@@ -50,8 +51,8 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
     </Button>
     <div class="doc-numbering-actions">
       <Form :disabled="disabled" layout="vertical">
-        <FormItem :label="levelLabel">
-          <Select :value="listNesting?.level" :placeholder="levelLabel" :aria-label="levelLabel" :options="levelOptions"
+        <FormItem :label="levelLabel" :html-for="levelInputId">
+          <Select :id="levelInputId" :value="listNesting?.level" :placeholder="levelLabel" :options="levelOptions"
             :disabled="disabled || !levelOptions.some(option => !option.disabled)" :get-popup-container="popupContainer" @update:value="chooseLevel" />
         </FormItem>
       </Form>

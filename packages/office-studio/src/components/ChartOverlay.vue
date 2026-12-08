@@ -6,7 +6,7 @@ import type { ChartThemeRegistry } from '../features/charts/chart-theme-registry
 import { useWorkbenchThemeColorTokens } from '../platform/workbench-theme-colors'
 import type { SheetDrawingCommandInput } from '../api/sheet-drawing-commands.ts'
 import { FOffice } from '../api/facade'
-import type { ChartModel, ChartPlotAreaOptions } from '../domain/model'
+import type { ChartModel, ChartPlotAreaOptions, WorkbookModel } from '../domain/model'
 import { isPrimaryChartObject } from '../features/charts/chart-object-commands.ts'
 import { chartEChartsOption } from '../features/charts/echarts-option'
 import { EChartsCanvasRenderer, type EChartsCanvasFrame } from '../features/charts/echarts-renderer'
@@ -55,6 +55,7 @@ import type { PivotChartCanvasAxisTarget } from '../features/charts/echarts-pivo
 
 const props = withDefaults(defineProps<{
   workbook: ExcelWorkbookChartView
+  readWorkbookModel?: () => WorkbookModel | undefined
   activeSheetId: string
   zoom: number
   headerWidth?: number
@@ -258,7 +259,8 @@ const chartSnapshots = computed<Map<string, string>>(previous => {
     ? previous : current
 })
 const chartSelectable = (chart: ChartModel) => chart.selectable !== false && (props.drawingSelectable?.({ kind:'chart',id:chart.id }) ?? true)
-const domainWorkbook = computed(() => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : toChartWorkbook(props.workbook))
+const domainWorkbook = computed(() => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '')
+  : props.readWorkbookModel ? props.readWorkbookModel() : toChartWorkbook(props.workbook))
 const { statistics, snapshots, pending, errors: computeErrors, diagnostics } = useChartStatistics({
   studio: () => props.studio, workbook: () => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : domainWorkbook.value, activeSheetId: () => props.activeSheetId,
   externalStatistics: () => props.computedStatistics,

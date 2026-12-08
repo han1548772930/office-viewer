@@ -22,6 +22,7 @@ interface SheetValidationCheckboxState {
 }
 interface SheetValidationCheckboxOptions {
   state(): SheetValidationCheckboxState
+  readModel?(): WorkbookModel | undefined
   refresh(studio: OfficeStudio, unitId: string, current: () => boolean): void
   applyStandalone(plan: SheetCellInputPlan, workbook: WorkbookModel, current: () => boolean,
     published: (snapshot: ExcelWorkbookView) => void): SheetCellInputCommandResult | Promise<SheetCellInputCommandResult>
@@ -34,6 +35,7 @@ export function useSheetValidationCheckbox(options: SheetValidationCheckboxOptio
   const error = ref(''), submitting = ref(false)
   let stopped = false, sequence = 0
   const sourceModel = computed(() => {
+    if (options.readModel) return options.readModel()
     const state = options.state()
     return state.studio && state.model.id ? state.studio.getWorkbookModel(state.model.id)
       : applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region)

@@ -665,7 +665,7 @@ test('an open numbering popup disables every preset and numbering action when ed
   await page.evaluate(() => window.documentHomeFixture.denyEdit())
   await expect(picker).toBeHidden()
   for (const button of await picker.locator('button').all()) await expect(button).toBeDisabled()
-  await expect(picker.locator('input')).toBeDisabled()
+  for (const input of await picker.locator('input').all()) await expect(input).toBeDisabled()
   const before = await snapshot()
   for (const card of await cards.all()) await card.evaluate(element => element.click())
   assert.deepEqual(await snapshot(), before)

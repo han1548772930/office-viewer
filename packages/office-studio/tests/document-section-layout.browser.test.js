@@ -338,12 +338,8 @@ test.each(['classic', 'grid'])('real images, a table and an independent column g
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(before)
   await page.evaluate(async () => window.documentSectionFixture.objectRedo())
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
-  const savedSource = await page.evaluate(() => window.documentSectionFixture.snapshot())
-  const reopenedSource = await page.evaluate(async () => window.documentSectionFixture.saveReopen())
+  await page.evaluate(async () => window.documentSectionFixture.saveReopen())
   await waitForFixtureLayout()
-  const reopenedGeometry = await page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())
-  if (JSON.stringify(changed) !== JSON.stringify(reopenedGeometry)) console.log('DOCS_OBJECT_REOPEN',
-    JSON.stringify({ savedSource, reopenedSource, changed, reopenedGeometry }))
   await expect.poll(() => page.evaluate(async () => window.documentSectionFixture.objectBalanceGeometry())).toEqual(changed)
 })
 

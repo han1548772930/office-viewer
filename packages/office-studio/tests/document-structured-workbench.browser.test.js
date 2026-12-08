@@ -27,9 +27,10 @@ beforeAll(async () => {
   browser = await chromium.launch({ channel: 'msedge', headless: true })
 }, 60_000)
 afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
+beforeEach(async ({ task }) => {
   errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1.25 })
-  page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL, { waitUntil: 'commit', timeout: 90_000 })
+  const query = characterPopupCases.find(entry => entry.testName === task.name)?.query ?? ''
+  page.on('pageerror', error => errors.push(error.message)); await page.goto(baseURL + query, { waitUntil: 'commit', timeout: 90_000 })
   await page.waitForFunction(() => window.documentStructuredFixture?.ready(), undefined, { timeout: 90_000 })
   await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeAttached({ timeout: 90_000 })
   await page.getByRole('textbox', { name: '文档文字输入', exact: true }).focus()
@@ -46,63 +47,65 @@ async function contextProperty(blockId, name) {
   return page.getByRole('dialog')
 }
 
-test('symbol and emoji popups execute the fixed value command in body and header Code with focus, themes, geometry and persistence', async () => {
-  const header = { kind: 'story', sectionId: 'first', story: 'header' }
-  for (const [variant, dark, query, paragraphId, host] of [['classic', false, '', 'code-p', undefined], ['grid', true, '?auxiliary', 'header-code-p', header]]) {
-    for (const [itemId, title, value] of [['doc-emoji', '表情', '👨‍👩‍👧‍👦'], ['doc-symbol', '符号', '|a|e\u0301'], ['doc-symbol', '符号', ' '], ['doc-symbol', '符号', '\u00a0']]) {
-      await page.goto(baseURL + query); await page.waitForFunction(() => window.documentStructuredFixture?.ready())
-      await page.evaluate(({ variant, dark, paragraphId, host }) => {
-        window.documentStructuredFixture.variant(variant); window.documentStructuredFixture.dark(dark)
-        window.documentStructuredFixture.select(paragraphId, 1, paragraphId, 3, host)
-      }, { variant, dark, paragraphId, host })
-      const before = await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host), { paragraphId, host })
-      const previous = await history(), input = page.locator('.document-input-bridge')
-      await input.focus()
-      await page.getByRole('tab', { name: /^插\s*入$/ }).click()
-      const button = page.locator(`[data-ribbon-item="${itemId}"]:visible button`).first()
-      const background = await button.evaluate(element => getComputedStyle(element).backgroundColor)
-      await button.hover()
-      await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(background)
-      const geometry = await button.evaluate(element => {
-        const button = element.getBoundingClientRect(), arrow = element.querySelector('.ribbon-dropdown-chevron').getBoundingClientRect()
-        return { height: button.height, inside: arrow.left >= button.left && arrow.right <= button.right,
-          center: Math.abs(arrow.top + arrow.height / 2 - button.top - button.height / 2) }
-      })
-      assert.equal(geometry.height, variant === 'classic' ? 28 : 24); assert.equal(geometry.inside, true); assert.ok(geometry.center <= 0.05)
-      await button.click()
-      const popup = page.getByRole('dialog', { name: title, exact: true })
-      await expect(popup.locator('.ant-form')).toHaveCount(3)
-      await expect(popup.locator('.document-character-picker .ant-spin')).toHaveCount(0)
-      const cell = popup.locator('button[data-character-key]').first(), characterTitle = await cell.getAttribute('aria-label')
-      await expect.poll(() => cell.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(32)
-      await page.mouse.move(0, 0); await cell.hover()
-      try { await expect(page.locator('.document-character-picker__shared-hint:visible')).toHaveText(characterTitle) }
-      catch (error) {
-        const state = await cell.evaluate(element => {
-          const rect = element.getBoundingClientRect(), hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
-          return { value: element.dataset.characterValue, label: element.getAttribute('aria-label'), disabled: element.disabled,
-            hit: hit?.outerHTML.slice(0, 500), tooltips: [...document.querySelectorAll('[role="tooltip"]')].map(item => item.textContent) }
-        })
-        throw new Error(JSON.stringify({ variant, title, value, characterTitle, state }), { cause: error })
-      }
-      await popup.getByRole('textbox', { name: '自定义字符', exact: true }).fill(value)
-      await popup.getByRole('button', { name: /^插\s*入$/ }).click()
-      await expect(popup).toBeHidden(); await expect(input).toBeFocused()
-      const originalText = before.runs.map(run => run.text).join(''), expected = originalText.slice(0, 1) + value + originalText.slice(3)
-      await expect.poll(() => page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host).runs.map(run => run.text).join(''), { paragraphId, host })).toBe(expected)
-      const events = await page.evaluate(() => window.documentStructuredFixture.commandEvents().filter(event => event.id === 'doc.command.insert-special-character' || event.id === 'doc.command.insert-text'))
-      assert.deepEqual(events, ['before', 'after'].map(phase => ({ phase, id: 'doc.command.insert-special-character', value, unitId: 'structured-browser', kind: 'document' })))
-      assert.equal((await history()).undo, previous.undo + 1)
-      const location = await page.evaluate(() => window.documentStructuredFixture.selection())
-      assert.equal(location.kind, 'body'); assert.equal(location.selection.focus.offset, 1 + value.length)
-      assert.deepEqual(location.host, host)
-      await page.evaluate(() => window.documentStructuredFixture.undo())
-      assert.deepEqual(await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host), { paragraphId, host }), before)
-      await page.evaluate(() => window.documentStructuredFixture.redo())
-      await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.saveAndReopen(paragraphId, host), { paragraphId, host })
-      assert.equal(await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host).runs.map(run => run.text).join(''), { paragraphId, host }), expected)
-    }
+const characterPopupCases = [
+  ['classic', false, '', 'code-p', undefined],
+  ['grid', true, '?auxiliary', 'header-code-p', { kind: 'story', sectionId: 'first', story: 'header' }],
+].flatMap(([variant, dark, query, paragraphId, host]) => [
+  ['doc-emoji', '表情', '👨‍👩‍👧‍👦'], ['doc-symbol', '符号', '|a|e\u0301'], ['doc-symbol', '符号', ' '], ['doc-symbol', '符号', '\u00a0'],
+].map(([itemId, title, value]) => ({ variant, dark, query, paragraphId, host, itemId, title, value,
+  testName: `the ${variant} ${title} popup inserts ${JSON.stringify(value)} in Code with focus, themes, geometry and persistence` })))
+
+for (const { testName, variant, dark, paragraphId, host, itemId, title, value } of characterPopupCases) test(testName, async () => {
+  await page.evaluate(({ variant, dark, paragraphId, host }) => {
+    window.documentStructuredFixture.variant(variant); window.documentStructuredFixture.dark(dark)
+    window.documentStructuredFixture.select(paragraphId, 1, paragraphId, 3, host)
+  }, { variant, dark, paragraphId, host })
+  const before = await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host), { paragraphId, host })
+  const previous = await history(), input = page.locator('.document-input-bridge')
+  await input.focus()
+  await page.getByRole('tab', { name: /^插\s*入$/ }).click()
+  const button = page.locator(`[data-ribbon-item="${itemId}"]:visible button`).first()
+  const background = await button.evaluate(element => getComputedStyle(element).backgroundColor)
+  await button.hover()
+  await expect.poll(() => button.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(background)
+  const geometry = await button.evaluate(element => {
+    const button = element.getBoundingClientRect(), arrow = element.querySelector('.ribbon-dropdown-chevron').getBoundingClientRect()
+    return { height: button.height, inside: arrow.left >= button.left && arrow.right <= button.right,
+      center: Math.abs(arrow.top + arrow.height / 2 - button.top - button.height / 2) }
+  })
+  assert.equal(geometry.height, variant === 'classic' ? 28 : 24); assert.equal(geometry.inside, true); assert.ok(geometry.center <= 0.05)
+  await button.click()
+  const popup = page.getByRole('dialog', { name: title, exact: true })
+  await expect(popup.locator('.ant-form')).toHaveCount(3)
+  await expect(popup.locator('.document-character-picker .ant-spin')).toHaveCount(0)
+  const cell = popup.locator('button[data-character-key]').first(), characterTitle = await cell.getAttribute('aria-label')
+  await expect.poll(() => cell.evaluate(element => Math.round(element.getBoundingClientRect().height))).toBe(32)
+  await page.mouse.move(0, 0); await cell.hover()
+  try { await expect(page.locator('.document-character-picker__shared-hint:visible')).toHaveText(characterTitle) }
+  catch (error) {
+    const state = await cell.evaluate(element => {
+      const rect = element.getBoundingClientRect(), hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return { value: element.dataset.characterValue, label: element.getAttribute('aria-label'), disabled: element.disabled,
+        hit: hit?.outerHTML.slice(0, 500), tooltips: [...document.querySelectorAll('[role="tooltip"]')].map(item => item.textContent) }
+    })
+    throw new Error(JSON.stringify({ variant, title, value, characterTitle, state }), { cause: error })
   }
+  await popup.getByRole('textbox', { name: '自定义字符', exact: true }).fill(value)
+  await popup.getByRole('button', { name: /^插\s*入$/ }).click()
+  await expect(popup).toBeHidden(); await expect(input).toBeFocused()
+  const originalText = before.runs.map(run => run.text).join(''), expected = originalText.slice(0, 1) + value + originalText.slice(3)
+  await expect.poll(() => page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host).runs.map(run => run.text).join(''), { paragraphId, host })).toBe(expected)
+  const events = await page.evaluate(() => window.documentStructuredFixture.commandEvents().filter(event => event.id === 'doc.command.insert-special-character' || event.id === 'doc.command.insert-text'))
+  assert.deepEqual(events, ['before', 'after'].map(phase => ({ phase, id: 'doc.command.insert-special-character', value, unitId: 'structured-browser', kind: 'document' })))
+  assert.equal((await history()).undo, previous.undo + 1)
+  const location = await page.evaluate(() => window.documentStructuredFixture.selection())
+  assert.equal(location.kind, 'body'); assert.equal(location.selection.focus.offset, 1 + value.length)
+  assert.deepEqual(location.host, host)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual(await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host), { paragraphId, host }), before)
+  await page.evaluate(() => window.documentStructuredFixture.redo())
+  await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.saveAndReopen(paragraphId, host), { paragraphId, host })
+  assert.equal(await page.evaluate(({ paragraphId, host }) => window.documentStructuredFixture.block(paragraphId, host).runs.map(run => run.text).join(''), { paragraphId, host }), expected)
 })
 
 async function openCharacterPicker(mode) {
@@ -234,24 +237,13 @@ test('shared character hints follow the current cell and scrolling or changing t
   const tail = await page.evaluate(() => window.documentStructuredFixture.emojiTail())
   await expect(picker.locator('button[data-character-key][data-character-value="' + tail + '"]')).toBeFocused()
   const viewTab = page.locator('[data-tab-id="view"]:visible')
-  try { await viewTab.click({ timeout: 5_000 }) }
-  catch (error) {
-    const hit = await viewTab.evaluate(tab => {
-      const rect = tab.getBoundingClientRect(), point = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
-      const ancestors = []
-      for (let element = point; element && ancestors.length < 8; element = element.parentElement) ancestors.push({
-        tag: element.tagName, classes: element.className, pointerEvents: getComputedStyle(element).pointerEvents,
-      })
-      return ancestors
-    })
-    throw new Error(JSON.stringify(hit), { cause: error })
-  }
+  await viewTab.click({ timeout: 5_000 })
   await expect(hints).toHaveCount(0); await expect(variants).toHaveCount(0)
 })
 
-test('a failed lazy locale import keeps English search usable and exposes a retry without applying a stale language', async () => {
+test('a failed lazy locale request keeps English search usable and exposes a retry without applying a stale language', async () => {
   const picker = await openCharacterPicker('emoji'), search = characterSearch(picker)
-  const localePath = '**/emoji-locales/fr-FR.generated.ts*'
+  const localePath = '**/emoji-locales/fr-FR.generated.json*'
   await page.route(localePath, route => route.abort('failed'))
   await page.evaluate(() => window.documentStructuredFixture.setLocale('fr-FR'))
   await expect(picker.locator('.ant-alert')).toBeVisible()

@@ -1,5 +1,5 @@
 import { defineStore, type Pinia } from 'pinia'
-import { computed, markRaw, reactive, ref, toRef } from 'vue'
+import { computed, markRaw, onScopeDispose, reactive, ref, toRef } from 'vue'
 import type { HistoryEntry, HistorySavepoint, HistorySnapshotPublication, LinkedHistoryChange, UnitHistory } from '../platform/history/history-types.ts'
 import { planLinkedHistoryRetirement } from '../platform/history/linked-history-retirement.ts'
 
@@ -81,6 +81,19 @@ export const useHistoryStore = defineStore('content-history', () => {
   const adaptedEntries = new WeakMap<object, { before: unknown; after: unknown; adapter: HistoryContentAdapter }>()
   type LinkedMember = { id: string; target: UnitHistory; generation: number; entry: HistoryEntry; change: LinkedHistoryChange }
   const linkedEntries = new WeakMap<object, readonly LinkedMember[]>()
+  onScopeDispose(() => {
+    // Dispose only this authority's stacks. Scoped workbench histories above
+    // share them and must leave them intact when a single view closes.
+    observers.clear(); contentAdapters.clear(); writeGuards.clear()
+    for (const [id, target] of Object.entries(units)) {
+      for (const entry of [...target.undo, ...target.redo]) {
+        adaptedEntries.delete(entry); linkedEntries.delete(entry)
+      }
+      target.undo.length = target.redo.length = 0
+      delete units[id]
+    }
+    activeUnit.value = ''
+  })
   let revisionCounter = 0
   let generationCounter = 0
   const current = computed(() => units[activeUnit.value])

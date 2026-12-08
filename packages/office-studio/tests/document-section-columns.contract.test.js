@@ -58,6 +58,25 @@ test('actual text wraps anew in its narrower and wider section columns without m
   assert.deepEqual(document, before)
 })
 
+test.each([['default', undefined], ['fixed', 'fixed'], ['auto', 'auto']])('public snapshot reopens document defaults and %s table layout without changing balanced object geometry', (_label, layoutMode) => {
+  const input = documentFromInput(JSON.parse(readFileSync(new URL('../../../tests/fixtures/docs/continuous-object-columns.office.json', import.meta.url), 'utf8')))
+  input.blocks.find(block => block.id === 'flow-image').metadata.image.height = 100
+  if (layoutMode) input.blocks.find(block => block.id === 'object-table').metadata.table.style = { layout: layoutMode }
+  const reopened = documentFromInput(documentToPublicSnapshot(input))
+  assert.equal(reopened.defaultStyle?.text.fontFamily, input.defaultStyle.text.fontFamily)
+  assert.equal(reopened.defaultStyle?.text.fontSize, input.defaultStyle.text.fontSize)
+  assert.equal(reopened.defaultStyle?.paragraph.lineHeight, input.defaultStyle.paragraph.lineHeight)
+  assert.equal(reopened.defaultStyle?.paragraph.spacingRule, input.defaultStyle.paragraph.spacingRule)
+  const geometry = (source, glyphWidth) => {
+    const layout = layoutDocument(source, { measure: text => Array.from(text).length * glyphWidth })
+    return { sections: layout.pages.map(page => page.sections.map(section => ({ y: section.y, height: section.usedHeight }))),
+      lines: layout.lines.map(line => ({ target: line.target, start: line.start, end: line.end, x: line.x, y: line.y, height: line.height })),
+      cells: layout.cells.map(cell => ({ id: cell.cellId, x: cell.x, y: cell.y, width: cell.width, height: cell.height })),
+      images: layout.images.map(image => ({ alt: image.alt, x: image.x, y: image.y, width: image.width, height: image.height })) }
+  }
+  for (const glyphWidth of [6, 7.2, 10, 12]) assert.deepEqual(geometry(reopened, glyphWidth), geometry(input, glyphWidth), `glyph width ${glyphWidth}`)
+})
+
 test.skipIf(!nativePrograms.every(({ js, wasm }) => existsSync(js) && existsSync(wasm)))('native DOCX and public import retain continuous section and editable nested columns in Canvas', async () => {
   const [parser, writer] = await Promise.all(nativePrograms.map(async ({ js, wasm }) => {
     const program = await import(/* @vite-ignore */ js.href)
