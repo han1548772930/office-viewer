@@ -326,7 +326,7 @@ fn a_nested_note_inherits_its_real_parent_reference_sections_without_unbounded_e
     );
     close(
         plan.note_width(&input, NoteKind::Endnote, "inner").unwrap(),
-        500.0,
+        120.0,
     );
     assert_eq!(
         plan.note_sections

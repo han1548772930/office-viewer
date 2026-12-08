@@ -5,6 +5,7 @@ import { createParagraph, createTable, runText, tableForBlock } from '../src/fea
 import { layoutDocument, caretRect, hitTestDocument } from '../src/features/document/layout/document-layout.ts'
 import { measureDocumentTable, insertDocumentTablePageGap } from '../src/features/document/layout/document-table-measurement.ts'
 import { hitTestDocumentTable, documentTableSelectionAtHit, documentTableFragmentRows } from '../src/features/document/layout/document-table-interaction.ts'
+import { documentTableAnchorOffsets } from '../src/features/document/layout/document-floating-table.ts'
 
 // DOC-06 layout drafts. No execution, device evidence or performance claim accompanies this file.
 const measurer = { measure: text => Array.from(text).length * 8 }
@@ -58,6 +59,31 @@ test('floating tables use physical anchors and wrap subsequent text outside thei
   const cell = hitTestDocumentTable(layout, first.x + 5, first.y + 5)
   assert.equal(cell.fragment.tableId, 'table')
   assert.deepEqual(document, original)
+})
+
+test('floating table anchor offsets preserve the opening position and text anchors follow earlier edits', () => {
+  const block = tableBlock('table', 1, 1), table = tableForBlock(block)
+  const before = paragraph('before', 'Prefix')
+  const document = documentWith([before, block], { height: 400 })
+  table.style.positioning = { horizontal: { anchor: 'page', align: 'right' }, vertical: { anchor: 'page', offset: 180 },
+    distances: { top: 0, right: 0, bottom: 0, left: 0 }, allowOverlap: true }
+  const pageAnchored = layoutDocument(document, measurer)
+  const offsets = documentTableAnchorOffsets(pageAnchored, block.id)
+  assert.deepEqual(offsets.page, { x: 200, y: 180 })
+  assert.deepEqual(offsets.margin, { x: 180, y: 160 })
+  assert.deepEqual(offsets.text, { x: 180, y: 140 })
+
+  table.style.positioning.vertical = { anchor: 'text', offset: offsets.text.y }
+  const textAnchored = layoutDocument(document, measurer)
+  assert.equal(textAnchored.tableFragments[0].y, pageAnchored.tableFragments[0].y)
+  before.runs[0].text = 'Prefix before the table '.repeat(5)
+  const edited = layoutDocument(document, measurer)
+  const newLines = edited.lines.filter(line => line.target.blockId === before.id).length
+  assert.ok(newLines > 1)
+  assert.equal(edited.tableFragments[0].page, 0)
+  assert.equal(edited.tableFragments[0].y, textAnchored.tableFragments[0].y + (newLines - 1) * 20)
+  table.style.positioning.vertical = { anchor: 'page', offset: offsets.page.y }
+  assert.equal(layoutDocument(document, measurer).tableFragments[0].y, pageAnchored.tableFragments[0].y)
 })
 
 test('nonoverlapping tables advance past the first table while continuing rows keep their anchors', () => {

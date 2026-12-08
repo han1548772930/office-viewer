@@ -80,7 +80,7 @@ fn margins(value: &Value) -> Result<(), String> {
     object(value, &["top","right","bottom","left"])?; for key in ["top","right","bottom","left"] { number(&value[key], 0.0, 5000.0, false)?; } Ok(())
 }
 pub fn normalize_layout(value: &Value) -> Result<Value, String> {
-    const KEYS: &[&str] = &["area","subUnitIds","paperSize","direction","scale","customScale","freeze","margin","pageSizeCustom","maxRowsEachPage","maxColumnsEachPage","marginCustom","pageOrder"];
+    const KEYS: &[&str] = &["area","subUnitIds","paperSize","direction","scale","customScale","fitToPages","freeze","margin","pageSizeCustom","maxRowsEachPage","maxColumnsEachPage","marginCustom","pageOrder"];
     object(value, KEYS)?; let result = merge(&default_layout(), Some(value));
     member(&result["area"], &["CurrentSheet","Workbook","CurrentSelection","AllSelection"])?;
     let targets = result["subUnitIds"].as_array().filter(|list| list.len() <= 2048).ok_or_else(|| invalid("invalid sheet targets"))?;
@@ -89,8 +89,17 @@ pub fn normalize_layout(value: &Value) -> Result<Value, String> {
         text(id, 1024)?; if id.as_str().unwrap().trim().is_empty() { return Err(invalid("empty target ID")); }
     }
     member(&result["paperSize"], &["A3","A4","A5","B4","B5","Letter","Tabloid","Legal","Statement","Executive","Folio"])?;
-    member(&result["direction"], &["Portrait","Landscape"])?; member(&result["scale"], &["Origin","FitWidth","FitHeight","FitPage","Custom"])?;
+    member(&result["direction"], &["Portrait","Landscape"])?; member(&result["scale"], &["Origin","FitWidth","FitHeight","FitPage","FitPages","Custom"])?;
     number(&result["customScale"], 0.01, 4.0, false)?; list(&result["freeze"], &["Row","Column"])?;
+    if let Some(fit) = result.get("fitToPages") {
+        object(fit, &["width", "height"])?;
+        for key in ["width", "height"] {
+            number(&fit[key], 0.0, f64::from(u32::MAX), true)?;
+        }
+        if fit["width"].as_f64() == Some(0.0) && fit["height"].as_f64() == Some(0.0) {
+            return Err(invalid("at least one fit page axis must be constrained"));
+        }
+    }
     member(&result["margin"], &["Normal","Narrow","Wide","None","Custom"])?; margins(&result["marginCustom"])?;
     member(&result["pageOrder"], &["downThenOver","overThenDown"])?;
     for (key, max) in [("maxRowsEachPage",1_048_576.0),("maxColumnsEachPage",16_384.0)] { if !result[key].is_null() { number(&result[key], 1.0, max, true)?; } }

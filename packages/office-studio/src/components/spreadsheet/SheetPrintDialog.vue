@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Alert, Button, Form, FormItem, InputNumber, Modal, Pagination, Progress, Spin, theme } from 'antdv-next'
+import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Modal, Pagination, Progress, Spin, theme } from 'antdv-next'
 import type { SheetPrintSettings as Settings } from '../../domain/sheet-print.ts'
 import type { PreparedSheetPrint } from '../../features/sheet-print/sheet-print-preparation.ts'
 import SheetPrintSettings from './SheetPrintSettings.vue'
 import SheetPrintPagePreview from './SheetPrintPagePreview.vue'
 const props = defineProps<{ open: boolean; settings: Settings; prepared?: PreparedSheetPrint; pageIndex: number; busy: boolean; printing: boolean; error: string;
-  progress?: { stage: string; completed: number; total: number }; sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string; canSave: boolean }>()
-const emit = defineEmits<{ change: [settings: Settings]; cancel: []; confirm: []; save: []; closed: []; 'update:pageIndex': [value: number]; retry: [] }>()
+  progress?: { stage: string; completed: number; total: number }; sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string; canSave: boolean; ignorePrintArea?: boolean }>()
+const emit = defineEmits<{ change: [settings: Settings]; cancel: []; confirm: []; save: []; closed: []; 'update:pageIndex': [value: number]; 'update:ignorePrintArea': [value: boolean]; retry: [] }>()
 const { token } = theme.useToken()
 const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props.pageIndex]), pages = computed(() => props.prepared?.plan.pages.length ?? 0),
+  selectionOnly = computed(() => props.settings.layout.area === 'CurrentSelection' || props.settings.layout.area === 'AllSelection'),
   percent = computed(() => props.progress?.total ? Math.round(props.progress.completed * 100 / props.progress.total) : 0),
   stage = computed(() => props.progress?.stage === 'layout' ? '计算分页' : props.progress?.stage === 'media' ? '准备字体与媒体' : '绘制打印页面')
 </script>
@@ -23,7 +24,13 @@ const zoom = ref(.65), current = computed(() => props.prepared?.plan.pages[props
         <Progress v-if="busy || printing" :percent="percent" :status="'active'" :format="() => stage" />
         <div class="print-preview-scroll" :aria-busy="busy || printing"><Spin v-if="busy" tip="正在准备真实打印页面" /><SheetPrintPagePreview v-else-if="prepared && current" :prepared="prepared" :page="current" :zoom="zoom" /></div>
       </div>
-      <aside class="print-options-column"><SheetPrintSettings :value="settings" :sheets="sheets" :active-sheet-id="activeSheetId" :disabled="printing" @change="emit('change', $event)" /></aside>
+      <aside class="print-options-column">
+        <SheetPrintSettings :value="settings" :sheets="sheets" :active-sheet-id="activeSheetId" :disabled="printing" @change="emit('change', $event)">
+          <template #print-area-options><FormItem>
+            <Checkbox :checked="!selectionOnly && ignorePrintArea" :disabled="printing || selectionOnly" @change="emit('update:ignorePrintArea', $event.target.checked)">忽略打印区域</Checkbox>
+          </FormItem></template>
+        </SheetPrintSettings>
+      </aside>
     </div>
     <template #footer><Button @click="emit('cancel')">取消</Button><Button :disabled="!canSave || busy || printing" @click="emit('save')">保存页面设置</Button><Button type="primary" :loading="printing" :disabled="busy || !pages || !!error" @click="emit('confirm')">打印 / 保存为 PDF</Button></template>
   </Modal>

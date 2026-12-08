@@ -3,7 +3,8 @@ import type { SheetWatermarkModel } from './sheet-watermark.ts'
 
 export const SHEET_PRINT_AREAS = { CurrentSheet: 'CurrentSheet', workbook: 'Workbook', CurrentSelection: 'CurrentSelection', AllSelection: 'AllSelection' } as const
 export const SHEET_PRINT_DIRECTIONS = { Portrait: 'Portrait', Landscape: 'Landscape' } as const
-export const SHEET_PRINT_SCALES = { Origin: 'Origin', FitWidth: 'FitWidth', FitHeight: 'FitHeight', FitPage: 'FitPage', Custom: 'Custom' } as const
+export const SHEET_PRINT_SCALES = { Origin: 'Origin', FitWidth: 'FitWidth', FitHeight: 'FitHeight', FitPage: 'FitPage', FitPages: 'FitPages', Custom: 'Custom' } as const
+export const SHEET_PRINT_FIT_MAX_PAGES = 0xffffffff
 export const SHEET_PRINT_ALIGNS = { Start: 'Start', End: 'End', Middle: 'Middle' } as const
 export const SHEET_PRINT_MARGINS = { Normal: 'Normal', Narrow: 'Narrow', Wide: 'Wide', None: 'None', Custom: 'Custom' } as const
 export const SHEET_PRINT_FREEZE = { Row: 'Row', Column: 'Column' } as const
@@ -23,9 +24,12 @@ export type SheetPrintPaperSize = 'A3' | 'A4' | 'A5' | 'B4' | 'B5' | 'Letter' | 
 export interface SheetPrintMargin { top: number; right: number; bottom: number; left: number }
 export interface SheetPrintHeaderFooter { topLeft: string; topCenter: string; topRight: string; bottomLeft: string; bottomCenter: string; bottomRight: string }
 export interface SheetPrintTarget { id: string; range: CellRange }
+/** Zero leaves that axis unrestricted. */
+export interface SheetPrintFitPages { width: number; height: number }
 export interface SheetPrintLayoutConfig {
   area: SheetPrintArea; subUnitIds: Array<string | SheetPrintTarget>; paperSize: SheetPrintPaperSize; direction: SheetPrintDirection
   scale: SheetPrintScale; customScale: number; freeze: SheetPrintFreeze[]; margin: SheetPrintMarginPreset; pageSizeCustom?: { w: number; h: number }
+  fitToPages?: SheetPrintFitPages
   /** null is unlimited in persisted JSON. Public Infinity input normalizes to null. */
   maxRowsEachPage: number | null; maxColumnsEachPage: number | null; marginCustom: SheetPrintMargin
   /** Local Office-compatible page order. */

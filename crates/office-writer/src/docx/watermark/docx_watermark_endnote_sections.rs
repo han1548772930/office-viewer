@@ -1,7 +1,6 @@
-//! Fixed Univer endnotes use one full-width column even when their body section
-//! has several columns. Native Word inherits the closing section's columns, so
-//! a continuous derived section owns the notes. The existing complete body
-//! inverse retains every author section and rejects current native edits.
+//! Native endnotes inherit the destination section's columns. Existing
+//! full-width page proofs can still require a derived continuous note section.
+//! The complete body inverse retains author sections and rejects native edits.
 use std::collections::BTreeSet;
 
 use office_io_common::conditional_format_xml::Element;
@@ -28,6 +27,7 @@ struct Target {
 pub(super) struct Plan {
     targets: Vec<Target>,
     author_count: usize,
+    align_native_section_starts: bool,
     processed: bool,
 }
 
@@ -41,24 +41,27 @@ impl Plan {
             return Err(watermark::invalid("endnote section plan duplicate/budget"));
         }
         self.author_count = geometry.sections.len();
-        for index in geometry.endnote_destination_sections(model) {
+        self.align_native_section_starts = self.author_count > 1
+            && geometry
+                .endnote_destination_sections(model)
+                .into_iter()
+                .any(|index| geometry.sections[index].count > 1);
+        for &index in geometry.legacy_full_width_endnotes() {
             let section = &geometry.sections[index];
-            if section.count > 1 {
-                self.targets.push(Target {
-                    index,
-                    column_count: section.count,
-                    width: section.page.width,
-                    height: section.page.height,
-                    left: section.page.left,
-                    right: section.page.right,
-                });
-            }
+            self.targets.push(Target {
+                index,
+                column_count: section.count,
+                width: section.page.width,
+                height: section.page.height,
+                left: section.page.left,
+                right: section.page.right,
+            });
         }
         Ok(())
     }
 
     pub fn has_pending(&self) -> bool {
-        !self.targets.is_empty() && !self.processed
+        (self.align_native_section_starts || !self.targets.is_empty()) && !self.processed
     }
 
     pub fn needs_native_settings(&self) -> bool {

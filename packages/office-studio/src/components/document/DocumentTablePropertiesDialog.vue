@@ -18,7 +18,7 @@ import { documentTableCommandState } from '../../features/document/commands/tabl
 import type { DocumentTableCommand, DocumentTableStylePatch } from '../../features/document/commands/table-command-types'
 import type { DocumentPermissionContext } from '../../features/document/permissions/document-permissions'
 import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
-import { documentFloatingTablePagePosition } from '../../features/document/layout/document-floating-table'
+import { documentFloatingTablePagePosition, documentTableAnchorOffsets } from '../../features/document/layout/document-floating-table'
 
 export type DocumentTablePropertiesKind = 'table' | 'row' | 'column' | 'cell' | 'header' | 'type' | 'move' | 'background' | 'border'
 const props = defineProps<{
@@ -51,6 +51,7 @@ const form = reactive<TablePropertiesForm>({ width: 300, height: undefined, alig
   moveKind: 'physical', deltaX: 0, deltaY: 0, targetOffset: 0, targetIndex: 1, position: 'before' })
 const requestForm = shallowRef<TablePropertiesForm>()
 const wrapping = computed(() => form.positioning ? 'around' : 'inline')
+const anchorOffsets = computed(() => wrapping.value === 'around' ? documentTableAnchorOffsets(props.layout, props.tableId) : undefined)
 const wrappingOptions = [{ value: 'inline', label: '嵌入正文' }, { value: 'around', label: '文字环绕' }]
 function setWrapping(mode: unknown) {
   if (mode === 'around') form.positioning ??= defaultDocumentTablePositioning(source.value?.style)
@@ -206,12 +207,12 @@ function addOption() { form.options.push({ id: documentId('table-option'), label
       <template v-if="kind === 'table'">
         <div class="table-property-grid">
           <FormItem name="width" label="表格宽度（px）"><InputNumber v-model:value="form.width" :min="1" /></FormItem>
-          <FormItem label="文字环绕"><Select :value="wrapping" :options="wrappingOptions" @update:value="setWrapping" /></FormItem>
+          <FormItem name="positioning" label="文字环绕"><Select :value="wrapping" :options="wrappingOptions" @update:value="setWrapping" /></FormItem>
           <FormItem v-if="!modern && !form.positioning" name="align" label="整表对齐"><Select v-model:value="form.align" :options="[{ value: 'left', label: '靠左' }, { value: 'center', label: '居中' }, { value: 'right', label: '靠右' }]" /></FormItem>
           <FormItem v-if="!form.positioning" name="indent" label="左缩进（px）"><InputNumber v-model:value="form.indent" /></FormItem>
           <FormItem name="layout" label="列宽布局"><Select v-model:value="form.layout" :options="[{ value: 'fixed', label: '固定列宽' }, { value: 'auto', label: '按内容布局' }]" /></FormItem>
         </div>
-        <DocumentTablePositionFields v-if="form.positioning" v-model:value="form.positioning" />
+        <DocumentTablePositionFields v-if="form.positioning" v-model:value="form.positioning" :anchor-offsets="anchorOffsets" />
         <FormItem name="changeBackground" label="更改表格背景"><Switch v-model:checked="form.changeBackground" /></FormItem>
         <div v-if="form.changeBackground" class="table-property-grid">
           <FormItem name="background" label="背景色"><ColorPicker v-model:value="form.background" value-format="hex" :disabled-alpha="true" :disabled="composing || form.clearBackground" /></FormItem>

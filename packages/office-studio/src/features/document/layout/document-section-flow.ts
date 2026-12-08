@@ -708,7 +708,12 @@ export class DocumentSectionFlow {
 
   beginAuxiliarySegment(segment: DocumentAuxiliaryFlowSegment): void {
     this.auxiliarySegment = segment
-    if (segment.useSectionColumns) return
+    if (segment.useSectionColumns) {
+      // The section-end note starts after occupied content in this column.
+      // Floating tables update usedHeight without advancing the body cursor.
+      this.cursor = Math.max(this.cursor, this.column.y + this.column.usedHeight)
+      return
+    }
     const top = this.section.y + this.section.usedHeight
     this.config = { ...this.config, columnCount: 1, columnGap: 0, columns: [{ width: this.page.content.width, paddingEnd: 0 }], columnSeparator: 'none' }
     this.activateSection(this.createSection(this.page, top))

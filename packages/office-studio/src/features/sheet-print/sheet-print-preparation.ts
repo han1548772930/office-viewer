@@ -49,7 +49,7 @@ import { sheetPrintConditionalAreas } from './sheet-print-scene.ts'
 
 export interface SheetPrintPreparationOptions extends SheetPrintTaskOptions, DocumentTextWorkerFactories {
   formulaWorkerFactory?: () => import('../../compute/client.ts').ComputeWorkerPort
-  activeSheetId?: string; selections?: readonly SheetPrintSelection[]; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
+  activeSheetId?: string; selections?: readonly SheetPrintSelection[]; ignorePrintArea?: boolean; userId?: string; user?: SheetWatermarkUser; locale?: string; modelRevision?: number
   chartStatisticsService?: ChartStatisticsService; slicerMemberQueryService?: SlicerMemberQueryService
   sparklineSamplesService?: SparklineSamplesService; sparklineContext?: SparklineWorkbookContext
   assertSparklineCurrent?(): void
@@ -134,7 +134,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     for (const target of plan.targets) assertRead(target.sheetId, target.range)
     for (const [sheetId, sheet] of plan.sheets) {
       const native = sheetPrintNativeHeader(workbook, sheetId, settings)
-      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native)
+      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native, sheet.usesPrintArea)
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
       if (native) {
         const prepared = nativePrintHeaderResources(native.header, native.native)

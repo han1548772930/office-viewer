@@ -266,6 +266,7 @@ pub(super) struct Plan {
     note_sections: HashMap<(NoteKind, String), HashSet<usize>>,
     story_widths: HashMap<(String, String), f64>,
     endnote_destinations: Vec<usize>,
+    legacy_full_width_endnotes: BTreeSet<usize>,
 }
 impl Plan {
     pub fn new(model: &Value) -> Result<Self, ExportError> {
@@ -450,6 +451,7 @@ impl Plan {
             note_sections: HashMap::new(),
             story_widths: HashMap::new(),
             endnote_destinations: destinations,
+            legacy_full_width_endnotes: BTreeSet::new(),
         };
         let mut section = 0;
         for block in blocks {
@@ -527,6 +529,7 @@ impl Plan {
                 }
             }
         }
+        result.legacy_full_width_endnotes = result.legacy_endnote_frames(model);
         Ok(result)
     }
     fn collect_notes(
@@ -615,6 +618,65 @@ impl Plan {
         }
         destinations
     }
+
+    /// Existing prepared full-width page boundaries must use the same frame
+    /// when replayed. Current section-column proofs use the native columns.
+    fn legacy_endnote_frames(&self, model: &Value) -> BTreeSet<usize> {
+        let anchor_plan = get(model, "officeDocumentWatermarkPageAnchors");
+        let frames = [
+            get(model, "officeDocumentNoteBreakProjections"),
+            get(anchor_plan, "noteBreakProjections"),
+        ];
+        let mut candidates = HashMap::<usize, bool>::new();
+        for frame in frames.into_iter().filter_map(Value::as_array).flatten() {
+            if get(frame, "noteKind").as_str() != Some("endnote") {
+                continue;
+            }
+            let (Some(note), Some(width), Some(page_width), Some(page_height)) = (
+                get(frame, "noteId").as_str(),
+                get(frame, "columnWidth").as_f64(),
+                get(frame, "pageWidth").as_f64(),
+                get(frame, "pageHeight").as_f64(),
+            ) else {
+                continue;
+            };
+            let Some(references) = self
+                .note_sections
+                .get(&(NoteKind::Endnote, note.to_owned()))
+            else {
+                continue;
+            };
+            let matches = |a: f64, b: f64| (a - b).abs() <= 1.0 / 15.0;
+            for index in references {
+                let index = self.endnote_destination(model, *index);
+                let section = &self.sections[index];
+                if section.count <= 1
+                    || !matches(page_width, f64::from(section.page.width) / 15.0)
+                    || !matches(page_height, f64::from(section.page.height) / 15.0)
+                {
+                    continue;
+                }
+                let full_width = matches(width, section.content_width())
+                    && !section
+                        .columns
+                        .iter()
+                        .any(|column| matches(width, column.width));
+                candidates
+                    .entry(index)
+                    .and_modify(|candidate| *candidate &= full_width)
+                    .or_insert(full_width);
+            }
+        }
+        candidates
+            .into_iter()
+            .filter_map(|(index, legacy)| legacy.then_some(index))
+            .collect()
+    }
+
+    pub fn legacy_full_width_endnotes(&self) -> &BTreeSet<usize> {
+        &self.legacy_full_width_endnotes
+    }
+
     pub fn note_width(&self, model: &Value, kind: NoteKind, id: &str) -> Result<f64, ExportError> {
         let indices = self
             .note_sections
@@ -649,8 +711,13 @@ impl Plan {
                 };
                 widths.push((width - gap * (count - 1) as f64) / count as f64);
             } else {
-                let owner = &self.sections[self.endnote_destination(model, index)];
-                widths.push(owner.content_width());
+                let owner_index = self.endnote_destination(model, index);
+                let owner = &self.sections[owner_index];
+                widths.push(if self.legacy_full_width_endnotes.contains(&owner_index) {
+                    owner.content_width()
+                } else {
+                    owner.body_width()
+                });
             }
         }
         Ok(widths.into_iter().fold(f64::INFINITY, f64::min))

@@ -49,6 +49,24 @@ test('native unresolved print semantics refuse fallback until explicitly replace
   await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_UNRESOLVED/)
   settings.sheets = { s: { printAreas: [{ startRow: 0, endRow: 2, startCol: 0, endCol: 2 }] } }; const output = await prepareSheetPrint(workbook, settings); output.dispose()
 })
+test('explicit selection and one-job overrides bypass only the unapplied native area diagnostic', async () => {
+  const { workbook, sheet, settings } = sample()
+  const source = { version: 1, baseline: {}, unresolved: ['SHEET_PRINT_NATIVE_DYNAMIC_AREA'], native: { definedNames: { '_xlnm.Print_Area': 'Data!#REF!' } } }
+  sheet.metadata = { printOfficeSource: source }
+  const range = { startRow: 0, endRow: 0, startCol: 0, endCol: 0 }
+  const selections = [{ sheetId: 's', ranges: [range] }], check = vi.fn()
+  settings.layout.area = 'CurrentSelection'
+  const selection = await prepareSheetPrint(workbook, settings, { selections, assertPrintTargets: check })
+  assert.deepEqual(check.mock.calls, [[[ { sheetId: 's', range } ]], [[ { sheetId: 's', range } ]]])
+  selection.dispose()
+  settings.layout.area = 'Workbook'; settings.layout.subUnitIds = [{ id: 's', range }, 's']
+  await assert.rejects(prepareSheetPrint(workbook, settings), /SHEET_PRINT_NATIVE_DYNAMIC_AREA/)
+  const ignored = await prepareSheetPrint(workbook, settings, { ignorePrintArea: true })
+  ignored.dispose()
+  assert.equal(source.native.definedNames['_xlnm.Print_Area'], 'Data!#REF!')
+  source.unresolved.push('SHEET_PRINT_NATIVE_COMMENTS_ERRORS')
+  await assert.rejects(prepareSheetPrint(workbook, settings, { ignorePrintArea: true }), /SHEET_PRINT_NATIVE_COMMENTS_ERRORS/)
+})
 test('a merged cell image prepares its owner even when the requested range starts inside the merge', async () => {
   const { workbook, sheet, settings } = sample(), resource = { id: 'merged', source: 'data:image/png;base64,UE5H', mimeType: 'image/png', width: 10, height: 10 }
   sheet.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]; sheet.cells['0:0'].image = { resource }

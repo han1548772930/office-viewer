@@ -1,8 +1,9 @@
 import type { WorkbookModel } from '../domain/model.ts'
-import type { SheetPrintSettings } from '../domain/sheet-print.ts'
+import { SHEET_PRINT_FIT_MAX_PAGES, type SheetPrintLayoutConfig, type SheetPrintSettings } from '../domain/sheet-print.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
 import { readNativePrintHeader, type NativePrintHeader } from './workbookPrintHeader.ts'
+import { DOMParser as XmlParser } from '@xmldom/xmldom'
 
 export interface WorkbookNativePrintSource {
   version: 1
@@ -82,6 +83,45 @@ function sourceBaseline(raw: unknown): Record<string, unknown> {
   const { layout, render, ...sheet } = raw
   const checked = normalizeSheetPrintSettings({ version: 1, layout, render, sheets: { source: sheet } })
   return { ...checked.sheets?.source, layout: checked.layout, render: checked.render }
+}
+const printNamespaces = ['http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'http://purl.oclc.org/ooxml/spreadsheetml/main']
+function retainedPrintNode(source: unknown, name: string) {
+  if (typeof source !== 'string' || source.length > 64 * 1024 || /<!DOCTYPE|<!ENTITY/i.test(source)) return undefined
+  try {
+    const root = new XmlParser({ onError: (_level, message) => { throw new Error(message) } }).parseFromString(source, 'application/xml').documentElement
+    if (root?.localName === name && root.namespaceURI && printNamespaces.includes(root.namespaceURI)) return root
+  } catch { /* Invalid native data retains its print diagnostic. */ }
+  return undefined
+}
+
+/** Older public snapshots have native counts in retained XML and a preset in the author model. */
+export function restoreLegacySheetPrintFit(settings: SheetPrintSettings, sheets: WorkbookModel['sheets']): SheetPrintSettings {
+  let migrated = false
+  for (const sheet of sheets) {
+    const source = sheet.metadata?.printOfficeSource
+    if (!object(source) || !Array.isArray(source.unresolved) || !source.unresolved.includes('SHEET_PRINT_NATIVE_MULTI_PAGE_FIT')
+      || !object(source.native) || !object(source.native.nodes)) continue
+    const baseline = source.diagnosticBaseline ?? source.baseline
+    if (!object(baseline) || !object(baseline.layout)) continue
+    const local = settings.sheets?.[sheet.id], current = { ...settings.layout, ...local?.layout }
+    if (current.fitToPages || current.scale !== baseline.layout.scale || current.customScale !== baseline.layout.customScale) continue
+    const nodes = source.native.nodes, setup = retainedPrintNode(nodes.pageSetup, 'pageSetup'), properties = retainedPrintNode(nodes.pageSetUpPr, 'pageSetUpPr')
+    if (!setup || !['1', 'true'].includes(properties?.getAttribute('fitToPage') ?? '')) continue
+    const counts = ['fitToWidth', 'fitToHeight'].map(key => setup.getAttribute(key) ?? '1')
+    if (counts.some(value => !/^\d+$/.test(value) || Number(value) > SHEET_PRINT_FIT_MAX_PAGES)) continue
+    const [width, height] = counts.map(Number) as [number, number]
+    let recovered: Partial<SheetPrintLayoutConfig>
+    if (width || height) recovered = { scale: 'FitPages', fitToPages: { width, height } }
+    else {
+      const scale = Number(setup.getAttribute('scale') ?? '100')
+      if (!Number.isInteger(scale) || scale < 1 || scale > 400) continue
+      recovered = { scale: scale === 100 ? 'Origin' : 'Custom', customScale: scale / 100 }
+    }
+    settings.sheets ??= Object.create(null) as NonNullable<SheetPrintSettings['sheets']>
+    settings.sheets[sheet.id] = { ...local, layout: { ...local?.layout, ...recovered } }
+    migrated = true
+  }
+  return migrated ? normalizeSheetPrintSettings(settings) : settings
 }
 /** Parser identities belong to the package. Rebind them after normalization
  * creates this opening's document and sheet IDs, before helper-sheet removal. */

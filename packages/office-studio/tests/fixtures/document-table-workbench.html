@@ -14,9 +14,13 @@ import { blocksFromHtml, createParagraph, createRun, createTable, documentHtml, 
 import { documentTableGrid } from '/packages/office-studio/src/features/document/model/document-table-grid'
 import { documentSegmentIdForHost } from '/packages/office-studio/src/api/document-segments'
 import { projectDocumentStoryBlocks } from '/packages/office-studio/src/features/document/model/document-story-blocks'
+import { insertDocumentNote } from '/packages/office-studio/src/features/document/notes/document-note-editing'
+import { setDocumentNoteSettings } from '/packages/office-studio/src/features/document/notes/document-note-settings'
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { exportOfficeModel, resetOfficeWriter } from '/packages/office-studio/src/services/exportService'
+import { parseOfficeFile, resetParser } from '/packages/office-studio/src/services/wasmAdapter'
 const copy = value => cloneDocsFixtureModel(value)
 const initial = createBlankDocument(); initial.id = 'table-browser'; initial.name = '表格行为草稿'
 initial.page = { width: 620, height: 460, marginTop: 40, marginBottom: 40, marginLeft: 40, marginRight: 40 }
@@ -44,6 +48,28 @@ function observe() {
 }
 observe()
 const tableApi = () => new FDocumentTable(api.value, 'table', currentSegmentId)
+function nativeSummary(value) {
+  const source = tableForBlock(value.blocks.find(block => block.type === 'table'))
+  const literalRuns = block => block.runs.filter(run => !run.metadata?.note && !run.metadata?.noteReference)
+  return copy({ body: value.blocks.filter(block => block.type !== 'table').map(block => runText(literalRuns(block))).filter(Boolean),
+    positioning: source.style?.positioning, width: source.style?.width, columns: source.columnWidths,
+    headerRows: source.headerRowCount, rows: source.rows.map(row => row.cells.map(cell => cell.blocks.map(block => runText(block.runs)).join('\n'))) })
+}
+function nativeTablePositioning(value) {
+  const table = tableForBlock(value.blocks.find(block => block.type === 'table'))
+  const native = table.style?.nativeProperties
+  if (!native) return undefined
+  const declarations = Object.entries(native.namespaces).map(([prefix, uri]) =>
+    `xmlns${prefix ? ':' + prefix : ''}="${uri.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')}"`).join(' ')
+  const root = new DOMParser().parseFromString(`<source ${declarations}>${native.propertiesXml}</source>`, 'application/xml').documentElement.firstElementChild
+  if (root?.localName !== 'tblPr') throw new Error('Expected the original WordprocessingML table properties')
+  const child = name => Array.from(root.children).find(element => element.namespaceURI === root.namespaceURI && element.localName === name)
+  const position = child('tblpPr')
+  if (!position) return undefined
+  const names = ['horzAnchor', 'vertAnchor', 'tblpX', 'tblpY', 'topFromText', 'rightFromText', 'bottomFromText', 'leftFromText']
+  return { ...Object.fromEntries(names.map(name => [name, position.getAttributeNS(root.namespaceURI, name)])),
+    overlap: child('tblOverlap')?.getAttributeNS(root.namespaceURI, 'val') }
+}
 function geometry(row, column, page) {
   const layout = workbench.value.$refs.canvasRef.getLayout(), scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
   const owner = documentTableGrid(tableApi().getSource()).cellAt(row, column)
@@ -60,6 +86,75 @@ window.documentTableFixture = {
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   snapshot: () => copy(model.value), commands: () => commands.filter(id => !id.startsWith('doc.operation.')), notices: () => [...notices], point: geometry,
   history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
+  tableStyle: patch => tableApi().setTableStyle(patch),
+  tableLayout: () => {
+    const layout = workbench.value.$refs.canvasRef.getLayout()
+    return copy({ pages: layout.pages, fragments: layout.tableFragments.filter(fragment => fragment.tableId === 'table') })
+  },
+  floatingNotesSetup() {
+    const next = createBlankDocument(); next.id = 'floating-notes-browser'; next.name = 'Floating Table and Notes'
+    next.page = { width: 620, height: 360, marginTop: 30, marginBottom: 30, marginLeft: 40, marginRight: 40 }
+    next.sectionSetup = { columnCount: 2, columnGap: 20 }
+    const paragraph = (id, text) => {
+      const block = createParagraph(text)
+      return { ...block, id, style: { ...block.style, spaceBefore: 0, spaceAfter: 0, lineHeight: 20, spacingRule: 'exact',
+        widowControl: false, keepLines: false, keepNext: false } }
+    }
+    const source = createTable(3, 1)
+    source.columnWidths = [220]
+    source.style = { layout: 'fixed', width: 220, cellMargin: { left: 0, right: 0, top: 0, bottom: 0 } }
+    source.rows.forEach((row, index) => { row.cells[0].blocks = [paragraph(`table-row-${index}`, `Row ${index + 1}`)] })
+    next.blocks = [paragraph('left', 'Footnote reference'), { ...paragraph('column-break', ''), type: 'columnBreak', runs: [] },
+      paragraph('right', 'Endnote reference'), { ...paragraph('table', ''), type: 'table', runs: [], metadata: { table: source } },
+      { ...paragraph('next-section', ''), type: 'sectionBreak', runs: [], sectionBreak: { type: 'continuous', setup: { columnCount: 1 } } }, paragraph('tail', 'Later section')]
+    const story = blocks => projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
+    for (const [kind, blockId, text] of [['footnote', 'left', 'Preserved footnote'], ['endnote', 'right', 'Preserved endnote']]) {
+      const point = { blockId, offset: next.blocks.find(block => block.id === blockId).runs[0].text.length }
+      insertDocumentNote(next, { anchor: point, focus: point }, kind, {
+        noteId: `${kind}-id`, content: story([paragraph(`${kind}-text`, text)]) })
+    }
+    setDocumentNoteSettings(next, 'footnote', { columnCount: 0, position: 'pageBottom' })
+    setDocumentNoteSettings(next, 'endnote', { position: 'sectEnd',
+      separator: story([{ ...paragraph('endnote-rule', ''), type: 'divider', runs: [] }]) })
+    unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: next, currentUserId: 'editor' }); studio.activateDocument(next.id)
+    api.value = new FDocument(studio, next.id); model.value = api.value.getModel(); currentSegmentId = ''; observe()
+  },
+  floatingNotesLayout() {
+    const layout = workbench.value.$refs.canvasRef.getLayout()
+    const region = item => item && { page: item.page, x: item.x, y: item.y, bottom: item.y + item.height,
+      column: item.column ?? item.lines?.[0]?.column, sectionId: item.sectionId ?? item.lines?.[0]?.sectionId }
+    const note = kind => layout.auxiliaryContent.find(item => item.host.kind === 'note' && item.host.noteKind === kind)
+    const separator = layout.noteDecorations.find(item => item.noteKind === 'endnote' && item.kind === 'separator')
+    const table = layout.tableFragments.find(item => item.depth === 0 && !item.repeatedHeader)
+    const later = layout.lines.find(line => line.glyphs.map(glyph => glyph.text).join('') === 'Later section')
+    const noteText = content => content?.lines.flatMap(line => line.glyphs.filter(glyph => !glyph.note).map(glyph => glyph.text)).join('')
+    const references = layout.lines.filter(line => !line.repeatedHeader).flatMap(line => line.glyphs
+      .filter(glyph => glyph.note?.role === 'reference').map(glyph => ({ kind: glyph.note.noteKind, page: line.page, column: line.column })))
+    return { table: region(table), footnote: region(note('footnote')), endnote: region(note('endnote')),
+      divider: region(separator?.dividers[0]), separator: region(separator), later: region(later),
+      footnoteText: noteText(note('footnote')), endnoteText: noteText(note('endnote')),
+      references,
+      continuous: model.value.blocks.some(block => block.type === 'sectionBreak' && block.sectionBreak?.type === 'continuous'),
+      diagnostics: layout.diagnostics?.map(item => item.code) ?? [] }
+  },
+  async floatingNativeExport({ preparePageAnchor = false } = {}) {
+    if (preparePageAnchor && !tableApi().setTableStyle({ width: 260,
+      positioning: { horizontal: { anchor: 'page', offset: 80 }, vertical: { anchor: 'page', offset: 90 },
+        distances: { top: 8, right: 10, bottom: 12, left: 14 }, allowOverlap: false } })) throw new Error('Floating table command was rejected')
+    const current = api.value, original = copy(current.getModel()), revision = current.getModelRevision()
+    const output = await exportOfficeModel('document', current.getModel(), { modelRevision: revision,
+      isCurrent: () => current === api.value && current.getModelRevision() === revision })
+    return { bytes: Array.from(output.bytes), source: nativeSummary(original), warnings: output.warnings,
+      unchanged: JSON.stringify(original) === JSON.stringify(current.getModel()) }
+  },
+  async nativeReopen(bytes) {
+    const parsed = await parseOfficeFile(new File([new Uint8Array(bytes)], 'floating-table.docx'), { unitId: 'floating-table-native' })
+    if (parsed.kind !== 'document') throw new Error('Expected a native document from the production parser')
+    const next = parsed.model
+    unsubscribe?.(); studio.dispose(); studio = new OfficeStudio({ document: next, currentUserId: 'editor' }); studio.activateDocument(next.id)
+    api.value = new FDocument(studio, next.id); model.value = api.value.getModel(); currentSegmentId = ''; observe()
+    return { summary: nativeSummary(model.value), nativePositioning: nativeTablePositioning(model.value), warnings: parsed.diagnostics }
+  },
   select: range => tableApi().selectRange(range),
   hostSource: () => copy(tableApi().getSource()),
   hostTables: () => api.value.getTables(currentSegmentId).map(table => ({ id: table.getId(), source: copy(table.getSource()) })),
@@ -108,5 +203,5 @@ window.documentTableFixture = {
   const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, { default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, { ref: workbench, key: 'workbench', modelValue: model.value, documentApi: api.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
   'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: message => notices.push(message) }) : h('div', { key: 'away', class: 'fixture-away' }, '工作台暂时隐藏') }) }) })
 app.use(createDocsFixtureI18n()).mount('#app')
-window.addEventListener('pagehide', () => { unsubscribe?.(); app.unmount(); studio.dispose() }, { once: true })
+window.addEventListener('pagehide', () => { unsubscribe?.(); app.unmount(); studio.dispose(); resetOfficeWriter(); resetParser() }, { once: true })
 </script></body></html>

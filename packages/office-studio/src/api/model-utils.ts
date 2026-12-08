@@ -36,6 +36,7 @@ import { assertWorkbookSheetCustomMetadata, normalizeSheetCustomMetadataField, t
 import { normalizeSheetTableMeta } from '../features/sheet-tables/sheet-table-meta.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
+import { restoreLegacySheetPrintFit } from '../parser/workbookPrintSettings.ts'
 import { sheetShapesFromInput, workbookShapesFromInput } from '../features/sheet-drawings/sheet-drawing-shape-input.ts'
 import { importWorkbookSheetShapeResources } from '../features/sheet-shapes/sheet-shape-public-input.ts'
 import { normalizeSheetTableTotalsRowSource, hydrateSheetTableTotalsStyleDependencies } from '../features/sheet-tables/sheet-table-totals-source.ts'
@@ -127,7 +128,6 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
   if (workbookViews !== undefined) next.metadata = { ...next.metadata, nativeWorkbookViews: workbookViews }
   if (workbookProtection !== undefined) next.nativeProtection = workbookProtection
   if (watermark !== undefined) next.watermark = watermark
-  if (printSettings !== undefined) next.printSettings = printSettings
   next.tables?.forEach((table, index) => { const meta = tableMeta?.[index]; if (meta !== undefined) table.meta = meta })
   next.tables?.forEach((table, index) => { const source = totalsSources?.[index]; if (source !== undefined) table.totalsRowSource = source })
   next.id ??= randomId('workbook')
@@ -164,6 +164,7 @@ export function ensureWorkbookId(model: WorkbookModel): WorkbookModel {
     if (sheet.worksheetProtection) setWorksheetProtectionRule(sheet, sheet.worksheetProtection)
   })
   next.activeSheetId = next.sheets.some((sheet) => sheet.id === next.activeSheetId) ? next.activeSheetId : next.sheets[0]!.id
+  if (printSettings !== undefined) next.printSettings = restoreLegacySheetPrintFit(printSettings, next.sheets)
   assertWorkbookCellThreadBudget(next.sheets)
   if (model.externalLinks !== undefined) next.externalLinks = normalizeWorkbookExternalLinks(model.externalLinks)
   next.calculationMode ??= 'automatic'

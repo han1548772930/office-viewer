@@ -97,13 +97,39 @@ window.documentWatermarkFixture = {
     } finally { surface.dispose(); host.remove(); owner.dispose(); prepared.dispose() }
   },
   async printOutput(settings) {
-    let capture
-    const observer = new MutationObserver(records => { for (const record of records) for (const element of record.addedNodes) if (element instanceof HTMLIFrameElement && element.title.endsWith(' — 打印')) {
-      const output = element.contentWindow
-      output.print = () => { capture = { title: element.contentDocument.title, pages: [...element.contentDocument.querySelectorAll('.office-print-page')].map(section => ({ physical: Number(section.dataset.physicalPage), logical: Number(section.dataset.logicalPage), width: section.style.width, height: section.style.height, loaded: section.querySelector('img').complete && section.querySelector('img').naturalWidth > 0 })) }; output.dispatchEvent(new Event('afterprint')) }
-    } })
-    observer.observe(document.body, { childList: true })
-    try { const invoked = await printDocumentModel(api.value.getModel(), { settings, user: user.value, permission: { documentId: api.value.id, userId: 'watermark-editor' } }); return { invoked, capture, remainingFrames: document.querySelectorAll('iframe').length } } finally { observer.disconnect() }
+    const model = copy(api.value.getModel()), text = model.blocks[0].runs[0]
+    text.style = { ...text.style, color: '#cf1818' }
+    let capture, printCanvas
+    const scan = document.createElement('canvas'), context = scan.getContext('2d')
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const element of record.addedNodes) {
+        if (element instanceof HTMLCanvasElement && element.dataset.renderSurface === 'true'
+          && element.parentElement?.style.left === '-100000px') printCanvas = element
+        if (!(element instanceof HTMLIFrameElement) || !element.title.endsWith(' — 打印')) continue
+        const output = element.contentWindow
+        output.print = () => {
+          const pages = Array.from(element.contentDocument.querySelectorAll('.office-print-page'), section => {
+            const image = section.querySelector('img'), loaded = image.complete && image.naturalWidth > 0
+            let ink = 0, red = 0
+            if (loaded) {
+              scan.width = image.naturalWidth; scan.height = image.naturalHeight
+              context.drawImage(image, 0, 0)
+              const pixels = context.getImageData(0, 0, scan.width, scan.height).data
+              for (let index = 0; index < pixels.length; index += 4) {
+                const r = pixels[index], g = pixels[index + 1], b = pixels[index + 2], a = pixels[index + 3]
+                if (a > 230 && Math.min(r, g, b) < 200) ink++
+                if (a > 230 && r > g + 50 && r > b + 50) red++
+              }
+            }
+            return { physical: Number(section.dataset.physicalPage), loaded, ink, red }
+          })
+          capture = { backend: printCanvas?.dataset.renderBackend, pages }
+          output.dispatchEvent(new Event('afterprint'))
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    try { const invoked = await printDocumentModel(model, { settings, user: user.value, permission: { documentId: api.value.id, userId: 'watermark-editor' } }); return { invoked, capture, remainingFrames: document.querySelectorAll('iframe').length } } finally { observer.disconnect() }
   },
   async authorOffice() {
     const current = api.value, revision = current.getModelRevision(), original = copy(current.getModel())

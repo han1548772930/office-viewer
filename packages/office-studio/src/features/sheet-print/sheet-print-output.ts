@@ -5,7 +5,7 @@ import type { PreparedSheetPrint } from './sheet-print-preparation.ts'
 import { assertSheetPrintTask, yieldSheetPrint, waitSheetPrint, type SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
 
-export interface SheetPrintOutputOptions extends SheetPrintTaskOptions { dpr?: number; beforePrint?(): void }
+export interface SheetPrintOutputOptions extends SheetPrintTaskOptions { dpr?: number; beforePrint?(): void; onPrintClosed?(): void }
 function canvasBlob(canvas: HTMLCanvasElement, options: SheetPrintTaskOptions): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob(blob => {
     try { assertSheetPrintTask(options); if (!blob) throw new SheetPrintError('SHEET_PRINT_ENCODING', '无法编码打印页面。'); resolve(blob) } catch (error) { reject(error) }
@@ -27,6 +27,7 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
     options.signal?.removeEventListener('abort', dispose); frame.contentWindow?.removeEventListener('afterprint', dispose)
     for (const url of urls) URL.revokeObjectURL(url)
     surface?.dispose(); surface = undefined; surfaceHost.remove(); watermarkCanvas.width = watermarkCanvas.height = 1; frame.remove()
+    if (printing) options.onPrintClosed?.()
   }
   options.signal?.addEventListener('abort', dispose, { once: true })
   try {
@@ -61,7 +62,10 @@ export async function outputSheetPrint(prepared: PreparedSheetPrint, options: Sh
       const product = createSheetPrintPageScene(prepared, page, { ...options, watermarkPixelRatio: dpr, watermarkCanvas, watermarkVersion: index + 1, conditionalFormatFormulas })
       let blob: Blob
       try {
-        surface.resize(page.size.w, page.size.h, dpr); surface.render(product.scene); await yieldSheetPrint(options)
+        surface.resize(page.size.w, page.size.h, dpr); surface.render(product.scene)
+        // Capture this frame before yielding: the WebGPU presentation texture
+        // can expire at the next rendering opportunity. Page encoding is async,
+        // and the per-page yield below still services cancellation and input.
         blob = await waitSheetPrint(canvasBlob(surface.canvas, options), options)
       } finally { product.dispose(); watermarkCanvas.width = watermarkCanvas.height = 1; surface?.resize(1, 1, 1) }
       encodedBytes += blob.size

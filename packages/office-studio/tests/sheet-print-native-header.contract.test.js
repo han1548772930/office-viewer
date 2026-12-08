@@ -45,6 +45,15 @@ test('native first and even pages follow physical sheet index regardless of prin
   assert.deepEqual(nativePrintHeaderCommands(context(settings), prepared, 0, () => ({})).filter(command => command.kind === 'text').map(command => command.text), ['First'])
   assert.deepEqual(nativePrintHeaderCommands(context(settings), prepared, 1, () => ({})).filter(command => command.kind === 'text').map(command => command.text), ['Even'])
 })
+
+test('native page fields use the worksheet start number independently of preceding sheets', () => {
+  const { settings, native, header } = nativeHeaderSample(), ctx = context(settings)
+  ctx.page.number = 12; ctx.page.sheetNumber = 4
+  const commands = nativePrintHeaderCommands(ctx, nativePrintHeaderResources(header, native), 2, () => ({}))
+  assert.ok(commands.some(command => command.kind === 'text' && command.text === '4'))
+  assert.ok(!commands.some(command => command.kind === 'text' && command.text === '12'))
+  assert.ok(commands.some(command => command.kind === 'text' && command.text === '9'), 'total pages still describes the complete print job')
+})
 test('author header edits supersede native media and reverting restores it without touching the native source', () => {
   const { workbook, settings, native } = nativeHeaderSample(), original = JSON.stringify(native)
   assert.ok(sheetPrintNativeHeader(workbook, 's', settings))
@@ -61,6 +70,21 @@ test('native header readiness never clears dynamic print-area diagnostics and st
   native.nodes.headerFooter += ' '
   assert.equal(sheetPrintNativeHeader(workbook, 's', settings), undefined)
   assert.equal(unresolvedSheetPrintSource(workbook, 's', settings).length, 3)
+})
+
+test('supported plain native headers retain their margin and scale even without unresolved diagnostics', () => {
+  const { workbook, sheet, header, settings } = nativeHeaderSample()
+  sheet.metadata.printOfficeSource.unresolved = []
+  header.differentFirst = false; header.differentOddEven = false
+  header.sections.oddHeader = [[], [header.sections.oddHeader[1][0]], []]
+  const selected = sheetPrintNativeHeader(workbook, 's', settings)
+  assert.ok(selected, 'a supported native header must not need a warning to retain native layout')
+  const commands = nativePrintHeaderCommands(context(settings), nativePrintHeaderResources(selected.header, selected.native), 0, () => ({}))
+  const text = commands.find(command => command.kind === 'text' && command.text === 'Center')
+  assert.equal(text.font, '8px "Arial"')
+  assert.equal(text.clip.y, 24)
+  settings.render.headerFooterSetting.topCenter = 'Changed'
+  assert.equal(sheetPrintNativeHeader(workbook, 's', settings), undefined, 'an explicit author edit still replaces the native projection')
 })
 test('native missing decoded media refuses a partial page and malformed crops refuse projection', () => {
   const { header, native, settings } = nativeHeaderSample()

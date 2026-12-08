@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
-import { createParagraph } from '../src/features/document/model/document-model.ts'
+import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
 import { projectDocumentStoryBlocks } from '../src/features/document/model/document-story-blocks.ts'
 import { insertDocumentNote } from '../src/features/document/notes/document-note-editing.ts'
 import { setDocumentNoteSettings } from '../src/features/document/notes/document-note-settings.ts'
@@ -152,5 +152,45 @@ for (const position of ['pageBottom', 'beneathText']) test(`story-mode footnotes
     assert.ok(fragment.lines.every(line => line.clip.x === columns[index].x && line.clip.width === columns[index].width))
     assert.ok(columns[index].y + columns[index].usedHeight <= separators[index].y + 1e-6)
   }
+  assert.deepEqual(source, before)
+})
+
+test('a section-end note separator starts below the floating table in its body column', () => {
+  const source = model(), table = createTable(3, 1)
+  table.columnWidths = [120]
+  table.style = { layout: 'fixed', width: 120, cellMargin: { left: 0, right: 0, top: 0, bottom: 0 },
+    positioning: { horizontal: { anchor: 'text', align: 'left' }, vertical: { anchor: 'margin', offset: 28 },
+      distances: { top: 0, right: 0, bottom: 0, left: 0 }, allowOverlap: false } }
+  for (const [index, row] of table.rows.entries()) row.cells[0].blocks = [paragraph(`table-row-${index}`, `Row ${index + 1}`)]
+  source.blocks.push({ ...paragraph('floating-table', ''), type: 'table', runs: [], metadata: { table } },
+    { ...paragraph('continuous', ''), type: 'sectionBreak', runs: [], sectionBreak: { type: 'continuous', setup: { columnCount: 1 } } },
+    paragraph('later-section', 'Later section'))
+  const footnoteReference = { blockId: 'left', offset: 1 }, endnoteReference = { blockId: 'right', offset: 1 }
+  insertDocumentNote(source, { anchor: footnoteReference, focus: footnoteReference }, 'footnote', {
+    noteId: 'left-footnote', content: story([paragraph('footnote-text', 'Footnote text')]) })
+  insertDocumentNote(source, { anchor: endnoteReference, focus: endnoteReference }, 'endnote', {
+    noteId: 'right-endnote', content: story([paragraph('endnote-text', 'Endnote text')]) })
+  setDocumentNoteSettings(source, 'footnote', { position: 'pageBottom', columnCount: 0 })
+  setDocumentNoteSettings(source, 'endnote', { position: 'sectEnd',
+    separator: story([{ ...paragraph('endnote-rule', ''), type: 'divider', runs: [] }]) })
+  const before = structuredClone(source), result = layoutDocument(source, { measure: text => [...text].length * 6 })
+  const floating = result.tableFragments.find(item => item.tableId === 'floating-table')
+  const divider = result.noteDecorations.find(item => item.noteKind === 'endnote' && item.kind === 'separator').dividers[0]
+  const footnote = result.auxiliaryContent.find(item => item.host.kind === 'note' && item.host.noteId === 'left-footnote')
+  const endnote = result.auxiliaryContent.find(item => item.host.kind === 'note' && item.host.noteId === 'right-endnote')
+  assert.equal(floating.column, 1)
+  assert.equal(divider.page, floating.page)
+  assert.equal(divider.x, floating.x)
+  assert.ok(divider.y >= floating.y + floating.height, 'the section-end divider intersects the previously positioned table')
+  const endnoteBlock = source.endnotes['right-endnote'].content.blocks[0]
+  assert.deepEqual(endnote.lines.map(line => [line.sectionId, line.column, line.target.blockId]), [['first', 1, endnoteBlock.id]])
+  assert.equal(endnote.page, floating.page)
+  assert.ok(endnote.y > divider.y)
+  assert.equal(footnote.page, floating.page)
+  assert.equal(footnote.lines[0].column, 0)
+  const later = result.lines.find(line => line.target.blockId === 'later-section')
+  assert.equal(later.sectionId, 'continuous')
+  assert.ok(later.page > endnote.page || later.y >= endnote.y + endnote.height)
+  assert.ok(!result.diagnostics?.some(item => item.code === 'DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
   assert.deepEqual(source, before)
 })

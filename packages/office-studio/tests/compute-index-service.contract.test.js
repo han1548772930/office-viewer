@@ -130,6 +130,21 @@ describe('compute index service', () => {
     assert.equal(client.calls.length, 0)
   })
 
+  test('cancellation during a packing yield stops before reading the next batch', async () => {
+    const client = fakeClient({ outputKind: 'filter' })
+    const service = new serviceModule.NumericIndexService(client, { minRows: 1 })
+    const controller = new AbortController()
+    const values = Array(8193).fill(1)
+    let readAfterYield = false
+    Object.defineProperty(values, 8192, { get() { readAfterYield = true; return 1 } })
+    const job = service.filterRows({ rowCount: values.length, columns: [values], predicates: [{ operator: 'eq', lower: 1 }] },
+      context({ signal: controller.signal }))
+    controller.abort()
+    await assert.rejects(job, (error) => error instanceof ComputeError && error.code === 'COMPUTE_CANCELLED')
+    assert.equal(readAfterYield, false)
+    assert.equal(client.calls.length, 0)
+  })
+
   test('forwards an abort signal to an active compute job', async () => {
     let rejectJob
     let submittedOptions

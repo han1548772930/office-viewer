@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Checkbox, FormItem, InputNumber, Select } from 'antdv-next'
+import type { DocumentTableAnchorOffsets } from '../../features/document/layout/document-floating-table'
 import type { DocumentTablePositioning } from '../../features/document/model/document-model'
 
-const props = defineProps<{ value: DocumentTablePositioning }>()
+const props = defineProps<{ value: DocumentTablePositioning; anchorOffsets?: DocumentTableAnchorOffsets }>()
 const emit = defineEmits<{ 'update:value': [value: DocumentTablePositioning] }>()
 const axes = ['horizontal', 'vertical'] as const
 const sides = ['top', 'right', 'bottom', 'left'] as const
@@ -16,17 +17,34 @@ const options = {
   vertical: [{ value: 'top', label: '顶端对齐' }, ...common, { value: 'bottom', label: '底端对齐' }],
 }
 type Axis = typeof axes[number]
+type Anchor = DocumentTablePositioning['horizontal']['anchor']
+const authoredOffsets: Partial<Record<Axis, number>> = {}
+const coordinates = { horizontal: 'x', vertical: 'y' } as const
+
+// ONLYOFFICE web-apps f79972a4, TableSettingsAdvanced.js:1544-1695.
+// Measure the untouched offset in the selected frame and keep explicit input.
+function offsetForAnchor(axis: Axis, anchor: Anchor) {
+  const current = props.value[axis]
+  return authoredOffsets[axis] ?? props.anchorOffsets?.[anchor]?.[coordinates[axis]]
+    ?? ('offset' in current ? current.offset : 0)
+}
+
 function updateAnchor(axis: Axis, raw: unknown) {
   const anchor = anchors.find(option => option.value === raw)?.value
-  if (anchor) emit('update:value', { ...props.value, [axis]: { ...props.value[axis], anchor } })
+  const current = props.value[axis]
+  if (!anchor || anchor === current.anchor) return
+  const next = 'offset' in current ? { anchor, offset: offsetForAnchor(axis, anchor) } : { ...current, anchor }
+  emit('update:value', { ...props.value, [axis]: next })
 }
 function updateAlignment(axis: Axis, raw: unknown) {
   const align = options[axis].find(option => option.value === raw)?.value
   const anchor = props.value[axis].anchor
-  if (align) emit('update:value', { ...props.value, [axis]: align === 'offset' ? { anchor, offset: 0 } : { anchor, align } })
+  if (align) emit('update:value', { ...props.value, [axis]: align === 'offset' ? { anchor, offset: offsetForAnchor(axis, anchor) } : { anchor, align } })
 }
 function updateOffset(axis: Axis, raw: unknown) {
-  emit('update:value', { ...props.value, [axis]: { anchor: props.value[axis].anchor, offset: typeof raw === 'number' ? raw : NaN } })
+  const offset = typeof raw === 'number' ? raw : NaN
+  authoredOffsets[axis] = offset
+  emit('update:value', { ...props.value, [axis]: { anchor: props.value[axis].anchor, offset } })
 }
 function updateDistance(side: typeof sides[number], raw: unknown) {
   emit('update:value', { ...props.value, distances: { ...props.value.distances, [side]: typeof raw === 'number' ? raw : NaN } })
@@ -51,6 +69,9 @@ const numberValue = (value: unknown) => typeof value === 'number' && Number.isFi
       <InputNumber :value="numberValue(value.distances[side])" :min="0" @update:value="updateDistance(side, $event)" />
     </FormItem>
   </div>
+  <FormItem>
+    <Checkbox :checked="value.vertical.anchor === 'text'" @update:checked="updateAnchor('vertical', $event ? 'text' : 'page')">随文字移动</Checkbox>
+  </FormItem>
   <FormItem :name="['positioning', 'allowOverlap']">
     <Checkbox :checked="value.allowOverlap" @update:checked="emit('update:value', { ...value, allowOverlap: !!$event })">允许表格重叠</Checkbox>
   </FormItem>

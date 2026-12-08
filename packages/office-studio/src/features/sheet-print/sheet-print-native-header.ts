@@ -32,7 +32,7 @@ export function nativePrintHeaderCommands(context: SheetPrintFieldContext, prepa
   const variant = header.differentFirst && pageIndex === 0 ? 'first' : header.differentOddEven && pageIndex % 2 === 1 ? 'even' : 'odd'
   const left = header.alignWithMargins ? page.margin.left : 17.8 * 96 / 25.4, right = page.size.w - (header.alignWithMargins ? page.margin.right : 17.8 * 96 / 25.4)
   const clip = { x: left, y: header.headerMargin, width: Math.max(0, right - left), height: Math.max(0, page.size.h - header.headerMargin - header.footerMargin) }
-  const result: DrawCommand[] = [], fields: Record<string, string> = { P: '@Page', N: '@TotalPage', F: '@WorkbookTitle', A: '@WorksheetTitle', D: '@DateA', T: '@TimeA' }
+  const result: DrawCommand[] = [], fields: Record<string, string> = { P: '@SheetPage', N: '@TotalPage', F: '@WorkbookTitle', A: '@WorksheetTitle', D: '@DateA', T: '@TimeA' }
   type Fragment = { run: NativePrintHeaderRun; text?: string; image?: SheetImageResource; width: number; height: number }
   for (const side of ['Header', 'Footer'] as const) for (const [section, runs] of header.sections[`${variant}${side}`].entries()) {
     const slot = `${['L', 'C', 'R'][section]}${side === 'Header' ? 'H' : 'F'}${variant === 'odd' ? '' : variant.toUpperCase()}`

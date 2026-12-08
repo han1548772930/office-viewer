@@ -1,6 +1,6 @@
 import type { CellRange } from '../../domain/model.ts'
-import type { SheetPrintAxisRange, SheetPrintHeaderFooter, SheetPrintLayoutConfig, SheetPrintMargin, SheetPrintRenderConfig, SheetPrintSettings, SheetPrintSheetSettings } from '../../domain/sheet-print.ts'
-import { SHEET_PRINT_AREAS, SHEET_PRINT_DIRECTIONS, SHEET_PRINT_SCALES, SHEET_PRINT_ALIGNS, SHEET_PRINT_MARGINS, SHEET_PRINT_FREEZE, SHEET_PRINT_HEADER_FOOTER } from '../../domain/sheet-print.ts'
+import type { SheetPrintAxisRange, SheetPrintFitPages, SheetPrintHeaderFooter, SheetPrintLayoutConfig, SheetPrintMargin, SheetPrintRenderConfig, SheetPrintSettings, SheetPrintSheetSettings } from '../../domain/sheet-print.ts'
+import { SHEET_PRINT_AREAS, SHEET_PRINT_DIRECTIONS, SHEET_PRINT_SCALES, SHEET_PRINT_ALIGNS, SHEET_PRINT_MARGINS, SHEET_PRINT_FREEZE, SHEET_PRINT_HEADER_FOOTER, SHEET_PRINT_FIT_MAX_PAGES } from '../../domain/sheet-print.ts'
 import { normalizeSheetWatermark } from '../sheet-watermark/sheet-watermark-model.ts'
 
 export const SHEET_PRINT_SETTINGS_MAX_BYTES = 32 * 1024 * 1024
@@ -68,7 +68,7 @@ export function normalizeSheetPrintRange(raw: unknown): CellRange {
     startCol = number(raw.startCol ?? raw.startColumn, 0, 16383, true), endCol = number(raw.endCol ?? raw.endColumn, startCol, 16383, true)
   return { startRow, endRow, startCol, endCol }
 }
-const layoutKeys = ['area', 'subUnitIds', 'paperSize', 'direction', 'scale', 'customScale', 'freeze', 'margin', 'pageSizeCustom', 'maxRowsEachPage', 'maxColumnsEachPage', 'marginCustom', 'pageOrder']
+const layoutKeys = ['area', 'subUnitIds', 'paperSize', 'direction', 'scale', 'customScale', 'fitToPages', 'freeze', 'margin', 'pageSizeCustom', 'maxRowsEachPage', 'maxColumnsEachPage', 'marginCustom', 'pageOrder']
 const renderKeys = ['gridlines', 'hAlign', 'vAlign', 'headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter', 'watermark', 'rowColumnHeadings', 'includeHiddenRows', 'includeHiddenColumns']
 export function normalizeSheetPrintLayout(value: unknown, validatePage = true): SheetPrintLayoutConfig {
   json(value); object(value, layoutKeys)
@@ -81,14 +81,30 @@ export function normalizeSheetPrintLayout(value: unknown, validatePage = true): 
   })
   let custom: { w: number; h: number } | undefined
   if (raw.pageSizeCustom !== undefined) { object(raw.pageSizeCustom, ['w', 'h']); custom = { w: number(raw.pageSizeCustom.w, 100, 10000), h: number(raw.pageSizeCustom.h, 100, 10000) } }
+  let fitToPages: SheetPrintFitPages | undefined
+  if (raw.fitToPages !== undefined) {
+    object(raw.fitToPages, ['width', 'height'])
+    fitToPages = { width: number(raw.fitToPages.width, 0, SHEET_PRINT_FIT_MAX_PAGES, true), height: number(raw.fitToPages.height, 0, SHEET_PRINT_FIT_MAX_PAGES, true) }
+    if (!fitToPages.width && !fitToPages.height) invalid('至少一个方向须设定目标页数。')
+  }
   const result: SheetPrintLayoutConfig = { area: member(raw.area, Object.values(SHEET_PRINT_AREAS)), subUnitIds,
     paperSize: member(raw.paperSize, Object.keys(SHEET_PRINT_PAPER_SIZES) as Array<keyof typeof SHEET_PRINT_PAPER_SIZES>), direction: member(raw.direction, Object.values(SHEET_PRINT_DIRECTIONS)),
     scale: member(raw.scale, Object.values(SHEET_PRINT_SCALES)), customScale: number(raw.customScale, .01, 4), freeze: list(raw.freeze, Object.values(SHEET_PRINT_FREEZE)),
     margin: member(raw.margin, Object.values(SHEET_PRINT_MARGINS)), marginCustom: margin(raw.marginCustom), maxRowsEachPage: count(raw.maxRowsEachPage, 1048576),
-    maxColumnsEachPage: count(raw.maxColumnsEachPage, 16384), pageOrder: member(raw.pageOrder, ['downThenOver', 'overThenDown']), ...(custom ? { pageSizeCustom: custom } : {}) }
+    maxColumnsEachPage: count(raw.maxColumnsEachPage, 16384), pageOrder: member(raw.pageOrder, ['downThenOver', 'overThenDown']),
+    ...(custom ? { pageSizeCustom: custom } : {}), ...(fitToPages ? { fitToPages } : {}) }
   const page = sheetPrintPageSize(result), margins = sheetPrintMargins(result)
   if (validatePage && (margins.left + margins.right >= page.w || margins.top + margins.bottom >= page.h)) invalid('页边距须保留正的可打印区域。')
   return result
+}
+export function sheetPrintFitPages(layout: SheetPrintLayoutConfig): SheetPrintFitPages | undefined {
+  switch (layout.scale) {
+    case 'FitPages': return layout.fitToPages ?? { width: 1, height: 0 }
+    case 'FitWidth': return { width: 1, height: 0 }
+    case 'FitHeight': return { width: 0, height: 1 }
+    case 'FitPage': return { width: 1, height: 1 }
+    default: return undefined
+  }
 }
 export function normalizeSheetPrintRender(value: unknown): SheetPrintRenderConfig {
   json(value); object(value, renderKeys); const raw = { ...SHEET_PRINT_DEFAULT_RENDER, ...value }

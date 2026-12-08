@@ -39,6 +39,25 @@ test('all pages encode before invoking print and afterprint releases frame and o
   assert.equal(createRenderSurface.mock.calls[0][1].preferredBackend, 'webgpu')
   assert.ok(p.canvases.every(canvas => canvas.width === 1 && canvas.height === 1))
 })
+
+test('print encoding captures each presentation frame before it expires on a later task', async () => {
+  const p = platform(), captured = []
+  let expires, frameAvailable = false
+  createRenderSurface.mockImplementation(async () => ({
+    backend: 'webgpu', resize() {},
+    canvas: { toBlob(done) {
+      captured.push(frameAvailable)
+      const blob = new Blob([frameAvailable ? 'painted page' : 'cleared presentation'], { type: 'image/png' })
+      queueMicrotask(() => done(blob))
+    } },
+    render() { frameAvailable = true; expires = setTimeout(() => { frameAvailable = false }, 0) },
+    dispose() { clearTimeout(expires) },
+  }))
+  await outputSheetPrint(resources())
+  assert.deepEqual(captured, [true, true], 'every encoded page must contain its submitted frame')
+  assert.equal(p.calls.filter(call => call[0] === 'print').length, 1)
+  assert.equal(p.revoked.length, 2)
+})
 test('encoding failure calls no print and disposes the current page and frame', async () => {
   const p = platform({ encode: false }); await assert.rejects(outputSheetPrint(resources()), /SHEET_PRINT_ENCODING/)
   assert.equal(p.calls.some(call => call[0] === 'print'), false); assert.equal(p.frames[0].removed, true)

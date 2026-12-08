@@ -33,6 +33,7 @@ export function useSheetPrint(context: Context) {
   const readSparklineHost = createSparklineSamplesHostReader(), sparklineSourceEpoch = ref(0)
   const open = ref(false), gridOpen = ref(false), gridVisible = ref(true), busy = ref(false), printing = ref(false), outputPreparing = ref(false), error = ref(''), pageIndex = ref(0),
     progress = ref<{ stage: string; completed: number; total: number }>(), settings = shallowRef<SheetPrintSettings>(createSheetPrintSettings()), prepared = shallowRef<PreparedSheetPrint>()
+  const ignorePrintArea = ref(false)
   let owner: Owner | undefined, controller: AbortController | undefined, disposed = false, generation = 0, requestGeneration = 0,
     debounce: ReturnType<typeof setTimeout> | undefined, closeCurrent: (() => boolean) | undefined
   const pending = computed(() => open.value || printing.value || outputPreparing.value), pages = computed(() => prepared.value?.plan.pages ?? []),
@@ -78,7 +79,7 @@ export function useSheetPrint(context: Context) {
     requestGeneration++; if (debounce) { clearTimeout(debounce); debounce = undefined }
     controller?.abort(); controller = undefined; prepared.value?.dispose(); prepared.value = undefined; busy.value = false; printing.value = false
   }
-  function reset(): void { stopJob(); outputPreparing.value = false; owner = undefined; open.value = false; gridOpen.value = false; closeCurrent = undefined }
+  function reset(): void { stopJob(); outputPreparing.value = false; owner = undefined; open.value = false; gridOpen.value = false; ignorePrintArea.value = false; closeCurrent = undefined }
   function report(reason: unknown): void { error.value = reason instanceof Error ? reason.message : '无法完成打印。'; context.notify(error.value) }
   function eventConfig() { return { layoutConfig: sheetPrintPublicLayoutConfig(settings.value.layout), renderConfig: cloneModel(settings.value.render) } }
   async function refresh(forOutput = false): Promise<boolean> {
@@ -96,7 +97,7 @@ export function useSheetPrint(context: Context) {
         formulaWorkerFactory: studio && (() => studio.createAuxiliaryWorker('formulaExpressions', source.id)),
         computeClientFactory: studio && (() => studio.createComputeClient()),
         mathWorkerFactory: studio && (() => studio.createAuxiliaryWorker('documentMath', source.id)),
-        selections: selections(state), userId: state.userId, user: context.user(), locale: state.locale, modelRevision: state.revision ?? 0,
+        selections: selections(state), ignorePrintArea: open.value && ignorePrintArea.value, userId: state.userId, user: context.user(), locale: state.locale, modelRevision: state.revision ?? 0,
         chartStatisticsService: studio?.chartStatisticsService, slicerMemberQueryService: studio?.slicerMemberQueryService, chartThemes: studio?.chartThemes,
         sparklineSamplesService: studio?.sparklineSamplesService, sparklineContext: state.sparkline.context,
         assertSparklineCurrent: state.sparkline.assertCurrent, canReadSparklineSource: state.sparkline.canReadSource,
@@ -123,7 +124,8 @@ export function useSheetPrint(context: Context) {
         }
       }
       if (!reuse) settings.value = studio && id ? getSheetPrintRuntimeSettings(studio, id) : normalizeSheetPrintSettings(context.workbook().printSettings ?? createSheetPrintSettings())
-      if (grid) gridOpen.value = true; else open.value = true
+      if (grid) gridOpen.value = true
+      else { if (!open.value) ignorePrintArea.value = false; open.value = true }
       pageIndex.value = 0; const ready = await refresh()
       if (ready && !grid && owner && current(owner) && studio && id) {
         const workbook = new FWorkbook(studio, id), worksheet = workbook.getSheetBySheetId(state.host.sheetId)
@@ -141,6 +143,12 @@ export function useSheetPrint(context: Context) {
       debounce = setTimeout(() => { debounce = undefined; void refresh() }, 180)
     } catch (reason) { report(reason) }
   }
+  function setIgnorePrintArea(value: boolean): void {
+    if (!open.value || printing.value || value === ignorePrintArea.value) return
+    ignorePrintArea.value = value
+    pageIndex.value = 0
+    void refresh()
+  }
   function cancel(force = false): boolean {
     const state = owner, studio = state?.host.studio
     if (!force && state && studio && current(state)) {
@@ -149,7 +157,7 @@ export function useSheetPrint(context: Context) {
     }
     if (state) closeCurrent = () => current(state)
     const config = eventConfig()
-    open.value = false; if (force) gridOpen.value = false; outputPreparing.value = false; stopJob(); owner = undefined
+    open.value = false; ignorePrintArea.value = false; if (force) gridOpen.value = false; outputPreparing.value = false; stopJob(); owner = undefined
     if (studio && state && current(state)) studio.publishObserverEvent('SheetPrintCanceled', () => ({ layoutConfig: { ...config.layoutConfig, subUnitIds: config.layoutConfig.subUnitIds.map(target => typeof target === 'string' ? target : { ...target, range: { ...target.range } }) }, renderConfig: cloneModel(config.renderConfig) }), () => current(state))
     if (gridOpen.value && !force) { void refresh() }
     return true
@@ -170,17 +178,27 @@ export function useSheetPrint(context: Context) {
     const state = owner, source = prepared.value
     if (!state || !source) return false
     const task = controller ??= new AbortController(), studio = state.host.studio
+    let outputClosed = false, restoreGrid = false
+    const restoreGridAfterPrint = () => {
+      if (outputClosed && restoreGrid && gridOpen.value && !open.value && owner === state && !task.signal.aborted && current(state)) {
+        restoreGrid = false
+        void refresh()
+      }
+    }
     try {
       assertPrint(state, source.plan.targets)
       if (studio) { const event = { ...eventConfig(), cancel: false }; studio.events.emit('BeforeSheetPrintConfirm', event); assertCurrent(state); if (event.cancel) return false }
       printing.value = true; error.value = ''
       const done = await outputSheetPrint(source, { signal: task.signal, current: () => owner === state && current(state),
-        beforePrint: () => assertPrint(state, source.plan.targets), onProgress: (stage, completed, total) => { progress.value = { stage, completed, total } } })
+        beforePrint: () => assertPrint(state, source.plan.targets), onProgress: (stage, completed, total) => { progress.value = { stage, completed, total } },
+        onPrintClosed: () => { outputClosed = true; restoreGridAfterPrint() } })
       assertCurrent(state)
       if (done && studio) studio.publishObserverEvent('SheetPrintConfirmed', eventConfig, () => current(state))
       // Keep the job alive for afterprint; navigation/unmount still aborts it.
-      open.value = false; printing.value = false; closeCurrent = () => current(state)
-      if (!gridOpen.value && prepared.value === source) { prepared.value = undefined; source.dispose() }
+      restoreGrid = open.value && ignorePrintArea.value
+      open.value = false; ignorePrintArea.value = false; printing.value = false; closeCurrent = () => current(state)
+      if ((!gridOpen.value || restoreGrid) && prepared.value === source) { prepared.value = undefined; source.dispose() }
+      restoreGridAfterPrint()
       return done
     } catch (reason) { if (!task.signal.aborted) report(reason); return false }
     finally { if (owner === state) printing.value = false }
@@ -292,5 +310,6 @@ export function useSheetPrint(context: Context) {
     else if (gridOpen.value) void refresh()
   }, { flush: 'sync' })
   onScopeDispose(() => { disposed = true; generation++; reset() })
-  return { open, gridOpen, gridVisible, pending, busy, printing, error, progress, settings, prepared, pages, currentPage, pageIndex, update, run, confirm, cancel, afterClose, saveSettings, refresh }
+  return { open, gridOpen, gridVisible, pending, busy, printing, error, progress, settings, prepared, pages, currentPage, pageIndex, ignorePrintArea,
+    setIgnorePrintArea, update, run, confirm, cancel, afterClose, saveSettings, refresh }
 }

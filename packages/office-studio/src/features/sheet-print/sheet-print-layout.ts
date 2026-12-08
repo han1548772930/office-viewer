@@ -6,20 +6,20 @@ import { AxisIndex, GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH, SpreadsheetGeometry, 
 import { drawingAffineBounds } from '../../domain/drawing-affine.ts'
 import { chartDrawingWorldBounds } from '../charts/chart-drawing-affine.ts'
 import { sheetImageGeometryRange } from '../sheet-images/sheet-image-layout.ts'
-import { normalizeSheetPrintSettings, normalizeSheetPrintLayout, normalizeSheetPrintRender, normalizeSheetPrintRange, sheetPrintMargins, sheetPrintPageSize, SheetPrintError } from './sheet-print-model.ts'
+import { normalizeSheetPrintSettings, normalizeSheetPrintLayout, normalizeSheetPrintRender, normalizeSheetPrintRange, sheetPrintFitPages, sheetPrintMargins, sheetPrintPageSize, SheetPrintError } from './sheet-print-model.ts'
 
 export interface SheetPrintTaskOptions {
   signal?: AbortSignal; current?: () => boolean; maxPages?: number; maxWorkingBytes?: number
   onProgress?(stage: 'layout' | 'media' | 'render', completed: number, total: number): void
 }
-export interface SheetPrintAxisSlice { start: number; end: number; offset: number; length: number }
+export interface SheetPrintAxisSlice { start: number; end: number; offset: number; length: number; repeat?: true }
 export interface SheetPrintFragment { range: CellRange; sourceX: number; sourceY: number; rect: RenderRect; repeatRow: boolean; repeatColumn: boolean }
 export interface SheetPrintPage {
   id: string; sheetId: string; sheetName: string; areaIndex: number; number: number; total: number; sheetNumber: number; sheetTotal: number
   size: { w: number; h: number }; margin: { top: number; right: number; bottom: number; left: number }; scale: number
   layout: SheetPrintLayoutConfig; render: SheetPrintRenderConfig; fragments: SheetPrintFragment[]
 }
-export interface SheetPrintSheetPlan { sheet: SpreadsheetRenderSheet; geometry: SpreadsheetGeometry; ranges: CellRange[] }
+export interface SheetPrintSheetPlan { sheet: SpreadsheetRenderSheet; geometry: SpreadsheetGeometry; ranges: CellRange[]; usesPrintArea: boolean }
 export interface SheetPrintPlan { pages: SheetPrintPage[]; sheets: Map<string, SheetPrintSheetPlan>; sourceSheets: readonly ExcelSheetView[]; settings: SheetPrintSettings; targets: Array<{ sheetId: string; range: CellRange }> }
 export function assertSheetPrintTask(options: SheetPrintTaskOptions): void {
   if (options.signal?.aborted) throw new DOMException('打印已取消。', 'AbortError')
@@ -38,41 +38,90 @@ export function waitSheetPrint<T>(promise: Promise<T>, options: SheetPrintTaskOp
   })
 }
 const width = (axis: AxisIndex, range?: SheetPrintAxisRange): number => range ? axis.offset(range.end + 1) - axis.offset(range.start) : 0
-function segments(range: SheetPrintAxisRange, repeat?: SheetPrintAxisRange): SheetPrintAxisRange[] {
-  if (!repeat || range.end < repeat.start || range.start > repeat.end) return [range]
-  return [range.start < repeat.start ? { start: range.start, end: repeat.start - 1 } : undefined,
-    range.end > repeat.end ? { start: repeat.end + 1, end: range.end } : undefined].filter((item): item is SheetPrintAxisRange => !!item)
+function repeatedTitle(axis: AxisIndex, repeat: SheetPrintAxisRange | undefined, start: number): SheetPrintAxisSlice | undefined {
+  if (!repeat || start <= repeat.start) return undefined
+  // ONLYOFFICE 99dbe255 sdkjs/cell/sdk-all.js:10683 copies only titles above the page start.
+  const range = { start: repeat.start, end: Math.min(repeat.end, start - 1) }, length = width(axis, range)
+  return length > 0 ? { ...range, offset: 0, length, repeat: true } : undefined
 }
 /** Axis pagination queries sparse prefix sums; oversized single rows/columns
  * produce successive clipped slices instead of losing their trailing content. */
-export function paginateSheetPrintAxis(axis: AxisIndex, ranges: readonly SheetPrintAxisRange[], capacity: number, maxCount: number | null, manualBreaks: readonly number[] = [], maxPages = 10000): SheetPrintAxisSlice[][] {
-  if (!Number.isFinite(capacity) || capacity <= 0) throw new SheetPrintError('SHEET_PRINT_PAGE_SIZE', '重复标题与页边距没有留下正文空间。')
-  const result: SheetPrintAxisSlice[][] = [], stops = [...manualBreaks].sort((a, b) => a - b)
-  let current: SheetPrintAxisSlice[] = [], used = 0, count = 0
-  const flush = () => { if (current.length) { result.push(current); current = []; used = 0; count = 0; if (result.length > maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '分页数量超过任务预算。') } }
+function* printAxisPages(axis: AxisIndex, ranges: readonly SheetPrintAxisRange[], capacity: number, maxCount: number | null,
+  stops: readonly number[], repeat?: SheetPrintAxisRange): Generator<SheetPrintAxisSlice[]> {
+  const pageSpaceError = () => new SheetPrintError('SHEET_PRINT_PAGE_SIZE', '重复标题与页边距没有留下正文空间。')
+  if (!Number.isFinite(capacity) || capacity <= 0) throw pageSpaceError()
+  let current: SheetPrintAxisSlice[] = [], used = 0, count = 0, bodyCapacity = capacity, bodyMaximum = maxCount
+  const flush = () => { const page = current; current = []; used = 0; count = 0; return page }
   for (const range of ranges) {
-    let start = range.start
+    let start = range.start, nextBreak = 0
+    while (nextBreak < stops.length && stops[nextBreak]! < start) nextBreak++
     while (start <= range.end) {
       const visible = axis.nextVisible(start, 1); if (visible === undefined || visible > range.end) break
       start = visible
-      if (stops.includes(start)) flush()
+      const nextStop = stops[nextBreak]
+      if (nextStop !== undefined && nextStop <= start) {
+        while (nextBreak < stops.length && stops[nextBreak]! <= start) nextBreak++
+        if (count) yield flush()
+      }
+      if (!count) {
+        const title = repeatedTitle(axis, repeat, start), titleCount = title ? title.end - title.start + 1 : 0
+        current = title ? [title] : []
+        bodyCapacity = capacity - (title?.length ?? 0)
+        bodyMaximum = maxCount === null || maxCount <= titleCount ? null : maxCount - titleCount
+        if (bodyCapacity <= 1e-7) throw pageSpaceError()
+      }
       const size = axis.size(start)
-      if (size > capacity + 1e-7) {
+      if (size > bodyCapacity + 1e-7) {
+        if (count) { yield flush(); continue }
+        for (let offset = 0; offset < size - 1e-7; offset += bodyCapacity) {
+          yield [...current, { start, end: start, offset, length: Math.min(bodyCapacity, size - offset) }]
+        }
         flush()
-        for (let offset = 0; offset < size; offset += capacity) { current.push({ start, end: start, offset, length: Math.min(capacity, size - offset) }); flush() }
         start++; continue
       }
-      if (size > capacity - used + 1e-7 || maxCount !== null && count >= maxCount) { flush(); continue }
-      const base = axis.offset(start), available = capacity - used
-      let end = Math.min(range.end, axis.locate(base + available), maxCount === null ? range.end : start + maxCount - count - 1)
-      const stop = stops.find(stop => stop > start && stop <= end); if (stop !== undefined) end = stop - 1
+      if (size > bodyCapacity - used + 1e-7 || bodyMaximum !== null && count >= bodyMaximum) { yield flush(); continue }
+      const base = axis.offset(start), available = bodyCapacity - used
+      let end = Math.min(range.end, axis.locate(base + available), (stops[nextBreak] ?? Infinity) - 1,
+        bodyMaximum === null ? range.end : start + bodyMaximum - count - 1)
       while (end > start && axis.offset(end + 1) - base > available + 1e-7) end--
       const length = axis.offset(end + 1) - base
       current.push({ start, end, offset: 0, length }); used += length; count += end - start + 1; start = end + 1
-      if (used >= capacity - 1e-7 || maxCount !== null && count >= maxCount || stop !== undefined) flush()
+      if (used >= bodyCapacity - 1e-7 || bodyMaximum !== null && count >= bodyMaximum) yield flush()
     }
   }
-  flush(); return result
+  if (count) yield flush()
+}
+export function paginateSheetPrintAxis(axis: AxisIndex, ranges: readonly SheetPrintAxisRange[], capacity: number, maxCount: number | null,
+  manualBreaks: readonly number[] = [], maxPages = 10000, repeat?: SheetPrintAxisRange): SheetPrintAxisSlice[][] {
+  const result: SheetPrintAxisSlice[][] = []
+  for (const page of printAxisPages(axis, ranges, capacity, maxCount, [...manualBreaks].sort((a, b) => a - b), repeat)) {
+    if (result.length === maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '分页数量超过任务预算。')
+    result.push(page)
+  }
+  return result
+}
+function fitAxisPercent(axis: AxisIndex, range: SheetPrintAxisRange, capacity: number, pageLimit: number,
+  repeat: SheetPrintAxisRange | undefined, highest: number): number {
+  const fits = (percent: number): boolean => {
+    let pages = 0
+    try {
+      for (const _page of printAxisPages(axis, [range], capacity * 100 / percent, null, [], repeat)) {
+        if (++pages > pageLimit) return false
+      }
+      return true
+    } catch (error) {
+      if (error instanceof SheetPrintError && error.code === 'SHEET_PRINT_PAGE_SIZE') return false
+      throw error
+    }
+  }
+  if (highest <= 10 || fits(highest)) return highest
+  // Native fit stays between 10% and 100%. The actual cell boundaries and repeated titles determine the page count.
+  let low = 10, high = highest - 1
+  while (low < high) {
+    const candidate = Math.ceil((low + high) / 2)
+    if (fits(candidate)) low = candidate; else high = candidate - 1
+  }
+  return low
 }
 function printSheet(source: ExcelSheetView, render: SheetPrintRenderConfig): SpreadsheetRenderSheet {
   return { ...source, freeze: { rows: 0, columns: 0 }, outline: undefined, backgroundImage: undefined, tableFilterHeaders: [], showGridlines: render.gridlines,
@@ -115,7 +164,9 @@ function repeatBand(config: SheetPrintSheetSettings | undefined, sheet: ExcelShe
   const count = axis === 'row' ? sheet.freeze?.rows : sheet.freeze?.columns
   return count && layout.freeze.includes(axis === 'row' ? 'Row' : 'Column') ? { start: 0, end: count - 1 } : undefined
 }
-export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintSettings, context: SheetPrintTaskOptions & { activeSheetId?: string; selections?: readonly SheetPrintSelection[] } = {}): Promise<SheetPrintPlan> {
+export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintSettings, context: SheetPrintTaskOptions & {
+  activeSheetId?: string; selections?: readonly SheetPrintSelection[]; ignorePrintArea?: boolean
+} = {}): Promise<SheetPrintPlan> {
   assertSheetPrintTask(context)
   const settings = normalizeSheetPrintSettings(input), view = toExcelWorkbookView(workbook), sheets = new Map<string, SheetPrintSheetPlan>(), pages: SheetPrintPage[] = [], targets: SheetPrintPlan['targets'] = []
   const maxPages = context.maxPages ?? 10000
@@ -130,8 +181,8 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
   } else if (settings.layout.area === 'CurrentSheet') { if (activeId) requested.push({ id: activeId }) }
   else if (settings.layout.subUnitIds.length) for (const target of settings.layout.subUnitIds) requested.push(typeof target === 'string' ? { id: target } : target)
   else for (const sheet of view.sheets) if (sheet.visible !== false) requested.push({ id: sheet.id })
-  let processed = 0
-  for (const [areaIndex, target] of requested.entries()) {
+  let processed = 0, visibleAreas = 0
+  const areas = requested.flatMap((target, areaIndex) => {
     assertSheetPrintTask(context)
     const source = view.sheets.find(sheet => sheet.id === target.id)
     if (!source) throw new SheetPrintError('SHEET_PRINT_SOURCE', '打印目标工作表已关闭。')
@@ -141,35 +192,52 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
     // An explicit blank range or an absolute drawing may exceed used cells.
     const previous = sheets.get(source.id), printable: SpreadsheetRenderSheet = previous?.sheet ?? { ...printSheet(source, render), rowCount: 1048576, columnCount: 16384 },
       axes = previous?.geometry ?? new SpreadsheetGeometry(printable)
-    const ranges = target.range ? [target.range] : local?.printAreas !== undefined ? local.printAreas : [usedRange(workbook, printable, axes)]
+    const usesPrintArea = !target.range && !context.ignorePrintArea
+    const ranges = target.range ? [target.range] : usesPrintArea && local?.printAreas !== undefined ? local.printAreas : [usedRange(workbook, printable, axes)]
     if (!ranges.length) throw new SheetPrintError('SHEET_PRINT_EMPTY_AREA', '此工作表的打印区域已为空，请重新设置打印区域或清除区域设置。')
-    sheets.set(source.id, { sheet: printable, geometry: axes, ranges: [...previous?.ranges ?? [], ...ranges] })
-    for (const [rangeIndex, range] of ranges.entries()) {
-      const rowRange = { start: range.startRow, end: range.endRow }, colRange = { start: range.startCol, end: range.endCol },
-        rows = segments(rowRange, titleRows), columns = segments(colRange, titleColumns), titleHeight = width(axes.rows, titleRows), titleWidth = width(axes.columns, titleColumns),
-        dataHeight = rows.reduce((sum, item) => sum + width(axes.rows, item), 0), dataWidth = columns.reduce((sum, item) => sum + width(axes.columns, item), 0),
-        size = sheetPrintPageSize(layout), margin = sheetPrintMargins(layout)
-      const anyHeader = render.isCustomHeaderFooter ? Object.values(render.headerFooterSetting).some(Boolean) : render.headerFooter.length > 0
-      if (anyHeader) { margin.top = Math.max(margin.top, 24); margin.bottom = Math.max(margin.bottom, 24) }
-      const headingWidth = render.rowColumnHeadings ? 40 : 0, headingHeight = render.rowColumnHeadings ? 22 : 0,
-        availableWidth = size.w - margin.left - margin.right - headingWidth, availableHeight = size.h - margin.top - margin.bottom - headingHeight
-      let scale = layout.scale === 'Custom' ? layout.customScale : 1
-      if (layout.scale === 'FitWidth' || layout.scale === 'FitPage') scale = Math.min(scale, availableWidth / Math.max(1e-7, dataWidth + titleWidth))
-      if (layout.scale === 'FitHeight' || layout.scale === 'FitPage') scale = Math.min(scale, availableHeight / Math.max(1e-7, dataHeight + titleHeight))
-      if (!Number.isFinite(scale) || scale <= 0) throw new SheetPrintError('SHEET_PRINT_SCALE', '无法计算有效打印缩放。')
-      const bodyLimit = (limit: number | null, repeat?: SheetPrintAxisRange) => {
-        const count = repeat ? repeat.end - repeat.start + 1 : 0
-        return limit === null || limit <= count ? null : limit - count
-      }
-      const rowPages = rows.length ? paginateSheetPrintAxis(axes.rows, rows, availableHeight / scale - titleHeight, bodyLimit(layout.maxRowsEachPage, titleRows), local?.rowBreaks, maxPages) : [[]]
-      const columnPages = columns.length ? paginateSheetPrintAxis(axes.columns, columns, availableWidth / scale - titleWidth, bodyLimit(layout.maxColumnsEachPage, titleColumns), local?.columnBreaks, maxPages) : [[]]
+    const sheetPlan: SheetPrintSheetPlan = previous ?? { sheet: printable, geometry: axes, ranges: [], usesPrintArea: false }
+    const size = sheetPrintPageSize(layout), margin = sheetPrintMargins(layout)
+    const anyHeader = render.isCustomHeaderFooter ? Object.values(render.headerFooterSetting).some(Boolean) : render.headerFooter.length > 0
+    if (anyHeader) { margin.top = Math.max(margin.top, 24); margin.bottom = Math.max(margin.bottom, 24) }
+    const headingWidth = render.rowColumnHeadings ? 40 : 0, headingHeight = render.rowColumnHeadings ? 22 : 0
+    const availableWidth = size.w - margin.left - margin.right - headingWidth, availableHeight = size.h - margin.top - margin.bottom - headingHeight
+    const fit = sheetPrintFitPages(layout)
+    return ranges.flatMap((range, rangeIndex) => {
+      const row = axes.rows.nextVisible(range.startRow, 1), col = axes.columns.nextVisible(range.startCol, 1)
+      if (row === undefined || col === undefined || row > range.endRow || col > range.endCol) return []
+      if (++visibleAreas > maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '总打印页数超过任务预算。')
+      sheetPlan.ranges.push(range)
+      sheetPlan.usesPrintArea ||= usesPrintArea
+      if (!previous) sheets.set(source.id, sheetPlan)
+      return [{ source, local, layout, render, axes, areaIndex, rangeIndex, range, titleRows, titleColumns,
+        size, margin, headingWidth, headingHeight, availableWidth, availableHeight, fit,
+        rowRange: { start: range.startRow, end: range.endRow }, colRange: { start: range.startCol, end: range.endCol } }]
+    })
+  })
+  const percentBySheet = new Map<string, number>()
+  for (const [index, area] of areas.entries()) {
+    const { source, fit, axes, colRange, rowRange, availableWidth, availableHeight, titleColumns, titleRows } = area
+    if (!fit) continue
+    let percent = percentBySheet.get(source.id) ?? 100
+    if (fit.width && fit.width <= maxPages) percent = fitAxisPercent(axes.columns, colRange, availableWidth, fit.width, titleColumns, percent)
+    if (fit.height && fit.height <= maxPages) percent = fitAxisPercent(axes.rows, rowRange, availableHeight, fit.height, titleRows, percent)
+    percentBySheet.set(source.id, percent)
+    if (index % 16 === 15) await yieldSheetPrint(context)
+  }
+  for (const area of areas) {
+      assertSheetPrintTask(context)
+      const { source, local, layout, render, axes, areaIndex, rangeIndex, range, titleRows, titleColumns, rowRange, colRange,
+        size, margin, headingWidth, headingHeight, availableWidth, availableHeight, fit } = area
+      const scale = fit ? percentBySheet.get(source.id)! / 100 : layout.scale === 'Custom' ? layout.customScale : 1
+      const rowPages = paginateSheetPrintAxis(axes.rows, [rowRange], availableHeight / scale, layout.maxRowsEachPage,
+        fit?.height ? [] : local?.rowBreaks, maxPages, titleRows)
+      const columnPages = paginateSheetPrintAxis(axes.columns, [colRange], availableWidth / scale, layout.maxColumnsEachPage,
+        fit?.width ? [] : local?.columnBreaks, maxPages, titleColumns)
       if (pages.length + rowPages.length * columnPages.length > maxPages) throw new SheetPrintError('SHEET_PRINT_LIMIT', '总打印页数超过任务预算。')
       const coordinates = rowPages.flatMap((_rows, row) => columnPages.map((_columns, column) => ({ row, column })))
       if (layout.pageOrder === 'downThenOver') coordinates.sort((a, b) => a.column - b.column || a.row - b.row)
       for (const coordinate of coordinates) {
-        const dataRows = rowPages[coordinate.row]!, dataColumns = columnPages[coordinate.column]!,
-          rowSlices = [...titleRows && titleHeight > 0 ? [{ start: titleRows.start, end: titleRows.end, offset: 0, length: titleHeight, repeat: true }] : [], ...dataRows.map(item => ({ ...item, repeat: false }))],
-          colSlices = [...titleColumns && titleWidth > 0 ? [{ start: titleColumns.start, end: titleColumns.end, offset: 0, length: titleWidth, repeat: true }] : [], ...dataColumns.map(item => ({ ...item, repeat: false }))]
+        const rowSlices = rowPages[coordinate.row]!, colSlices = columnPages[coordinate.column]!
         const contentWidth = colSlices.reduce((sum, item) => sum + item.length * scale, 0), contentHeight = rowSlices.reduce((sum, item) => sum + item.length * scale, 0),
           align = (space: number, extent: number, mode: SheetPrintRenderConfig['hAlign']) => mode === 'End' ? Math.max(0, space - extent) : mode === 'Middle' ? Math.max(0, (space - extent) / 2) : 0,
           left = margin.left + headingWidth + align(availableWidth, contentWidth, render.hAlign), top = margin.top + headingHeight + align(availableHeight, contentHeight, render.vAlign)
@@ -179,7 +247,7 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
           let x = left
           for (const col of colSlices) {
             fragments.push({ range: { startRow: row.start, endRow: row.end, startCol: col.start, endCol: col.end }, sourceX: axes.columns.offset(col.start) + col.offset,
-              sourceY: axes.rows.offset(row.start) + row.offset, rect: { x, y, width: col.length * scale, height: row.length * scale }, repeatRow: row.repeat, repeatColumn: col.repeat })
+              sourceY: axes.rows.offset(row.start) + row.offset, rect: { x, y, width: col.length * scale, height: row.length * scale }, repeatRow: row.repeat === true, repeatColumn: col.repeat === true })
             x += col.length * scale
           }
           y += row.length * scale
@@ -189,11 +257,11 @@ export async function planSheetPrint(workbook: WorkbookModel, input: SheetPrintS
         if (++processed % 32 === 0) await yieldSheetPrint(context)
       }
       targets.push({ sheetId: source.id, range })
-      if (titleRows) targets.push({ sheetId: source.id, range: { startRow: titleRows.start, endRow: titleRows.end, startCol: range.startCol, endCol: range.endCol } })
-      if (titleColumns) targets.push({ sheetId: source.id, range: { startRow: range.startRow, endRow: range.endRow, startCol: titleColumns.start, endCol: titleColumns.end } })
-      if (titleRows && titleColumns) targets.push({ sheetId: source.id, range: { startRow: titleRows.start, endRow: titleRows.end, startCol: titleColumns.start, endCol: titleColumns.end } })
+      const repeatedRows = rowPages.at(-1)?.[0], repeatedColumns = columnPages.at(-1)?.[0]
+      if (repeatedRows?.repeat) targets.push({ sheetId: source.id, range: { startRow: repeatedRows.start, endRow: repeatedRows.end, startCol: range.startCol, endCol: range.endCol } })
+      if (repeatedColumns?.repeat) targets.push({ sheetId: source.id, range: { startRow: range.startRow, endRow: range.endRow, startCol: repeatedColumns.start, endCol: repeatedColumns.end } })
+      if (repeatedRows?.repeat && repeatedColumns?.repeat) targets.push({ sheetId: source.id, range: { startRow: repeatedRows.start, endRow: repeatedRows.end, startCol: repeatedColumns.start, endCol: repeatedColumns.end } })
       context.onProgress?.('layout', areaIndex + 1, requested.length); await yieldSheetPrint(context)
-    }
   }
   const totals = new Map<string, number>(), counters = new Map<string, number>()
   for (const page of pages) totals.set(page.sheetId, (totals.get(page.sheetId) ?? 0) + 1)

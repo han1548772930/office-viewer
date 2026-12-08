@@ -72,7 +72,7 @@ fn unresolved(code: &str,layout: &Value,render: &Value,settings: Option<&Value>,
     let local = |keys: &[&str]| keys.iter().any(|key| settings.and_then(|v| v.get(*key)) != baseline.and_then(|v| v.get(*key)));
     match code {
         "SHEET_PRINT_PAPER_SIZE_UNMAPPED" => !["paperSize","pageSizeCustom"].iter().any(|key| changed(layout,baseline,"layout",key)),
-        "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT" => !["scale","customScale"].iter().any(|key| changed(layout,baseline,"layout",key)),
+        "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT" => !["scale","customScale","fitToPages"].iter().any(|key| changed(layout,baseline,"layout",key)),
         "SHEET_PRINT_NATIVE_DYNAMIC_AREA" => !local(&["printAreas"]),
         "SHEET_PRINT_NATIVE_DYNAMIC_TITLES" => !local(&["repeatRows","repeatColumns"]) && !changed(layout,baseline,"layout","freeze"),
         "SHEET_PRINT_NATIVE_PARTIAL_BREAK" => !local(&["rowBreaks","columnBreaks"]),
@@ -97,10 +97,32 @@ fn project(source: &mut contract::NativePrint, layout: &Value, render: &Value, s
     }
     if changed(layout,baseline,"layout","direction") { setup.set_attr("orientation", if layout["direction"] == "Landscape" { "landscape" } else { "portrait" }); }
     if changed(layout,baseline,"layout","pageOrder") { setup.set_attr("pageOrder",layout["pageOrder"].as_str().unwrap()); }
-    if changed(layout,baseline,"layout","scale") || changed(layout,baseline,"layout","customScale") {
-        let scale = layout["scale"].as_str().unwrap(); let fit = scale.starts_with("Fit"); properties.set_attr("fitToPage",if fit {"1"} else {"0"});
-        if fit { setup.set_attr("fitToWidth", if scale == "FitHeight" {"0"} else {"1"}); setup.set_attr("fitToHeight",if scale == "FitWidth" {"0"} else {"1"}); setup.remove_attr("scale"); }
-        else { setup.remove_attr("fitToWidth"); setup.remove_attr("fitToHeight"); setup.set_attr("scale",if scale == "Custom" { (layout["customScale"].as_f64().unwrap() * 100.0).round().clamp(10.0,400.0).to_string() } else { "100".into() }); }
+    if ["scale", "customScale", "fitToPages"].iter().any(|key| changed(layout, baseline, "layout", key)) {
+        let scale = layout["scale"].as_str().expect("normalized print scale");
+        let fit = match scale {
+            "FitWidth" => Some((1, 0)),
+            "FitHeight" => Some((0, 1)),
+            "FitPage" => Some((1, 1)),
+            "FitPages" => Some((
+                layout["fitToPages"]["width"].as_f64().unwrap_or(1.0) as u32,
+                layout["fitToPages"]["height"].as_f64().unwrap_or(0.0) as u32,
+            )),
+            _ => None,
+        };
+        properties.set_attr("fitToPage", if fit.is_some() { "1" } else { "0" });
+        if let Some((width, height)) = fit {
+            setup.set_attr("fitToWidth", width.to_string());
+            setup.set_attr("fitToHeight", height.to_string());
+            setup.remove_attr("scale");
+        } else {
+            setup.remove_attr("fitToWidth");
+            setup.remove_attr("fitToHeight");
+            let percent = if scale == "Custom" {
+                (layout["customScale"].as_f64().expect("normalized print percentage") * 100.0)
+                    .round().clamp(10.0, 400.0).to_string()
+            } else { "100".into() };
+            setup.set_attr("scale", percent);
+        }
         if scale == "Custom" && layout["customScale"].as_f64().unwrap() < 0.1 { warnings.push(ExportWarning::new("SHEET_PRINT_SCALE_NATIVE_LIMIT",format!("{name}: standard XLSX scale is limited to 10–400%; exact author scale remains in the print source"))); }
     }
     let first = settings.and_then(|v| v.get("firstPageNumber")); let old_first = baseline.and_then(|v| v.get("firstPageNumber"));

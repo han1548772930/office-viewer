@@ -124,9 +124,19 @@ for (const backend of ['canvas2d', 'webgpu']) test(`the actual ${backend} print 
   for (const physical of result.pages) { assert.ok(physical.images > 0); assert.ok(physical.texts > 0); assert.ok(physical.fingerprint) }
   assert.deepEqual(await history(), before)
 })
-test('isolated actual print output respects reverse physical page range, loaded page images and frame release', async () => {
-  const before = await history(), result = await page.evaluate(() => window.documentWatermarkFixture.printOutput({ scope: 'pages', startPage: 1, endPage: 2, reverse: true, color: 'grayscale', dpr: 1 }))
-  assert.equal(result.invoked, true); assert.deepEqual(result.capture.pages.map(page => page.physical), [2, 1]); assert.ok(result.capture.pages.every(page => page.loaded))
+test.each(['color', 'grayscale'])('isolated actual %s print output captures content in reverse physical order and releases the frame', async color => {
+  const before = await history()
+  const result = await page.evaluate(color => window.documentWatermarkFixture.printOutput({ scope: 'pages', startPage: 1, endPage: 2, reverse: true, color, dpr: 1 }), color)
+  assert.equal(result.invoked, true)
+  assert.match(result.capture.backend, /^(canvas2d|webgpu)$/)
+  if (process.env.OFFICE_DOCS_PRINT_REQUIRE_WEBGPU === '1') assert.equal(result.capture.backend, 'webgpu')
+  assert.deepEqual(result.capture.pages.map(page => page.physical), [2, 1])
+  for (const page of result.capture.pages) {
+    assert.equal(page.loaded, true)
+    assert.ok(page.ink > 100, 'the encoded page contains visible document text')
+    if (color === 'color') assert.ok(page.red > 100, 'the encoded color page retains the authored red text')
+    else assert.equal(page.red, 0, 'grayscale conversion removes the authored red')
+  }
   assert.equal(result.remainingFrames, 0); assert.deepEqual(await history(), before)
   await page.evaluate(() => window.documentWatermarkFixture.printOpen({ scope: 'current' }))
   const dialog = page.getByRole('dialog', { name: '打印文档', exact: true }); await expect(dialog).toBeVisible()

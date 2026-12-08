@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { fileURLToPath } from 'node:url'
+import { readFile, writeFile } from 'node:fs/promises'
 // Deferred actual Ant/Canvas/output contracts. The fixture intercepts only the
 // final system dialog; page planning, fonts, Canvas and PNG encoding are real.
 declare global { interface Window { sheetPrintFixture: {
   open(): Promise<boolean>; close(): void; print(): void; author(): unknown; runtime(): { layout: { scale: string } }; history(): number
   configure(value: Record<string, unknown>): void; captures(): Array<{ pages: Array<{ width: number; height: number; ink: number; cssWidth: string; cssHeight: string }>; shell: boolean; pageStyle: string }>
   screenshot(headers: boolean): string | false; clipboard(): Promise<boolean>; revoke(): void; pageGrid(): Promise<boolean>; appearance(dark: boolean): void; undo(): boolean
+  nativeRoundtrip(): Promise<{ layouts: unknown; bytes: number[] }>; nativeFitLayouts(bytes: number[]): Promise<unknown>; finishPrint(): void
 } } }
 const fixtureURL = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-print.html', import.meta.url)).replaceAll('\\', '/')
 test.beforeEach(async ({ page }) => { await page.goto(fixtureURL); await page.waitForFunction(() => !!window.sheetPrintFixture) })
@@ -32,6 +34,74 @@ test('author page settings save as one undoable edit while the preview stays usa
   await page.getByRole('button', { name: '保存页面设置', exact: true }).click(); await expect.poll(() => page.evaluate(() => window.sheetPrintFixture.history())).toBe(before + 1)
   await expect(page.locator('.print-page-canvas canvas')).toBeVisible(); await page.evaluate(() => window.sheetPrintFixture.undo())
   await expect(page.getByRole('dialog', { name: '打印设置' })).toBeHidden()
+})
+test('author specifies two page axes and reopens the saved native XLSX settings', async ({ page }, testInfo) => {
+  await page.goto(fixtureURL + '?twoFitSheets')
+  await page.waitForFunction(() => !!window.sheetPrintFixture)
+  await page.evaluate(() => window.sheetPrintFixture.open())
+  const dialog = page.getByRole('dialog', { name: '打印设置' })
+  const history = await page.evaluate(() => window.sheetPrintFixture.history())
+  await dialog.getByRole('combobox', { name: '缩放', exact: true }).click()
+  await page.getByRole('option', { name: '指定页数', exact: true }).click()
+  for (const label of ['横向页数', '纵向页数']) {
+    const count = dialog.getByRole('spinbutton', { name: label, exact: true })
+    await count.fill('2')
+    await count.press('Tab')
+    await expect(count).toHaveValue('2')
+  }
+  await expect(dialog.locator('.print-preview-toolbar').getByText('4 页', { exact: true })).toBeVisible()
+  await expect(dialog.locator('.print-page-canvas canvas[data-render-backend]')).toBeVisible()
+  expect(await page.evaluate(() => window.sheetPrintFixture.history())).toBe(history)
+  await dialog.getByRole('button', { name: '保存页面设置', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.sheetPrintFixture.history())).toBe(history + 1)
+  const expected = { sheets: { data: { layout: { scale: 'FitPages', fitToPages: { width: 2, height: 2 } } },
+    peer: { layout: { scale: 'FitPages', fitToPages: { width: 4, height: 5 } } } } }
+  expect(await page.evaluate(() => window.sheetPrintFixture.author())).toMatchObject(expected)
+  const reopened = await page.evaluate(() => window.sheetPrintFixture.nativeRoundtrip())
+  expect(reopened.layouts).toMatchObject({ 'Print Data': expected.sheets.data.layout, 'Print Peer': expected.sheets.peer.layout })
+  await writeFile(testInfo.outputPath('exported-fit-pages.xlsx'), Uint8Array.from(reopened.bytes))
+})
+if (process.env.OFFICE_NATIVE_FIT_EXCEL_FILE) test('Excel resaves independent native fit axes for both worksheets', async ({ page }) => {
+  const bytes = await readFile(process.env.OFFICE_NATIVE_FIT_EXCEL_FILE!)
+  const layouts = await page.evaluate(bytes => window.sheetPrintFixture.nativeFitLayouts(bytes), [...bytes])
+  expect(layouts).toMatchObject({ 'Print Data': { scale: 'FitPages', fitToPages: { width: 2, height: 2 } },
+    'Print Peer': { scale: 'FitPages', fitToPages: { width: 4, height: 5 } } })
+})
+test('ignoring a broken native area makes a temporary printable preview and resets on reopen', async ({ page }) => {
+  await page.goto(fixtureURL + '?invalidPrintArea')
+  await page.waitForFunction(() => !!window.sheetPrintFixture)
+  const author = () => page.evaluate(() => ({ settings: window.sheetPrintFixture.author(), history: window.sheetPrintFixture.history() }))
+  const before = await author()
+  await page.evaluate(() => window.sheetPrintFixture.open())
+  const dialog = page.getByRole('dialog', { name: '打印设置' }), ignore = dialog.getByRole('checkbox', { name: '忽略打印区域' })
+  await expect(dialog.getByRole('alert')).toContainText('SHEET_PRINT_NATIVE_DYNAMIC_AREA')
+  await ignore.check()
+  await expect(dialog.locator('.print-preview-toolbar').getByText('6 页', { exact: true })).toBeVisible()
+  await expect(dialog.locator('.print-page-canvas canvas[data-render-backend]')).toBeVisible()
+  expect(await author()).toEqual(before)
+  await dialog.getByRole('button', { name: /^取\s*消$/u }).click()
+  await expect(dialog).toBeHidden()
+  await page.evaluate(() => window.sheetPrintFixture.open())
+  await expect(ignore).not.toBeChecked()
+  await expect(dialog.getByRole('alert')).toContainText('SHEET_PRINT_NATIVE_DYNAMIC_AREA')
+})
+test('the original grid preview resumes after the ignored-area output closes', async ({ page }) => {
+  await page.goto(fixtureURL + '?limitedPrintArea&deferAfterPrint')
+  await page.waitForFunction(() => !!window.sheetPrintFixture)
+  await page.evaluate(() => window.sheetPrintFixture.pageGrid())
+  const grid = page.getByRole('dialog', { name: '打印布局' })
+  await expect(grid.getByText('共 1 页', { exact: true })).toBeVisible()
+  await page.evaluate(() => window.sheetPrintFixture.open())
+  const dialog = page.getByRole('dialog', { name: '打印设置' })
+  await dialog.getByRole('checkbox', { name: '忽略打印区域' }).check()
+  await expect(dialog.locator('.print-preview-toolbar').getByText('6 页', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: '打印 / 保存为 PDF', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('iframe')).toHaveCount(1)
+  expect(await page.evaluate(() => window.sheetPrintFixture.captures()[0]?.pages.length)).toBe(6)
+  await page.evaluate(() => window.sheetPrintFixture.finishPrint())
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await expect(grid.getByText('共 1 页', { exact: true })).toBeVisible()
 })
 test('active range screenshots contain real PNG pixels and optional headings change bounds', async ({ page }) => {
   await page.locator('.spreadsheet-canvas').waitFor({ state: 'visible' }).catch(() => page.locator('canvas[data-render-surface]').first().waitFor())

@@ -66,7 +66,10 @@ export async function outputDocumentPrint(prepared: PreparedDocumentPrint): Prom
       if (reservedBytes + rasters.estimatedBytes * 2 > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印图形、页面与输出缓存超过工作内存预算。')
       const scene = rasters.scene(prepared, page)
       if (reservedBytes + rasters.estimatedBytes * 2 > maximum) throw new DocumentPrintError('DOC_PRINT_MEMORY_LIMIT', '打印字形、图形与页面超过工作内存预算。')
-      surface.resize(page.width, page.height, dpr); surface.render(scene); await yieldDocumentPrint(options)
+      assertDocumentPrintTask(options)
+      surface.resize(page.width, page.height, dpr); surface.render(scene)
+      // Start reading back the submitted WebGPU frame in this task. Its
+      // presentation texture can expire before the next task resumes.
       let source = surface.canvas
       if (prepared.settings.color === 'grayscale') {
         grayscale.width = source.width; grayscale.height = source.height

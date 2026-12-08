@@ -56,6 +56,45 @@ test('fit modes shrink without scaling small areas above original size', async (
   settings.layout.area = 'Workbook'; settings.layout.subUnitIds = [{ id: 'data', range: { startRow: 0, endRow: 0, startCol: 0, endCol: 0 } }]
   assert.equal((await planSheetPrint(book, settings)).pages[0].scale, 1)
 })
+test('fit uses one discrete scale across all areas of a sheet', async () => {
+  const { book, sheet, settings } = sample()
+  sheet.defaultColumnWidth = 70
+  settings.layout = { ...settings.layout, pageSizeCustom: { w: 100, h: 100 }, scale: 'FitPages', fitToPages: { width: 2, height: 0 } }
+  const range = (startCol, endCol) => ({ startRow: 0, endRow: 0, startCol, endCol })
+  settings.sheets = { data: { printAreas: [range(0, 2), range(5, 5)] } }
+  const plan = await planSheetPrint(book, settings)
+  assert.deepEqual(plan.pages.map(page => [page.scale, page.fragments[0].range]), [[.71, range(0, 1)], [.71, range(2, 2)], [.71, range(5, 5)]])
+})
+test('fit applies independent row and column targets without deleting authored manual breaks', async () => {
+  const { book, settings } = sample()
+  settings.layout = { ...settings.layout, scale: 'FitPages', fitToPages: { width: 2, height: 3 } }
+  settings.sheets = { data: { rowBreaks: [2, 4, 6, 8, 10], columnBreaks: [1, 2, 3] } }
+  const plan = await planSheetPrint(book, settings)
+  assert.equal(plan.pages.length, 6)
+  assert.ok(plan.pages.every(page => page.scale === 1))
+  assert.deepEqual([...new Set(plan.pages.map(page => page.fragments[0].range.startCol))], [0, 4])
+  assert.deepEqual([...new Set(plan.pages.map(page => page.fragments[0].range.startRow))], [0, 5, 10])
+  settings.layout.fitToPages = { width: 2, height: 0 }
+  assert.equal((await planSheetPrint(book, settings)).pages.length, 12)
+  settings.layout.scale = 'Origin'
+  assert.equal((await planSheetPrint(book, settings)).pages.length, 24)
+})
+test('first occurrences of titles stay in body order and only the seen prefix repeats', async () => {
+  const { book, sheet, settings } = sample()
+  sheet.defaultRowHeight = 25
+  settings.sheets = { data: { printAreas: [{ startRow: 0, endRow: 8, startCol: 0, endCol: 0 }], repeatRows: { start: 3, end: 5 } } }
+  const plan = await planSheetPrint(book, settings)
+  assert.deepEqual(plan.pages.map(page => page.fragments.map(fragment => [fragment.range.startRow, fragment.range.endRow, fragment.repeatRow])),
+    [[[0, 3, false]], [[3, 3, true], [4, 6, false]], [[3, 5, true], [7, 7, false]], [[3, 5, true], [8, 8, false]]])
+})
+test('native fit keeps its 10 percent floor when the content cannot fit the desired page count', async () => {
+  const { book, sheet, settings } = sample()
+  sheet.defaultColumnWidth = 1_000
+  settings.layout.scale = 'FitWidth'
+  const plan = await planSheetPrint(book, settings)
+  assert.ok(plan.pages.length > 1)
+  assert.ok(plan.pages.every(page => page.scale === 0.1))
+})
 test('page order changes traversal without changing source page coverage', async () => {
   const { book, settings } = sample(), over = await planSheetPrint(book, settings); settings.layout.pageOrder = 'downThenOver'; const down = await planSheetPrint(book, settings)
   const positions = plan => plan.pages.map(page => page.fragments.filter(item => !item.repeatColumn && !item.repeatRow).map(item => [item.sourceX, item.sourceY]))
@@ -71,6 +110,14 @@ test('page budget and stale/aborted jobs reject rather than publish partial page
   const { book, settings } = sample(); await assert.rejects(planSheetPrint(book, settings, { maxPages: 1 }), /SHEET_PRINT_LIMIT/)
   const abort = new AbortController(); abort.abort(); await assert.rejects(planSheetPrint(book, settings, { signal: abort.signal }), /取消/)
   await assert.rejects(planSheetPrint(book, settings, { current: () => false }), /SHEET_PRINT_STALE/)
+})
+test('repeat workbook targets reject excess visible areas before starting page layout', async () => {
+  const { book, settings } = sample(), progress = []
+  settings.layout.area = 'Workbook'
+  settings.layout.subUnitIds = Array(2048).fill('data')
+  settings.sheets = { data: { printAreas: Array(1024).fill(dataRange).map(range => ({ ...range })) } }
+  await assert.rejects(planSheetPrint(book, settings, { maxPages: 1, onProgress: stage => progress.push(stage) }), /SHEET_PRINT_LIMIT/)
+  assert.deepEqual(progress, [])
 })
 test('an explicitly emptied print-area list never falls back to the full used range', async () => {
   const { book, settings } = sample(); settings.sheets = { data: { printAreas: [] } }

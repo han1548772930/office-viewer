@@ -16,9 +16,13 @@ const observer = new MutationObserver(() => {
         const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight
         const context = canvas.getContext('2d'); context.drawImage(image, 0, 0)
         const pixels = context.getImageData(0, 0, canvas.width, Math.ceil(canvas.height / 4)).data
-        let ink = 0; for (let n = 0; n < pixels.length; n += 4) if (pixels[n] + pixels[n + 1] + pixels[n + 2] < 600) ink++
+        let ink = 0, green = 0
+        for (let n = 0; n < pixels.length; n += 4) {
+          if (pixels[n + 3] > 0 && pixels[n] + pixels[n + 1] + pixels[n + 2] < 600) ink++
+          if (pixels[n + 3] > 0 && pixels[n + 1] > 120 && pixels[n] < 70) green++
+        }
         canvas.width = canvas.height = 1
-        return { ink, width: image.naturalWidth, height: image.naturalHeight }
+        return { ink, green, width: image.naturalWidth, height: image.naturalHeight }
       })
       captures.push(pages); frame.contentWindow.dispatchEvent(new Event('afterprint'))
     }
@@ -48,8 +52,10 @@ window.nativeHeaderFixture = {
     surface?.dispose()
     const page = prepared.plan.pages[index], product = createSheetPrintPageScene(prepared, page)
     surface = await createRenderSurface(document.querySelector('#preview'), { preferredBackend: backend })
-    surface.resize(page.size.w, page.size.h, 1.25); surface.render(product.scene)
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    surface.resize(page.size.w, page.size.h, 1.25)
+    // Read the submitted canvas in the same task; a WebGPU presentation texture
+    // is not a persistent readback buffer after subsequent animation frames.
+    surface.render(product.scene)
     const canvas = document.createElement('canvas'); canvas.width = surface.canvas.width; canvas.height = surface.canvas.height
     const context = canvas.getContext('2d'); context.drawImage(surface.canvas, 0, 0)
     const pictures = product.scene.commands.filter(command => command.kind === 'image').map(command => {
@@ -57,17 +63,20 @@ window.nativeHeaderFixture = {
       const pixels = context.getImageData(x, y, w, h).data
       let ink = 0, red = 0, green = 0
       for (let n = 0; n < pixels.length; n += 4) {
-        if (pixels[n] + pixels[n + 1] + pixels[n + 2] < 600) ink++
-        if (pixels[n] > 150 && pixels[n + 1] < 70) red++
-        if (pixels[n + 1] > 120 && pixels[n] < 70) green++
+        if (pixels[n + 3] > 0 && pixels[n] + pixels[n + 1] + pixels[n + 2] < 600) ink++
+        if (pixels[n + 3] > 0 && pixels[n] > 150 && pixels[n + 1] < 70) red++
+        if (pixels[n + 3] > 0 && pixels[n + 1] > 120 && pixels[n] < 70) green++
       }
       return { x: command.x, y: command.y, width: command.width, height: command.height, ink, red, green }
     })
-    const result = { backend: surface.canvas.dataset.renderBackend, pictures, texts: product.scene.commands.filter(command => command.kind === 'text').map(command => command.text) }
+    const textCommands = product.scene.commands.filter(command => command.kind === 'text')
+    const result = { backend: surface.canvas.dataset.renderBackend, pictures, texts: textCommands.map(command => command.text),
+      textLayout: textCommands.map(({ text, font, clip, x, y }) => ({ text, font, clip, x, y })) }
     product.dispose(); canvas.width = canvas.height = 1
     return result
   },
   async output() { await outputSheetPrint(prepared, { dpr: 1 }); return copy(captures.at(-1)) },
+  async exportBytes() { return [...new Uint8Array((await exportOfficeModel('workbook', model)).bytes)] },
   async roundtrip() {
     release()
     const written = await exportOfficeModel('workbook', model), parsed = await parseOfficeFile(new File([written.bytes], 'header-reopened.xlsx'), { unitId: 'header-reopened' })

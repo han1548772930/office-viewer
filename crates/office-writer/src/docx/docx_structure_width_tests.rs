@@ -1,6 +1,8 @@
 //! Deferred actual-host geometry and responsive native projection contracts.
 use std::io::{Cursor, Read};
 
+use office_io_common::conditional_format_xml;
+use office_io_common::document_watermark::WORD_NS;
 use serde_json::{Value, json};
 
 use super::{layout, prepare};
@@ -194,7 +196,7 @@ fn footnote_section_columns_endnote_destination_and_shared_special_story_widths_
 }
 
 #[test]
-fn endnote_structures_use_full_destination_width_while_body_keeps_unequal_columns() {
+fn endnote_structures_and_merged_objects_use_the_narrowest_destination_column() {
     let mut first = paragraph("reference");
     first["runs"] = json!([{"text":"i","metadata":{"note":{"type":"endnote","noteId":"note"}}}]);
     let mut input = model(vec![
@@ -203,16 +205,29 @@ fn endnote_structures_use_full_destination_width_while_body_keeps_unequal_column
         "width":600,"columnProperties":[{"width":120,"paddingEnd":20},{"width":350,"paddingEnd":0}]}},"runs":[]}),
         paragraph("tail"),
     ]);
-    input["endnotes"] = json!({"note":{"id":"note","content":{"blocks":[quote("endnote-quote")]}}});
+    let image = json!({"id":"endnote-image","type":"image","runs":[],"metadata":{"image":{
+        "src":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==",
+        "width":16,"height":16,"alt":"Endnote pixel"}}});
+    let merged = json!({"id":"endnote-table","type":"table","runs":[],"metadata":{"table":{
+        "columnWidths":[60,60],"rows":[{"id":"endnote-row","cells":[{"id":"endnote-cell",
+        "rowSpan":1,"colSpan":2,"style":{"margin":{"top":0,"right":3,"bottom":0,"left":7}},
+        "blocks":[quote("endnote-nested-quote"),image]}]}]}}});
+    input["endnotes"] =
+        json!({"note":{"id":"note","content":{"blocks":[quote("endnote-quote"),merged]}}});
     input["blocks"]
         .as_array_mut()
         .unwrap()
         .push(quote("destination-body-quote"));
     let original = input.clone();
     let projected = prepare(input).unwrap();
-    close(
-        width(&projected["endnotes"]["note"]["content"]["blocks"][0]),
-        500.0,
+    let note_blocks = &projected["endnotes"]["note"]["content"]["blocks"];
+    close(width(&note_blocks[0]), 120.0);
+    let cell = &table(&note_blocks[1])["rows"][0]["cells"][0];
+    assert_eq!(cell["colSpan"], 2);
+    close(width(&cell["blocks"][0]), 110.0);
+    assert_eq!(
+        cell["blocks"][1]["metadata"]["image"]["alt"],
+        "Endnote pixel"
     );
     close(
         width(projected["blocks"].as_array().unwrap().last().unwrap()),
@@ -220,7 +235,43 @@ fn endnote_structures_use_full_destination_width_while_body_keeps_unequal_column
     );
     let (bytes, warnings) = crate::export_docx_bytes(&original.to_string()).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert!(part(&bytes, "word/endnotes.xml").contains("<w:gridCol w:w=\"7500\"/>"));
+    let notes = part(&bytes, "word/endnotes.xml");
+    assert!(
+        notes.contains("<w:gridCol w:w=\"1800\"/>"),
+        "endnote uses the actual column"
+    );
+    let note_xml = conditional_format_xml::parse(&notes).expect("valid native endnote XML");
+    let merged = note_xml
+        .descendants("tc")
+        .into_iter()
+        .find(|cell| {
+            cell.children.iter().any(|properties| {
+                properties.is(WORD_NS, "tcPr")
+                    && properties.children.iter().any(|span| {
+                        span.is(WORD_NS, "gridSpan")
+                            && span.attribute_ns(WORD_NS, "val") == Some("2")
+                    })
+            })
+        })
+        .expect("native endnote cell spanning two columns");
+    let drawings = merged.descendants("drawing");
+    assert_eq!(
+        drawings.len(),
+        1,
+        "the merged cell keeps its native drawing"
+    );
+    assert!(
+        drawings[0]
+            .descendants("docPr")
+            .iter()
+            .any(|properties| { properties.attribute_ns("", "descr") == Some("Endnote pixel") }),
+        "the merged cell keeps its picture description"
+    );
+    let relationships = part(&bytes, "word/_rels/endnotes.xml.rels");
+    assert!(
+        relationships.contains("/image\"") && relationships.contains("media/"),
+        "the endnote part must own the embedded picture relationship"
+    );
     assert!(part(&bytes, "word/document.xml").contains("<w:gridCol w:w=\"1800\"/>"));
     let document =
         super::super::source_xml::parse_xml(&part(&bytes, "word/document.xml"), true).unwrap();

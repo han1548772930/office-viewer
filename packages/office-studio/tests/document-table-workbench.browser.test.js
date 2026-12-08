@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
@@ -35,6 +36,231 @@ const selected = range => page.evaluate(range => window.documentTableFixture.sel
 async function hoverCell(row = 0, column = 0, pageIndex) { await page.waitForFunction(() => window.documentTableFixture.ready()); const point = await page.evaluate(({ row, column, pageIndex }) => window.documentTableFixture.point(row, column, pageIndex), { row, column, pageIndex }); await page.mouse.move(point.x, point.y); return point }
 async function contextProperty(title, row = 0, column = 0) { const point = await hoverCell(row, column); await page.mouse.click(point.x, point.y, { button: 'right' }); await page.getByRole('menuitem', { name: title, exact: true }).click(); return page.getByRole('dialog') }
 const rowSource = document => document.blocks.find(block => block.id === 'table').metadata.table
+const textAnchorArtifacts = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-text-office')
+const floatingNotesArtifacts = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-notes-office')
+async function chooseProperty(dialog, label, option) {
+  await dialog.getByRole('combobox', { name: label, exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').getByText(option, { exact: true }).click()
+  await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0)
+}
+
+async function verifyFloatingNativeReopen(bytes, expected, reportPath) {
+  const reopened = await page.evaluate(bytes => window.documentTableFixture.nativeReopen(bytes), bytes)
+  await writeFile(reportPath, JSON.stringify(reopened, null, 2), 'utf8')
+  assert.deepEqual(reopened.summary.positioning, expected.positioning)
+  assert.deepEqual(reopened.summary.body, expected.body)
+  assert.deepEqual(reopened.summary.rows, expected.rows)
+  assert.equal(reopened.summary.headerRows, expected.headerRows)
+  assert.ok(Math.abs(reopened.summary.width - expected.width) <= 1 / 15)
+  assert.equal(reopened.summary.columns.length, expected.columns.length)
+  reopened.summary.columns.forEach((width, index) => assert.ok(Math.abs(width - expected.columns[index]) <= 1 / 15))
+  await page.waitForFunction(() => window.documentTableFixture.ready())
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeVisible()
+  return reopened
+}
+
+async function verifyFloatingTextAnchor(bytes, source, report) {
+  const position = source.positioning
+  const verticalTwips = Math.round(position.vertical.offset * 15)
+  const expected = { ...source, positioning: { ...position, vertical: { anchor: 'text', offset: verticalTwips / 15 } } }
+  const reopened = await verifyFloatingNativeReopen(bytes, expected, resolve(textAnchorArtifacts, report))
+  assert.deepEqual(reopened.nativePositioning, {
+    horzAnchor: 'page', vertAnchor: 'text', tblpX: '975', tblpY: String(verticalTwips),
+    topFromText: '120', rightFromText: '150', bottomFromText: '180', leftFromText: '210', overlap: 'never',
+  })
+}
+
+test('floating table native DOCX retains anchors, spacing and every cell through the production Worker roundtrip', async () => {
+  const directory = resolve('.codex-artifacts/validation-20261208-cont/docs-floating-table-office')
+  await mkdir(directory, { recursive: true })
+  const wordPath = process.env.OFFICE_DOCS_FLOATING_WORD_FILE
+  const exported = wordPath
+    ? JSON.parse(await readFile(resolve(directory, 'contract.json'), 'utf8'))
+    : await page.evaluate(() => window.documentTableFixture.floatingNativeExport({ preparePageAnchor: true }))
+  const bytes = wordPath ? [...await readFile(wordPath)] : exported.bytes
+  if (!wordPath) {
+    assert.equal(exported.unchanged, true, 'native output must not rewrite the editor model')
+    await writeFile(resolve(directory, 'exported-floating-table.docx'), Buffer.from(bytes))
+    const { bytes: _bytes, ...contract } = exported
+    await writeFile(resolve(directory, 'contract.json'), JSON.stringify(contract, null, 2), 'utf8')
+  }
+  await verifyFloatingNativeReopen(bytes, exported.source, resolve(directory, wordPath ? 'word-reimport.json' : 'native-reimport.json'))
+})
+
+// ONLYOFFICE web-apps f79972a4 TableSettingsAdvanced.js:502-869 exposes wrapping,
+// separate page-relative axes, text distances and overlap in one table edit.
+test.each([[false, 'classic'], [true, 'grid']])('floating table positioning fields preserve physical anchors, one history and reopening in dark %s, %s', async (dark, variant) => {
+  await page.evaluate(({ dark, variant }) => window.documentTableFixture.appearance(dark, variant), { dark, variant })
+  const before = await snapshot(), depth = (await history()).undo
+  const dialog = await contextProperty('表格属性')
+  await chooseProperty(dialog, '文字环绕', '文字环绕')
+  await dialog.getByLabel('表格宽度（px）', { exact: true }).fill('260')
+  await chooseProperty(dialog, '水平参考位置', '页面')
+  await chooseProperty(dialog, '垂直参考位置', '页面')
+  await dialog.getByLabel('水平偏移（px）', { exact: true }).fill('80')
+  await dialog.getByLabel('垂直偏移（px）', { exact: true }).fill('90')
+  for (const [side, distance] of [['上', 8], ['右', 10], ['下', 12], ['左', 14]]) {
+    await dialog.getByLabel(side + '侧文字间距（px）', { exact: true }).fill(String(distance))
+  }
+  await dialog.getByRole('checkbox', { name: '允许表格重叠', exact: true }).uncheck()
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
+  await expect(dialog).toBeHidden()
+  await page.waitForFunction(() => window.documentTableFixture.ready())
+  const after = await snapshot(), table = rowSource(after)
+  assert.deepEqual(table.style.positioning, { horizontal: { anchor: 'page', offset: 80 }, vertical: { anchor: 'page', offset: 90 },
+    distances: { top: 8, right: 10, bottom: 12, left: 14 }, allowOverlap: false })
+  assert.equal(table.style.width, 260)
+  assert.deepEqual(after.blocks.filter(block => block.id !== 'table'), before.blocks.filter(block => block.id !== 'table'))
+  assert.deepEqual(table.rows, rowSource(before).rows)
+  assert.equal((await history()).undo, depth + 1)
+  const geometry = await page.evaluate(() => window.documentTableFixture.tableLayout())
+  assert.ok(geometry.fragments.some(fragment => fragment.page > 0), 'the positioned source retains real continuation fragments')
+  assert.ok(geometry.fragments.every(fragment => Math.abs(fragment.x - geometry.pages[fragment.page].x - 80) < 1e-6))
+  assert.equal(geometry.fragments[0].y - geometry.pages[geometry.fragments[0].page].y, 90)
+  const input = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await expect(input).toBeFocused()
+  await input.press('Control+z')
+  await expect.poll(async () => (await snapshot()).blocks).toEqual(before.blocks)
+  await input.press('Control+y')
+  await expect.poll(async () => (await snapshot()).blocks).toEqual(after.blocks)
+  await page.evaluate(() => window.documentTableFixture.saveReopen())
+  await page.waitForFunction(() => window.documentTableFixture.ready())
+  assert.deepEqual((await snapshot()).blocks, after.blocks)
+  const reopened = await contextProperty('表格属性')
+  await expect(reopened.getByLabel('水平偏移（px）', { exact: true })).toHaveValue('80')
+  await expect(reopened.getByLabel('垂直偏移（px）', { exact: true })).toHaveValue('90')
+  await expect(reopened.getByRole('checkbox', { name: '允许表格重叠', exact: true })).not.toBeChecked()
+  await reopened.getByRole('button', { name: /^取\s*消$/ }).click()
+})
+
+test('floating table offset and move with text keep measured anchors until an offset is authored', async () => {
+  const initial = { horizontal: { anchor: 'page', align: 'right' }, vertical: { anchor: 'page', offset: 90 },
+    distances: { top: 8, right: 10, bottom: 12, left: 14 }, allowOverlap: false }
+  assert.equal(await page.evaluate(positioning => window.documentTableFixture.tableStyle({ width: 260, positioning }), initial), true)
+  const before = await snapshot(), depth = (await history()).undo
+  const dialog = await contextProperty('表格属性')
+  const layout = await page.evaluate(() => window.documentTableFixture.tableLayout())
+  const fragment = layout.fragments[0], paper = layout.pages[fragment.page]
+  const horizontal = dialog.getByRole('spinbutton', { name: '水平偏移（px）', exact: true })
+  const vertical = dialog.getByRole('spinbutton', { name: '垂直偏移（px）', exact: true })
+  await chooseProperty(dialog, '水平定位方式', '绝对偏移')
+  await expect(horizontal).toHaveValue(String(fragment.x - paper.x))
+  await chooseProperty(dialog, '水平参考位置', '页边距')
+  await expect(horizontal).toHaveValue(String(fragment.x - paper.content.x))
+  await horizontal.fill('65')
+  await chooseProperty(dialog, '水平参考位置', '页面')
+  await expect(horizontal).toHaveValue('65')
+  await chooseProperty(dialog, '水平定位方式', '居中')
+  await chooseProperty(dialog, '水平定位方式', '绝对偏移')
+  await expect(horizontal).toHaveValue('65')
+  const move = dialog.getByRole('checkbox', { name: '随文字移动', exact: true })
+  await expect(move).not.toBeChecked()
+  await move.check()
+  await expect(move).toBeChecked()
+  const textOffset = Number(await vertical.inputValue())
+  assert.ok(Number.isFinite(textOffset) && textOffset !== 90, 'a different origin needs a new offset')
+  await move.uncheck()
+  await expect(vertical).toHaveValue('90')
+  await chooseProperty(dialog, '垂直参考位置', '文字')
+  await expect(move).toBeChecked()
+  assert.equal(Number(await vertical.inputValue()), textOffset)
+  assert.deepEqual((await snapshot()).blocks, before.blocks)
+  assert.equal((await history()).undo, depth)
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
+  await expect(dialog).toBeHidden()
+  await page.waitForFunction(() => window.documentTableFixture.ready())
+  const changed = await snapshot(), positioned = rowSource(changed).style.positioning
+  assert.deepEqual(positioned, { ...initial, horizontal: { anchor: 'page', offset: 65 }, vertical: { anchor: 'text', offset: textOffset } })
+  assert.deepEqual(rowSource(changed).rows, rowSource(before).rows)
+  assert.deepEqual(changed.blocks.filter(block => block.id !== 'table'), before.blocks.filter(block => block.id !== 'table'))
+  const nextLayout = await page.evaluate(() => window.documentTableFixture.tableLayout())
+  assert.equal(nextLayout.fragments[0].y - nextLayout.pages[fragment.page].y, 90)
+  assert.equal((await history()).undo, depth + 1)
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
+  await page.evaluate(() => window.documentTableFixture.saveReopen())
+  assert.deepEqual((await snapshot()).blocks, changed.blocks)
+  const { bytes, ...contract } = await page.evaluate(() => window.documentTableFixture.floatingNativeExport())
+  assert.equal(contract.unchanged, true)
+  assert.deepEqual(contract.source.positioning, positioned)
+  await mkdir(textAnchorArtifacts, { recursive: true })
+  await writeFile(resolve(textAnchorArtifacts, 'exported-floating-table.docx'), Buffer.from(bytes))
+  await writeFile(resolve(textAnchorArtifacts, 'contract.json'), JSON.stringify(contract, null, 2), 'utf8')
+  await verifyFloatingTextAnchor(bytes, contract.source, 'native-reimport.json')
+})
+
+if (process.env.OFFICE_DOCS_FLOATING_TEXT_WORD_FILE) test('Word resaves an authored floating table with its text anchor and spacing', async () => {
+  const contract = JSON.parse(await readFile(resolve(textAnchorArtifacts, 'contract.json'), 'utf8'))
+  const bytes = await readFile(process.env.OFFICE_DOCS_FLOATING_TEXT_WORD_FILE)
+  await verifyFloatingTextAnchor([...bytes], contract.source, 'word-reimport.json')
+})
+
+const floatingNotesLayout = () => page.evaluate(() => window.documentTableFixture.floatingNotesLayout())
+function assertFloatingNotesLayout(layout, expectNativeRule) {
+  const { table, footnote, endnote, divider, separator, later } = layout
+  assert.equal(table.column, 1)
+  assert.equal(footnote.page, table.page)
+  assert.equal(footnote.column, 0)
+  assert.equal(endnote.page, table.page)
+  assert.equal(endnote.column, table.column)
+  assert.equal(endnote.sectionId, table.sectionId)
+  assert.equal(separator.page, table.page)
+  if (expectNativeRule) assert.ok(divider, 'the authored horizontal separator must render')
+  assert.ok((divider ?? separator).y >= table.bottom - 1e-6, 'the endnote separator must be below the floating table')
+  assert.ok(endnote.y >= (divider ?? separator).bottom - 1e-6)
+  assert.ok(later.page > endnote.page || later.y >= endnote.bottom - 1e-6)
+  assert.notEqual(later.sectionId, endnote.sectionId)
+  assert.equal(layout.footnoteText.trim(), 'Preserved footnote')
+  assert.equal(layout.endnoteText.trim(), 'Preserved endnote')
+  assert.deepEqual(layout.references, [{ kind: 'footnote', page: footnote.page, column: 0 },
+    { kind: 'endnote', page: endnote.page, column: 1 }])
+  assert.equal(layout.continuous, true)
+  assert.ok(!layout.diagnostics.includes('DOCUMENT_NOTE_LAYOUT_NOT_CONVERGED'))
+}
+
+test('continuous section floating table and notes retain Canvas placement through edit history and DOCX roundtrip', async () => {
+  await page.evaluate(() => window.documentTableFixture.floatingNotesSetup())
+  const before = await snapshot(), depth = (await history()).undo
+  const dialog = await contextProperty('表格属性')
+  await chooseProperty(dialog, '文字环绕', '文字环绕')
+  await chooseProperty(dialog, '水平参考位置', '文字')
+  await chooseProperty(dialog, '水平定位方式', '左对齐')
+  await chooseProperty(dialog, '垂直参考位置', '页边距')
+  await chooseProperty(dialog, '垂直定位方式', '绝对偏移')
+  await dialog.getByRole('spinbutton', { name: '垂直偏移（px）', exact: true }).fill('28')
+  await dialog.getByRole('button', { name: /^应\s*用$/ }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
+  const changed = await snapshot(), authored = rowSource(changed).style.positioning
+  assert.deepEqual(authored.vertical, { anchor: 'margin', offset: 28 })
+  assert.deepEqual(changed.footnotes, before.footnotes)
+  assert.deepEqual(changed.endnotes, before.endnotes)
+  assert.equal((await history()).undo, depth + 1)
+  await page.waitForFunction(() => window.documentTableFixture.ready())
+  assertFloatingNotesLayout(await floatingNotesLayout(), true)
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).press('Control+z')
+  await expect.poll(async () => rowSource(await snapshot()).style.positioning).toBeUndefined()
+  await page.getByRole('textbox', { name: '文档文字输入', exact: true }).press('Control+y')
+  await expect.poll(async () => rowSource(await snapshot()).style.positioning).toEqual(authored)
+  assert.equal((await history()).undo, depth + 1)
+  const { bytes, ...contract } = await page.evaluate(() => window.documentTableFixture.floatingNativeExport())
+  assert.equal(contract.unchanged, true)
+  await mkdir(floatingNotesArtifacts, { recursive: true })
+  await writeFile(resolve(floatingNotesArtifacts, 'exported-floating-table.docx'), Buffer.from(bytes))
+  await writeFile(resolve(floatingNotesArtifacts, 'contract.json'), JSON.stringify(contract, null, 2), 'utf8')
+  await verifyFloatingNativeReopen(bytes, contract.source, resolve(floatingNotesArtifacts, 'native-reimport.json'))
+  const reopened = await floatingNotesLayout()
+  await writeFile(resolve(floatingNotesArtifacts, 'native-layout.json'), JSON.stringify(reopened, null, 2), 'utf8')
+  assertFloatingNotesLayout(reopened, false)
+}, 120_000)
+
+if (process.env.OFFICE_DOCS_FLOATING_NOTES_WORD_FILE) test('Word resaves a continuous section floating table with both note bodies', async () => {
+  const contract = JSON.parse(await readFile(resolve(floatingNotesArtifacts, 'contract.json'), 'utf8'))
+  const bytes = await readFile(process.env.OFFICE_DOCS_FLOATING_NOTES_WORD_FILE)
+  await verifyFloatingNativeReopen([...bytes], contract.source, resolve(floatingNotesArtifacts, 'word-reimport.json'))
+  const reopened = await floatingNotesLayout()
+  await writeFile(resolve(floatingNotesArtifacts, 'word-layout.json'), JSON.stringify(reopened, null, 2), 'utf8')
+  assertFloatingNotesLayout(reopened, false)
+}, 120_000)
 
 test.each([[false, 'classic', 'permission'], [true, 'grid', 'permission'], [false, 'classic', 'composition'], [true, 'grid', 'composition']])('the table insert dialog follows live disabled state in dark %s, %s, %s', async (dark, variant, trigger) => {
   await page.evaluate(({ dark, variant }) => window.documentTableFixture.appearance(dark, variant), { dark, variant })

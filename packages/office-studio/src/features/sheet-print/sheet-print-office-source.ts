@@ -12,7 +12,7 @@ function same(left: unknown, right: unknown): boolean {
 }
 /** A native field that the browser cannot interpret remains explicit until
  * the user supplies a different supported setting for that same field. */
-export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, nativeHeaderReady = false): string[] {
+export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, nativeHeaderReady = false, usesPrintArea = true): string[] {
   const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), source = sheet?.metadata?.printOfficeSource
   if (!record(source) || !Array.isArray(source.unresolved)) return []
   const rawBaseline = source.diagnosticBaseline ?? source.baseline
@@ -26,8 +26,8 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
   const localChanged = (keys: readonly string[]): boolean => keys.some(key => !same(baseline[key], perSheet?.[key as keyof NonNullable<typeof perSheet>]))
   return source.unresolved.filter((code): code is string => typeof code === 'string').filter(code => {
     if (code === 'SHEET_PRINT_PAPER_SIZE_UNMAPPED') return !changed('layout', ['paperSize', 'pageSizeCustom'])
-    if (code === 'SHEET_PRINT_NATIVE_MULTI_PAGE_FIT') return !changed('layout', ['scale', 'customScale'])
-    if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_AREA') return !localChanged(['printAreas'])
+    if (code === 'SHEET_PRINT_NATIVE_MULTI_PAGE_FIT') return !changed('layout', ['scale', 'customScale', 'fitToPages'])
+    if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_AREA') return usesPrintArea && !localChanged(['printAreas'])
     if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_TITLES') return !localChanged(['repeatRows', 'repeatColumns']) && !changed('layout', ['freeze'])
     if (code === 'SHEET_PRINT_NATIVE_PARTIAL_BREAK') return !localChanged(['rowBreaks', 'columnBreaks'])
     if (['SHEET_PRINT_NATIVE_RICH_HEADER', 'SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER'].includes(code)) return !nativeHeaderReady && !changed('render', ['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'])
@@ -37,8 +37,7 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
 
 export function sheetPrintNativeHeader(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings) {
   const source = workbook.sheets.find(sheet => sheet.id === sheetId)?.metadata?.printOfficeSource
-  if (!record(source) || !record(source.native) || !Array.isArray(source.unresolved)
-    || !source.unresolved.some(code => ['SHEET_PRINT_NATIVE_RICH_HEADER', 'SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER'].includes(String(code)))) return undefined
+  if (!record(source) || !record(source.native) || !Array.isArray(source.unresolved)) return undefined
   const baseline = source.diagnosticBaseline ?? source.baseline, render = { ...settings.render, ...settings.sheets?.[sheetId]?.render }
   if (!record(baseline) || !record(baseline.render)) return undefined
   const before = baseline.render

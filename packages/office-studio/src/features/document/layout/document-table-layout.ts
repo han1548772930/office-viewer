@@ -67,12 +67,16 @@ function appendSlice(measurement: DocumentTableMeasurement, start: number, end: 
   for (const source of measurement.tables) {
     const from = Math.max(start, source.y), to = Math.min(end, source.y + source.height)
     if (to <= from + EPSILON) continue
-    result.tableFragments.push({ tableId: source.tableId, depth: source.depth, x: left + source.x, y: top + from - start,
+    const x = left + source.x, y = top + from - start
+    const continuedBefore = source.continuedBefore || from > source.y + EPSILON
+    result.tableFragments.push({ tableId: source.tableId, depth: source.depth, x, y,
       width: source.width, height: to - from, ...location, sourceStart: from - source.y, sourceEnd: to - source.y,
       columnWidths: [...source.columnWidths], rows: source.rows.map(row => ({ ...row, y: top + row.y - start })), repeatedHeader,
+      ...(source.depth === 0 && !repeatedHeader && !continuedBefore && !sourceContinuation
+        ? { textAnchorOffset: { x: x - flow.column.x, y: y - flow.cursor } } : {}),
       ...(source.depth === 0 && sourceContinuation ? { sourceContinuation } : {}),
       ...(source.clip ? { clip: intersectTableRect(translateTableRect(source.clip, dx, dy), band) } : {}),
-      continuedBefore: source.continuedBefore || from > source.y + EPSILON, continuedAfter: to < source.y + source.height - EPSILON })
+      continuedBefore, continuedAfter: to < source.y + source.height - EPSILON })
   }
   if (positionedTop === undefined) flow.consume(end - start)
 }

@@ -5655,6 +5655,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <SheetShapeTextDialog :open="uiShapeTextOpen" v-model:value="uiShapeTextDraft" :error="uiShapeError" @confirm="uiShapeConfirmText" @cancel="uiShapeCloseText" @closed="uiShapeAfterClose" />
     <SheetPrintDialog :open="uiPrintOpen" :settings="uiPrintSettings" :prepared="uiPrintPrepared" :page-index="uiPrintPageIndex"
       :busy="uiPrintBusy" :printing="uiPrintPrinting" :error="uiPrintError" :progress="uiPrintProgress"
+      :ignore-print-area="printUi.ignorePrintArea.value" @update:ignore-print-area="printUi.setIgnorePrintArea"
       :sheets="workbook.sheets" :active-sheet-id="activeSheetId" :can-save="printSettingsEditable" @change="uiPrintUpdate"
       @update:page-index="uiPrintPageIndex = $event" @cancel="uiPrintCancel()" @closed="uiPrintAfterClose" @confirm="uiPrintRun(SHEET_PRINT_COMMANDS.confirm)" @save="uiPrintSaveSettings" @retry="uiPrintRefresh" />
     <SheetPrintGridPanel :open="uiPrintGridOpen" :visible="uiPrintGridVisible" :settings="uiPrintSettings" :page-count="uiPrintPages.length"

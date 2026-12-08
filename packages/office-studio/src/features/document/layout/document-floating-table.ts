@@ -73,8 +73,26 @@ export function documentFloatingTableTop(rect: LayoutRect, position: DocumentTab
   return top + position.distances.top
 }
 
-export function documentFloatingTablePagePosition(layout: DocumentLayout | undefined, tableId: string): { x: number; y: number } | undefined {
+function documentTableReferenceFrame(layout: DocumentLayout | undefined, tableId: string) {
   const fragment = layout?.tableFragments?.find(fragment => fragment.tableId === tableId && !fragment.repeatedHeader && !fragment.continuedBefore)
   const page = fragment && layout?.pages.find(page => page.index === fragment.page)
-  return page && fragment ? { x: fragment.x - page.x, y: fragment.y - page.y } : undefined
+  return page && fragment ? { page, fragment } : undefined
+}
+
+export function documentFloatingTablePagePosition(layout: DocumentLayout | undefined, tableId: string): { x: number; y: number } | undefined {
+  const frame = documentTableReferenceFrame(layout, tableId)
+  return frame && { x: frame.fragment.x - frame.page.x, y: frame.fragment.y - frame.page.y }
+}
+
+export type DocumentTableAnchorOffsets = Partial<Record<DocumentTablePositioning['horizontal']['anchor'], Pick<LayoutRect, 'x' | 'y'>>>
+
+export function documentTableAnchorOffsets(layout: DocumentLayout | undefined, tableId: string): DocumentTableAnchorOffsets | undefined {
+  const frame = documentTableReferenceFrame(layout, tableId)
+  if (!frame) return undefined
+  const { page, fragment } = frame
+  return {
+    page: { x: fragment.x - page.x, y: fragment.y - page.y },
+    margin: { x: fragment.x - page.content.x, y: fragment.y - page.content.y },
+    text: fragment.textAnchorOffset,
+  }
 }

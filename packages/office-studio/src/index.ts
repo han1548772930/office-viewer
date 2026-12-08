@@ -806,7 +806,7 @@ export { WORKBOOK_OUTPUT_PERMISSION_COMMAND } from './features/sheet-protection/
 export type { WorkbookOutputPermissions, WorkbookOutputTarget } from './features/sheet-protection/workbook-output-permissions.ts'
 export { WORKBOOK_PROTECTION_PERMISSION_COMMAND } from './features/sheet-protection/workbook-protection-permissions'
 export type { WorkbookProtectionPermissions } from './features/sheet-protection/workbook-protection-permissions'
-export type { SheetPrintSettings, SheetPrintLayoutConfig, SheetPrintRenderConfig, SheetPrintSheetSettings, SheetPrintSelection } from './domain/sheet-print.ts'
+export type { SheetPrintSettings, SheetPrintFitPages, SheetPrintLayoutConfig, SheetPrintRenderConfig, SheetPrintSheetSettings, SheetPrintSelection } from './domain/sheet-print.ts'
 export type { PublicSheetPrintLayoutConfig, PublicSheetPrintLayoutInput as ISheetPrintLayoutConfig,
   PublicSheetPrintRenderConfig as ISheetPrintRenderConfig, PublicSheetPrintRange } from './api/sheet-print-public.ts'
 export type { DocumentWatermarkModel, DocumentWatermarkRule, DocumentWatermarkScope } from './domain/document-watermark.ts'

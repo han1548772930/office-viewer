@@ -261,8 +261,8 @@ fn real_endnote_export_preserves_body_columns_and_restores_one_complete_author_b
     }
     if let Ok(directory) = std::env::var("OFFICE_DOCS_ENDNOTE_NATIVE_OUTPUT") {
         for columns in [2, 3] {
-            let mut input = fixture(columns, 400, 0);
-            input["endnotes"]["note"]["content"]["blocks"][0] =
+            let mut input = fixture(columns, 400, 1);
+            input["endnotes"]["note"]["content"]["blocks"][1] =
                 paragraph("author", "endnote author ABCDEFGH");
             let bytes = export(&input);
             let id = format!("fullwidth-endnote-author-line-columns-{columns}-writer");
@@ -270,7 +270,7 @@ fn real_endnote_export_preserves_body_columns_and_restores_one_complete_author_b
             std::fs::write(&path, &bytes).expect("native line-width diagnostic DOCX");
             samples.push(json!({"id":id,"path":path,"diagnosticOnly":true,
                 "nativeWriter":true,"noteKind":"endnote","paperHeight":400,
-                "breaks":0,"columnCount":columns,"expectedAuthorPhysicalPage":1,
+                "breaks":1,"columnCount":columns,"expectedAuthorPhysicalPage":2,
                 "expectedNoteText":"endnote author ABCDEFGH","expectedAuthorLineCount":1}));
         }
         std::fs::write(
@@ -315,7 +315,7 @@ fn endnote_page_carriers_do_not_move_content_or_assume_a_missing_body_page() {
 }
 
 #[test]
-fn fullwidth_endnotes_keep_each_real_section_destination_and_suppressed_owner() {
+fn endnotes_keep_each_authored_section_and_its_suppressed_owner() {
     let mut input = fixture(2, 400, 0);
     input["noteSettings"]["endnote"]["position"] = json!("sectEnd");
     input["blocks"]
@@ -339,13 +339,22 @@ fn fullwidth_endnotes_keep_each_real_section_destination_and_suppressed_owner() 
         );
         let bytes = export(&input);
         let xml = part(&bytes, "word/document.xml");
+        assert_eq!(section_counts(&xml), vec![2, 3, 1]);
+        let physical = native::parse(&xml).expect("native section columns");
+        let physical_sections = physical.descendants("sectPr");
+        let start_types = physical_sections
+            .iter()
+            .map(|section| {
+                section
+                    .children
+                    .iter()
+                    .find(|node| node.is(WORD_NS, "type"))
+                    .and_then(|node| node.attribute_ns(WORD_NS, "val"))
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
-            section_counts(&xml),
-            if suppressed {
-                vec![2, 3, 1, 1]
-            } else {
-                vec![2, 1, 3, 1]
-            }
+            start_types,
+            vec![None, Some("nextPage"), Some("continuous")]
         );
         let source = Source::from_xml(&part(&bytes, contract::PART_NAME)).expect("shared source");
         let inverse = source
@@ -395,7 +404,7 @@ fn fullwidth_endnotes_keep_each_real_section_destination_and_suppressed_owner() 
 
 #[test]
 fn terminal_native_table_stays_in_authored_columns_and_carrier_is_owned_by_body_inverse() {
-    let mut input = fixture(2, 400, 0);
+    let mut input = fixture(2, 400, 1);
     input["blocks"]
         .as_array_mut()
         .expect("body blocks")
@@ -431,9 +440,36 @@ fn terminal_native_table_stays_in_authored_columns_and_carrier_is_owned_by_body_
     record_native_section_case(
         "section-endnotes-terminal-table-writer",
         &bytes,
-        json!({"expectedAuthorPhysicalPage":1,"expectedPhysicalPages":1,
+        json!({"expectedAuthorPhysicalPage":2,"expectedPhysicalPages":2,
             "expectedBodyTextPages":{"Note reference":1,"Author table":1,
                 "Second author cell":1}}),
+    );
+}
+
+#[test]
+fn native_endnote_page_break_uses_the_actual_column_proof() {
+    let mut input = fixture(2, 400, 1);
+    let proof = &mut input["officeDocumentNoteBreakProjections"][0];
+    proof["columnWidth"] = json!(116);
+    let geometry = section_geometry::Plan::new(&input).expect("endnote destination geometry");
+    assert_eq!(
+        geometry
+            .note_width(&input, super::super::super::NoteKind::Endnote, "note")
+            .unwrap(),
+        116.0
+    );
+    assert!(
+        geometry.legacy_full_width_endnotes().is_empty(),
+        "actual column proof must keep the authored section"
+    );
+    let bytes = export(&input);
+    let body = part(&bytes, "word/document.xml");
+    assert_eq!(section_counts(&body), vec![2]);
+    let notes = part(&bytes, "word/endnotes.xml");
+    assert_eq!(native::parse(&notes).unwrap().descendants("br").len(), 1);
+    assert!(
+        notes.contains("endnote author"),
+        "the authored note and its break must remain native"
     );
 }
 

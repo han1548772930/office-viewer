@@ -8,7 +8,7 @@ export default defineConfig({
     'office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts', 'office-sync-journal.spec.ts',
     'document-workbench.spec.ts', 'document-comparison.spec.ts', 'document-mail-merge-mapping.spec.ts',
     'document-native-editing-protection.spec.ts', 'document-spelling.spec.ts',
-    'sheet-quick-validation.spec.ts', 'sheet-cell-editing.spec.ts', 'sheet-checkbox-feedback.spec.js', 'sheet-validation-cell.spec.js',
+    'sheet-quick-validation.spec.ts', 'sheet-cell-editing.spec.ts', 'sheet-canvas-recovery.spec.ts', 'sheet-checkbox-feedback.spec.js', 'sheet-validation-cell.spec.js',
     'sheet-rich-text-input.spec.js', 'sheet-cell-inline-format.spec.js', 'sheet-format-painter.spec.js',
     'sheet-number-format.spec.js', 'sheet-range-editor.spec.js',
     'sheet-formula-reference.spec.js', 'sheet-selection-input.spec.js', 'sheet-auto-fill.spec.js',

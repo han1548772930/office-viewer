@@ -48,8 +48,18 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
         let projection = saved.as_ref().filter(|_| fresh).and_then(|saved| saved.projections.iter().find(|p| p.office_sheet_id == part.office_sheet_id));
         let id = projection.map(|p| p.author_sheet_id.clone()).unwrap_or_else(|| format!("office-sheet-{}",part.office_sheet_id));
         let (inferred,mut unresolved) = infer(&native,&part.name)?;
-        let baseline = if projection.is_some() {
-            unresolved = projection.unwrap().unresolved.clone(); effective(&settings,&id)
+        let baseline = if let Some(projection) = projection {
+            unresolved = projection.unresolved.clone();
+            if unresolved.iter().any(|code| code == "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT") {
+                let layout = &mut settings["sheets"][&id]["layout"];
+                for key in ["scale", "fitToPages", "customScale"] {
+                    if let Some(value) = inferred["layout"].get(key) {
+                        layout[key] = value.clone();
+                    }
+                }
+                unresolved.retain(|code| code != "SHEET_PRINT_NATIVE_MULTI_PAGE_FIT");
+            }
+            effective(&settings,&id)
         } else {
             if !settings.get("sheets").is_some_and(Value::is_object) { settings["sheets"] = json!({}); }
             settings["sheets"][&id] = inferred.clone(); effective(&settings,&id)
@@ -116,6 +126,12 @@ fn boolean(node: Option<&Element>,key: &str,default: bool) -> Result<bool,String
 fn number(node: &Element,key: &str) -> Result<Option<f64>,String> {
     node.attribute_ns("",key).map(|v| v.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0).ok_or_else(|| invalid("invalid native print number"))).transpose()
 }
+fn fit_page_count(node: &Element, key: &str) -> Result<u32, String> {
+    match node.attribute_ns("", key) {
+        Some(value) => value.parse().map_err(|_| invalid("invalid native fit page count")),
+        None => Ok(1),
+    }
+}
 fn length(text: &str) -> Option<f64> {
     for (unit,scale) in [("in",96.0),("mm",96.0/25.4),("cm",96.0/2.54),("pt",96.0/72.0),("pc",16.0)] {
         if let Some(n) = text.strip_suffix(unit) { return n.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|n| n * scale); }
@@ -128,17 +144,35 @@ pub(super) fn infer(source: &contract::NativePrint,owner: &str) -> Result<(Value
     let mut unresolved = Vec::new();
     if source.header_footer_drawingml.is_some() { unresolved.push("SHEET_PRINT_NATIVE_HEADER_DRAWINGML".into()); }
     let setup = source.node("pageSetup")?; let properties = source.node("pageSetUpPr")?;
+    if boolean(properties.as_ref(), "fitToPage", false)? {
+        let (width, height) = match &setup {
+            Some(setup) => (fit_page_count(setup, "fitToWidth")?, fit_page_count(setup, "fitToHeight")?),
+            None => (1, 1),
+        };
+        let scale = match (width, height) {
+            (0, 0) => "Origin",
+            (1, 0) => "FitWidth",
+            (0, 1) => "FitHeight",
+            (1, 1) => "FitPage",
+            _ => {
+                settings["layout"]["fitToPages"] = json!({"width": width, "height": height});
+                "FitPages"
+            }
+        };
+        settings["layout"]["scale"] = json!(scale);
+    }
     if let Some(setup) = &setup {
         if let Some(code) = number(setup,"paperSize")? { if let Some(name) = contract::paper_name(code as u32) { settings["layout"]["paperSize"] = json!(name); } else if code != 0.0 { unresolved.push("SHEET_PRINT_PAPER_SIZE_UNMAPPED".into()); } }
         if let (Some(w),Some(h)) = (setup.attribute_ns("","paperWidth").and_then(length),setup.attribute_ns("","paperHeight").and_then(length)) { settings["layout"]["pageSizeCustom"] = json!({"w":w,"h":h}); }
         else if setup.attribute_ns("","paperWidth").is_some() || setup.attribute_ns("","paperHeight").is_some() { unresolved.push("SHEET_PRINT_PAPER_SIZE_UNMAPPED".into()); }
         settings["layout"]["direction"] = json!(if setup.attribute_ns("","orientation") == Some("landscape") {"Landscape"} else {"Portrait"});
         settings["layout"]["pageOrder"] = json!(setup.attribute_ns("","pageOrder").unwrap_or("downThenOver"));
-        if boolean(properties.as_ref(),"fitToPage",false)? {
-            let width = number(setup,"fitToWidth")?.unwrap_or(1.0); let height = number(setup,"fitToHeight")?.unwrap_or(1.0);
-            settings["layout"]["scale"] = json!(if height == 0.0 {"FitWidth"} else if width == 0.0 {"FitHeight"} else {"FitPage"});
-            if width > 1.0 || height > 1.0 || width == 0.0 && height == 0.0 { unresolved.push("SHEET_PRINT_NATIVE_MULTI_PAGE_FIT".into()); }
-        } else if let Some(scale) = number(setup,"scale")? { settings["layout"]["scale"] = json!(if scale == 100.0 {"Origin"} else {"Custom"}); settings["layout"]["customScale"] = json!(scale / 100.0); }
+        if settings["layout"]["scale"] == "Origin" {
+            if let Some(scale) = number(setup, "scale")? {
+                settings["layout"]["scale"] = json!(if scale == 100.0 { "Origin" } else { "Custom" });
+                settings["layout"]["customScale"] = json!(scale / 100.0);
+            }
+        }
         if boolean(Some(setup),"useFirstPageNumber",false)? { if let Some(first) = number(setup,"firstPageNumber")? { settings["firstPageNumber"] = json!(first); } }
         for key in ["blackAndWhite","draft"] { if boolean(Some(setup),key,false)? { unresolved.push(format!("SHEET_PRINT_NATIVE_{}",key.to_uppercase())); } }
         if boolean(Some(setup),"usePrinterDefaults",false)? { unresolved.push("SHEET_PRINT_NATIVE_PRINTER_DEFAULTS".into()); }

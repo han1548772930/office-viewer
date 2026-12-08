@@ -3,6 +3,7 @@ import { ComputeError } from '../../compute/errors.ts'
 import { CELL_STATE, COMPUTE_LIMITS, FILTER_OPERATOR } from '../../compute/protocol.ts'
 import type { ComputeMetrics, ComputeProgress, FilterTask, NumericColumn, SortTask } from '../../compute/protocol.ts'
 import type { NumericInputValue } from '../../compute/adapters.ts'
+import { yieldHostTask } from '../../platform/host-task-yield.ts'
 
 export type NumericFilterOperator = keyof typeof FILTER_OPERATOR
 
@@ -131,8 +132,8 @@ export class NumericIndexService {
       const offset = columnIndex * rowCount
       for (let row = 0; row < rowCount; row += 1) {
         if ((row & 8191) === 0) {
+          if (row > 0) await yieldHostTask()
           if (signal?.aborted) throw new ComputeError('COMPUTE_CANCELLED', 'Numeric computation was cancelled while preparing columns')
-          if (row > 0) await yieldToEventLoop()
         }
         const value = column[row]
         const index = offset + row
@@ -180,8 +181,4 @@ function assertShape(rowCount: number, columns: readonly (readonly NumericInputV
 
 function shouldDispatch(rowCount: number, keyCount: number, minRows: number): boolean {
   return rowCount >= minRows && rowCount > 0 && rowCount * keyCount >= minRows
-}
-
-function yieldToEventLoop(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0))
 }

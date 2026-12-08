@@ -3,6 +3,9 @@ use std::io::{Cursor, Read, Write};
 use serde_json::{Value, json};
 use office_io_common::{sheet_print as contract, conditional_format_xml as xml};
 
+#[path = "sheet_print_fit_tests.rs"]
+mod fit_tests;
+
 fn model() -> Value {
     let print = contract::normalize(json!({"version":1,"layout":{"paperSize":"Letter","direction":"Landscape","scale":"FitWidth","pageOrder":"downThenOver",
         "margin":"Custom","marginCustom":{"top":48,"bottom":60,"left":24,"right":36}},
@@ -277,3 +280,6 @@ fn drawingml_header_slots_and_images_survive_native_reexport_separately_from_gri
     assert!(text(&bytes,"xl/drawings/_rels/officeHeaderFooter1DrawingML.xml.rels").contains("officeHeaderFooter1DrawingML_1.png"));
     assert_eq!(payload(&bytes)["printSettings"]["sheets"][0]["native"]["headerFooterDrawingml"]["images"][0]["dataBase64"],native["headerFooterDrawingml"]["images"][0]["dataBase64"]);
 }
+
+#[path = "sheet_print_header_font_tests.rs"]
+mod header_font_tests;

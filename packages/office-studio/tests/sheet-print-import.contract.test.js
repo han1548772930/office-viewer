@@ -6,6 +6,7 @@ import { cloneModel } from '../src/domain/serialization.ts'
 import { createSheetPrintSettings } from '../src/features/sheet-print/sheet-print-model.ts'
 import { applyImportedWorkbookPrintSettings } from '../src/parser/workbookPrintSettings.ts'
 import { unresolvedSheetPrintSource } from '../src/features/sheet-print/sheet-print-office-source.ts'
+import { ensureWorkbookId } from '../src/api/model-utils.ts'
 
 function fixture() {
   const workbook = createBlankWorkbook(); workbook.sheets[0].name = 'Reopened'; workbook.sheets.push(createBlankSheet('Hidden')); workbook.sheets[1].visible = false
@@ -62,4 +63,21 @@ test('explicit print-area replacement clears only the corresponding native ambig
   const { workbook, raw } = fixture(); raw.sheets[0].unresolved = ['SHEET_PRINT_NATIVE_DYNAMIC_AREA', 'SHEET_PRINT_NATIVE_RICH_HEADER']; applyImportedWorkbookPrintSettings(workbook, raw, [])
   const settings = cloneModel(workbook.printSettings); settings.sheets[workbook.sheets[0].id].printAreas = []
   assert.deepEqual(unresolvedSheetPrintSource(workbook, workbook.sheets[0].id, settings), ['SHEET_PRINT_NATIVE_RICH_HEADER'])
+})
+test('legacy public snapshots restore retained fit counts without overriding later authored changes', () => {
+  const { workbook, raw } = fixture()
+  const entry = raw.sheets[0], namespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  entry.baseline.layout = { ...entry.baseline.layout, scale: 'FitWidth' }
+  raw.settings.sheets['author-A'].layout = { scale: 'FitWidth' }
+  entry.native.nodes = { pageSetup: `<pageSetup xmlns="${namespace}" fitToWidth="3" fitToHeight="0"/>`,
+    pageSetUpPr: `<pageSetUpPr xmlns="${namespace}" fitToPage="1"/>` }
+  entry.unresolved = ['SHEET_PRINT_NATIVE_MULTI_PAGE_FIT']
+  applyImportedWorkbookPrintSettings(workbook, raw, [])
+  const id = workbook.sheets[0].id, previous = cloneModel(workbook.printSettings)
+  const reopened = ensureWorkbookId(workbook)
+  assert.deepEqual(reopened.printSettings.sheets[id].layout, { scale: 'FitPages', fitToPages: { width: 3, height: 0 } })
+  assert.deepEqual(unresolvedSheetPrintSource(reopened, id, reopened.printSettings), [])
+  assert.deepEqual(cloneModel(workbook.printSettings), previous)
+  workbook.printSettings.sheets[id].layout = { scale: 'Custom', customScale: 0.6 }
+  assert.deepEqual(ensureWorkbookId(workbook).printSettings.sheets[id].layout, { scale: 'Custom', customScale: 0.6 })
 })
