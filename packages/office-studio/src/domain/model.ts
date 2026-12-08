@@ -202,7 +202,13 @@ export interface SheetTableModel {
   officeTableId?: number
   officeSheetId?: number
   /** Complete native table XML, including fields not projected by the editor. */
-  officeSource?: { partName: string; xml: string }
+  officeSource?: {
+    partName: string
+    xml: string
+    differentialFormatsXml?: Record<string, string>
+    themeXml?: string
+    indexedColors?: string[]
+  }
 }
 
 export interface SheetTableTotalsCellSource {

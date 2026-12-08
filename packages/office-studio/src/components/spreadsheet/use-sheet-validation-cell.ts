@@ -76,7 +76,9 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
       : copyWorkbookFormulaClock(toRaw(state.model), applyExcelWorkbookView(createBlankWorkbook(), state.model, state.region))
   })
   function info(requestedKey?: string, force = false) {
-    const state = { ...options.state() }, workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
+    const state = { ...options.state() }
+    if (state.studio && (state.studio.isDisposed || !state.model.id || !state.studio.getWorkbookModel(state.model.id))) return undefined
+    const workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
     const position = parseCellKey(requestedKey ?? state.key)
     if (!workbook || !sheet || !position) return undefined
     const merge = sheet.mergedRanges.find(range => position.row >= range.startRow && position.row <= range.endRow
@@ -396,7 +398,11 @@ export function useSheetValidationCell(options: ValidationCellOptions) {
     invalidate()
   }, { flush: 'sync' })
   watch(() => {
-    const state = options.state(), workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
+    const state = options.state()
+    // A mounted host can retain its last projected model while Studio tears down.
+    // That projection no longer grants a live revision/history lease.
+    if (state.studio && (state.studio.isDisposed || !state.model.id || !state.studio.getWorkbookModel(state.model.id))) return []
+    const workbook = sourceModel.value, sheet = workbook?.sheets.find(candidate => candidate.id === state.sheetId)
     const position = parseCellKey(cellKeyForState(state) ?? '')
     return [workbook, state.model, state.studio && state.model.id && workbook ? state.studio.getWorkbookRevision(state.model.id) : undefined,
       state.studio && state.model.id && workbook ? state.studio.editor.history.captureSavepoint(state.model.id).generation : undefined,

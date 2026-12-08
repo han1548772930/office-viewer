@@ -1,37 +1,24 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
-import { COMMIT_SHEET_DATE_INPUT_COMMAND } from '../src/features/sheet-validation/validation-date-input.ts'
-import { COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND } from '../src/features/sheet-validation/validation-list-input.ts'
-import { SHEET_DATA_VALIDATION_ASYNC_COMMANDS } from '../src/features/sheet-validation/validation-rule-command.ts'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
 
-// Implementation-phase browser drafts. No Vite server, Edge process or test runner has been started.
+// Public command IDs stay in Node; the product modules load in the browser fixture.
+const COMMIT_SHEET_DATE_INPUT_COMMAND = 'sheet.command.commit-date-input'
+const COMMIT_SHEET_VALIDATION_LIST_INPUT_COMMAND = 'sheet.command.commit-validation-list-input'
+const SHEET_DATA_VALIDATION_ASYNC_COMMANDS = { replace: 'sheet.command.replace-data-validation-async' }
+
 // Synthetic composition events exercise event guards; they do not establish Windows IME acceptance.
-const route = '/__sheet-validation-cell__', fixture = readFileSync(new URL('./fixtures/sheet-validation-cell.html', import.meta.url), 'utf8')
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-validation-cell', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-validation-cell-fixture', configureServer(vite) {
-      vite.middlewares.use(route, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(route, fixture)) }
-        catch (error) { next(error) }
-      })
-    },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); baseURL = `http://127.0.0.1:${server.httpServer.address().port}${route}`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 900 } })
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-validation-cell.html', import.meta.url))
+const fixtureURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page, errors
+test.use({ viewport: { width: 1600, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  errors = []; page = testPage
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+  await page.goto(fixtureURL); await expect(grid()).toBeVisible()
+})
+test.afterEach(async () => { await page.evaluate(() => window.validationCellFixture?.dispose()); assert.deepEqual(errors, []) })
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const nameBox = () => page.getByRole('textbox', { name: '名称框', exact: true })
 const datePopup = (key = 'A1') => page.getByRole('dialog', { name: `选择日期或时间 ${key}`, exact: true })

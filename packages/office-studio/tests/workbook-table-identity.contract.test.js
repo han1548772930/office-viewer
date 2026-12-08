@@ -100,3 +100,21 @@ test('normalization retains formulas, null removals, style flags and original ta
   assert.equal(actual.showRowStripes, false); assert.equal(actual.showColumnStripes, true)
   assert.deepEqual(actual.columns[0], input.columns[0])
 })
+
+test('table differential formats survive normalization and reject malformed resource maps', () => {
+  const source = { partName: 'xl/tables/table31.xml', xml: '<table/>',
+    differentialFormatsXml: { '7': '<dxf><numFmt numFmtId="14" formatCode="mm-dd-yy"/></dxf>' },
+    themeXml: '<theme/>', indexedColors: ['FF123456'] }
+  const normalize = officeSource => normalizeWorkbook({ format: 'xlsx', fileName: 'dates.xlsx', parserVersion: 'fixture', payload: { data: {
+    sheets: [{ name: 'Data', visible: 'visible', cells: [] }], tables: [{ ...table(), sheetIndex: 0, officeSource }],
+  } } })
+  const retained = normalize(source).tables[0].officeSource
+  assert.deepEqual(retained, source)
+  retained.differentialFormatsXml['7'] = '<dxf/>'
+  assert.match(source.differentialFormatsXml['7'], /numFmt/)
+  for (const differentialFormatsXml of [[], null, { '-1': '<dxf/>' }, { '01': '<dxf/>' }, { '0': 1 }]) {
+    assert.throws(() => normalize({ ...source, differentialFormatsXml }), /TABLE_SOURCE_INVALID/)
+  }
+  assert.throws(() => normalize({ ...source, indexedColors: ['invalid'] }), /TABLE_SOURCE_INVALID/)
+  assert.throws(() => normalize({ ...source, differentialFormatsXml: { '7': 'x'.repeat(16 * 1024 * 1024 + 1) } }), /TABLE_SOURCE_LIMIT/)
+})

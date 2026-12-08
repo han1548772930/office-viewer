@@ -851,3 +851,111 @@ fn one_verified_equal_current_resource_can_restore_all_original_complete_owners(
         );
     }
 }
+
+#[test]
+fn office_field_update_preserves_unlocked_fields_and_their_current_results() {
+    let (mut proof, source) = fixture();
+    let header = proof
+        .parts
+        .iter_mut()
+        .find(|part| part.part_name == "word/header1.xml")
+        .expect("native header owner");
+    rewrite(
+        header,
+        "<w:t>Author header</w:t>",
+        concat!(
+            "<w:t>Author header</w:t><w:fldChar w:fldCharType=\"begin\" w:fldLock=\"false\" w:dirty=\"1\"/>",
+            "<w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType=\"separate\"/>",
+            "<w:t>1</w:t><w:fldChar w:fldCharType=\"end\"/>"
+        ),
+    );
+    let mut current = office_rewrite(&proof);
+    let header = current
+        .iter_mut()
+        .find(|part| part.part_name == "word/header1.xml")
+        .expect("Word header owner");
+    rewrite(header, " w:fldLock=\"false\" w:dirty=\"1\"", "");
+    assert!(
+        verify_current(&proof, &current, &source).is_ok(),
+        "Word Fields.Update may clear dirty and omit an unlocked field's false flag"
+    );
+    for (from, to) in [
+        (
+            "w:fldCharType=\"begin\"",
+            "w:fldCharType=\"begin\" w:fldLock=\"true\"",
+        ),
+        ("<w:t>1</w:t>", "<w:t>2</w:t>"),
+        (
+            "<w:instrText>PAGE</w:instrText>",
+            "<w:instrText>NUMPAGES</w:instrText>",
+        ),
+    ] {
+        let mut edited = current.clone();
+        let header = edited
+            .iter_mut()
+            .find(|part| part.part_name == "word/header1.xml")
+            .expect("edited header owner");
+        rewrite(header, from, to);
+        assert!(
+            verify_current(&proof, &edited, &source).is_err(),
+            "lock, instruction and actual field-result edits still reject inverse: {to}"
+        );
+    }
+}
+
+#[test]
+fn office_standard_note_separator_spacing_is_optional_but_authored_content_is_not() {
+    let (proof, source) = fixture();
+    let mut current = office_rewrite(&proof);
+    let relationships = current
+        .iter_mut()
+        .find(|part| part.part_name == "word/_rels/document.xml.rels")
+        .expect("native document relationships");
+    rewrite(
+        relationships,
+        "</Relationships>",
+        &format!(
+            "<Relationship Id=\"autoEndnotes\" Type=\"{REL_BASE}endnotes\" Target=\"endnotes.xml\"/></Relationships>"
+        ),
+    );
+    current.push(xml(
+        "word/endnotes.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml",
+        format!(
+            concat!(
+                "<w:endnotes xmlns:w=\"{}\"><w:endnote w:type=\"separator\" w:id=\"-1\"><w:p>",
+                "<w:pPr><w:spacing w:line=\"240\" w:lineRule=\"auto\"/></w:pPr>",
+                "<w:r><w:separator/></w:r></w:p></w:endnote></w:endnotes>"
+            ),
+            WORD
+        ),
+    ));
+    assert!(
+        verify_current(&proof, &current, &source).is_ok(),
+        "Word adds this exact default separator with single automatic line spacing"
+    );
+    for (from, to) in [
+        ("w:line=\"240\"", "w:line=\"480\""),
+        (
+            "<w:separator/>",
+            "<w:separator/><w:t>Author separator</w:t>",
+        ),
+        (
+            "<w:pPr>",
+            "<w:pPr xmlns:author=\"urn:author\" author:value=\"keep\">",
+        ),
+        ("<w:separator/>", "<w:continuationSeparator/>"),
+        ("</w:p>", "</w:p><w:p><w:r><w:separator/></w:r></w:p>"),
+    ] {
+        let mut edited = current.clone();
+        let part = edited
+            .iter_mut()
+            .find(|part| part.part_name == "word/endnotes.xml")
+            .expect("actual added note part");
+        rewrite(part, from, to);
+        assert!(
+            verify_current(&proof, &edited, &source).is_err(),
+            "nonstandard separator properties and content must stay authoritative: {to}"
+        );
+    }
+}

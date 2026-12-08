@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { importNativeSlicerControls } from '../src/parser/slicerWorkbookImport.ts'
-import { normalizeSlicerCaches, getSlicerConnections } from '../src/features/slicer/slicer-connections.ts'
+import { normalizeSlicerCaches, getSlicerConnections, getSlicerConnectionReports } from '../src/features/slicer/slicer-connections.ts'
+import { setSlicerItems, setSlicerTimelineRange } from '../src/features/slicer/slicer-engine.ts'
 import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
 
 const nativePivotPath = 'xl/pivotCache/pivotCacheDefinition1.xml'
@@ -69,4 +70,49 @@ test('unresolved pivot identities preserve the related XML rather than binding a
   assert.equal(book.slicers.some(view => view.name === 'Regions'), false)
   assert.ok(book.metadata.nativeSlicerDiagnostics.some(value => value.includes('slicerCache1.xml')))
   assert.deepEqual(book.metadata.nativeSlicers, input)
+})
+
+test('native timeline filters a source field absent from every connected report layout', () => {
+  const { book, pivot, input } = fixture()
+  const second = book.pivotTables.find(report => report.id === ids.secondary)
+  second.name = 'SecondReport'; second.pivotCacheId = pivot.pivotCacheId
+  input.sheets[43] = 'Other reports'
+  input.caches[2].reports = [...input.caches[2].reports, { officeSheetId: 43, name: second.name }]
+  const reports = [pivot, second]
+  for (const report of reports) report.fields = report.fields.filter(field => field.sourceColumn !== 1)
+  const layouts = reports.map(report => structuredClone(report.fields))
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(normalizeSlicerCaches(book), [])
+  const timeline = book.slicers.find(control => control.type === 'timeline')
+  const connected = getSlicerConnectionReports(book, timeline)
+  assert.equal(connected.length, 2)
+  for (const [index, { field, pivot: report }] of connected.entries()) {
+    assert.equal(field.area, 'hidden'); assert.equal(field.sourceColumn, 1)
+    assert.deepEqual(report.fields.filter(field => field.area !== 'hidden'), layouts[index])
+  }
+  setSlicerTimelineRange(book, timeline, { start: '2026-02-01', end: '2026-02-28', level: 'month' })
+  for (const { pivot: report } of connected) {
+    const sheet = book.sheets.find(sheet => sheet.id === report.anchor.subUnitId)
+    assert.deepEqual(report.generatedCellKeys.map(key => sheet.cells[key]?.value).filter(value => typeof value === 'number').sort((a, b) => a - b), [20, 30, 50])
+  }
+  importNativeSlicerControls(book, input)
+  assert.equal(pivot.fields.filter(field => field.sourceColumn === 1).length, 1)
+})
+
+test('native slicer retains a value instance while adding a distinct hidden filter for that source', () => {
+  const { book, pivot, input } = fixture()
+  input.caches[0].sourceName = 'Amount'; input.caches[0].fieldIndex = 2
+  delete input.caches[0].memberStates
+  const value = pivot.fields.find(field => field.area === 'value')
+  const original = structuredClone(value)
+  importNativeSlicerControls(book, input)
+  assert.deepEqual(normalizeSlicerCaches(book), [])
+  const control = book.slicers.find(control => control.name === 'Regions')
+  const [{ field }] = getSlicerConnectionReports(book, control)
+  assert.equal(field.area, 'hidden'); assert.notEqual(field.id, value.id)
+  assert.equal(field.sourceFieldId, value.sourceFieldId)
+  setSlicerItems(book, control, ['20'])
+  assert.deepEqual(value, original)
+  const sheet = book.sheets.find(sheet => sheet.id === pivot.anchor.subUnitId)
+  assert.deepEqual(pivot.generatedCellKeys.map(key => sheet.cells[key]?.value).filter(value => typeof value === 'number'), [20, 20])
 })

@@ -36,9 +36,12 @@ const caseIds = ['text-subset', 'image-subset', 'user-subset', 'middle-empty', '
   'odd-parity-blank', 'logical-reset', 'exact-tall-table', 'atleast-tall-table', 'bound-repeated-header',
   'empty-column-minimum', 'footnote-break', 'endnote-break', 'footnote-separator', 'endnote-notice']
 const wordReportPath = process.env.OFFICE_DOCS_WORD_REPORT
+const fixturePath = process.env.OFFICE_DOCS_BASE_URL
+  ? '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/document-watermark-office.html', import.meta.url)).replaceAll('\\', '/')
+  : '/packages/office-studio/tests/fixtures/document-watermark-office.html'
 
 async function fixture(page: Page): Promise<void> {
-  await page.goto('/packages/office-studio/tests/fixtures/document-watermark-office.html')
+  await page.goto(fixturePath)
   await page.waitForFunction(() => 'documentWatermarkOffice' in window)
 }
 function expectNoteGraph(actual: Summary, expected: Summary, defaults?: DefaultWordDecorations): void {

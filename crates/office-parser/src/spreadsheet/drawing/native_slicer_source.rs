@@ -106,7 +106,9 @@ impl Kind {
 #[non_exhaustive]
 #[serde(rename_all = "camelCase")]
 pub struct NativeSlicerSource {
-    sheets: BTreeMap<u32, String>,
+    // The control DTO uses plain JavaScript objects, whose keys must be strings.
+    // Keep the same decimal keys emitted by the native JSON envelope.
+    sheets: BTreeMap<String, String>,
     views: Vec<NativeView>,
     caches: Vec<NativeCache>,
     drawings: Vec<NativeDrawing>,
@@ -881,7 +883,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<NativeSlicerSource>, String> {
         .sheets
         .iter()
         .chain(&parts.chart_sheets)
-        .map(|sheet| (sheet.office_sheet_id, sheet.name.clone()))
+        .map(|sheet| (sheet.office_sheet_id.to_string(), sheet.name.clone()))
         .collect();
     let mut budget = Budget {
         remaining: MAX_SOURCE_BYTES,

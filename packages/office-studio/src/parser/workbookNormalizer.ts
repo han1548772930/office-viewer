@@ -574,6 +574,31 @@ function normalizeTables(value: unknown, sheets: SpreadsheetSheet[], sourceBudge
       if (bytes > 16 * 1024 * 1024 || sourceBudget.bytes + bytes > 64 * 1024 * 1024) throw new RangeError('TABLE_SOURCE_LIMIT: 结构化表格来源超过字节预算。')
       sourceBudget.bytes += bytes
       officeSource = { partName: source.partName, xml: source.xml }
+      if (source.differentialFormatsXml !== undefined) {
+        if (!source.differentialFormatsXml || typeof source.differentialFormatsXml !== 'object' || Array.isArray(source.differentialFormatsXml)) throw new TypeError('TABLE_SOURCE_INVALID: 差异格式资源无效。')
+        const entries = Object.entries(source.differentialFormatsXml)
+        if (entries.length > 65_536) throw new RangeError('TABLE_SOURCE_LIMIT: 差异格式数量超过预算。')
+        const formats: Record<string, string> = {}
+        for (const [id, xml] of entries) {
+          if (!/^(0|[1-9]\d*)$/.test(id) || Number(id) > 0xffff_ffff || typeof xml !== 'string' || !xml) throw new TypeError('TABLE_SOURCE_INVALID: 差异格式来源无效。')
+          const bytes = conditionalFormatUtf8Size(xml, 16 * 1024 * 1024)
+          if (bytes > 16 * 1024 * 1024 || sourceBudget.bytes + bytes > 64 * 1024 * 1024) throw new RangeError('TABLE_SOURCE_LIMIT: 差异格式超过字节预算。')
+          sourceBudget.bytes += bytes
+          formats[id] = xml
+        }
+        officeSource.differentialFormatsXml = formats
+      }
+      if (source.themeXml !== undefined && source.themeXml !== null) {
+        if (typeof source.themeXml !== 'string' || !source.themeXml) throw new TypeError('TABLE_SOURCE_INVALID: 来源主题无效。')
+        const bytes = conditionalFormatUtf8Size(source.themeXml, 16 * 1024 * 1024)
+        if (bytes > 16 * 1024 * 1024 || sourceBudget.bytes + bytes > 64 * 1024 * 1024) throw new RangeError('TABLE_SOURCE_LIMIT: 来源主题超过字节预算。')
+        sourceBudget.bytes += bytes
+        officeSource.themeXml = source.themeXml
+      }
+      if (source.indexedColors !== undefined && source.indexedColors !== null) {
+        if (!Array.isArray(source.indexedColors) || source.indexedColors.length > 256 || source.indexedColors.some(color => typeof color !== 'string' || !/^(?:[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color))) throw new TypeError('TABLE_SOURCE_INVALID: 来源调色板无效。')
+        officeSource.indexedColors = source.indexedColors.slice()
+      }
     }
     const officeTableId = positiveId(raw.officeTableId), officeSheetId = positiveId(raw.officeSheetId)
     const nativeStyleSource = raw.nativeStyleSource === undefined ? undefined : normalizeWorkbookNativeTableTheme(raw.nativeStyleSource, sourceBudget)

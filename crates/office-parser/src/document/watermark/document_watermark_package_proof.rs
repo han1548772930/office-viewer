@@ -190,3 +190,38 @@ pub(super) fn normalize<R: Read + Seek>(
     let verified = equivalence::verify(proof, &parts, main_part, source_part, proof_part, source)?;
     temporary_package(archive, names, verified).map(Some)
 }
+
+pub(super) fn invert<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    names: &Names,
+    proof: &PackageProof,
+    main_part: &str,
+    source: &Source,
+) -> Result<super::DocumentWatermarkRestoration, String> {
+    let parts = observed(archive, names)?;
+    let replacements = equivalence::invert_projection(proof, &parts, main_part, source)?;
+    let bytes = super::sanitize_package(archive, names, &replacements)?;
+    let story_links = source
+        .story_associations
+        .iter()
+        .map(|story| {
+            serde_json::json!({
+                "sectionIndex": story.section_index,
+                "story": story.story,
+                "linkedToPrevious": story.linked_to_previous,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(super::DocumentWatermarkRestoration {
+        watermark: Some(serde_json::json!({
+            "version": 1,
+            "author": source.author,
+            "sectionIndices": source.section_indices,
+            "projections": [],
+            "storyLinks": story_links,
+        })),
+        native_guards_accepted: true,
+        sanitized_package: Some(bytes),
+        ..super::DocumentWatermarkRestoration::default()
+    })
+}

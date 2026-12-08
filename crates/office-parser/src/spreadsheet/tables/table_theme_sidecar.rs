@@ -256,6 +256,40 @@ impl TableThemes {
                 .map(|(_, style)| style)
         })
     }
+    pub(super) fn table_source(
+        &self,
+        part_name: String,
+        text: String,
+        root: &Element,
+    ) -> Result<source::OfficeTableSource, String> {
+        let mut formats = BTreeMap::new();
+        let mut needs_theme = false;
+        for id in source::differential_ids(root)? {
+            let dxf = self
+                .dxfs
+                .get(id as usize)
+                .ok_or("TABLE_SOURCE_INVALID: table differential format is missing")?;
+            needs_theme |= office_io_common::conditional_format_color::uses_theme(dxf);
+            formats.insert(id.to_string(), dxf.render());
+        }
+        let indexed_colors = if formats.is_empty() {
+            None
+        } else {
+            self.indexed_colors.clone()
+        };
+        Ok(source::OfficeTableSource {
+            part_name,
+            xml: text,
+            differential_formats_xml: formats,
+            theme_xml: if needs_theme {
+                self.theme.as_ref().map(Element::render)
+            } else {
+                None
+            },
+            indexed_colors,
+        })
+    }
+
     pub(super) fn catalog_author(&self, name: &str) -> Option<&ThemeCatalogEntry> {
         self.catalog.values().find(|entry| entry.name == name)
     }

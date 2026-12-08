@@ -1,7 +1,6 @@
 import { assertModelSnapshot } from './fixtures/assert-model-snapshot.js'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
@@ -10,17 +9,13 @@ import { createSheetCellEditSession } from '../src/features/sheet-workbench/shee
 import { COMMIT_SHEET_DATE_INPUT_COMMAND } from '../src/features/sheet-validation/validation-date-input.ts'
 import { createSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
 import { createSheetViewModelReader } from '../src/components/spreadsheet/sheet-view-model-reader.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FOffice } from '../src/api/facade.ts'
+import { useSheetValidationCell } from '../src/components/spreadsheet/use-sheet-validation-cell.ts'
 
-let vite, OfficeStudio, FOffice, useSheetValidationCell
-beforeAll(async () => {
-  vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-  ;({ useSheetValidationCell } = await vite.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-validation-cell.ts'))
-}, 60_000)
-afterAll(async () => { await vite?.close() })
 const area = (row, column, endRow = row, endCol = column) => ({ startRow: row, startCol: column, endRow, endCol })
 const changedDate = { kind: 'date', year: 1900, month: 3, day: 1 }
-function host(standalone = false, configure = () => {}) {
+function host(standalone = false, configure = () => {}, sharedModel = false) {
   const model = createBlankWorkbook(), sheet = model.sheets[0]
   model.id = 'validation-cell-host'; model.activeSheetId = sheet.id = 'data'; model.calculationMode = 'manual'
   sheet.rowCount = 60; sheet.columnCount = 20; sheet.cells['0:0'] = createCell(0, 0, 60.125); sheet.cells['0:1'] = createCell(0, 1, 'Red')
@@ -33,7 +28,7 @@ function host(standalone = false, configure = () => {}) {
     userId: 'local-user', active: true, blocked: false, inputSession: null, region: 'en-US', currentYear: 2026, inputOwner: 'validation-owner' })
   const refreshed = [], focused = [], ended = [], openedRules = [], echoes = []
   const readModel = createSheetViewModelReader(() => state.model, () => 0, () => state.region)
-  const options = { state: () => state, ...(standalone ? { readModel } : {}), refresh: (api, id, current) => {
+  const options = { state: () => state, ...(standalone || sharedModel ? { readModel } : {}), refresh: (api, id, current) => {
     if (!current()) return
     refreshed.push(id); state.model = toExcelWorkbookView(api.getWorkbookModel(id))
   }, applyStandalone: (plan, model, current, expectEcho) => {
@@ -68,6 +63,24 @@ function publishPeerProtection(h, action, id, ranges) {
     assert.equal(h.count(), count)
   } finally { peer.dispose() }
 }
+
+test('Studio disposal invalidates a mounted shared-view popup before revision and history teardown', async () => {
+  const h = host(false, () => {}, true), failures = []
+  h.studio.reportObserverError = (_event, error) => failures.push(error)
+  try {
+    const owner = h.open()
+    h.studio.dispose()
+    // Vue can deliver one more projected view after the Studio owner is gone.
+    assert.doesNotThrow(() => { h.state.model = { ...h.state.model } })
+    await nextTick()
+    assert.equal(h.controller.entry.value, undefined)
+    assert.equal(h.controller.open.value, false)
+    assert.equal(owner.current(), false)
+    assert.equal((await owner.submitDate(changedDate)).accepted, false)
+    assert.deepEqual(failures, [])
+    assert.deepEqual(h.studio.pinia.state.value, {})
+  } finally { h.dispose() }
+})
 
 test('a date popup reads the authoritative serial/calendar/rule even when the projected Canvas view is older', async () => {
   const h = host()

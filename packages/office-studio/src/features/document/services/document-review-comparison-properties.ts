@@ -83,7 +83,9 @@ export function documentComparisonTableProperties(table: DocumentTable): unknown
     return Object.keys(extra).length ? [[index, extra]] : []
   }) : []
   return { ...properties, columnWidths: columnWidths ?? [], headerRowCount: headerRowCount ?? 0,
-    style: { ...base, fill: fill ?? background, align: align ?? 'left', indent: indent ?? 0, layout: layout ?? 'auto', borders: borders ?? {} },
+    // The domain model and public snapshot use fixed layout when unspecified.
+    // Parser input may omit the value while a Facade import makes it explicit.
+    style: { ...base, fill: fill ?? background, align: align ?? 'left', indent: indent ?? 0, layout: layout ?? 'fixed', borders: borders ?? {} },
     publicProperties: without(publicSource, publicTableProperties), publicBorders: opaqueBorders(publicSource.borderDefaults), publicColumns: columns }
 }
 

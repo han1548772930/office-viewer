@@ -208,6 +208,29 @@ pub(crate) struct PivotParts {
     pub(crate) source_reference: String,
 }
 
+/// Report connections share the same native cache identity on export.
+pub(crate) fn cache_indices(pivots: &[PivotTableInput]) -> Result<Vec<usize>, ExportError> {
+    let mut owners = std::collections::BTreeMap::new();
+    let mut indices = Vec::with_capacity(pivots.len());
+    for (index, pivot) in pivots.iter().enumerate() {
+        let owner = if let Some(id) = pivot.retained.get("pivotCacheId").and_then(Value::as_str) {
+            *owners.entry(id).or_insert(index)
+        } else {
+            index
+        };
+        let source = &pivots[owner].source;
+        if source.sub_unit_id != pivot.source.sub_unit_id
+            || source.range.bounds() != pivot.source.range.bounds()
+        {
+            return Err(ExportError::invalid(
+                "Shared PivotCache reports must reference the same source",
+            ));
+        }
+        indices.push(owner);
+    }
+    Ok(indices)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum CacheValue {
     Missing,
@@ -241,6 +264,44 @@ fn cache_item(value: &CacheValue) -> String {
         CacheValue::Boolean(value) => format!("<b v=\"{}\"/>", if *value { 1 } else { 0 }),
         CacheValue::Error(value) => format!("<e v=\"{}\"/>", crate::xml::escape(value)),
     }
+}
+
+// ONLYOFFICE sdkjs 9d213886, PivotTables.js shared-item type summary.
+// These flags describe members, including strings/blanks in semi-mixed caches.
+fn shared_item_attributes(items: &[CacheValue]) -> String {
+    let string = items.iter().any(|item| {
+        matches!(
+            item,
+            CacheValue::String(_) | CacheValue::Boolean(_) | CacheValue::Error(_)
+        )
+    });
+    let blank = items.iter().any(|item| matches!(item, CacheValue::Missing));
+    let mut minimum = f64::INFINITY;
+    let mut maximum = f64::NEG_INFINITY;
+    let mut integer = true;
+    for item in items {
+        if let CacheValue::Number(value) = item {
+            if let Ok(value) = value.parse::<f64>() {
+                minimum = minimum.min(value);
+                maximum = maximum.max(value);
+                integer &= value.fract() == 0.0;
+            }
+        }
+    }
+    let number = minimum.is_finite();
+    let mut attributes = format!(
+        r#" containsSemiMixedTypes="{}" containsNonDate="1" containsDate="0" containsString="{}" containsBlank="{}" containsNumber="{}" containsMixedTypes="{}" containsInteger="{}""#,
+        u8::from(string || blank),
+        u8::from(string),
+        u8::from(blank),
+        u8::from(number),
+        u8::from(string && number),
+        u8::from(number && integer)
+    );
+    if number {
+        attributes.push_str(&format!(r#" minValue="{minimum}" maxValue="{maximum}""#));
+    }
+    attributes
 }
 
 fn cell_value(cells: &Map<String, Value>, row: u32, col: u32) -> Option<Value> {
@@ -520,9 +581,10 @@ pub(crate) fn build_parts(
             .or_else(|| field.map(|field| field.name.clone()))
             .unwrap_or_else(|| format!("Column {}", offset + 1));
         definition.push_str(&format!(
-            "<cacheField name=\"{}\"><sharedItems count=\"{}\">",
+            "<cacheField name=\"{}\"><sharedItems count=\"{}\"{}>",
             crate::xml::escape(&name),
-            unique[offset].len()
+            unique[offset].len(),
+            shared_item_attributes(&unique[offset])
         ));
         for value in &unique[offset] {
             definition.push_str(&cache_item(value));
@@ -634,16 +696,24 @@ pub(crate) fn build_parts(
             String::new()
         };
         table.push_str(&format!(
-            "<pivotField{}{}{}{layout_attributes} showAll=\"0\"><items count=\"{}\">",
-            axis,
-            default_subtotal,
-            data,
-            unique[offset].len()
+            "<pivotField{axis}{default_subtotal}{data}{layout_attributes} showAll=\"0\">"
         ));
-        for index in 0..unique[offset].len() {
-            table.push_str(&format!("<item x=\"{index}\"/>"));
+        // Value-only fields have no label items. Other fields include the native
+        // default subtotal member whenever defaultSubtotal remains enabled.
+        if !has_value[offset] || !area.is_empty() {
+            let subtotal = default_subtotal.is_empty();
+            table.push_str(&format!(
+                "<items count=\"{}\">",
+                unique[offset].len() + usize::from(subtotal)
+            ));
+            for index in 0..unique[offset].len() {
+                table.push_str(&format!("<item x=\"{index}\"/>"));
+            }
+            if subtotal {
+                table.push_str("<item t=\"default\"/>");
+            }
+            table.push_str("</items>");
         }
-        table.push_str("</items>");
         if area == "row" && pivot.options.repeat_row_labels {
             table.push_str(concat!(
                 r#"<extLst><ext uri="{2946ED86-A175-432a-8AC1-64E0C546D7DE}""#,
@@ -662,6 +732,9 @@ pub(crate) fn build_parts(
             .collect::<Vec<_>>();
         area_fields.sort_by_key(|field| field.position);
         let values_here = multiple_values && area == values_area;
+        if area_fields.is_empty() && !values_here {
+            continue;
+        }
         table.push_str(&format!(
             "<{node} count=\"{}\">",
             area_fields.len() + usize::from(values_here)
@@ -679,12 +752,8 @@ pub(crate) fn build_parts(
             table.push_str("<field x=\"-2\"/>");
         }
         table.push_str(&format!("</{node}>"));
-        let item_node = if area == "row" {
-            "rowItems"
-        } else {
-            "colItems"
-        };
-        table.push_str(&format!("<{item_node} count=\"0\"/>"));
+        // Derived row/column item lists are optional. An empty list contradicts
+        // non-empty cached cells and Excel rejects it; let Office rebuild it.
     }
     let mut page_fields = pivot
         .fields
@@ -692,14 +761,16 @@ pub(crate) fn build_parts(
         .filter(|field| field.area == "filter")
         .collect::<Vec<_>>();
     page_fields.sort_by_key(|field| field.position);
-    table.push_str(&format!("<pageFields count=\"{}\">", page_fields.len()));
-    for field in page_fields {
-        table.push_str(&format!(
-            "<pageField fld=\"{}\"/>",
-            field.source_column - start_col
-        ));
+    if !page_fields.is_empty() {
+        table.push_str(&format!("<pageFields count=\"{}\">", page_fields.len()));
+        for field in page_fields {
+            table.push_str(&format!(
+                "<pageField fld=\"{}\"/>",
+                field.source_column - start_col
+            ));
+        }
+        table.push_str("</pageFields>");
     }
-    table.push_str("</pageFields>");
     let mut data_fields = pivot
         .fields
         .iter()
@@ -765,10 +836,22 @@ pub(crate) fn build_parts(
     }
     table.push_str("</pivotTableDefinition>");
     let source_range = [
-        source_bounds.0, source_bounds.1, source_bounds.2, source_bounds.3,
+        source_bounds.0,
+        source_bounds.1,
+        source_bounds.2,
+        source_bounds.3,
     ];
-    if let Err(error) = append_author_configuration(&mut table, pivot, source_name, source_range, !hidden_fields.is_empty()) {
-        warnings.push(ExportWarning::new("PIVOT_AUTHOR_CONFIGURATION_SOURCE", format!("Pivot table {}: {error}", pivot.id)));
+    if let Err(error) = append_author_configuration(
+        &mut table,
+        pivot,
+        source_name,
+        source_range,
+        !hidden_fields.is_empty(),
+    ) {
+        warnings.push(ExportWarning::new(
+            "PIVOT_AUTHOR_CONFIGURATION_SOURCE",
+            format!("Pivot table {}: {error}", pivot.id),
+        ));
     }
 
     Ok(PivotParts {
@@ -783,8 +866,13 @@ pub(crate) fn build_parts(
     })
 }
 
-fn append_author_configuration(table: &mut String, pivot: &PivotTableInput, source_sheet: &str,
-    source_range: [u32; 4], has_extensions: bool) -> Result<(), String> {
+fn append_author_configuration(
+    table: &mut String,
+    pivot: &PivotTableInput,
+    source_sheet: &str,
+    source_range: [u32; 4],
+    has_extensions: bool,
+) -> Result<(), String> {
     let mut configuration = Map::new();
     for key in ["name", "dateGroupingMode", "collapseInfo", "revision"] {
         if let Some(value) = pivot.retained.get(key) {
@@ -792,41 +880,68 @@ fn append_author_configuration(table: &mut String, pivot: &PivotTableInput, sour
         }
     }
     let mut ids = std::collections::HashSet::new();
-    let fields = pivot.fields.iter().enumerate().map(|(index, field)| {
-        let mut retained = field.retained.clone();
-        let offset = field.source_column.saturating_sub(source_range[1]);
-        let mut id = if field.id.is_empty() { offset.to_string() } else { field.id.clone() };
-        if !ids.insert(id.clone()) {
-            id = format!("{offset}:{}:{}:{index}", field.area, field.position);
-            ids.insert(id.clone());
-        }
-        retained.entry("sourceFieldId".to_owned()).or_insert_with(|| json!(offset.to_string()));
-        retained.extend(Map::from_iter([
-            ("id".to_owned(), json!(id)),
-            ("sourceColumn".to_owned(), json!(field.source_column)),
-            ("name".to_owned(), json!(field.name)),
-            ("displayName".to_owned(), json!(field.display_name)),
-            ("area".to_owned(), json!(field.area)),
-            ("position".to_owned(), json!(field.position)),
-            ("aggregation".to_owned(), json!(field.aggregation)),
-            ("showDataAs".to_owned(), json!(field.show_data_as)),
-            ("numberGroup".to_owned(), json!(field.number_group)),
-            ("dateGroupType".to_owned(), json!(field.date_group_type)),
-            ("manualGroups".to_owned(), json!(field.manual_groups)),
-        ]));
-        Value::Object(retained)
-    }).collect();
+    let fields = pivot
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let mut retained = field.retained.clone();
+            let offset = field.source_column.saturating_sub(source_range[1]);
+            let mut id = if field.id.is_empty() {
+                offset.to_string()
+            } else {
+                field.id.clone()
+            };
+            if !ids.insert(id.clone()) {
+                id = format!("{offset}:{}:{}:{index}", field.area, field.position);
+                ids.insert(id.clone());
+            }
+            retained
+                .entry("sourceFieldId".to_owned())
+                .or_insert_with(|| json!(offset.to_string()));
+            retained.extend(Map::from_iter([
+                ("id".to_owned(), json!(id)),
+                ("sourceColumn".to_owned(), json!(field.source_column)),
+                ("name".to_owned(), json!(field.name)),
+                ("displayName".to_owned(), json!(field.display_name)),
+                ("area".to_owned(), json!(field.area)),
+                ("position".to_owned(), json!(field.position)),
+                ("aggregation".to_owned(), json!(field.aggregation)),
+                ("showDataAs".to_owned(), json!(field.show_data_as)),
+                ("numberGroup".to_owned(), json!(field.number_group)),
+                ("dateGroupType".to_owned(), json!(field.date_group_type)),
+                ("manualGroups".to_owned(), json!(field.manual_groups)),
+            ]));
+            Value::Object(retained)
+        })
+        .collect();
     configuration.insert("fields".to_owned(), Value::Array(fields));
     configuration.insert("options".to_owned(), json!(pivot.options));
-    let payload = pivot_report_author::write(table, source_sheet, source_range, Value::Object(configuration))?;
+    let payload = pivot_report_author::write(
+        table,
+        source_sheet,
+        source_range,
+        Value::Object(configuration),
+    )?;
     let uri = pivot_report_author::EXTENSION;
-    let extension = format!(r#"<ext uri="{uri}"><ov:pivotReport xmlns:ov="{uri}">{}</ov:pivotReport></ext>"#, crate::xml::escape(&payload));
-    let (close, fragment) = if has_extensions { ("</extLst>", extension) }
-        else { ("</pivotTableDefinition>", format!("<extLst>{extension}</extLst>")) };
+    let extension = format!(
+        r#"<ext uri="{uri}"><ov:pivotReport xmlns:ov="{uri}">{}</ov:pivotReport></ext>"#,
+        crate::xml::escape(&payload)
+    );
+    let (close, fragment) = if has_extensions {
+        ("</extLst>", extension)
+    } else {
+        (
+            "</pivotTableDefinition>",
+            format!("<extLst>{extension}</extLst>"),
+        )
+    };
     if table.len().saturating_add(fragment.len()) > office_io_common::chart_xml::MAX_XML_BYTES {
         return Err("pivot report author configuration exceeds the native XML budget".into());
     }
-    let insertion = table.rfind(close).ok_or("pivot definition extension position is missing")?;
+    let insertion = table
+        .rfind(close)
+        .ok_or("pivot definition extension position is missing")?;
     table.insert_str(insertion, &fragment);
     Ok(())
 }
@@ -834,6 +949,72 @@ fn append_author_configuration(table: &mut String, pivot: &PivotTableInput, sour
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_cache_types_preserve_blank_mixed_and_fractional_members() {
+        let cases = [
+            (
+                vec![CacheValue::Missing],
+                ["1", "0", "1", "0", "0", "0"],
+                None,
+            ),
+            (
+                vec![
+                    CacheValue::Number("-3".into()),
+                    CacheValue::Number("10".into()),
+                ],
+                ["0", "0", "0", "1", "0", "1"],
+                Some(("-3", "10")),
+            ),
+            (
+                vec![
+                    CacheValue::String("North".into()),
+                    CacheValue::Missing,
+                    CacheValue::Number("2.5".into()),
+                    CacheValue::Number("-1".into()),
+                ],
+                ["1", "1", "1", "1", "1", "0"],
+                Some(("-1", "2.5")),
+            ),
+            (
+                vec![CacheValue::Boolean(false), CacheValue::Error("#N/A".into())],
+                ["1", "1", "0", "0", "0", "0"],
+                None,
+            ),
+        ];
+        for (items, expected, bounds) in cases {
+            let attributes = shared_item_attributes(&items);
+            for (name, value) in [
+                "containsSemiMixedTypes",
+                "containsString",
+                "containsBlank",
+                "containsNumber",
+                "containsMixedTypes",
+                "containsInteger",
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                assert!(
+                    attributes.contains(&format!(r#" {name}="{value}""#)),
+                    "shared cache flags must describe every retained member: {attributes}"
+                );
+            }
+            match bounds {
+                Some((minimum, maximum)) => {
+                    assert!(
+                        attributes
+                            .contains(&format!(r#" minValue="{minimum}" maxValue="{maximum}""#)),
+                        "fractional and negative numeric bounds must be retained: {attributes}"
+                    );
+                }
+                None => assert!(
+                    !attributes.contains("minValue") && !attributes.contains("maxValue"),
+                    "nonnumeric caches must not advertise numeric bounds: {attributes}"
+                ),
+            }
+        }
+    }
 
     #[test]
     fn pivot_parts_share_source_fields_and_record_indexes() {

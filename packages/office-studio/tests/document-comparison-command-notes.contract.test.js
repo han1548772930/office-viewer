@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as product from '../src/index.ts'
+import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
+import { cloneModel } from '../src/domain/serialization.ts'
 
-// Deferred: exercises real Facade/command/history with an instance parser port.
-let server, product, createParagraph, createRun, cloneModel, runText
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/note-comparison', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  product = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  ;({ createParagraph, createRun, runText } = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts'))
-  ;({ cloneModel } = await server.ssrLoadModule('/packages/office-studio/src/domain/serialization.ts'))
-})
-afterAll(async () => { await server?.close() })
+// Exercises real Facade/command/history with an instance parser port.
 
 function fixture(id, text, noteText) {
   const model = product.createBlankDocument(); model.id = id

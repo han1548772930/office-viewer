@@ -109,11 +109,18 @@ fn word_rewrite(bytes: &[u8]) -> Vec<u8> {
                     // drawing metadata edits while rebinding the same PNG bytes.
                     let doc_pr = format!(r#"<wp:docPr id="{}""#, projection.drawing_id);
                     let property = xml.find(&doc_pr).expect("projected watermark docPr");
-                    let anchor = xml[..property].rfind("<wp:anchor ").expect("watermark anchor");
-                    let drawing = xml[..anchor].rfind("<w:drawing ").expect("watermark drawing");
+                    let anchor = xml[..property]
+                        .rfind("<wp:anchor ")
+                        .expect("watermark anchor");
+                    let drawing = xml[..anchor]
+                        .rfind("<w:drawing ")
+                        .expect("watermark drawing");
                     let opening = &xml[drawing..anchor];
                     let updated = opening.replace(r#" officeNoteMc:Ignorable="ov officeNote""#, "");
-                    assert_ne!(updated, opening, "fixture exercises the Word markup rewrite");
+                    assert_ne!(
+                        updated, opening,
+                        "fixture exercises the Word markup rewrite"
+                    );
                     xml.insert_str(anchor + "<wp:anchor ".len(), concat!(
                         r#"xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" "#,
                         r#"wp14:anchorId="1D6D392E" wp14:editId="02376E3C" "#,
@@ -192,6 +199,52 @@ fn package_proof_restores_real_writer_flow_after_native_ids_defaults_and_parts_a
             "native projection cannot reappear as duplicate author content"
         );
     }
+}
+
+/// Run after the independent Word matrix has produced its actual SaveAs2 files.
+#[test]
+#[ignore = "requires OFFICE_DOCS_WORD_REPORT from the independent Word matrix"]
+fn word_saveas2_artifacts_restore_author_projection() {
+    let path = std::env::var("OFFICE_DOCS_WORD_REPORT").expect("Word matrix report path");
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("Word matrix report bytes"))
+            .expect("Word matrix report JSON");
+    let mut failed = Vec::new();
+    let mut cases = Vec::new();
+    for row in report["cases"].as_array().expect("Word matrix cases") {
+        let id = row["id"].as_str().expect("Word case identity");
+        let path = row["roundtripPath"]
+            .as_str()
+            .expect("actual Word SaveAs2 path");
+        let bytes = std::fs::read(path).expect("actual Word SaveAs2 bytes");
+        let result = super::restore(&bytes);
+        eprintln!(
+            "{id}: accepted={}, warnings={:?}",
+            result.native_guards_accepted, result.warnings
+        );
+        cases.push(json!({
+            "id": id,
+            "roundtripPath": path,
+            "nativeGuardsAccepted": result.native_guards_accepted,
+            "sanitizedPackageProduced": result.sanitized_package.is_some(),
+            "warnings": result.warnings,
+        }));
+        if !result.native_guards_accepted {
+            failed.push(id.to_owned());
+        }
+    }
+    if let Ok(output) = std::env::var("OFFICE_DOCS_WORD_RESTORE_OUTPUT") {
+        let evidence = json!({ "wordReport": path, "cases": cases });
+        std::fs::write(
+            output,
+            serde_json::to_vec_pretty(&evidence).expect("native Word restoration evidence"),
+        )
+        .expect("native Word restoration evidence path");
+    }
+    assert!(
+        failed.is_empty(),
+        "Word normalization must retain authored structures: {failed:?}"
+    );
 }
 
 #[test]

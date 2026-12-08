@@ -15,7 +15,7 @@ const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Properties(pub(crate) BTreeMap<String, String>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Styles {
     definitions: BTreeMap<String, Element>,
     identities: BTreeMap<String, String>,
@@ -144,6 +144,38 @@ fn property_default(kind: &str) -> Properties {
 }
 
 impl Styles {
+    /// Interpret recorded native content using the current authoritative styles.
+    /// Only IDs are aliased; no current style, default or theme is replaced.
+    pub(crate) fn with_original_ids(&self, original: &Self) -> Result<Self, String> {
+        let mut result = self.clone();
+        for (id, identity) in &original.identities {
+            if let Some(current) = self.identities.get(id) {
+                if current != identity {
+                    return Err("DOCX_WATERMARK_PROJECTION_CHANGED: reused style identity".into());
+                }
+                continue;
+            }
+            let Some((current, _)) = self.identities.iter().find(|(_, value)| *value == identity)
+            else {
+                return Err("DOCX_WATERMARK_PROJECTION_CHANGED: missing author style".into());
+            };
+            result
+                .definitions
+                .insert(id.clone(), self.definitions[current].clone());
+            result.identities.insert(id.clone(), identity.clone());
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn current_id(&self, original: &Self, id: &str) -> Result<String, String> {
+        let identity = original.identity(id)?;
+        self.identities
+            .iter()
+            .find(|(_, value)| **value == identity)
+            .map(|(id, _)| id.clone())
+            .ok_or_else(|| "DOCX_WATERMARK_PROJECTION_CHANGED: missing current style ID".into())
+    }
+
     pub(crate) fn load(styles: Option<&Element>, theme: Option<&Element>) -> Result<Self, String> {
         let mut result = Self {
             defaults_run: property_default("rPr"),

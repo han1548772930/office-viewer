@@ -181,7 +181,7 @@ test('production import, Canvas editing and repeated DOCX saves preserve cached 
   await testInfo.attach('numbering-docx-evidence.json', { body: Buffer.from(JSON.stringify({ sourceSha256: createHash('sha256').update(input).digest('hex'), downloads, workers, limitation: 'Real production Workers and OPC reparse; independent Office applications and large-file performance remain unverified.' }, null, 2)), contentType: 'application/json' })
 })
 
-test('Ribbon replacement, history, real DOCX download and reimport retain a deleted label comment as a point', async ({ page }) => {
+test('Ribbon replacement, history, real DOCX download and reimport retain a deleted label comment as a point', async ({ page }, testInfo) => {
   await page.goto('/')
   await upload(page, await source(page))
   await expect.poll(() => copyText(page)).toContain('[0] Body')
@@ -195,6 +195,8 @@ test('Ribbon replacement, history, real DOCX download and reimport retain a dele
   await page.locator('[data-ribbon-item="doc-redo"]:visible').getByRole('button').click()
   await expect.poll(() => copyText(page)).toBe('Body')
   const saved = await download(page), document = officePart(saved, 'word/document.xml')
+  await testInfo.attach('numbering-point-reopened.docx', { body: saved,
+    contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
   expect(document).not.toContain('SEQ office_seq_browser')
   expect(document).toContain('<w:numPr>')
   const start = document.indexOf('<w:commentRangeStart'), end = document.indexOf('<w:commentRangeEnd'), reference = document.indexOf('<w:commentReference')

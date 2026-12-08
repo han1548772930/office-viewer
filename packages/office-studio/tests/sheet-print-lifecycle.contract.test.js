@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { effectScope, shallowRef } from 'vue'
+import { OfficeStudio } from '../src/api/office-studio.ts'
 import { createBlankWorkbook } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { useSheetPrint } from '../src/components/spreadsheet/use-sheet-print.ts'
-
-let server, OfficeStudio
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/index.ts'))
-})
-afterAll(async () => { await server?.close() })
 
 test('disposing the real studio before Vue replaces its host safely resets the print controller', () => {
   const workbook = createBlankWorkbook(); workbook.id = 'print-lifecycle'; workbook.calculationMode = 'manual'

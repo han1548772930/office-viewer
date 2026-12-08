@@ -2,7 +2,7 @@ import { drawingAffineBounds, drawingAffineFromFrame } from '../domain/drawing-a
 import type { PivotTableModel, SheetSlicerCacheOptions, SlicerCacheModel, SlicerModel, SlicerType, TimelineLevel, WorkbookModel } from '../domain/model.ts'
 import type { RecordValue } from '../domain/record-value.ts'
 import { captureSlicerDrawing } from '../features/slicer/slicer-drawing.ts'
-import { ensurePivotCache } from '../features/slicer/slicer-connections.ts'
+import { ensurePivotCache, findSlicerReportField } from '../features/slicer/slicer-connections.ts'
 import { parseTimelineDate } from '../features/slicer/timeline-date.ts'
 import { sheetClipboardObjectAxes } from '../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../rendering/spreadsheet/layout.ts'
@@ -159,6 +159,17 @@ function bindCache(workbook: WorkbookModel, unitId: string, raw: Source, sheetNa
   const field = cache.fields?.find(field => field.name === sourceName
     && (index === undefined || field.sourceColumn === first.source.range.startCol + index))
   if (!field || reports.some(report => report.pivotCacheId !== cache.id)) return undefined
+  // Native controls filter cache fields even when no row/column/page axis uses
+  // them (ONLYOFFICE sdkjs cell/model/Slicer.js, applyPivotFilter). Keep a hidden
+  // report instance so the existing filter/compute/history pipeline can own it.
+  for (const report of reports) {
+    if (findSlicerReportField(report, field.id)) continue
+    const ids = new Set(report.fields.map(item => item.id))
+    let id = field.id, suffix = 0
+    while (ids.has(id)) id = `native-slicer-field:${field.id}:${++suffix}`
+    report.fields.push({ id, sourceFieldId: field.id, sourceColumn: field.sourceColumn,
+      name: sourceName, area: 'hidden', position: report.fields.filter(item => item.area === 'hidden').length })
+  }
   const model: SlicerCacheModel = { ...properties,
     source: { kind: 'pivot', pivotCacheId: cache.id, sourceFieldId: field.id },
     connections: { pivotTables: reports.map(report => ({ subUnitId: report.anchor.subUnitId, pivotTableId: report.id })) } }

@@ -1,42 +1,27 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
 
-// Deferred real Ant/Workbench/Canvas2D/Facade/history drafts; no hook, server or browser has been run.
-// Synthetic composition events cover capture ordering only. Windows IME and WebGPU remain unverified.
-let server, browser, context, page, url
+// Shared source workbench; native IME and WebGPU need separate acceptance.
+let page
 const errors = []
 const ids = { unit: 'pivot-chart-ui-book', source: 'data', host: 'reports', other: 'dashboard',
   primary: 'ui-primary-report', secondary: 'ui-secondary-report', owned: 'ui-owned-chart', linked: 'ui-linked-chart', foreign: 'ui-foreign-chart' }
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html"] }, configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-chart-ui', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-  // Transform the full workbench graph within setup, before timing interactions.
-  const startup = await browser.newPage({ viewport: { width: 1440, height: 1100 } })
-  try {
-    await startup.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-    await startup.goto(url, { timeout: 120_000 })
-    await startup.waitForFunction(() => !!window.pivotChartUIFixture)
-    await startup.evaluate(() => window.pivotChartUIFixture.dispose())
-  } finally { await startup.close() }
-}, 120_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
+const url = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/pivot-chart-ui-workbench.html', import.meta.url)).replaceAll('\\', '/')
+test.use({ viewport: { width: 1440, height: 1100 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.pivotChartUIFixture?.state().model.charts.length === 3)
-}, 60_000)
-afterEach(async () => {
-  try { await page?.evaluate(() => window.pivotChartUIFixture?.dispose()); assert.deepEqual(errors, []) }
-  finally { await context?.close() }
 })
-afterAll(async () => { await browser?.close(); await server?.close() })
+test.afterEach(async () => {
+  await page.evaluate(() => window.pivotChartUIFixture?.dispose())
+  assert.deepEqual(errors, [])
+})
 const state = () => page.evaluate(() => window.pivotChartUIFixture.state())
 const dialog = () => page.getByRole('dialog', { name: /^(?:数据)?透视图$/ })
 const filter = () => page.getByRole('dialog', { name: '标签筛选', exact: true })

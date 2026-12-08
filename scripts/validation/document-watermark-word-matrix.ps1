@@ -22,6 +22,12 @@ $wordOptions = $null
 $originalUpdateLinksAtOpen = $null
 $applications = @{}
 
+function Write-MatrixReport {
+    $report = [ordered]@{ generatedAt = [DateTime]::UtcNow.ToString('o'); applications = $applications; cases = @($results.ToArray()) }
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($outputPath)) | Out-Null
+    [IO.File]::WriteAllText($outputPath, (ConvertTo-Json $report -Depth 18), [Text.UTF8Encoding]::new($false))
+}
+
 function Release-Com($value) {
     if ($null -ne $value -and [Runtime.InteropServices.Marshal]::IsComObject($value)) {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($value)
@@ -199,6 +205,8 @@ try {
             $row.roundtripSha256 = (Get-FileHash -LiteralPath $row.roundtripPath -Algorithm SHA256).Hash.ToLowerInvariant()
         }
         $results.Add([pscustomobject]$row)
+        # Keep each completed Office result recoverable if the host session stops.
+        Write-MatrixReport
         Write-Output ($row.status + ': ' + $contract.id + $(if ($row.error) { ' - ' + $row.error } else { '' }))
     }
 } finally {
@@ -206,7 +214,5 @@ try {
     if ($null -ne $word) { $word.Quit() }
     Release-Com $wordOptions; Release-Com $word
 }
-$report = [ordered]@{ generatedAt = [DateTime]::UtcNow.ToString('o'); applications = $applications; cases = @($results.ToArray()) }
-[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($outputPath)) | Out-Null
-[IO.File]::WriteAllText($outputPath, (ConvertTo-Json $report -Depth 18), [Text.UTF8Encoding]::new($false))
+Write-MatrixReport
 if (@($results | Where-Object { $_.status -ne 'passed' }).Count) { exit 1 }

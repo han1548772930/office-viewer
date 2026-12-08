@@ -1,37 +1,24 @@
 import assert from 'node:assert/strict'
-import { assertWorkbookContent } from './fixtures/assert-model-snapshot.js'
-import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
-import { COMMIT_SHEET_CHECKBOX_INPUT_COMMAND } from '../src/features/sheet-validation/validation-checkbox-input.ts'
-import { SHEET_VALIDATION_DROPDOWN_OPERATIONS } from '../src/features/sheet-validation/validation-dropdown.ts'
+import { assertWorkbookContent } from '../../packages/office-studio/tests/fixtures/assert-model-snapshot.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
 
-// Implementation-phase browser drafts. No browser, Vite server or test runner has been started.
+// Exercise the registered public command IDs without importing the browser graph into Node.
+const COMMIT_SHEET_CHECKBOX_INPUT_COMMAND = 'sheet.command.commit-checkbox-input'
+const SHEET_VALIDATION_DROPDOWN_OPERATIONS = { show: 'sheet.operation.show-data-validation-dropdown' }
+
 // Canvas2D is forced here; WebGPU, real Windows IME and Office file roundtrips need separate acceptance.
-const route = '/__sheet-checkbox-feedback__', fixture = readFileSync(new URL('./fixtures/sheet-validation-cell.html', import.meta.url), 'utf8')
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-checkbox-feedback', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-checkbox-feedback-fixture', configureServer(vite) {
-      vite.middlewares.use(route, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(route, fixture)) }
-        catch (error) { next(error) }
-      })
-    },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); baseURL = `http://127.0.0.1:${server.httpServer.address().port}${route}`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1600, height: 900 } })
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-validation-cell.html', import.meta.url))
+const fixtureURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page, errors
+test.use({ viewport: { width: 1600, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  errors = []; page = testPage
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+  await page.goto(fixtureURL); await expect(grid()).toBeVisible()
+})
+test.afterEach(async () => { await page.evaluate(() => window.validationCellFixture?.dispose()); assert.deepEqual(errors, []) })
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const nameBox = () => page.getByRole('textbox', { name: '名称框', exact: true })
@@ -110,7 +97,7 @@ for (const variant of ['classic', 'grid']) {
     await expect(grid()).toBeFocused()
   })
 
-  test.each(['list', 'listMultiple'])(`${variant}: formatted INDEX %s choices use Ant colors and regional text through selection history and internal reopen`, async type => {
+  for (const type of ['list', 'listMultiple']) test(`${variant}: formatted INDEX ${type} choices use Ant colors and regional text through selection history and internal reopen`, async () => {
     await appearance(variant, true); assert.equal(await page.evaluate(type => window.validationCellFixture.formatListSource(type), type), true)
     await select('B4'); const before = await snapshot(), oldHistory = await history()
     await page.getByRole('button', { name: '选择列表项 B4', exact: true }).click()
@@ -131,7 +118,7 @@ for (const variant of ['classic', 'grid']) {
     assert.equal((await cell(1, 3)).value, 1234.5); assert.equal((await cell(3, 1)).value, expected)
   })
 
-  test(`${variant}: real Worker and WASM initialize a bounded rectangle in one rule and scalar history with actual progress`, { timeout: 60_000 }, async () => {
+  test(`${variant}: real Worker and WASM initialize a bounded rectangle in one rule and scalar history with actual progress`, async () => {
     await appearance(variant); const before = await snapshot()
     assert.equal(await page.evaluate(() => {
       const model = window.validationCellFixture.snapshot()
@@ -147,7 +134,7 @@ for (const variant of ['classic', 'grid']) {
     await page.evaluate(() => window.validationCellFixture.reopen()); assert.equal((await cell(159,29)).value,0)
   })
 
-  test.each(['computing','materializing'])(`${variant}: cancellation during real bulk %s preserves every rule scalar and history entry`, async phase => {
+  for (const phase of ['computing','materializing']) test(`${variant}: cancellation during real bulk ${phase} preserves every rule scalar and history entry`, async () => {
     await appearance(variant); const before=await snapshot(), oldHistory=await history()
     const result=await page.evaluate(async phase => {
       const model=window.validationCellFixture.snapshot()

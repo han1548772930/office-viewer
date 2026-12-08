@@ -146,6 +146,9 @@ test('compare only matching cell paragraphs and reject denied, structural or sty
   revised.table.columnWidths = [120, 100]
   assert.throws(() => applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date), /表格结构或格式不同/)
   revised.table.columnWidths = []
+  revised.table.style = { ...revised.table.style, layout: 'auto' }
+  assert.throws(() => applyDocumentComparison(original.model, revised.model, 'compare', {}, context, date), /表格结构或格式不同/)
+  delete revised.table.style.layout
 
   const represent = model => documentFromPublicInput(documentToPublicSnapshot(model), { ...createBlankDocument(), id: model.id })
   for (const model of [represent(original.model), original.model]) {
@@ -160,6 +163,22 @@ test('compare only matching cell paragraphs and reject denied, structural or sty
     assert.deepEqual(cellTexts(createDocumentRevisionPreview(model, 'original')), ['First draft', 'Second draft'])
     resolveDocumentRevisions(model, 'reject', { all: true }, context)
     assert.deepEqual(cellTexts(model), ['First draft', 'Second draft'])
+  }
+})
+
+test('table comparison preserves implicit fixed layout and explicit auto layout through public import', () => {
+  for (const [originalLayout, revisedLayout] of [[undefined, 'fixed'], ['fixed', undefined], ['auto', 'auto']]) {
+    const original = tableDocument('original', 'Left same', 'Right old')
+    const revised = tableDocument('revised', 'Left same', 'Right new')
+    original.table.style = { ...original.table.style, ...(originalLayout ? { layout: originalLayout } : {}) }
+    revised.table.style = { ...revised.table.style, ...(revisedLayout ? { layout: revisedLayout } : {}) }
+    const represented = documentFromPublicInput(documentToPublicSnapshot(original.model), { ...createBlankDocument(), id: original.model.id })
+    assert.deepEqual(applyDocumentComparison(represented, revised.model, 'compare', {}, context, date),
+      { changed: true, insertions: 1, deletions: 1, acceptedExisting: 0 })
+    assert.deepEqual(cellTexts(represented), ['Left same', 'Right new'])
+    resolveDocumentRevisions(represented, 'reject', { all: true }, context)
+    assert.deepEqual(cellTexts(represented), ['Left same', 'Right old'])
+    assert.equal(tableForBlock(represented.blocks[1]).style.layout, originalLayout ?? 'fixed')
   }
 })
 

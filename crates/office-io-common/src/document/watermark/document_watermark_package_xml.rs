@@ -70,6 +70,13 @@ fn redundant_attribute(node: &Element, namespace: &str, local: &str, value: &str
     if namespace != WORD {
         return false;
     }
+    if word(node, "fldChar") || word(node, "fldSimple") {
+        // Fields.Update clears the stale-cache flag. Instruction and result
+        // content still participate in the complete native comparison below.
+        // An omitted lock is false; a true lock must remain author evidence.
+        return local == "dirty" && matches!(value, "0" | "1" | "true" | "false" | "on" | "off")
+            || local == "fldLock" && matches!(value, "0" | "false" | "off");
+    }
     if word(node, "cols") {
         return matches!(
             (local, value),

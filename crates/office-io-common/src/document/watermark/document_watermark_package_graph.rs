@@ -60,6 +60,36 @@ fn empty_numbering(node: &Element) -> bool {
     node.is(WORD, "numbering") && node.children.is_empty() && markup::plain_container(node, &[])
 }
 
+fn automatic_note_paragraph(paragraph: &Element, role: &str) -> bool {
+    if !paragraph.is(WORD, "p") || !markup::plain_container(paragraph, &[]) {
+        return false;
+    }
+    let run = match paragraph.children.as_slice() {
+        [run] => run,
+        [properties, run]
+            if properties.is(WORD, "pPr")
+                && markup::plain_container(properties, &[])
+                && properties.children.len() == 1 =>
+        {
+            let spacing = &properties.children[0];
+            if !spacing.is(WORD, "spacing")
+                || !markup::plain_leaf(spacing, &["line", "lineRule"])
+                || spacing.attribute_ns(WORD, "line") != Some("240")
+                || spacing.attribute_ns(WORD, "lineRule") != Some("auto")
+            {
+                return false;
+            }
+            run
+        }
+        _ => return false,
+    };
+    run.is(WORD, "r")
+        && markup::plain_container(run, &[])
+        && run.children.len() == 1
+        && run.children[0].is(WORD, role)
+        && markup::plain_leaf(&run.children[0], &[])
+}
+
 fn automatic_note_part(node: &Element) -> bool {
     let kind = if node.is(WORD, "footnotes") {
         "footnote"
@@ -84,22 +114,8 @@ fn automatic_note_part(node: &Element) -> bool {
                 note.attribute_ns(WORD, "type"),
                 Some("separator" | "continuationSeparator")
             )
-            && note.children.iter().all(|paragraph| {
-                paragraph.is(WORD, "p")
-                    && markup::plain_container(paragraph, &[])
-                    && paragraph.children.len() == 1
-                    && paragraph.children.iter().all(|run| {
-                        run.is(WORD, "r")
-                            && markup::plain_container(run, &[])
-                            && run.children.len() == 1
-                            && matches!(
-                                run.children[0].name.as_str(),
-                                "separator" | "continuationSeparator"
-                            )
-                            && run.children[0].namespace == WORD
-                            && markup::plain_leaf(&run.children[0], &[])
-                    })
-            })
+            && note.children.len() == 1
+            && role.is_some_and(|role| automatic_note_paragraph(&note.children[0], role))
     })
 }
 

@@ -8,5 +8,13 @@ pub(crate) mod styles;
 pub(crate) mod xml;
 
 pub use graph::{VerifiedPackage, verify};
+#[path = "document_watermark_projection_fields.rs"]
+mod fields;
+#[path = "document_watermark_projection_inverse.rs"]
+mod inverse;
+#[path = "document_watermark_projection_mapping.rs"]
+mod mapping;
 #[path = "document_watermark_package_markup.rs"]
 mod markup;
+
+pub use inverse::invert_projection;

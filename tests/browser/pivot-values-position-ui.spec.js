@@ -1,32 +1,26 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
-import { pivotChartFieldButtonsIds as ids } from './fixtures/pivot-chart-field-buttons-fixture.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
+import { pivotChartFieldButtonsIds as ids } from '../../packages/office-studio/tests/fixtures/pivot-chart-field-buttons-fixture.js'
 
-// Deferred real Ribbon/ChartOverlay/Ant/Canvas contracts. No browser or checks have run.
-// Planned backend is Canvas2D. Synthetic composition does not prove native Windows IME behavior.
-let server, browser, context, page, base, kind, activeChartId = ids.owned
+// Shared source workbench; native IME and WebGPU need separate acceptance.
+let page
 const errors = []
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), cacheDir: 'test-results/vite-cache/pivot-values-position', server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No Values fixture port allocated')
-  base = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1200 } }); page = await context.newPage(); page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
+let kind, activeChartId = ids.owned
+const base = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/', import.meta.url)).replaceAll('\\', '/')
+test.use({ viewport: { width: 1440, height: 1200 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
 })
-afterEach(async () => {
-  try { await page?.evaluate(() => window.pivotChartFieldButtonsFixture?.dispose() ?? window.pivotTableFieldFilterFixture?.dispose()); assert.deepEqual(errors, []) }
-  finally { await context?.close() }
+test.afterEach(async () => {
+  await page.evaluate(() => window.pivotChartFieldButtonsFixture?.dispose() ?? window.pivotTableFieldFilterFixture?.dispose())
+  assert.deepEqual(errors, [])
 })
-afterAll(async () => { await browser?.close(); await server?.close() })
 async function mount(workbench = 'chart', options = {}) {
   activeChartId = options.chartId ?? ids.owned
   kind = workbench; const name = workbench === 'table' ? 'pivot-table-field-filter-workbench.html' : 'pivot-chart-field-buttons-workbench.html'

@@ -214,7 +214,13 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, phase: Restorat
                     return Ok(result);
                 }
                 Ok(None) => {}
-                Err(error) => native.warnings.push(error),
+                Err(error) => {
+                    match package_proof::invert(archive, &names, proof, &main, &source) {
+                        Ok(result) => return Ok(result),
+                        Err(detail) => native.warnings.push(detail),
+                    }
+                    native.warnings.push(error);
+                }
             }
             return Ok(native);
         }

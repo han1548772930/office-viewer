@@ -1,32 +1,26 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { drawingAffineFrame } from '../src/domain/drawing-affine.ts'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { drawingAffineFrame } from '../../packages/office-studio/src/domain/drawing-affine.ts'
 
-// Deferred real Workbench/Ant/Canvas2D/ECharts/native history drafts. No server or browser has been launched.
-// Synthetic composition guards below do not replace Windows native IME, WebGPU or Office acceptance.
-let server, browser, context, page, url
+// Shared source workbench; native IME and WebGPU need separate acceptance.
+let page
 const errors = []
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/sheet-drawing-workbench.html"] }, configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    cacheDir: 'node_modules/.vite-drawing/sheet-drawing-workbench',
-    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); page = await context.newPage()
+const url = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-drawing-workbench.html', import.meta.url)).replaceAll('\\', '/')
+test.use({ viewport: { width: 1440, height: 1000 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.setDefaultTimeout(8_000); page.setDefaultNavigationTimeout(30_000)
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
   await page.goto(url); await page.waitForFunction(() => window.sheetDrawingFixture?.state().scene.objects.length === 3)
   await page.waitForFunction(() => document.querySelector('.chart-hitbox[data-chart-id="c"]')?.dataset.rendered === 'true')
-}, 60_000)
-afterEach(async () => { try { await page?.evaluate(() => window.sheetDrawingFixture?.dispose()); assert.deepEqual(errors, []) } finally { await context?.close() } })
-afterAll(async () => { await browser?.close(); await server?.close() })
+})
+test.afterEach(async () => {
+  await page.evaluate(() => window.sheetDrawingFixture?.dispose())
+  assert.deepEqual(errors, [])
+})
 const state = () => page.evaluate(() => window.sheetDrawingFixture.state())
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const toolbar = () => page.getByRole('toolbar', { name: '绘图组合工具', exact: true })

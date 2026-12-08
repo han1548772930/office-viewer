@@ -63,6 +63,8 @@ mod rich_links;
 mod shapes;
 #[path = "xlsx_sheet_names.rs"]
 mod sheet_names_projection;
+#[path = "drawing/xlsx_slicer.rs"]
+mod slicer;
 #[path = "drawing/xlsx_sparkline.rs"]
 mod sparkline;
 #[path = "tables/xlsx_table.rs"]
@@ -104,6 +106,12 @@ const MAX_COLUMN_INDEX: u32 = 16_383;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkbookInput {
+    #[serde(default)]
+    slicers: Vec<Value>,
+    #[serde(default)]
+    slicer_caches: Vec<Value>,
+    #[serde(default)]
+    pivot_caches: Vec<Value>,
     #[serde(default)]
     external_links: Option<office_io_common::sheet_external_links::ExternalLinks>,
     #[serde(default)]
@@ -2659,8 +2667,13 @@ fn workbook_xml(workbook: &WorkbookInput, native_sheet_ids: &[u32]) -> Result<St
     out.push_str("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\" forceFullCalc=\"1\"/>");
     let pivot_count = workbook.pivot_tables.as_ref().map_or(0, Vec::len);
     if pivot_count > 0 {
-        out.push_str(&format!("<pivotCaches count=\"{pivot_count}\">"));
-        for index in 0..pivot_count {
+        let cache_indices = pivot::cache_indices(workbook.pivot_tables.as_deref().unwrap_or(&[]))?;
+        let cache_count = cache_indices.iter().copied().collect::<BTreeSet<_>>().len();
+        out.push_str(&format!("<pivotCaches count=\"{cache_count}\">"));
+        for (index, cache_index) in cache_indices.into_iter().enumerate() {
+            if index != cache_index {
+                continue;
+            }
             out.push_str(&format!(
                 "<pivotCache cacheId=\"{}\" r:id=\"rIdPivotCache{}\"/>",
                 index + 1,
@@ -2891,7 +2904,12 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
                 conditional_source::theme_for_workbook(&workbook)?,
             )?,
         )?,
-    )?.or_else(|| native_revisions.as_ref().and_then(|source| source.theme_xml.clone()));
+    )?
+    .or_else(|| {
+        native_revisions
+            .as_ref()
+            .and_then(|source| source.theme_xml.clone())
+    });
     let mut warnings = Vec::new();
     if renamed_sheets {
         warnings.push(ExportWarning::new("XLSX_SHEET_NAMES_NORMALIZED", "Worksheet names and their native references were normalized to valid unique XLSX names"));
@@ -2945,10 +2963,15 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         watermark.write_media(package)?;
     }
     data_validation::prepare_list_sources(&mut workbook, &mut warnings)?;
-    let native_sheet_ids = native_revisions.as_ref()
-        .map(|source| revisions::sheet_ids(source, &workbook)).transpose()?.unwrap_or_default();
+    let native_sheet_ids = native_revisions
+        .as_ref()
+        .map(|source| revisions::sheet_ids(source, &workbook))
+        .transpose()?
+        .unwrap_or_default();
     if let Some(source) = &mut native_revisions {
-        source.apply_review_decisions(&native_sheet_ids).map_err(ExportError::invalid)?;
+        source
+            .apply_review_decisions(&native_sheet_ids)
+            .map_err(ExportError::invalid)?;
     }
     let sheet_ids = workbook
         .sheets
@@ -2992,7 +3015,9 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         target_sheet_index: usize,
     }
     let mut pivot_exports = Vec::<ExportedPivot<'_>>::new();
+    let pivot_cache_indices = pivot::cache_indices(pivot_tables)?;
     for (pivot_index, pivot_table) in pivot_tables.iter().enumerate() {
+        let cache_index = pivot_cache_indices[pivot_index];
         let source_index = workbook
             .sheets
             .iter()
@@ -3066,48 +3091,54 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
             &workbook.sheets[source_index].cells,
             source_bounds,
             &table_name,
-            pivot_index + 1,
+            cache_index + 1,
         )?;
         warnings.extend(parts.warnings);
-        let cache_path = format!("xl/pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1);
-        let records_path = format!("xl/pivotCache/pivotCacheRecords{}.xml", pivot_index + 1);
+        let cache_path = format!("xl/pivotCache/pivotCacheDefinition{}.xml", cache_index + 1);
+        let records_path = format!("xl/pivotCache/pivotCacheRecords{}.xml", cache_index + 1);
         let table_path = format!("xl/pivotTables/pivotTable{}.xml", pivot_index + 1);
-        package.add_xml(
+        if pivot_index == cache_index {
+            package.add_xml(
             &cache_path,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml",
             parts.cache_definition,
         )?;
-        package.add_xml(
-            &records_path,
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
-            parts.cache_records,
-        )?;
+            package.add_xml(
+                &records_path,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml",
+                parts.cache_records,
+            )?;
+        }
         package.add_xml(
             &table_path,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml",
             parts.table_definition,
         )?;
-        package.add_relationship(
-            Some(&cache_path),
-            "rIdRecords",
-            REL_PIVOT_CACHE_RECORDS,
-            &format!("pivotCacheRecords{}.xml", pivot_index + 1),
-            false,
-        )?;
+        if pivot_index == cache_index {
+            package.add_relationship(
+                Some(&cache_path),
+                "rIdRecords",
+                REL_PIVOT_CACHE_RECORDS,
+                &format!("pivotCacheRecords{}.xml", cache_index + 1),
+                false,
+            )?;
+        }
         package.add_relationship(
             Some(&table_path),
             "rIdCache",
             REL_PIVOT_CACHE_DEFINITION,
-            &format!("../pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1),
+            &format!("../pivotCache/pivotCacheDefinition{}.xml", cache_index + 1),
             false,
         )?;
-        package.add_relationship(
-            Some("xl/workbook.xml"),
-            &format!("rIdPivotCache{}", pivot_index + 1),
-            REL_PIVOT_CACHE_DEFINITION,
-            &format!("pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1),
-            false,
-        )?;
+        if pivot_index == cache_index {
+            package.add_relationship(
+                Some("xl/workbook.xml"),
+                &format!("rIdPivotCache{}", pivot_index + 1),
+                REL_PIVOT_CACHE_DEFINITION,
+                &format!("pivotCache/pivotCacheDefinition{}.xml", pivot_index + 1),
+                false,
+            )?;
+        }
         package.add_relationship(
             Some(&format!("xl/worksheets/sheet{}.xml", target_index + 1)),
             &format!("rIdPivotTable{}", pivot_index + 1),
@@ -3492,9 +3523,14 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
         sparkline::selected_indexed_colors(&workbook)?,
         &mut warnings,
     )?;
-    let styles = table_theme::append_catalog(&workbook, sparkline::append_indexed_colors(styles, palette)?)?;
+    let styles = table_theme::append_catalog(
+        &workbook,
+        sparkline::append_indexed_colors(styles, palette)?,
+    )?;
     let styles = if let Some(source) = &mut native_revisions {
-        source.project_resources(styles).map_err(ExportError::invalid)?
+        source
+            .project_resources(styles)
+            .map_err(ExportError::invalid)?
     } else {
         styles
     };
@@ -3560,19 +3596,37 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     if !native_sheet_ids.is_empty() {
         let bind = |id| revisions::bind_projection_id(&native_sheet_ids, id);
-        for entry in &mut shape_source.projections { bind(&mut entry.office_sheet_id)?; }
-        for entry in &mut shape_source.groups { bind(&mut entry.office_sheet_id)?; }
-        for entry in &mut shape_source.retained_anchors { bind(&mut entry.office_sheet_id)?; }
-        for entry in &mut image_source.projections { bind(&mut entry.office_sheet_id)?; }
-        for entry in &mut image_source.backgrounds { bind(&mut entry.office_sheet_id)?; }
-        for entry in &mut image_source.cell_bodies { bind(&mut entry.office_sheet_id)?; }
-        for entry in &mut watermark_projections { bind(&mut entry.office_sheet_id)?; }
+        for entry in &mut shape_source.projections {
+            bind(&mut entry.office_sheet_id)?;
+        }
+        for entry in &mut shape_source.groups {
+            bind(&mut entry.office_sheet_id)?;
+        }
+        for entry in &mut shape_source.retained_anchors {
+            bind(&mut entry.office_sheet_id)?;
+        }
+        for entry in &mut image_source.projections {
+            bind(&mut entry.office_sheet_id)?;
+        }
+        for entry in &mut image_source.backgrounds {
+            bind(&mut entry.office_sheet_id)?;
+        }
+        for entry in &mut image_source.cell_bodies {
+            bind(&mut entry.office_sheet_id)?;
+        }
+        for entry in &mut watermark_projections {
+            bind(&mut entry.office_sheet_id)?;
+        }
         if let Some(print) = &mut prepared_print {
             print.bind_sheet_ids(&native_sheet_ids)?;
         }
         if let Some(calendar) = &mut formula_calendar_source {
-            for sheet in &mut calendar.sheets { bind(&mut sheet.office_sheet_id)?; }
-            for sheet in &mut calendar.helpers { bind(&mut sheet.office_sheet_id)?; }
+            for sheet in &mut calendar.sheets {
+                bind(&mut sheet.office_sheet_id)?;
+            }
+            for sheet in &mut calendar.helpers {
+                bind(&mut sheet.office_sheet_id)?;
+            }
         }
     }
     package.add_xml(
@@ -3656,6 +3710,7 @@ pub(crate) fn write(data: &str, package: &mut Package) -> Result<Vec<ExportWarni
     }
     embedded_snapshots::write(&workbook, &sheet_names, package)?;
     xml_data::write(&workbook, &native_sheet_ids, package)?;
+    slicer::write(&workbook, &native_sheet_ids, package)?;
     Ok(warnings)
 }
 

@@ -42,7 +42,10 @@ fn native_xlsx_slicer_reads_excel_tables_cache_links_and_real_drawing_anchors() 
             .and_then(|value| value.value.as_deref()),
         Some("South")
     );
-    assert!(report_cache.member_states[1].selected, "Excel s=1 marks a selected member");
+    assert!(
+        report_cache.member_states[1].selected,
+        "Excel s=1 marks a selected member"
+    );
     let table_cache = source
         .caches
         .iter()
