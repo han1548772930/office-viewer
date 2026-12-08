@@ -2,6 +2,7 @@ import type { WorkbookModel } from '../domain/model.ts'
 import type { SheetPrintSettings } from '../domain/sheet-print.ts'
 import { cloneModel } from '../domain/serialization.ts'
 import { normalizeSheetPrintSettings } from '../features/sheet-print/sheet-print-model.ts'
+import { readNativePrintHeader, type NativePrintHeader } from './workbookPrintHeader.ts'
 
 export interface WorkbookNativePrintSource {
   version: 1
@@ -16,7 +17,7 @@ export interface WorkbookPrintDrawingSource { relationshipId: string; drawingXml
   }> }
 export interface WorkbookPrintImportPayload {
   version: 1; settings: SheetPrintSettings
-  sheets: Array<{ id: string; officeSheetId: number; sheetName: string; native: WorkbookNativePrintSource; baseline: Record<string, unknown>; unresolved: string[] }>
+  sheets: Array<{ id: string; officeSheetId: number; sheetName: string; native: WorkbookNativePrintSource; baseline: Record<string, unknown>; unresolved: string[]; nativeHeaderFooter?: NativePrintHeader | null }>
   /** Preserved source data only; stale authors never determine active printing. */
   retainedAuthors?: SheetPrintSettings[]
 }
@@ -106,7 +107,7 @@ export function applyImportedWorkbookPrintSettings(workbook: WorkbookModel, raw:
   const sources: Array<{ sheetId: string; value: Record<string, unknown> }> = []
   let nativeBytes = 0
   for (const entry of raw.sheets) {
-    plain(entry, ['id', 'officeSheetId', 'sheetName', 'native', 'baseline', 'unresolved'])
+    plain(entry, ['id', 'officeSheetId', 'sheetName', 'native', 'baseline', 'unresolved', 'nativeHeaderFooter'])
     if (typeof entry.id !== 'string' || !entry.id.trim() || entry.id.length > 1024 || typeof entry.sheetName !== 'string'
       || typeof entry.officeSheetId !== 'number' || !Number.isSafeInteger(entry.officeSheetId) || entry.officeSheetId <= 0 || entry.officeSheetId > 0xffffffff
       || nativeIds.has(entry.officeSheetId) || ids.has(entry.id)) invalid()
@@ -118,7 +119,10 @@ export function applyImportedWorkbookPrintSettings(workbook: WorkbookModel, raw:
     nativeBytes += new TextEncoder().encode(JSON.stringify(native)).byteLength
     if (nativeBytes > 32 * 1024 * 1024) invalid()
     nativeIds.add(entry.officeSheetId); targets.add(target.id); ids.set(entry.id, target.id)
-    sources.push({ sheetId: target.id, value: { version: 1, officeSheetId: entry.officeSheetId, sheetName: entry.sheetName, native, baseline, unresolved: [...entry.unresolved] } })
+    const nativeHeaderFooter = readNativePrintHeader(entry.nativeHeaderFooter, native)
+    if (entry.nativeHeaderFooter != null && !nativeHeaderFooter) invalid()
+    sources.push({ sheetId: target.id, value: { version: 1, officeSheetId: entry.officeSheetId, sheetName: entry.sheetName, native, baseline, unresolved: [...entry.unresolved],
+      ...(nativeHeaderFooter ? { nativeHeaderFooter: cloneModel(nativeHeaderFooter) } : {}) } })
   }
   const settings = rebind(normalizeSheetPrintSettings(raw.settings), ids)
   const retainedAuthors: SheetPrintSettings[] = []

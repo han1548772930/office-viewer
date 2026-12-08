@@ -1,4 +1,4 @@
-//! Deferred real ZIP/native print/writer/parser contracts. Not yet executed.
+//! Real ZIP/native print/writer/parser contracts.
 use std::io::{Cursor, Read, Write};
 use serde_json::{Value, json};
 use office_io_common::{sheet_print as contract, conditional_format_xml as xml};
@@ -71,6 +71,67 @@ fn with_header_drawingml(bytes: &[u8]) -> Vec<u8> {
         else {bytes};
         name = name.replace("originalHeader.vml","originalHeader.xml"); Some((name,content))
     })
+}
+
+fn native_header_layout_fixture() -> Vec<u8> {
+    let bytes = with_header_picture(&remove_source(&encode(&model())));
+    edit_text(&bytes, "xl/worksheets/sheet1.xml", |mut source| {
+        let start = source.find("<headerFooter").expect("fixture has header");
+        let end = source[start..].find("</headerFooter>").expect("fixture has header end") + start + "</headerFooter>".len();
+        source.replace_range(start..end, "<headerFooter differentOddEven=\"1\" differentFirst=\"1\" scaleWithDoc=\"0\" alignWithMargins=\"1\"><oddHeader>&amp;L&amp;G&amp;C&amp;\"Arial,Bold\"&amp;18Title &amp;A&amp;R&amp;KFF0000&amp;P</oddHeader><oddFooter>&amp;C&amp;P / &amp;N</oddFooter><evenHeader>&amp;REven</evenHeader><firstHeader>&amp;CFirst</firstHeader></headerFooter>");
+        source
+    })
+}
+
+#[test]
+fn native_header_layout_projects_inline_picture_styles_variants_and_roundtrip() {
+    let bytes = native_header_layout_fixture();
+    let imported = payload(&bytes);
+    let source = &imported["printSettings"]["sheets"][0];
+    let header = &source["nativeHeaderFooter"];
+    assert_eq!(header["sections"]["oddHeader"][0][0]["kind"], "picture", "left image token must bind LH");
+    assert!((header["pictures"]["LH"]["width"].as_f64().expect("picture width") - 40.0 * 4.0 / 3.0).abs() < 1e-9, "VML points become CSS pixels without integer rounding");
+    assert_eq!(header["sections"]["oddHeader"][1][0]["fontSize"], 24.0, "font size is physical points");
+    assert_eq!(header["sections"]["oddHeader"][1][0]["bold"], true);
+    assert_eq!(header["sections"]["oddHeader"][2][0]["color"], "#FF0000");
+    assert_eq!(header["differentFirst"], true);
+    assert_eq!(header["scaleWithDoc"], false);
+    let reopened = payload(&encode(&model_from_print_import(&imported)));
+    let restored = &reopened["printSettings"]["sheets"][0]["nativeHeaderFooter"];
+    assert_eq!(restored, header, "reopening regenerates layout from the retained native source");
+    if let Ok(path) = std::env::var("OFFICE_PRINT_HEADER_FIXTURE_DIR") {
+        let path = std::path::Path::new(&path);
+        std::fs::create_dir_all(path).expect("fixture directory");
+        std::fs::write(path.join("native-header.xlsx"), bytes).expect("native browser fixture");
+        std::fs::write(path.join("native-header-import.json"), imported.to_string()).expect("native DTO fixture");
+    }
+}
+
+#[test]
+fn native_header_layout_preserves_crop_and_refuses_unresolved_effects_or_external_images() {
+    let bytes = native_header_layout_fixture();
+    let cropped = edit_text(&bytes, "xl/drawings/originalHeader.vml", |xml| xml.replace("<v:imagedata ", "<v:imagedata cropleft=\"16384f\" cropbottom=\"0.1\" "));
+    assert_eq!(payload(&cropped)["printSettings"]["sheets"][0]["nativeHeaderFooter"]["pictures"]["LH"]["crop"], json!([0.25, 0.0, 0.0, 0.1]));
+    for edited in [
+        edit_text(&bytes, "xl/drawings/originalHeader.vml", |xml| xml.replace("<v:imagedata ", "<v:imagedata gain=\"0.5\" ")),
+        edit_text(&bytes, "xl/drawings/_rels/originalHeader.vml.rels", |xml| xml.replace("Target=\"../media/headerOriginal.png\"", "Target=\"https://example.test/logo.png\" TargetMode=\"External\"")),
+        edit_text(&bytes, "xl/worksheets/sheet1.xml", |xml| xml.replace("Title ", "&amp;XTitle ")),
+    ] {
+        let imported = payload(&edited); let source = &imported["printSettings"]["sheets"][0];
+        assert!(source["nativeHeaderFooter"].is_null(), "unsupported semantics must not receive a complete layout");
+        assert!(source["unresolved"].as_array().expect("diagnostics").iter().any(|code| code == "SHEET_PRINT_NATIVE_RICH_HEADER"), "native diagnostics survive");
+        assert!(source["native"]["headerFooterDrawing"].is_object(), "native resource remains available for reexport");
+    }
+}
+
+#[test]
+fn native_header_layout_accepts_office_picture_scaffolding_without_enabling_inactive_effects() {
+    let bytes = native_header_layout_fixture();
+    let bytes = edit_text(&bytes, "xl/drawings/originalHeader.vml", |xml| xml.replace("width:40pt", "position:absolute;left:0pt;top:0pt;margin-left:0pt;width:40pt")
+        .replace("<v:imagedata", "<v:path/><v:fill on=\"f\" focussize=\"0,0\"/><v:stroke on=\"f\"/><v:imagedata"));
+    assert!(payload(&bytes)["printSettings"]["sheets"][0]["nativeHeaderFooter"].is_object(), "disabled native picture scaffolding must not block a complete logo");
+    let enabled = edit_text(&bytes, "xl/drawings/originalHeader.vml", |xml| xml.replace("<v:stroke on=\"f\"", "<v:stroke on=\"t\""));
+    assert!(payload(&enabled)["printSettings"]["sheets"][0]["nativeHeaderFooter"].is_null(), "active unsupported stroke must retain its diagnostic");
 }
 
 #[test]

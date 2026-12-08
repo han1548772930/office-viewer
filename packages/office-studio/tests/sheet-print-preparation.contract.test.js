@@ -10,6 +10,7 @@ import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { createSheetPrintSettings } from '../src/features/sheet-print/sheet-print-model.ts'
 import { defaultCellStyle } from '../src/domain/model.ts'
 import { createSheetPrintPageScene } from '../src/features/sheet-print/sheet-print-scene.ts'
+import { nativeHeaderSample } from './fixtures/sheet-print-native-header.js'
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 function sample() {
   const workbook = createBlankWorkbook(); workbook.id = 'prepare'; const sheet = workbook.sheets[0]; sheet.id = workbook.activeSheetId = 's'; sheet.defaultRowHeight = 20; sheet.defaultColumnWidth = 40; sheet.rowCount = 20; sheet.columnCount = 20
@@ -17,6 +18,28 @@ function sample() {
   const load = vi.fn(async () => []); vi.stubGlobal('document', { fonts: { ready: Promise.resolve(), load }, createElement: tag => { assert.equal(tag, 'canvas'); return { getContext: () => null } } })
   return { workbook, sheet, settings, load }
 }
+test('native header preparation owns shared media, fonts and disposal across page scenes', async () => {
+  const { load } = sample(), { workbook, header, settings } = nativeHeaderSample()
+  header.differentFirst = false; header.differentOddEven = false
+  const output = await prepareSheetPrint(workbook, settings)
+  assert.equal(readSheetImageResources.mock.calls.length, 1)
+  assert.ok(load.mock.calls.some(([font]) => font.includes('16px') && font.includes('Arial')))
+  const resource = output.nativeHeaders.get('s').images.get('LH'), decoded = output.imageSource(resource)
+  const product = createSheetPrintPageScene(output, output.plan.pages[0])
+  assert.ok(product.scene.commands.some(command => command.kind === 'image' && command.source === decoded))
+  product.dispose(); output.dispose(); assert.equal(decoded.src, ''); assert.equal(output.nativeHeaders.size, 0)
+})
+test('native header preparation abort releases late decoded media and preserves native source', async () => {
+  sample(); const { workbook, settings, native } = nativeHeaderSample(), controller = new AbortController(), before = JSON.stringify(native)
+  let finish
+  decodeSheetImageSource.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const task = prepareSheetPrint(workbook, settings, { signal: controller.signal })
+  while (!finish) await new Promise(resolve => setTimeout(resolve, 0))
+  controller.abort(); await assert.rejects(task, /取消/)
+  const decoded = { naturalWidth: 1, naturalHeight: 1, src: 'late-image' }; finish(decoded)
+  await new Promise(resolve => setTimeout(resolve, 0)); assert.equal(decoded.src, '')
+  assert.equal(JSON.stringify(native), before)
+})
 test('exact resolved targets are authorized before media work and reauthorized on publication', async () => {
   const { workbook, settings } = sample(), check = vi.fn(), output = await prepareSheetPrint(workbook, settings, { assertPrintTargets: check })
   assert.equal(check.mock.calls.length, 2); assert.ok(check.mock.calls[0][0].every(target => target.sheetId === 's')); output.dispose(); output.dispose()

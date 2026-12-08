@@ -950,13 +950,24 @@ const caretBlinkEnabled = computed(() => {
   if (!contentControlActive.value || !documentVisible.value || !hasVisibleCaret.value || !focused.value) return false
   if (legacyStoryActive.value && props.story) {
     const range = props.storySelection ?? storyRange()
-    return range.start === range.end
+    return !readOnly.value && !props.storyReadonly && range.start === range.end
   }
-  return !selectedImageFrame.value && !canvasShape.value && selectionCollapsed(displaySelection.value)
+  if (bodyTextReadOnly.value || selectedImageFrame.value || canvasShape.value || !selectionCollapsed(displaySelection.value)) return false
+  const rules = props.model.permissionRules ?? [], permission = props.permissionContext ?? { documentId: props.model.id ?? '', userId: 'local-user' }
+  if (rules.length || permission.defaultAllow === false) {
+    const targets = permissionTargetsForSelection(editingModel.value, displaySelection.value)
+    if (!resolveDocumentPermission(rules, permission, 'edit', targets).allowed) return false
+  }
+  return true
 })
 watch(caretBlinkEnabled, enabled => {
   caretBlink.setEnabled(enabled)
-  if (enabled) caretVisible.value = true
+  // ONLYOFFICE sdkjs 9d213886, word/Drawing/DrawingDocument.js:2557 DrawTarget:
+  // view restrictions keep the position visible without blinking. A restriction
+  // arriving in the hidden phase must not leave the caret permanently hidden.
+  const changed = !caretVisible.value
+  caretVisible.value = true
+  if (changed && documentVisible.value) scheduleDraw()
 }, { immediate: true, flush: 'sync' })
 watch(()=>props.selectedDrawingRefs,()=>{if(drawingGesture.value&&!drawingGestureCurrent())cancelDrawingGesture();requestDraw()},{deep:true})
 watch(()=>[props.model,props.host,props.zoom],cancelDrawingGesture)

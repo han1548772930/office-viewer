@@ -32,7 +32,8 @@ import { planSheetPrint, assertSheetPrintTask, yieldSheetPrint, waitSheetPrint a
 import type { SheetPrintSceneResources } from './sheet-print-scene.ts'
 import { createSheetPrintCheckboxReader } from './sheet-print-checkbox.ts'
 import { prepareSheetPrintShapeAsync } from './sheet-print-shapes.ts'
-import { unresolvedSheetPrintSource } from './sheet-print-office-source.ts'
+import { unresolvedSheetPrintSource, sheetPrintNativeHeader } from './sheet-print-office-source.ts'
+import { nativePrintHeaderFont, nativePrintHeaderResources, type PreparedNativePrintHeader } from './sheet-print-native-header.ts'
 import { sheetShapePictureResources } from '../sheet-shapes/sheet-shape-media.ts'
 import { sheetShapeDrawingGeometry } from '../sheet-shapes/sheet-shape-placement.ts'
 import { sheetClipboardObjectAxes } from '../sheet-workbench/sheet-clipboard-object-geometry.ts'
@@ -76,6 +77,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     metadata: workbook.metadata, tables: workbook.tables, formulaWorkbook: workbook }
   const sparklineRequests = new Map<string, Set<SparklineSpec>>(), sparklineSamples = new Map<string, SparklinePreparedBatch>()
   const conditionalStatistics = new Map<string, ConditionalFormatStatistics>()
+  const nativeHeaders = new Map<string, PreparedNativePrintHeader>()
   let conditionalExpressions: ConditionalFormatExpressions | undefined, conditionalSheet: string | undefined
   let conditionalReserved = 0
   let conditionalQueue = Promise.resolve()
@@ -124,14 +126,24 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
     chartReadGuards.length = 0
     sparklineSamples.clear(); sparklineRequests.clear()
     conditionalStatistics.clear()
+    nativeHeaders.clear()
     conditionalExpressions?.dispose(); conditionalExpressions = undefined; conditionalReserved = 0
     localCharts?.dispose(); localSlicers?.dispose(); localClient?.dispose()
   }
   try {
     for (const target of plan.targets) assertRead(target.sheetId, target.range)
     for (const [sheetId, sheet] of plan.sheets) {
-      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings)
+      const native = sheetPrintNativeHeader(workbook, sheetId, settings)
+      const unresolved = unresolvedSheetPrintSource(workbook, sheetId, settings, !!native)
       if (unresolved.length) throw new SheetPrintError('SHEET_PRINT_NATIVE_UNRESOLVED', `此工作表仍有未解析的Office打印语义：${unresolved.join('、')}。源数据已保留。`)
+      if (native) {
+        const prepared = nativePrintHeaderResources(native.header, native.native)
+        nativeHeaders.set(sheetId, prepared)
+        for (const resource of prepared.images.values()) {
+          if (!media.has(resourceKey(resource))) { budget(resource.source.length * 2); residentBytes += resource.source.length * 2; media.set(resourceKey(resource), resource) }
+        }
+        for (const sections of Object.values(native.header.sections)) for (const runs of sections) for (const run of runs) fonts.add(nativePrintHeaderFont(run))
+      }
       const statistics = await prepareConditionalFormatStatistics(sheet.sheet, {
         documentId: workbook.id ?? sheetId, modelRevision: options.modelRevision ?? 0, signal: mediaController.signal,
         assertCurrent, compute: client, memoryBudgetBytes: Math.max(1, maximum - residentBytes),
@@ -296,7 +308,7 @@ export async function prepareSheetPrint(workbook: WorkbookModel, settings: Sheet
         const source = (unitId === undefined || unitId === workbook.id ? sparklineContext.sheets
           : sparklineContext.externalWorkbooks?.find(book => book.unitId === unitId)?.sheets)?.find(sheet => sheet.id === sheetId)
         return !!source && canReadSparkline(source, range, unitId)
-      }, sparklineContext, sparklineSamples, conditionalStatistics,
+      }, sparklineContext, sparklineSamples, conditionalStatistics, nativeHeaders,
       prepareConditionalPage: (page: SheetPrintPage): Promise<ConditionalFormatFormulaReader> => {
         const run = conditionalQueue.then(async () => {
           assertCurrent()

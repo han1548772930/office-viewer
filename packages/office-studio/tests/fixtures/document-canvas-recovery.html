@@ -1,0 +1,55 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0}#app{height:100vh}</style></head><body><div id="app"></div><script type="module">
+import 'antdv-next/dist/reset.css'
+import 'antdv-next/dist/antd.css'
+import { createApp, h, nextTick, ref, shallowRef, KeepAlive } from 'vue'
+import { ConfigProvider, theme } from 'antdv-next'
+import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
+import { FDocument } from '/packages/office-studio/src/api/facade'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
+import { createParagraph } from '/packages/office-studio/src/features/document/model/document-model'
+import { sceneOffset } from '/packages/office-studio/src/features/document/rendering/document-scene'
+import { createOfficeI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
+
+const initial = createBlankDocument(); initial.id = 'canvas-recovery'; initial.name = 'Canvas lifecycle'
+initial.page = { width: 620, height: 540, marginTop: 42, marginBottom: 42, marginLeft: 48, marginRight: 48 }
+initial.blocks = [{ ...createParagraph('Canvas recovery'), id: 'body' },
+  { ...createParagraph('Second page'), id: 'second', style: { ...createParagraph().style, pageBreakBefore: true } }]
+let studio = new OfficeStudio({ document: initial, currentUserId: 'editor' })
+studio.activateDocument(initial.id)
+const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel())
+const workbench = ref(), dark = ref(false), visible = ref(true), notices = []
+const sync = () => { model.value = api.value.getModel() }
+window.documentCanvasFixture = {
+  ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
+  select: (id = 'body', offset = 1) => api.value.setInputSelection({ anchor: { blockId: id, offset }, focus: { blockId: id, offset } }),
+  selection: () => api.value.getInputState().location,
+  history: () => ({ undo: studio.editor.history.units[api.value.id]?.undo.length ?? 0, redo: studio.editor.history.units[api.value.id]?.redo.length ?? 0 }),
+  snapshot: () => api.value.getSnapshot(),
+  text: () => api.value.getModel().blocks[0].runs.map(run => run.text).join(''),
+  zoom: ratio => api.value.setZoomRatio(ratio),
+  dark: value => { dark.value = value; studio.toggleDarkMode(value) },
+  active: async value => { visible.value = value; await nextTick() },
+  lock: async (value, native = false) => {
+    if (native) await api.value.setDocumentProtection(value ? 'readOnly' : null)
+    else api.value.setPermissionRules(value ? [{ id: 'canvas-lock', scope: 'document', action: 'edit', effect: 'deny', userIds: ['editor'] }] : [])
+    sync()
+  },
+  undo: () => { const result = api.value.undo(); sync(); return result },
+  redo: () => { const result = api.value.redo(); sync(); return result },
+  reopen: async () => { const saved = api.value.save(), previous = studio; studio = new OfficeStudio({ document: saved, currentUserId: 'editor' }); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); await nextTick(); previous.dispose(); return saved },
+  point: (offset = 1) => {
+    const scroll = document.querySelector('.document-scroll'), bounds = scroll.getBoundingClientRect()
+    const layout = workbench.value.$refs.canvasRef.getLayout(), ratio = api.value.getZoomRatio()
+    const line = layout.lines.find(line => line.target.blockId === 'body'), glyph = line.glyphs.find(glyph => glyph.offset === offset)
+    const shift = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: ratio * 100 })
+    return { x: bounds.left + shift.x + (glyph.x + glyph.width / 4) * ratio, y: bounds.top + shift.y + (line.y + line.height / 2) * ratio }
+  },
+  notices: () => notices,
+}
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } },
+  () => h(KeepAlive, null, () => visible.value ? h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value,
+    showOutline: false, 'onUpdate:modelValue': value => { model.value = value }, onUndo: () => api.value.undo(), onRedo: () => api.value.redo(), onNotify: value => notices.push(value) }) : undefined)) })
+app.use(createOfficeI18n()).mount('#app')
+window.addEventListener('pagehide', () => { app.unmount(); studio.dispose() }, { once: true })
+</script></body></html>

@@ -1,5 +1,7 @@
 import type { WorkbookModel } from '../../domain/model.ts'
 import type { SheetPrintSettings } from '../../domain/sheet-print.ts'
+import { readNativePrintHeader } from '../../parser/workbookPrintHeader.ts'
+import type { WorkbookNativePrintSource } from '../../parser/workbookPrintSettings.ts'
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 function same(left: unknown, right: unknown): boolean {
@@ -10,7 +12,7 @@ function same(left: unknown, right: unknown): boolean {
 }
 /** A native field that the browser cannot interpret remains explicit until
  * the user supplies a different supported setting for that same field. */
-export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings): string[] {
+export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings, nativeHeaderReady = false): string[] {
   const sheet = workbook.sheets.find(sheet => sheet.id === sheetId), source = sheet?.metadata?.printOfficeSource
   if (!record(source) || !Array.isArray(source.unresolved)) return []
   const rawBaseline = source.diagnosticBaseline ?? source.baseline
@@ -28,7 +30,20 @@ export function unresolvedSheetPrintSource(workbook: WorkbookModel, sheetId: str
     if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_AREA') return !localChanged(['printAreas'])
     if (code === 'SHEET_PRINT_NATIVE_DYNAMIC_TITLES') return !localChanged(['repeatRows', 'repeatColumns']) && !changed('layout', ['freeze'])
     if (code === 'SHEET_PRINT_NATIVE_PARTIAL_BREAK') return !localChanged(['rowBreaks', 'columnBreaks'])
-    if (['SHEET_PRINT_NATIVE_RICH_HEADER', 'SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER'].includes(code)) return !changed('render', ['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'])
+    if (['SHEET_PRINT_NATIVE_RICH_HEADER', 'SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER'].includes(code)) return !nativeHeaderReady && !changed('render', ['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'])
     return true
   })
+}
+
+export function sheetPrintNativeHeader(workbook: WorkbookModel, sheetId: string, settings: SheetPrintSettings) {
+  const source = workbook.sheets.find(sheet => sheet.id === sheetId)?.metadata?.printOfficeSource
+  if (!record(source) || !record(source.native) || !Array.isArray(source.unresolved)
+    || !source.unresolved.some(code => ['SHEET_PRINT_NATIVE_RICH_HEADER', 'SHEET_PRINT_NATIVE_PAGE_VARIANT_HEADER'].includes(String(code)))) return undefined
+  const baseline = source.diagnosticBaseline ?? source.baseline, render = { ...settings.render, ...settings.sheets?.[sheetId]?.render }
+  if (!record(baseline) || !record(baseline.render)) return undefined
+  const before = baseline.render
+  if (['headerFooter', 'headerFooterSetting', 'isCustomHeaderFooter'].some(key => !same(before[key], render[key as keyof typeof render]))) return undefined
+  const native = source.native as unknown as WorkbookNativePrintSource
+  const header = readNativePrintHeader(source.nativeHeaderFooter, native)
+  return header ? { header, native } : undefined
 }

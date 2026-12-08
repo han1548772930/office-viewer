@@ -6,6 +6,8 @@ use zip::ZipArchive;
 use crate::{model::WorkbookPayload, xlsx_parts::{self, WorkbookParts}};
 #[path = "sheet_print_resources.rs"]
 mod resources;
+#[path = "sheet_print_header.rs"]
+mod header_layout;
 
 fn invalid(message: &str) -> String { format!("SHEET_PRINT_SOURCE_INVALID: {message}") }
 pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Vec<String>, String> {
@@ -53,7 +55,8 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<Ve
             settings["sheets"][&id] = inferred.clone(); effective(&settings,&id)
         };
         for code in &unresolved { warnings.push(format!("{}: {code}; native print source retained",part.name)); }
-        rows.push(json!({"id":id,"officeSheetId":part.office_sheet_id,"sheetName":part.name,"native":native,"baseline":baseline,"unresolved":unresolved}));
+        let native_header_footer = header_layout::project(&native);
+        rows.push(json!({"id":id,"officeSheetId":part.office_sheet_id,"sheetName":part.name,"native":native,"baseline":baseline,"unresolved":unresolved,"nativeHeaderFooter":native_header_footer}));
     }
     let settings = contract::normalize(settings)?;
     let mut retained = Vec::new();

@@ -236,3 +236,17 @@ adaptation over the existing protocol 2 calculation Worker: instance/plugin
 factories, exclusive active Worker ownership, cancellation, bounded tasks and
 copy metrics are preserved. No upstream converter singleton or x2t runtime is
 introduced, and externally injected clients retain their original owner.
+
+Native spreadsheet print headers reference sdkjs/cell/model/HeaderFooter.js
+and sdkjs/cell/view/WorksheetView.js::drawHeaderFooter/_drawHeaderFooter at
+9d2138866d929be32f1d107e8b5bfae36156e097. The independent Rust projection
+retains native VML/media while deriving portion runs, page variants, physical
+extents and crop fractions. The existing bounded media owner and Canvas scene
+perform font/image preparation, scaling, margin alignment and print output;
+unsupported native effects keep their diagnostics and original resources.
+No upstream document engine, DOM editor or global state is introduced.
+
+Readonly document caret behavior references sdkjs/word/Drawing/DrawingDocument.js
+DrawTarget at the same fixed commit. The Vue viewport stops its caret blink
+timer under readonly/edit restrictions and leaves the focus caret visible,
+using the existing permission and Canvas overlay owners.

@@ -10,6 +10,7 @@ import { createSheetDrawingScene } from '../sheet-drawings/sheet-drawing-host.ts
 import { effectiveSheetDrawingProperties } from '../sheet-drawings/sheet-drawing-properties.ts'
 import { paintSheetWatermarkViewport, type SheetWatermarkRasterTile } from '../sheet-watermark/sheet-watermark-raster.ts'
 import { sheetPrintHeaderFooterCommands } from './sheet-print-header-footer.ts'
+import { nativePrintHeaderCommands, type PreparedNativePrintHeader } from './sheet-print-native-header.ts'
 import { SheetPrintError } from './sheet-print-model.ts'
 import type { SheetPrintPage, SheetPrintPlan, SheetPrintTaskOptions } from './sheet-print-layout.ts'
 import { assertSheetPrintTask } from './sheet-print-layout.ts'
@@ -30,6 +31,7 @@ export interface SheetPrintSceneResources {
   prepareConditionalPage?(page: SheetPrintPage): Promise<ConditionalFormatFormulaReader>
   checkboxState?(sheetId: string, row: number, column: number): { checked: boolean } | undefined
   overlayCommands?: ReadonlyMap<string, readonly DrawCommand[]>
+  nativeHeaders?: ReadonlyMap<string, PreparedNativePrintHeader>
   watermark(page: SheetPrintPage): SheetWatermarkRasterTile | undefined
 }
 export interface SheetPrintPageScene { scene: RenderScene; dispose(): void }
@@ -90,7 +92,9 @@ export function createSheetPrintPageScene(resources: SheetPrintSceneResources, p
     }
     assertSheetPrintTask(options)
   }
-  commands.push(...sheetPrintHeaderFooterCommands({ page, workbookName: resources.workbook.name, now: resources.now, locale: resources.locale }))
+  const fieldContext = { page, workbookName: resources.workbook.name, now: resources.now, locale: resources.locale }, nativeHeader = resources.nativeHeaders?.get(page.sheetId)
+  commands.push(...(nativeHeader ? nativePrintHeaderCommands(fieldContext, nativeHeader,
+    page.sheetNumber - (resources.plan.settings.sheets?.[page.sheetId]?.firstPageNumber ?? 1), resources.imageSource) : sheetPrintHeaderFooterCommands(fieldContext)))
   let watermarkCanvas: HTMLCanvasElement | undefined
   try {
     const tile = resources.watermark(page)
