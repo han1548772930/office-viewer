@@ -1,0 +1,235 @@
+import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
+import type { OfficeStudio } from '../../api/office-studio.ts'
+import type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAnnotationKind, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
+import type { PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
+import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { PDF_BUILTIN_STAMPS, type PdfBuiltinStamp } from '../../features/pdf/pdf-stamps.ts'
+import { isPdfMarker, pdfAnnotationStyle, pdfInkAnnotation, pdfMarkerAnnotation, pdfNoteBounds, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
+import { pdfStampBounds, pdfStampDate } from './pdf-stamp-tools.ts'
+
+interface Context { pdf: FPdf; studio: OfficeStudio; userId: string; page: PdfPage; revision: number }
+export interface PdfAnnotationDialogRequest {
+  readonly kind: PdfAnnotationKind
+  readonly style: PdfAnnotationStyle
+  readonly annotation?: PdfAnnotation
+  readonly input?: PdfAnnotationInput
+}
+
+export function usePdfAnnotations(options: {
+  pdf: () => FPdf
+  studio: () => OfficeStudio
+  page: () => PdfPage | undefined
+  revision: Ref<number>
+  editable: Ref<boolean>
+  mode: Ref<PdfAnnotationKind | null>
+  visible: () => boolean
+  rectangles: () => readonly PdfRectangle[]
+  clearSelection: () => void
+  activateSelect: () => void
+  focus: () => void
+  report: (reason: unknown) => void
+}) {
+  const mode = options.mode
+  const lastKind = ref<PdfAnnotationKind>('highlight')
+  const lastStamp = ref<PdfBuiltinStamp>('D_Approved')
+  const styles = shallowRef<Partial<Record<PdfAnnotationKind, PdfAnnotationStyle>>>({})
+  const style = computed(() => styles.value[lastKind.value] ?? pdfAnnotationStyle(lastKind.value))
+  const show = ref(true)
+  const panelOpen = ref(false)
+  const selectedId = ref('')
+  const request = shallowRef<{ owner: Context; value: PdfAnnotationDialogRequest }>()
+  const error = ref('')
+  const dialog = computed(() => request.value?.value)
+  let focusOwner: Context | undefined
+
+  const annotations = computed(() => {
+    void options.revision.value
+    const page = options.page(), pdf = options.pdf()
+    if (!page || !options.visible() || !pdf.can('view')) return []
+    try { return pdf.getAnnotations(page.id) } catch { return [] }
+  })
+  const selected = computed(() => annotations.value.find(annotation => annotation.id === selectedId.value))
+
+  function capture(): Context | undefined {
+    const page = options.page(), studio = options.studio()
+    if (page) return { pdf: options.pdf(), studio, userId: studio.currentUserId, page, revision: options.revision.value }
+  }
+
+  function sameView(owner: Context): boolean {
+    return options.visible() && !owner.studio.isDisposed && owner.pdf === options.pdf() && owner.studio === options.studio()
+      && owner.userId === owner.studio.currentUserId && owner.page.id === options.page()?.id && owner.pdf.can('view')
+  }
+
+  function owns(owner: Context): boolean {
+    return sameView(owner) && options.editable.value && owner.pdf.can('annotate') && options.page() === owner.page
+      && owner.revision === options.revision.value && owner.pdf.getRevision() === owner.revision
+  }
+
+  function close(restore = true): void {
+    const before = request.value
+    request.value = undefined
+    error.value = ''
+    focusOwner = restore && before && sameView(before.owner) ? capture() : undefined
+  }
+
+  function closed(): void {
+    const owner = focusOwner
+    focusOwner = undefined
+    if (!request.value && owner && sameView(owner) && owner.revision === options.revision.value) options.focus()
+  }
+
+  function restoreSoon(): void {
+    const owner = capture()
+    void nextTick(() => {
+      if (owner && !request.value && sameView(owner) && owner.revision === options.revision.value) options.focus()
+    })
+  }
+
+  function select(id: string, openPanel = true): void {
+    if (!annotations.value.some(annotation => annotation.id === id)) return
+    selectedId.value = id
+    if (openPanel) panelOpen.value = true
+    show.value = true
+  }
+
+  function create(input: PdfAnnotationInput, selectNew = false): boolean {
+    const owner = capture()
+    if (!owner || !owns(owner)) return false
+    try {
+      const id = owner.pdf.addAnnotation(owner.page.id, { ...input, author: input.author ?? owner.userId })
+      if (!id) return false
+      if (sameView(owner)) {
+        options.clearSelection()
+        if (selectNew) select(id, false)
+        restoreSoon()
+      }
+      return true
+    } catch (reason) { options.report(reason); return false }
+  }
+
+  function applyMarker(): void {
+    const kind = mode.value, page = options.page(), rectangles = options.rectangles()
+    if (!page || !isPdfMarker(kind) || !rectangles.length) return
+    const input = pdfMarkerAnnotation(kind, rectangles, page.rotation)
+    if (!input) { options.report(new Error('选中文字的批注区域超过单次限制。')); return }
+    create({ ...input, ...style.value })
+  }
+
+  function activate(kind: PdfAnnotationKind): void {
+    const owner = capture()
+    if (!owner || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return
+    if (mode.value === kind) { mode.value = null; return }
+    lastKind.value = kind
+    mode.value = kind
+    selectedId.value = ''
+    show.value = true
+    if (isPdfMarker(kind)) { options.activateSelect(); applyMarker() }
+    else { options.clearSelection(); options.focus() }
+  }
+
+  function finishInk(points: readonly PdfPoint[]): void {
+    const page = options.page()
+    if (!page || mode.value !== 'ink') return
+    const input = pdfInkAnnotation(points, style.value, page)
+    if (input) create(input)
+  }
+
+  function open(owner: Context, value: PdfAnnotationDialogRequest): void {
+    if (!owns(owner)) return
+    error.value = ''
+    focusOwner = undefined
+    request.value = { owner, value }
+  }
+
+  function placeNote(point: PdfPoint): void {
+    const owner = capture()
+    if (!owner || mode.value !== 'text') return
+    const input: PdfAnnotationInput = { kind: 'text', bounds: pdfNoteBounds(point, owner.page), ...style.value, author: owner.userId }
+    mode.value = null
+    open(owner, { kind: 'text', style: style.value, input })
+  }
+
+  function placeStamp(point: PdfPoint, requested: unknown): void {
+    const owner = capture()
+    const stamp = PDF_BUILTIN_STAMPS.find(entry => entry.name === (requested ?? lastStamp.value))
+    if (!owner || !stamp || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return
+    mode.value = null
+    if (create({ kind: 'stamp', stampName: stamp.name, color: stamp.color, bounds: pdfStampBounds(stamp.name, point, owner.page),
+      ...(stamp.group === 'dynamic' ? { stampDate: pdfStampDate(new Date()) } : {}),
+    }, true)) lastStamp.value = stamp.name
+  }
+
+  function moveStamp(id: string, bounds: PdfAnnotationBounds, revision: number): void {
+    const owner = capture()
+    if (!owner || revision !== owner.revision || !owns(owner) || !annotations.value.some(annotation => annotation.id === id && annotation.kind === 'stamp')) return
+    try {
+      if (owner.pdf.updateAnnotation(owner.page.id, id, { bounds }) && sameView(owner)) {
+        select(id, false)
+        restoreSoon()
+      }
+    } catch (reason) { options.report(reason) }
+  }
+
+  function settings(): void {
+    const owner = capture()
+    if (owner) open(owner, { kind: lastKind.value, style: style.value })
+  }
+
+  function edit(annotation: PdfAnnotation): void {
+    const owner = capture()
+    if (owner && annotations.value.some(item => item.id === annotation.id)) {
+      mode.value = null
+      select(annotation.id)
+      open(owner, { kind: annotation.kind, style: annotation, annotation })
+    }
+  }
+
+  function reply(annotation: PdfAnnotation): void {
+    const owner = capture()
+    if (!owner || annotation.kind !== 'text' || !annotations.value.some(item => item.id === annotation.id)) return
+    const { bounds } = annotation
+    mode.value = null
+    open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds, parentId: annotation.id, author: owner.userId } })
+  }
+
+  function submit(appearance: PdfAnnotationStyle, content: string): void {
+    const before = request.value
+    if (!before || !owns(before.owner)) { close(false); return }
+    const { owner, value } = before
+    try {
+      if (value.annotation) {
+        if (!owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, { ...appearance, content })) { error.value = '批注未修改。'; return }
+      } else if (value.input) {
+        const id = owner.pdf.addAnnotation(owner.page.id, { ...value.input, ...appearance, content })
+        if (!id) { error.value = '批注命令未提交。'; return }
+        if (sameView(owner)) select(id)
+      } else styles.value = { ...styles.value, [value.kind]: appearance }
+      close()
+    } catch (reason) { error.value = reason instanceof Error ? reason.message : '无法保存批注。' }
+  }
+
+  function remove(annotation: PdfAnnotation): void {
+    const owner = capture()
+    if (!owner || !owns(owner) || !annotations.value.some(item => item.id === annotation.id)) return
+    try {
+      if (!owner.pdf.removeAnnotation(owner.page.id, annotation.id)) return
+      if (selectedId.value === annotation.id) selectedId.value = ''
+      if (sameView(owner)) restoreSoon()
+    } catch (reason) { options.report(reason) }
+  }
+
+  const stop = () => { mode.value = null }
+  const clearSelection = () => { selectedId.value = '' }
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, () => options.page()?.id, options.editable, options.visible], () => {
+    stop(); selectedId.value = ''; close(false)
+  })
+  watch(options.revision, () => {
+    if (request.value && !owns(request.value.owner)) close(false)
+    if (selectedId.value && !selected.value) selectedId.value = ''
+  })
+  watch(() => options.pdf(), () => { panelOpen.value = false; show.value = true; styles.value = {}; lastStamp.value = 'D_Approved' })
+
+  return { mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
+    select, clearSelection, edit, remove, reply, settings, submit, close, closed }
+}

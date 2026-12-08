@@ -1,0 +1,174 @@
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import type { FPdf } from '../../api/pdf-facade.ts'
+import type { PdfRasterQueue } from './pdf-raster-queue.ts'
+
+type SearchOutcome = Awaited<ReturnType<FPdf['search']>>
+export type PdfFindRectangle = SearchOutcome['matches'][number]['rectangles'][number]
+
+export function usePdfFind(
+  document: () => FPdf, revision: Ref<number>, canView: Ref<boolean>, currentUser: () => string,
+  currentId: Ref<string>, queue: PdfRasterQueue, navigate: (id: string) => void, canEdit: Ref<boolean>,
+) {
+  const open = ref(false)
+  const replaceOpen = ref(false)
+  const query = ref('')
+  const replacement = ref('')
+  const matchCase = ref(false)
+  const wholeWord = ref(false)
+  const outcome = shallowRef<SearchOutcome>()
+  const index = ref(-1)
+  const busy = ref(false)
+  const error = ref('')
+  const replacing = ref(false)
+  const replaced = ref<number>()
+  const replaceError = ref('')
+  const match = computed(() => outcome.value?.matches[index.value])
+  const rectangles = computed(() => {
+    const selected = match.value
+    return selected && selected.pageId === currentId.value ? selected.rectangles : undefined
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending: AbortController | undefined
+  let pendingReplacement: AbortController | undefined
+
+  function clear(): void {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    pending?.abort()
+    pending = undefined
+    outcome.value = undefined
+    index.value = -1
+    busy.value = false
+    error.value = ''
+  }
+
+  function choose(position: number): void {
+    const next = outcome.value?.matches[position]
+    if (!next || !canView.value || !document().can('view')) return
+    index.value = position
+    navigate(next.pageId)
+  }
+
+  async function run(direction: 1 | -1 = 1): Promise<void> {
+    clear()
+    const pdf = document(), fromRevision = revision.value, userId = currentUser(), text = query.value
+    if (!open.value || !canView.value || !text.trim() || !pdf.can('view') || replacing.value) return
+    const request = new AbortController()
+    const { signal } = request
+    const options = { matchCase: matchCase.value, wholeWord: wholeWord.value, signal }
+    pending = request
+    busy.value = true
+    const owns = () => pending === request && !signal.aborted && open.value && canView.value && pdf === document()
+      && revision.value === fromRevision && currentUser() === userId && pdf.can('view')
+    try {
+      const result = await queue.run(() => pdf.search(text, options), signal, false)
+      if (!owns()) return
+      outcome.value = result
+      const currentPage = result.matches.findIndex(item => item.pageId === currentId.value)
+      const first = currentPage >= 0 && direction === 1 ? currentPage : direction === 1 ? 0 : result.matches.length - 1
+      choose(first)
+    } catch (reason) {
+      if (owns() && !(reason instanceof DOMException && reason.name === 'AbortError')) {
+        error.value = reason instanceof Error ? reason.message : '无法查找 PDF 文字。'
+      }
+    } finally {
+      if (pending === request) { pending = undefined; busy.value = false }
+    }
+  }
+
+  function step(direction: 1 | -1): void {
+    if (busy.value || replacing.value || !open.value) return
+    const total = outcome.value?.matches.length ?? 0
+    if (total) choose((index.value + direction + total) % total)
+    else if (timer !== undefined || !outcome.value) void run(direction)
+  }
+
+  function schedule(): void {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+    if (open.value && canView.value && !replacing.value && query.value.trim()) timer = setTimeout(() => { void run() }, 180)
+  }
+
+  function stopReplacement(): void {
+    pendingReplacement?.abort()
+    pendingReplacement = undefined
+    replacing.value = false
+  }
+
+  function cancelReplacement(): void {
+    stopReplacement()
+    schedule()
+  }
+
+  async function replace(scope: 'page' | 'document'): Promise<void> {
+    const pdf = document(), userId = currentUser(), pageId = currentId.value, fromRevision = revision.value
+    const text = query.value, nextText = replacement.value
+    if (!open.value || !replaceOpen.value || !text.trim() || replacing.value || !canEdit.value || !canView.value
+      || !pdf.can('edit') || !pdf.can('view') || (scope === 'page' && !pageId)) return
+    clear()
+    replaced.value = undefined
+    replaceError.value = ''
+    const encoder = new TextEncoder()
+    if (encoder.encode(text).byteLength > 1024 || encoder.encode(nextText).byteLength > 65536 || /[\r\n\u0000]/u.test(nextText)) {
+      replaceError.value = '替换文字超出允许的编码长度，或包含不支持的换行字符。'
+      schedule()
+      return
+    }
+    const request = new AbortController()
+    const { signal } = request
+    pendingReplacement = request
+    replacing.value = true
+    const owns = () => pendingReplacement === request && !signal.aborted && open.value && replaceOpen.value && canEdit.value && canView.value
+      && document() === pdf && currentUser() === userId && pdf.can('edit') && pdf.can('view')
+    const options = { pageIds: scope === 'page' ? [pageId] : undefined, matchCase: matchCase.value, wholeWord: wholeWord.value, signal }
+    try {
+      const count = await queue.run(() => {
+        if (!owns() || pdf.getRevision() !== fromRevision) throw new Error('PDF 内容已变化，请重新执行替换。')
+        return pdf.replaceText(text, nextText, options)
+      }, signal, false)
+      if (owns()) replaced.value = count
+    } catch (reason) {
+      if (owns() && !(reason instanceof DOMException && reason.name === 'AbortError')) {
+        replaceError.value = reason instanceof Error ? reason.message : '无法替换 PDF 文字。'
+      }
+    } finally {
+      if (pendingReplacement === request) {
+        pendingReplacement = undefined
+        replacing.value = false
+        schedule()
+      }
+    }
+  }
+
+  watch([open, query, matchCase, wholeWord, revision, canView], () => {
+    clear()
+    schedule()
+  }, { flush: 'sync' })
+
+  watch([query, replacement, matchCase, wholeWord], () => {
+    if (pendingReplacement) cancelReplacement()
+    replaced.value = undefined
+    replaceError.value = ''
+  }, { flush: 'sync' })
+
+  watch([open, replaceOpen, canEdit, canView], ([opened, replaceShown, editable, visible]) => {
+    if (!opened || !editable || !visible) replaceOpen.value = false
+    if (!opened || !replaceShown || !editable || !visible) {
+      if (pendingReplacement) cancelReplacement()
+      replaced.value = undefined
+      replaceError.value = ''
+    }
+  }, { flush: 'sync' })
+
+  watch([document, currentUser], () => {
+    open.value = false
+    query.value = ''
+    replacement.value = ''
+    stopReplacement()
+    clear()
+  }, { flush: 'sync' })
+
+  onBeforeUnmount(() => { stopReplacement(); clear() })
+  return { open, query, matchCase, wholeWord, outcome, index, busy, error, rectangles, step,
+    replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement }
+}

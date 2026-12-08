@@ -2,13 +2,13 @@
 import { Button, Dropdown, Tooltip, type MenuProps } from 'antdv-next'
 import { computed, h, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, FolderOpen, Save } from 'lucide-vue-next'
+import { ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Save } from 'lucide-vue-next'
 import { theme } from 'antdv-next'
 import WorkspaceLegalNotices from './WorkspaceLegalNotices.vue'
 import type { ExportTask, WorkspaceKind } from './workspace-file-operations'
 import { isRibbonVariant, RIBBON_VARIANTS, supportedOfficeLocales, WORKBENCH_ACCENTS, WORKBENCH_CHROME, WORKBENCH_ZOOMS, type OfficeLocale, type RibbonVariant, type WorkbenchAccent, type WorkbenchChrome, type WorkbenchZoom } from '@office-studio/office-studio'
 
-export type WorkspaceHeaderAction = 'new-workbook' | 'new-document' | 'open' | 'save' | 'export' | 'export-pdf' | 'rename' | 'diagnostics' | 'cancel-import' | 'cancel-export' | 'service'
+export type WorkspaceHeaderAction = 'new-workbook' | 'new-document' | 'new-pdf' | 'close-pdf' | 'open' | 'save' | 'export' | 'export-pdf' | 'rename' | 'diagnostics' | 'cancel-import' | 'cancel-export' | 'service'
 const props = defineProps<{
   activeKind: WorkspaceKind
   fileName: string
@@ -25,10 +25,13 @@ const props = defineProps<{
   accent?: WorkbenchAccent
   chrome: WorkbenchChrome
   zoom: WorkbenchZoom
+  pdfDocuments: readonly { id: string; label: string; selected: boolean }[]
+  pdfCanExport: boolean
 }>()
 const emit = defineEmits<{
   action: [action: WorkspaceHeaderAction]
   switch: [kind: WorkspaceKind]
+  selectPdf: [unitId: string]
   locale: [locale: OfficeLocale]
   ribbon: [variant: RibbonVariant]
   direction: [direction: 'ltr' | 'rtl']
@@ -44,6 +47,18 @@ const fileMenuOpen = ref(false)
 const settingsOpen = ref(false)
 const legalNoticesOpen = ref(false)
 const { t } = useI18n()
+const workspaces = [
+  { kind: 'workbook', hash: '#sheets', label: 'workspace.workbook' },
+  { kind: 'document', hash: '#docs', label: 'workspace.document' },
+  { kind: 'pdf', hash: '#pdf', label: undefined },
+] as const
+const pdfActive = computed(() => props.activeKind === 'pdf')
+const activePdf = computed(() => props.pdfDocuments.find(pdf => pdf.selected))
+const selectedPdfKeys = computed(() => activePdf.value ? [`pdf-unit:${activePdf.value.id}`] : [])
+const fileSubmenuIcon = () => h('span', { class: 'ant-dropdown-menu-submenu-arrow', 'aria-hidden': 'true' }, [
+  h(props.direction === 'rtl' ? ChevronLeft : ChevronRight, { size: 12 }),
+])
+const saveDisabled = computed(() => Boolean(props.exportTask) || pdfActive.value && !props.pdfCanExport)
 const { token } = theme.useToken()
 const headerTheme = computed(() => ({ '--shell-accent': token.value.colorPrimary, '--shell-text': token.value.colorText, '--shell-muted': token.value.colorTextSecondary, '--shell-bg': token.value.colorBgContainer, '--shell-hover': token.value.colorFillQuaternary, '--shell-active-background': token.value.colorPrimaryBg, '--shell-border': token.value.colorBorderSecondary }))
 const languageLabels: Record<OfficeLocale, string> = {
@@ -98,23 +113,35 @@ function onSettingClick(info: { key: string | number }) {
 const menuItems = computed<MenuProps['items']>(() => [
   { key: 'new-workbook', label: t('workspace.new-workbook') },
   { key: 'new-document', label: t('workspace.new-document') },
+  { key: 'new-pdf', label: t('workspace.new-pdf', '新建 PDF') },
   { type: 'divider' },
   { key: 'open', label: t('workspace.open-office-file') },
-  { key: 'rename', label: t('workspace.rename') },
-  { key: 'save', label: t('workspace.save-office-file'), disabled: Boolean(props.exportTask) },
-  { key: 'export', label: t('workspace.export-office-file'), disabled: Boolean(props.exportTask) },
-  { key: 'export-pdf', label: `${t('workspace.export-office-file')} (PDF)`, disabled: Boolean(props.exportTask) },
+  ...(props.pdfDocuments.length ? [{ key: 'opened-pdfs', label: t('workspace.opened-pdfs', '已打开的 PDF'),
+    children: props.pdfDocuments.map(pdf => ({ key: `pdf-unit:${pdf.id}`, label: pdf.label })) }] : []),
+  ...(pdfActive.value ? [
+    { key: 'save', label: t('workspace.save-pdf', '保存 PDF'), disabled: saveDisabled.value },
+    { key: 'export', label: t('workspace.download-pdf', '下载 PDF 副本'), disabled: saveDisabled.value },
+    { key: 'close-pdf', label: t('workspace.close-pdf', '关闭 PDF'), disabled: !activePdf.value },
+  ] : [
+    { key: 'rename', label: t('workspace.rename') },
+    { key: 'save', label: t('workspace.save-office-file'), disabled: saveDisabled.value },
+    { key: 'export', label: t('workspace.export-office-file'), disabled: saveDisabled.value },
+    { key: 'export-pdf', label: `${t('workspace.export-office-file')} (PDF)`, disabled: saveDisabled.value },
+  ]),
   ...(props.parserStatus === 'loading' ? [{ key: 'cancel-import', label: t('workspace.cancel-import') }] : []),
   ...(props.exportTask ? [{ key: 'cancel-export', label: t('workspace.cancel-export') }] : []),
   { type: 'divider' },
-  { key: 'service', label: '协作与版本' },
+  ...(pdfActive.value ? [] : [{ key: 'service', label: '协作与版本' }]),
   { key: 'diagnostics', label: `${t('workspace.diagnostics')}${props.diagnosticCount ? ` (${props.diagnosticCount})` : ''}` },
 ])
 const statusText = computed(() => props.exportTask?.message || (props.parserStatus === 'loading' ? props.parserMessage : props.modified ? t('workspace.unsaved') : t('workspace.saved')))
 
 function onMenuClick(info: { key: string | number }): void {
   const key = String(info.key)
-  if (key === 'new-workbook' || key === 'new-document' || key === 'open' || key === 'save' || key === 'export' || key === 'export-pdf' || key === 'rename' || key === 'diagnostics' || key === 'cancel-import' || key === 'cancel-export' || key === 'service') {
+  if (key.startsWith('pdf-unit:')) {
+    fileMenuOpen.value = false
+    emit('selectPdf', key.slice('pdf-unit:'.length))
+  } else if (key === 'new-workbook' || key === 'new-document' || key === 'new-pdf' || key === 'close-pdf' || key === 'open' || key === 'save' || key === 'export' || key === 'export-pdf' || key === 'rename' || key === 'diagnostics' || key === 'cancel-import' || key === 'cancel-export' || key === 'service') {
     fileMenuOpen.value = false
     emit('action', key)
   }
@@ -123,8 +150,12 @@ function onMenuClick(info: { key: string | number }): void {
 async function onTabsKeydown(event: KeyboardEvent): Promise<void> {
   let kind: WorkspaceKind
   if (event.key === 'Home') kind = 'workbook'
-  else if (event.key === 'End') kind = 'document'
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') kind = props.activeKind === 'workbook' ? 'document' : 'workbook'
+  else if (event.key === 'End') kind = 'pdf'
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    const index = workspaces.findIndex(({ kind }) => kind === props.activeKind)
+    const forward = event.key === (props.direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight')
+    kind = workspaces[(index + (forward ? 1 : workspaces.length - 1)) % workspaces.length]!.kind
+  }
   else return
   event.preventDefault()
   emit('switch', kind)
@@ -144,22 +175,25 @@ function onProductClick(event: MouseEvent, kind: WorkspaceKind) {
       <span class="workspace-brand" role="img" :aria-label="t('workspace.brand-label')">Office Studio</span>
       <nav ref="tabs" class="workspace-tabs" :aria-label="t('workspace.tabs-label')" @keydown="onTabsKeydown">
         <div class="workspace-tablist" role="tablist" :aria-label="t('workspace.document-types')">
-          <Button id="workbook-tab" type="text" role="tab" href="#sheets" :aria-current="activeKind === 'workbook' ? 'page' : undefined" :aria-selected="activeKind === 'workbook'" aria-controls="workbook-workspace" :tabindex="activeKind === 'workbook' ? 0 : -1" data-workspace="workbook" :class="['workspace-tab', { active: activeKind === 'workbook' }]" @click="onProductClick($event, 'workbook')">{{ t('workspace.workbook') }}</Button>
-          <Button id="document-tab" type="text" role="tab" href="#docs" :aria-current="activeKind === 'document' ? 'page' : undefined" :aria-selected="activeKind === 'document'" aria-controls="document-workspace" :tabindex="activeKind === 'document' ? 0 : -1" data-workspace="document" :class="['workspace-tab', { active: activeKind === 'document' }]" @click="onProductClick($event, 'document')">{{ t('workspace.document') }}</Button>
+          <Button v-for="tab in workspaces" :id="`${tab.kind}-tab`" :key="tab.kind" type="text" role="tab" :href="tab.hash"
+            :aria-current="activeKind === tab.kind ? 'page' : undefined" :aria-selected="activeKind === tab.kind" :aria-controls="`${tab.kind}-workspace`"
+            :tabindex="activeKind === tab.kind ? 0 : -1" :data-workspace="tab.kind" :class="['workspace-tab', { active: activeKind === tab.kind }]"
+            @click="onProductClick($event, tab.kind)">{{ tab.label ? t(tab.label) : 'PDF' }}</Button>
         </div>
       </nav>
     </div>
-    <Dropdown v-model:open="fileMenuOpen" :classes="{ root: 'office-command-menu' }" :menu="{ items: menuItems }" :trigger="['click']" :auto-focus="true" placement="bottomLeft" @menu-click="onMenuClick">
+    <Dropdown v-model:open="fileMenuOpen" :classes="{ root: 'office-command-menu' }" :menu="{ items: menuItems, selectedKeys: selectedPdfKeys, triggerSubMenuAction: 'click', expandIcon: fileSubmenuIcon }" :trigger="['click']" :auto-focus="true" placement="bottomLeft" @menu-click="onMenuClick">
       <Button type="text" class="workspace-file-menu" :aria-label="t('workspace.file-menu-label')" aria-haspopup="menu" :aria-expanded="fileMenuOpen">{{ t('workspace.file-menu') }}<ChevronDown :size="13" /></Button>
     </Dropdown>
     <div class="file-context">
-      <Tooltip :title="t('workspace.rename-current')"><Button type="text" class="file-context-name" :title="fileName" :aria-label="t('workspace.rename-current')" @click="emit('action', 'rename')">{{ fileName }}</Button></Tooltip>
+      <span v-if="pdfActive" class="file-context-name" :title="fileName"><span>{{ fileName }}</span></span>
+      <Tooltip v-else :title="t('workspace.rename-current')"><Button type="text" class="file-context-name" :title="fileName" :aria-label="t('workspace.rename-current')" @click="emit('action', 'rename')">{{ fileName }}</Button></Tooltip>
       <span :class="['file-context-status', { modified, busy: exportTask || parserStatus === 'loading' }]" role="status" :title="statusText">{{ statusText }}</span>
     </div>
     <div class="header-actions">
       <slot name="collaboration" />
       <Tooltip :title="t('workspace.open-shortcut')"><Button :title="t('workspace.open-office-file')" :aria-label="t('workspace.open-office-file')" @click="emit('action', 'open')"><FolderOpen :size="16" /><span>{{ t('workspace.open') }}</span></Button></Tooltip>
-      <Tooltip :title="exportTask ? `${exportTask.fileName}: ${exportTask.message}` : t('workspace.save-shortcut')"><Button type="primary" :title="t('workspace.save-office-file')" :aria-label="t('workspace.save-office-file')" :loading="Boolean(exportTask)" :disabled="Boolean(exportTask)" @mousedown.prevent @click="emit('action', 'save')"><Save v-if="!exportTask" :size="16" /><span>{{ exportTask ? t('workspace.processing') : t('workspace.save') }}</span></Button></Tooltip>
+      <Tooltip :title="exportTask ? `${exportTask.fileName}: ${exportTask.message}` : t('workspace.save-shortcut')"><Button type="primary" :title="pdfActive ? t('workspace.save-pdf', '保存 PDF') : t('workspace.save-office-file')" :aria-label="pdfActive ? t('workspace.save-pdf', '保存 PDF') : t('workspace.save-office-file')" :loading="Boolean(exportTask)" :disabled="saveDisabled" @mousedown.prevent @click="emit('action', 'save')"><Save v-if="!exportTask" :size="16" /><span>{{ exportTask ? t('workspace.processing') : t('workspace.save') }}</span></Button></Tooltip>
     </div>
     <Dropdown v-model:open="settingsOpen" :classes="{ root: 'workspace-settings-menu office-command-menu' }" :trigger="['click']" :placement="direction === 'rtl' ? 'bottomLeft' : 'bottomRight'" :auto-focus="true" :menu="{ items: settingsItems, selectable: true, selectedKeys: [`locale:${locale}`, `region:${region}`, `theme:${accent}`, `chrome:${chrome}`, `zoom:${zoom}`, direction, dark ? 'dark' : 'light', ribbonVariant], triggerSubMenuAction: 'click' }" @menu-click="onSettingClick">
       <Button type="text" class="workspace-settings-trigger" aria-haspopup="menu" :aria-expanded="settingsOpen">{{ t('workspace.settings') }}<ChevronDown :size="13" /></Button>

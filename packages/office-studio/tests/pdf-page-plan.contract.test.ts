@@ -1,5 +1,4 @@
-import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { expect, test } from 'vitest'
 import { changePdfPages, type PdfPage, type PdfPageChange } from '../src/features/pdf/pdf-page-plan.ts'
 
 const first: PdfPage = Object.freeze({ id: 'a', sourceIndex: 3, width: 612, height: 792, rotation: 90 })
@@ -9,48 +8,48 @@ const source = Object.freeze([first, second, third])
 
 test('PDF blank pages insert at either end and default to the unrotated first paper size', () => {
   const before = changePdfPages(source, { type: 'insert', index: 0, id: 'blank' })
-  assert.deepEqual(before[0], { id: 'blank', sourceIndex: null, width: 612, height: 792, rotation: 0 })
-  assert.equal(before[1], first)
-  assert.equal(before[2], second)
-  assert.equal(before[3], third)
+  expect(before[0]).toEqual({ id: 'blank', sourceIndex: null, width: 612, height: 792, rotation: 0 })
+  expect(before[1]).toBe(first)
+  expect(before[2]).toBe(second)
+  expect(before[3]).toBe(third)
 
   const after = changePdfPages(source, { type: 'insert', index: 3, id: 'custom', width: 301.5 })
-  assert.deepEqual(after[3], { id: 'custom', sourceIndex: null, width: 301.5, height: 792, rotation: 0 })
-  assert.deepEqual(source, [first, second, third])
+  expect(after[3]).toEqual({ id: 'custom', sourceIndex: null, width: 301.5, height: 792, rotation: 0 })
+  expect(source).toEqual([first, second, third])
 })
 
 test('PDF moves use the final index and preserve page references and original source indices', () => {
   const unchanged = changePdfPages(source, { type: 'move', pageId: 'b', index: 1 })
-  assert.equal(unchanged, source)
+  expect(unchanged).toBe(source)
 
   const forward = changePdfPages(source, { type: 'move', pageId: 'a', index: 2 })
-  assert.deepEqual(forward.map(page => page.sourceIndex), [5, 8, 3])
-  assert.equal(forward[2], first)
-  assert.equal(forward[0], second)
-  assert.equal(forward[1], third)
+  expect(forward.map(page => page.sourceIndex)).toEqual([5, 8, 3])
+  expect(forward[2]).toBe(first)
+  expect(forward[0]).toBe(second)
+  expect(forward[1]).toBe(third)
   const backward = changePdfPages(forward, { type: 'move', pageId: 'a', index: 0 })
-  assert.deepEqual(backward, source)
+  expect(backward).toEqual(source)
 })
 
 test('PDF rotation wraps in both directions and updates only the selected page', () => {
   const clockwise = changePdfPages(source, { type: 'rotate', pageId: 'c', degrees: 90 })
-  assert.deepEqual(clockwise[2], { ...third, rotation: 0 })
-  assert.equal(clockwise[0], first)
-  assert.equal(clockwise[1], second)
+  expect(clockwise[2]).toEqual({ ...third, rotation: 0 })
+  expect(clockwise[0]).toBe(first)
+  expect(clockwise[1]).toBe(second)
   const counterclockwise = changePdfPages(clockwise, { type: 'rotate', pageId: 'c', degrees: -90 })
-  assert.deepEqual(counterclockwise[2], third)
+  expect(counterclockwise[2]).toEqual(third)
   const halfTurn = changePdfPages(counterclockwise, { type: 'rotate', pageId: 'c', degrees: 180 })
-  assert.deepEqual(halfTurn[2], { ...third, rotation: 90 })
-  assert.equal(third.rotation, 270)
+  expect(halfTurn[2]).toEqual({ ...third, rotation: 90 })
+  expect(third.rotation).toBe(270)
 })
 
 test('PDF deletion retains the other pages and rejects removal of the last page', () => {
   const two = changePdfPages(source, { type: 'delete', pageId: 'b' })
-  assert.equal(two[0], first)
-  assert.equal(two[1], third)
+  expect(two[0]).toBe(first)
+  expect(two[1]).toBe(third)
   const one = changePdfPages(two, { type: 'delete', pageId: 'a' })
-  assert.deepEqual(one, [third])
-  assert.throws(() => changePdfPages(one, { type: 'delete', pageId: 'c' }), /last PDF page/)
+  expect(one).toEqual([third])
+  expect(() => changePdfPages(one, { type: 'delete', pageId: 'c' })).toThrow(/last PDF page/)
 })
 
 test('PDF page edits reject invalid IDs, indices, dimensions, and rotations', () => {
@@ -68,8 +67,8 @@ test('PDF page edits reject invalid IDs, indices, dimensions, and rotations', ()
     { type: 'delete', pageId: 'missing' },
     { type: 'rotate', pageId: 'a', degrees: 45 } as unknown as PdfPageChange,
   ]
-  for (const change of invalidChanges) assert.throws(() => changePdfPages(source, change))
-  assert.deepEqual(source, [first, second, third])
+  for (const change of invalidChanges) expect(() => changePdfPages(source, change)).toThrow()
+  expect(source).toEqual([first, second, third])
 })
 
 test('PDF page edits enforce the 4000-page limit and reject invalid source plans', () => {
@@ -77,10 +76,10 @@ test('PDF page edits enforce the 4000-page limit and reject invalid source plans
     ...first, id: `page-${sourceIndex}`, sourceIndex,
   }))
   const insert: PdfPageChange = { type: 'insert', index: 0, id: 'blank' }
-  assert.equal(changePdfPages(full.slice(1), insert).length, 4000)
-  assert.throws(() => changePdfPages(full, insert), /page limit/)
-  assert.throws(() => changePdfPages([...full, third], insert), /1 to 4000/)
-  assert.throws(() => changePdfPages([], insert), /1 to 4000/)
-  assert.throws(() => changePdfPages([first, first], insert), /Duplicate/)
-  assert.throws(() => changePdfPages([{ ...first, sourceIndex: -1 }], insert), /source page index/)
+  expect(changePdfPages(full.slice(1), insert)).toHaveLength(4000)
+  expect(() => changePdfPages(full, insert)).toThrow(/page limit/)
+  expect(() => changePdfPages([...full, third], insert)).toThrow(/1 to 4000/)
+  expect(() => changePdfPages([], insert)).toThrow(/1 to 4000/)
+  expect(() => changePdfPages([first, first], insert)).toThrow(/Duplicate/)
+  expect(() => changePdfPages([{ ...first, sourceIndex: -1 }], insert)).toThrow(/source page index/)
 })

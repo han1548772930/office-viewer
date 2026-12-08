@@ -44,8 +44,8 @@ import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
 import { officeConversionFor } from './office-conversion'
-import { hasPdfUnitId, pdfUnitsFor } from './pdf-facade.ts'
-import type { FPdf, PdfCreateOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
+import { activePdfUnitId, hasPdfUnitId, pdfUnitsFor } from './pdf-facade.ts'
+import type { FPdf, PdfCreateOptions, PdfExportOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
 import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from './chart-sheet-commands.ts'
@@ -582,19 +582,34 @@ export class FOffice {
   importDocToUnitIdAsync(file: File | string, options?: IExchangeDocImportOption): Promise<string | undefined> { return officeConversionFor(this.studio).importDocToUnitId(file, options) }
   importDocToSnapshotAsync(file: File | string, options?: IExchangeDocImportOption): Promise<UniverDocumentData | undefined> { return officeConversionFor(this.studio).importDocToSnapshot(file, options) }
   exportDocByUnitIdAsync(unitId: string, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocByUnitId(unitId, options) }
-  createPdf(options?: PdfCreateOptions): FPdf { return pdfUnitsFor(this.studio).create(options) }
+  createPdf(snapshot: PdfSnapshot, options?: PdfOpenOptions): Promise<FPdf>
+  createPdf(options?: PdfCreateOptions): FPdf
+  createPdf(input?: PdfCreateOptions | PdfSnapshot, options?: PdfOpenOptions): FPdf | Promise<FPdf> {
+    return input && 'version' in input ? pdfUnitsFor(this.studio).restore(input, options) : pdfUnitsFor(this.studio).create(input)
+  }
   openPdf(file: File, options?: PdfOpenOptions): Promise<FPdf> { return pdfUnitsFor(this.studio).open(file, options) }
   restorePdf(snapshot: PdfSnapshot, options?: PdfOpenOptions): Promise<FPdf> { return pdfUnitsFor(this.studio).restore(snapshot, options) }
+  importPdfToSnapshotAsync(source: File | string, options?: PdfOpenOptions): Promise<PdfSnapshot> {
+    return pdfUnitsFor(this.studio).importSnapshot(source, options)
+  }
+  exportPdfBySnapshotAsync(snapshot: PdfSnapshot, options?: PdfExportOptions): Promise<File> {
+    return pdfUnitsFor(this.studio).exportSnapshot(snapshot, options)
+  }
+  exportPdfByUnitIdAsync(unitId: string, options?: PdfExportOptions): Promise<File> {
+    const pdf = this.getPdf(unitId)
+    return pdf ? pdf.exportPdf(options) : Promise.reject(new Error('PDF unit not found.'))
+  }
   getPdf(unitId: string): FPdf | null { return pdfUnitsFor(this.studio).get(unitId) }
   getActivePdf(): FPdf | null { return pdfUnitsFor(this.studio).get() }
   setActivePdf(unitId: string): void { pdfUnitsFor(this.studio).setActive(unitId) }
-  closePdf(unitId: string): boolean { return pdfUnitsFor(this.studio).close(unitId) }
+  closePdf(unitId: string): boolean { return hasPdfUnitId(this.studio, unitId) && this.studio.disposeUnit(unitId) }
   registerPdfPermissionProvider(unitId: string, provider: PdfPermissionProvider): Disposable {
     return pdfUnitsFor(this.studio).providePermission(unitId, provider)
   }
   exportPdfAsync(unitId?: string, options: IExchangeOleExportOption = {}): Promise<File> {
-    if (unitId !== undefined && hasPdfUnitId(this.studio, unitId)) {
-      const pdf = this.getPdf(unitId)
+    const pdfId = unitId ?? activePdfUnitId(this.studio)
+    if (pdfId !== undefined && hasPdfUnitId(this.studio, pdfId)) {
+      const pdf = this.getPdf(pdfId)
       if (!pdf) return Promise.reject(new Error('PDF unit is still opening.'))
       return pdf.exportPdf({ signal: options.signal })
     }
@@ -664,6 +679,7 @@ export class FOffice {
   setCurrent(unitId: string): void {
     if (this.studio.getWorkbookModel(unitId)) this.studio.activateWorkbook(unitId)
     else if (this.studio.getDocumentModel(unitId)) this.studio.activateDocument(unitId)
+    else if (hasPdfUnitId(this.studio, unitId)) this.setActivePdf(unitId)
     else throw new Error(`Unit not found: ${unitId}`)
   }
   pasteIntoSheet(htmlContent?: string, textContent?: string, files?: File[]): Promise<boolean> {

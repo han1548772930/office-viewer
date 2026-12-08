@@ -11,21 +11,83 @@ const scope = self as unknown as {
 
 interface NativePdfWasm {
   default(): Promise<unknown>
-  inspect_native_pdf(context: WasmTaskControl, bytes: Uint8Array): Promise<unknown>
-  write_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown): Promise<unknown>
+  inspect_native_pdf(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array): Promise<unknown>
+  inspect_native_pdf_image(context: WasmTaskControl, bytes: Uint8Array, format: unknown): Promise<unknown>
+  write_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown,
+    images?: Uint8Array, manifest?: unknown, password?: Uint8Array, extraction?: boolean): Promise<unknown>
+  transform_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown, operation: unknown,
+    images?: Uint8Array, manifest?: unknown, password?: Uint8Array, openingCredential?: Uint8Array, ownerCredential?: Uint8Array): Promise<unknown>
+  download_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown, output: unknown,
+    images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
+  merge_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown,
+    additions: Uint8Array[], index: number, images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
+  render_native_pdf_page(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
+    images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
+  search_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
+    images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
+  read_native_pdf_text(context: WasmTaskControl, bytes: Uint8Array | undefined, input: unknown,
+    images?: Uint8Array, manifest?: unknown, password?: Uint8Array): Promise<unknown>
+  validate_native_pdf_text_edits(context: WasmTaskControl, bytes: Uint8Array | undefined, pages: unknown, password?: Uint8Array): Promise<unknown>
+}
+
+function passwordInput(value: unknown): Uint8Array | undefined {
+  if (value === undefined) return undefined
+  if (!(value instanceof Uint8Array) || !(value.buffer instanceof ArrayBuffer) || value.byteOffset !== 0
+    || value.byteLength !== value.buffer.byteLength || value.byteLength > 127) {
+    throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF password input.')
+  }
+  return value
+}
+
+interface InputImage {
+  id: string
+  format: 'jpeg' | 'png'
+  blob: Blob
+}
+
+function imageInputs(value: unknown): readonly InputImage[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 8192) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF image resources.')
+  const ids = new Set<string>()
+  let bytes = 0
+  return value.map(image => {
+    if (!isWasmRecord(image) || typeof image.id !== 'string' || !image.id.trim() || image.id.length > 256 || ids.has(image.id)
+      || image.format !== 'jpeg' && image.format !== 'png' || !(image.blob instanceof Blob) || !image.blob.size) {
+      throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF image resource.')
+    }
+    ids.add(image.id)
+    bytes += image.blob.size
+    if (bytes > 16 * 1024 * 1024) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF image resources exceed the job budget.')
+    return { id: image.id, format: image.format, blob: image.blob }
+  })
 }
 
 scope.onmessage = ({ data }) => {
   // One input and one WASM result per transport. Termination cancels the whole job.
   scope.onmessage = null
   let context: WasmTaskControl | undefined
+  const secrets: Uint8Array[] = []
   void (async () => {
-    if (!isWasmRecord(data) || (data.type !== 'inspect' && data.type !== 'write')
-      || typeof data.moduleUrl !== 'string') throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker request.')
-    const request = requireWasmTaskControl(data.context, data.type === 'inspect' ? 'parse' : 'export')
+    if (!isWasmRecord(data) || typeof data.moduleUrl !== 'string') throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker request.')
+    const transform = data.type === 'sanitize' ? { type: 'sanitize', flags: data.flags }
+      : data.type === 'frame' ? { type: 'frame', edit: data.edit }
+        : data.type === 'metadata' ? { type: 'metadata', patch: data.patch }
+          : data.type === 'formDesign' ? { type: 'formDesign', design: data.design }
+            : data.type === 'outline' ? { type: 'outline', edits: data.edits }
+              : data.type === 'redact' || data.type === 'ocr' ? { type: data.type, pages: data.pages }
+                : data.type === 'protection' ? { type: 'protection', permissions: data.permissions, remove: data.remove } : null
+    const password = passwordInput(data.sourcePassword)
+    const opening = data.type === 'protection' ? passwordInput(data.openingCredential) : undefined
+    const owner = data.type === 'protection' ? passwordInput(data.ownerCredential) : undefined
+    for (const value of [password, opening, owner]) if (value) secrets.push(value)
+    const kind = data.type === 'inspect' || data.type === 'inspectImage' ? 'parse'
+      : data.type === 'write' || data.type === 'merge' || data.type === 'download' || transform ? 'export'
+      : data.type === 'render' ? 'layout' : data.type === 'search' || data.type === 'text' || data.type === 'replace' ? 'documentSearch' : undefined
+    if (!kind) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker operation.')
+    const request = requireWasmTaskControl(data.context, kind)
     context = request
     const source = data.source
-    if ((source !== null && !(source instanceof Blob)) || (data.type === 'inspect' && source === null)) {
+    if ((source !== null && !(source instanceof Blob)) || ((data.type === 'inspect' || data.type === 'inspectImage') && source === null)) {
       throw new WasmProtocolError('PDF_INVALID', 'Invalid source PDF.')
     }
     const started = performance.now()
@@ -33,31 +95,79 @@ scope.onmessage = ({ data }) => {
     if (source !== null && (!source.size || source.size > inputLimit)) {
       throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'Source PDF exceeds the job budget.')
     }
-    if (data.type === 'write' && (!Array.isArray(data.plan) || data.plan.length < 1 || data.plan.length > 4000)) {
+    if ((data.type === 'write' || data.type === 'merge' || data.type === 'download' || transform)
+      && (!Array.isArray(data.plan) || data.plan.length < 1 || data.plan.length > 4000)) {
       throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF page plan.')
     }
+    if (data.type === 'search' && (!isWasmRecord(data.input) || !Array.isArray(data.input.pages) || data.input.pages.length > 4000)) {
+      throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF search request.')
+    }
+    if (data.type === 'replace' && (!Array.isArray(data.pages) || data.pages.length < 1 || data.pages.length > 4000)) {
+      throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF replacement request.')
+    }
+    const additions = data.type === 'merge' ? data.additions : []
+    if (!Array.isArray(additions) || data.type === 'merge' && (additions.length < 1 || additions.length > 32
+      || typeof data.index !== 'number' || !Number.isSafeInteger(data.index) || data.index < 0
+      || !Array.isArray(data.plan) || data.index > data.plan.length
+      || additions.some(file => !(file instanceof Blob) || file.size === 0))) {
+      throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF merge request.')
+    }
+    const images = imageInputs(data.images)
+    const imageBytes = images.reduce((total, image) => total + image.blob.size, 0)
+    const totalInput = (source?.size ?? 0) + (additions as Blob[]).reduce((bytes, file) => bytes + file.size, 0) + imageBytes
+    if (totalInput > inputLimit) throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF merge inputs exceed the job budget.')
     const wasm = await import(/* @vite-ignore */ data.moduleUrl) as NativePdfWasm
-    if (typeof wasm.inspect_native_pdf !== 'function' || typeof wasm.write_native_pdf !== 'function') {
+    if (typeof wasm.inspect_native_pdf !== 'function' || typeof wasm.inspect_native_pdf_image !== 'function'
+      || typeof wasm.write_native_pdf !== 'function' || typeof wasm.merge_native_pdf !== 'function'
+      || typeof wasm.render_native_pdf_page !== 'function' || typeof wasm.search_native_pdf !== 'function'
+      || typeof wasm.read_native_pdf_text !== 'function' || typeof wasm.validate_native_pdf_text_edits !== 'function'
+      || transform && typeof wasm.transform_native_pdf !== 'function'
+      || data.type === 'download' && typeof wasm.download_native_pdf !== 'function') {
       throw new WasmProtocolError('WASM_API_MISSING', 'The native PDF module is incompatible.')
     }
     const memory = requireWasmMemory(await wasm.default())
     const sourceBytes = source === null ? undefined : new Uint8Array(await source.arrayBuffer())
-    const reply = requireMatchingWasmResult(data.type === 'inspect'
-      ? await wasm.inspect_native_pdf(request, sourceBytes!)
-      : await wasm.write_native_pdf(request, sourceBytes, data.plan), request)
+    const addedBytes: Uint8Array[] = []
+    for (const file of additions as Blob[]) addedBytes.push(new Uint8Array(await file.arrayBuffer()))
+    let packed: Uint8Array | undefined
+    let manifest: { id: string; format: InputImage['format']; offset: number; length: number }[] | undefined
+    if (images.length) {
+      let offset = 0
+      manifest = images.map(({ id, format, blob }) => {
+        const entry = { id, format, offset, length: blob.size }
+        offset += blob.size
+        return entry
+      })
+      packed = new Uint8Array(await new Blob(images.map(image => image.blob)).arrayBuffer())
+      if (packed.byteLength !== imageBytes) throw new WasmProtocolError('PDF_INVALID', 'PDF image resource length changed.')
+    }
+    const value = data.type === 'inspect' ? await wasm.inspect_native_pdf(request, sourceBytes!, password)
+      : data.type === 'inspectImage' ? await wasm.inspect_native_pdf_image(request, sourceBytes!, data.format)
+      : data.type === 'write' ? await wasm.write_native_pdf(request, sourceBytes, data.plan, packed, manifest, password, data.extraction === true)
+        : data.type === 'download' ? await wasm.download_native_pdf(request, sourceBytes, data.plan, data.output, packed, manifest, password)
+        : transform ? await wasm.transform_native_pdf(request, sourceBytes, data.plan, transform, packed, manifest, password, opening, owner)
+        : data.type === 'merge' ? await wasm.merge_native_pdf(request, sourceBytes, data.plan, addedBytes, data.index as number, packed, manifest, password)
+        : data.type === 'search' ? await wasm.search_native_pdf(request, sourceBytes, data.input, packed, manifest, password)
+          : data.type === 'text' ? await wasm.read_native_pdf_text(request, sourceBytes, data.page, packed, manifest, password)
+            : data.type === 'replace' ? await wasm.validate_native_pdf_text_edits(request, sourceBytes, data.pages, password)
+              : await wasm.render_native_pdf_page(request, sourceBytes, data.input, packed, manifest, password)
+    const reply = requireMatchingWasmResult(value, request)
     const boundary = readBoundaryCopyStats(reply.transfer)
     const output = reply.bytes
     let buffer: ArrayBuffer | undefined
-    if (data.type === 'write') {
-      if (!(output instanceof Uint8Array) || !output.byteLength || output.byteLength > request.budget.maxOutputBytes
+    if (data.type === 'write' || data.type === 'render' || data.type === 'merge' || data.type === 'download' || transform) {
+      const emptyText = data.type === 'download' && isWasmRecord(data.output) && data.output.format === 'txt'
+      if (!(output instanceof Uint8Array) || !output.byteLength && !emptyText || output.byteLength > request.budget.maxOutputBytes
         || boundary.outputCopies !== 1 || boundary.outputBytes !== output.byteLength) {
         throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF output bytes.')
       }
       buffer = requireIndependentOutput(output, memory)
-    } else if (!Array.isArray(reply.pages) || boundary.outputCopies !== 0 || boundary.outputBytes !== 0) {
-      throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF page information.')
+    } else if (boundary.outputCopies !== 0 || boundary.outputBytes !== 0) {
+      throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF structured result.')
     }
-    if (boundary.inputCopies !== (sourceBytes ? 1 : 0) || boundary.inputBytes !== (sourceBytes?.byteLength ?? 0)) {
+    const secretBytes = secrets.reduce((count, secret) => count + secret.byteLength, 0)
+    if (boundary.inputCopies !== (sourceBytes ? 1 : 0) + addedBytes.length + (packed ? 1 : 0) + secrets.length
+      || boundary.inputBytes !== totalInput + secretBytes) {
       throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF input copy count.')
     }
     const metrics = {
@@ -67,8 +177,11 @@ scope.onmessage = ({ data }) => {
       transport: { inputTransfers: 0, inputBytes: 0, outputTransfers: buffer ? 1 : 0,
         outputBytes: buffer?.byteLength ?? 0, structuredResultMessages: 1 },
     }
-    scope.postMessage({ context, pages: reply.pages, bytes: output, metrics }, buffer ? [buffer] : [])
+    scope.postMessage({ context, pages: reply.pages, information: reply.information, outline: reply.outline, links: reply.links,
+      annotations: reply.annotations, fields: reply.fields, contentObjects: reply.contentObjects, search: reply.search,
+      spans: reply.spans, replacements: reply.replacements, warnings: reply.warnings, bytes: output,
+      width: reply.width, height: reply.height, metrics }, buffer ? [buffer] : [])
   })().catch(error => {
     scope.postMessage({ context, error: serializeWasmError(error, { code: 'PDF_FAILED', message: 'PDF processing failed.' }) })
-  })
+  }).finally(() => { for (const secret of secrets) secret.fill(0) })
 }

@@ -1,13 +1,14 @@
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
 import { fileURLToPath } from 'node:url'
+import { pdfOcrAssets } from './pdf-ocr-assets.ts'
 
 const librarySource = fileURLToPath(new URL('../../packages/office-studio/src/index.ts', import.meta.url))
 const libraryStyles = fileURLToPath(new URL('../../packages/office-studio/src/style.css', import.meta.url))
 
 export default defineConfig({
   worker: { format: 'es' },
-  plugins: [vue()],
+  plugins: [vue(), pdfOcrAssets()],
   publicDir: fileURLToPath(new URL('../../public', import.meta.url)),
   resolve: {
     dedupe: ['vue', 'pinia'],

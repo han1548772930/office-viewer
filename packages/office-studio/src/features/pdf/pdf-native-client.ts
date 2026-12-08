@@ -2,13 +2,148 @@ import {
   createWasmTaskControl, isWasmErrorData, isWasmRecord, isWasmTaskMetrics, matchesWasmTaskControl, WasmProtocolError,
 } from '../../platform/wasm/task-protocol.ts'
 import type { WasmTaskBudget, WasmTaskMetrics } from '../../platform/wasm/task-protocol.ts'
-import type { PdfPage } from './pdf-page-plan.ts'
+import type { PdfPage, PdfTextEdit } from './pdf-page-plan.ts'
+import { annotationCost, MAX_PAGE_ANNOTATION_EDITS, MAX_PDF_ANNOTATION_EDITS, MAX_PDF_ANNOTATION_POINTS,
+  MAX_PDF_ANNOTATION_TEXT, normalizeAnnotation, validAnnotationId } from './pdf-annotation-model.ts'
+import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotationInput } from './pdf-annotation-model.ts'
+import { normalizePdfFormValue, validPdfFieldId } from './pdf-form-model.ts'
+import type { NativePdfFormDesign, NativePdfFormField, PdfFormValue, PdfFormValueSpec } from './pdf-form-model.ts'
+import { contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_CONTENT_OBJECTS, MAX_PDF_CONTENT_TEXT, normalizeContentObject } from './pdf-content-object-model.ts'
+import type { NativePdfContentObject, PdfContentImageAsset, PdfContentImageFormat, PdfContentObject, PdfContentObjectInput } from './pdf-content-object-model.ts'
+import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
+import type { NativePdfOutlineEdit } from './pdf-outline-model.ts'
+import type { NativePdfDownload } from './pdf-download-model.ts'
+import type { NativePdfOcrPage } from './pdf-ocr-model.ts'
 
 export type PdfGeometry = Pick<PdfPage, 'width' | 'height' | 'rotation'>
-type PdfWritePage = Omit<PdfPage, 'id'>
-export type NativePdfRequest =
+type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotation'>
+export interface NativePdfWritePage extends PdfRenderPage {
+  links?: readonly { id: string; bounds: readonly number[]; replaceOrdinal?: number;
+    target: { kind: 'page'; pageIndex: number } | { kind: 'uri'; url: string } }[]
+  removeLinkOrdinals?: readonly number[]
+  annotations?: readonly NativePdfAnnotationEdit[]
+  removeAnnotationOrdinals?: readonly number[]
+  textEdits?: readonly PdfTextEdit[]
+  formValues?: readonly PdfFormValueSpec[]
+  contentObjects?: readonly PdfContentObject[]
+}
+export interface PdfDocumentInformation {
+  readonly version: string
+  readonly byteLength: number
+  readonly title: string | null
+  readonly subject: string | null
+  readonly author: string | null
+  readonly keywords: string | null
+  readonly creator: string | null
+  readonly producer: string | null
+  readonly creationDate: string | null
+  readonly modificationDate: string | null
+  readonly tagged: boolean
+  readonly fastWebView: boolean
+  readonly signed: boolean
+  readonly permissions: PdfFilePermissions | null
+  readonly readerPermissions?: Readonly<Required<PdfFilePermissionSettings>> | null
+  readonly ocrPages?: readonly number[]
+}
+export interface PdfFilePermissions {
+  readonly owner: boolean
+  readonly modify: boolean
+  readonly assemble: boolean
+  readonly annotate: boolean
+  readonly fill: boolean
+  readonly copy: boolean
+  readonly print: boolean
+  readonly highQualityPrint: boolean
+}
+export type PdfFilePermissionSettings = { -readonly [Key in Exclude<keyof PdfFilePermissions, 'owner'>]?: boolean }
+export interface NativePdfRedactionPage {
+  readonly sourceIndex: number
+  readonly rotation: PdfPage['rotation']
+  readonly regions: readonly (PdfSearchRectangle & { readonly fill?: readonly [number, number, number]; readonly textSelection?: boolean })[]
+}
+export interface PdfOutlineEntry {
+  readonly id: string
+  readonly parentId: string | null
+  readonly title: string
+  readonly pageId: string | null
+  readonly expanded: boolean
+}
+export interface NativePdfOutlineEntry extends Omit<PdfOutlineEntry, 'pageId'> {
+  readonly sourceIndex: number | null
+}
+export type NativePdfLinkTarget =
+  | { kind: 'page'; sourceIndex: number }
+  | { kind: 'named'; name: 'first' | 'last' | 'next' | 'previous' }
+  | { kind: 'uri'; url: string; baseUrl: string | null }
+export interface NativePdfLink {
+  id: string
+  sourceIndex: number
+  ordinal: number
+  bounds: [number, number, number, number]
+  target: NativePdfLinkTarget
+}
+export interface PdfInspection {
+  pages: PdfGeometry[]
+  information: PdfDocumentInformation
+  outline: NativePdfOutlineEntry[]
+  links: NativePdfLink[]
+  annotations: NativePdfAnnotation[]
+  fields: NativePdfFormField[]
+  contentObjects: NativePdfContentObject[]
+}
+export interface PdfSearchRectangle { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+export interface PdfSearchMatch { readonly pageId: string; readonly text: string; readonly rectangles: readonly PdfSearchRectangle[] }
+export interface PdfSearchOutcome { readonly matches: readonly PdfSearchMatch[]; readonly truncated: boolean }
+interface NativeSearchMatch { sourceIndex: number; text: string; rectangles: PdfSearchRectangle[] }
+interface NativeSearchResult { matches: NativeSearchMatch[]; truncated: boolean }
+export interface PdfTextGlyph { readonly start: number; readonly end: number; readonly rectangle: PdfSearchRectangle }
+export interface PdfTextSpan {
+  readonly id: string
+  readonly text: string
+  readonly separatorBefore: '' | ' ' | '\n'
+  readonly fontName: string
+  readonly fontSize: number
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly rectangle: PdfSearchRectangle
+  readonly glyphs: readonly PdfTextGlyph[]
+}
+export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
+interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
+interface NativePdfImageInfo { width: number; height: number }
+export type NativePdfPageFrameEdit =
+  | { type: 'crop'; pageIndex: number; bounds: PdfAnnotationBounds }
+  | { type: 'resize'; pageIndex: number; width: number; height: number }
+export type PdfMetadataPatch = Partial<Readonly<Record<'title' | 'subject' | 'author' | 'keywords', string | null>>>
+interface PdfNativeTextReplacement {
+  count: number
+  objects: { id: string; text: string; count: number }[]
+}
+export type NativePdfRequest = (
   | { type: 'inspect'; source: Blob }
-  | { type: 'write'; source: Blob | null; plan: readonly PdfWritePage[] }
+  | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
+  | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
+  | { type: 'sanitize'; source: Blob | null; plan: readonly NativePdfWritePage[];
+    flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean } }
+  | { type: 'frame'; source: Blob | null; plan: readonly NativePdfWritePage[]; edit: NativePdfPageFrameEdit }
+  | { type: 'metadata'; source: Blob | null; plan: readonly NativePdfWritePage[]; patch: PdfMetadataPatch }
+  | { type: 'formDesign'; source: Blob | null; plan: readonly NativePdfWritePage[]; design: NativePdfFormDesign }
+  | { type: 'outline'; source: Blob | null; plan: readonly NativePdfWritePage[]; edits: readonly NativePdfOutlineEdit[] }
+  | { type: 'redact'; source: Blob | null; plan: readonly NativePdfWritePage[]; pages: readonly NativePdfRedactionPage[] }
+  | { type: 'ocr'; source: Blob | null; plan: readonly NativePdfWritePage[]; pages: readonly NativePdfOcrPage[] }
+  | { type: 'protection'; source: Blob | null; plan: readonly NativePdfWritePage[]; remove: boolean;
+    permissions: PdfFilePermissionSettings; openingCredential?: Uint8Array<ArrayBuffer>; ownerCredential?: Uint8Array<ArrayBuffer> }
+  | { type: 'download'; source: Blob | null; plan: readonly NativePdfWritePage[]; output: NativePdfDownload }
+  | { type: 'merge'; source: Blob | null; plan: readonly NativePdfWritePage[]; additions: readonly Blob[]; index: number }
+  | { type: 'render'; source: Blob | null; input: { page: NativePdfWritePage; dpi: number; includeAnnotations: boolean } }
+  | { type: 'search'; source: Blob | null; input: {
+    query: string; matchCase: boolean; wholeWord: boolean; pages: readonly { sourceIndex: number; rotation: PdfPage['rotation'] }[]
+    plan?: readonly NativePdfWritePage[]
+  } }
+  | { type: 'text'; source: Blob | null; page: { sourceIndex: number; rotation: PdfPage['rotation']; plan?: readonly NativePdfWritePage[] } }
+  | { type: 'replace'; source: Blob | null; pages: readonly { sourceIndex: number | null; edits: readonly PdfTextEdit[];
+    objects?: readonly { id: string; text: string }[] }[] }
+) & { images?: readonly PdfContentImageAsset[]; sourcePassword?: Uint8Array<ArrayBuffer> }
 
 export interface NativePdfTaskOptions {
   signal?: AbortSignal
@@ -25,25 +160,259 @@ function pageGeometry(value: unknown): value is PdfGeometry {
     && [0, 90, 180, 270].some(rotation => rotation === value.rotation)
 }
 
+function documentInformation(value: unknown): value is PdfDocumentInformation {
+  return isWasmRecord(value) && typeof value.version === 'string' && /^[0-9]+\.[0-9]+$/.test(value.version)
+    && typeof value.byteLength === 'number' && Number.isSafeInteger(value.byteLength) && value.byteLength > 0
+    && typeof value.tagged === 'boolean' && typeof value.fastWebView === 'boolean' && typeof value.signed === 'boolean'
+    && (value.permissions === null || hasFilePermissions(value.permissions))
+    && (value.readerPermissions == null || hasReaderPermissions(value.readerPermissions))
+    && (value.ocrPages === undefined || Array.isArray(value.ocrPages) && value.ocrPages.length <= 4000
+      && value.ocrPages.every((index, order, indices) => Number.isSafeInteger(index) && index >= 0 && index < 4000
+        && (order === 0 || index > indices[order - 1])))
+    && ['title', 'subject', 'author', 'keywords', 'creator', 'producer', 'creationDate', 'modificationDate'].every(key =>
+      value[key] === null || typeof value[key] === 'string' && value[key].length <= 65_536)
+}
+function hasFilePermissions(value: unknown): value is PdfFilePermissions {
+  return hasReaderPermissions(value) && 'owner' in value && typeof value.owner === 'boolean'
+}
+function hasReaderPermissions(value: unknown): value is Required<PdfFilePermissionSettings> {
+  return isWasmRecord(value) && ['modify', 'assemble', 'annotate', 'fill', 'copy', 'print', 'highQualityPrint'].every(key => typeof value[key] === 'boolean')
+}
+
+function nativeOutline(value: unknown, pageCount: number): value is NativePdfOutlineEntry[] {
+  if (!Array.isArray(value) || value.length > 16_000) return false
+  const seen = new Set<string>()
+  return value.every(entry => {
+    if (!isWasmRecord(entry) || typeof entry.id !== 'string' || !entry.id || entry.id.length > 256 || seen.has(entry.id)
+      || (entry.parentId !== null && (typeof entry.parentId !== 'string' || !seen.has(entry.parentId)))
+      || typeof entry.title !== 'string' || entry.title.length > 16_384 || typeof entry.expanded !== 'boolean'
+      || (entry.sourceIndex !== null && (typeof entry.sourceIndex !== 'number' || !Number.isSafeInteger(entry.sourceIndex)
+        || entry.sourceIndex < 0 || entry.sourceIndex >= pageCount))) return false
+    seen.add(entry.id)
+    return true
+  })
+}
+
+function nativeLinks(value: unknown, pageCount: number): value is NativePdfLink[] {
+  if (!Array.isArray(value) || value.length > 16_000) return false
+  const isIndex = (index: unknown) => typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < pageCount
+  const validText = (text: unknown) => typeof text === 'string' && text.length > 0 && text.length <= 16384
+  const seen = new Set<string>()
+  return value.every(link => {
+    if (!isWasmRecord(link) || typeof link.id !== 'string' || !link.id || link.id.length > 256 || seen.has(link.id)
+      || !isIndex(link.sourceIndex) || typeof link.ordinal !== 'number' || !Number.isSafeInteger(link.ordinal)
+      || link.ordinal < 0 || !Array.isArray(link.bounds) || link.bounds.length !== 4
+      || !link.bounds.every(value => typeof value === 'number' && value >= 0 && value <= 1)
+      || !(link.bounds[0] < link.bounds[2] && link.bounds[1] < link.bounds[3]) || !isWasmRecord(link.target)) return false
+    const target = link.target
+    seen.add(link.id)
+    if (target.kind === 'page') return isIndex(target.sourceIndex)
+    if (target.kind === 'named') return ['first', 'last', 'next', 'previous'].some(name => name === target.name)
+    return target.kind === 'uri' && validText(target.url) && (target.baseUrl === null || validText(target.baseUrl))
+  })
+}
+
+function nativeAnnotations(value: unknown, pageCount: number): value is NativePdfAnnotation[] {
+  if (!Array.isArray(value) || value.length > MAX_PDF_ANNOTATION_EDITS) return false
+  const ids = new Set<string>(), ordinals = new Set<string>(), counts = new Map<number, number>()
+  let points = 0, text = 0
+  return value.every(annotation => {
+    if (!isWasmRecord(annotation) || !validAnnotationId(annotation.id)
+      || typeof annotation.sourceIndex !== 'number' || !Number.isSafeInteger(annotation.sourceIndex)
+      || annotation.sourceIndex < 0 || annotation.sourceIndex >= pageCount || typeof annotation.ordinal !== 'number'
+      || !Number.isSafeInteger(annotation.ordinal) || annotation.ordinal < 0
+      || ![0, 90, 180, 270].some(rotation => rotation === annotation.rotation)
+      || annotation.parentOrdinal != null && (typeof annotation.parentOrdinal !== 'number'
+        || !Number.isSafeInteger(annotation.parentOrdinal) || annotation.parentOrdinal < 0 || annotation.parentOrdinal === annotation.ordinal)
+      || typeof annotation.content !== 'string' || typeof annotation.author !== 'string'
+      || !Array.isArray(annotation.color) || !Array.isArray(annotation.quads) || !Array.isArray(annotation.strokes)
+      || typeof annotation.opacity !== 'number' || typeof annotation.lineWidth !== 'number') return false
+    const key = `${annotation.sourceIndex}:${annotation.id}`, slot = `${annotation.sourceIndex}:${annotation.ordinal}`
+    if (ids.has(key) || ordinals.has(slot)) return false
+    ids.add(key)
+    ordinals.add(slot)
+    const count = (counts.get(annotation.sourceIndex) ?? 0) + 1
+    counts.set(annotation.sourceIndex, count)
+    try {
+      const input = normalizeAnnotation(annotation as unknown as PdfAnnotationInput)
+      const cost = annotationCost({ ...input, id: annotation.id })
+      points += cost.points
+      text += cost.text
+      return count <= MAX_PAGE_ANNOTATION_EDITS && points <= MAX_PDF_ANNOTATION_POINTS && text <= MAX_PDF_ANNOTATION_TEXT
+    } catch { return false }
+  })
+}
+
+function nativeFormFields(value: unknown, pageCount: number): value is NativePdfFormField[] {
+  if (!Array.isArray(value) || value.length > 16_000) return false
+  const ids = new Set<string>(), counts = new Map<number, number>()
+  let bytes = 0
+  const encoder = new TextEncoder()
+  const charge = (input: unknown, limit: number) => {
+    if (typeof input !== 'string' || input.length > limit) return false
+    const size = encoder.encode(input).length
+    bytes += size
+    return size <= limit && bytes <= 4 * 1024 * 1024
+  }
+  return value.every(field => {
+    if (!isWasmRecord(field) || !validPdfFieldId(field.id) || ids.has(field.id)
+      || field.designId !== null && !contentObjectId(field.designId)
+      || !validPdfFieldId(field.fieldId) || typeof field.sourceIndex !== 'number'
+      || !Number.isSafeInteger(field.sourceIndex) || field.sourceIndex < 0 || field.sourceIndex >= pageCount
+      || typeof field.ordinal !== 'number' || !Number.isSafeInteger(field.ordinal) || field.ordinal < 0
+      || ![0, 90, 180, 270].some(rotation => rotation === field.rotation)
+      || !['text', 'checkbox', 'radio', 'dropdown', 'list'].some(kind => kind === field.kind)
+      || !Array.isArray(field.bounds) || field.bounds.length !== 4 || !field.bounds.every(point =>
+        typeof point === 'number' && point >= 0 && point <= 1)
+      || !(field.bounds[0] < field.bounds[2] && field.bounds[1] < field.bounds[3])
+      || !charge(field.name, 1024) || !charge(field.label, 1024)
+      || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
+      || field.maxLength !== null && (typeof field.maxLength !== 'number' || !Number.isSafeInteger(field.maxLength) || field.maxLength < 0)
+      || field.onValue !== null && !charge(field.onValue, 1024)
+      || !Array.isArray(field.options) || field.options.length > 1024
+      || !field.options.every(option => isWasmRecord(option) && charge(option.value, 65_536) && charge(option.label, 65_536))) return false
+    ids.add(field.id)
+    const count = (counts.get(field.sourceIndex) ?? 0) + 1
+    counts.set(field.sourceIndex, count)
+    try {
+      const expected = field.kind === 'text' ? 'text' : field.kind === 'checkbox' || field.kind === 'radio' ? 'button' : 'choice'
+      const current = normalizePdfFormValue(field.value as PdfFormValue)
+      const initial = field.defaultValue === null ? null : normalizePdfFormValue(field.defaultValue as PdfFormValue)
+      return count <= 1024 && current.kind === expected && (!initial || initial.kind === expected)
+        && charge(JSON.stringify(current), 1024 * 1024) && (!initial || charge(JSON.stringify(initial), 1024 * 1024))
+    } catch { return false }
+  })
+}
+
+function nativeContentObjects(value: unknown, pageCount: number): value is NativePdfContentObject[] {
+  if (!Array.isArray(value) || value.length > MAX_PDF_CONTENT_OBJECTS) return false
+  const ids = new Set<string>(), counts = new Map<number, number>()
+  const encoder = new TextEncoder()
+  let bytes = 0
+  return value.every(object => {
+    if (!isWasmRecord(object) || !contentObjectId(object.id) || typeof object.sourceIndex !== 'number'
+      || !Number.isSafeInteger(object.sourceIndex) || object.sourceIndex < 0 || object.sourceIndex >= pageCount
+      || ![0, 90, 180, 270].some(rotation => rotation === object.rotation)
+      || object.basisRotation != null && ![0, 90, 180, 270].some(rotation => rotation === object.basisRotation)
+      || typeof object.text !== 'string' || typeof object.fontName !== 'string') return false
+    const key = `${object.sourceIndex}:${object.id}`
+    if (ids.has(key)) return false
+    ids.add(key)
+    const count = (counts.get(object.sourceIndex) ?? 0) + 1
+    counts.set(object.sourceIndex, count)
+    try {
+      normalizeContentObject(object as unknown as PdfContentObjectInput)
+      bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
+      return count <= MAX_PAGE_CONTENT_OBJECTS && bytes <= MAX_PDF_CONTENT_TEXT
+    } catch { return false }
+  })
+}
+
+function searchRectangle(value: unknown): value is PdfSearchRectangle {
+  if (!isWasmRecord(value)) return false
+  const { x, y, width, height } = value
+  return typeof x === 'number' && typeof y === 'number' && typeof width === 'number' && typeof height === 'number'
+    && x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1.00000000001 && y + height <= 1.00000000001
+}
+
+function searchResult(value: unknown, indices: ReadonlySet<number>): value is NativeSearchResult {
+  return isWasmRecord(value) && typeof value.truncated === 'boolean' && Array.isArray(value.matches)
+    && value.matches.length <= 2000 && value.matches.every(match =>
+      isWasmRecord(match) && typeof match.sourceIndex === 'number' && indices.has(match.sourceIndex)
+      && typeof match.text === 'string' && match.text.length > 0 && match.text.length <= 2048
+      && Array.isArray(match.rectangles) && match.rectangles.length > 0 && match.rectangles.length <= 1024
+      && match.rectangles.every(searchRectangle))
+}
+
+function textSpans(value: unknown): value is PdfTextSpan[] {
+  if (!Array.isArray(value) || value.length > 32_768) return false
+  const ids = new Set<string>()
+  let glyphsCount = 0, textLength = 0
+  return value.every(span => {
+    if (!isWasmRecord(span) || typeof span.id !== 'string' || span.id.length > 256 || !span.id || ids.has(span.id)
+      || typeof span.text !== 'string' || typeof span.fontName !== 'string' || span.fontName.length > 4096
+      || (span.separatorBefore !== '' && span.separatorBefore !== ' ' && span.separatorBefore !== '\n')
+      || typeof span.fontSize !== 'number' || !Number.isFinite(span.fontSize) || span.fontSize < 0
+      || typeof span.bold !== 'boolean' || typeof span.italic !== 'boolean'
+      || !searchRectangle(span.rectangle) || !Array.isArray(span.glyphs)) return false
+    glyphsCount += span.glyphs.length
+    textLength += span.text.length
+    if (glyphsCount > 65_536 || textLength > 4_194_304) return false
+    ids.add(span.id)
+    const length = span.text.length
+    let previous = 0
+    return span.glyphs.every(glyph => {
+      if (!isWasmRecord(glyph) || typeof glyph.start !== 'number' || !Number.isSafeInteger(glyph.start)
+        || typeof glyph.end !== 'number' || !Number.isSafeInteger(glyph.end) || !(glyph.start >= previous
+          && glyph.end > glyph.start && glyph.end <= length) || !searchRectangle(glyph.rectangle)) return false
+      previous = glyph.end
+      return true
+    })
+  })
+}
+
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'inspect' }>, options: NativePdfTaskOptions,
-): Promise<PdfGeometry[]>
+): Promise<PdfInspection>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
-  request: Extract<NativePdfRequest, { type: 'write' }>, options: NativePdfTaskOptions,
+  request: Extract<NativePdfRequest, { type: 'inspectImage' }>, options: NativePdfTaskOptions,
+): Promise<NativePdfImageInfo>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'write' | 'sanitize' | 'frame' | 'metadata' | 'formDesign' | 'outline' | 'download' | 'redact' | 'ocr' | 'protection' }>, options: NativePdfTaskOptions,
 ): Promise<Uint8Array<ArrayBuffer>>
 export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'merge' }>, options: NativePdfTaskOptions,
+): Promise<NativePdfMergeResult>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'render' }>, options: NativePdfTaskOptions,
+): Promise<PdfRenderedPage>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'search' }>, options: NativePdfTaskOptions,
+): Promise<NativeSearchResult>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'text' }>, options: NativePdfTaskOptions,
+): Promise<PdfTextSpan[]>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'replace' }>, options: NativePdfTaskOptions,
+): Promise<PdfNativeTextReplacement[]>
+export async function runNativePdf(
   createWorker: () => Worker,
   unitId: string,
   baseRevision: number,
   request: NativePdfRequest,
   options: NativePdfTaskOptions,
-): Promise<PdfGeometry[] | Uint8Array<ArrayBuffer>> {
+): Promise<NativePdfResult> {
+  const release = await reservePdfWorker(options.signal)
+  try { return await requestNativePdf(createWorker, unitId, baseRevision, request, options) }
+  finally { release() }
+}
+
+type NativePdfResult = PdfInspection | NativePdfImageInfo | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
+  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[]
+
+function requestNativePdf(
+  createWorker: () => Worker,
+  unitId: string,
+  baseRevision: number,
+  request: NativePdfRequest,
+  options: NativePdfTaskOptions,
+): Promise<NativePdfResult> {
   options.signal?.throwIfAborted()
-  const context = createWasmTaskControl(request.type === 'inspect' ? 'parse' : 'export',
+  const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' ? 'parse'
+    : ['write', 'merge', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
+    : request.type === 'search' || request.type === 'text' || request.type === 'replace' ? 'documentSearch' : 'layout',
     `pdf-${++taskSequence}`, unitId, baseRevision, options.budget)
-  if (request.source && request.source.size > Math.min(context.budget.maxInputBytes, context.budget.maxWorkingBytes / 6)) {
+  const sourceBytes = (request.source?.size ?? 0) + (request.type === 'merge' ? request.additions.reduce((size, file) => size + file.size, 0) : 0)
+    + (request.images?.reduce((size, asset) => size + asset.blob.size, 0) ?? 0)
+  if (sourceBytes > Math.min(context.budget.maxInputBytes, context.budget.maxWorkingBytes / 6)) {
     throw new WasmProtocolError('WASM_MEMORY_LIMIT', 'PDF source exceeds the input budget.')
   }
   const moduleUrl = nativeModule()
@@ -73,21 +442,85 @@ export function runNativePdf(
         }
         if (isWasmErrorData(data.error)) throw new WasmProtocolError(data.error.code, data.error.message, data.error.details ?? undefined)
         if (!isWasmTaskMetrics(data.metrics)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF task metrics.')
-        let result: PdfGeometry[] | Uint8Array<ArrayBuffer>
+        let result: NativePdfResult
         if (request.type === 'inspect') {
-          if (!Array.isArray(data.pages) || !data.pages.length || data.pages.length > 4000 || !data.pages.every(pageGeometry)) {
+          if (!Array.isArray(data.pages) || !data.pages.length || data.pages.length > 4000 || !data.pages.every(pageGeometry)
+            || !documentInformation(data.information) || data.information.byteLength !== request.source.size
+            || !nativeOutline(data.outline, data.pages.length) || !nativeLinks(data.links, data.pages.length)
+            || !nativeAnnotations(data.annotations, data.pages.length) || !nativeFormFields(data.fields, data.pages.length)
+            || !nativeContentObjects(data.contentObjects, data.pages.length)) {
             throw new WasmProtocolError('PDF_INVALID', 'Invalid page information returned by the PDF reader.')
           }
-          result = data.pages
+          result = { pages: data.pages, information: data.information, outline: data.outline, links: data.links,
+            annotations: data.annotations, fields: data.fields, contentObjects: data.contentObjects }
+        } else if (request.type === 'inspectImage') {
+          const { width, height } = data
+          if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1
+            || typeof height !== 'number' || !Number.isSafeInteger(height) || height < 1 || width * height > 8_000_000) {
+            throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF image dimensions.')
+          }
+          result = { width, height }
+        } else if (request.type === 'search') {
+          if (!searchResult(data.search, new Set(request.input.pages.map(page => page.sourceIndex)))) {
+            throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF search result.')
+          }
+          result = data.search
+        } else if (request.type === 'text') {
+          if (!textSpans(data.spans)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text layer.')
+          result = data.spans
+        } else if (request.type === 'replace') {
+          const validCount = (count: unknown): count is number => typeof count === 'number' && Number.isSafeInteger(count)
+            && count >= 0 && count <= 16_000
+          const response = data.replacements
+          if (!Array.isArray(response) || response.length !== request.pages.length
+            || !response.every((entry, index) => {
+              if (!isWasmRecord(entry) || !validCount(entry.count) || !Array.isArray(entry.objects) || entry.objects.length > 512) return false
+              const ids = new Set(request.pages[index]?.objects?.map(object => object.id))
+              return entry.objects.every(object => {
+                if (!isWasmRecord(object) || typeof object.id !== 'string' || !ids.delete(object.id)
+                  || !validCount(object.count) || !object.count || typeof object.text !== 'string') return false
+                return object.text.length <= 65_536 && new TextEncoder().encode(object.text).length <= 65_536
+              })
+            })) {
+            throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text replacement counts.')
+          }
+          result = response as PdfNativeTextReplacement[]
         } else {
           const bytes = data.bytes
           if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer)
             || bytes.byteOffset !== 0 || bytes.byteLength !== bytes.buffer.byteLength
-            || bytes.byteLength > context.budget.maxOutputBytes
-            || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46 || bytes[4] !== 0x2d) {
+            || bytes.byteLength > context.budget.maxOutputBytes) {
             throw new WasmProtocolError('PDF_INVALID', 'Invalid native PDF output.')
           }
-          result = bytes as Uint8Array<ArrayBuffer>
+          const pixels = bytes as Uint8Array<ArrayBuffer>
+          if (request.type === 'render') {
+            const { width, height } = data
+            if (typeof width !== 'number' || typeof height !== 'number' || !Number.isSafeInteger(width) || !Number.isSafeInteger(height)
+              || width < 1 || height < 1 || width > 8192 || height > 8192 || width * height * 4 !== pixels.length) {
+              throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF raster size.')
+            }
+            result = { width, height, pixels }
+          } else if (request.type === 'download') {
+            const { format, pages } = request.output
+            if (format === 'rtf' && (bytes[0] !== 0x7b || bytes[1] !== 0x5c || bytes[2] !== 0x72 || bytes[3] !== 0x74 || bytes[4] !== 0x66)
+              || format === 'docx' && (bytes[0] !== 0x7b || bytes[bytes.length - 1] !== 0x7d)
+              || format === 'pdfa' && (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46 || bytes[4] !== 0x2d)
+              || (format === 'jpg' || format === 'png') && (pages.length > 1 ? bytes[0] !== 0x50 || bytes[1] !== 0x4b
+              : format === 'png' ? bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47
+                : bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff)) {
+              throw new WasmProtocolError('PDF_INVALID', 'Invalid native PDF download.')
+            }
+            result = pixels
+          } else {
+            if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46 || bytes[4] !== 0x2d) {
+              throw new WasmProtocolError('PDF_INVALID', 'Invalid native PDF output.')
+            }
+            if (request.type === 'merge') {
+              if (!Array.isArray(data.warnings) || data.warnings.length > 256 || !data.warnings.every(warning =>
+                typeof warning === 'string' && warning.length <= 256)) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF merge diagnostics.')
+              result = { bytes: pixels, warnings: data.warnings }
+            } else result = pixels
+          }
         }
         options.onMetrics?.(data.metrics)
         options.signal?.throwIfAborted()
@@ -98,5 +531,37 @@ export function runNativePdf(
       options.signal?.throwIfAborted()
       worker.postMessage({ ...request, context, moduleUrl })
     } catch (error) { fail(error) }
+  })
+}
+
+// Native PDF parsing and rasterization share an admission slot across workbenches.
+// A pending viewport or thumbnail request holds only a Blob reference.
+const pdfWaiters: Array<() => void> = []
+let pdfWorkerActive = false
+function releasePdfWorker(): void {
+  const next = pdfWaiters.shift()
+  if (next) next()
+  else pdfWorkerActive = false
+}
+
+function reservePdfWorker(signal?: AbortSignal): Promise<() => void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted()
+    if (!pdfWorkerActive) {
+      pdfWorkerActive = true
+      resolve(releasePdfWorker)
+      return
+    }
+    const start = () => {
+      signal?.removeEventListener('abort', abort)
+      resolve(releasePdfWorker)
+    }
+    const abort = () => {
+      const index = pdfWaiters.indexOf(start)
+      if (index >= 0) pdfWaiters.splice(index, 1)
+      reject(signal?.reason)
+    }
+    pdfWaiters.push(start)
+    signal?.addEventListener('abort', abort, { once: true })
   })
 }

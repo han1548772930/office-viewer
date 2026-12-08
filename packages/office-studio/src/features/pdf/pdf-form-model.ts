@@ -1,0 +1,276 @@
+import type { PdfAnnotationBounds, PdfPoint } from './pdf-annotation-model.ts'
+import type { PdfPage } from './pdf-page-plan.ts'
+
+export type PdfFormKind = 'text' | 'checkbox' | 'radio' | 'dropdown' | 'list'
+export type PdfFormValue =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'button'; readonly name: string | null }
+  | { readonly kind: 'choice'; readonly values: readonly string[] }
+
+export interface PdfFormField {
+  readonly id: string
+  readonly fieldId: string
+  readonly designId: string | null
+  readonly pageId: string
+  readonly rotation: PdfPage['rotation']
+  readonly bounds: PdfAnnotationBounds
+  readonly kind: PdfFormKind
+  readonly name: string
+  readonly label: string
+  readonly value: PdfFormValue
+  readonly defaultValue: PdfFormValue | null
+  readonly readOnly: boolean
+  readonly required: boolean
+  readonly multiline: boolean
+  readonly password: boolean
+  readonly maxLength: number | null
+  readonly editable: boolean
+  readonly multiSelect: boolean
+  readonly options: readonly { readonly value: string; readonly label: string }[]
+  readonly onValue: string | null
+  readonly noToggleToOff: boolean
+}
+
+export interface NativePdfFormField extends Omit<PdfFormField, 'pageId'> {
+  readonly sourceIndex: number
+  readonly ordinal: number
+}
+
+export interface PdfFormValueSpec {
+  readonly fieldId: string
+  readonly value: PdfFormValue
+  readonly reset?: boolean
+}
+
+export interface PdfFormDesignWidget {
+  readonly pageId: string
+  readonly bounds: PdfAnnotationBounds
+  readonly onValue?: string
+}
+
+export interface PdfFormDesignField {
+  readonly id: string
+  readonly name: string
+  readonly label?: string
+  readonly kind: PdfFormKind
+  readonly required?: boolean
+  readonly readOnly?: boolean
+  readonly multiline?: boolean
+  readonly maxLength?: number
+  readonly editable?: boolean
+  readonly multiSelect?: boolean
+  readonly noToggleToOff?: boolean
+  readonly defaultValue?: PdfFormValue
+  readonly options?: readonly { readonly value: string; readonly label: string }[]
+  readonly widgets: readonly PdfFormDesignWidget[]
+}
+
+export interface PdfFormDesignChange {
+  readonly fields?: readonly PdfFormDesignField[]
+  readonly removeFieldIds?: readonly string[]
+}
+
+export interface NativePdfFormDesign extends Omit<PdfFormDesignChange, 'fields'> {
+  readonly fields: readonly (Omit<PdfFormDesignField, 'widgets' | 'label'> & { label: string; widgets: readonly {
+    pageIndex: number; bounds: PdfAnnotationBounds; basisRotation: PdfPage['rotation']; onValue?: string
+  }[] })[]
+}
+
+const encoder = new TextEncoder()
+const MAX_VALUE_BYTES = 65_536
+export const MAX_PDF_FORM_EDITS = 1024
+
+function validText(value: unknown, maxBytes: number): value is string {
+  return typeof value === 'string' && value.length <= maxBytes && encoder.encode(value).length <= maxBytes
+}
+
+export function validPdfFieldId(value: unknown): value is string {
+  return validText(value, 1024) && value.length > 0
+}
+
+export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly PdfPage[]): NativePdfFormDesign {
+  if (!change || typeof change !== 'object' || Array.isArray(change)) throw new TypeError('Invalid PDF form design.')
+  const fields = change.fields ?? [], remove = change.removeFieldIds ?? []
+  if (!Array.isArray(fields) || !Array.isArray(remove) || fields.length + remove.length > 1024
+    || !remove.every(id => validPdfFieldId(id) && id.length <= 256) || new Set(remove).size !== remove.length) {
+    throw new TypeError('Invalid PDF form design fields.')
+  }
+  const pageMap = new Map(pages.map((page, index) => [page.id, { index, rotation: page.rotation }]))
+  const ids = new Set<string>()
+  let widgets = 0, bytes = 0
+  const result = (fields as readonly PdfFormDesignField[]).map(field => {
+    if (!field || !validPdfFieldId(field.id) || field.id.length > 256 || ids.has(field.id) || !validPdfFieldId(field.name)
+      || !['text', 'checkbox', 'radio', 'dropdown', 'list'].includes(field.kind)
+      || !Array.isArray(field.widgets) || !field.widgets.length || field.widgets.length > 1024) throw new TypeError('Invalid PDF form field design.')
+    ids.add(field.id)
+    widgets += field.widgets.length
+    const label = field.label ?? field.name
+    const options = field.options ?? []
+    if (!validText(label, 1024) || !Array.isArray(options) || options.length > 1024 || widgets > 4096) {
+      throw new TypeError('Invalid PDF form field options.')
+    }
+    bytes += encoder.encode(field.id).length + encoder.encode(field.name).length + encoder.encode(label).length
+    for (const option of options) {
+      if (!option || !validText(option.value, MAX_VALUE_BYTES) || !validText(option.label, MAX_VALUE_BYTES)) {
+        throw new TypeError('Invalid PDF form field choice.')
+      }
+      bytes += encoder.encode(option.value).length + encoder.encode(option.label).length
+    }
+    const defaultValue = field.defaultValue === undefined ? undefined : normalizePdfFormValue(field.defaultValue)
+    if (defaultValue) bytes += encoder.encode(JSON.stringify(defaultValue)).length
+    if (bytes > 2 * 1024 * 1024) throw new RangeError('PDF form field text budget exceeded.')
+    const placements = (field.widgets as readonly PdfFormDesignWidget[]).map(widget => {
+      const page = pageMap.get(widget?.pageId)
+      const bounds = widget?.bounds
+      if (!page || !Array.isArray(bounds) || bounds.length !== 4
+        || !bounds.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+        || bounds[0] >= bounds[2] || bounds[1] >= bounds[3] || widget.onValue !== undefined && !validPdfFieldId(widget.onValue)) {
+        throw new TypeError('Invalid PDF form field widget placement.')
+      }
+      if (widget.onValue !== undefined) bytes += encoder.encode(widget.onValue).length
+      if (bytes > 2 * 1024 * 1024) throw new RangeError('PDF form field text budget exceeded.')
+      return { pageIndex: page.index, bounds, basisRotation: page.rotation,
+        ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
+    })
+    const { id, name, kind, required = false, readOnly = false, multiline = false, maxLength,
+      editable = false, multiSelect = false, noToggleToOff = false } = field
+    if (![required, readOnly, multiline, editable, multiSelect, noToggleToOff].every(value => typeof value === 'boolean')) {
+      throw new TypeError('Invalid PDF form field flags.')
+    }
+    return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options,
+      widgets: placements, ...(maxLength === undefined ? {} : { maxLength }), ...(defaultValue === undefined ? {} : { defaultValue }) }
+  })
+  return { fields: result, removeFieldIds: [...remove] }
+}
+
+export function normalizePdfFormValue(value: PdfFormValue): PdfFormValue {
+  if (!value || typeof value !== 'object') throw new TypeError('Invalid PDF field value.')
+  if (value.kind === 'text' && validText(value.text, MAX_VALUE_BYTES)) {
+    return Object.freeze({ kind: 'text', text: value.text })
+  }
+  if (value.kind === 'button' && (value.name === null || validText(value.name, 1024) && value.name.length > 0)) {
+    return Object.freeze({ kind: 'button', name: value.name })
+  }
+  if (value.kind === 'choice' && Array.isArray(value.values) && value.values.length <= 1024
+    && value.values.every(text => validText(text, MAX_VALUE_BYTES)) && new Set(value.values).size === value.values.length
+    && value.values.reduce((bytes, text) => bytes + encoder.encode(text).length, 0) <= MAX_VALUE_BYTES) {
+    return Object.freeze({ kind: 'choice', values: Object.freeze([...value.values]) })
+  }
+  throw new TypeError('Invalid PDF field value.')
+}
+
+export function samePdfFormValue(first: PdfFormValue, second: PdfFormValue): boolean {
+  return first.kind === 'text' ? second.kind === 'text' && first.text === second.text
+    : first.kind === 'button' ? second.kind === 'button' && first.name === second.name
+      : second.kind === 'choice' && first.values.length === second.values.length
+        && first.values.every((value, index) => value === second.values[index])
+}
+
+export function emptyPdfFormValue(kind: PdfFormKind): PdfFormValue {
+  if (kind === 'text') return { kind: 'text', text: '' }
+  if (kind === 'checkbox' || kind === 'radio') return { kind: 'button', name: null }
+  return { kind: 'choice', values: [] }
+}
+
+/** Validate against the native field and every visible widget belonging to it. */
+export function validatePdfFieldValue(fields: readonly NativePdfFormField[], value: PdfFormValue, reset = false): PdfFormValue {
+  const field = fields[0]
+  if (!field || field.readOnly || !fields.some(widget => !widget.readOnly)) throw new Error('PDF form field is read-only or missing.')
+  const normalized = normalizePdfFormValue(value)
+  if (field.kind === 'text') {
+    if (normalized.kind !== 'text' || !field.multiline && /[\r\n]/.test(normalized.text)
+      || field.maxLength !== null && Array.from(normalized.text).length > field.maxLength) throw new TypeError('Invalid PDF text field value.')
+  } else if (field.kind === 'checkbox' || field.kind === 'radio') {
+    if (normalized.kind !== 'button' || normalized.name !== null
+      && !fields.some(widget => widget.onValue === normalized.name)) throw new TypeError('Invalid PDF button state.')
+    if (field.kind === 'radio' && field.noToggleToOff && normalized.name === null
+      && (!reset || (field.defaultValue?.kind === 'button' && field.defaultValue.name !== null))) {
+      throw new TypeError('This PDF radio group requires a selection.')
+    }
+  } else {
+    if (normalized.kind !== 'choice' || !field.multiSelect && normalized.values.length > 1
+      || !field.editable && normalized.values.some(value => !field.options.some(option => option.value === value))) {
+      throw new TypeError('Invalid PDF choice field value.')
+    }
+  }
+  return normalized
+}
+
+export function nativeFormFieldsById(fields: readonly NativePdfFormField[]): ReadonlyMap<string, readonly NativePdfFormField[]> {
+  const byId = new Map<string, NativePdfFormField[]>()
+  for (const field of fields) {
+    const list = byId.get(field.fieldId) ?? []
+    list.push(field)
+    byId.set(field.fieldId, list)
+  }
+  return byId
+}
+
+export function pdfFormOverrides(pages: readonly PdfPage[]): ReadonlyMap<string, PdfFormValueSpec> {
+  const entries = new Map<string, PdfFormValueSpec>()
+  let bytes = 0
+  for (const page of pages) {
+    for (const entry of page.formValues ?? []) {
+      const { fieldId, value } = entry
+      const previous = entries.get(fieldId)
+      if (previous) {
+        if (!samePdfFormValue(previous.value, value) || !!previous.reset !== !!entry.reset) throw new TypeError('Conflicting PDF form field values.')
+        continue
+      }
+      entries.set(fieldId, entry)
+      bytes += encoder.encode(fieldId).length + encoder.encode(JSON.stringify(value)).length
+      if (entries.size > MAX_PDF_FORM_EDITS || bytes > 2 * 1024 * 1024) throw new RangeError('PDF form edit budget exceeded.')
+    }
+  }
+  return entries
+}
+
+export function displayedPdfFormField(field: NativePdfFormField, page: PdfPage, value?: PdfFormValue): PdfFormField {
+  const delta = (page.rotation - field.rotation + 360) % 360
+  const transform = ([x, y]: PdfPoint): PdfPoint => delta === 90 ? [1 - y, x] : delta === 180 ? [1 - x, 1 - y] : delta === 270 ? [y, 1 - x] : [x, y]
+  const [left, top, right, bottom] = field.bounds
+  const first = transform([left, top]), last = transform([right, bottom])
+  const { sourceIndex: _source, ordinal: _ordinal, ...remaining } = field
+  return {
+    ...remaining, pageId: page.id, rotation: page.rotation, value: value ?? field.value,
+    bounds: [Math.min(first[0], last[0]), Math.min(first[1], last[1]), Math.max(first[0], last[0]), Math.max(first[1], last[1])],
+  }
+}
+
+/** Preserve edits on each page that owns a widget of the same native field. */
+export function applyPdfFormOverrides(
+  pages: readonly PdfPage[],
+  fields: readonly NativePdfFormField[],
+  changes: ReadonlyMap<string, PdfFormValueSpec>,
+): readonly PdfPage[] {
+  const overrides = new Map(pdfFormOverrides(pages))
+  const original = nativeFormFieldsById(fields)
+  for (const [id, entry] of changes) {
+    const widgets = original.get(id)
+    if (!widgets?.length) throw new RangeError('PDF form field not found.')
+    if (samePdfFormValue(widgets[0]!.value, entry.value)) overrides.delete(id)
+    else overrides.set(id, entry)
+  }
+  const fieldsByPage = new Map<number, Set<string>>()
+  for (const field of fields) {
+    const ids = fieldsByPage.get(field.sourceIndex) ?? new Set<string>()
+    ids.add(field.fieldId)
+    fieldsByPage.set(field.sourceIndex, ids)
+  }
+  const next = pages.map(page => {
+    if (page.sourceIndex === null) return page
+    const ids = fieldsByPage.get(page.sourceIndex) ?? new Set<string>()
+    const values: PdfFormValueSpec[] = []
+    for (const id of ids) {
+      const value = overrides.get(id)
+      if (value) values.push(value)
+    }
+    const previous = page.formValues ?? []
+    if (values.length === previous.length && values.every((entry, index) =>
+      entry.fieldId === previous[index]!.fieldId && !!entry.reset === !!previous[index]!.reset
+      && samePdfFormValue(entry.value, previous[index]!.value))) return page
+    return { ...page, formValues: Object.freeze(values) }
+  })
+  pdfFormOverrides(next)
+  return next
+}

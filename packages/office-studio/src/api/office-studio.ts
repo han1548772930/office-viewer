@@ -25,6 +25,7 @@ import { OPEN_SHEET_GOAL_SEEK_OPERATION } from './sheet-goal-seek-editors.ts'
 import { disposeOfficePlugins, officePluginsFor, type OfficePlugin, type OfficeServiceKey } from './office-plugins'
 import { OFFICE_DATA_SOURCE_SERVICES } from './office-data-source-services.ts'
 import { OFFICE_PLATFORM_SERVICES, type OfficeParserFactory, type OfficeWriterFactory, type OfficeComputeWorkerFactory, type OfficeSignatureFactory } from './office-platform-services.ts'
+import type { PdfOcrServiceFactory } from '../features/pdf/pdf-ocr-model.ts'
 import { createStudioComputeClient, disposeStudioComputeClients, forgetStudioComputeDocument } from './office-compute-service.ts'
 import { createStudioParserClient, disposeStudioParserClients } from './office-parser-service.ts'
 import type { OfficeParserClient } from '../services/wasmAdapter.ts'
@@ -254,7 +255,7 @@ import type { SheetTextMeasure } from '../features/sheet-workbench/sheet-cell-te
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
 import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
-import { capturePdfCommandTarget, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
+import { capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
@@ -396,6 +397,7 @@ export interface OfficeStudioOptions {
   parserFactory?: OfficeParserFactory
   writerFactory?: OfficeWriterFactory
   signatureFactory?: OfficeSignatureFactory
+  pdfOcrFactory?: PdfOcrServiceFactory
   auxiliaryWorkerFactory?: OfficeAuxiliaryWorkerFactory
   /** Public trust anchors are runtime configuration, never document content. */
   signatureTrustedCertificates?: readonly Uint8Array[]
@@ -495,6 +497,9 @@ export class OfficeStudio {
   get sheetLegacyQueryProvider(): SheetLegacyQueryProvider | undefined {
     return this.isDisposed ? undefined : officePluginsFor(this).findService(OFFICE_DATA_SOURCE_SERVICES.sheetLegacyQueries)
   }
+  get pdfOcrFactory(): PdfOcrServiceFactory | undefined {
+    return this.isDisposed ? undefined : officePluginsFor(this).findService(OFFICE_PLATFORM_SERVICES.pdfOcr)
+  }
   readonly regionalSettings: OfficeRegionalSettings
   readonly workbenchTheme: WorkbenchThemeService
   readonly pinia: Pinia
@@ -591,6 +596,7 @@ export class OfficeStudio {
     if (options.parserFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.parser, options.parserFactory)
     if (options.writerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.writer, options.writerFactory)
     if (options.signatureFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.signatures, options.signatureFactory)
+    if (options.pdfOcrFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.pdfOcr, options.pdfOcrFactory)
     if (options.auxiliaryWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.auxiliaryWorker, options.auxiliaryWorkerFactory)
     if (options.computeWorkerFactory !== undefined) this.provideService(OFFICE_PLATFORM_SERVICES.computeWorker, options.computeWorkerFactory)
     if (options.nativeSheetRangeIdentityProvider !== undefined && typeof options.nativeSheetRangeIdentityProvider !== 'function') throw new TypeError('原生区域身份映射必须是函数。')
@@ -1726,6 +1732,7 @@ export class OfficeStudio {
     this.assertContentUnitIdentity('workbook', id)
     const current = this.getWorkbookModel(id)
     if (!current) throw new Error(`Workbook not found: ${id}`)
+    deactivatePdfUnit(this)
     if (this.workbookWindowSelection?.(id, this.activeWorksheetIdForView(current))) {
       this.publishSheetSelection(id, current.activeSheetId)
       return
@@ -1750,6 +1757,7 @@ export class OfficeStudio {
     this.assertContentUnitIdentity('document', id)
     const model = this.getDocumentModel(id)
     if (!model) throw new Error(`Document not found: ${id}`)
+    deactivatePdfUnit(this)
     if (id !== this._activeDocumentId || this.editor.state.activeKind !== 'document') {
       if (this.documentInput.clearMarks(this._activeDocumentId)) this.publishDocumentInputState(this._activeDocumentId)
       if (id !== this._activeDocumentId && this.documentInput.clearMarks(id)) this.publishDocumentInputState(id)
@@ -1765,6 +1773,7 @@ export class OfficeStudio {
   setActiveKind(kind: OfficeKind): void {
     this.assertAlive()
     this.assertContentUnitIdentity(kind, kind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId)
+    deactivatePdfUnit(this)
     this.editor.setActiveKind(kind)
     this.editor.history.activate(kind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId)
     if (kind === 'workbook') this.publishSheetSelection(this._activeWorkbookId, this.editor.workbook.model.activeSheetId)
@@ -3087,6 +3096,10 @@ export class OfficeStudio {
   disposeUnit(id: string): boolean {
     this.assertAlive()
     this.commandAvailability.clear(id)
+    if (disposePdfUnit(this, id)) {
+      disposeStudioAuxiliaryWorkers(this, id)
+      return true
+    }
     disposeStudioAuxiliaryWorkers(this, id)
     disposeOfficeSignatureTasks(this, id); disposeStudioSignatureClients(this, id)
     if (this.workbooks.has(id)) {

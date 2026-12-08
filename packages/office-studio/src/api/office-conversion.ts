@@ -42,7 +42,8 @@ function fileNameFromUrl(url: string, kind: 'workbook' | 'document', type: strin
   if (/\.(xlsx|xls|xlsb|ods|csv|tsv|docx|doc|odt)$/i.test(name)) return name
   return kind === 'document' ? 'import.docx' : /tab-separated/i.test(type) ? 'import.tsv' : /csv/i.test(type) ? 'import.csv' : 'import.xlsx'
 }
-async function readRemoteSource(source: string, task: ConversionTask, maximum: number): Promise<{ bytes: ArrayBuffer; type: string }> {
+export async function readRemoteSource(source: string, task: Pick<ConversionTask, 'signal' | 'current'>,
+  maximum: number): Promise<{ bytes: ArrayBuffer; type: string }> {
   task.current()
   const response = await fetch(source, { signal: task.signal })
   task.current()

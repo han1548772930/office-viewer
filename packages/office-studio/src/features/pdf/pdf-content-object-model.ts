@@ -1,0 +1,165 @@
+import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-annotation-model.ts'
+import type { PdfPage } from './pdf-page-plan.ts'
+
+export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image'
+export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
+export type PdfContentDirection = 'ltr' | 'rtl' | 'vertical'
+export type PdfContentImageFormat = 'jpeg' | 'png'
+export type PdfVisualSignatureMethod = 'drawn' | 'typed' | 'image'
+
+export interface PdfContentImage {
+  readonly assetId: string
+  readonly crop: PdfAnnotationBounds
+  readonly width: number
+  readonly height: number
+  readonly visualSignature?: PdfVisualSignatureMethod
+}
+
+export interface PdfContentImageAsset {
+  readonly id: string
+  readonly format: PdfContentImageFormat
+  readonly blob: Blob
+}
+
+export interface PdfContentObjectInput {
+  kind: PdfContentObjectKind
+  bounds: PdfAnnotationBounds
+  angle?: number
+  fill?: PdfAnnotationColor | null
+  stroke?: PdfAnnotationColor | null
+  lineWidth?: number
+  text?: string
+  fontName?: string
+  fontSize?: number
+  bold?: boolean
+  italic?: boolean
+  textColor?: PdfAnnotationColor
+  alignment?: PdfContentAlignment
+  wrap?: boolean
+  direction?: PdfContentDirection
+  flipX?: boolean
+  image?: PdfContentImage | null
+}
+
+export interface PdfContentObject extends Required<PdfContentObjectInput> {
+  readonly id: string
+  readonly basisRotation: PdfPage['rotation']
+}
+
+export interface NativePdfContentObject extends Omit<PdfContentObject, 'basisRotation'> {
+  readonly sourceIndex: number
+  readonly rotation: PdfPage['rotation']
+  readonly basisRotation?: PdfPage['rotation'] | null
+}
+
+const encoder = new TextEncoder()
+export const MAX_PAGE_CONTENT_OBJECTS = 512
+export const MAX_PDF_CONTENT_OBJECTS = 8192
+export const MAX_PDF_CONTENT_TEXT = 2 * 1024 * 1024
+export const MAX_PDF_IMAGE_BYTES = 16 * 1024 * 1024
+
+function normalizedPoint(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+function color(value: unknown, nullable: boolean): PdfAnnotationColor | null {
+  if (nullable && value === null) return null
+  if (!Array.isArray(value) || value.length !== 3 || !value.every(normalizedPoint)) throw new TypeError('Invalid PDF object color.')
+  return Object.freeze([value[0], value[1], value[2]])
+}
+
+export function contentObjectId(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && value.length <= 256 && encoder.encode(value).length <= 256
+}
+
+export function normalizeContentObject(input: PdfContentObjectInput): Required<PdfContentObjectInput> {
+  if (!input || !['text', 'rectangle', 'ellipse', 'line', 'image'].includes(input.kind)
+    || !Array.isArray(input.bounds) || input.bounds.length !== 4
+    || !input.bounds.every(point => Number.isFinite(point) && Math.abs(point) <= 1e6)) {
+    throw new TypeError('Invalid PDF object bounds or type.')
+  }
+  const {
+    kind, bounds, angle = 0, lineWidth = 1, text = '', fontName = 'Helvetica', fontSize = 12,
+    bold = false, italic = false, alignment = 'left', wrap = true, direction = 'ltr', flipX = false,
+  } = input
+  const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
+  const stroke = color(input.stroke === undefined ? kind === 'text' || kind === 'image' ? null : [0.2, 0.3, 0.5] : input.stroke, true)
+  const textColor = color(input.textColor ?? [0, 0, 0], false)!
+  const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1]
+  if (kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
+    throw new TypeError('Invalid PDF object bounds.')
+  }
+  if (!Number.isFinite(angle) || !Number.isFinite(lineWidth) || lineWidth < 0 || lineWidth > 72
+    || typeof text !== 'string' || text.length > 65_536 || encoder.encode(text).length > 65_536
+    || typeof fontName !== 'string' || !fontName.trim() || fontName.length > 1024 || encoder.encode(fontName).length > 1024
+    || !Number.isFinite(fontSize) || fontSize < 1 || fontSize > 288
+    || ![bold, italic, wrap, flipX].every(value => typeof value === 'boolean')
+    || !['left', 'center', 'right', 'justify'].includes(alignment) || !['ltr', 'rtl', 'vertical'].includes(direction)) {
+    throw new TypeError('Invalid PDF object appearance or text.')
+  }
+  const image = input.image ?? null
+  if (kind === 'image') {
+    if (!image || !contentObjectId(image.assetId) || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height)
+      || image.width < 1 || image.height < 1 || image.width * image.height > 8_000_000
+      || !Array.isArray(image.crop) || image.crop.length !== 4 || !image.crop.every(normalizedPoint)
+      || image.crop[0] >= image.crop[2] || image.crop[1] >= image.crop[3]
+      || image.visualSignature !== undefined && !['drawn', 'typed', 'image'].includes(image.visualSignature)) {
+      throw new TypeError('Invalid PDF image source or crop.')
+    }
+  } else if (image) throw new TypeError('PDF image data requires an image object.')
+  return Object.freeze({ kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360,
+    fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, textColor, alignment, wrap, direction, flipX,
+    image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null })
+}
+
+export function rotateContentBounds(bounds: PdfAnnotationBounds, from: PdfPage['rotation'], to: PdfPage['rotation']): PdfAnnotationBounds {
+  const delta = (to - from + 360) % 360
+  const transform = ([x, y]: PdfPoint): PdfPoint => delta === 90 ? [1 - y, x] : delta === 180 ? [1 - x, 1 - y] : delta === 270 ? [y, 1 - x] : [x, y]
+  const a = transform([bounds[0], bounds[1]]), b = transform([bounds[2], bounds[3]])
+  return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]
+}
+
+/** Stored bounds stay in the page rotation where the object was authored. */
+export function storedContentObjects(page: PdfPage, source: readonly NativePdfContentObject[]): readonly PdfContentObject[] {
+  if (page.contentObjects !== undefined) return page.contentObjects
+  return source.map(({ sourceIndex: _source, rotation, basisRotation, ...object }) => ({
+    ...object, basisRotation: basisRotation ?? rotation,
+  }))
+}
+
+export function visibleContentObjects(page: PdfPage, source: readonly NativePdfContentObject[]): readonly PdfContentObject[] {
+  return storedContentObjects(page, source).map(object => ({
+    ...object, bounds: rotateContentBounds(object.bounds, object.basisRotation, page.rotation),
+  }))
+}
+
+export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
+  let count = 0, bytes = 0
+  for (const page of pages) {
+    const objects = page.contentObjects
+    if (!objects) continue
+    count += objects.length
+    if (objects.length > MAX_PAGE_CONTENT_OBJECTS || count > MAX_PDF_CONTENT_OBJECTS) throw new RangeError('PDF content object limit exceeded.')
+    for (const object of objects) {
+      bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
+    }
+    if (bytes > MAX_PDF_CONTENT_TEXT) throw new RangeError('PDF content object text budget exceeded.')
+  }
+}
+
+export function contentImageAssets(pages: readonly Pick<PdfPage, 'contentObjects'>[], available: ReadonlyMap<string, PdfContentImageAsset>): readonly PdfContentImageAsset[] {
+  const selected = new Map<string, PdfContentImageAsset>()
+  let bytes = 0
+  for (const page of pages) {
+    for (const object of page.contentObjects ?? []) {
+      const id = object.image?.assetId
+      if (!id || selected.has(id)) continue
+      const asset = available.get(id)
+      if (!asset) continue
+      bytes += asset.blob.size
+      if (bytes > MAX_PDF_IMAGE_BYTES) throw new RangeError('PDF image sources exceed the document budget.')
+      selected.set(id, asset)
+    }
+  }
+  return [...selected.values()]
+}

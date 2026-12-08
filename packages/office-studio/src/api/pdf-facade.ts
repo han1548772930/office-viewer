@@ -1,23 +1,129 @@
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
-import { changePdfPages } from '../features/pdf/pdf-page-plan.ts'
+import { changePdfPages, normalizePdfTextEdit, validatePdfTextEdits } from '../features/pdf/pdf-page-plan.ts'
 import type { PdfPage, PdfPageChange } from '../features/pdf/pdf-page-plan.ts'
 import { runNativePdf } from '../features/pdf/pdf-native-client.ts'
-import type { NativePdfTaskOptions } from '../features/pdf/pdf-native-client.ts'
+import type {
+  NativePdfLink, NativePdfOutlineEntry, NativePdfTaskOptions, NativePdfWritePage, PdfDocumentInformation,
+  NativePdfPageFrameEdit, NativePdfRedactionPage, PdfFilePermissionSettings, PdfInspection, PdfMetadataPatch, PdfOutlineEntry,
+  PdfRenderedPage, PdfSearchOutcome, PdfTextSpan,
+} from '../features/pdf/pdf-native-client.ts'
+import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
+import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
+import { annotationThread, MAX_PAGE_ANNOTATION_EDITS, normalizeAnnotation, rotateAnnotation, validateAnnotationEdits, validAnnotationId, visibleAnnotations } from '../features/pdf/pdf-annotation-model.ts'
+import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotation, PdfAnnotationBounds, PdfAnnotationInput, PdfAuthoredAnnotation } from '../features/pdf/pdf-annotation-model.ts'
+import { isPdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
+import { applyPdfFormOverrides, displayedPdfFormField, emptyPdfFormValue, nativeFormFieldsById, nativePdfFormDesign, normalizePdfFormValue,
+  pdfFormOverrides, samePdfFormValue, validPdfFieldId, validatePdfFieldValue } from '../features/pdf/pdf-form-model.ts'
+import type { NativePdfFormDesign, NativePdfFormField, PdfFormDesignChange, PdfFormField, PdfFormValue, PdfFormValueSpec } from '../features/pdf/pdf-form-model.ts'
+import { nativePdfOutlineEdits } from '../features/pdf/pdf-outline-model.ts'
+import type { NativePdfOutlineEdit, PdfOutlineChange } from '../features/pdf/pdf-outline-model.ts'
+import { nativePdfDownload, pdfDownloadFileType, pdfDownloadRequiresCopy } from '../features/pdf/pdf-download-model.ts'
+import type { PdfDownloadFormat, PdfDownloadSettings } from '../features/pdf/pdf-download-model.ts'
+import { pdfDocxDocument } from '../features/pdf/pdf-docx-model.ts'
+import { preparePdfOcr, preparePdfOcrPage } from '../features/pdf/pdf-ocr-model.ts'
+import type { NativePdfOcrPage, PdfOcrOptions, PdfOcrSelection } from '../features/pdf/pdf-ocr-model.ts'
+import { contentImageAssets, contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, rotateContentBounds, storedContentObjects,
+  validateContentObjectEdits, visibleContentObjects } from '../features/pdf/pdf-content-object-model.ts'
+import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
+import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.ts'
+import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
+import { createWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
 export const PDF_COMMANDS = Object.freeze({
   changePages: 'pdf.command.change-pages',
+  changePageFrame: 'pdf.command.change-page-frame',
+  updateMetadata: 'pdf.command.update-metadata',
+  editOutline: 'pdf.command.edit-outline',
+  applyRedactions: 'pdf.command.apply-redactions',
+  applyOcr: 'pdf.command.apply-ocr',
+  recognizeText: 'pdf.command.recognize-text',
   undo: 'pdf.command.undo',
   redo: 'pdf.command.redo',
   export: 'pdf.operation.export',
+  downloadAs: 'pdf.operation.download-as',
+  protect: 'pdf.operation.protect',
+  removeProtection: 'pdf.operation.remove-protection',
+  sanitize: 'pdf.operation.sanitize',
+  print: 'pdf.operation.print',
+  search: 'pdf.operation.search',
+  replaceText: 'pdf.command.replace-text',
+  appendPages: 'pdf.command.append-pages',
+  readText: 'pdf.operation.read-text',
+  followLink: 'pdf.operation.follow-link',
+  addLink: 'pdf.command.add-link',
+  updateLink: 'pdf.command.update-link',
+  removeLink: 'pdf.command.remove-link',
+  addAnnotation: 'pdf.command.add-annotation',
+  updateAnnotation: 'pdf.command.update-annotation',
+  removeAnnotation: 'pdf.command.remove-annotation',
+  setFormFieldValue: 'pdf.command.set-form-field-value',
+  resetFormFields: 'pdf.command.reset-form-fields',
+  clearFormFields: 'pdf.command.clear-form-fields',
+  designFormFields: 'pdf.command.design-form-fields',
+  addContentObject: 'pdf.command.add-content-object',
+  updateContentObject: 'pdf.command.update-content-object',
+  removeContentObject: 'pdf.command.remove-content-object',
+  moveContentObject: 'pdf.command.move-content-object',
+  addImage: 'pdf.command.add-image',
+  addVisualSignature: 'pdf.command.add-visual-signature',
+  replaceImage: 'pdf.command.replace-image',
 } as const)
 
-export type PdfCapability = 'view' | 'edit' | 'export'
-export type PdfPermissionProvider = (context: Readonly<{ unitId: string; userId: string; action: PdfCapability }>) => boolean
+type PdfSharedCapability = 'view' | 'edit' | 'export' | 'print' | 'copy'
+type PdfMutationCapability = 'edit' | 'assemble' | 'annotate' | 'fill'
+export type PdfCapability = PdfSharedCapability | PdfMutationCapability | 'save'
+export type PdfPermissionProvider = (context: Readonly<{
+  unitId: string
+  userId: string
+  action: PdfSharedCapability
+  operation?: PdfCapability
+}>) => boolean
 export interface PdfUnitOptions { id?: string; name?: string; makeCurrent?: boolean }
 export interface PdfCreateOptions extends PdfUnitOptions { width?: number; height?: number }
-export interface PdfOpenOptions extends PdfUnitOptions, NativePdfTaskOptions {}
-export interface PdfExportOptions extends NativePdfTaskOptions { pageIds?: readonly string[]; fileName?: string }
+export interface PdfOpenOptions extends PdfUnitOptions, NativePdfTaskOptions { password?: string }
+export interface PdfExportOptions extends NativePdfTaskOptions { pageIds?: readonly string[]; fileName?: string; password?: string }
+export interface PdfDownloadOptions extends NativePdfTaskOptions, PdfDownloadSettings { fileName?: string }
+export interface PdfProtectionOutputOptions extends NativePdfTaskOptions { fileName?: string }
+export interface PdfProtectionOptions extends PdfProtectionOutputOptions, PdfFilePermissionSettings {
+  openingPassword: string
+  ownerPassword: string
+}
+export interface PdfRedactionSelection {
+  readonly pageId: string
+  readonly regions: NativePdfRedactionPage['regions']
+}
+export interface PdfSanitizeOptions extends NativePdfTaskOptions {
+  metadata?: boolean
+  annotations?: boolean
+  attachments?: boolean
+  forms?: boolean
+  fileName?: string
+}
+export interface PdfRenderOptions extends NativePdfTaskOptions { dpi?: number; includeAnnotations?: boolean }
+export interface PdfSearchOptions extends NativePdfTaskOptions { matchCase?: boolean; wholeWord?: boolean }
+export interface PdfReplaceOptions extends PdfSearchOptions {
+  pageIds?: readonly string[]
+  /** Zero-based occurrence in the single selected page's native text stream. */
+  occurrence?: number
+}
+export interface PdfAppendOptions extends NativePdfTaskOptions { index?: number }
+export interface PdfAppendOutcome { readonly pageIds: readonly string[]; readonly warnings: readonly string[] }
+export type PdfPageFrameChange =
+  | { type: 'crop'; pageId: string; bounds: PdfAnnotationBounds }
+  | { type: 'resize'; pageId: string; width: number; height: number }
+export type { PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
+export type { PdfAnnotation, PdfAnnotationBounds, PdfAnnotationColor, PdfAnnotationInput, PdfAnnotationKind, PdfAnnotationQuad, PdfPoint } from '../features/pdf/pdf-annotation-model.ts'
+export { PDF_BUILTIN_STAMPS } from '../features/pdf/pdf-stamps.ts'
+export type { PdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
+export type { PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from '../features/pdf/pdf-form-model.ts'
+export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from '../features/pdf/pdf-content-object-model.ts'
+export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from '../features/pdf/pdf-content-object-model.ts'
+export type { PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
+export type { PdfMetadataPatch } from '../features/pdf/pdf-native-client.ts'
+export type { PdfFilePermissions, PdfFilePermissionSettings } from '../features/pdf/pdf-native-client.ts'
+export type { PdfOutlineChange } from '../features/pdf/pdf-outline-model.ts'
+export type { PdfDownloadFormat } from '../features/pdf/pdf-download-model.ts'
 
 export interface PdfSnapshot {
   readonly version: 1
@@ -26,26 +132,55 @@ export interface PdfSnapshot {
   readonly source: Blob | null
   readonly pages: readonly PdfPage[]
   readonly paperSize?: Readonly<Pick<PdfPage, 'width' | 'height'>>
+  readonly imageAssets?: readonly PdfContentImageAsset[]
 }
 
-interface PdfUnit {
-  id: string
-  name: string
+interface PdfContentState {
   source: Blob | null
   pages: readonly PdfPage[]
-  paperSize: Readonly<Pick<PdfPage, 'width' | 'height'>>
-  revision: number
-  before: Array<readonly PdfPage[]>
-  after: Array<readonly PdfPage[]>
-  tasks: Set<AbortController>
-  permissions: Set<PdfPermissionProvider>
+  information: PdfDocumentInformation | null
+  outline: readonly NativePdfOutlineEntry[]
+  links: ReadonlyMap<number, readonly NativePdfLink[]>
+  annotations: ReadonlyMap<number, readonly NativePdfAnnotation[]>
+  fields: readonly NativePdfFormField[]
+  contentObjects: ReadonlyMap<number, readonly NativePdfContentObject[]>
+  imageAssets: ReadonlyMap<string, PdfContentImageAsset>
 }
 
+interface PdfUnit extends PdfContentState {
+  id: string
+  name: string
+  paperSize: Readonly<Pick<PdfPage, 'width' | 'height'>>
+  revision: number
+  before: PdfHistoryEntry[]
+  after: PdfHistoryEntry[]
+  tasks: Set<AbortController>
+  permissions: Set<PdfPermissionProvider>
+  listeners: Set<() => void>
+}
+
+interface PdfHistoryEntry {
+  state: PdfContentState
+  action: PdfMutationCapability
+}
+
+type PdfImageCommand = {
+  pageId: string
+  file: Blob
+  options?: NativePdfTaskOptions
+} & ({ id: string } | { bounds: PdfAnnotationBounds; visualSignature?: PdfVisualSignatureMethod })
+
 const MAX_HISTORY = 100
+const MAX_SOURCE_HISTORY_BYTES = 256 * 1024 * 1024
 const DEFAULT_WIDTH = 595.28
 const DEFAULT_HEIGHT = 841.89
 const registries = new WeakMap<OfficeStudio, PdfUnits>()
 let nextUnit = 0
+let nextPdfPage = 0
+let nextPdfLink = 0
+let nextPdfAnnotation = 0
+let nextPdfObject = 0
+let nextPdfImage = 0
 
 function idValue(value: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 1024) throw new TypeError('Invalid PDF unit ID.')
@@ -61,19 +196,278 @@ function adoptPages(pages: readonly PdfPage[]): readonly PdfPage[] {
   return Object.freeze(pages.map(page => Object.isFrozen(page) ? page : Object.freeze({ ...page })))
 }
 
-function pagePlan(pages: readonly PdfPage[]) {
-  return pages.map(({ sourceIndex, width, height, rotation }) => ({ sourceIndex, width, height, rotation }))
+function indexSourcePages<T extends { sourceIndex: number }>(values: readonly T[] | undefined): ReadonlyMap<number, readonly T[]> {
+  const byPage = new Map<number, T[]>()
+  for (const value of values ?? []) {
+    const list = byPage.get(value.sourceIndex)
+    if (list) list.push(value)
+    else byPage.set(value.sourceIndex, [value])
+  }
+  return byPage
+}
+
+function inspectedState(source: Blob | null, pages: readonly PdfPage[], inspection?: Omit<PdfInspection, 'pages'>,
+  imageAssets: ReadonlyMap<string, PdfContentImageAsset> = new Map()): PdfContentState {
+  const information = inspection?.information
+  return { source, pages: adoptPages(pages), information: information ? Object.freeze({
+    ...information,
+    permissions: information.permissions ? Object.freeze({ ...information.permissions }) : null,
+    readerPermissions: information.readerPermissions ? Object.freeze({ ...information.readerPermissions }) : null,
+    ocrPages: Object.freeze([...(information.ocrPages ?? [])]),
+  }) : null,
+    outline: inspection?.outline ?? [], links: indexSourcePages(inspection?.links),
+    annotations: indexSourcePages(inspection?.annotations), fields: inspection?.fields ?? [],
+    contentObjects: indexSourcePages(inspection?.contentObjects), imageAssets }
+}
+
+function capturePdfContent(unit: PdfUnit): PdfContentState {
+  const { source, pages, information, outline, links, annotations, fields, contentObjects, imageAssets } = unit
+  return { source, pages, information, outline, links, annotations, fields, contentObjects, imageAssets }
+}
+
+function annotationPlan(page: PdfPage, native: readonly NativePdfAnnotation[]): Pick<NativePdfWritePage, 'annotations' | 'removeAnnotationOrdinals'> {
+  if (!page.annotations?.length && !page.removedAnnotations?.length) return {}
+  const byId = new Map(native.map(annotation => [annotation.id, annotation]))
+  const replacements = new Set<string>()
+  const annotations: NativePdfAnnotationEdit[] = (page.annotations ?? []).map(annotation => {
+    const current = rotateAnnotation(annotation, page.rotation)
+    const original = byId.get(annotation.id)
+    if (original) {
+      replacements.add(annotation.id)
+      return { ...current, replaceOrdinal: original.ordinal }
+    }
+    return current
+  })
+  return {
+    annotations,
+    removeAnnotationOrdinals: (page.removedAnnotations ?? []).flatMap(id => {
+      const original = byId.get(id)
+      return !replacements.has(id) && original ? [original.ordinal] : []
+    }),
+  }
+}
+
+function textPagePlan(page: PdfPage): NativePdfWritePage {
+  const { sourceIndex, width, height, rotation, textEdits, contentObjects } = page
+  return { sourceIndex, width, height, rotation,
+    ...(textEdits?.length ? { textEdits } : {}), ...(contentObjects === undefined ? {} : { contentObjects }) }
+}
+
+function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sourceAnnotations: PdfUnit['annotations']): NativePdfWritePage[] {
+  const targetPages = new Map(pages.map(({ id }, index) => [id, index]))
+  return pages.map(page => {
+    const { sourceIndex, width, height, rotation, links, removedLinks } = page
+    const plan: NativePdfWritePage = { sourceIndex, width, height, rotation,
+      ...(page.textEdits?.length ? { textEdits: page.textEdits } : {}),
+      ...(page.formValues?.length ? { formValues: page.formValues } : {}),
+      ...(page.contentObjects !== undefined ? { contentObjects: page.contentObjects } : {}),
+      ...annotationPlan(page, sourceIndex === null ? [] : sourceAnnotations.get(sourceIndex) ?? []) }
+    const source = sourceIndex === null ? [] : sourceLinks.get(sourceIndex) ?? []
+    const replacements = new Set<string>()
+    if (links?.length) {
+      const authored: NonNullable<NativePdfWritePage['links']>[number][] = []
+      for (const { id, bounds, target } of links) {
+        const replaceOrdinal = source.find(link => link.id === id)?.ordinal
+        const replacement = replaceOrdinal === undefined ? {} : { replaceOrdinal }
+        if (target.kind === 'uri') authored.push({ id, bounds, target, ...replacement })
+        else {
+          const pageIndex = targetPages.get(target.pageId)
+          if (pageIndex !== undefined) authored.push({ id, bounds, target: { kind: 'page', pageIndex }, ...replacement })
+          else continue
+        }
+        if (replaceOrdinal !== undefined) replacements.add(id)
+      }
+      plan.links = authored
+    }
+    if (removedLinks?.length && sourceIndex !== null) {
+      const removed = new Set(removedLinks)
+      plan.removeLinkOrdinals = source.filter(link => removed.has(link.id) && !replacements.has(link.id)).map(link => link.ordinal)
+    }
+    return plan
+  })
 }
 
 function cancelPdfTask(): DOMException { return new DOMException('PDF unit or revision changed.', 'AbortError') }
 
+function pdfPassword(password: string): Uint8Array<ArrayBuffer> {
+  if (typeof password !== 'string' || password.length > 127 || /[\u0000\ud800-\udfff]/u.test(password)) {
+    throw new TypeError('Invalid PDF password.')
+  }
+  const bytes = new TextEncoder().encode(password)
+  if (bytes.length > 127) {
+    bytes.fill(0)
+    throw new RangeError('PDF password exceeds 127 UTF-8 bytes.')
+  }
+  return bytes
+}
+
 export class FPdf {
-  constructor(private readonly owner: PdfUnits, private readonly unit: PdfUnit) {}
+  private readonly owner: PdfUnits
+  private readonly unit: PdfUnit
+
+  constructor(owner: PdfUnits, unit: PdfUnit) {
+    this.owner = owner
+    this.unit = unit
+  }
 
   getId(): string { return this.unit.id }
   getName(): string { this.owner.assert(this.unit, 'view'); return this.unit.name }
   getPages(): readonly PdfPage[] { this.owner.assert(this.unit, 'view'); return this.unit.pages }
+  getPageCount(): number { return this.getPages().length }
+  getPageByIndex(index: number): FPdfPage | null {
+    const page = this.getPages()[index]
+    return Number.isSafeInteger(index) && page ? new FPdfPage(this, page.id) : null
+  }
+  getPageById(pageId: string): FPdfPage | null {
+    return this.getPages().some(page => page.id === pageId) ? new FPdfPage(this, pageId) : null
+  }
+  insertPage(index = this.getPageCount(), size?: Readonly<Pick<PdfPage, 'width' | 'height'>>): FPdfPage | null {
+    const ids = new Set(this.getPages().map(page => page.id))
+    let id: string
+    do { id = `pdf-page-${++nextPdfPage}` } while (ids.has(id))
+    return this.changePages({ type: 'insert', index, id, width: size?.width, height: size?.height }) ? new FPdfPage(this, id) : null
+  }
   getRevision(): number { this.owner.assert(this.unit, 'view'); return this.unit.revision }
+  getInformation(): Readonly<{ source: PdfDocumentInformation | null; pageCount: number; width: number; height: number }> {
+    this.owner.assert(this.unit, 'view')
+    const { width, height, rotation } = this.unit.pages[0]!
+    return { source: this.unit.information, pageCount: this.unit.pages.length,
+      width: rotation % 180 === 0 ? width : height, height: rotation % 180 === 0 ? height : width }
+  }
+  getOutline(): readonly PdfOutlineEntry[] {
+    this.owner.assert(this.unit, 'view')
+    const pages = new Map(this.unit.pages.map(({ sourceIndex, id }) => [sourceIndex, id]))
+    return this.unit.outline.map(({ id, parentId, title, sourceIndex, expanded }) => ({
+      id, parentId, title, pageId: sourceIndex === null ? null : pages.get(sourceIndex) ?? null, expanded,
+    }))
+  }
+  editOutline(changes: readonly PdfOutlineChange[], options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return this.owner.editOutlineThroughCommand(this.unit, changes, options)
+  }
+  applyRedactions(selections: readonly PdfRedactionSelection[], options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return this.owner.applyRedactionsThroughCommand(this.unit, selections, options)
+  }
+  canRecognizeText(): boolean {
+    return !!this.owner.commands.pdfOcrFactory && this.can('copy') && this.can('edit')
+  }
+  /** Add a searchable layer from a host-supplied recognition result. */
+  applyOcr(selections: readonly PdfOcrSelection[], options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return this.owner.ocrThroughCommand(this.unit, options, selections)
+  }
+  /** Recognize document pages using the configured host service. */
+  recognizeText(options: PdfOcrOptions = {}): Promise<boolean> {
+    return this.owner.ocrThroughCommand(this.unit, options)
+  }
+  getLinks(pageId: string): readonly PdfPageLink[] { return this.owner.links(this.unit, pageId) }
+  followLink(pageId: string, linkId: string): PdfLinkTarget | null {
+    this.owner.assert(this.unit, 'view')
+    return this.owner.commands.executeCommandSync<{ unitId: string; pageId: string; linkId: string }, PdfLinkTarget | null | false>(
+      PDF_COMMANDS.followLink, { unitId: this.unit.id, pageId, linkId },
+    ) || null
+  }
+  addLink(pageId: string, rectangle: PdfRectangle, target: PdfLinkTarget): string | null {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync<{ unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkTarget }, string | false>(
+      PDF_COMMANDS.addLink, { unitId: this.unit.id, pageId, rectangle, target },
+    ) || null
+  }
+  removeLink(pageId: string, linkId: string): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.removeLink, { unitId: this.unit.id, pageId, linkId })
+  }
+  updateLink(pageId: string, linkId: string, target: PdfLinkTarget): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateLink, { unitId: this.unit.id, pageId, linkId, target })
+  }
+  getAnnotations(pageId: string): readonly PdfAnnotation[] { return this.owner.annotations(this.unit, pageId) }
+  addAnnotation(pageId: string, input: PdfAnnotationInput): string | null {
+    this.owner.assert(this.unit, 'annotate')
+    return this.owner.commands.executeCommandSync<{ unitId: string; pageId: string; input: PdfAnnotationInput }, string | false>(
+      PDF_COMMANDS.addAnnotation, { unitId: this.unit.id, pageId, input },
+    ) || null
+  }
+  updateAnnotation(pageId: string, id: string, patch: Partial<PdfAnnotationInput>): boolean {
+    this.owner.assert(this.unit, 'annotate')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateAnnotation, { unitId: this.unit.id, pageId, id, patch })
+  }
+  removeAnnotation(pageId: string, id: string): boolean {
+    this.owner.assert(this.unit, 'annotate')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.removeAnnotation, { unitId: this.unit.id, pageId, id })
+  }
+  getFormFields(pageId?: string): readonly PdfFormField[] { return this.owner.formFields(this.unit, pageId) }
+  setFormFieldValue(fieldId: string, value: PdfFormValue): boolean {
+    this.owner.assert(this.unit, 'fill')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.setFormFieldValue, { unitId: this.unit.id, fieldId, value })
+  }
+  resetFormFields(fieldIds?: readonly string[]): boolean {
+    this.owner.assert(this.unit, 'fill')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.resetFormFields, { unitId: this.unit.id, fieldIds })
+  }
+  clearFormFields(fieldIds?: readonly string[]): boolean {
+    this.owner.assert(this.unit, 'fill')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.clearFormFields, { unitId: this.unit.id, fieldIds })
+  }
+  designFormFields(change: PdfFormDesignChange, options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return this.owner.designFormFieldsThroughCommand(this.unit, change, options)
+  }
+  getContentObjects(pageId: string): readonly PdfContentObject[] { return this.owner.contentObjects(this.unit, pageId) }
+  addContentObject(pageId: string, input: PdfContentObjectInput): string | null {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync<{ unitId: string; pageId: string; input: PdfContentObjectInput }, string | false>(
+      PDF_COMMANDS.addContentObject, { unitId: this.unit.id, pageId, input },
+    ) || null
+  }
+  updateContentObject(pageId: string, id: string, patch: Partial<PdfContentObjectInput>): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.updateContentObject, { unitId: this.unit.id, pageId, id, patch })
+  }
+  removeContentObject(pageId: string, id: string): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.removeContentObject, { unitId: this.unit.id, pageId, id })
+  }
+  moveContentObject(pageId: string, id: string, index: number): boolean {
+    this.owner.assert(this.unit, 'edit')
+    return this.owner.commands.executeCommandSync(PDF_COMMANDS.moveContentObject, { unitId: this.unit.id, pageId, id, index })
+  }
+  async addImage(pageId: string, file: Blob, bounds: PdfAnnotationBounds, options: NativePdfTaskOptions = {}): Promise<string | null> {
+    const result = await this.owner.imageThroughCommand(this.unit, { pageId, file, bounds, options })
+    return typeof result === 'string' ? result : null
+  }
+  /** Insert the image of a visible signature onto the page. */
+  async addVisualSignature(pageId: string, file: Blob, bounds: PdfAnnotationBounds, method: PdfVisualSignatureMethod,
+    options: NativePdfTaskOptions = {}): Promise<string | null> {
+    if (!['drawn', 'typed', 'image'].includes(method)) throw new TypeError('Invalid PDF visual signature method.')
+    const result = await this.owner.imageThroughCommand(this.unit, { pageId, file, bounds, visualSignature: method, options })
+    return typeof result === 'string' ? result : null
+  }
+  async replaceImage(pageId: string, id: string, file: Blob, options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return !!await this.owner.imageThroughCommand(this.unit, { pageId, id, file, options })
+  }
+  canUndo(): boolean {
+    const entry = this.unit.before.at(-1)
+    return !!entry && this.can(entry.action)
+  }
+  canRedo(): boolean {
+    const entry = this.unit.after.at(-1)
+    return !!entry && this.can(entry.action)
+  }
+  subscribe(listener: () => void): Disposable { return this.owner.subscribe(this.unit, listener) }
+  renderPage(pageId: string, options: PdfRenderOptions = {}): Promise<PdfRenderedPage> {
+    return this.owner.renderPage(this.unit, pageId, options)
+  }
+  print(options: PdfPrintOptions = {}): Promise<boolean> { return this.owner.printThroughCommand(this.unit, options) }
+  search(query: string, options: PdfSearchOptions = {}): Promise<PdfSearchOutcome> {
+    return this.owner.searchThroughCommand(this.unit, query, options)
+  }
+  replaceText(query: string, replacement: string, options: PdfReplaceOptions = {}): Promise<number> {
+    return this.owner.replaceThroughCommand(this.unit, query, replacement, options)
+  }
+  appendPdf(files: File | readonly File[], options: PdfAppendOptions = {}): Promise<PdfAppendOutcome> {
+    return this.owner.appendThroughCommand(this.unit, files, options)
+  }
+  getPageText(pageId: string, options: NativePdfTaskOptions = {}): Promise<readonly PdfTextSpan[]> {
+    return this.owner.readTextThroughCommand(this.unit, pageId, options)
+  }
 
   can(action: PdfCapability): boolean {
     try { this.owner.assert(this.unit, action); return true }
@@ -81,45 +475,165 @@ export class FPdf {
   }
 
   changePages(change: PdfPageChange): boolean {
-    this.owner.assert(this.unit, 'edit')
+    this.owner.assert(this.unit, 'assemble')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.changePages, { unitId: this.unit.id, change })
+  }
+  changePageFrame(change: PdfPageFrameChange, options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return this.owner.changePageFrameThroughCommand(this.unit, change, options)
+  }
+  updateMetadata(patch: PdfMetadataPatch, options: NativePdfTaskOptions = {}): Promise<boolean> {
+    return this.owner.updateMetadataThroughCommand(this.unit, patch, options)
   }
 
   undo(): boolean {
-    this.owner.assert(this.unit, 'edit')
+    this.owner.assert(this.unit, this.unit.before.at(-1)?.action ?? 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.undo, { unitId: this.unit.id })
   }
 
   redo(): boolean {
-    this.owner.assert(this.unit, 'edit')
+    this.owner.assert(this.unit, this.unit.after.at(-1)?.action ?? 'edit')
     return this.owner.commands.executeCommandSync(PDF_COMMANDS.redo, { unitId: this.unit.id })
   }
 
   save(): PdfSnapshot {
-    this.owner.assert(this.unit, 'export')
-    const { id, name, source, pages, paperSize } = this.unit
-    return { version: 1, id, name, source, pages, paperSize }
+    this.owner.assert(this.unit, 'save')
+    const { id, name, source, pages, paperSize, imageAssets } = this.unit
+    const assets = contentImageAssets(pages, imageAssets)
+    return { version: 1, id, name, source, pages, paperSize, ...(assets.length ? { imageAssets: Object.freeze(assets) } : {}) }
   }
 
   async exportPdf(options: PdfExportOptions = {}): Promise<File> {
     return this.owner.exportThroughCommand(this.unit, options)
+  }
+  downloadAs(format: PdfDownloadFormat, options: PdfDownloadOptions = {}): Promise<File> {
+    return this.owner.downloadAsThroughCommand(this.unit, format, options)
+  }
+  protectPdf(options: PdfProtectionOptions): Promise<File> {
+    const { openingPassword, ownerPassword, ...request } = options
+    return this.owner.protectionThroughCommand(this.unit, request, { openingPassword, ownerPassword })
+  }
+  removePdfProtection(options: PdfProtectionOutputOptions = {}): Promise<File> {
+    return this.owner.protectionThroughCommand(this.unit, options)
+  }
+
+  sanitizePdf(options: PdfSanitizeOptions): Promise<File> {
+    return this.owner.sanitizeThroughCommand(this.unit, options)
   }
 }
 
 export class PdfUnits {
   private readonly units = new Map<string, PdfUnit>()
   private readonly opening = new Map<string, AbortController>()
-  private readonly exportTargets = new WeakMap<object, { unit: PdfUnit; revision: number; userId: string }>()
+  private readonly asyncTargets = new WeakMap<object, { unit: PdfUnit; revision: number; userId: string }>()
+  private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
+  private readonly newCredentials = new WeakMap<object, { opening: Uint8Array<ArrayBuffer>; owner: Uint8Array<ArrayBuffer> }>()
   private readonly subscriptions: Disposable[]
   private active?: string
 
-  constructor(readonly commands: OfficeStudio) {
+  readonly commands: OfficeStudio
+
+  constructor(commands: OfficeStudio) {
+    this.commands = commands
     this.subscriptions = [
       commands.registerCommand(PDF_COMMANDS.changePages, ({ unitId, change }: { unitId: string; change: PdfPageChange }) => this.change(unitId, change)),
+      commands.registerCommand(PDF_COMMANDS.changePageFrame, ({ unitId, change, options }:
+        { unitId: string; change: PdfPageFrameChange; options?: NativePdfTaskOptions }) =>
+        this.changePageFrame(this.requireUnit(unitId), change, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.updateMetadata, ({ unitId, patch, options }:
+        { unitId: string; patch: PdfMetadataPatch; options?: NativePdfTaskOptions }) =>
+        this.updateMetadata(this.requireUnit(unitId), patch, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.editOutline, ({ unitId, changes, options }:
+        { unitId: string; changes: readonly PdfOutlineChange[]; options?: NativePdfTaskOptions }) =>
+        this.editOutline(this.requireUnit(unitId), changes, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.applyRedactions, ({ unitId, selections, options }:
+        { unitId: string; selections: readonly PdfRedactionSelection[]; options?: NativePdfTaskOptions }) =>
+        this.applyRedactions(this.requireUnit(unitId), selections, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.applyOcr, ({ unitId, selections, options }:
+        { unitId: string; selections: readonly PdfOcrSelection[]; options?: NativePdfTaskOptions }) =>
+        this.applyOcr(this.requireUnit(unitId), selections, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.recognizeText, ({ unitId, options }:
+        { unitId: string; options?: PdfOcrOptions }) =>
+        this.recognizeText(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.undo, ({ unitId }: { unitId: string }) => this.travel(unitId, 'undo')),
       commands.registerCommand(PDF_COMMANDS.redo, ({ unitId }: { unitId: string }) => this.travel(unitId, 'redo')),
       commands.registerCommand(PDF_COMMANDS.export, ({ unitId, options }: { unitId: string; options?: PdfExportOptions }) =>
         this.exportUnit(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.downloadAs, ({ unitId, format, options }:
+        { unitId: string; format: PdfDownloadFormat; options?: PdfDownloadOptions }) =>
+        this.downloadAs(this.requireUnit(unitId), format, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.sanitize, ({ unitId, options }: { unitId: string; options?: PdfSanitizeOptions }) =>
+        this.sanitizeUnit(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.protect, (params: { unitId: string; options: PdfProtectionOutputOptions & PdfFilePermissionSettings }) => {
+        const secrets = this.newCredentials.get(params)
+        if (!secrets) throw new TypeError('PDF protection requires credentials.')
+        return this.protectionOutput(this.requireUnit(params.unitId), params.options ?? {}, secrets)
+      }, { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.removeProtection, ({ unitId, options }: { unitId: string; options?: PdfProtectionOutputOptions }) =>
+        this.protectionOutput(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.print, ({ unitId, options }: { unitId: string; options?: PdfPrintOptions }) =>
+        this.printUnit(this.requireUnit(unitId), options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.search, ({ unitId, query, options }: { unitId: string; query: string; options?: PdfSearchOptions }) =>
+        this.searchUnit(this.requireUnit(unitId), query, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.replaceText, ({ unitId, query, replacement, options }:
+        { unitId: string; query: string; replacement: string; options?: PdfReplaceOptions }) =>
+        this.replaceUnit(this.requireUnit(unitId), query, replacement, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.appendPages, ({ unitId, files, options }:
+        { unitId: string; files: File | readonly File[]; options?: PdfAppendOptions }) =>
+        this.appendUnit(this.requireUnit(unitId), files, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.readText, ({ unitId, pageId, options }: { unitId: string; pageId: string; options?: NativePdfTaskOptions }) =>
+        this.readText(this.requireUnit(unitId), pageId, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.followLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
+        this.links(this.requireUnit(unitId), pageId).find(link => link.id === linkId)?.target ?? null),
+      commands.registerCommand(PDF_COMMANDS.addLink, ({ unitId, pageId, rectangle, target }:
+        { unitId: string; pageId: string; rectangle: PdfRectangle; target: PdfLinkTarget }) =>
+        this.addLink(this.requireUnit(unitId), pageId, rectangle, target)),
+      commands.registerCommand(PDF_COMMANDS.removeLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
+        this.removeLink(this.requireUnit(unitId), pageId, linkId)),
+      commands.registerCommand(PDF_COMMANDS.updateLink, ({ unitId, pageId, linkId, target }:
+        { unitId: string; pageId: string; linkId: string; target: PdfLinkTarget }) =>
+        this.updateLink(this.requireUnit(unitId), pageId, linkId, target)),
+      commands.registerCommand(PDF_COMMANDS.addAnnotation, ({ unitId, pageId, input }:
+        { unitId: string; pageId: string; input: PdfAnnotationInput }) =>
+        this.addAnnotation(this.requireUnit(unitId), pageId, input)),
+      commands.registerCommand(PDF_COMMANDS.updateAnnotation, ({ unitId, pageId, id, patch }:
+        { unitId: string; pageId: string; id: string; patch: Partial<PdfAnnotationInput> }) =>
+        this.updateAnnotation(this.requireUnit(unitId), pageId, id, patch)),
+      commands.registerCommand(PDF_COMMANDS.removeAnnotation, ({ unitId, pageId, id }:
+        { unitId: string; pageId: string; id: string }) =>
+        this.removeAnnotation(this.requireUnit(unitId), pageId, id)),
+      commands.registerCommand(PDF_COMMANDS.setFormFieldValue, ({ unitId, fieldId, value }:
+        { unitId: string; fieldId: string; value: PdfFormValue }) =>
+        this.changeFormValues(this.requireUnit(unitId), new Map([[fieldId, { fieldId, value }]]))),
+      commands.registerCommand(PDF_COMMANDS.resetFormFields, ({ unitId, fieldIds }:
+        { unitId: string; fieldIds?: readonly string[] }) => this.resetFormValues(this.requireUnit(unitId), fieldIds, 'default')),
+      commands.registerCommand(PDF_COMMANDS.clearFormFields, ({ unitId, fieldIds }:
+        { unitId: string; fieldIds?: readonly string[] }) => this.resetFormValues(this.requireUnit(unitId), fieldIds, 'empty')),
+      commands.registerCommand(PDF_COMMANDS.designFormFields, ({ unitId, change, options }:
+        { unitId: string; change: PdfFormDesignChange; options?: NativePdfTaskOptions }) =>
+        this.designFormFields(this.requireUnit(unitId), change, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.addContentObject, ({ unitId, pageId, input }:
+        { unitId: string; pageId: string; input: PdfContentObjectInput }) => this.addContentObject(this.requireUnit(unitId), pageId, input)),
+      commands.registerCommand(PDF_COMMANDS.updateContentObject, ({ unitId, pageId, id, patch }:
+        { unitId: string; pageId: string; id: string; patch: Partial<PdfContentObjectInput> }) =>
+        this.updateContentObject(this.requireUnit(unitId), pageId, id, patch)),
+      commands.registerCommand(PDF_COMMANDS.removeContentObject, ({ unitId, pageId, id }:
+        { unitId: string; pageId: string; id: string }) => this.removeContentObject(this.requireUnit(unitId), pageId, id)),
+      commands.registerCommand(PDF_COMMANDS.moveContentObject, ({ unitId, pageId, id, index }:
+        { unitId: string; pageId: string; id: string; index: number }) => this.moveContentObject(this.requireUnit(unitId), pageId, id, index)),
+      commands.registerCommand(PDF_COMMANDS.addImage, ({ unitId, pageId, file, bounds, options }:
+        { unitId: string; pageId: string; file: Blob; bounds: PdfAnnotationBounds; options?: NativePdfTaskOptions }) =>
+        this.changeImage(this.requireUnit(unitId), { pageId, file, bounds, options }), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.addVisualSignature, ({ unitId, pageId, file, bounds, visualSignature, options }:
+        { unitId: string; pageId: string; file: Blob; bounds: PdfAnnotationBounds; visualSignature: PdfVisualSignatureMethod; options?: NativePdfTaskOptions }) => {
+        if (!['drawn', 'typed', 'image'].includes(visualSignature)) throw new TypeError('Invalid PDF visual signature method.')
+        return this.changeImage(this.requireUnit(unitId), { pageId, file, bounds, visualSignature, options })
+      }, { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.replaceImage, ({ unitId, ...request }: { unitId: string } & PdfImageCommand & { id: string }) =>
+        this.changeImage(this.requireUnit(unitId), request), { asynchronous: true }),
+      commands.events.addEvent('ContentReadPermissionChanged', ({ unitId }) => {
+        const unit = this.units.get(unitId)
+        if (unit) this.permissionChanged(unit)
+      }),
     ]
   }
 
@@ -141,24 +655,219 @@ export class PdfUnits {
     if (!(file instanceof Blob) || typeof file.name !== 'string') throw new TypeError('Expected a PDF file.')
     const id = this.availableId(options.id)
     const name = nameValue(options.name ?? file.name)
-    const pages = await this.inspect(id, file, options)
-    return this.adopt(id, name, file, pages, options.makeCurrent)
+    const inspection = await this.inspect(id, file, options)
+    return this.adopt(id, name, file, inspection.pages, options.makeCurrent, undefined, inspection, undefined, options.password)
+  }
+
+  async importSnapshot(source: File | string, options: PdfOpenOptions = {}): Promise<PdfSnapshot> {
+    const id = this.availableId(options.id)
+    const userId = this.commands.currentUserId
+    const controller = new AbortController()
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const check = () => {
+      signal.throwIfAborted()
+      this.commands.assertContentReadAllowed(id)
+      if (this.commands.currentUserId !== userId) throw cancelPdfTask()
+    }
+    this.opening.set(id, controller)
+    const timeout = setTimeout(() => controller.abort(new DOMException('PDF import timed out.', 'TimeoutError')), 60_000)
+    try {
+      check()
+      let file: File
+      if (typeof source === 'string') {
+        const target = new URL(source, globalThis.location?.href)
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new TypeError('Invalid PDF input URL.')
+        const { budget } = createWasmTaskControl('parse', 'pdf-url-import', id, 0, options.budget)
+        const limit = Math.min(budget.maxInputBytes, Math.floor(budget.maxWorkingBytes / 6))
+        const { readRemoteSource } = await import('./office-conversion.ts')
+        const { bytes } = await readRemoteSource(target.href, { signal, current: check }, limit)
+        const part = target.pathname.split('/').at(-1) || 'import.pdf'
+        let fileName = part
+        try { fileName = decodeURIComponent(part) } catch { /* Retain literal filename. */ }
+        file = new File([bytes], fileName.replace(/[\\/\x00-\x1f]/g, '_'), { type: 'application/pdf' })
+      } else {
+        if (!(source instanceof File)) throw new TypeError('Expected a PDF file or URL.')
+        file = source
+      }
+      check()
+      const { pages } = await this.inspect(id, file, { ...options, signal }, controller)
+      check()
+      return { version: 1, id, name: nameValue(options.name ?? file.name), source: file, pages: adoptPages(pages) }
+    } finally {
+      clearTimeout(timeout)
+      if (this.opening.get(id) === controller) this.opening.delete(id)
+    }
+  }
+
+  async exportSnapshot(snapshot: PdfSnapshot, options: PdfExportOptions = {}): Promise<File> {
+    if (!snapshot || typeof snapshot !== 'object') throw new TypeError('Invalid PDF snapshot.')
+    const sourceId = idValue(snapshot.id)
+    const live = this.units.get(sourceId)
+    const revision = live?.revision, userId = this.commands.currentUserId
+    const check = () => {
+      options.signal?.throwIfAborted()
+      if (live) this.assert(live, options.pageIds === undefined ? 'save' : 'export')
+      else {
+        this.commands.assertContentReadAllowed(sourceId)
+        this.commands.assertRegisteredOutputPermission(sourceId, 'export')
+      }
+      if (userId !== this.commands.currentUserId || live?.revision !== revision
+        || this.units.get(sourceId) !== live) throw cancelPdfTask()
+    }
+    check()
+    const transient = await this.restore(snapshot, { ...options, id: this.availableId(), makeCurrent: false })
+    try {
+      check()
+      const result = await transient.exportPdf(options)
+      check()
+      return result
+    } finally { this.close(transient.getId()) }
   }
 
   async restore(snapshot: PdfSnapshot, options: PdfOpenOptions = {}): Promise<FPdf> {
+    options.signal?.throwIfAborted()
     if (snapshot.version !== 1 || !Array.isArray(snapshot.pages) || snapshot.pages.length < 1 || snapshot.pages.length > 4000
       || (snapshot.source !== null && !(snapshot.source instanceof Blob))) throw new TypeError('Invalid PDF snapshot.')
     const id = this.availableId(options.id ?? snapshot.id)
     const name = nameValue(options.name ?? snapshot.name)
-    const pages: PdfPage[] = snapshot.pages.map(({ id, sourceIndex, width, height, rotation }) => ({
-      id: idValue(id), sourceIndex, width, height, rotation,
-    }))
+    let linksCount = 0
+    const sourcePages: readonly PdfPage[] = snapshot.pages
+    let pages: PdfPage[] = sourcePages.map(({ id, sourceIndex, width, height, rotation, links, removedLinks, annotations, removedAnnotations, textEdits, formValues, contentObjects }) => {
+      if ((links !== undefined && (!Array.isArray(links) || links.length > MAX_AUTHORED_LINKS))
+        || (removedLinks !== undefined && (!Array.isArray(removedLinks) || removedLinks.length > MAX_AUTHORED_LINKS))) {
+        throw new TypeError('Invalid PDF snapshot link list.')
+      }
+      linksCount += (links?.length ?? 0) + (removedLinks?.length ?? 0)
+      if (linksCount > MAX_AUTHORED_LINKS) throw new RangeError('PDF snapshot link limit exceeded.')
+      const authored = links?.map((link: PdfAuthoredLink) => {
+        if (!link || typeof link.id !== 'string'
+          || !/^(?:office-link-\d+|link-\d+-\d+|native-link-\d+-\d+(?:-\d+)?)$/.test(link.id) || link.id.length > 256
+          || !isPdfLinkBounds(link.bounds)) throw new TypeError('Invalid PDF snapshot link.')
+        return Object.freeze({ id: link.id, bounds: Object.freeze([...link.bounds]) as PdfAuthoredLink['bounds'],
+          target: normalizePdfLinkTarget(link.target) })
+      })
+      if (authored && new Set(authored.map(link => link.id)).size !== authored.length) throw new TypeError('Duplicate PDF snapshot link.')
+      if (removedLinks?.some(link => typeof link !== 'string' || !link || link.length > 256)
+        || removedLinks && new Set(removedLinks).size !== removedLinks.length) throw new TypeError('Invalid removed PDF link.')
+      if (annotations !== undefined && (!Array.isArray(annotations) || annotations.length > MAX_PAGE_ANNOTATION_EDITS)
+        || removedAnnotations !== undefined && (!Array.isArray(removedAnnotations) || removedAnnotations.length > MAX_PAGE_ANNOTATION_EDITS
+          || removedAnnotations.some(id => !validAnnotationId(id)) || new Set(removedAnnotations).size !== removedAnnotations.length)) {
+        throw new TypeError('Invalid PDF snapshot annotation list.')
+      }
+      const authoredAnnotations = annotations?.map((annotation: PdfAuthoredAnnotation) => {
+        if (!annotation || !validAnnotationId(annotation.id) || ![0, 90, 180, 270].includes(annotation.rotation)) {
+          throw new TypeError('Invalid PDF snapshot annotation.')
+        }
+        return Object.freeze({ ...normalizeAnnotation(annotation), id: annotation.id, rotation: annotation.rotation })
+      })
+      if (authoredAnnotations && new Set(authoredAnnotations.map(annotation => annotation.id)).size !== authoredAnnotations.length) {
+        throw new TypeError('Duplicate PDF snapshot annotation.')
+      }
+      if (textEdits !== undefined && (!Array.isArray(textEdits) || textEdits.length > 128
+        || textEdits.some(edit => edit?.expectedCount === undefined))) throw new TypeError('Invalid PDF snapshot replacements.')
+      const replacements = textEdits?.map(normalizePdfTextEdit)
+      if (formValues !== undefined && (!Array.isArray(formValues) || formValues.length > 1024 || sourceIndex === null && formValues.length > 0)) {
+        throw new TypeError('Invalid PDF snapshot form values.')
+      }
+      const fields = formValues?.map((field: PdfFormValueSpec) => {
+        if (!field || !validPdfFieldId(field.fieldId) || field.reset !== undefined && typeof field.reset !== 'boolean') {
+          throw new TypeError('Invalid PDF snapshot field identifier.')
+        }
+        return Object.freeze({ fieldId: field.fieldId, value: normalizePdfFormValue(field.value), ...(field.reset ? { reset: true } : {}) })
+      })
+      if (fields && new Set(fields.map(field => field.fieldId)).size !== fields.length) throw new TypeError('Duplicate PDF snapshot field.')
+      if (contentObjects !== undefined && (!Array.isArray(contentObjects) || contentObjects.length > MAX_PAGE_CONTENT_OBJECTS)) {
+        throw new TypeError('Invalid PDF snapshot content objects.')
+      }
+      const authoredObjects = contentObjects?.map((object: PdfContentObject) => {
+        if (!object || !contentObjectId(object.id) || ![0, 90, 180, 270].includes(object.basisRotation)) {
+          throw new TypeError('Invalid PDF snapshot content object.')
+        }
+        return Object.freeze({ ...normalizeContentObject(object), id: object.id, basisRotation: object.basisRotation })
+      })
+      if (authoredObjects && new Set(authoredObjects.map(object => object.id)).size !== authoredObjects.length) {
+        throw new TypeError('Duplicate PDF snapshot content object.')
+      }
+      return { id: idValue(id), sourceIndex, width, height, rotation,
+        ...(authored?.length ? { links: Object.freeze(authored) } : {}),
+        ...(removedLinks?.length ? { removedLinks: Object.freeze([...removedLinks]) } : {}),
+        ...(authoredAnnotations?.length ? { annotations: Object.freeze(authoredAnnotations) } : {}),
+        ...(removedAnnotations?.length ? { removedAnnotations: Object.freeze([...removedAnnotations]) } : {}),
+        ...(replacements?.length ? { textEdits: Object.freeze(replacements) } : {}),
+        ...(fields?.length ? { formValues: Object.freeze(fields) } : {}),
+        ...(authoredObjects ? { contentObjects: Object.freeze(authoredObjects) } : {}) }
+    })
+    validateAnnotationEdits(pages)
+    validatePdfTextEdits(pages)
+    validateContentObjectEdits(pages)
+    const overrides = pdfFormOverrides(pages)
     // The no-op move checks the durable page-plan schema before any source I/O.
     changePdfPages(pages, { type: 'move', pageId: pages[0]!.id, index: 0 })
     const source = snapshot.source
-    const original = source ? await this.inspect(id, source, options) : []
+    const assets = new Map<string, PdfContentImageAsset>()
+    if (snapshot.imageAssets !== undefined) {
+      if (!Array.isArray(snapshot.imageAssets) || snapshot.imageAssets.length > MAX_PAGE_CONTENT_OBJECTS) throw new TypeError('Invalid PDF image resource list.')
+      let bytes = 0
+      for (const asset of snapshot.imageAssets) {
+        if (!asset || !contentObjectId(asset.id) || assets.has(asset.id) || !['jpeg', 'png'].includes(asset.format)
+          || !(asset.blob instanceof Blob) || !asset.blob.size) throw new TypeError('Invalid PDF image resource.')
+        bytes += asset.blob.size
+        if (bytes > MAX_PDF_IMAGE_BYTES) throw new RangeError('PDF image source budget exceeded.')
+        assets.set(asset.id, Object.freeze({ id: asset.id, format: asset.format, blob: asset.blob }))
+      }
+    }
+    const inspected = source ? await this.inspect(id, source, options) : null
+    const original = inspected?.pages ?? []
+    const permissions = inspected?.information.permissions
+    if (permissions && (!permissions.assemble && (
+      pages.length !== original.length || pages.some((page, index) => page.sourceIndex !== index || page.rotation !== original[index]?.rotation)
+    ) || pages.some(page =>
+      !permissions.modify && (page.links?.length || page.removedLinks?.length || page.textEdits?.length || page.contentObjects !== undefined)
+      || !permissions.annotate && (page.annotations?.length || page.removedAnnotations?.length)
+      || !permissions.fill && page.formValues?.length
+    ))) throw new Error('PDF file permissions deny changes in this snapshot.')
     const retained = new Set<number>()
+    const nativeOwners = new Map(inspected?.links.map(({ id, sourceIndex }) => [id, sourceIndex]))
+    const sourceAnnotations = new Map<number, NativePdfAnnotation[]>()
+    for (const annotation of inspected?.annotations ?? []) {
+      const list = sourceAnnotations.get(annotation.sourceIndex) ?? []
+      list.push(annotation)
+      sourceAnnotations.set(annotation.sourceIndex, list)
+    }
+    const nativeFields = inspected?.fields ?? []
+    const fieldsById = nativeFormFieldsById(nativeFields)
+    const nativeObjects = indexSourcePages(inspected?.contentObjects)
     for (const page of pages) {
+      if (page.removedLinks?.some(id => nativeOwners.get(id) !== page.sourceIndex)) throw new TypeError('Removed link does not belong to its PDF source page.')
+      if (page.links?.some(link => nativeOwners.has(link.id)
+        && (nativeOwners.get(link.id) !== page.sourceIndex || !page.removedLinks?.includes(link.id)))) {
+        throw new TypeError('Replaced link does not belong to its PDF source page.')
+      }
+      const native = page.sourceIndex === null ? [] : sourceAnnotations.get(page.sourceIndex) ?? []
+      for (const edit of page.formValues ?? []) {
+        const widgets = fieldsById.get(edit.fieldId)
+        if (!widgets?.some(widget => widget.sourceIndex === page.sourceIndex)) throw new TypeError('PDF form field does not belong to the page.')
+        validatePdfFieldValue(widgets, edit.value, edit.reset)
+      }
+      for (const object of page.contentObjects ?? []) {
+        if (!object.image || assets.has(object.image.assetId)) continue
+        const sourceImages = page.sourceIndex === null ? [] : nativeObjects.get(page.sourceIndex) ?? []
+        if (!sourceImages.some(candidate => candidate.image?.assetId === object.image?.assetId)) {
+          throw new TypeError('PDF snapshot image source is missing.')
+        }
+      }
+      const byId = new Map(native.map(annotation => [annotation.id, annotation]))
+      if (page.removedAnnotations?.some(id => !byId.has(id))) throw new TypeError('Removed annotation does not belong to its PDF source page.')
+      if (page.annotations?.some(annotation => {
+        const original = byId.get(annotation.id)
+        return original && (original.kind !== annotation.kind || !page.removedAnnotations?.includes(annotation.id))
+      })) throw new TypeError('Invalid replaced PDF annotation.')
+      const visible = visibleAnnotations(page, native)
+      const visibleIds = new Set(visible.map(annotation => annotation.id))
+      for (const annotation of page.annotations ?? []) {
+        if (annotation.parentId && (!visibleIds.has(annotation.parentId)
+          || annotationThread(visible, annotation.id).has(annotation.parentId))) throw new TypeError('Invalid PDF annotation parent.')
+      }
       if (page.sourceIndex === null) { this.validateBlank(page); continue }
       const match = original[page.sourceIndex]
       if (!match || match.width !== page.width || match.height !== page.height || retained.has(page.sourceIndex)) {
@@ -166,7 +875,29 @@ export class PdfUnits {
       }
       retained.add(page.sourceIndex)
     }
-    return this.adopt(id, name, source, pages, options.makeCurrent, original[0] ?? snapshot.paperSize)
+    const edits = pages.flatMap(page => page.sourceIndex !== null && page.textEdits?.length
+      ? [{ sourceIndex: page.sourceIndex, edits: page.textEdits }] : [])
+    if (source && edits.length) {
+      const userId = this.commands.currentUserId
+      const controller = new AbortController()
+      const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+      this.availableId(id)
+      this.opening.set(id, controller)
+      try {
+        const password = inspected?.information.permissions ? pdfPassword(options.password ?? '') : undefined
+        try {
+          await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', id), id, 0,
+            { type: 'replace', source, pages: edits, sourcePassword: password }, { ...options, signal })
+        } finally { password?.fill(0) }
+        signal.throwIfAborted()
+        this.commands.assertContentReadAllowed(id)
+        if (userId !== this.commands.currentUserId || this.opening.get(id) !== controller) throw cancelPdfTask()
+      } finally {
+        if (this.opening.get(id) === controller) this.opening.delete(id)
+      }
+    }
+    if (overrides.size) pages = [...applyPdfFormOverrides(pages, nativeFields, overrides)]
+    return this.adopt(id, name, source, pages, options.makeCurrent, original[0] ?? snapshot.paperSize, inspected ?? undefined, assets, options.password)
   }
 
   setActive(id: string): void {
@@ -175,19 +906,223 @@ export class PdfUnits {
   }
 
   hasId(id: string): boolean { return this.units.has(id) || this.opening.has(id) }
+  getActiveId(): string | undefined { return this.active }
+  deactivate(): void { this.active = undefined }
 
   async exportThroughCommand(unit: PdfUnit, options: PdfExportOptions): Promise<File> {
-    this.assert(unit, 'export')
-    const params = { unitId: unit.id, options }
+    const action = options.pageIds === undefined ? 'save' : 'export'
+    this.assert(unit, action)
+    const { password: _password, ...output } = options
+    const params = { unitId: unit.id, options: output }
     const revision = unit.revision, userId = this.commands.currentUserId
-    this.exportTargets.set(params, { unit, revision, userId })
+    this.asyncTargets.set(params, { unit, revision, userId })
     try {
       const result = await this.commands.executeCommand<typeof params, File | false>(PDF_COMMANDS.export, params)
       if (result === false) throw new DOMException('PDF export cancelled.', 'AbortError')
-      this.assert(unit, 'export')
+      this.assert(unit, action)
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return result
-    } finally { this.exportTargets.delete(params) }
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async sanitizeThroughCommand(unit: PdfUnit, options: PdfSanitizeOptions): Promise<File> {
+    this.assert(unit, 'export')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const params = { unitId: unit.id, options }
+    this.asyncTargets.set(params, { unit, revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, File | false>(PDF_COMMANDS.sanitize, params)
+      this.assert(unit, 'export')
+      if (result === false || unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async protectionThroughCommand(unit: PdfUnit, options: PdfProtectionOutputOptions & PdfFilePermissionSettings,
+    input?: { openingPassword: string; ownerPassword: string }): Promise<File> {
+    this.assert(unit, 'export')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const params = { unitId: unit.id, options }
+    this.asyncTargets.set(params, { unit, revision, userId })
+    let opening: Uint8Array<ArrayBuffer> | undefined, owner: Uint8Array<ArrayBuffer> | undefined
+    try {
+      if (input) {
+        opening = pdfPassword(input.openingPassword)
+        owner = pdfPassword(input.ownerPassword)
+        if (!owner.length) throw new TypeError('A PDF owner password is required.')
+        this.newCredentials.set(params, { opening, owner })
+      }
+      const result = await this.commands.executeCommand<typeof params, File | false>(input ? PDF_COMMANDS.protect : PDF_COMMANDS.removeProtection, params)
+      this.assert(unit, 'export')
+      if (result === false || unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return result
+    } finally {
+      this.asyncTargets.delete(params)
+      this.newCredentials.delete(params)
+      opening?.fill(0)
+      owner?.fill(0)
+    }
+  }
+
+  async downloadAsThroughCommand(unit: PdfUnit, format: PdfDownloadFormat, options: PdfDownloadOptions): Promise<File> {
+    this.assert(unit, 'export')
+    if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const params = { unitId: unit.id, format, options }
+    this.asyncTargets.set(params, { unit, revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, File | false>(PDF_COMMANDS.downloadAs, params)
+      this.assert(unit, 'export')
+      if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
+      if (result === false || unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async printThroughCommand(unit: PdfUnit, options: PdfPrintOptions): Promise<boolean> {
+    this.assert(unit, 'print')
+    const params = { unitId: unit.id, options }
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId: this.commands.currentUserId })
+    try { return await this.commands.executeCommand<typeof params, boolean>(PDF_COMMANDS.print, params) }
+    finally { this.asyncTargets.delete(params) }
+  }
+
+  async searchThroughCommand(unit: PdfUnit, query: string, options: PdfSearchOptions): Promise<PdfSearchOutcome> {
+    this.assert(unit, 'view')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const params = { unitId: unit.id, query, options }
+    this.asyncTargets.set(params, { unit, revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, PdfSearchOutcome | false>(PDF_COMMANDS.search, params)
+      if (result === false) throw new DOMException('PDF search cancelled.', 'AbortError')
+      this.assert(unit, 'view')
+      if (unit.revision !== revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async replaceThroughCommand(unit: PdfUnit, query: string, replacement: string, options: PdfReplaceOptions): Promise<number> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, query, replacement, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, number | false>(PDF_COMMANDS.replaceText, params)
+      if (result === false) throw new DOMException('PDF replacement cancelled.', 'AbortError')
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async appendThroughCommand(unit: PdfUnit, files: File | readonly File[], options: PdfAppendOptions): Promise<PdfAppendOutcome> {
+    this.assert(unit, 'assemble')
+    const params = { unitId: unit.id, files, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, PdfAppendOutcome | false>(PDF_COMMANDS.appendPages, params)
+      if (result === false || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async changePageFrameThroughCommand(unit: PdfUnit, change: PdfPageFrameChange, options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, change, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, boolean>(PDF_COMMANDS.changePageFrame, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+  async updateMetadataThroughCommand(unit: PdfUnit, patch: PdfMetadataPatch, options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, patch, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, boolean>(PDF_COMMANDS.updateMetadata, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async editOutlineThroughCommand(unit: PdfUnit, changes: readonly PdfOutlineChange[], options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'assemble')
+    const params = { unitId: unit.id, changes, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, boolean>(PDF_COMMANDS.editOutline, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async applyRedactionsThroughCommand(unit: PdfUnit, selections: readonly PdfRedactionSelection[], options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, selections, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, boolean>(PDF_COMMANDS.applyRedactions, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async ocrThroughCommand(unit: PdfUnit, options: PdfOcrOptions, selections?: readonly PdfOcrSelection[]): Promise<boolean> {
+    this.assert(unit, 'edit')
+    const params = selections === undefined ? { unitId: unit.id, options } : { unitId: unit.id, options, selections }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const id = selections === undefined ? PDF_COMMANDS.recognizeText : PDF_COMMANDS.applyOcr
+      const result = await this.commands.executeCommand<typeof params, boolean>(id, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async designFormFieldsThroughCommand(unit: PdfUnit, change: PdfFormDesignChange, options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, change, options }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, boolean>(PDF_COMMANDS.designFormFields, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async imageThroughCommand(unit: PdfUnit, request: PdfImageCommand): Promise<string | boolean> {
+    this.assert(unit, 'edit')
+    const params = { unitId: unit.id, ...request }
+    const userId = this.commands.currentUserId
+    this.asyncTargets.set(params, { unit, revision: unit.revision, userId })
+    try {
+      const command = 'id' in request ? PDF_COMMANDS.replaceImage : request.visualSignature ? PDF_COMMANDS.addVisualSignature : PDF_COMMANDS.addImage
+      const result = await this.commands.executeCommand<typeof params, string | boolean>(command, params)
+      if (userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
+  async readTextThroughCommand(unit: PdfUnit, pageId: string, options: NativePdfTaskOptions): Promise<readonly PdfTextSpan[]> {
+    this.assert(unit, 'copy')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const params = { unitId: unit.id, pageId, options }
+    this.asyncTargets.set(params, { unit, revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, readonly PdfTextSpan[] | false>(PDF_COMMANDS.readText, params)
+      if (result === false) throw new DOMException('PDF text retrieval cancelled.', 'AbortError')
+      this.assert(unit, 'copy')
+      if (unit.revision !== revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
   }
 
   capture(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } {
@@ -195,18 +1130,46 @@ export class PdfUnits {
       throw new TypeError('Invalid PDF command unit.')
     }
     const unitId = params.unitId
-    const target = this.exportTargets.get(params)
+    const target = this.asyncTargets.get(params)
     const userId = this.commands.currentUserId
     if (target && (this.units.get(unitId) !== target.unit || target.unit.revision !== target.revision || target.userId !== userId)) {
       throw cancelPdfTask()
     }
     const unit = this.requireUnit(unitId), revision = unit.revision
-    const action = commandId === PDF_COMMANDS.export ? 'export' : 'edit'
+    const action = this.commandCapability(unit, commandId, 'options' in params ? params.options : undefined)
     this.assert(unit, action)
     return { unitId, assertCurrent: () => {
       this.assert(unit, action)
       if (params.unitId !== unitId || this.commands.currentUserId !== userId || unit.revision !== revision) throw cancelPdfTask()
     } }
+  }
+
+  private commandCapability(unit: PdfUnit, commandId: string, options: unknown): PdfCapability {
+    switch (commandId) {
+      case PDF_COMMANDS.export:
+        return options && typeof options === 'object' && 'pageIds' in options && options.pageIds !== undefined ? 'export' : 'save'
+      case PDF_COMMANDS.sanitize:
+      case PDF_COMMANDS.downloadAs:
+      case PDF_COMMANDS.protect:
+      case PDF_COMMANDS.removeProtection:
+        return 'export'
+      case PDF_COMMANDS.print: return 'print'
+      case PDF_COMMANDS.readText: return 'copy'
+      case PDF_COMMANDS.search:
+      case PDF_COMMANDS.followLink: return 'view'
+      case PDF_COMMANDS.changePages:
+      case PDF_COMMANDS.appendPages:
+      case PDF_COMMANDS.editOutline: return 'assemble'
+      case PDF_COMMANDS.addAnnotation:
+      case PDF_COMMANDS.updateAnnotation:
+      case PDF_COMMANDS.removeAnnotation: return 'annotate'
+      case PDF_COMMANDS.setFormFieldValue:
+      case PDF_COMMANDS.resetFormFields:
+      case PDF_COMMANDS.clearFormFields: return 'fill'
+      case PDF_COMMANDS.undo: return unit.before.at(-1)?.action ?? 'edit'
+      case PDF_COMMANDS.redo: return unit.after.at(-1)?.action ?? 'edit'
+      default: return 'edit'
+    }
   }
 
   close(id: string): boolean {
@@ -217,7 +1180,14 @@ export class PdfUnits {
     if (!unit) return !!opening
     this.units.delete(id)
     this.cancelTasks(unit)
+    this.credentials.get(unit)?.fill(0)
+    this.credentials.delete(unit)
     if (this.active === id) this.active = Array.from(this.units.keys()).at(-1)
+    this.notify(unit)
+    unit.listeners.clear()
+    Object.assign(unit, inspectedState(null, []))
+    unit.before.length = 0
+    unit.after.length = 0
     return true
   }
 
@@ -226,8 +1196,439 @@ export class PdfUnits {
     if (typeof provider !== 'function') throw new TypeError('Invalid PDF permission provider.')
     const entry: PdfPermissionProvider = context => provider(context)
     unit.permissions.add(entry)
+    this.permissionChanged(unit)
+    return { dispose: () => { if (unit.permissions.delete(entry)) this.permissionChanged(unit) } }
+  }
+
+  private permissionChanged(unit: PdfUnit): void {
     this.cancelTasks(unit)
-    return { dispose: () => { if (unit.permissions.delete(entry)) this.cancelTasks(unit) } }
+    this.notify(unit)
+  }
+
+  subscribe(unit: PdfUnit, listener: () => void): Disposable {
+    this.assert(unit, 'view')
+    if (typeof listener !== 'function') throw new TypeError('Invalid PDF listener.')
+    const entry = () => listener()
+    unit.listeners.add(entry)
+    return { dispose: () => { unit.listeners.delete(entry) } }
+  }
+
+  links(unit: PdfUnit, pageId: string): readonly PdfPageLink[] {
+    this.assert(unit, 'view')
+    const index = unit.pages.findIndex(page => page.id === pageId)
+    const page = unit.pages[index]
+    if (!page) return []
+    const result: PdfPageLink[] = []
+    for (const link of page.sourceIndex === null ? [] : unit.links.get(page.sourceIndex) ?? []) {
+      if (page.removedLinks?.includes(link.id)) continue
+      const target = link.target
+      const rectangle = rotatedLinkRectangle(link.bounds, page.rotation)
+      if (target.kind === 'uri') {
+        const url = normalizedPdfUri(target.url, target.baseUrl)
+        if (url) result.push({ id: link.id, rectangle, target: { kind: 'uri', url } })
+        continue
+      }
+      const pageId = target.kind === 'page'
+        ? unit.pages.find(page => page.sourceIndex === target.sourceIndex)?.id
+        : unit.pages[target.name === 'first' ? 0 : target.name === 'last' ? unit.pages.length - 1
+          : target.name === 'next' ? Math.min(index + 1, unit.pages.length - 1) : Math.max(index - 1, 0)]?.id
+      if (pageId) result.push({ id: link.id, rectangle, target: { kind: 'page', pageId } })
+    }
+    for (const link of page.links ?? []) {
+      const target = link.target
+      if (target.kind === 'page' && !unit.pages.some(page => page.id === target.pageId)) continue
+      result.push({ id: link.id, rectangle: rotatedLinkRectangle(link.bounds, page.rotation), target })
+    }
+    return result
+  }
+
+  private addLink(unit: PdfUnit, pageId: string, rectangle: PdfRectangle, target: PdfLinkTarget): string {
+    this.assert(unit, 'edit')
+    const revision = unit.revision, sourcePages = unit.pages
+    const page = unit.pages.find(page => page.id === pageId)
+    if (!page) throw new RangeError('PDF link page not found.')
+    const normalized = normalizePdfLinkTarget(target)
+    if (normalized.kind === 'page' && !unit.pages.some(page => page.id === normalized.pageId)) throw new RangeError('PDF link target page not found.')
+    const edited = unit.pages.reduce((count, page) => count + (page.links?.length ?? 0) + (page.removedLinks?.length ?? 0), 0)
+    if (edited >= MAX_AUTHORED_LINKS) throw new RangeError('PDF edit link limit exceeded.')
+    const occupied = new Set(unit.pages.flatMap(page => (page.links ?? []).map(link => link.id)))
+    for (const links of unit.links.values()) for (const link of links) occupied.add(link.id)
+    let id: string
+    do { id = `office-link-${++nextPdfLink}` } while (occupied.has(id))
+    const link = Object.freeze({ id, target: normalized, bounds: pdfLinkBounds(rectangle, page.rotation) })
+    this.assert(unit, 'edit')
+    if (revision !== unit.revision) throw cancelPdfTask()
+    this.commitPages(unit, sourcePages.map(candidate => candidate === page
+      ? { ...page, links: Object.freeze([...(page.links ?? []), link]) } : candidate))
+    return id
+  }
+
+  private updateLink(unit: PdfUnit, pageId: string, linkId: string, target: PdfLinkTarget): boolean {
+    this.assert(unit, 'edit')
+    const revision = unit.revision, sourcePages = unit.pages
+    const page = sourcePages.find(candidate => candidate.id === pageId)
+    if (!page) return false
+    const existing = this.links(unit, pageId).find(link => link.id === linkId)
+    if (!existing) return false
+    const normalized = normalizePdfLinkTarget(target)
+    if (normalized.kind === 'page' && !sourcePages.some(page => page.id === normalized.pageId)) throw new RangeError('PDF link target page not found.')
+    if (existing.target.kind === 'page' && normalized.kind === 'page' && existing.target.pageId === normalized.pageId
+      || existing.target.kind === 'uri' && normalized.kind === 'uri' && existing.target.url === normalized.url) return false
+    let links = page.links?.slice() ?? []
+    let removedLinks = page.removedLinks
+    const authored = links.find(link => link.id === linkId)
+    if (authored) {
+      links = links.map(link => link === authored ? Object.freeze({ ...link, target: normalized }) : link)
+    } else {
+      const native = page.sourceIndex === null ? undefined : unit.links.get(page.sourceIndex)?.find(link => link.id === linkId)
+      if (!native) return false
+      const edited = sourcePages.reduce((count, page) => count + (page.links?.length ?? 0) + (page.removedLinks?.length ?? 0), 0)
+      if (edited + 2 > MAX_AUTHORED_LINKS) throw new RangeError('PDF edit link limit exceeded.')
+      const bounds = Object.freeze([...native.bounds]) as PdfAuthoredLink['bounds']
+      links.push(Object.freeze({ id: linkId, bounds, target: normalized }))
+      removedLinks = Object.freeze([...(removedLinks ?? []), linkId])
+    }
+    this.assert(unit, 'edit')
+    if (revision !== unit.revision) throw cancelPdfTask()
+    this.commitPages(unit, sourcePages.map(candidate => candidate === page ? { ...page, links: Object.freeze(links), removedLinks } : candidate))
+    return true
+  }
+
+  private removeLink(unit: PdfUnit, pageId: string, linkId: string): boolean {
+    this.assert(unit, 'edit')
+    const page = unit.pages.find(page => page.id === pageId)
+    if (!page) return false
+    let next: PdfPage
+    if (page.links?.some(link => link.id === linkId)) {
+      next = { ...page, links: Object.freeze(page.links.filter(link => link.id !== linkId)) }
+    } else if (page.sourceIndex !== null && !page.removedLinks?.includes(linkId)
+      && unit.links.get(page.sourceIndex)?.some(link => link.id === linkId)) {
+      const edited = unit.pages.reduce((count, page) => count + (page.links?.length ?? 0) + (page.removedLinks?.length ?? 0), 0)
+      if (edited >= MAX_AUTHORED_LINKS) throw new RangeError('PDF edit link limit exceeded.')
+      next = { ...page, removedLinks: Object.freeze([...(page.removedLinks ?? []), linkId]) }
+    } else return false
+    this.commitPages(unit, unit.pages.map(candidate => candidate === page ? next : candidate))
+    return true
+  }
+
+  annotations(unit: PdfUnit, pageId: string): readonly PdfAnnotation[] {
+    this.assert(unit, 'view')
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) return []
+    return visibleAnnotations(page, this.nativeAnnotations(unit, page))
+  }
+
+  private nativeAnnotations(unit: PdfUnit, page: PdfPage): readonly NativePdfAnnotation[] {
+    return page.sourceIndex === null ? [] : unit.annotations.get(page.sourceIndex) ?? []
+  }
+
+  private addAnnotation(unit: PdfUnit, pageId: string, input: PdfAnnotationInput): string {
+    this.assert(unit, 'annotate')
+    const revision = unit.revision, pages = unit.pages
+    const page = pages.find(candidate => candidate.id === pageId)
+    if (!page) throw new RangeError('PDF annotation page not found.')
+    const native = this.nativeAnnotations(unit, page)
+    const normalized = normalizeAnnotation(input?.kind === 'stamp' && input.stampName === undefined
+      ? { ...input, stampName: 'SB_Draft' } : input)
+    if (normalized.kind === 'stamp' && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
+    if (normalized.parentId && !visibleAnnotations(page, native).some(annotation => annotation.id === normalized.parentId)) {
+      throw new RangeError('PDF annotation parent not found.')
+    }
+    const ids = new Set([...native, ...(page.annotations ?? [])].map(annotation => annotation.id))
+    let id: string
+    do { id = `office-annotation-${++nextPdfAnnotation}` } while (ids.has(id))
+    const annotation = Object.freeze({ ...normalized, id, rotation: page.rotation })
+    const next = pages.map(candidate => candidate === page
+      ? { ...page, annotations: Object.freeze([...(page.annotations ?? []), annotation]) } : candidate)
+    validateAnnotationEdits(next)
+    this.assert(unit, 'annotate')
+    if (revision !== unit.revision || pages !== unit.pages) throw cancelPdfTask()
+    this.commitPages(unit, next, 'annotate')
+    return id
+  }
+
+  private updateAnnotation(unit: PdfUnit, pageId: string, id: string, patch: Partial<PdfAnnotationInput>): boolean {
+    this.assert(unit, 'annotate')
+    const revision = unit.revision, pages = unit.pages
+    const page = pages.find(candidate => candidate.id === pageId)
+    if (!page || !patch || typeof patch !== 'object') return false
+    const native = this.nativeAnnotations(unit, page)
+    const visible = visibleAnnotations(page, native)
+    const previous = visible.find(annotation => annotation.id === id)
+    if (!previous) return false
+    if ((patch.kind !== undefined && patch.kind !== previous.kind)
+      || ('parentId' in patch && patch.parentId !== previous.parentId)) {
+      throw new TypeError('PDF annotation type and reply identity cannot change.')
+    }
+    const normalized = normalizeAnnotation({ ...previous, ...patch })
+    if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
+      throw new TypeError('Unknown PDF stamp preset.')
+    }
+    const updated: PdfAuthoredAnnotation = Object.freeze({ ...normalized, id, rotation: page.rotation })
+    if (JSON.stringify(normalized) === JSON.stringify(normalizeAnnotation(previous))) return false
+    const isNative = native.some(annotation => annotation.id === id)
+    const removed = new Set(page.removedAnnotations)
+    if (isNative) removed.add(id)
+    const annotations = [...(page.annotations ?? []).filter(annotation => annotation.id !== id), updated]
+    const next = pages.map(candidate => candidate === page
+      ? { ...page, annotations: Object.freeze(annotations), removedAnnotations: Object.freeze([...removed]) } : candidate)
+    validateAnnotationEdits(next)
+    this.assert(unit, 'annotate')
+    if (revision !== unit.revision || pages !== unit.pages) throw cancelPdfTask()
+    this.commitPages(unit, next, 'annotate')
+    return true
+  }
+
+  private removeAnnotation(unit: PdfUnit, pageId: string, id: string): boolean {
+    this.assert(unit, 'annotate')
+    const revision = unit.revision, pages = unit.pages
+    const page = pages.find(candidate => candidate.id === pageId)
+    if (!page) return false
+    const native = this.nativeAnnotations(unit, page)
+    const visible = visibleAnnotations(page, native)
+    if (!visible.some(annotation => annotation.id === id)) return false
+    const removedThread = annotationThread(visible, id)
+    const removed = new Set(page.removedAnnotations)
+    for (const annotation of native) if (removedThread.has(annotation.id)) removed.add(annotation.id)
+    const annotations = (page.annotations ?? []).filter(annotation => !removedThread.has(annotation.id))
+    const next = pages.map(candidate => candidate === page
+      ? { ...page, annotations: Object.freeze(annotations), removedAnnotations: Object.freeze([...removed]) } : candidate)
+    validateAnnotationEdits(next)
+    this.assert(unit, 'annotate')
+    if (revision !== unit.revision || pages !== unit.pages) throw cancelPdfTask()
+    this.commitPages(unit, next, 'annotate')
+    return true
+  }
+
+  formFields(unit: PdfUnit, pageId?: string): readonly PdfFormField[] {
+    this.assert(unit, 'view')
+    const pages = new Map<number, PdfPage>()
+    for (const page of unit.pages) if (page.sourceIndex !== null && (!pageId || page.id === pageId)) pages.set(page.sourceIndex, page)
+    const values = pdfFormOverrides(unit.pages)
+    const order = new Map(unit.pages.map((page, index) => [page.id, index]))
+    const fields = unit.fields.flatMap(field => {
+      const page = pages.get(field.sourceIndex)
+      return page ? [displayedPdfFormField(field, page, values.get(field.fieldId)?.value)] : []
+    })
+    return fields.sort((first, second) => order.get(first.pageId)! - order.get(second.pageId)!)
+  }
+
+  private changeFormValues(unit: PdfUnit, changes: ReadonlyMap<string, PdfFormValueSpec>): boolean {
+    this.assert(unit, 'fill')
+    const pages = unit.pages, revision = unit.revision
+    const retained = new Set(pages.map(page => page.sourceIndex))
+    const fields = nativeFormFieldsById(unit.fields)
+    const current = pdfFormOverrides(pages)
+    const accepted = new Map<string, PdfFormValueSpec>()
+    for (const [id, spec] of changes) {
+      if (!validPdfFieldId(id)) throw new TypeError('Invalid PDF form field identifier.')
+      const widgets = fields.get(id)
+      if (!widgets?.some(widget => retained.has(widget.sourceIndex))) throw new RangeError('PDF form field not found.')
+      const value = validatePdfFieldValue(widgets, spec.value, spec.reset)
+      const previous = current.get(id)?.value ?? widgets[0]!.value
+      if (!samePdfFormValue(previous, value)) accepted.set(id, Object.freeze({ fieldId: id, value, ...(spec.reset ? { reset: true } : {}) }))
+    }
+    if (!accepted.size) return false
+    const next = applyPdfFormOverrides(pages, unit.fields, accepted)
+    this.assert(unit, 'fill')
+    if (unit.revision !== revision || unit.pages !== pages) throw cancelPdfTask()
+    this.commitPages(unit, next, 'fill')
+    return true
+  }
+
+  private resetFormValues(unit: PdfUnit, fieldIds: readonly string[] | undefined, mode: 'default' | 'empty'): boolean {
+    this.assert(unit, 'fill')
+    if (fieldIds !== undefined && (!Array.isArray(fieldIds) || fieldIds.length > 1024 || new Set(fieldIds).size !== fieldIds.length
+      || !fieldIds.every(validPdfFieldId))) throw new TypeError('Invalid PDF form field selection.')
+    const fields = this.formFields(unit)
+    const byId = new Map(fields.map(field => [field.fieldId, field]))
+    if (fieldIds?.some(id => !byId.has(id))) throw new RangeError('PDF form field not found.')
+    const requested = new Set(fieldIds ?? byId.keys())
+    const changes = new Map<string, PdfFormValueSpec>()
+    for (const [id, field] of byId) {
+      if (!requested.has(id) || field.readOnly) continue
+      const useDefault = mode === 'default' || field.noToggleToOff && field.defaultValue?.kind === 'button' && field.defaultValue.name !== null
+      const value = useDefault ? field.defaultValue ?? emptyPdfFormValue(field.kind) : emptyPdfFormValue(field.kind)
+      changes.set(id, { fieldId: id, value, reset: true })
+    }
+    return this.changeFormValues(unit, changes)
+  }
+
+  contentObjects(unit: PdfUnit, pageId: string): readonly PdfContentObject[] {
+    this.assert(unit, 'view')
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) return []
+    return visibleContentObjects(page, this.nativeContentObjects(unit, page))
+  }
+
+  private nativeContentObjects(unit: PdfUnit, page: PdfPage): readonly NativePdfContentObject[] {
+    return page.sourceIndex === null ? [] : unit.contentObjects.get(page.sourceIndex) ?? []
+  }
+
+  private commitContentObjects(unit: PdfUnit, page: PdfPage, objects: readonly PdfContentObject[], revision: number,
+    imageAssets = unit.imageAssets): void {
+    const pages = unit.pages.map(candidate => candidate === page
+      ? { ...page, contentObjects: Object.freeze(objects) } : candidate)
+    validateContentObjectEdits(pages)
+    const retained = contentImageAssets(pages, imageAssets)
+    this.assert(unit, 'edit')
+    if (unit.revision !== revision || !unit.pages.includes(page)) throw cancelPdfTask()
+    this.commitContent(unit, { ...capturePdfContent(unit), pages: adoptPages(pages), imageAssets: new Map(retained.map(asset => [asset.id, asset])) })
+  }
+
+  private addContentObject(unit: PdfUnit, pageId: string, input: PdfContentObjectInput): string {
+    this.assert(unit, 'edit')
+    const revision = unit.revision
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) throw new RangeError('PDF object page not found.')
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    if (input.kind === 'image' && (!input.image || !unit.imageAssets.has(input.image.assetId)
+      && !objects.some(object => object.image?.assetId === input.image?.assetId))) {
+      throw new TypeError('Use addImage to import a PDF image.')
+    }
+    const ids = new Set(objects.map(object => object.id))
+    let id: string
+    do { id = `office-object-${++nextPdfObject}` } while (ids.has(id))
+    const object: PdfContentObject = Object.freeze({ ...normalizeContentObject(input), id, basisRotation: page.rotation })
+    this.commitContentObjects(unit, page, [...objects, object], revision)
+    return id
+  }
+
+  private updateContentObject(unit: PdfUnit, pageId: string, id: string, patch: Partial<PdfContentObjectInput>): boolean {
+    this.assert(unit, 'edit')
+    const revision = unit.revision
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page || !patch || typeof patch !== 'object') return false
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    const previous = objects.find(object => object.id === id)
+    if (!previous) return false
+    if (patch.kind !== undefined && patch.kind !== previous.kind) throw new TypeError('PDF content object type cannot change.')
+    if (patch.image !== undefined && (!previous.image || !patch.image || patch.image.assetId !== previous.image.assetId
+      || patch.image.width !== previous.image.width || patch.image.height !== previous.image.height)) {
+      throw new TypeError('Use replaceImage to change the PDF image source.')
+    }
+    const currentBounds = rotateContentBounds(previous.bounds, previous.basisRotation, page.rotation)
+    const normalized = normalizeContentObject({ ...previous, bounds: currentBounds, ...patch })
+    const next: PdfContentObject = Object.freeze({ ...normalized, id, basisRotation: previous.basisRotation,
+      bounds: patch.bounds !== undefined
+        ? Object.freeze(rotateContentBounds(normalized.bounds, page.rotation, previous.basisRotation))
+        : previous.bounds })
+    if (JSON.stringify(next) === JSON.stringify(previous)) return false
+    this.commitContentObjects(unit, page, objects.map(object => object === previous ? next : object), revision)
+    return true
+  }
+
+  private removeContentObject(unit: PdfUnit, pageId: string, id: string): boolean {
+    this.assert(unit, 'edit')
+    const revision = unit.revision
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) return false
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    if (!objects.some(object => object.id === id)) return false
+    this.commitContentObjects(unit, page, objects.filter(object => object.id !== id), revision)
+    return true
+  }
+
+  private moveContentObject(unit: PdfUnit, pageId: string, id: string, index: number): boolean {
+    this.assert(unit, 'edit')
+    const revision = unit.revision
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) return false
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    const from = objects.findIndex(object => object.id === id)
+    if (from < 0 || from === index) return false
+    if (!Number.isSafeInteger(index) || index < 0 || index >= objects.length) throw new RangeError('Invalid PDF object layer position.')
+    const next = [...objects]
+    next.splice(index, 0, next.splice(from, 1)[0]!)
+    this.commitContentObjects(unit, page, next, revision)
+    return true
+  }
+
+  private async changeImage(unit: PdfUnit, request: PdfImageCommand): Promise<string | boolean> {
+    this.assert(unit, 'edit')
+    const options = request.options ?? {}
+    options.signal?.throwIfAborted()
+    const { file, pageId } = request
+    const signatureMethod = 'id' in request ? undefined : request.visualSignature
+    if (!(file instanceof Blob) || !file.size || file.size > MAX_PDF_IMAGE_BYTES) throw new TypeError('Invalid PDF image source.')
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) throw new RangeError('PDF image page not found.')
+    const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+    const previous = 'id' in request ? objects.find(object => object.id === request.id) : undefined
+    if ('id' in request && !previous?.image) return false
+    const revision = unit.revision, user = this.commands.currentUserId
+    const controller = new AbortController()
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    unit.tasks.add(controller)
+    try {
+      const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer())
+      signal.throwIfAborted()
+      const format = signature[0] === 0xff && signature[1] === 0xd8 ? 'jpeg'
+        : signature.length === 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => signature[index] === byte) ? 'png' : null
+      if (!format) throw new TypeError('PDF image must be JPEG or PNG.')
+      const { width, height } = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id),
+        unit.id, revision, { type: 'inspectImage', source: file, format }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'edit')
+      if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
+      let assetId: string
+      const existingIds = new Set([...unit.contentObjects.values()].flatMap(objects =>
+        objects.flatMap(object => object.image ? [object.image.assetId] : [])))
+      do { assetId = `office-image-${++nextPdfImage}` } while (existingIds.has(assetId) || unit.imageAssets.has(assetId))
+      const visualSignature = signatureMethod ?? (previous?.image?.visualSignature ? 'image' : undefined)
+      const image = { assetId, width, height, crop: previous?.image?.crop ?? [0, 0, 1, 1], ...(visualSignature ? { visualSignature } : {}) } as const
+      const assets = new Map(unit.imageAssets)
+      assets.set(assetId, Object.freeze({ id: assetId, format, blob: file }))
+      unit.tasks.delete(controller)
+      if (previous) {
+        const object = Object.freeze({ ...normalizeContentObject({ ...previous, image }), id: previous.id, basisRotation: previous.basisRotation })
+        this.commitContentObjects(unit, page, objects.map(candidate => candidate === previous ? object : candidate), revision, assets)
+        return true
+      }
+      if (!('bounds' in request)) return false
+      const used = new Set(objects.map(object => object.id))
+      let id: string
+      do { id = `office-object-${++nextPdfObject}` } while (used.has(id))
+      const object = Object.freeze({ ...normalizeContentObject({ kind: 'image', bounds: request.bounds, image }), id, basisRotation: page.rotation })
+      this.commitContentObjects(unit, page, [...objects, object], revision, assets)
+      return id
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private notify(unit: PdfUnit): void {
+    for (const listener of [...unit.listeners]) {
+      if (!unit.listeners.has(listener)) continue
+      try { listener() } catch (error) { this.commands.reportObserverError('CommandExecuted', error) }
+    }
+  }
+
+  async renderPage(unit: PdfUnit, pageId: string, options: PdfRenderOptions): Promise<PdfRenderedPage> {
+    this.assert(unit, 'view')
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) throw new RangeError('PDF page not found.')
+    const dpi = options.dpi ?? 96
+    if (!Number.isSafeInteger(dpi) || dpi < 1 || dpi > 600) throw new RangeError('Invalid PDF resolution.')
+    const includeAnnotations = options.includeAnnotations ?? true
+    if (typeof includeAnnotations !== 'boolean') throw new TypeError('Invalid PDF annotation display setting.')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    try {
+      const { sourceIndex, width, height, rotation } = page
+      const plan = { sourceIndex, width, height, rotation,
+        ...(page.textEdits?.length ? { textEdits: page.textEdits } : {}),
+        ...(page.formValues?.length ? { formValues: page.formValues } : {}),
+        ...(page.contentObjects !== undefined ? { contentObjects: page.contentObjects } : {}),
+        ...annotationPlan(page, this.nativeAnnotations(unit, page)) }
+      const image = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+        { type: 'render', source: sourceIndex === null ? null : unit.source, sourcePassword: sourceIndex === null ? undefined : this.credentials.get(unit),
+          input: { page: plan, dpi, includeAnnotations }, images: contentImageAssets([page], unit.imageAssets) }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'view')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return image
+    } finally { unit.tasks.delete(controller) }
   }
 
   assert(unit: PdfUnit, action: PdfCapability): void {
@@ -237,9 +1638,20 @@ export class PdfUnits {
     const revision = unit.revision
     const providers = [...unit.permissions]
     studio.assertContentReadAllowed(unit.id)
-    if (action === 'export') studio.assertRegisteredOutputPermission(unit.id, 'export')
+    const filePermissions = unit.information?.permissions
+    if (filePermissions && (
+      (action === 'copy' || action === 'export') && !filePermissions.copy
+      || action === 'print' && !filePermissions.print
+      || action === 'edit' && !filePermissions.modify
+      || (action === 'assemble' || action === 'annotate' || action === 'fill') && !filePermissions[action]
+    )) throw new Error('PDF file permissions deny this operation.')
+    const editing = action === 'edit' || action === 'assemble' || action === 'annotate' || action === 'fill'
+    if (editing && unit.information?.signed) throw new Error('Editing this PDF would invalidate a digital signature.')
+    const shared: PdfSharedCapability = editing ? 'edit' : action === 'save' ? 'export' : action
+    if (shared === 'export' || shared === 'print') studio.assertRegisteredOutputPermission(unit.id, shared)
+    if (action === 'copy') studio.assertCanCopyContent(unit.id)
     const view = { unitId: unit.id, userId, action: 'view' } as const
-    const target = { unitId: unit.id, userId, action } as const
+    const target = { unitId: unit.id, userId, action: shared, ...(action === shared ? {} : { operation: action }) } as const
     if (providers.some(provider => provider(view) !== true || (action !== 'view' && provider(target) !== true))) {
       throw new Error('PDF permission denied.')
     }
@@ -278,37 +1690,44 @@ export class PdfUnits {
 
   private adopt(id: string, name: string, source: Blob | null, pages: readonly PdfPage[], makeCurrent = true,
     paperSize: Readonly<Pick<PdfPage, 'width' | 'height'>> = pages[0]!,
+    inspection?: Omit<PdfInspection, 'pages'>,
+    assets?: ReadonlyMap<string, PdfContentImageAsset>,
+    password?: string,
   ): FPdf {
     this.availableId(id)
     this.validateBlank(paperSize)
-    const unit: PdfUnit = { id, name, source, pages: adoptPages(pages), revision: 0, before: [], after: [], tasks: new Set(), permissions: new Set(),
+    const unit: PdfUnit = { id, name, ...inspectedState(source, pages, inspection, assets), revision: 0,
+      before: [], after: [], tasks: new Set(), permissions: new Set(), listeners: new Set(),
       paperSize: Object.freeze({ width: paperSize.width, height: paperSize.height }) }
+    if (inspection?.information.permissions) this.credentials.set(unit, pdfPassword(password ?? ''))
     this.units.set(id, unit)
     if (makeCurrent) this.active = id
     return new FPdf(this, unit)
   }
 
-  private async inspect(unitId: string, source: Blob, options: PdfOpenOptions): Promise<PdfPage[]> {
-    const controller = new AbortController()
+  private async inspect(unitId: string, source: Blob, options: PdfOpenOptions, controller = new AbortController()) {
+    const password = options.password === undefined ? undefined : pdfPassword(options.password)
     const userId = this.commands.currentUserId
     this.opening.set(unitId, controller)
     try {
       this.commands.assertContentReadAllowed(unitId)
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-      const pages = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unitId), unitId, 0,
-        { type: 'inspect', source }, { ...options, signal })
+      const { pages, information, outline, links, annotations, fields, contentObjects } = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unitId), unitId, 0,
+        { type: 'inspect', source, sourcePassword: password }, { ...options, signal })
       signal.throwIfAborted()
       this.commands.assertContentReadAllowed(unitId)
       if (this.commands.currentUserId !== userId || this.opening.get(unitId) !== controller) throw cancelPdfTask()
-      return pages.map((page, index) => ({ ...page, id: `page-${index + 1}`, sourceIndex: index }))
+      return { pages: pages.map((page, index) => ({ ...page, id: `page-${index + 1}`, sourceIndex: index })),
+        information, outline, links, annotations, fields, contentObjects }
     } finally {
+      password?.fill(0)
       if (this.opening.get(unitId) === controller) this.opening.delete(unitId)
     }
   }
 
   private change(id: string, change: PdfPageChange): boolean {
     const unit = this.requireUnit(id)
-    this.assert(unit, 'edit')
+    this.assert(unit, 'assemble')
     const revision = unit.revision
     const sourcePages = unit.pages
     // PdfEditor::AddPage uses the first source page's unrotated crop dimensions in WASM.
@@ -318,23 +1737,52 @@ export class PdfUnits {
     const next = changePdfPages(sourcePages, requested)
     if (next === unit.pages) return false
     if (change.type === 'insert') this.validateBlank(next[change.index]!)
-    this.assert(unit, 'edit')
+    this.assert(unit, 'assemble')
     if (unit.revision !== revision || unit.pages !== sourcePages) throw cancelPdfTask()
-    unit.before.push(unit.pages)
-    if (unit.before.length > MAX_HISTORY) unit.before.shift()
-    unit.after.length = 0
-    this.publish(unit, adoptPages(next))
+    this.commitPages(unit, next, 'assemble')
     return true
+  }
+
+  private commitPages(unit: PdfUnit, next: readonly PdfPage[], action: PdfMutationCapability = 'edit'): void {
+    const assets = contentImageAssets(next, unit.imageAssets)
+    this.commitContent(unit, { ...capturePdfContent(unit), pages: adoptPages(next),
+      imageAssets: assets.length === unit.imageAssets.size ? unit.imageAssets : new Map(assets.map(asset => [asset.id, asset])) }, action)
+  }
+
+  private commitContent(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability = 'edit'): void {
+    unit.before.push({ state: capturePdfContent(unit), action })
+    const sources = new Set<Blob>()
+    let bytes = 0
+    if (content.source) {
+      sources.add(content.source)
+      bytes = content.source.size
+    }
+    for (const { blob } of content.imageAssets.values()) if (!sources.has(blob)) { sources.add(blob); bytes += blob.size }
+    let prune = Math.max(0, unit.before.length - MAX_HISTORY)
+    for (let index = unit.before.length - 1; index >= prune; index--) {
+      const { state } = unit.before[index]!
+      const files = [...state.imageAssets.values()].map(asset => asset.blob)
+      if (state.source) files.push(state.source)
+      for (const file of files) if (!sources.has(file)) { sources.add(file); bytes += file.size }
+      if (bytes > MAX_SOURCE_HISTORY_BYTES) {
+        prune = index + 1
+        break
+      }
+    }
+    if (prune) unit.before.splice(0, prune)
+    unit.after.length = 0
+    this.publish(unit, content)
   }
 
   private travel(id: string, direction: 'undo' | 'redo'): boolean {
     const unit = this.requireUnit(id)
-    this.assert(unit, 'edit')
     const [from, to] = direction === 'undo' ? [unit.before, unit.after] : [unit.after, unit.before]
-    const next = from.pop()
+    const next = from.at(-1)
     if (!next) return false
-    to.push(unit.pages)
-    this.publish(unit, next)
+    this.assert(unit, next.action)
+    from.pop()
+    to.push({ state: capturePdfContent(unit), action: next.action })
+    this.publish(unit, next.state)
     return true
   }
 
@@ -344,17 +1792,19 @@ export class PdfUnits {
     for (const task of tasks) task.abort(cancelPdfTask())
   }
 
-  private publish(unit: PdfUnit, pages: readonly PdfPage[]): void {
-    unit.pages = pages
+  private publish(unit: PdfUnit, content: PdfContentState): void {
+    Object.assign(unit, content)
     unit.revision++
     this.cancelTasks(unit)
+    this.notify(unit)
   }
 
   private async exportUnit(unit: PdfUnit, options: PdfExportOptions): Promise<File> {
-    this.assert(unit, 'export')
+    const action = options.pageIds === undefined ? 'save' : 'export'
+    this.assert(unit, action)
     const revision = unit.revision, userId = this.commands.currentUserId
     let pages = unit.pages
-    if (options.pageIds) {
+    if (options.pageIds !== undefined) {
       if (!Array.isArray(options.pageIds) || !options.pageIds.length || options.pageIds.length > unit.pages.length
         || new Set(options.pageIds).size !== options.pageIds.length) throw new TypeError('Invalid PDF export page selection.')
       const byId = new Map(unit.pages.map(page => [page.id, page]))
@@ -371,12 +1821,545 @@ export class PdfUnits {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
       const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
-        { type: 'write', source: unit.source, plan: pagePlan(pages) }, { ...options, signal })
+        { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: action === 'export',
+          images: contentImageAssets(pages, unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
-      this.assert(unit, 'export')
+      this.assert(unit, action)
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return new File([bytes], fileName, { type: 'application/pdf' })
     } finally { unit.tasks.delete(controller) }
+  }
+
+  private async appendUnit(unit: PdfUnit, files: File | readonly File[], options: PdfAppendOptions): Promise<PdfAppendOutcome> {
+    this.assert(unit, 'assemble')
+    options.signal?.throwIfAborted()
+    const additions = Array.isArray(files) ? [...files] : [files as File]
+    if (!additions.length || additions.length > 32 || additions.some(file => !(file instanceof File) || !file.size)) {
+      throw new TypeError('Invalid PDFs to insert.')
+    }
+    const base = capturePdfContent(unit)
+    const index = options.index ?? base.pages.length
+    if (!Number.isSafeInteger(index) || index < 0 || index > base.pages.length) throw new RangeError('Invalid PDF page insertion position.')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const worker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
+    const check = () => {
+      signal.throwIfAborted()
+      this.assert(unit, 'assemble')
+      if (unit.revision !== revision || unit.pages !== base.pages || this.commands.currentUserId !== userId) throw cancelPdfTask()
+    }
+    try {
+      const { bytes, warnings } = await runNativePdf(worker, unit.id, revision, {
+        type: 'merge', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations), additions, index,
+        images: contentImageAssets(base.pages, base.imageAssets),
+      }, { ...options, signal })
+      check()
+      const source = new Blob([bytes], { type: 'application/pdf' })
+      const inspection = await runNativePdf(worker, unit.id, revision, { type: 'inspect', source, sourcePassword: this.credentials.get(unit) }, { ...options, signal })
+      check()
+      const inserted = inspection.pages.length - base.pages.length
+      if (inserted < 1 || inspection.information.signed) throw new Error('Invalid merged PDF page tree.')
+      const used = new Set(base.pages.map(page => page.id))
+      const pageIds: string[] = []
+      const pages = inspection.pages.map((geometry, sourceIndex): PdfPage => {
+        if (sourceIndex < index || sourceIndex >= index + inserted) {
+          const prior = base.pages[sourceIndex < index ? sourceIndex : sourceIndex - inserted]!
+          return { ...geometry, sourceIndex, id: prior.id }
+        }
+        let id: string
+        do { id = `pdf-page-${++nextPdfPage}` } while (used.has(id))
+        used.add(id)
+        pageIds.push(id)
+        return { ...geometry, sourceIndex, id }
+      })
+      unit.tasks.delete(controller)
+      this.commitContent(unit, inspectedState(source, pages, inspection), 'assemble')
+      return { pageIds: Object.freeze(pageIds), warnings: Object.freeze([...warnings]) }
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async sanitizeUnit(unit: PdfUnit, options: PdfSanitizeOptions): Promise<File> {
+    this.assert(unit, 'export')
+    options.signal?.throwIfAborted()
+    const { metadata = false, annotations = false, attachments = false, forms = false } = options
+    if (![metadata, annotations, attachments, forms].every(value => typeof value === 'boolean')) {
+      throw new TypeError('Invalid PDF cleanup options.')
+    }
+    const base = capturePdfContent(unit)
+    const fileName = nameValue(options.fileName ?? `${unit.name.replace(/\.pdf$/i, '')}-clean.pdf`).replace(/[\\/:*?"<>|]/g, '_')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    try {
+      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision, {
+        type: 'sanitize', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
+        images: contentImageAssets(base.pages, base.imageAssets), flags: { metadata, annotations, attachments, forms },
+      }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'export')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return new File([bytes], /\.pdf$/i.test(fileName) ? fileName : `${fileName}.pdf`, { type: 'application/pdf' })
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async downloadAs(unit: PdfUnit, format: PdfDownloadFormat, options: PdfDownloadOptions): Promise<File> {
+    this.assert(unit, 'export')
+    if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    const output = nativePdfDownload(format, base.pages, options)
+    const { suffix, mimeType } = pdfDownloadFileType(format, output.pages.length)
+    const fallback = unit.name.replace(/\.pdf$/i, '') + (format === 'pdfa' ? '-pdfa' : '')
+    const requested = nameValue(options.fileName ?? fallback).replace(/[\\/:*?"<>|]/g, '_')
+    const name = requested.toLowerCase().endsWith(`.${suffix}`) ? requested : `${requested}.${suffix}`
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const check = () => {
+      signal.throwIfAborted()
+      this.assert(unit, 'export')
+      if (pdfDownloadRequiresCopy(format)) this.assert(unit, 'copy')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+    }
+    try {
+      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision, {
+        type: 'download', source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
+        images: contentImageAssets(base.pages, base.imageAssets),
+        output: format === 'docx' || format === 'pdfa' ? { ...output, title: requested.replace(/\.(?:docx|pdf)$/i, '') || 'PDF' } : output,
+      }, { ...options, signal })
+      check()
+      if (format !== 'docx') return new File([bytes], name, { type: mimeType })
+      const candidate: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      const model = pdfDocxDocument(candidate, unit.id)
+      const writer = this.commands.createWriterClient()
+      try {
+        const written = await writer.exportModel('document', model, { format: 'docx', signal, modelRevision: revision,
+          budget: options.budget, isCurrent: () => { check(); return true } })
+        check()
+        options.onMetrics?.(written.metrics)
+        check()
+        const { buffer, byteOffset, byteLength } = written.bytes
+        const outputBytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer, byteOffset, byteLength) : new Uint8Array(written.bytes)
+        return new File([outputBytes], name, { type: mimeType })
+      } finally { writer.dispose() }
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async protectionOutput(unit: PdfUnit, options: PdfProtectionOutputOptions & PdfFilePermissionSettings,
+    secrets?: { opening: Uint8Array<ArrayBuffer>; owner: Uint8Array<ArrayBuffer> }): Promise<File> {
+    this.assert(unit, 'export')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    const access = base.information?.permissions
+    if (access && !access.owner || !access && !secrets) throw new Error('PDF owner permission is required.')
+    const permissions: PdfFilePermissionSettings = {}
+    for (const key of ['modify', 'assemble', 'annotate', 'fill', 'copy', 'print', 'highQualityPrint'] as const) {
+      const value = options[key]
+      if (value === undefined) continue
+      if (typeof value !== 'boolean') throw new TypeError('Invalid PDF protection permissions.')
+      permissions[key] = value
+    }
+    const suffix = secrets ? 'protected' : 'unprotected'
+    const requested = nameValue(options.fileName ?? `${unit.name.replace(/\.pdf$/i, '')}-${suffix}.pdf`).replace(/[\\/:*?"<>|]/g, '_')
+    const name = /\.pdf$/i.test(requested) ? requested : `${requested}.pdf`
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    try {
+      const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision, {
+        type: 'protection', remove: !secrets, permissions, source: base.source, sourcePassword: this.credentials.get(unit),
+        openingCredential: secrets?.opening, ownerCredential: secrets?.owner,
+        plan: pagePlan(base.pages, base.links, base.annotations), images: contentImageAssets(base.pages, base.imageAssets),
+      }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'export')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return new File([bytes], name, { type: 'application/pdf' })
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async changePageFrame(unit: PdfUnit, change: PdfPageFrameChange, options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    const pageIndex = base.pages.findIndex(page => page.id === change?.pageId)
+    const page = base.pages[pageIndex]
+    if (!page) throw new RangeError('PDF page not found.')
+    let edit: NativePdfPageFrameEdit
+    if (change.type === 'crop') {
+      const bounds = change.bounds
+      if (!Array.isArray(bounds) || bounds.length !== 4 || !bounds.every(value =>
+        Number.isFinite(value) && value >= 0 && value <= 1) || bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) {
+        throw new RangeError('Invalid PDF page crop rectangle.')
+      }
+      if (bounds[0] === 0 && bounds[1] === 0 && bounds[2] === 1 && bounds[3] === 1) return false
+      edit = { type: 'crop', pageIndex, bounds }
+    } else if (change.type === 'resize') {
+      const { width, height } = change
+      if (![width, height].every(value => Number.isFinite(value) && value >= 1 && value <= 14_400)) {
+        throw new RangeError('Invalid PDF paper dimensions.')
+      }
+      edit = { type: 'resize', pageIndex, width, height }
+    } else throw new TypeError('Invalid PDF page frame change.')
+    return this.applyNativeDocumentEdit(unit, base, { type: 'frame', edit }, options)
+  }
+
+  private async updateMetadata(unit: PdfUnit, patch: PdfMetadataPatch, options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TypeError('Invalid PDF metadata patch.')
+    const normalized: Partial<Record<'title' | 'subject' | 'author' | 'keywords', string>> = {}
+    const encoder = new TextEncoder()
+    const base = capturePdfContent(unit)
+    for (const key of ['title', 'subject', 'author', 'keywords'] as const) {
+      const value = patch[key]
+      if (value == null) continue
+      if (typeof value !== 'string' || value.length > 16_384 || encoder.encode(value).length > 16_384) {
+        throw new TypeError('Invalid PDF property value.')
+      }
+      if (value !== (base.information?.[key] ?? '')) normalized[key] = value
+    }
+    if (Object.keys(normalized).length === 0) return false
+    return this.applyNativeDocumentEdit(unit, base, { type: 'metadata', patch: normalized }, options)
+  }
+
+  private async designFormFields(unit: PdfUnit, change: PdfFormDesignChange, options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    const design = nativePdfFormDesign(change, base.pages)
+    if (!design.fields.length && !design.removeFieldIds?.length) return false
+    return this.applyNativeDocumentEdit(unit, base, { type: 'formDesign', design }, options)
+  }
+
+  private async editOutline(unit: PdfUnit, changes: readonly PdfOutlineChange[], options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'assemble')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    const edits = nativePdfOutlineEdits(changes, base.pages)
+    if (!edits.length) return false
+    return this.applyNativeDocumentEdit(unit, base, { type: 'outline', edits }, options)
+  }
+
+  private async applyRedactions(unit: PdfUnit, selections: readonly PdfRedactionSelection[], options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    if (!Array.isArray(selections) || selections.length > base.pages.length) throw new TypeError('Invalid PDF redaction pages.')
+    const indexed = new Map(base.pages.map((page, index) => [page.id, { index, rotation: page.rotation }]))
+    const used = new Set<string>()
+    let count = 0
+    const pages = (selections as readonly PdfRedactionSelection[]).map(({ pageId, regions }): NativePdfRedactionPage => {
+      const page = indexed.get(pageId)
+      if (!page || used.has(pageId) || !Array.isArray(regions) || !regions.length || regions.length > 256) {
+        throw new TypeError('Invalid PDF redaction page.')
+      }
+      used.add(pageId)
+      count += regions.length
+      if (count > 4096) throw new RangeError('PDF redaction region limit exceeded.')
+      return { sourceIndex: page.index, rotation: page.rotation, regions: regions.map(region => {
+        if (!region) throw new TypeError('Invalid PDF redaction region.')
+        const { x, y, width, height, fill, textSelection } = region
+        if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0
+          || x + width > 1.00000000001 || y + height > 1.00000000001
+          || textSelection !== undefined && typeof textSelection !== 'boolean'
+          || fill !== undefined && (!Array.isArray(fill) || fill.length !== 3
+            || !fill.every(value => Number.isSafeInteger(value) && value >= 0 && value <= 255))) {
+          throw new TypeError('Invalid PDF redaction bounds or fill.')
+        }
+        return { x, y, width: Math.min(1 - x, width), height: Math.min(1 - y, height),
+          ...(textSelection ? { textSelection } : {}),
+          ...(fill === undefined ? {} : { fill: [fill[0], fill[1], fill[2]] as const }) }
+      }) }
+    })
+    return pages.length !== 0 && this.applyNativeDocumentEdit(unit, base, { type: 'redact', pages }, options)
+  }
+
+  private async applyOcr(unit: PdfUnit, selections: readonly PdfOcrSelection[], options: NativePdfTaskOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    const base = capturePdfContent(unit)
+    const known = new Set(base.information?.ocrPages)
+    const pages = preparePdfOcr(selections, base.pages)
+      .filter(result => result.spans.length > 0 || known.has(base.pages[result.sourceIndex]!.sourceIndex ?? -1))
+    return pages.length > 0 && this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages }, options)
+  }
+
+  private async recognizeText(unit: PdfUnit, options: PdfOcrOptions): Promise<boolean> {
+    this.assert(unit, 'edit')
+    this.assert(unit, 'copy')
+    options.signal?.throwIfAborted()
+    const factory = this.commands.pdfOcrFactory
+    if (!factory) throw new Error('PDF text recognition is unavailable in this host.')
+    const { dpi = 200, languages = ['eng'], mode = 'searchable', pageIds, onProgress } = options
+    if (!Number.isSafeInteger(dpi) || dpi < 72 || dpi > 400 || mode !== 'searchable'
+      || !Array.isArray(languages) || !languages.length || languages.length > 8 || new Set(languages).size !== languages.length
+      || !languages.every(language => typeof language === 'string' && /^[a-z][a-z0-9_]{1,31}$/i.test(language))
+      || onProgress !== undefined && typeof onProgress !== 'function') throw new TypeError('Invalid PDF recognition settings.')
+    const base = capturePdfContent(unit)
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const plan = pagePlan(base.pages, base.links, base.annotations)
+    const images = contentImageAssets(base.pages, base.imageAssets)
+    const pages = nativePdfDownload('png', base.pages, { pageIds, dpi, includeAnnotations: false }).pages
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const check = () => {
+      signal.throwIfAborted()
+      this.assert(unit, 'edit')
+      this.assert(unit, 'copy')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId || this.commands.pdfOcrFactory !== factory) throw cancelPdfTask()
+    }
+    try {
+      const service = factory({ unitId: unit.id, languages: Object.freeze([...languages]), dpi })
+      const recognized: NativePdfOcrPage[] = []
+      const usage = { spans: 0, bytes: 0 }
+      const previous = new Set(base.information?.ocrPages)
+      try {
+        for (const [index, page] of pages.entries()) {
+          check()
+          const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+            { type: 'download', source: base.source, sourcePassword: this.credentials.get(unit), plan, images,
+              output: { format: 'png', pages: [page], dpi, includeAnnotations: false } }, { ...options, signal })
+          check()
+          const spans = await service.recognize(new Blob([bytes], { type: 'image/png' }), signal)
+          check()
+          const result = preparePdfOcrPage(spans, page.sourceIndex, page.rotation, usage)
+          if (result.spans.length || previous.has(base.pages[page.sourceIndex]!.sourceIndex ?? -1)) recognized.push(result)
+          onProgress?.(index + 1, pages.length)
+        }
+      } finally { service.dispose() }
+      check()
+      unit.tasks.delete(controller)
+      return recognized.length > 0 && await this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages: recognized }, { ...options, signal })
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async applyNativeDocumentEdit(unit: PdfUnit, base: PdfContentState,
+    operation: { type: 'frame'; edit: NativePdfPageFrameEdit } | { type: 'metadata'; patch: PdfMetadataPatch }
+      | { type: 'formDesign'; design: NativePdfFormDesign } | { type: 'outline'; edits: readonly NativePdfOutlineEdit[] }
+      | { type: 'redact'; pages: readonly NativePdfRedactionPage[] } | { type: 'ocr'; pages: readonly NativePdfOcrPage[] },
+    options: NativePdfTaskOptions): Promise<boolean> {
+    const action = operation.type === 'outline' ? 'assemble' : 'edit'
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const worker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
+    const check = () => {
+      signal.throwIfAborted()
+      this.assert(unit, action)
+      if (unit.revision !== revision || unit.pages !== base.pages || this.commands.currentUserId !== userId) throw cancelPdfTask()
+    }
+    try {
+      const bytes = await runNativePdf(worker, unit.id, revision, {
+        ...operation, source: base.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(base.pages, base.links, base.annotations),
+        images: contentImageAssets(base.pages, base.imageAssets),
+      }, { ...options, signal })
+      check()
+      const source = new Blob([bytes], { type: 'application/pdf' })
+      const inspection = await runNativePdf(worker, unit.id, revision, { type: 'inspect', source, sourcePassword: this.credentials.get(unit) }, { ...options, signal })
+      check()
+      if (inspection.pages.length !== base.pages.length) throw new Error('PDF edit changed the page count.')
+      const pages = inspection.pages.map((geometry, sourceIndex) => ({ ...geometry, sourceIndex, id: base.pages[sourceIndex]!.id }))
+      unit.tasks.delete(controller)
+      this.commitContent(unit, inspectedState(source, pages, inspection), action)
+      return true
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async printUnit(unit: PdfUnit, options: PdfPrintOptions): Promise<boolean> {
+    this.assert(unit, 'print')
+    const pages = pdfPrintPages(unit.pages, options)
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const check = () => {
+      signal.throwIfAborted()
+      this.assert(unit, 'print')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+    }
+    try {
+      return await outputNativePdfPrint(unit.name, pages, options.color === 'grayscale', {
+        signal, check,
+        render: (pageId, workingBytes) => {
+          check()
+          return this.renderPage(unit, pageId, { dpi: unit.information?.permissions?.highQualityPrint === false ? 72 : 150,
+            includeAnnotations: options.includeAnnotations, signal,
+            budget: { maxWorkingBytes: workingBytes } })
+        },
+        onClosed: () => unit.tasks.delete(controller),
+      })
+    } catch (error) { unit.tasks.delete(controller); throw error }
+  }
+
+  private async searchUnit(unit: PdfUnit, query: string, options: PdfSearchOptions): Promise<PdfSearchOutcome> {
+    this.assert(unit, 'view')
+    options.signal?.throwIfAborted()
+    if (typeof query !== 'string' || query.length > 1024
+      || (options.matchCase !== undefined && typeof options.matchCase !== 'boolean')
+      || (options.wholeWord !== undefined && typeof options.wholeWord !== 'boolean')) throw new TypeError('Invalid PDF search options.')
+    const term = query.trim()
+    if (new TextEncoder().encode(term).length > 1024) throw new RangeError('PDF search query is too long.')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const modified = unit.pages.some(page => page.textEdits?.length || page.contentObjects !== undefined)
+    const pages = unit.pages.flatMap((page, index) => page.sourceIndex === null && !page.contentObjects?.length ? [] :
+      [{ id: page.id, sourceIndex: modified ? index : page.sourceIndex!, rotation: page.rotation }])
+    if (!term || !pages.length || !unit.source && !modified) return { matches: [], truncated: false }
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    try {
+      const result = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+        { type: 'search', source: unit.source, sourcePassword: this.credentials.get(unit), images: modified ? contentImageAssets(unit.pages, unit.imageAssets) : [],
+          input: { query: term, matchCase: options.matchCase ?? false,
+          wholeWord: options.wholeWord ?? false, pages: pages.map(({ sourceIndex, rotation }) => ({ sourceIndex, rotation })),
+          ...(modified ? { plan: unit.pages.map(textPagePlan) } : {}) } },
+        { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'view')
+      if (unit.revision !== revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      const byIndex = new Map(pages.map(page => [page.sourceIndex, page.id]))
+      return { truncated: result.truncated,
+        matches: result.matches.map(({ sourceIndex, text, rectangles }) => ({ pageId: byIndex.get(sourceIndex)!, text, rectangles })) }
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async replaceUnit(unit: PdfUnit, query: string, replacement: string, options: PdfReplaceOptions): Promise<number> {
+    this.assert(unit, 'edit')
+    options.signal?.throwIfAborted()
+    const edit = normalizePdfTextEdit({ query, replacement, matchCase: options.matchCase ?? false,
+      wholeWord: options.wholeWord ?? false, occurrence: options.occurrence })
+    const base = unit.pages, revision = unit.revision, userId = this.commands.currentUserId
+    if (options.pageIds !== undefined && (!Array.isArray(options.pageIds) || !options.pageIds.length
+      || options.pageIds.length > base.length || new Set(options.pageIds).size !== options.pageIds.length)) {
+      throw new TypeError('Invalid PDF replacement page selection.')
+    }
+    const selected = new Set(options.pageIds ?? base.map(page => page.id))
+    if (Array.from(selected).some(id => !base.some(page => page.id === id))
+      || edit.occurrence !== undefined && selected.size !== 1) throw new RangeError('Invalid PDF replacement page.')
+    const candidates = base.filter(page => selected.has(page.id)).map(page => ({
+      page, objects: storedContentObjects(page, this.nativeContentObjects(unit, page)),
+    })).filter(({ page, objects }) => page.sourceIndex !== null || objects.some(object => object.kind === 'text'))
+    if (!candidates.length) return 0
+    const candidateIds = new Set(candidates.filter(({ page }) => page.sourceIndex !== null).map(({ page }) => page.id))
+    const tentative = base.map(page => candidateIds.has(page.id)
+      ? { ...page, textEdits: [...(page.textEdits ?? []), edit] } : page)
+    validatePdfTextEdits(tentative)
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    try {
+      const replacements = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+        { type: 'replace', source: unit.source, sourcePassword: this.credentials.get(unit), pages: candidates.map(({ page, objects }) => ({
+          sourceIndex: page.sourceIndex, edits: [...(page.textEdits ?? []), edit],
+          objects: objects.filter(object => object.kind === 'text').map(({ id, text }) => ({ id, text })),
+        })) }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'edit')
+      if (unit.revision !== revision || unit.pages !== base || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      const total = replacements.reduce((sum, entry) => sum + entry.count + entry.objects.reduce((count, object) => count + object.count, 0), 0)
+      if (!total) return 0
+      const byId = new Map(candidates.map((candidate, index) => [candidate.page.id, { candidate, result: replacements[index]! }]))
+      const next = base.map(page => {
+        const changed = byId.get(page.id)
+        if (!changed) return page
+        const { candidate, result } = changed
+        if (!result.count && !result.objects.length) return page
+        const objects = new Map(result.objects.map(object => [object.id, object.text]))
+        return { ...page,
+          ...(result.count ? { textEdits: Object.freeze([...(page.textEdits ?? []), Object.freeze({ ...edit, expectedCount: result.count })]) } : {}),
+          ...(objects.size ? { contentObjects: Object.freeze(candidate.objects.map(object =>
+            objects.has(object.id) ? Object.freeze({ ...object, text: objects.get(object.id)! }) : object)) } : {}),
+        }
+      })
+      validateContentObjectEdits(next)
+      // This task is complete before publication; publishing cancels any other
+      // tasks based on the old revision, including an in-flight render.
+      unit.tasks.delete(controller)
+      this.commitPages(unit, next)
+      return total
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async readText(unit: PdfUnit, pageId: string, options: NativePdfTaskOptions): Promise<readonly PdfTextSpan[]> {
+    this.assert(unit, 'copy')
+    options.signal?.throwIfAborted()
+    const page = unit.pages.find(candidate => candidate.id === pageId)
+    if (!page) throw new RangeError('PDF text page not found.')
+    const { sourceIndex, rotation } = page
+    const materialized = !!page.textEdits?.length || page.contentObjects !== undefined
+    if (!materialized && (!unit.source || sourceIndex === null) || sourceIndex === null && !page.contentObjects?.length) return []
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const controller = new AbortController()
+    unit.tasks.add(controller)
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    try {
+      const spans = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+        { type: 'text', source: unit.source, sourcePassword: this.credentials.get(unit), images: materialized ? contentImageAssets([page], unit.imageAssets) : [],
+          page: materialized
+          ? { sourceIndex: 0, rotation, plan: [textPagePlan(page)] }
+          : { sourceIndex: sourceIndex!, rotation } }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'copy')
+      if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
+      return spans
+    } finally { unit.tasks.delete(controller) }
+  }
+}
+
+export class FPdfPage {
+  private readonly pdf: FPdf
+  readonly id: string
+
+  constructor(pdf: FPdf, id: string) {
+    this.pdf = pdf
+    this.id = id
+  }
+
+  getId(): string { return this.id }
+  getIndex(): number { return this.pdf.getPages().findIndex(page => page.id === this.id) }
+  getGeometry(): PdfPage {
+    const page = this.pdf.getPages().find(candidate => candidate.id === this.id)
+    if (!page) throw new RangeError('PDF page not found.')
+    return page
+  }
+  render(options?: PdfRenderOptions): Promise<PdfRenderedPage> { return this.pdf.renderPage(this.id, options) }
+  rotate(degrees: 90 | -90 | 180): boolean { return this.pdf.changePages({ type: 'rotate', pageId: this.id, degrees }) }
+  move(index: number): boolean { return this.pdf.changePages({ type: 'move', pageId: this.id, index }) }
+  remove(): boolean { return this.pdf.changePages({ type: 'delete', pageId: this.id }) }
+  getLinks(): readonly PdfPageLink[] { return this.pdf.getLinks(this.id) }
+  getTextSpans(options?: NativePdfTaskOptions): Promise<readonly PdfTextSpan[]> { return this.pdf.getPageText(this.id, options) }
+  addLink(rectangle: PdfRectangle, target: PdfLinkTarget): string | null { return this.pdf.addLink(this.id, rectangle, target) }
+  updateLink(linkId: string, target: PdfLinkTarget): boolean { return this.pdf.updateLink(this.id, linkId, target) }
+  removeLink(linkId: string): boolean { return this.pdf.removeLink(this.id, linkId) }
+  getAnnotations(): readonly PdfAnnotation[] { return this.pdf.getAnnotations(this.id) }
+  addAnnotation(input: PdfAnnotationInput): string | null { return this.pdf.addAnnotation(this.id, input) }
+  updateAnnotation(id: string, patch: Partial<PdfAnnotationInput>): boolean { return this.pdf.updateAnnotation(this.id, id, patch) }
+  removeAnnotation(id: string): boolean { return this.pdf.removeAnnotation(this.id, id) }
+  getFormFields(): readonly PdfFormField[] { return this.pdf.getFormFields(this.id) }
+  getContentObjects(): readonly PdfContentObject[] { return this.pdf.getContentObjects(this.id) }
+  addContentObject(input: PdfContentObjectInput): string | null { return this.pdf.addContentObject(this.id, input) }
+  updateContentObject(id: string, patch: Partial<PdfContentObjectInput>): boolean { return this.pdf.updateContentObject(this.id, id, patch) }
+  removeContentObject(id: string): boolean { return this.pdf.removeContentObject(this.id, id) }
+  moveContentObject(id: string, index: number): boolean { return this.pdf.moveContentObject(this.id, id, index) }
+  addImage(file: Blob, bounds: PdfAnnotationBounds, options?: NativePdfTaskOptions): Promise<string | null> { return this.pdf.addImage(this.id, file, bounds, options) }
+  addVisualSignature(file: Blob, bounds: PdfAnnotationBounds, method: PdfVisualSignatureMethod,
+    options?: NativePdfTaskOptions): Promise<string | null> {
+    return this.pdf.addVisualSignature(this.id, file, bounds, method, options)
+  }
+  replaceImage(id: string, file: Blob, options?: NativePdfTaskOptions): Promise<boolean> { return this.pdf.replaceImage(this.id, id, file, options) }
+  crop(bounds: PdfAnnotationBounds, options?: NativePdfTaskOptions): Promise<boolean> {
+    return this.pdf.changePageFrame({ type: 'crop', pageId: this.id, bounds }, options)
+  }
+  resize(width: number, height: number, options?: NativePdfTaskOptions): Promise<boolean> {
+    return this.pdf.changePageFrame({ type: 'resize', pageId: this.id, width, height }, options)
   }
 }
 
@@ -398,6 +2381,18 @@ export function disposePdfUnitsFor(studio: OfficeStudio): void {
 
 export function hasPdfUnitId(studio: OfficeStudio, id: string): boolean {
   return registries.get(studio.authority)?.hasId(id) ?? false
+}
+
+export function activePdfUnitId(studio: OfficeStudio): string | undefined {
+  return registries.get(studio.authority)?.getActiveId()
+}
+
+export function deactivatePdfUnit(studio: OfficeStudio): void {
+  registries.get(studio.authority)?.deactivate()
+}
+
+export function disposePdfUnit(studio: OfficeStudio, id: string): boolean {
+  return registries.get(studio.authority)?.close(id) ?? false
 }
 
 export function capturePdfCommandTarget(studio: OfficeStudio, id: string, params: unknown) {

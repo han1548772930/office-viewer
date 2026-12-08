@@ -194,6 +194,65 @@ test('cancelled or unapplied imports cannot produce a misleading success notice'
   assert.equal(skipped.calls.notices.length, 0)
 })
 
+test('PDF and Office imports share one cancellable task without accepting a late outcome', async () => {
+  const reads = []
+  const app = fixture({ importFile: (file, signal) => {
+    const read = deferred()
+    reads.push({ file, signal, read })
+    return read.promise
+  } })
+  const pdf = app.files.importFile({ name: 'Delayed.pdf' })
+  const office = app.files.importFile({ name: 'Current.docx' })
+  assert.equal(reads[0].signal.aborted, true)
+  assert.equal(reads[1].signal.aborted, false)
+  reads[1].read.resolve(true)
+  reads[0].read.resolve(true)
+  assert.equal(await office, true)
+  assert.equal(await pdf, false)
+
+  const pending = app.files.importFile({ name: 'Cancelled.pdf' })
+  app.files.cancelImport()
+  assert.equal(reads[2].signal.aborted, true)
+  reads[2].read.reject(new Error('Cancelled by reader'))
+  assert.equal(await pending, false)
+  assert.deepEqual(app.calls.notices, [{ type: 'success', message: 'Current.docx 已解析并载入' }])
+})
+
+test('PDF save acknowledges only the captured PDF unit across switches and copy export keeps it dirty', async () => {
+  let active = 'one'
+  const revisions = new Map([['one', 1], ['two', 9]])
+  const output = deferred(), downloads = [], saved = []
+  const app = fixture({ capturePdf() {
+    const unitId = active, captured = revisions.get(unitId), fileName = `${unitId}.pdf`
+    return {
+      unitId,
+      fileName,
+      assertCurrent() { if (revisions.get(unitId) !== captured) throw new Error('Changed PDF revision') },
+      write: () => unitId === 'one' ? output.promise : Promise.resolve({ name: fileName }),
+      download: file => downloads.push([unitId, file.name]),
+      markSaved: () => saved.push([unitId, captured]),
+    }
+  } })
+  const first = app.files.exportFile('save', 'pdf')
+  assert.equal(app.calls.tasks.at(-1).pdfUnitId, 'one')
+  active = 'two'
+  output.resolve({ name: 'one.pdf' })
+  assert.equal(await first, true)
+  assert.deepEqual(downloads, [['one', 'one.pdf']])
+  assert.deepEqual(saved, [['one', 1]])
+
+  assert.equal(await app.files.exportFile('export', 'pdf'), true)
+  assert.deepEqual(downloads, [['one', 'one.pdf'], ['two', 'two.pdf']])
+  assert.deepEqual(saved, [['one', 1]])
+  assert.equal(app.calls.savepoints.length, 0, 'PDF export does not use the Office history store')
+
+  const stale = app.files.exportFile('save', 'pdf')
+  revisions.set('two', 10)
+  assert.equal(await stale, false)
+  assert.equal(downloads.length, 2)
+  assert.equal(saved.length, 1)
+})
+
 test('an older import rejection cannot replace a newer successful import notice', async () => {
   const older = deferred()
   let count = 0

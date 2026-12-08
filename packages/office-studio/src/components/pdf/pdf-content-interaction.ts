@@ -1,0 +1,112 @@
+import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
+import type { DrawCommand } from '../../rendering/contracts.ts'
+import type { PdfPagePoint } from './pdf-text-selection.ts'
+
+export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
+export type PdfObjectBounds = readonly [number, number, number, number]
+export type PdfObjectHandle = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+
+const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
+
+export function objectDrawBounds(origin: PdfPagePoint, current: PdfPagePoint, width: number, height: number, line: boolean): PdfObjectBounds | undefined {
+  const left = clamp(Math.min(origin.x, current.x)), top = clamp(Math.min(origin.y, current.y))
+  const right = clamp(Math.max(origin.x, current.x)), bottom = clamp(Math.max(origin.y, current.y))
+  if (line ? Math.hypot((right - left) * width, (bottom - top) * height) < 3 : (right - left) * width < 3 || (bottom - top) * height < 3) return undefined
+  const sizeX = line ? Math.min(1, 1 / width) : 0, sizeY = line ? Math.min(1, 1 / height) : 0
+  return [Math.min(left, 1 - sizeX), Math.min(top, 1 - sizeY), Math.min(1, Math.max(left + sizeX, right)), Math.min(1, Math.max(top + sizeY, bottom))]
+}
+
+function rotatedPoint(point: PdfPagePoint, bounds: PdfObjectBounds, angle: number, width: number, height: number): PdfPagePoint {
+  const cx = (bounds[0] + bounds[2]) / 2, cy = (bounds[1] + bounds[3]) / 2
+  const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
+  const x = (point.x - cx) * width, y = (point.y - cy) * height
+  return { x: cx + (x * cosine - y * sine) / width, y: cy + (x * sine + y * cosine) / height }
+}
+
+export function objectCorners(bounds: PdfObjectBounds, angle: number, width: number, height: number): readonly { handle: PdfObjectHandle; point: PdfPagePoint }[] {
+  const [left, top, right, bottom] = bounds
+  const corners: readonly [PdfObjectHandle, number, number][] = [['top-left', left, top], ['top-right', right, top], ['bottom-left', left, bottom], ['bottom-right', right, bottom]]
+  return corners.map(([handle, x, y]) => ({ handle, point: rotatedPoint({ x, y }, bounds, angle, width, height) }))
+}
+
+export function objectHandleAt(bounds: PdfObjectBounds, point: PdfPagePoint, width: number, height: number, angle = 0): PdfObjectHandle | undefined {
+  return objectCorners(bounds, angle, width, height).find(({ point: corner }) => Math.abs(point.x - corner.x) * width <= 6 && Math.abs(point.y - corner.y) * height <= 6)?.handle
+}
+
+export function movedObjectBounds(bounds: PdfObjectBounds, dx: number, dy: number, width: number, height: number, handle?: PdfObjectHandle, angle = 0): PdfObjectBounds {
+  const [left, top, right, bottom] = bounds
+  if (!handle) {
+    const x = clamp(dx, -left, 1 - right), y = clamp(dy, -top, 1 - bottom)
+    return [left + x, top + y, right + x, bottom + y]
+  }
+  const minX = Math.min(right - left, 3 / width), minY = Math.min(bottom - top, 3 / height)
+  const fromLeft = handle.endsWith('left'), fromTop = handle.startsWith('top')
+  if (angle) {
+    const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
+    const localX = (dx * width * cosine + dy * height * sine) / width
+    const localY = (-dx * width * sine + dy * height * cosine) / height
+    const adjustedX = fromLeft ? clamp(localX, -(1 - right + left), right - left - minX) : clamp(localX, minX - (right - left), 1 - right + left)
+    const adjustedY = fromTop ? clamp(localY, -(1 - bottom + top), bottom - top - minY) : clamp(localY, minY - (bottom - top), 1 - bottom + top)
+    const w = right - left + adjustedX * (fromLeft ? -1 : 1), h = bottom - top + adjustedY * (fromTop ? -1 : 1)
+    const cx = (left + right) / 2 + (adjustedX * width * cosine - adjustedY * height * sine) / (2 * width)
+    const cy = (top + bottom) / 2 + (adjustedX * width * sine + adjustedY * height * cosine) / (2 * height)
+    const x = clamp(cx - w / 2, 0, 1 - w), y = clamp(cy - h / 2, 0, 1 - h)
+    return [x, y, x + w, y + h]
+  }
+  return [fromLeft ? clamp(left + dx, 0, right - minX) : left, fromTop ? clamp(top + dy, 0, bottom - minY) : top,
+    fromLeft ? right : clamp(right + dx, left + minX, 1), fromTop ? bottom : clamp(bottom + dy, top + minY, 1)]
+}
+
+export function hitContentObject(objects: readonly PdfContentObject[], point: PdfPagePoint, width: number, height: number, pageRotation: number): PdfContentObject | undefined {
+  for (let index = objects.length - 1; index >= 0; index--) {
+    const object = objects[index]!
+    const [left, top, right, bottom] = object.bounds
+    const local = rotatedPoint(point, object.bounds, -object.angle, width, height)
+    const tolerance = object.kind === 'line' ? 5 : 2
+    if (local.x < left - tolerance / width || local.x > right + tolerance / width || local.y < top - tolerance / height || local.y > bottom + tolerance / height) continue
+    if (object.kind === 'ellipse') {
+      const x = (local.x - (left + right) / 2) / ((right - left) / 2 + tolerance / width)
+      const y = (local.y - (top + bottom) / 2) / ((bottom - top) / 2 + tolerance / height)
+      if (x * x + y * y > 1) continue
+    }
+    if (object.kind === 'line') {
+      const flipped = object.flipX !== (Math.abs(pageRotation - object.basisRotation) % 180 === 90)
+      const startX = flipped ? right : left, endX = flipped ? left : right
+      const dx = (endX - startX) * width, dy = (bottom - top) * height
+      const px = (local.x - startX) * width, py = (local.y - top) * height
+      const length = dx * dx + dy * dy, t = length ? clamp((px * dx + py * dy) / length) : 0
+      if (Math.hypot(px - dx * t, py - dy * t) > tolerance) continue
+    }
+    return object
+  }
+}
+
+export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, width: number, height: number, color: string, paper: string, size: number): DrawCommand[] {
+  const corners = objectCorners(bounds, angle, width, height).map(({ point }) => ({ x: point.x * width, y: point.y * height }))
+  const [tl, tr, bl, br] = corners as [PdfPagePoint, PdfPagePoint, PdfPagePoint, PdfPagePoint]
+  const perimeter = [tl, tr, br, bl, tl]
+  const commands: DrawCommand[] = []
+  for (let index = 1; index < perimeter.length; index++) {
+    const a = perimeter[index - 1]!, b = perimeter[index]!
+    commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: 2 })
+  }
+  for (const { x, y } of corners) commands.push({ kind: 'rect', x: x - size / 2, y: y - size / 2, width: size, height: size, fill: paper, stroke: color, strokeWidth: 1 })
+  return commands
+}
+
+export function objectDraftCommands(bounds: PdfObjectBounds, kind: PdfContentObject['kind'], flipX: boolean, width: number, height: number, color: string, fill: string): DrawCommand[] {
+  const [left, top, right, bottom] = bounds
+  const x = left * width, y = top * height, w = (right - left) * width, h = (bottom - top) * height
+  if (kind === 'line') return [{ kind: 'line', x1: flipX ? x + w : x, y1: y, x2: flipX ? x : x + w, y2: y + h, color, width: 2 }]
+  if (kind !== 'ellipse') return [{ kind: 'rect', x, y, width: w, height: h, fill, stroke: color, strokeWidth: 2 }]
+  const points = Array.from({ length: 48 }, (_, step) => {
+    const angle = step * 2 * Math.PI / 48
+    return { x: x + w / 2 * (1 + Math.cos(angle)), y: y + h / 2 * (1 + Math.sin(angle)) }
+  })
+  const commands: DrawCommand[] = [{ kind: 'polygon', points, fill }]
+  for (let index = 0; index < points.length; index++) {
+    const a = points[index]!, b = points[(index + 1) % points.length]!
+    commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: 2 })
+  }
+  return commands
+}

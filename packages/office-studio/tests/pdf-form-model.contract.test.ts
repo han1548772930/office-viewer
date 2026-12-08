@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest'
+import { applyPdfFormOverrides, displayedPdfFormField, pdfFormOverrides, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
+import type { NativePdfFormField, PdfFormValue } from '../src/features/pdf/pdf-form-model'
+import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
+
+const text: NativePdfFormField = {
+  id: 'widget-1-0', fieldId: 'field-2-0', designId: null, sourceIndex: 0, ordinal: 0, rotation: 0,
+  bounds: [0.125, 0.25, 0.5, 0.5], kind: 'text', name: 'customer', label: 'Customer',
+  value: { kind: 'text', text: 'Old' }, defaultValue: { kind: 'text', text: 'Default' },
+  readOnly: false, required: true, multiline: false, password: false, maxLength: 10,
+  editable: false, multiSelect: false, noToggleToOff: false, options: [], onValue: null,
+}
+const pages: PdfPage[] = [
+  { id: 'first', sourceIndex: 0, width: 200, height: 400, rotation: 0 },
+  { id: 'second', sourceIndex: 1, width: 200, height: 400, rotation: 90 },
+]
+const second: NativePdfFormField = { ...text, id: 'widget-3-0', sourceIndex: 1 }
+
+describe('native PDF form model', () => {
+  it('retains a shared form change on both widget pages and rotates visible geometry', () => {
+    const value: PdfFormValue = { kind: 'text', text: 'Updated' }
+    const changed = applyPdfFormOverrides(pages, [text, second], new Map([[text.fieldId, { fieldId: text.fieldId, value }]]))
+    expect(changed[0]?.formValues).toEqual(changed[1]?.formValues)
+    expect(pdfFormOverrides([changed[1]!]).get(text.fieldId)?.value).toEqual(value)
+    expect(displayedPdfFormField(second, pages[1]!, value)).toMatchObject({ pageId: 'second',
+      bounds: [0.5, 0.125, 0.75, 0.5], rotation: 90, value })
+    const reset = applyPdfFormOverrides(changed, [text, second], new Map([[text.fieldId, { fieldId: text.fieldId, value: text.value }]]))
+    expect(pdfFormOverrides(reset).size).toBe(0)
+  })
+
+  it('checks native text constraints and preserves radio selection semantics', () => {
+    expect(() => validatePdfFieldValue([text], { kind: 'text', text: 'x'.repeat(11) })).toThrow()
+    expect(() => validatePdfFieldValue([text], { kind: 'text', text: 'x\ny' })).toThrow()
+    const radio: NativePdfFormField = { ...text, kind: 'radio', value: { kind: 'button', name: 'A' },
+      defaultValue: null, onValue: 'A', noToggleToOff: true }
+    expect(() => validatePdfFieldValue([radio], { kind: 'button', name: null })).toThrow()
+    expect(validatePdfFieldValue([radio], { kind: 'button', name: null }, true)).toEqual({ kind: 'button', name: null })
+  })
+})

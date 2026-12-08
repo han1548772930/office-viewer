@@ -1,0 +1,9 @@
+PDF Oxide 0.3.78 is used by crates/office-pdf for PDF page rendering and
+native text extraction. Copyright (c) 2025-present Yury Fedoseev.
+Source: https://github.com/yfedoseev/pdf_oxide and the pinned crates.io release.
+The package is licensed under MIT or Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
+
+The browser build includes upstream fallback fonts for color-independent text
+rendering. See LICENSE-DejaVu and LICENSE-fallback-fonts for the font notices.
+The project runs PDF Oxide within its PDF Worker, uses lopdf for modifying the
+file structure, and owns page history, permissions and format validation.

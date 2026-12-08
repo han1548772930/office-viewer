@@ -1,0 +1,179 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
+import type { MenuItemType } from 'antdv-next'
+import { X } from 'lucide-vue-next'
+import type { FPdf } from '../../api/pdf-facade.ts'
+import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import PdfPageCanvas from './PdfPageCanvas.vue'
+import type { PdfRasterQueue } from './pdf-raster-queue.ts'
+import { PDF_WORKBENCH_ACTIONS as actions } from './pdf-workbench-actions.ts'
+
+const props = defineProps<{
+  pdf: FPdf
+  pages: readonly PdfPage[]
+  currentId: string
+  revision: number
+  queue: PdfRasterQueue
+  editable: boolean
+  exportable: boolean
+  frameEditable?: boolean
+  includeAnnotations?: boolean
+}>()
+const emit = defineEmits<{
+  close: []
+  select: [pageId: string]
+  execute: [action: string, pageId: string]
+  move: [pageId: string, finalIndex: number]
+}>()
+
+const ROW_HEIGHT = 146
+const PREVIEW_WIDTH = 96
+const PREVIEW_HEIGHT = 108
+const MAX_PREVIEWS = 18
+const { token } = theme.useToken()
+const scroller = ref<HTMLElement>()
+const scrollTop = ref(0)
+const visibleHeight = ref(0)
+const dragId = ref('')
+const drop = ref<{ index: number; after: boolean }>()
+let observer: ResizeObserver | undefined
+
+const first = computed(() => Math.max(0, Math.min(props.pages.length - 1, Math.floor(scrollTop.value / ROW_HEIGHT) - 2)))
+const visible = computed(() => {
+  const count = Math.min(MAX_PREVIEWS, Math.ceil(visibleHeight.value / ROW_HEIGHT) + 5)
+  return props.pages.slice(first.value, first.value + count).map((page, offset) => {
+    const sideways = page.rotation % 180 !== 0
+    const width = sideways ? page.height : page.width
+    const height = sideways ? page.width : page.height
+    const scale = Math.min(PREVIEW_WIDTH / width, PREVIEW_HEIGHT / height)
+    return { page, index: first.value + offset, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
+  })
+})
+
+function revealActive(): void {
+  const element = scroller.value
+  const index = props.pages.findIndex(page => page.id === props.currentId)
+  if (!element || index < 0) return
+  const top = index * ROW_HEIGHT
+  if (top < element.scrollTop) element.scrollTop = top
+  else if (top + ROW_HEIGHT > element.scrollTop + element.clientHeight) element.scrollTop = top + ROW_HEIGHT - element.clientHeight
+  scrollTop.value = element.scrollTop
+}
+
+function updateScroll(): void {
+  const element = scroller.value
+  if (!element) return
+  scrollTop.value = element.scrollTop
+  visibleHeight.value = element.clientHeight
+}
+
+function menuItems(index: number): MenuItemType[] {
+  const pageActions: MenuItemType[] = []
+  if (props.editable) pageActions.push(
+    { key: actions.insertBefore, label: '在前面插入空白页', disabled: props.pages.length === 4000 },
+    { key: actions.insertAfter, label: '在后面插入空白页', disabled: props.pages.length === 4000 },
+    { key: actions.appendBefore, label: '从 PDF 插入到前面', disabled: props.pages.length === 4000 },
+    { key: actions.appendAfter, label: '从 PDF 插入到后面', disabled: props.pages.length === 4000 },
+    { key: actions.rotateLeft, label: '向左旋转' },
+    { key: actions.rotateRight, label: '向右旋转' },
+  )
+  if (props.frameEditable) pageActions.push(
+    { key: actions.cropPage, label: '裁剪页面' },
+    { key: actions.pageSize, label: '页面尺寸' },
+  )
+  if (props.editable) pageActions.push(
+    { key: actions.moveEarlier, label: '向前移动', disabled: index === 0 },
+    { key: actions.moveLater, label: '向后移动', disabled: index === props.pages.length - 1 },
+    { key: actions.remove, label: '删除页面', danger: true, disabled: props.pages.length <= 1 },
+  )
+  if (props.exportable) pageActions.push({ key: actions.extractPages, label: '提取页面' })
+  return pageActions
+}
+
+function startDrag(event: DragEvent, pageId: string): void {
+  if (!props.editable || !event.dataTransfer) { event.preventDefault(); return }
+  dragId.value = pageId
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('application/x-office-studio-pdf-page', pageId)
+}
+
+function dragOver(event: DragEvent, index: number): void {
+  if (!props.editable || !dragId.value || !event.dataTransfer) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'move'
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  drop.value = { index, after: event.clientY >= rect.top + rect.height / 2 }
+}
+
+function finishDrag(): void { dragId.value = ''; drop.value = undefined }
+
+function dropPage(event: DragEvent): void {
+  if (!props.editable || !dragId.value || !drop.value) return
+  event.preventDefault()
+  const from = props.pages.findIndex(page => page.id === dragId.value)
+  const target = drop.value.index + (drop.value.after ? 1 : 0)
+  const index = target - (from < target ? 1 : 0)
+  if (from >= 0 && from !== index) emit('move', dragId.value, index)
+  finishDrag()
+}
+
+watch([() => props.currentId, () => props.pages], revealActive, { flush: 'post' })
+watch([() => props.pdf, () => props.revision, () => props.editable], finishDrag)
+onMounted(() => {
+  updateScroll()
+  revealActive()
+  if (scroller.value && typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(updateScroll)
+    observer.observe(scroller.value)
+  }
+})
+onBeforeUnmount(() => observer?.disconnect())
+</script>
+
+<template>
+  <aside class="pdf-thumbnails" aria-label="页面缩略图">
+    <header class="pdf-thumbnails-header">
+      <span>页面</span>
+      <Tooltip title="关闭缩略图">
+        <Button size="small" type="text" aria-label="关闭缩略图" @click="emit('close')"><template #icon><X :size="15" /></template></Button>
+      </Tooltip>
+    </header>
+    <div ref="scroller" class="pdf-thumbnails-scroll" @scroll.passive="updateScroll">
+      <ol class="pdf-thumbnail-list" :style="{ height: `${pages.length * ROW_HEIGHT}px` }">
+        <li v-for="item in visible" :key="item.page.id" class="pdf-thumbnail-item" :style="{ top: `${item.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
+          :class="{ 'pdf-drop-before': drop?.index === item.index && !drop.after, 'pdf-drop-after': drop?.index === item.index && drop.after }"
+          :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="editable" @dragstart="startDrag($event, item.page.id)"
+          @dragover="dragOver($event, item.index)" @dragend="finishDrag" @drop="dropPage">
+          <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable" :menu="{ items: menuItems(item.index), onClick: ({ key }) => emit('execute', String(key), item.page.id) }">
+            <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
+              :aria-label="`第 ${item.index + 1} 页`" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
+              <span class="pdf-thumbnail-paper" aria-hidden="true">
+                <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
+                  :include-annotations="includeAnnotations" thumbnail />
+              </span>
+              <span class="pdf-thumbnail-number">{{ item.index + 1 }}</span>
+            </Button>
+          </Dropdown>
+        </li>
+      </ol>
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.pdf-thumbnails { flex: 0 0 clamp(110px, 15vw, 160px); width: clamp(110px, 15vw, 160px); display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
+.pdf-thumbnails-header { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding-inline: 10px 6px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); color: v-bind('token.colorTextSecondary'); font-size: 12px; }
+.pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+.pdf-thumbnail-list { position: relative; margin: 0; padding: 0; list-style: none; }
+.pdf-thumbnail-item { position: absolute; inset-inline: 4px; display: grid; place-items: center; }
+.pdf-drop-before::before, .pdf-drop-after::after { content: ''; position: absolute; z-index: 1; inset-inline: 4px; height: 2px; background: v-bind('token.colorPrimary'); pointer-events: none; }
+.pdf-drop-before::before { inset-block-start: 0; }
+.pdf-drop-after::after { inset-block-end: 0; }
+.pdf-thumbnail { width: 100%; height: 132px; padding: 4px 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pdf-thumbnail-current { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
+.pdf-thumbnail-paper { width: 100%; height: 108px; display: grid; place-items: center; min-width: 0; }
+.pdf-thumbnail-paper :deep(.pdf-page-canvas) { box-shadow: v-bind('token.boxShadowTertiary'); }
+.pdf-thumbnail-number { border-radius: v-bind('`${token.borderRadiusSM}px`'); padding: 0 6px; font-size: 12px; line-height: 16px; }
+.pdf-thumbnail-current .pdf-thumbnail-number { background: v-bind('token.colorPrimary'); color: v-bind('token.colorTextLightSolid'); }
+</style>

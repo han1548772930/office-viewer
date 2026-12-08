@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { Alert, Button, ConfigProvider, Form, FormItem, Input, Layout, Modal, Result, Tooltip, Upload } from 'antdv-next'
 import { UsersRound } from 'lucide-vue-next'
-import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, useOfficePresence, useOfficeServerViewBlocked, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
+import { DocumentWorkbench, ExcelWorkbench, OfficeServerPanel, PdfWorkbench, useOfficePresence, useOfficeServerViewBlocked, getAntdvLocale, OfficeDirectionKey, OfficeLocaleKey, OfficeRegionKey, OfficeTranslatorKey, WorkbenchDisplayKey, type OfficeLocale } from '@office-studio/office-studio'
 import { useDisplayPreferences } from './display-preferences'
 import WorkspaceHeader, { type WorkspaceHeaderAction } from './WorkspaceHeader.vue'
 import WorkspaceFeedback from './WorkspaceFeedback.vue'
 import WorkspaceDiagnostics from './WorkspaceDiagnostics.vue'
+import PdfOpenPasswordDialog from './PdfOpenPasswordDialog.vue'
 import { useWorkspaceController } from './useWorkspaceController'
 import type { FileAction } from './workspace-file-operations'
 import type { OfficeServerPlugin } from '@office-studio/office-studio'
@@ -15,16 +16,30 @@ import { workspaceUnitRoute } from './workspace-unit-route'
 import { WorkbenchThemeKey } from '@office-studio/office-studio'
 
 const {
-  editor, studio, workspaceActive, notice, activeFileName, workbookKey, documentApi, modified,
+  editor, studio, workspaceActive, notice, activeFileName, workbookKey, documentApi, modified, activeKind, pdf,
   exportTask, diagnosticsOpen, renameOpen, renameValue, renameError, pendingNewKind,
   files, showNotice, undoContent, redoContent, cancelImport, switchWorkspace, requestNew, createNew,
   requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,
-  saveDocument, onDragOver, onDrop,
+  saveDocument, selectPdf, requestClosePdf, closePdf, onDragOver, onDrop,
 } = useWorkspaceController()
+const { activePdf, canView: pdfCanView, canExport: pdfCanExport, documents: pdfDocuments, pendingClose: pendingClosePdf } = pdf
+const { passwordRequest: pdfPasswordRequest } = pdf
 
 interface WorkbenchHandle { save: () => void; focus?: () => void }
 const workbookRef = ref<WorkbenchHandle | null>(null)
 const documentRef = ref<WorkbenchHandle | null>(null)
+const pdfRef = ref<{ focus: () => void } | null>(null)
+function activeWorkbench() { return activeKind.value === 'pdf' ? pdfRef.value : activeKind.value === 'workbook' ? workbookRef.value : documentRef.value }
+function focusActiveWorkbench(): void {
+  const workbench = activeWorkbench()
+  if (workbench?.focus) workbench.focus()
+  else document.getElementById(`${activeKind.value}-tab`)?.focus()
+}
+watch(pdf.focusRequest, async request => {
+  const owner = activeWorkbench(), kind = activeKind.value
+  await nextTick()
+  if (workspaceActive.value && request === pdf.focusRequest.value && kind === activeKind.value && owner === activeWorkbench()) focusActiveWorkbench()
+}, { flush: 'post' })
 const serviceOpen = ref(false)
 const requestedUnit = ref<ReturnType<typeof workspaceUnitRoute>>()
 try { requestedUnit.value = workspaceUnitRoute(window.location.href); serviceOpen.value = !!requestedUnit.value }
@@ -86,7 +101,11 @@ let requestedAction: FileAction = 'save'
 
 function requestExport(action: FileAction = 'save'): void {
   if (exportTask.value) return
-  const workbench = editor.state.activeKind === 'workbook' ? workbookRef.value : documentRef.value
+  if (activeKind.value === 'pdf') {
+    if (activePdf.value) void files.exportFile(action, 'pdf')
+    return
+  }
+  const workbench = activeKind.value === 'workbook' ? workbookRef.value : documentRef.value
   requestedAction = action
   try {
     if (workbench?.save) workbench.save()
@@ -97,6 +116,8 @@ function requestExport(action: FileAction = 'save'): void {
 function onHeaderAction(action: WorkspaceHeaderAction): void {
   if (action === 'new-workbook') requestNew('workbook')
   else if (action === 'new-document') requestNew('document')
+  else if (action === 'new-pdf') requestNew('pdf')
+  else if (action === 'close-pdf') requestClosePdf()
   else if (action === 'open') requestImport()
   else if (action === 'save' || action === 'export' || action === 'export-pdf') requestExport(action)
   else if (action === 'rename') requestRename()
@@ -109,11 +130,15 @@ function onHeaderAction(action: WorkspaceHeaderAction): void {
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (!workspaceActive.value) return
   if (document.querySelector('[data-office-embedded-editor]')) return
-  if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || !(event.ctrlKey || event.metaKey)) return
   const key = event.key.toLowerCase()
   const target = event.target
   if (target instanceof HTMLElement && target.closest('[role="dialog"], .ant-modal')) return
   if (key === 'o') { event.preventDefault(); requestImport(); return }
+  if (activeKind.value === 'pdf' && target instanceof HTMLElement && target.closest('.pdf-workbench')) {
+    if (key === 's') event.preventDefault()
+    return
+  }
   if (key === 's') { event.preventDefault(); requestExport(); return }
   if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
   if (key === 'z' && !event.shiftKey) { event.preventDefault(); undoContent() }
@@ -128,35 +153,35 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
   <ConfigProvider :locale="componentLocale" :direction="direction" :theme="workbenchTheme">
   <Layout v-if="workspaceActive" class="app-shell" @dragover="onDragOver" @drop="onDrop">
     <WorkspaceHeader
-      :active-kind="editor.state.activeKind" :file-name="activeFileName" :modified="modified"
+      :active-kind="activeKind" :file-name="activeFileName" :modified="modified" :pdf-documents="pdfDocuments" :pdf-can-export="pdfCanExport"
       :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage"
       :export-task="exportTask" :diagnostic-count="editor.state.diagnostics.length" :locale="locale as OfficeLocale"
       :ribbon-variant="ribbonVariant" :direction="direction" :dark="preferences.dark" :accent="themeAccent" :region="preferences.region" :chrome="preferences.chrome" :zoom="preferences.zoom"
       @ribbon="preferences.ribbon = $event" @direction="regional.setDirection($event)" @dark="setDarkMode" @accent="setAccent" @region="setRegion" @chrome="preferences.chrome = $event" @zoom="preferences.zoom = $event" @reset="resetPreferences"
-      @action="onHeaderAction" @switch="switchWorkspace" @locale="setLanguage"
+      @action="onHeaderAction" @switch="switchWorkspace" @select-pdf="selectPdf" @locale="setLanguage"
     >
       <template #collaboration>
-        <Tooltip v-if="presenceMembers.length" :title="presenceLabel">
+        <Tooltip v-if="activeKind !== 'pdf' && presenceMembers.length" :title="presenceLabel">
           <Button type="text" :aria-label="presenceLabel" @click="serviceOpen = true"><UsersRound :size="16" /></Button>
         </Tooltip>
       </template>
     </WorkspaceHeader>
-    <Upload class="file-picker-host" :styles="{ root: { display: 'none' } }" aria-hidden="true" accept=".doc,.docx,.odt,.xls,.xlsx,.xlsb,.ods,.csv,.tsv,.xml,.office.json" :show-upload-list="false" :before-upload="importSelectedFile"><Button ref="importTrigger" class="file-picker-trigger" aria-hidden="true" tabindex="-1" /></Upload>
+    <Upload class="file-picker-host" :styles="{ root: { display: 'none' } }" aria-hidden="true" accept=".doc,.docx,.odt,.xls,.xlsx,.xlsb,.ods,.csv,.tsv,.xml,.office.json,.pdf,application/pdf" :show-upload-list="false" :before-upload="importSelectedFile"><Button ref="importTrigger" class="file-picker-trigger" aria-hidden="true" tabindex="-1" /></Upload>
 
-    <main :id="editor.state.activeKind === 'workbook' ? 'workbook-workspace' : 'document-workspace'" class="workspace" role="tabpanel" :aria-labelledby="editor.state.activeKind === 'workbook' ? 'workbook-tab' : 'document-tab'" :aria-label="editor.state.activeKind === 'workbook' ? t('workspace.workbook-area') : t('workspace.document-area')">
+    <main :id="`${activeKind}-workspace`" class="workspace" role="tabpanel" :aria-labelledby="`${activeKind}-tab`" :aria-label="activeKind === 'pdf' ? t('workspace.pdf-area', 'PDF 工作台') : activeKind === 'workbook' ? t('workspace.workbook-area') : t('workspace.document-area')">
       <WorkspaceFeedback :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage" :notice="notice" @cancel-import="cancelImport" @dismiss-parser-error="editor.state.parserStatus = 'idle'" />
-      <Result v-if="viewBlocked" status="403" title="查看权限已失效">
+      <Result v-if="activeKind !== 'pdf' && viewBlocked" status="403" title="查看权限已失效">
         <template #extra><Button @click="serviceOpen = true">打开协作与版本</Button></template>
       </Result>
       <KeepAlive v-else :max="2">
         <ExcelWorkbench
-          v-if="editor.state.activeKind === 'workbook'" :key="workbookKey" ref="workbookRef"
+          v-if="activeKind === 'workbook'" :key="workbookKey" ref="workbookRef"
           :studio-workbook-model="editor.state.workbook" :remote-presence="remoteCursors" :ribbon-variant="ribbonVariant" :studio="studio" :show-header="false" :can-undo="editor.canUndo" :can-redo="editor.canRedo" class="workbench"
           @update:model-value="onExcelChange" @import="files.importFile" @save="(view) => saveWorkbook(view, requestedAction)" @export="(view) => saveWorkbook(view, 'export')"
           @undo="undoContent('workbook', $event?.workbookId)" @redo="redoContent('workbook', $event?.workbookId)" @notify="(payload) => showNotice(payload.type, payload.message)"
         />
         <DocumentWorkbench
-          v-else :key="'document:' + editor.state.document.id" ref="documentRef"
+          v-else-if="activeKind === 'document'" :key="'document:' + editor.state.document.id" ref="documentRef"
           :model-value="editor.state.document" :remote-presence="remoteCursors" :ribbon-variant="ribbonVariant" :file-name="editor.state.document.name" :document-api="documentApi" :studio="studio" :show-header="false"
           :permission-user-id="studio.currentUserId" :permission-admin-user-id="studio.permissionAdminUserId"
           :can-undo="editor.canUndo" :can-redo="editor.canRedo" class="workbench"
@@ -164,6 +189,17 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
           @undo="undoContent('document', $event)" @redo="redoContent('document', $event)" @notify="(message) => showNotice('info', message)"
         />
       </KeepAlive>
+      <template v-if="activeKind === 'pdf'">
+        <PdfWorkbench v-if="activePdf && pdfCanView" :key="activePdf.getId()" ref="pdfRef" :pdf="activePdf" :studio="studio"
+          class="workbench" @save="requestExport()" />
+        <Result v-else-if="activePdf" status="403" :title="t('workspace.pdf-view-denied', '无权查看该 PDF')" />
+        <Result v-else :title="t('workspace.pdf-no-file', '没有打开的 PDF')">
+          <template #extra>
+            <Button type="primary" @click="requestImport">{{ t('workspace.open') }}</Button>
+            <Button @click="requestNew('pdf')">{{ t('workspace.new-pdf', '新建 PDF') }}</Button>
+          </template>
+        </Result>
+      </template>
     </main>
 
     <Modal v-model:open="renameOpen" :title="t('workspace.rename-title')" :ok-text="t('workspace.confirm')" :cancel-text="t('workspace.cancel')" @ok="renameFile">
@@ -174,8 +210,14 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
         <Alert v-if="renameError" id="workspace-rename-error" type="error" :message="renameError" show-icon />
       </Form>
     </Modal>
-    <OfficeServerPanel v-model:open="serviceOpen" :studio="studio" :unit-id="currentUnitId" :requested-unit-id="requestedUnit?.unitId"
-      :requested-unit-type="requestedUnit?.type" @connection="serviceConnection" />
+    <OfficeServerPanel :open="serviceOpen && activeKind !== 'pdf'" :studio="studio" :unit-id="currentUnitId" :requested-unit-id="requestedUnit?.unitId"
+      :requested-unit-type="requestedUnit?.type" @update:open="serviceOpen = $event" @connection="serviceConnection" />
+    <PdfOpenPasswordDialog :request="pdfPasswordRequest" @submit="pdf.submitPassword" @cancel="pdf.cancelPassword" @closed="focusActiveWorkbench" />
+    <Modal :open="Boolean(pendingClosePdf)" :title="t('workspace.close-pdf', '关闭 PDF')" :ok-text="t('workspace.close-without-saving', '关闭并放弃修改')"
+      :focus-trigger-after-close="false" :closable="{ afterClose: focusActiveWorkbench }"
+      :cancel-text="t('workspace.return-editing')" @ok="closePdf()" @cancel="pendingClosePdf = undefined">
+      <p>{{ t('workspace.unsaved-close-pdf', '此 PDF 有未保存的更改。') }}</p>
+    </Modal>
     <Modal :open="pendingNewKind !== null" :title="pendingNewKind === 'workbook' ? t('workspace.new-workbook') : t('workspace.new-document')" :ok-text="t('workspace.continue-create')" :cancel-text="t('workspace.return-editing')" @ok="pendingNewKind && createNew(pendingNewKind)" @cancel="pendingNewKind = null">
       <p>{{ t('workspace.pending-new', { kind: t(pendingNewKind === 'workbook' ? 'workspace.pending-workbook' : 'workspace.pending-document') }) }}</p>
     </Modal>

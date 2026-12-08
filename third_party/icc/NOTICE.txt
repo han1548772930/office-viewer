@@ -1,0 +1,8 @@
+sRGB2014.icc is an unmodified sRGB v2 profile from the International Color
+Consortium, used as the output intent in PDF/A archive copies.
+
+Source: https://registry.color.org/rgb-registry/profiles/sRGB2014.icc
+Profile description: https://registry.color.org/rgb-registry/srgbprofiles
+Terms of use: https://registry.color.org/profile-library/
+
+SHA-256: 384b832de3412066743b52a75ee906b6fb9fb8d9e09e936fc2c43223815c6e0a

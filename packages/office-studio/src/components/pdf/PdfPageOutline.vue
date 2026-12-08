@@ -1,0 +1,98 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Button, Empty, Tooltip, Tree, theme } from 'antdv-next'
+import type { TreeDataNode, TreeEmits } from 'antdv-next'
+import { BookmarkPlus, CornerDownRight, Move, Pencil, Trash2, X } from 'lucide-vue-next'
+import type { FPdf } from '../../api/pdf-facade.ts'
+
+type OutlineEntry = ReturnType<FPdf['getOutline']>[number]
+const props = defineProps<{ entries: readonly OutlineEntry[]; currentId: string; selectedId?: string; editable?: boolean; busy?: boolean }>()
+const emit = defineEmits<{ close: []; navigate: [pageId: string]; select: [id: string | undefined]; edit: [action: 'add' | 'child' | 'edit' | 'move' | 'delete'] }>()
+const { token } = theme.useToken()
+const body = ref<HTMLElement>()
+const height = ref(340)
+const userExpanded = ref<string[]>()
+const selected = ref<string>()
+const shownSelection = computed(() => props.selectedId ?? selected.value)
+let observer: ResizeObserver | undefined
+
+const entriesById = computed(() => new Map(props.entries.map(entry => [entry.id, entry])))
+const treeData = computed(() => {
+  const roots: TreeDataNode[] = []
+  const nodes = new Map<string, TreeDataNode>()
+  for (const entry of props.entries) {
+    const node: TreeDataNode = { key: entry.id, title: entry.title, selectable: props.editable || entry.pageId !== null }
+    const parent = entry.parentId === null ? undefined : nodes.get(entry.parentId)
+    if (parent) (parent.children ??= []).push(node)
+    else roots.push(node)
+    nodes.set(entry.id, node)
+  }
+  return roots
+})
+
+const expanded = computed(() => userExpanded.value?.filter(id => entriesById.value.has(id))
+  ?? props.entries.filter(entry => entry.expanded).map(entry => entry.id))
+
+watch([() => props.entries, () => props.currentId], () => {
+  if (selected.value && entriesById.value.get(selected.value)?.pageId === props.currentId) return
+  selected.value = props.entries.find(entry => entry.pageId === props.currentId)?.id
+}, { immediate: true })
+
+function expand(keys: readonly (string | number)[]): void { userExpanded.value = keys.map(String) }
+
+const select: TreeEmits<TreeDataNode>['select'] = (_keys, { node }) => {
+  const entry = entriesById.value.get(String(node.key))
+  if (!entry) return
+  selected.value = entry.id
+  emit('select', entry.id)
+  if (entry.pageId) emit('navigate', entry.pageId)
+}
+
+watch(() => props.selectedId, id => {
+  if (!id) return
+  const path = new Set(expanded.value), visited = new Set<string>()
+  let parent = entriesById.value.get(id)?.parentId
+  while (parent && !visited.has(parent)) { visited.add(parent); path.add(parent); parent = entriesById.value.get(parent)?.parentId }
+  userExpanded.value = [...path]
+})
+
+onMounted(() => {
+  const element = body.value
+  if (!element) return
+  const resize = () => { height.value = Math.max(1, element.clientHeight) }
+  resize()
+  if (typeof ResizeObserver === 'undefined') return
+  observer = new ResizeObserver(resize)
+  observer.observe(element)
+})
+onBeforeUnmount(() => observer?.disconnect())
+</script>
+
+<template>
+  <aside class="pdf-outline" aria-label="PDF 目录">
+    <header class="pdf-outline-header">
+      <span>目录</span>
+      <Tooltip title="关闭目录"><Button size="small" type="text" aria-label="关闭目录" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
+    </header>
+    <nav v-if="editable" class="pdf-outline-actions" aria-label="编辑 PDF 书签">
+      <Tooltip title="添加书签"><Button type="text" size="small" aria-label="添加书签" :disabled="busy" @click="emit('edit', 'add')"><template #icon><BookmarkPlus :size="15" /></template></Button></Tooltip>
+      <Tooltip title="添加子书签"><Button type="text" size="small" aria-label="添加子书签" :disabled="busy || !selectedId" @click="emit('edit', 'child')"><template #icon><CornerDownRight :size="15" /></template></Button></Tooltip>
+      <Tooltip title="编辑书签"><Button type="text" size="small" aria-label="编辑书签" :disabled="busy || !selectedId" @click="emit('edit', 'edit')"><template #icon><Pencil :size="15" /></template></Button></Tooltip>
+      <Tooltip title="移动书签"><Button type="text" size="small" aria-label="移动书签" :disabled="busy || !selectedId" @click="emit('edit', 'move')"><template #icon><Move :size="15" /></template></Button></Tooltip>
+      <Tooltip title="删除书签"><Button type="text" size="small" danger aria-label="删除书签" :disabled="busy || !selectedId" @click="emit('edit', 'delete')"><template #icon><Trash2 :size="15" /></template></Button></Tooltip>
+    </nav>
+    <div ref="body" class="pdf-outline-body">
+      <Tree v-if="treeData.length" :tree-data="treeData" :expanded-keys="expanded" :selected-keys="shownSelection ? [shownSelection] : []" :height="height"
+        block-node virtual aria-label="PDF 书签" @expand="expand" @select="select" />
+      <Empty v-else description="此 PDF 没有目录" />
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.pdf-outline { display: flex; flex-direction: column; flex: 0 0 clamp(154px, 21vw, 240px); width: clamp(154px, 21vw, 240px); min-height: 0; background: v-bind('token.colorBgContainer'); border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); }
+.pdf-outline-header { display: flex; flex: none; height: 34px; align-items: center; justify-content: space-between; padding-inline: 10px 6px; border-block-end: 1px solid v-bind('token.colorBorderSecondary'); color: v-bind('token.colorTextSecondary'); font-size: 12px; }
+.pdf-outline-actions { display: flex; flex: none; align-items: center; justify-content: space-around; min-height: 28px; border-block-end: 1px solid v-bind('token.colorBorderSecondary'); }
+.pdf-outline-body { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.pdf-outline-body :deep(.ant-tree-node-content-wrapper) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>

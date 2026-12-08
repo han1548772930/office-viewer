@@ -3,6 +3,7 @@ packages:
   - examples/*
 
 allowBuilds:
+  tesseract.js: false
   wasm-pack: true
 
 minimumReleaseAgeExclude:

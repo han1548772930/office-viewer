@@ -1,0 +1,219 @@
+import type { PdfPage } from './pdf-page-plan.ts'
+import { PDF_BUILTIN_STAMPS } from './pdf-stamps.ts'
+
+export type PdfAnnotationKind = 'highlight' | 'underline' | 'strikeout' | 'squiggly' | 'ink' | 'text' | 'stamp'
+export type PdfPoint = readonly [number, number]
+export type PdfAnnotationBounds = readonly [number, number, number, number]
+export type PdfAnnotationQuad = readonly [PdfPoint, PdfPoint, PdfPoint, PdfPoint]
+export type PdfAnnotationColor = readonly [number, number, number]
+
+/** Annotation coordinates are relative to the visible page, with the origin at its top left. */
+export interface PdfAnnotationInput {
+  kind: PdfAnnotationKind
+  bounds: PdfAnnotationBounds
+  quads?: readonly PdfAnnotationQuad[]
+  strokes?: readonly (readonly PdfPoint[])[]
+  color?: PdfAnnotationColor
+  lineWidth?: number
+  opacity?: number
+  content?: string
+  author?: string
+  parentId?: string
+  stampName?: string
+  stampDate?: string
+}
+
+export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'stampName' | 'stampDate'>> {
+  readonly id: string
+  readonly parentId?: string
+  readonly stampName?: string
+  readonly stampDate?: string
+}
+
+/** Preserve the author's coordinate basis when the page is rotated later. */
+export interface PdfAuthoredAnnotation extends PdfAnnotation {
+  readonly rotation: PdfPage['rotation']
+}
+
+export interface NativePdfAnnotation extends Omit<PdfAuthoredAnnotation, 'parentId'> {
+  readonly sourceIndex: number
+  readonly ordinal: number
+  readonly parentOrdinal?: number | null
+}
+
+export interface NativePdfAnnotationEdit extends PdfAnnotation {
+  readonly replaceOrdinal?: number
+}
+
+export const MAX_PDF_ANNOTATION_EDITS = 16_000
+export const MAX_PAGE_ANNOTATION_EDITS = 1024
+export const MAX_PDF_ANNOTATION_POINTS = 131_072
+export const MAX_PDF_ANNOTATION_TEXT = 2 * 1024 * 1024
+const MAX_POINTS = 16_384
+const MAX_TEXT_BYTES = 65_536
+const kinds: readonly PdfAnnotationKind[] = ['highlight', 'underline', 'strikeout', 'squiggly', 'ink', 'text', 'stamp']
+const encoder = new TextEncoder()
+
+function unit(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+function tuple(value: unknown, length: number): value is number[] {
+  return Array.isArray(value) && value.length === length && value.every(unit)
+}
+
+export function validAnnotationId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 256 && encoder.encode(value).length <= 256
+}
+
+function text(value: unknown, maxBytes = MAX_TEXT_BYTES): value is string {
+  return typeof value === 'string' && value.length <= maxBytes && encoder.encode(value).length <= maxBytes
+}
+
+function point(value: unknown): PdfPoint {
+  if (!tuple(value, 2)) throw new TypeError('Invalid PDF annotation point.')
+  return Object.freeze([value[0]!, value[1]!])
+}
+
+function quad(value: unknown): PdfAnnotationQuad {
+  if (!Array.isArray(value) || value.length !== 4) throw new TypeError('Invalid PDF annotation quadrilateral.')
+  return Object.freeze([point(value[0]), point(value[1]), point(value[2]), point(value[3])])
+}
+
+export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotation, 'id'> {
+  if (!input || !kinds.includes(input.kind) || !tuple(input.bounds, 4)
+    || input.bounds[0] >= input.bounds[2] || input.bounds[1] >= input.bounds[3]) {
+    throw new TypeError('Invalid PDF annotation bounds or kind.')
+  }
+  const { kind } = input
+  const stampName = input.stampName ?? (kind === 'stamp' ? 'Draft' : undefined)
+  const stampDate = input.stampDate ?? undefined
+  if (kind !== 'stamp' && (stampName !== undefined || stampDate !== undefined)
+    || kind === 'stamp' && (typeof stampName !== 'string' || !validAnnotationId(stampName))
+    || stampDate !== undefined && (!stampName?.startsWith('D_') || !/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(stampDate))) {
+    throw new TypeError('Invalid PDF stamp name or date.')
+  }
+  const stamp = kind === 'stamp' ? PDF_BUILTIN_STAMPS.find(entry => entry.name === stampName) : undefined
+  const color = input.color ?? stamp?.color ?? (kind === 'highlight' || kind === 'text' ? [1, 0.8, 0] : [0.85, 0.13, 0.13])
+  const opacity = input.opacity ?? (kind === 'highlight' ? 0.45 : 1)
+  const lineWidth = input.lineWidth ?? 1.5
+  const content = input.content ?? '', author = input.author ?? ''
+  if (!tuple(color, 3) || !unit(opacity) || typeof lineWidth !== 'number' || !Number.isFinite(lineWidth)
+    || lineWidth < 0 || lineWidth > 72 || !text(content) || !text(author, 1024)
+    || input.parentId !== undefined && (kind !== 'text' || !validAnnotationId(input.parentId))) {
+    throw new TypeError('Invalid PDF annotation appearance or content.')
+  }
+  const { bounds } = input
+  const sourceQuads = input.quads ?? (['highlight', 'underline', 'strikeout', 'squiggly'].includes(kind) ? [[
+    [bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[0], bounds[3]], [bounds[2], bounds[3]],
+  ]] : [])
+  const sourceStrokes = input.strokes ?? []
+  if (!Array.isArray(sourceQuads) || sourceQuads.length > 1024 || !Array.isArray(sourceStrokes)
+    || sourceStrokes.length > 256) throw new RangeError('PDF annotation point limit exceeded.')
+  const quads = Object.freeze(sourceQuads.map(quad))
+  let points = quads.length * 4
+  const strokes = Object.freeze(sourceStrokes.map(stroke => {
+    if (!Array.isArray(stroke) || stroke.length < 2 || (points += stroke.length) > MAX_POINTS) {
+      throw new RangeError('Invalid PDF ink stroke.')
+    }
+    return Object.freeze(stroke.map(point))
+  }))
+  if (kind === 'ink' ? !strokes.length || quads.length > 0 : strokes.length > 0
+    || (kind === 'text' || kind === 'stamp' ? quads.length > 0 : !quads.length)) throw new TypeError('Invalid PDF annotation geometry.')
+  return Object.freeze({
+    kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, quads, strokes,
+    color: Object.freeze([...color]) as PdfAnnotationColor, opacity, lineWidth, content, author,
+    ...(input.parentId ? { parentId: input.parentId } : {}),
+    ...(stampName ? { stampName } : {}),
+    ...(stampDate ? { stampDate } : {}),
+  })
+}
+
+export function rotateAnnotation(annotation: PdfAuthoredAnnotation, rotation: PdfPage['rotation']): PdfAnnotation {
+  const { rotation: original, ...value } = annotation
+  const delta = (rotation - original + 360) % 360
+  if (!delta) return value
+  const transform = ([x, y]: PdfPoint): PdfPoint => delta === 90 ? [1 - y, x] : delta === 180 ? [1 - x, 1 - y] : [y, 1 - x]
+  const { bounds } = annotation
+  const corners = [[bounds[0], bounds[1]], [bounds[2], bounds[1]], [bounds[0], bounds[3]], [bounds[2], bounds[3]]] as const
+  const transformed = corners.map(transform)
+  const xs = transformed.map(([x]) => x), ys = transformed.map(([, y]) => y)
+  return {
+    ...value,
+    bounds: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+    quads: annotation.quads.map(quad => [transform(quad[0]), transform(quad[1]), transform(quad[2]), transform(quad[3])]),
+    strokes: annotation.strokes.map(stroke => stroke.map(transform)),
+  }
+}
+
+export function annotationCost(annotation: PdfAnnotation): { points: number; text: number } {
+  return {
+    points: annotation.quads.length * 4 + annotation.strokes.reduce((count, stroke) => count + stroke.length, 0),
+    text: encoder.encode(annotation.id).length + encoder.encode(annotation.content).length + encoder.encode(annotation.author).length
+      + (annotation.parentId ? encoder.encode(annotation.parentId).length : 0)
+      + (annotation.stampName ? encoder.encode(annotation.stampName).length : 0) + (annotation.stampDate?.length ?? 0),
+  }
+}
+
+export function validateAnnotationEdits(pages: readonly PdfPage[]): void {
+  let edits = 0, points = 0, text = 0
+  for (const page of pages) {
+    const count = (page.annotations?.length ?? 0) + (page.removedAnnotations?.length ?? 0)
+    edits += count
+    if (count > MAX_PAGE_ANNOTATION_EDITS || edits > MAX_PDF_ANNOTATION_EDITS) throw new RangeError('PDF annotation edit limit exceeded.')
+    for (const annotation of page.annotations ?? []) {
+      const cost = annotationCost(annotation)
+      points += cost.points
+      text += cost.text
+    }
+    if (points > MAX_PDF_ANNOTATION_POINTS || text > MAX_PDF_ANNOTATION_TEXT) throw new RangeError('PDF annotation edit data limit exceeded.')
+  }
+}
+
+export function visibleAnnotations(page: PdfPage, native: readonly NativePdfAnnotation[]): readonly PdfAnnotation[] {
+  const nativeByOrdinal = new Map(native.map(annotation => [annotation.ordinal, annotation.id]))
+  const removed = new Set(page.removedAnnotations)
+  const annotations = new Map<string, PdfAnnotation>()
+  for (const { sourceIndex: _source, ordinal: _ordinal, parentOrdinal, ...annotation } of native) {
+    if (removed.has(annotation.id)) continue
+    const parentId = parentOrdinal == null ? undefined : nativeByOrdinal.get(parentOrdinal)
+    annotations.set(annotation.id, rotateAnnotation({ ...annotation, parentId }, page.rotation))
+  }
+  for (const annotation of page.annotations ?? []) {
+    annotations.set(annotation.id, rotateAnnotation(annotation, page.rotation))
+  }
+  // A native reply can be omitted from the writer's returned inventory if its
+  // parent's annotation falls outside the crop. Only filter explicitly removed
+  // threads here, including replies underneath an authored or native reply.
+  const hidden = new Set([...removed].filter(id => !annotations.has(id)))
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const annotation of annotations.values()) {
+      if (annotation.parentId && hidden.has(annotation.parentId) && !hidden.has(annotation.id)) {
+        hidden.add(annotation.id)
+        changed = true
+      }
+    }
+  }
+  return Array.from(annotations.values()).filter(annotation => !hidden.has(annotation.id))
+}
+
+export function annotationThread(annotations: readonly PdfAnnotation[], id: string): ReadonlySet<string> {
+  const children = new Map<string, string[]>()
+  for (const annotation of annotations) {
+    if (!annotation.parentId) continue
+    const replies = children.get(annotation.parentId) ?? []
+    replies.push(annotation.id)
+    children.set(annotation.parentId, replies)
+  }
+  const result = new Set([id]), pending = [id]
+  while (pending.length) {
+    for (const child of children.get(pending.pop()!) ?? []) {
+      if (result.has(child)) continue
+      result.add(child)
+      pending.push(child)
+    }
+  }
+  return result
+}

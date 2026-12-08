@@ -11,9 +11,13 @@
   },
   "dependencies": {
     "@office-studio/office-studio": "workspace:*",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "antdv-next": "^1.8.4",
     "lucide-vue-next": "^1.0.0",
     "pinia": "^4.1.0",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0",
     "vue": "^3.5.44",
     "vue-i18n": "^11.4.18"
   }

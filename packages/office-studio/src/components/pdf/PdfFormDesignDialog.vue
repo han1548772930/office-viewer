@@ -1,0 +1,111 @@
+<script setup lang="ts">
+import { computed, ref, useId, watch } from 'vue'
+import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select, Space } from 'antdv-next'
+import { Plus } from 'lucide-vue-next'
+import type { PdfFormDesignField, PdfFormKind, PdfFormValue } from '../../api/pdf-facade.ts'
+import type { PdfFormDesignDraft } from './use-pdf-form-design.ts'
+
+const props = defineProps<{ draft?: PdfFormDesignDraft; open: boolean; busy: boolean; error: string }>()
+const emit = defineEmits<{ submit: [field: PdfFormDesignField]; addPlacement: []; close: []; closed: [] }>()
+const id = useId()
+const labels: Record<PdfFormKind, string> = { text: '文本字段', checkbox: '复选框', radio: '单选组', dropdown: '下拉框', list: '列表框' }
+const kind = computed(() => props.draft?.kind)
+const choice = computed(() => kind.value === 'dropdown' || kind.value === 'list')
+const defaults = () => ({ name: '', label: '', required: false, readOnly: false, multiline: false, maxLength: null as number | null,
+  editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
+  options: '', choices: [] as string[] })
+const fields = ref(defaults())
+const validation = ref(''), composing = ref(false)
+const radioOptions = computed(() => props.draft?.widgets.flatMap(widget => widget.onValue ? [{ value: widget.onValue, label: widget.onValue }] : []) ?? [])
+const parsed = computed(() => fields.value.options.split(/\r?\n/u).filter(line => line.trim()).map(line => {
+  const tab = line.indexOf('\t')
+  const value = (tab < 0 ? line : line.slice(0, tab)).trim()
+  return { value, label: (tab < 0 ? value : line.slice(tab + 1).trim()) || value }
+}))
+watch(() => props.draft?.id, () => { fields.value = { ...defaults(), name: props.draft?.name ?? '' }; validation.value = ''; composing.value = false })
+
+function selectDefault(value: unknown): void {
+  fields.value.choices = typeof value === 'string' ? [value] : Array.isArray(value) ? value.map(String) : []
+}
+
+function confirm(): void {
+  const design = props.draft, draft = fields.value
+  if (!props.open || !design?.widgets.length || props.busy || composing.value) return
+  validation.value = ''
+  const name = draft.name.trim()
+  if (!name || name.includes('.')) { validation.value = '请输入有效且不含句点的字段名。'; return }
+  let widgets = design.widgets, defaultValue: PdfFormValue | undefined
+  let options: PdfFormDesignField['options']
+  if (design.kind === 'text') {
+    if (draft.maxLength !== null && (!Number.isSafeInteger(draft.maxLength) || draft.maxLength < 1 || draft.maxLength > 65536
+      || Array.from(draft.text).length > draft.maxLength)) { validation.value = '文本默认值必须符合最大字符数。'; return }
+    defaultValue = { kind: 'text', text: draft.text }
+  } else if (design.kind === 'checkbox') {
+    const onValue = draft.onValue.trim()
+    if (!onValue || onValue === 'Off') { validation.value = '请输入有效的复选框导出值。'; return }
+    widgets = widgets.map(widget => ({ ...widget, onValue }))
+    defaultValue = { kind: 'button', name: draft.checked ? onValue : null }
+  } else if (design.kind === 'radio') {
+    defaultValue = { kind: 'button', name: draft.radio ?? (draft.noToggleToOff ? radioOptions.value[0]?.value ?? null : null) }
+  } else {
+    options = parsed.value
+    if (!options.length || options.length > 1024 || options.some(item => !item.value) || new Set(options.map(item => item.value)).size !== options.length) {
+      validation.value = '请输入不重复的选项值。'; return
+    }
+    const values = draft.choices.filter(value => options?.some(item => item.value === value))
+    defaultValue = { kind: 'choice', values: design.kind === 'list' && draft.multiSelect ? values : values.slice(0, 1) }
+  }
+  emit('submit', { id: design.id, name, label: draft.label.trim() || name, widgets, kind: design.kind,
+    required: draft.required, readOnly: draft.readOnly, defaultValue,
+    ...(design.kind === 'text' ? { multiline: draft.multiline, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
+    ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff } : {}),
+    ...(design.kind === 'dropdown' ? { editable: draft.editable } : {}), ...(design.kind === 'list' ? { multiSelect: draft.multiSelect } : {}),
+    ...(options ? { options } : {}) })
+}
+</script>
+
+<template>
+  <Modal :open="open" :title="kind ? `添加${labels[kind]}` : '添加字段'" width="min(510px, calc(100vw - 24px))" :mask="{ closable: false }"
+    :focusable="{ focusTriggerAfterClose: false }" :keyboard="!composing" :closable="{ afterClose: () => emit('closed'), disabled: composing }"
+    destroy-on-hidden @cancel="emit('close')">
+    <Form v-if="draft" layout="vertical" :model="fields" :disabled="busy" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
+      <FormItem label="字段名" required><Input v-model:value="fields.name" aria-label="字段名" :maxlength="1024" /></FormItem>
+      <FormItem label="显示名称"><Input v-model:value="fields.label" aria-label="显示名称" :maxlength="1024" /></FormItem>
+      <Space wrap><FormItem><Checkbox v-model:checked="fields.required">必填</Checkbox></FormItem><FormItem><Checkbox v-model:checked="fields.readOnly">只读</Checkbox></FormItem></Space>
+      <template v-if="kind === 'text'">
+        <FormItem><Checkbox v-model:checked="fields.multiline">多行</Checkbox></FormItem>
+        <FormItem label="最大字符数"><InputNumber v-model:value="fields.maxLength" :min="1" :max="65536" :precision="0" aria-label="最大字符数" /></FormItem>
+        <FormItem label="默认值"><Input.TextArea v-if="fields.multiline" v-model:value="fields.text" :rows="2" :maxlength="65536" aria-label="默认值" />
+          <Input v-else v-model:value="fields.text" aria-label="默认值" :maxlength="65536" /></FormItem>
+      </template>
+      <template v-else-if="kind === 'checkbox'">
+        <FormItem label="导出值"><Input v-model:value="fields.onValue" aria-label="导出值" :maxlength="1024" /></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.checked">默认勾选</Checkbox></FormItem>
+      </template>
+      <template v-else-if="kind === 'radio'">
+        <FormItem label="默认项" :html-for="`${id}-radio`"><Select :id="`${id}-radio`" v-model:value="fields.radio" :options="radioOptions"
+          :virtual="radioOptions.length > 80" allow-clear /></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.noToggleToOff">必须保留一个选中项</Checkbox></FormItem>
+      </template>
+      <template v-else-if="choice">
+        <FormItem label="选项"><Input.TextArea v-model:value="fields.options" :rows="3" :maxlength="65536" aria-label="选项"
+          aria-description="每行一个选项，制表符可分隔选项值和标签。" /></FormItem>
+        <FormItem v-if="kind === 'dropdown'"><Checkbox v-model:checked="fields.editable">允许输入其他值</Checkbox></FormItem>
+        <FormItem v-if="kind === 'list'"><Checkbox v-model:checked="fields.multiSelect">允许多选</Checkbox></FormItem>
+        <FormItem label="默认值" :html-for="`${id}-choices`"><Select :id="`${id}-choices`" :options="parsed" :virtual="parsed.length > 80" allow-clear
+          :value="kind === 'list' && fields.multiSelect ? fields.choices : fields.choices[0]" :mode="kind === 'list' && fields.multiSelect ? 'multiple' : undefined" @update:value="selectDefault" /></FormItem>
+      </template>
+      <Alert v-if="validation || error" type="error" :title="validation || error" show-icon />
+    </Form>
+    <template #footer>
+      <Space wrap>
+        <span v-if="draft" role="status">{{ draft.widgets.length }} 个位置</span>
+        <Button :disabled="composing || busy || !draft || draft.widgets.length >= 1024" @click="emit('addPlacement')">
+          <template #icon><Plus :size="15" /></template>{{ kind === 'radio' ? '添加单选项' : '增加位置' }}
+        </Button>
+        <Button :disabled="composing" @click="emit('close')">{{ busy ? '取消处理' : '取消' }}</Button>
+        <Button type="primary" :loading="busy" :disabled="composing" @click="confirm">创建字段</Button>
+      </Space>
+    </template>
+  </Modal>
+</template>

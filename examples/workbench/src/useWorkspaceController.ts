@@ -13,9 +13,10 @@ import {
   type OfficeExportCommandInput,
 } from '@office-studio/office-studio'
 import { studio, officeAPI } from './runtime'
-import { createWorkspaceFileOperations, workspaceFileNameError, type ExportTask, type FileAction, type FileSnapshot, type NoticeType, type WorkspaceKind } from './workspace-file-operations'
+import { createWorkspaceFileOperations, workspaceFileNameError, type ExportTask, type FileAction, type FileSnapshot, type NoticeType, type OfficeWorkspaceKind, type WorkspaceKind } from './workspace-file-operations'
 import { createWorkspaceHistoryOperations } from './workspace-history-operations'
 import { createWorkspaceUnitKey } from './workspace-unit-key'
+import { useWorkspacePdf } from './use-workspace-pdf'
 
 export function useWorkspaceController() {
   const editor = useEditorStore(studio.pinia)
@@ -26,12 +27,14 @@ export function useWorkspaceController() {
   const renameOpen = ref(false)
   const renameValue = ref('')
   const renameError = ref('')
-  let renameTarget: { kind: WorkspaceKind; unitId: string } | undefined
-  const pendingNewKind = ref<WorkspaceKind | null>(null)
+  let renameTarget: { kind: OfficeWorkspaceKind; unitId: string } | undefined
+  const pendingNewKind = ref<OfficeWorkspaceKind | null>(null)
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
 
+  const pdf = useWorkspacePdf(showNotice)
+  const activeKind = computed<WorkspaceKind>(() => pdf.visible.value ? 'pdf' : editor.state.activeKind)
   const activeModel = computed(() => editor.state.activeKind === 'workbook' ? editor.state.workbook : editor.state.document)
-  const activeFileName = computed(() => activeModel.value.name)
+  const activeFileName = computed(() => activeKind.value === 'pdf' ? pdf.name.value : activeModel.value.name)
   const unitKey = createWorkspaceUnitKey()
   const workbookKey = computed(() => {
     const id = editor.state.workbook.id
@@ -49,7 +52,7 @@ export function useWorkspaceController() {
     documentFacade = id ? officeAPI.getDocument(id) ?? undefined : undefined
     return documentFacade
   })
-  const modified = computed(() => activeModel.value.modified)
+  const modified = computed(() => activeKind.value === 'pdf' ? pdf.modified.value : activeModel.value.modified)
   const workbookExportPresentations = new WeakMap<WorkbookModel | DocumentModel, {
     generation: number; userId: string; permissionGeneration: number; historyOwner: object; childrenCurrent(): boolean
   }>()
@@ -62,10 +65,10 @@ export function useWorkspaceController() {
 
   const contentHistory = createWorkspaceHistoryOperations({
     captureTarget: () => {
-      const kind = editor.state.activeKind, unitId = activeModel.value.id
+      const kind = activeKind.value, unitId = kind === 'pdf' ? pdf.activePdf.value?.getId() : activeModel.value.id
       return unitId ? { kind, unitId } : undefined
     },
-    replay: (direction, { kind, unitId }) => studio[direction](kind, unitId),
+    replay: (direction, { kind, unitId }) => kind === 'pdf' ? pdf.activePdf.value?.[direction]() ?? false : studio[direction](kind, unitId),
     onError: (direction, error) => {
       const action = direction === 'undo' ? '撤销' : '重做'
       if (error instanceof ContentHistoryCanceledError) showNotice('info', `${action}已取消`)
@@ -88,8 +91,35 @@ export function useWorkspaceController() {
   }
 
   const files = createWorkspaceFileOperations<WorkbookModel | DocumentModel, File>({
-    importFile: (file) => editor.importFile(file),
+    async importFile(file, signal) {
+      if (!/\.pdf$/i.test(file.name) && file.type.toLowerCase() !== 'application/pdf') {
+        const applied = await editor.importFile(file)
+        if (applied && !signal.aborted) pdf.visible.value = false
+        return applied
+      }
+      editor.parser.cancel()
+      editor.state.parserStatus = 'loading'
+      editor.state.parserMessage = `正在读取 ${file.name}`
+      editor.state.diagnostics = []
+      try {
+        const applied = await pdf.open(file, signal)
+        if (applied && !signal.aborted) {
+          editor.state.parserStatus = 'ready'
+          editor.state.parserMessage = '解析完成'
+        } else if (!signal.aborted) {
+          editor.state.parserStatus = 'idle'
+          editor.state.parserMessage = ''
+        }
+        return applied
+      } catch (error) {
+        if (signal.aborted) return false
+        editor.state.parserStatus = 'error'
+        editor.state.parserMessage = error instanceof Error ? error.message : 'PDF 解析失败。'
+        throw error
+      }
+    },
     cancelImport: () => editor.parser.cancel(),
+    capturePdf: pdf.captureOutput,
     capture: async (kind = editor.state.activeKind, options) => {
       const initial = kind === 'workbook' ? editor.state.workbook : editor.state.document
       const id = initial.id!
@@ -152,25 +182,38 @@ export function useWorkspaceController() {
   }
 
   function switchWorkspace(kind: WorkspaceKind): void {
-    if (kind === editor.state.activeKind) return
+    if (kind === activeKind.value) return
     cancelImport()
-    officeAPI.setActiveKind(kind)
+    pdf.pendingClose.value = undefined
+    if (kind === 'pdf') {
+      try { pdf.show() } catch (error) { pdf.report(error) }
+    } else {
+      officeAPI.setActiveKind(kind)
+      pdf.visible.value = false
+    }
   }
 
   function createNew(kind: WorkspaceKind): void {
     cancelImport()
+    if (kind === 'pdf') {
+      try { pdf.create() } catch (error) { pdf.report(error) }
+      return
+    }
     if (kind === 'workbook') officeAPI.createWorkbook({ name: '未命名工作簿' })
     else officeAPI.createDocument({ name: '未命名文档' })
+    pdf.visible.value = false
     pendingNewKind.value = null
   }
 
   function requestNew(kind: WorkspaceKind): void {
+    if (kind === 'pdf') { createNew(kind); return }
     const replaced = kind === 'workbook' ? editor.state.workbook : editor.state.document
     if (replaced.modified) pendingNewKind.value = kind
     else createNew(kind)
   }
 
   function requestRename(): void {
+    if (activeKind.value === 'pdf') return
     const savepoint = editor.captureSavepoint()
     renameTarget = { kind: savepoint.kind, unitId: savepoint.unitId }
     renameValue.value = activeFileName.value
@@ -207,6 +250,24 @@ export function useWorkspaceController() {
     void files.exportFile(action, 'document')
   }
 
+  function selectPdf(id: string): void {
+    cancelImport()
+    pdf.pendingClose.value = undefined
+    try { pdf.show(id, true) } catch (error) { pdf.report(error) }
+  }
+
+  function closePdf(id = pdf.pendingClose.value): void {
+    if (!id) return
+    if (exportTask.value?.pdfUnitId === id) files.cancelExport()
+    try { pdf.close(id) } catch (error) { pdf.report(error) }
+  }
+
+  function requestClosePdf(): void {
+    if (activeKind.value !== 'pdf') return
+    try { const target = pdf.requestClose(); if (target) closePdf(target) }
+    catch (error) { pdf.report(error) }
+  }
+
   function onDragOver(event: DragEvent): void {
     if (!event.dataTransfer?.types.includes('Files')) return
     event.preventDefault()
@@ -221,16 +282,21 @@ export function useWorkspaceController() {
     void files.importFile(file)
   }
 
-  function onPageHide(event: PageTransitionEvent): void { if (!event.persisted) files.dispose() }
+  function onPageHide(event: PageTransitionEvent): void {
+    if (event.persisted) return
+    workspaceActive.value = false
+    files.dispose()
+    pdf.dispose()
+  }
   watch(activeFileName, (name) => { document.title = `${name} · Office Studio` }, { immediate: true })
-  const routeHash = (kind: WorkspaceKind) => kind === 'document' ? '#docs' : '#sheets'
+  const routeHash = (kind: WorkspaceKind) => kind === 'pdf' ? '#pdf' : kind === 'document' ? '#docs' : '#sheets'
   function readProductRoute() {
     if (!workspaceActive.value) return
-    const kind = location.hash === '#docs' ? 'document' : 'workbook'
+    const kind = location.hash === '#pdf' ? 'pdf' : location.hash === '#docs' ? 'document' : 'workbook'
     if (location.hash !== routeHash(kind)) history.replaceState(history.state, '', routeHash(kind))
     switchWorkspace(kind)
   }
-  watch(() => editor.state.activeKind, kind => {
+  watch(activeKind, kind => {
     if (!workspaceActive.value) return
     if (location.hash !== routeHash(kind)) history.pushState(null, '', routeHash(kind))
   }, { flush: 'sync' })
@@ -240,6 +306,7 @@ export function useWorkspaceController() {
     // and history owners. A replacement empty model is not a new open unit.
     workspaceActive.value = false
     files.dispose()
+    pdf.dispose()
     if (noticeTimer) clearTimeout(noticeTimer)
   })
   onMounted(() => {
@@ -249,17 +316,19 @@ export function useWorkspaceController() {
   })
   onUnmounted(() => {
     lifecycle.dispose()
+    workspaceActive.value = false
     files.dispose()
+    pdf.dispose()
     window.removeEventListener('hashchange', readProductRoute)
     window.removeEventListener('pagehide', onPageHide)
     if (noticeTimer) clearTimeout(noticeTimer)
   })
 
   return {
-    editor, studio, workspaceActive, notice, activeFileName, workbookKey, documentApi, modified,
+    editor, studio, workspaceActive, notice, activeFileName, workbookKey, documentApi, modified, activeKind, pdf,
     exportTask, diagnosticsOpen, renameOpen, renameValue, renameError, pendingNewKind,
     files, showNotice, undoContent, redoContent, cancelImport, switchWorkspace, requestNew, createNew,
     requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,
-    saveDocument, onDragOver, onDrop,
+    saveDocument, selectPdf, requestClosePdf, closePdf, onDragOver, onDrop,
   }
 }

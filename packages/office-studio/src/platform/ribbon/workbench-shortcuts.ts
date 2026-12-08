@@ -1,5 +1,6 @@
 import type { OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
+import { activePdfUnitId } from '../../api/pdf-facade.ts'
 
 export interface OfficeShortcut {
   id: string
@@ -10,7 +11,7 @@ export interface OfficeShortcut {
   when?: () => boolean
 }
 interface Key { key: string; ctrl: boolean; meta: boolean; alt: boolean; shift: boolean; mod: boolean }
-interface Host { root: HTMLElement; current: () => boolean }
+interface Host { root: HTMLElement; current: () => boolean; resolveUnitId?: () => string | undefined }
 
 function parse(binding: string): Key {
   if (typeof binding !== 'string' || binding.length > 128) throw new TypeError('快捷键无效。')
@@ -61,11 +62,16 @@ export class FShortcut {
   private host(): Host | undefined {
     return [...this.hosts].reverse().find(host => {
       const focused = host.root.ownerDocument.activeElement
-      return focused && host.root.contains(focused) && focused.closest('.excel-workbench,.document-workbench') === host.root && host.current()
+      return focused && host.root.contains(focused) && focused.closest('.excel-workbench,.document-workbench,.pdf-workbench') === host.root && host.current()
     })
   }
-  bind(root: HTMLElement, current: () => boolean): Disposable {
-    this.alive(); const host = { root, current }; this.hosts.push(host)
+  bind(root: HTMLElement, current: () => boolean, resolveUnitId?: () => string | undefined): Disposable {
+    this.alive(); const host = { root, current, resolveUnitId }; this.hosts.push(host)
+    const getUnit = () => {
+      if (host.resolveUnitId) return host.resolveUnitId()
+      if (root.classList.contains('pdf-workbench')) return activePdfUnitId(this.api)
+      return this.api.editor.state.activeKind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId
+    }
     const capture = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || this.host() !== host) return
       const focused = root.ownerDocument.activeElement
@@ -75,12 +81,12 @@ export class FShortcut {
         if (shortcutEvent(event)) { event.preventDefault(); event.stopPropagation() }
         return
       }
-      const kind = this.api.editor.state.activeKind, unitId = kind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId
+      const kind = this.api.editor.state.activeKind, unitId = getUnit()
       const selected = this.registrations.filter(item => matches(item.key, event))
         .sort((a, b) => (b.definition.priority ?? 0) - (a.definition.priority ?? 0) || this.registrations.indexOf(b) - this.registrations.indexOf(a))
         .find(item => !item.definition.when || item.definition.when())
       if (!selected || !this.isEnabled() || this.host() !== host || !this.registrations.includes(selected)
-        || kind !== this.api.editor.state.activeKind || unitId !== (kind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId)) return
+        || !unitId || unitId !== getUnit() || (!root.classList.contains('pdf-workbench') && kind !== this.api.editor.state.activeKind)) return
       event.preventDefault(); event.stopPropagation()
       // Common command observers and capability guards still decide whether the
       // operation is permitted. Re-evaluate owner/context after each callback.

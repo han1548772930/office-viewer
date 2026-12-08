@@ -5,6 +5,14 @@ use std::io::{self, Write};
 use lopdf::{Dictionary, Document, LoadOptions, Object, ObjectId, dictionary};
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::{self, PdfAnnotationSpec};
+use crate::content_images::PdfContentImageAssetSpec;
+use crate::content_objects::{self, PdfContentObjectSpec};
+use crate::form::{self, PdfFormValueSpec};
+use crate::link_write::{self, PdfLinkSpec};
+use crate::outline;
+use crate::text_edit::{self, PdfTextEdit};
+
 const MAX_PAGES: usize = 4_000;
 const MAX_TREE_DEPTH: usize = 100;
 
@@ -13,9 +21,13 @@ const MAX_TREE_DEPTH: usize = 100;
 pub enum PdfError {
     Invalid(&'static str),
     Protected,
+    PasswordRequired,
+    PasswordIncorrect,
+    PermissionDenied,
     Signed,
     Limit,
     Native(lopdf::Error),
+    Render(pdf_oxide::Error),
 }
 
 impl fmt::Display for PdfError {
@@ -23,11 +35,19 @@ impl fmt::Display for PdfError {
         match self {
             Self::Invalid(message) => output.write_str(message),
             Self::Protected => output.write_str("PDF requires password or file permissions"),
+            Self::PasswordRequired => {
+                output.write_str("An opening password is required for this PDF")
+            }
+            Self::PasswordIncorrect => output.write_str("The PDF password is incorrect"),
+            Self::PermissionDenied => {
+                output.write_str("The PDF file permissions deny this operation")
+            }
             Self::Signed => {
                 output.write_str("Editing this PDF would invalidate a digital signature")
             }
             Self::Limit => output.write_str("PDF exceeds the configured resource budget"),
             Self::Native(error) => fmt::Display::fmt(error, output),
+            Self::Render(error) => fmt::Display::fmt(error, output),
         }
     }
 }
@@ -55,6 +75,20 @@ pub struct PdfPageSpec {
     pub width: f64,
     pub height: f64,
     pub rotation: i32,
+    #[serde(default)]
+    pub links: Vec<PdfLinkSpec>,
+    #[serde(default)]
+    pub remove_link_ordinals: Vec<usize>,
+    #[serde(default)]
+    pub annotations: Vec<PdfAnnotationSpec>,
+    #[serde(default)]
+    pub remove_annotation_ordinals: Vec<usize>,
+    #[serde(default)]
+    pub text_edits: Vec<PdfTextEdit>,
+    #[serde(default)]
+    pub form_values: Vec<PdfFormValueSpec>,
+    #[serde(default)]
+    pub content_objects: Option<Vec<PdfContentObjectSpec>>,
 }
 
 impl PdfPageSpec {
@@ -64,6 +98,13 @@ impl PdfPageSpec {
             width,
             height,
             rotation,
+            links: Vec::new(),
+            remove_link_ordinals: Vec::new(),
+            annotations: Vec::new(),
+            remove_annotation_ordinals: Vec::new(),
+            text_edits: Vec::new(),
+            form_values: Vec::new(),
+            content_objects: None,
         }
     }
 }
@@ -76,7 +117,7 @@ fn check_dimension(value: f64) -> Result<f64, PdfError> {
     }
 }
 
-fn load_pdf(bytes: &[u8], working_bytes: usize) -> Result<Document, PdfError> {
+pub(crate) fn load_pdf(bytes: &[u8], working_bytes: usize) -> Result<Document, PdfError> {
     if bytes.len() > working_bytes / 6 {
         return Err(PdfError::Limit);
     }
@@ -94,12 +135,20 @@ fn load_pdf(bytes: &[u8], working_bytes: usize) -> Result<Document, PdfError> {
     Ok(document)
 }
 
-fn page_root(document: &Document) -> Result<ObjectId, PdfError> {
+pub(crate) fn has_signatures(document: &Document) -> bool {
+    document.objects.values().any(|object| {
+        object
+            .as_dict()
+            .is_ok_and(|dict| dict.has_type(b"Sig") || dict.has(b"ByteRange"))
+    })
+}
+
+pub(crate) fn page_root(document: &Document) -> Result<ObjectId, PdfError> {
     Ok(document.catalog()?.get(b"Pages")?.as_reference()?)
 }
 
 /// Walk actual Kids in order. Count is descriptive and cannot allocate the result.
-fn source_pages(document: &Document, root: ObjectId) -> Result<Vec<ObjectId>, PdfError> {
+pub(crate) fn source_pages(document: &Document, root: ObjectId) -> Result<Vec<ObjectId>, PdfError> {
     fn visit(
         document: &Document,
         id: ObjectId,
@@ -151,7 +200,7 @@ fn source_pages(document: &Document, root: ObjectId) -> Result<Vec<ObjectId>, Pd
     Ok(output)
 }
 
-fn inherited<'a>(
+pub(crate) fn inherited<'a>(
     document: &'a Document,
     mut id: ObjectId,
     property: &[u8],
@@ -171,7 +220,7 @@ fn inherited<'a>(
     Err(PdfError::Limit)
 }
 
-fn box_coordinates(document: &Document, source: &Object) -> Result<[f64; 4], PdfError> {
+pub(crate) fn box_coordinates(document: &Document, source: &Object) -> Result<[f64; 4], PdfError> {
     let values = document.dereference(source)?.1.as_array()?;
     let [left, bottom, right, top] = values.as_slice() else {
         return Err(PdfError::Invalid("Invalid PDF page box"));
@@ -212,25 +261,42 @@ fn rotation(document: &Document, page: ObjectId) -> Result<i32, PdfError> {
     }
 }
 
-fn page_geometry(document: &Document, page: ObjectId) -> Result<PdfPageGeometry, PdfError> {
+pub(crate) fn visible_page_box(document: &Document, page: ObjectId) -> Result<[f64; 4], PdfError> {
     let media = inherited(document, page, b"MediaBox")?
         .ok_or(PdfError::Invalid("PDF page is missing MediaBox"))?;
     let media = box_coordinates(document, media)?;
     let visible = match inherited(document, page, b"CropBox")? {
         Some(crop) => {
             let crop = box_coordinates(document, crop)?;
-            [
+            let intersection = [
                 media[0].max(crop[0]),
                 media[1].max(crop[1]),
                 media[2].min(crop[2]),
                 media[3].min(crop[3]),
-            ]
+            ];
+            if intersection[0] < intersection[2] && intersection[1] < intersection[3] {
+                intersection
+            } else {
+                media
+            }
         }
         None => media,
     };
+    Ok(visible)
+}
+
+pub(crate) fn page_geometry(
+    document: &Document,
+    page: ObjectId,
+) -> Result<PdfPageGeometry, PdfError> {
+    let visible = visible_page_box(document, page)?;
+    let unit = match document.get_dictionary(page)?.get(b"UserUnit") {
+        Ok(value) => check_dimension(document.dereference(value)?.1.as_float_f64()?)?,
+        Err(_) => 1.0,
+    };
     Ok(PdfPageGeometry {
-        width: check_dimension(visible[2] - visible[0])?,
-        height: check_dimension(visible[3] - visible[1])?,
+        width: check_dimension((visible[2] - visible[0]) * unit)?,
+        height: check_dimension((visible[3] - visible[1]) * unit)?,
         rotation: rotation(document, page)?,
     })
 }
@@ -276,7 +342,7 @@ impl Write for BoundedFile {
     }
 }
 
-fn serialize(document: &mut Document, limit: usize) -> Result<Vec<u8>, PdfError> {
+pub(crate) fn serialize(document: &mut Document, limit: usize) -> Result<Vec<u8>, PdfError> {
     let mut file = BoundedFile {
         bytes: Vec::new(),
         limit,
@@ -286,7 +352,7 @@ fn serialize(document: &mut Document, limit: usize) -> Result<Vec<u8>, PdfError>
     if file.exhausted {
         return Err(PdfError::Limit);
     }
-    result?;
+    result.map_err(lopdf::Error::from)?;
     Ok(file.bytes)
 }
 
@@ -299,10 +365,39 @@ pub fn write_pdf(
     working_bytes: usize,
     output_bytes: usize,
 ) -> Result<Vec<u8>, PdfError> {
+    write_pdf_with_images(
+        source,
+        pages,
+        PdfImageInputs::default(),
+        working_bytes,
+        output_bytes,
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PdfImageInputs<'a> {
+    pub assets: &'a [PdfContentImageAssetSpec],
+    pub bytes: &'a [u8],
+}
+
+pub(crate) fn write_pdf_with_images(
+    source: Option<&[u8]>,
+    pages: &[PdfPageSpec],
+    images: PdfImageInputs<'_>,
+    working_bytes: usize,
+    output_bytes: usize,
+) -> Result<Vec<u8>, PdfError> {
     if pages.is_empty() {
         return Err(PdfError::Invalid("A PDF requires at least one page"));
     }
     if pages.len() > MAX_PAGES {
+        return Err(PdfError::Limit);
+    }
+    if source
+        .map_or(0, <[u8]>::len)
+        .saturating_add(images.bytes.len())
+        > working_bytes / 6
+    {
         return Err(PdfError::Limit);
     }
     let limit = output_bytes.min(working_bytes / 6);
@@ -323,12 +418,29 @@ pub fn write_pdf(
     };
 
     let mut retained = BTreeSet::new();
-    let mut unchanged = source.is_some() && original.len() == pages.len();
+    let mut unchanged = source.is_some()
+        && original.len() == pages.len()
+        && images.assets.is_empty()
+        && images.bytes.is_empty();
     for (position, page) in pages.iter().enumerate() {
         check_dimension(page.width)?;
         check_dimension(page.height)?;
         if ![0, 90, 180, 270].contains(&page.rotation) {
             return Err(PdfError::Invalid("Invalid requested page rotation"));
+        }
+        unchanged &= page.links.is_empty()
+            && page.remove_link_ordinals.is_empty()
+            && page.annotations.is_empty()
+            && page.remove_annotation_ordinals.is_empty()
+            && page.text_edits.is_empty()
+            && page.form_values.is_empty()
+            && page.content_objects.is_none();
+        if page.source_index.is_none()
+            && (!page.text_edits.is_empty() || !page.form_values.is_empty())
+        {
+            return Err(PdfError::Invalid(
+                "PDF text or form edits require a source page",
+            ));
         }
         if let Some(index) = page.source_index {
             let id = *original
@@ -355,14 +467,11 @@ pub fn write_pdf(
         }
         return Ok(bytes.to_vec());
     }
-    if document.objects.values().any(|object| {
-        object
-            .as_dict()
-            .is_ok_and(|dict| dict.has_type(b"Sig") || dict.has(b"ByteRange"))
-    }) {
+    if has_signatures(&document) {
         return Err(PdfError::Signed);
     }
 
+    outline::clear_outline_targets(&mut document, &original, &retained)?;
     let mut children = Vec::with_capacity(pages.len());
     for page in pages {
         let id = if let Some(index) = page.source_index {
@@ -398,11 +507,42 @@ pub fn write_pdf(
                 "Rotate" => page.rotation,
             })
         };
-        children.push(Object::Reference(id));
+        children.push(id);
+    }
+    link_write::write_links(&mut document, &children, pages)?;
+    annotation::write_annotations(&mut document, &children, pages)?;
+    form::write_forms(&mut document, &children, pages)?;
+    for (page, plan) in children.iter().zip(pages) {
+        text_edit::apply_text_edits(&mut document, *page, &plan.text_edits, working_bytes)?;
+    }
+    content_objects::write_content_objects_with_images(
+        &mut document,
+        &children,
+        pages,
+        images.assets,
+        images.bytes,
+        working_bytes,
+    )?;
+    for (page, plan) in children.iter().zip(pages) {
+        if plan.remove_link_ordinals.is_empty() {
+            continue;
+        }
+        // Each annotation editor creates a page-local array and preserves
+        // the original ordinals until all edit plans have been applied.
+        let entries = document.get_dictionary_mut(*page)?.get_mut(b"Annots")?;
+        entries
+            .as_array_mut()?
+            .retain(|value| !matches!(value, Object::Null));
     }
     let tree = document.get_dictionary_mut(root)?;
     tree.set("Count", children.len() as i64);
-    tree.set("Kids", children);
+    tree.set(
+        "Kids",
+        children
+            .into_iter()
+            .map(Object::Reference)
+            .collect::<Vec<_>>(),
+    );
     document.prune_objects();
     serialize(&mut document, limit)
 }

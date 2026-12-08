@@ -1,6 +1,9 @@
 use lopdf::content::{Content, Operation};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
-use office_pdf::{PdfPageSpec, inspect_pdf, write_pdf};
+use office_pdf::{
+    PdfLinkTarget, PdfPageSpec, PdfSearch, PdfSearchPage, inspect_pdf, inspect_pdf_document,
+    render_pdf_page, write_pdf,
+};
 
 const WORKING_BYTES: usize = 8 * 1024 * 1024;
 const OUTPUT_BYTES: usize = 256 * 1024;
@@ -305,5 +308,114 @@ fn unchanged_native_page_plan_returns_original_pdf_bytes() {
     assert_eq!(
         output, source,
         "no page edit requires no changes to the source byte stream"
+    );
+}
+
+#[test]
+fn native_file_inspection_reads_unicode_properties_and_local_link_geometry() {
+    let source = nested_source_pdf();
+    let mut document = Document::load_mem(&source).unwrap();
+    let pages = document.get_pages();
+    let title = "项目目录";
+    let properties = document.add_object(dictionary! {
+        "Title" => lopdf::text_string(title),
+        "Producer" => lopdf::text_string("Native PDF fixture"),
+    });
+    document.trailer.set("Info", properties);
+    document
+        .catalog_mut()
+        .unwrap()
+        .set("MarkInfo", dictionary! { "Marked" => true });
+    let link = document.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => rectangle([30, 106, 77, 172]),
+        "Dest" => vec![Object::Reference(pages[&3]), Object::Name(b"Fit".to_vec())],
+    });
+    document
+        .get_dictionary_mut(pages[&1])
+        .unwrap()
+        .set("Annots", vec![Object::Reference(link)]);
+    let mut updated = Vec::new();
+    document.save_to(&mut updated).unwrap();
+    let result = inspect_pdf_document(&updated, WORKING_BYTES).unwrap();
+    assert_eq!(result.information.title.as_deref(), Some(title));
+    assert_eq!(
+        result.information.producer.as_deref(),
+        Some("Native PDF fixture")
+    );
+    assert!(result.information.tagged);
+    assert_eq!(result.information.byte_length, updated.len());
+    let [link] = result.links.as_slice() else {
+        panic!("expected one native link")
+    };
+    assert_eq!(link.source_index, 0);
+    assert_eq!(link.bounds, [0.0, 0.1, 0.1, 0.2]);
+    assert!(matches!(
+        link.target,
+        PdfLinkTarget::Page {
+            source_index: 2,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn native_search_and_raster_use_the_same_moved_page_geometry() {
+    let source = nested_source_pdf();
+    let mut search = PdfSearch::new(
+        source.clone(),
+        "PAGE",
+        false,
+        true,
+        WORKING_BYTES,
+        OUTPUT_BYTES,
+    )
+    .unwrap();
+    search.scan_page(PdfSearchPage::new(2, 90)).unwrap();
+    let result = search.finish();
+    assert!(!result.truncated);
+    let [hit] = result.matches.as_slice() else {
+        panic!("expected a match on the source text layer")
+    };
+    assert_eq!(hit.text, "page");
+    assert_eq!(hit.source_index, 2);
+    let [rectangle] = hit.rectangles.as_slice() else {
+        panic!("expected geometrical text location")
+    };
+    assert!(rectangle.width > 0.0 && rectangle.height > 0.0);
+    assert!(rectangle.x > 0.5 && rectangle.y < 0.3);
+
+    let mut search = PdfSearch::new(
+        source.clone(),
+        "PAGE",
+        true,
+        true,
+        WORKING_BYTES,
+        OUTPUT_BYTES,
+    )
+    .unwrap();
+    search.scan_page(PdfSearchPage::new(2, 90)).unwrap();
+    assert!(search.finish().matches.is_empty());
+
+    let raster = render_pdf_page(
+        Some(source),
+        &PdfPageSpec::new(Some(2), 590.0, 770.0, 90),
+        72,
+        true,
+        WORKING_BYTES,
+        OUTPUT_BYTES,
+    )
+    .unwrap();
+    assert!(raster.width > raster.height);
+    assert_eq!(
+        raster.pixels.len(),
+        raster.width as usize * raster.height as usize * 4
+    );
+    assert!(
+        raster
+            .pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel[0] < 200 && pixel[3] == 255)
     );
 }
