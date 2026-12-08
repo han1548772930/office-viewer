@@ -111,7 +111,7 @@ import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, typ
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
 import { documentOrientedPage, documentPaperSize, type DocumentPageMode, type DocumentPaperSize } from './document/document-page-settings'
-import { blockAtPoint, canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
+import { blockAtPoint, canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
 import { isDocumentFontCommand } from '../features/document/commands/document-font-commands'
 import { documentFontAssets, type DocumentFontAsset } from '../features/document/fonts/document-font-assets'
 import DocumentFontsPanel from './document/DocumentFontsPanel.vue'
@@ -308,6 +308,7 @@ const workbenchStyle = computed(() => ({
   '--document-line-height': themeToken.value.lineHeight,
 }))
 const colorMemory = shallowRef<DocumentColorMemory>({})
+const fontSizeNotation = ref<'named' | 'numeric'>('named')
 const inheritedCharacterPinia = getActivePinia()
 const documentPreferencePinia = inheritedCharacterPinia ?? createPinia()
 const standaloneCharacterPreferences = useDocumentCharacterPreferencesStore(documentPreferencePinia)
@@ -1092,12 +1093,14 @@ const ribbonTabs = computed(() => {
     table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
     fontList: documentFontList.value,
     locale: officeLocale.value,
+    fontSizeNotation: fontSizeNotation.value,
     fontsDisabled: fontAssetsDisabled.value,
     watermarkDisabled: watermarkEditorDisabled.value,
     characterPreferences: characterPreferences.value,
     lastTextColor: colorMemory.value.color, lastHighlightColor: colorMemory.value.highlight,
     defaultTextColor: DOCUMENT_DEFAULT_TEXT_COLOR, defaultHighlightColor: themeToken.value.colorPrimary,
     numbering: { canRestart: canRestartDocumentNumbering(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value), canContinue: canContinueDocumentNumbering(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value) },
+    listNesting: documentListNestingMenuState(paragraphContext.value.model, paragraphContext.value.selection, permissionContext.value),
     indentation: { canDecrease: canChangeDocumentParagraphIndent(paragraphContext.value.model, paragraphContext.value.selection, -1, permissionContext.value), canIncrease: canChangeDocumentParagraphIndent(paragraphContext.value.model, paragraphContext.value.selection, 1, permissionContext.value) },
     painterActive: !!painter.value, painterUnavailable: !canEditContextSelection.value || legacyStoryActive.value,
     clearFormatting: clearFormattingState.value,
@@ -1595,7 +1598,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
       || command.id === 'doc.command.insert-section-break')) return false
   if ((isDocumentStructureCommand(command) || isDocumentImageCommand(command) || isDocumentShapeCommand(command) || isDocumentChartCommand(command)||isDocumentDrawingCommand(command)|| isDocumentTableCommand(command)
     || ['doc.command.format-text', 'doc.command.change-font-size', 'doc.command.change-text-case', 'doc.command.format-paragraph', 'doc.command.set-block-type', 'doc.command.change-list-type',
-      'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.change-paragraph-indent', 'doc.command.toggle-paragraph-spacing',
+      'doc.command.restart-list-numbering', 'doc.command.continue-list-numbering', 'doc.command.set-list-nesting-level', 'doc.command.change-paragraph-indent', 'doc.command.toggle-paragraph-spacing',
       'doc.command.horizontal-line', 'doc.command.insert-divider', 'doc.command.insert-horizontal-line-bellow',
       'doc.command.create-table', 'doc.command.insert-table', 'docs.command.page-setup', DOCUMENT_WATERMARK_COMMAND].includes(command.id) || isDocumentBookmarkCommand(command))
     && (!inputStateActive.value || documentInputComposing.value)) return false
@@ -2327,7 +2330,8 @@ function applyParagraphSettings(patch: Partial<DocumentParagraphStyle>) {
   execute({ id: 'doc.command.format-paragraph', patch }, false)
 }
 function setParagraphSettingsPanelOpen(open: boolean) {
-  if (open && documentInputComposing.value) return
+  if (open && (!inputStateActive.value || documentInputComposing.value
+    || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value))) return
   if (open && legacyStoryActive.value) activateStoryBlockEditing()
   paragraphSettingsPanelOpen.value = open
   if (!open) { scheduleInputFocus(() => canvasRef.value?.focus()); return }
@@ -4184,6 +4188,9 @@ function onRibbonExecute(id: string, params?: unknown) {
     const specialCharacter = id === 'doc.command.insert-special-character'
     const keepOpen = specialCharacter && params && typeof params === 'object' && 'keepOpen' in params && params.keepOpen === true
     const accepted = execute(command, !keepOpen, undefined, specialCharacter ? id : undefined)
+    if (accepted && command.id === 'doc.command.format-text' && command.patch.fontSize !== undefined
+      && params && typeof params === 'object' && 'fontSizeNotation' in params
+      && (params.fontSizeNotation === 'named' || params.fontSizeNotation === 'numeric')) fontSizeNotation.value = params.fontSizeNotation
     if (specialCharacter && params && typeof params === 'object' && 'onResult' in params && typeof params.onResult === 'function') params.onResult(accepted)
     return
   }

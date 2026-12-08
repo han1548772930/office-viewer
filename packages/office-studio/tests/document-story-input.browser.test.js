@@ -229,8 +229,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   for (const id of ['doc-align', 'doc-numbered', 'doc-bullet']) {
     for (const button of await (await homeItem(id)).getByRole('button').all()) await expect(button).toBeDisabled()
   }
-  for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-paragraph-spacing']) await expect((await homeItem(id)).getByRole('button')).toBeDisabled()
-  await expect((await homeItem('doc-line-height')).getByRole('combobox')).toBeDisabled()
+  for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-paragraph-spacing', 'doc-line-height']) await expect((await homeItem(id)).getByRole('button')).toBeDisabled()
   for (const id of ['doc-text-color', 'doc-highlight']) for (const selector of ['.document-color-main', '.document-color-arrow button']) {
     await expect((await homeItem(id)).locator(selector)).toBeDisabled()
   }
@@ -381,7 +380,8 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   const before = await snapshot()
   await expect((await homeItem('doc-indent-more')).getByRole('button')).toBeEnabled()
   await expect((await homeItem('doc-indent-less')).getByRole('button')).toBeEnabled()
-  await expect(await homeItem('doc-line-height')).toContainText('固定值 24 px')
+  await (await homeItem('doc-line-height')).getByRole('button').hover()
+  await expect(page.getByRole('tooltip').getByText(/固定值 24 px/)).toBeVisible()
   await (await homeItem('doc-indent-more')).getByRole('button').click()
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentStart).toBe(2 * (12.5 * 96 / 25.4))
   await expect.poll(async () => (await inputState()).location.host).toEqual({ kind: 'story', sectionId: 'first', story: 'header' })
@@ -393,8 +393,8 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentStart).toBe(2 * (12.5 * 96 / 25.4))
   await (await homeItem('doc-indent-less')).getByRole('button').click()
   await expect.poll(async () => (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style.indentFirstLine).toBe(20)
-  await (await homeItem('doc-line-height')).getByRole('combobox').click()
-  await page.locator('.ant-select-dropdown:visible').getByText('1.5 倍', { exact: true }).last().click()
+  await (await homeItem('doc-line-height')).getByRole('button').click()
+  await page.getByRole('menuitem', { name: '1.5', exact: true }).click()
   await expect.poll(async () => {
     const style = (await snapshot()).sectionHeaderFooters.first.storyContent.header.blocks[2].style
     return [style.spacingRule, style.lineHeight]
@@ -414,8 +414,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   assert.deepEqual(formatted.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(0, 2).map(paragraph => paragraph.style),
     before.sectionHeaderFooters.first.storyContent.header.paragraphs.slice(0, 2).map(paragraph => paragraph.style))
   await bodyBridge().dispatchEvent('compositionstart', { data: '' })
-  for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-paragraph-spacing']) await expect((await homeItem(id)).getByRole('button')).toBeDisabled()
-  await expect((await homeItem('doc-line-height')).getByRole('combobox')).toBeDisabled()
+  for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-paragraph-spacing', 'doc-line-height']) await expect((await homeItem(id)).getByRole('button')).toBeDisabled()
   await page.locator('[data-testid="workbench-ribbon"]').evaluate(element => {
     element.__vueParentComponent.emit('execute', 'doc.command.change-paragraph-indent', { direction: 1 })
     element.__vueParentComponent.emit('execute', 'doc.command.change-paragraph-indent', { direction: -1 })
@@ -428,7 +427,7 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   await expect(bodyBridge()).toBeFocused()
   await bodyBridge().dispatchEvent('compositionend', { data: '' })
   await expect((await homeItem('doc-indent-more')).getByRole('button')).toBeEnabled()
-  await expect((await homeItem('doc-line-height')).getByRole('combobox')).toBeEnabled()
+  await expect((await homeItem('doc-line-height')).getByRole('button')).toBeEnabled()
   const saved = await page.evaluate(() => window.documentStoryFixture.saveReopen())
   assert.deepEqual(saved.blocks, before.blocks)
   assert.deepEqual(saved.sectionHeaderFooters, formatted.sectionHeaderFooters)
@@ -1363,7 +1362,7 @@ test.each(['body', 'flat'])('clearing a %s whitespace caret resets paragraph and
 test('paragraph spacing add/remove entries update their labels and share production undo', async () => {
   await page.evaluate(() => { window.documentStoryFixture.paragraphWhitespace('body'); window.documentStoryFixture.externalBodySelection(1) })
   const toggle = async label => {
-    await (await homeItem('doc-paragraph-spacing')).getByRole('button').click()
+    await (await homeItem('doc-line-height')).getByRole('button').click()
     await page.getByRole('menuitem', { name: label, exact: true }).click()
   }
   await toggle('增加段前间距')

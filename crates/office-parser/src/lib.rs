@@ -148,6 +148,8 @@ mod sheet_font_script_roundtrip_tests;
 mod sheet_formula_source;
 #[path = "spreadsheet/drawing/sheet_images.rs"]
 mod sheet_images;
+#[path = "spreadsheet/drawing/native_slicer_source.rs"]
+mod native_slicer_source;
 #[path = "embedding/sheet_native_embeds.rs"]
 mod sheet_native_embeds;
 #[path = "spreadsheet/formula/sheet_external_links.rs"]

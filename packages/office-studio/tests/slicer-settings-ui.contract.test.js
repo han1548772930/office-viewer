@@ -100,6 +100,26 @@ test.each([ids.slicer, ids.table])('%s full display settings call the public set
   } finally { f.dispose() }
 })
 
+test.each([[3, 0], [99, 14]])('button width shares Canvas geometry for %i members and commits the local affine extent once', async (total, gutter) => {
+  const f = setup({ filtered: true }), snapshot = f.snapshot(), before = f.state(), stable = retained(f)
+  try {
+    const original = f.draft(), edited = f.draft(), prior = original.drawingGeometry
+    edited.columnCount = 2
+    settings.setPanelSlicerButtonWidth(edited, 82, total)
+    const geometry = settings.buildPanelSlicerGeometryPatch(edited, original)
+    assert.deepEqual(Object.keys(geometry), ['drawingGeometry'])
+    assert.deepEqual(geometry.drawingGeometry, { ...prior, width: 82 * 2 + 8 + 4 + gutter })
+    assert.equal(settings.panelSlicerMemberViewport(edited, total).itemWidth, 82)
+    assert.deepEqual(f.state(), before)
+    assert.equal(await settings.applyPanelSlicerSettings(snapshot, settings.buildPanelSlicerSettingsPatch(edited, original), geometry), true)
+    assert.deepEqual(f.control().getModel().drawingGeometry, geometry.drawingGeometry)
+    assert.equal(f.control().getSettings().columnCount, 2)
+    assert.deepEqual(retained(f), stable)
+    assert.equal(f.history(), 1)
+    f.book.undo(); assert.deepEqual(f.state(), before)
+  } finally { f.dispose() }
+})
+
 test.each([ids.slicer, ids.table])('%s mixed view and projected geometry use one validated presentation transaction', async id => {
   const f = setup(), before = f.state(), stable = retained(f), original = f.draft(id), current = f.draft(id)
   try {

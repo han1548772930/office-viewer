@@ -150,6 +150,7 @@ function execute(commandId: string, params?: unknown) {
     else openWorkbenchUi(commandId)
     return
   }
+  if (commandId.startsWith('sidebar.operation.')) moreOpen.value = false
   emit('execute', commandId, params)
 }
 

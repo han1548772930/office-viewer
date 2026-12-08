@@ -1460,6 +1460,17 @@ fn parse_workbook(
     table_sidecar.restore_styles(&mut sheets);
     table_sidecar.restore_filters(&mut sheets, &native_filter_hidden_rows, workbook.date1904);
     let mut payload = WorkbookPayload {
+        native_slicers: if format == "xlsx" {
+            crate::native_slicer_source::read(bytes).map_err(|details| {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::InvalidOfficeFile,
+                    "Could not preserve the XLSX slicer and timeline parts",
+                    Some(details),
+                )
+            })?
+        } else {
+            None
+        },
         native_cell_metadata: formula_source.native_cell_metadata.take(),
         native_workbook_views: if format == "xlsx" {
             crate::sheet_native_protection::workbook_views(bytes, &sheets)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { SparklineSamplesService } from '../src/features/sparkline/sparkline-samples-service.ts'
@@ -192,9 +192,10 @@ async function heldCustom(action, settings) {
   registry.registerAsync('HOLDTREND', () => { entered(); return new Promise(resolve => { release = resolve }) })
   const transport = client(), root = { ...context(model), customFunctions: registry.capture() }
   const pending = new SparklineSamplesService(transport).prepare(root, 'data', [target], options({ signal: controller.signal, ...settings }))
-  await started
-  try { await action({ registry, controller, pending, transport }) }
-  finally { release([[4]]); registry.dispose() }
+  try {
+    await Promise.race([started, pending.then(() => { throw new Error('Sample preparation finished before the custom callback started.') })])
+    await action({ registry, controller, pending, transport })
+  } finally { release?.([[4]]); registry.dispose() }
 }
 
 test('cancelling a pending callback stops preparation without waiting for the callback to settle', async () => {
@@ -208,9 +209,14 @@ test('registration changes and deadlines reject pending callback results before 
     registry.register('REPLACEMENT', value => value)
     await assert.rejects(pending, error => error.code === 'COMPUTE_STALE_RESULT'); assert.equal(transport.calls.length, 0)
   })
-  await heldCustom(async ({ pending, transport }) => {
-    await assert.rejects(pending, error => error.code === 'COMPUTE_TIMEOUT'); assert.equal(transport.calls.length, 0)
-  }, { timeoutMs: 100 })
+  const timeoutMs = 100, clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+  try {
+    await heldCustom(async ({ pending, transport }) => {
+      clock.mockReturnValue(timeoutMs)
+      await assert.rejects(pending, error => error.code === 'COMPUTE_TIMEOUT')
+      assert.equal(transport.calls.length, 0)
+    }, { timeoutMs })
+  } finally { clock.mockRestore() }
 })
 
 test('formula sessions created during scalar filling are included in the final peak admission', async () => {

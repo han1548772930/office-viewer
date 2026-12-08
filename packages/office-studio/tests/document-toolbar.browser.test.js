@@ -236,7 +236,7 @@ beforeEach(async () => {
 afterEach(async () => { await page?.close() })
 
 test('a document without optional metadata mounts, follows geometry on same-document updates and preserves explicit orientation', async () => {
-  await page.goto(baseURL + '?initialDocument=without-metadata')
+  await page.goto(baseURL + '?initialDocument=without-metadata', { waitUntil: 'commit' })
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
   await expect(page.locator('.document-statusbar')).toBeVisible()
   const initial = await page.evaluate(() => window.documentToolbarFixture.snapshot())
@@ -447,7 +447,11 @@ for (const backwards of [false, true]) test('paragraph controls and the Ant sett
   const lineHeight = page.locator('[data-ribbon-item="doc-line-height"]:visible')
   const more = page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible')
   if (!await lineHeight.isVisible()) await more.click()
-  await expect(lineHeight.locator('.ant-select-placeholder')).toContainText('混合')
+  await lineHeight.getByRole('button').click()
+  const lineSpacing = page.getByRole('menu', { name: '行距', exact: true })
+  await expect(lineSpacing.getByRole('menuitem', { name: '行距参数', exact: true })).toBeVisible()
+  await expect(lineSpacing.locator('.ant-menu-item-selected')).toHaveCount(0)
+  await page.keyboard.press('Escape')
   if (await page.locator('.ribbon-overflow-panel:visible').isVisible()) await more.click()
   await page.locator('[data-ribbon-item="doc-align"]:visible').getByRole('button').click()
   await expect(page.locator('.ribbon-command-menu:visible .ant-menu-item-selected')).toHaveCount(0)

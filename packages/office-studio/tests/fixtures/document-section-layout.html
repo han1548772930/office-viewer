@@ -278,13 +278,7 @@ window.documentSectionFixture = {
     if (parsed.kind !== 'document') throw new Error('Actual native reparse must produce a document')
     resetDocumentHost(parsed.model); return { warnings: result.warnings, bytes: result.bytes.byteLength }
   },
-  openLegacySnapshot: async asFile => {
-    if (asFile) {
-      const file = new File([JSON.stringify(legacySectionSnapshot)], 'legacy.office.json', { type: 'application/json' })
-      const before = copy(model.value)
-      await importFixtureFile(file)
-      return { before, task: studio.editor.parser.status }
-    }
+  openLegacySnapshot: async () => {
     const next = await createOfficeStudioAsync({ document: copy(legacySectionSnapshot), currentUserId: 'local-user' })
     adoptPreparedStudio(next)
     return { before: copy(legacySectionSnapshot) }

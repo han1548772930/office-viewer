@@ -81,6 +81,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.set-block-type': '设置段落类型',
   'doc.command.change-list-type': '设置列表样式',
   'doc.command.change-list-nesting-level': '调整列表级别',
+  'doc.command.set-list-nesting-level': '更改列表级别',
   'doc.command.restart-list-numbering': '重新开始编号',
   'doc.command.continue-list-numbering': '继续编号',
   'doc.command.toggle-checklist-item': '切换清单状态',

@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
 import { chromium, expect } from '@playwright/test'
 import vue from '@vitejs/plugin-vue'
@@ -60,7 +59,7 @@ afterEach(async ({ task }) => {
 async function waitForFixtureLayout() {
   await page.waitForFunction(() => {
     const state = window.documentSectionFixture.canvasStatus('body')
-    return state.canvasError || state.complete && state.same
+    return state.model === state.active && (state.canvasError || state.complete && state.same)
   }, undefined, { timeout: 90_000 })
   const state = await page.evaluate(() => window.documentSectionFixture.canvasStatus('body'))
   assert.equal(state.canvasError, '', JSON.stringify(state))
@@ -412,18 +411,16 @@ test('source-row continuation remains editable after actual native DOCX export a
   assert.deepEqual(reopened.rows, changed.rows); assert.ok(reopened.fragments.some(fragment => fragment.width === 200 && fragment.column === 1))
 })
 
-test.each([false, true])('real Rust snapshot preparation restores unequal Canvas columns before input and save/reopen (file=%s)', async asFile => {
-  let result
-  if (asFile) await page.locator('input[type="file"][accept*=".office.json"]').setInputFiles({ name: 'legacy.office.json', mimeType: 'application/json',
-    buffer: readFileSync(new URL('../../../tests/fixtures/docs/legacy-section-snapshot.json', import.meta.url)) })
-  else result = await page.evaluate(async () => window.documentSectionFixture.openLegacySnapshot(false))
+// The actual file picker path is covered by tests/browser/document-workbench.spec.ts.
+test('real Rust snapshot preparation restores unequal Canvas columns before input and save/reopen (file=false)', async () => {
+  const result = await page.evaluate(async () => window.documentSectionFixture.openLegacySnapshot())
   await page.waitForFunction(() => window.documentSectionFixture.snapshot().metadata?.geometryStatus === 'native-section-geometry',
     undefined, { timeout: 90_000 })
   await waitForFixtureLayout()
   await expect.poll(() => page.evaluate(async () => (await window.documentSectionFixture.sectionColumns()).map(column => column.width))).toEqual([100, 240])
   assert.equal((await page.evaluate(async () => window.documentSectionFixture.snapshot())).metadata.geometryStatus, 'native-section-geometry')
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
-  if (!asFile) assert.deepEqual((await page.evaluate(async () => window.documentSectionFixture.snapshot())).blocks, result.before.blocks)
+  assert.deepEqual((await page.evaluate(async () => window.documentSectionFixture.snapshot())).blocks, result.before.blocks)
   const point = await page.evaluate(async () => window.documentSectionFixture.pointInColumn(1)), before = await page.evaluate(async () => window.documentSectionFixture.text())
   await page.mouse.click(point.x, point.y)
   await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()

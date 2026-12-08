@@ -188,7 +188,12 @@ pub(crate) fn restore(bytes:&[u8],workbook:&mut WorkbookPayload)->Result<Vec<Str
         };let relations=relations(&mut archive,&part.path)?;let relation=relations.iter().find(|r|r.id==relationship_id(owner).unwrap_or("")).ok_or_else(||contract::invalid("missing worksheet drawing relationship"))?;
         if relation.external||relation.kind!="drawing"{return Err(contract::invalid("worksheet drawing must be an internal typed relationship"));}
         let path=xlsx_parts::resolve_target(&part.path,&relation.target).ok_or_else(||contract::invalid("drawing escapes the OPC package"))?;
-        let drawing=xml::parse(&xlsx_parts::required_xml_part(&mut archive,&path)?)?;if !contract::native::drawing(&drawing,"wsDr"){return Err(contract::invalid("invalid drawing root"));}
+        let mut drawing=xml::parse(&xlsx_parts::required_xml_part(&mut archive,&path)?)?;if !contract::native::drawing(&drawing,"wsDr"){return Err(contract::invalid("invalid drawing root"));}
+        if let Some(source) = &workbook.native_slicers {
+            // The Slicer/Timeline sidecar owns the whole anchor, including
+            // Excel's noninteractive MC compatibility shape with native ID zero.
+            drawing.replace_children(|anchor| source.owns_drawing(&path, anchor), Vec::new());
+        }
         let drawing_relations=self::relations(&mut archive,&path)?;
         let group_author=saved.as_ref().and_then(|s|s.groups.iter().find(|g|g.office_sheet_id==part.office_sheet_id));
         let group_fresh=if let Some(group)=group_author{

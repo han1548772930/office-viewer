@@ -33,7 +33,7 @@ for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells
 }
 Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
 const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
-let base = copy(initial), pointerId = 0
+let base = copy(initial), pendingStandaloneView, pointerId = 0
 let emitted = 0
 const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], valueChanges = [], canceled = new Set()
 const unitKey = createWorkspaceUnitKey()
@@ -43,10 +43,20 @@ studio.events.addEvent('SheetValueChanged', event => valueChanges.push(copy(even
 studio.events.addEvent('SheetFormatPainterConfirmationRequested', event => requests.push(copy(event)))
 studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.has(event.id)) event.cancel = true })
 document.addEventListener('pointerdown', event => { pointerId = event.pointerId }, true)
-const current = () => standalone ? base : studio.editor.workbook.model
+const current = () => {
+  if (!standalone) return studio.editor.workbook.model
+  if (pendingStandaloneView) {
+    base = applyExcelWorkbookView(base, pendingStandaloneView)
+    pendingStandaloneView = undefined
+  }
+  return base
+}
 const renderedWorkbook = () => standalone ? view.value : workbenchRef.value?.$?.setupState.workbook
 const active = () => current().sheets.find(item => item.id === current().activeSheetId) ?? current().sheets[0]
-const replace = model => { if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else studio.editor.workbook.replace(model) }
+const replace = model => {
+  if (!standalone) { studio.editor.workbook.replace(model); return }
+  base = model; pendingStandaloneView = undefined; view.value = toExcelWorkbookView(model)
+}
 // Observe real component wiring through the fixture; no product-only testing API is exported.
 function findComponent(vnode, name) {
   if (vnode?.component) {
@@ -90,16 +100,16 @@ window.painterFixture = {
   selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
   command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
   uiPaint(ranges) {
-    void workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
+    return workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
       ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }))
-    }).then(() => console.info('painter-fixture:completed'))
+    })
   },
   setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
   mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
   mutateStandalone: () => { const model = copy(current()); model.sheets[0].cells['10:13'] = createCell(10, 13, 'new standalone revision'); replace(model) },
   mutateStandaloneView: value => { const cell = view.value.sheets[0].cells.N11; cell.value = value; cell.rawValue = value },
   mutateSourceConditional: () => { const model = copy(current()); model.sheets[0].conditionalFormats[0].style.fill = '#3344dd'; replace(model) },
-  activateSheet: id => { if (standalone) { base.activeSheetId = id; view.value = toExcelWorkbookView(base) } else api.getActiveWorkbook().setActiveSheet(id) },
+  activateSheet: id => { if (standalone) { current().activeSheetId = id; view.value = toExcelWorkbookView(base) } else api.getActiveWorkbook().setActiveSheet(id) },
   activateWorkbook: id => studio.activateWorkbook(id),
   newWorkbook: () => api.createWorkbook({ ...copy(initial), id: 'painter-other-book' }),
   reopen: model => api.createWorkbook({ ...model, id: 'painter-reopened' }),
@@ -211,7 +221,7 @@ createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme:
     key: standalone ? 'standalone-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
     modelValue: standalone ? view.value : undefined, studioWorkbookModel: standalone ? undefined : studio.editor.workbook.model,
     studio: standalone ? undefined : studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-    'onUpdate:modelValue': value => { emitted++; if (standalone) { base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
+    'onUpdate:modelValue': value => { emitted++; if (standalone) { pendingStandaloneView = value; view.value = value } },
     onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(), onNotify: value => notices.push(copy(value)),
   }),
 }) }).mount('#app')

@@ -902,8 +902,7 @@ test.each([['classic', false], ['grid', true]])('body composition disables Home 
   for (const id of ['doc-align', 'doc-numbered', 'doc-bullet']) {
     for (const button of await groups.locator('[data-ribbon-item="' + id + '"]').getByRole('button').all()) await expect(button).toBeDisabled()
   }
-  for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-paragraph-spacing']) await expect((await homeItem(id)).getByRole('button')).toBeDisabled()
-  await expect((await homeItem('doc-line-height')).getByRole('combobox')).toBeDisabled()
+  for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-paragraph-spacing', 'doc-line-height']) await expect((await homeItem(id)).getByRole('button')).toBeDisabled()
   for (const id of ['doc-text-color', 'doc-highlight']) for (const selector of ['.document-color-main', '.document-color-arrow button']) {
     await expect(groups.locator('[data-ribbon-item="' + id + '"]').locator(selector)).toBeDisabled()
   }

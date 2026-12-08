@@ -177,6 +177,122 @@ test('Canvas input bridge commits Chinese composition as one undoable edit', asy
   await expect.poll(async () => (await snapshot(page)).text).toBe('中文输入')
 })
 
+test('Docs font picker applies Chinese sizes and half-point input through history and snapshots', async ({ page }) => {
+  const bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await bridge.focus()
+  await page.keyboard.insertText('字号检查')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('字号检查')
+  await bridge.press('Control+Home')
+  await bridge.press('Control+Shift+End')
+
+  const format = () => evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const doc = officeAPI.getActiveDocument()!, runs = doc.getModel().blocks[0].runs
+    return { sizes: [...new Set(runs.filter(run => run.text).map(run => run.fontSize))],
+      undo: studio.editor.history.units[doc.id]?.undo.length ?? 0 }
+  })
+  const before = await format()
+  const size = page.locator('.document-workbench').getByTestId('workbench-ribbon').getByRole('combobox', { name: '字号', exact: true })
+  await size.click()
+  const sizes = page.locator('.ant-select-dropdown:visible')
+  await sizes.hover()
+  await page.mouse.wheel(0, -320)
+  await sizes.getByText('五号', { exact: true }).click()
+  await expect.poll(format).toEqual({ sizes: [10.5], undo: before.undo + 1 })
+  await expect(size).toHaveValue('五号')
+
+  await size.fill('12,6')
+  await size.press('Enter')
+  await expect.poll(format).toEqual({ sizes: [13], undo: before.undo + 2 })
+  await expect(size).toHaveValue('13')
+  await size.fill('350')
+  await size.press('Enter')
+  await expect.poll(format).toEqual({ sizes: [300], undo: before.undo + 3 })
+  await expect(bridge).toBeFocused()
+  await bridge.press('Control+z')
+  await expect.poll(format).toEqual({ sizes: [13], undo: before.undo + 2 })
+  await bridge.press('Control+Shift+z')
+  await expect.poll(format).toEqual({ sizes: [300], undo: before.undo + 3 })
+
+  const saved = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const current = officeAPI.getActiveDocument()!, id = 'docs-font-size-reopened'
+    const reopened = officeAPI.createDocument({ ...current.save(), id }, { makeCurrent: false })
+    try { return reopened.getModel().blocks[0].runs.filter(run => run.text).map(run => [run.text, run.fontSize]) }
+    finally { studio.disposeUnit(id) }
+  })
+  expect(saved).toEqual([['字号检查', 300]])
+})
+
+for (const variant of ['classic', 'grid'] as const) test(`Home line spacing in ${variant} overflow edits the selected paragraphs and reopens`, async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 900 })
+  await evaluateWorkbench(page, ({ officeAPI }, variant) => {
+    const base = officeAPI.getActiveDocument()!.getModel(), template = base.blocks[0]
+    officeAPI.setRibbonType(variant)
+    officeAPI.createDocument({ ...base, id: 'line-spacing-overflow', blocks: [
+      { ...template, id: 'spacing-first', style: { ...template.style, spacingRule: 'exact', lineHeight: 24, spaceAfter: 6 },
+        runs: [{ ...template.runs[0], id: 'spacing-first-text', text: 'First paragraph' }] },
+      { ...template, id: 'spacing-second', style: { ...template.style, spacingRule: 'auto', lineHeight: 2, spaceAfter: 0 },
+        runs: [{ ...template.runs[0], id: 'spacing-second-text', text: 'Second paragraph' }] },
+    ] })
+  }, variant)
+  const spacing = () => evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const doc = officeAPI.getActiveDocument()!
+    return { styles: doc.getModel().blocks.map(({ runs, style }) => ({ text: runs.map(run => run.text).join(''),
+      rule: style.spacingRule, height: style.lineHeight, after: style.spaceAfter })), undo: studio.editor.history.units[doc.id]?.undo.length ?? 0 }
+  })
+  await expect.poll(async () => (await spacing()).styles.map(style => style.text)).toEqual(['First paragraph', 'Second paragraph'])
+  const before = await spacing(), bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await bridge.focus()
+  await bridge.press(variant === 'classic' ? 'Control+Home' : 'Control+End')
+  await bridge.press(variant === 'classic' ? 'Control+Shift+End' : 'Control+Shift+Home')
+  const ribbon = page.locator('.document-workbench').getByTestId('workbench-ribbon')
+  const more = ribbon.getByRole('button', { name: '更多', exact: true })
+  await expect(ribbon.locator('.workbench-ribbon-toolbar.is-grid')).toHaveCount(variant === 'grid' ? 1 : 0)
+  await expect(ribbon.getByRole('button', { name: '行距', exact: true })).toHaveCount(0)
+  const openLineSpacing = async () => {
+    if (await more.getAttribute('aria-expanded') !== 'true') await more.click()
+    await page.getByRole('dialog', { name: '更多', exact: true }).getByRole('button', { name: '行距', exact: true }).click()
+    return page.getByRole('menu', { name: '行距', exact: true })
+  }
+  const lineSpacing = await openLineSpacing()
+  await expect(lineSpacing.getByRole('menuitem')).toHaveText(['1.0', '1.15', '1.5', '2.0', '2.5', '3.0', '行距参数', '增加段前间距', '删除段后间距'])
+  await expect(lineSpacing.locator('.ant-menu-item-selected')).toHaveCount(0)
+  await lineSpacing.getByRole('menuitem', { name: '1.5', exact: true }).click()
+  const preset = { undo: before.undo + 1, styles: before.styles.map(style => ({ ...style, rule: 'auto', height: 1.5 })) }
+  await expect.poll(spacing).toEqual(preset)
+  await expect(bridge).toBeFocused()
+
+  const settings = await openLineSpacing()
+  await expect(settings.locator('.ant-menu-item-selected')).toHaveText('1.5')
+  await settings.getByRole('menuitem', { name: '行距参数', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  await expect(panel).toBeVisible()
+  if (variant === 'classic') await expect(page.getByRole('dialog', { name: '更多', exact: true })).toBeHidden()
+  expect(await spacing()).toEqual(preset)
+  const afterField = panel.getByRole('spinbutton', { name: '段后 (px)', exact: true })
+  await expect(afterField).toHaveValue('')
+  await afterField.fill('18')
+  await afterField.press('Tab')
+  const changed = { undo: preset.undo + 1, styles: preset.styles.map(style => ({ ...style, after: 18 })) }
+  await expect.poll(spacing).toEqual(changed)
+  await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
+  await expect(bridge).toBeFocused()
+  await bridge.press('Control+z')
+  await expect.poll(spacing).toEqual(preset)
+  await bridge.press('Control+z')
+  await expect.poll(spacing).toEqual(before)
+  await bridge.press('Control+Shift+z')
+  await bridge.press('Control+Shift+z')
+  await expect.poll(spacing).toEqual(changed)
+
+  const saved = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const source = officeAPI.getActiveDocument()!, id = 'line-spacing-overflow-reopened'
+    const copy = officeAPI.createDocument({ ...source.saveModel(), id }, { makeCurrent: false })
+    try { return copy.getModel().blocks.map(block => [block.style.spacingRule, block.style.lineHeight, block.style.spaceAfter]) }
+    finally { studio.disposeUnit(id) }
+  })
+  expect(saved).toEqual([['auto', 1.5, 18], ['auto', 1.5, 18]])
+})
+
 test('header nonbreaking shortcuts retain typing format, history and native DOCX content', async ({ page }) => {
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const base = officeAPI.getActiveDocument()!.getModel()
@@ -267,6 +383,80 @@ test('recent paste choices replace formatting in the same Canvas undo entry', as
   await page.getByTestId('workbench-ribbon').getByRole('button', { name: '重做', exact: true }).click()
   await expect.poll(async () => (await snapshot(page)).text).toBe('粘贴样式📋')
   expect((await snapshot(page)).fontFamilies).not.toContain('Georgia')
+})
+
+test('header paragraph settings retain the other paragraph and replay their own history', async ({ page }) => {
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const base = officeAPI.getActiveDocument()!.getModel(), [paragraph] = base.blocks
+    const first = 'Header paragraph', second = 'Following paragraph', header = `${first}\n${second}`
+    officeAPI.createDocument({ ...base, id: 'header-paragraph-settings', sectionHeaderFooters: {
+      first: { header, footer: 'Kept footer', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
+        differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
+        storyContent: { header: { runs: [{ ...paragraph.runs[0], id: 'header-prose', text: header }], paragraphs: [
+          { startOffset: 0, endOffset: first.length, style: paragraph.style },
+          { startOffset: first.length + 1, endOffset: header.length, style: { ...paragraph.style, align: 'right' } },
+        ] } } },
+    } })
+  })
+  const ribbon = page.locator('.document-workbench').getByTestId('workbench-ribbon')
+  await ribbon.getByRole('button', { name: '页眉和页脚', exact: true }).click()
+  const header = page.getByRole('textbox', { name: '编辑页眉', exact: true })
+  await expect(header).toBeFocused()
+  await header.evaluate((element: HTMLTextAreaElement) => {
+    element.setSelectionRange(0, 6)
+    element.dispatchEvent(new Event('select', { bubbles: true }))
+  })
+  const read = () => evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const doc = officeAPI.getActiveDocument()!, model = doc.getModel(), first = model.sectionHeaderFooters!.first
+    return { blocks: model.blocks, header: first.header, footer: first.footer,
+      styles: first.storyContent?.header?.paragraphs.map(paragraph => paragraph.style),
+      undo: studio.editor.history.units[doc.id]?.undo.length ?? 0 }
+  })
+  const before = await read()
+  const headerPoint = () => page.locator('.document-scroll').evaluate(scroll => {
+    let component = scroll.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const state = component?.setupState as { canvasRef?: { getLayout(): DocumentLayout }; zoom?: number } | undefined
+    const layout = state?.canvasRef?.getLayout()
+    const line = layout?.pageHeaderFooters[0]?.headerLayoutLines[0]
+    const glyph = line?.glyphs[1]
+    if (!layout || !line || !glyph) return undefined
+    const scale = (state?.zoom ?? 100) / 100
+    const { x, y } = scroll.getBoundingClientRect(), center = Math.max(0, (scroll.clientWidth - layout.width * scale) / 2)
+    return { x: x + center - scroll.scrollLeft + (glyph.x + glyph.width / 2) * scale,
+      y: y - scroll.scrollTop + (line.y + line.height / 2) * scale }
+  })
+  await expect.poll(headerPoint).toBeDefined()
+  const point = (await headerPoint())!
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '段落设置', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  await panel.getByRole('checkbox', { name: '自动段前间距', exact: true }).check()
+  await expect(panel.getByRole('spinbutton', { name: '段前 (px)', exact: true })).toBeDisabled()
+  await expect.poll(read).toEqual({ ...before, undo: before.undo + 1,
+    styles: [{ ...before.styles![0], beforeAutoSpacing: true }, before.styles![1]] })
+  await panel.getByRole('checkbox', { name: '不在相同样式的段落间添加间距', exact: true }).check()
+  const after = { ...before, undo: before.undo + 2,
+    styles: [{ ...before.styles![0], beforeAutoSpacing: true, contextualSpacing: true }, before.styles![1]] }
+  await expect.poll(read).toEqual(after)
+
+  await panel.getByRole('button', { name: '关闭段落设置', exact: true }).click()
+  await expect(header).toBeFocused()
+  await header.press('Control+z')
+  await expect.poll(read).toEqual({ ...before, undo: before.undo + 1,
+    styles: [{ ...before.styles![0], beforeAutoSpacing: true }, before.styles![1]] })
+  await header.press('Control+Shift+z')
+  await expect.poll(read).toEqual(after)
+
+  const reopened = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const source = officeAPI.getActiveDocument()!, id = 'header-paragraph-settings-reopened'
+    const copy = officeAPI.createDocument({ ...source.saveModel(), id }, { makeCurrent: false })
+    try {
+      const first = copy.getModel().sectionHeaderFooters!.first
+      return { header: first.header, footer: first.footer, styles: first.storyContent?.header?.paragraphs.map(paragraph => paragraph.style) }
+    } finally { studio.disposeUnit(id) }
+  })
+  expect(reopened).toEqual({ header: after.header, footer: after.footer, styles: after.styles })
 })
 
 test('Canvas clipboard accepts a binary image and the image is part of content history', async ({ page }) => {

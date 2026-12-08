@@ -87,7 +87,7 @@ import { sheetFormulaPickedAddress, sheetFormulaReferenceGuides, sheetFormulaRef
   type SheetFormulaReferenceCanvasState, type SheetFunctionReferenceRequest, type SheetFunctionReferenceResult } from '../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import { workbookCommandGuard } from '../api/workbook-command-guards.ts'
 import type { ExcelCellView, ExcelWorkbookView as DomainExcelWorkbookView } from '../services/excelViewAdapter'
-import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView, toExcelWorkbookView } from '../services/excelViewAdapter'
+import { applyExcelWorkbookView, parseCellKey, sheetViewCellAt, toExcelCellView, toExcelWorkbookView, toExcelWorkbookViewAsync } from '../services/excelViewAdapter'
 import { createWorkbookWorkbenchViewSource } from '../services/workbook-workbench-view-source.ts'
 import { retainSheetViewCellValueSources } from '../features/sheet-workbench/sheet-drawing-view-projection.ts'
 import { createBlankWorkbook } from '../domain/model'
@@ -1216,7 +1216,10 @@ const drawingWorkbook = computed(() => {
     && studio.activeWorkbookId === unitId && studio.editor.state.activeKind === 'workbook'
     ? studio.getWorkbookModel(unitId) : undefined
   if (current && current.activeSheetId === activeSheetId.value) return current
-  return applyExcelWorkbookView(createBlankWorkbook(), workbook.value, officeRegion.value)
+  // Local edits and received views both advance this revision. Normalizing the
+  // detached snapshot must not subscribe drawing selection to every cell field.
+  void findWorkbookRevision.value
+  return applyExcelWorkbookView(createBlankWorkbook(), toRaw(workbook.value), officeRegion.value)
 })
 function drawingPermissionRange(frame: DrawingAffineGeometry) {
   const bounds = drawingAffineBounds(frame)
@@ -1775,6 +1778,13 @@ const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, 
   },
   hasObjectSelection: () => Boolean(selectedImageId.value || focusedChart.value || slicerControls.value.some(({ model }) => model.id === selectedSlicerId.value)),
   prepareView: prepareAxisWorkbookView, readWorkbookView: readStudioWorkbookView, applyView: applyCommandWorkbook,
+  prepareManualWorkerView: (candidate, previous, check) => {
+    // The Worker already returned author cells. Keep them as the source while
+    // preparing row and drawing geometry, then project the detached view once.
+    refreshWorkbookAutoRowHeights(candidate, previous, { measure: measureSpreadsheetText, region: officeRegion.value, userId: userId.value })
+    reconcileWorkbookDrawingStates(previous, candidate)
+    return toExcelWorkbookViewAsync(candidate, { check })
+  },
   selection: ranges => {
     const next = ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }))
     selectedRanges.value = next
@@ -5641,7 +5651,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"
       :chart-id="pivotChartContext.chartId" :pivot-table-id="pivotChartContext.pivotTableId" :source-kind="pivotChartContext.sourceKind" :source-sheet-id="pivotChartContext.sourceSheetId" :source-range="pivotChartContext.sourceRange" :initial-field-id="pivotChartContext.initialFieldId" :active="workbenchActive" :standalone="pivotChartContext.standalone"
       @update:open="pivotChartContext.setOpen" @busy-change="pivotChartContext.setBusy" @owner-change="pivotChartContext.ownerChanged" @applied="pivotChartContext.applied" @closed="pivotChartContext.closed" />
-    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
+    <SlicerPanel v-if="slicerPanelOpen && activeSheet" v-model:open="slicerPanelOpen" :studio="studio" :workbook-id="workbook.id ?? detachedFormulaDocumentId" :sheet-id="activeSheet.id" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" :source-range="slicerSourceRange" :initial-kind="slicerKind" :initial-section="slicerPanelSection" :selected-slicer-id="selectedSlicerId" :member-data="slicerControls.find(({ model }) => model.id === selectedSlicerId)?.dataStatus" @changed="handleSlicerPanelChanged" @closed="handleSlicerPanelClosed" />
     <SheetQuickSortRangeDialog v-if="quickSortRequest" :request="quickSortRequest" :editable="quickSortEditable" @choose="chooseQuickSortRange" />
     <SheetLegacyQueryDialog :open="!!legacyQueryRequest" :options="legacyQueryCandidates" :busy="legacyQueryBusy"
       :status="legacyQueryStatus" :error="legacyQueryError" @refresh="legacyQueryUi.run" @close="legacyQueryUi.close"

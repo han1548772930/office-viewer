@@ -5,7 +5,7 @@ import { ComputeError } from '../../compute/errors.ts'
 import type { ComputeMetrics } from '../../compute/protocol.ts'
 import type { SparklineSamplesParams, SparklineSamplesSeries, SparklineSamplesTask } from '../../compute/sparkline-samples-protocol.ts'
 import { SPARKLINE_SAMPLE_STATE, SPARKLINE_SAMPLES_LIMITS, sparklineSamplesOutputViews } from '../../compute/sparkline-samples-protocol.ts'
-import { estimateSparklineSamplesMemory } from '../../compute/sparkline-samples-tasks.ts'
+import { estimateSparklineSamplesMemory, estimateSparklineSamplesMemoryForCounts } from '../../compute/sparkline-samples-tasks.ts'
 import { readSparklineSamplesOutput } from '../../compute/sparkline-samples-results.ts'
 import { FormulaIterationPending } from '../formula/formula-iteration.ts'
 import { FormulaCustomPending } from '../formula/formula-custom-runtime.ts'
@@ -232,7 +232,7 @@ export class SparklineSamplesService {
       return { cell, value, date1904: source.formulaWorkbook?.date1904 ?? source.metadata?.date1904 === true }
     }
     const specs = requiredSpecs(host, requested), samples = new Map<SparklineSpec, SparklinePreparedSamples>(), groups = new Map<string, { min: number; max: number }>(), metrics = emptyMetrics()
-    let plans: Plan[] = [], completed = 0
+    let plans: Plan[] = [], completed = 0, batchInputCount = 0, batchOutputCount = 0
     const flush = async () => {
       if (!plans.length) return
       const params: SparklineSamplesParams = { series: plans.map(plan => plan.policy) }, memory = estimateSparklineSamplesMemory(params)
@@ -302,18 +302,22 @@ export class SparklineSamplesService {
           groups.set(key, previous ? { min: Math.min(previous.min, extent.min), max: Math.max(previous.max, extent.max) } : extent)
         }
       }
-      completed += plans.length; plans = []; planBytes = 0; resetEngines(); assertCurrent()
+      completed += plans.length; plans = []; planBytes = 0; batchInputCount = 0; batchOutputCount = 0
+      resetEngines(); assertCurrent()
     }
     assertCurrent()
     for (const spec of specs) {
       if (plans.length === SPARKLINE_SAMPLES_LIMITS.maxSeries) await flush()
-      const plan = await makePlan(spec), nextParams = { series: [...plans.map(value => value.policy), plan.policy] }
-      const count = nextParams.series.reduce((sum, series) => sum + series.sourceCount, 0)
-      let next = count <= SPARKLINE_SAMPLES_LIMITS.maxSamples ? estimateSparklineSamplesMemory(nextParams) : undefined
-      if (plans.length && (!next || next.estimatedPeakBytes + planBytes + plan.materializedBytes + engineBytes + footprintBytes + retainedOutputBytes > budget)) {
-        await flush(); next = estimateSparklineSamplesMemory({ series: [plan.policy] })
+      const plan = await makePlan(spec), outputCount = Math.min(plan.count, plan.policy.maxPoints)
+      const exceedsBudget = () => {
+        const inputCount = batchInputCount + plan.count
+        const memory = estimateSparklineSamplesMemoryForCounts(inputCount, batchOutputCount + outputCount, plans.length + 1)
+        return inputCount > SPARKLINE_SAMPLES_LIMITS.maxSamples
+          || memory.estimatedPeakBytes + planBytes + plan.materializedBytes + engineBytes + footprintBytes + retainedOutputBytes > budget
       }
-      if (!next || next.estimatedPeakBytes + plan.materializedBytes + engineBytes + footprintBytes + retainedOutputBytes > budget) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '迷你图单个来源或保留结果超过预算。')
+      if (plans.length && exceedsBudget()) await flush()
+      if (exceedsBudget()) throw new ComputeError('COMPUTE_MEMORY_LIMIT', '迷你图单个来源或保留结果超过预算。')
+      batchInputCount += plan.count; batchOutputCount += outputCount
       planBytes += plan.materializedBytes; plans.push(plan); assertCurrent()
       if (plans.length % 64 === 0) await cooperate()
     }

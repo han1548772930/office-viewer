@@ -33,6 +33,7 @@ interface SheetFormatPainterContext {
   canStart(): boolean
   hasObjectSelection(): boolean
   prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
+  prepareManualWorkerView?(model: WorkbookModel, previous: WorkbookModel, check: () => void): Promise<ExcelWorkbookView>
   readWorkbookView?(model: WorkbookModel, studio: OfficeStudio): ExcelWorkbookView
   applyView(view: ExcelWorkbookView): void
   selection(ranges: CellRange[]): void
@@ -122,8 +123,9 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         if (!ownerCurrent()) throw new ComputeError('COMPUTE_STALE_RESULT', '格式刷宿主或会话已更改')
       }
       assertCurrent()
-      let candidate = cloneModel(toRaw(current)), sheet = candidate.sheets.find(item => item.id === targetId)
-      if (!sheet) throw new Error('找不到目标工作表。')
+      const sourceSheet = toRaw(current).sheets.find(item => item.id === targetId)
+      if (!sourceSheet) throw new Error('找不到目标工作表。')
+      let candidate: ExcelWorkbookView
       let result: SheetFormatPainterResult
       if (useWorker) {
         const model = applyExcelWorkbookView(createBlankWorkbook(), toRaw(current), region)
@@ -135,10 +137,19 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
         assertCurrent()
         if (!outcome.details.formatPainter) throw new ComputeError('COMPUTE_PROTOCOL_MISMATCH', '格式刷计算结果缺失')
         result = outcome.details.formatPainter.result
-        assertSheetRangesEditable(sheet, outcome.details.formatPainter.permissionRanges, user)
+        assertSheetRangesEditable(sourceSheet, outcome.details.formatPainter.permissionRanges, user)
+        if (!result.applied || !result.changed) return { result, prepared: current }
+        if (model.calculationMode === 'manual' && context.prepareManualWorkerView) {
+          const prepared = await context.prepareManualWorkerView(outcome.workbook, model, assertCurrent)
+          if (current.id === undefined) delete prepared.id
+          assertCurrent()
+          return { result, prepared }
+        }
         candidate = await toExcelWorkbookViewAsync(outcome.workbook, { check: assertCurrent })
         if (current.id === undefined) delete candidate.id
       } else {
+        candidate = cloneModel(toRaw(current))
+        const sheet = candidate.sheets.find(item => item.id === targetId)!
         result = applySheetViewFormatPainterCommand(sheet, source, ranges, { mergeConfirmed: input.mergeConfirmed,
           userId: user, date1904: candidate.date1904 ?? sheet.date1904, region })
         if (result.contentChanged) {

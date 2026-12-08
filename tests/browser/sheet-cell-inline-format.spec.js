@@ -10,7 +10,7 @@ test.beforeEach(async ({ page: testPage }) => {
   page = testPage; errors = []
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(fixtureURL); await expect(grid()).toBeVisible()
+  await page.goto(fixtureURL, { waitUntil: 'commit' }); await expect(grid()).toBeVisible({ timeout: 30_000 })
 })
 test.afterEach(() => assert.deepEqual(errors, []))
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })

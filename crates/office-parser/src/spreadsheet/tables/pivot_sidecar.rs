@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 
 use office_io_common::pivot_report_author;
@@ -66,7 +66,7 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
         let sheet_rel_map = crate::sheet_shapes::relations(&mut archive, sheet_path)?
             .into_iter().filter(|rel| !rel.external)
             .filter_map(|rel| crate::xlsx_parts::resolve_target(sheet_path, &rel.target).map(|path| (rel.id, (rel.kind, path))))
-            .collect::<HashMap<_, _>>();
+            .collect::<BTreeMap<_, _>>();
         if let Some(drawing_path) = crate::sheet_chart_source::drawing_path(&mut archive, sheet_path)? {
             let drawing_xml = office_io_common::conditional_format_xml::parse(
                 &crate::xlsx_parts::required_xml_part(&mut archive, &drawing_path)?)?;
@@ -100,16 +100,15 @@ fn read_sidecar(bytes: &[u8]) -> Result<PivotSidecar, String> {
                 }
             }
         }
-        for part in sheet_xml.descendants("pivotTablePart") {
-            let Some(rid) = part.attrs.get("id") else {
-                continue;
-            };
-            let Some((part_kind, table_path)) = sheet_rel_map.get(rid) else {
-                continue;
-            };
-            if part_kind != "pivotTable" {
-                continue;
-            }
+        let explicit = sheet_xml.descendants("pivotTablePart").into_iter()
+            .filter_map(|part| part.attrs.get("id"))
+            .filter_map(|id| sheet_rel_map.get(id));
+        // Excel also writes pivot tables solely as worksheet-owned relationships.
+        let implicit = sheet_rel_map.values();
+        let mut visited_pivots = BTreeSet::new();
+        let attached_pivots = explicit.chain(implicit)
+            .filter(|(kind, path)| kind == "pivotTable" && visited_pivots.insert(path));
+        for (_, table_path) in attached_pivots {
             let Some(table_source) = read_part_source(&mut archive, table_path)? else {
                 continue;
             };

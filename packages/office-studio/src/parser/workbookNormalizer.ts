@@ -24,6 +24,7 @@ import { refreshAutoFilter } from '../features/sheet-sort-filter/sort-filter-eng
 import { getPivotShowDataAsBaseFieldIds, PIVOT_SHOW_DATA_AS_RULES, pivotShowDataAsItemKey } from '../features/pivot/services/pivot-show-data-as.ts'
 import { normalizeSlicerCaches } from '../features/slicer/slicer-connections.ts'
 import { importSlicerStyleResources } from '../features/slicer/slicer-style-resources.ts'
+import { importNativeSlicerControls } from './slicerWorkbookImport.ts'
 import { applySheetOutlineImport, reconcileSheetOutlineImportedVisibility } from '../features/sheet-outline/sheet-outline-import.ts'
 import { applyWorkbookFormulaCalendarSource, normalizeWorkbookFormulaCalendarSource } from './workbookFormulaCalendar.ts'
 import { normalizeSheetWatermark } from '../features/sheet-watermark/sheet-watermark-model.ts'
@@ -682,6 +683,7 @@ export function normalizeWorkbook(envelope: ParseEnvelope, fallbackUnitId?: stri
   if (styleImport.metadata) Object.assign(workbook.metadata!, styleImport.metadata)
   hydrateSheetTableTotalsStyleDependencies(workbook, true)
   applyWorkbookFormulaCalendarSource(workbook, data.sheets, data.tables, formulaCalendarSource)
+  importNativeSlicerControls(workbook, data.nativeSlicers)
   normalizeSlicerCaches(workbook)
   for (const reconcile of reconcileFilters) reconcile(workbook)
   rebindImportedShapeChartOwners(workbook, data.sheets)

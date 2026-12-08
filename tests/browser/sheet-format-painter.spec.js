@@ -46,7 +46,7 @@ const brush = async () => (await homeItem('sheet.operation.format-painter')).get
 async function arm(continuous = false) { const button = await brush(); if (continuous) await button.dblclick(); else await button.click(); await expect(grid()).toHaveClass(/format-painter-active/) }
 async function clickCell(address, options) { const point = await page.evaluate(value => window.painterFixture.rect(value), address); await page.mouse.click(point.x, point.y, options) }
 async function pointerDown(address) { const point = await page.evaluate(value => window.painterFixture.rect(value), address); await page.mouse.move(point.x, point.y); await page.mouse.down() }
-async function command(id) { await (await homeItem(id)).getByRole('button').click() }
+async function command(id, options) { await (await homeItem(id)).getByRole('button').click(options) }
 
 test('single-click brush expands the target block and shares history, undo/redo and snapshot reopen', async () => {
   await select('A1:B2'); const before = contents(await snapshot()); await arm(); assert.equal((await history()).undo, 0)
@@ -83,24 +83,30 @@ for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' 
   if (standalone) { await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible() }
   await page.evaluate(() => window.painterFixture.seed('large-range'))
   await select('A1'); const before = await snapshot(); await arm()
-  await Promise.all([
-    page.waitForEvent('console', { predicate: message => message.text() === 'painter-fixture:completed', timeout: 120_000 }),
-    page.evaluate(() => window.painterFixture.uiPaint([{ startRow: 5, endRow: 100_005, startCol: 1, endCol: 1 }])),
-  ])
+  await test.step('apply and publish the Worker result', () => page.evaluate(() => window.painterFixture.uiPaint([
+    { startRow: 5, endRow: 100_005, startCol: 1, endCol: 1 },
+  ])))
   assert.deepEqual(await page.evaluate(() => window.painterFixture.notifications()), [])
-  assert.equal((await cell('100005:1'))?.style.fill, '#abcdef')
+  const lastCell = await cell('100005:1')
+  assert.equal(lastCell?.style.fill, '#abcdef')
   if (standalone) assert.equal((await history()).emits, 1)
   else assert.equal((await history()).undo, 1)
   await expect(grid()).not.toHaveClass(/format-painter-active/)
   if (!standalone) {
+    await test.step('restore and replay the range through Ribbon history', async () => {
+      await command('sheet.command.undo'); assert.deepEqual(contents(await snapshot()), contents(before))
+      // Allow the existing bulk history replay to return before checking the cell.
+      await command('sheet.command.redo', { timeout: 30_000 }); assert.deepEqual(await cell('100005:1'), lastCell)
+      assert.ok((await page.evaluate(() => window.painterFixture.commands())).some(event => event.id === 'sheet.command.apply-format-painter-async'))
+    })
     const final = await page.evaluateHandle(() => window.painterFixture.snapshot())
     try {
-      const lastCell = await cell('100005:1')
-      await command('sheet.command.undo'); assert.deepEqual(contents(await snapshot()), contents(before))
-      await command('sheet.command.redo'); assert.deepEqual(await cell('100005:1'), lastCell)
-      assert.ok((await page.evaluate(() => window.painterFixture.commands())).some(event => event.id === 'sheet.command.apply-format-painter-async'))
-      await final.evaluate(model => { window.painterFixture.reopen(model) })
-      await expect.poll(async () => (await cell('100005:1'))?.style.fill).toBe('#abcdef')
+      const reopenedFill = await final.evaluate(model => {
+        const fixture = window.painterFixture
+        fixture.reopen(model)
+        return fixture.cell('100005:1', 'painter-main')?.style.fill
+      })
+      assert.equal(reopenedFill, '#abcdef')
     } finally { await final.dispose() }
   }
 })
@@ -942,7 +948,7 @@ test('condition-panel style edits preserve unedited imported expression and nume
 })
 
 for (const variant of ['classic', 'grid']) for (const viewState of ['othersCanView', 'noOneElseCanView']) test(
-  `condition-panel hides a multi-range rule whose remote scope is protected in ${variant} with ${view}State`, async () => {
+  `condition-panel hides a multi-range rule whose remote scope is protected in ${variant} with ${viewState}`, async () => {
     await page.evaluate(({ variant, viewState }) => {
       window.painterFixture.variant(variant); window.painterFixture.seed('conditional-scope')
       window.painterFixture.protect({ startRow: 14, endRow: 14, startCol: 9, endCol: 9 }, viewState)

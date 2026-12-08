@@ -11,7 +11,7 @@ import {
   PaintBucket, SeparatorHorizontal, ShieldCheck, Sigma, Smile, SpellCheck, SquareCheckBig, Strikethrough, Subscript, Superscript,
   TextCursorInput, Trash2, Type, Underline, Undo2, X, Quote, MessageSquareText,
 } from 'lucide-vue-next'
-import type { DocumentCommand } from '../../features/document/commands/document-commands'
+import { isDocumentListNestingLevel, type DocumentCommand, type DocumentListNestingMenuState } from '../../features/document/commands/document-commands'
 import { documentStructureCommandFromMenu } from './document-structure-ribbon'
 import { DOCUMENT_PASTE_OPTIONS } from '../../features/document/services/document-clipboard'
 import { validateDocumentParagraphStylePatch } from '../../features/document/services/document-settings'
@@ -64,6 +64,7 @@ export interface DocumentRibbonContext {
   table?: DocumentTableRibbonContext
   fontList?: OfficeFontList
   locale?: string
+  fontSizeNotation?: 'named' | 'numeric'
   painterActive?: boolean
   painterUnavailable?: boolean
   clearFormatting?: { available: boolean; reason?: string }
@@ -75,6 +76,7 @@ export interface DocumentRibbonContext {
   defaultTextColor?: string
   defaultHighlightColor?: string
   numbering?: { canRestart: boolean; canContinue: boolean }
+  listNesting?: DocumentListNestingMenuState
   indentation?: { canDecrease: boolean; canIncrease: boolean }
   state: DocumentToolbarState
   canUndo: boolean
@@ -153,7 +155,7 @@ const chineseFontSizes = [
 ] as const
 const chineseNumericFontSizes = [5, 5.5, 6.5, 7.5, 8, 9, 10, 10.5, 11, 12, 14, 15, 16, 18, 20, 22, 24, 26, 28, 36, 42, 48, 72, 96]
 const chineseDocumentFontOptions: RibbonOption[] = [
-  ...chineseFontSizes.map(([label, fontSize]) => ({ label, value: label, params: { patch: { fontSize } } })),
+  ...chineseFontSizes.map(([label, fontSize]) => ({ label, value: label, params: { patch: { fontSize }, fontSizeNotation: 'named' } })),
   ...chineseNumericFontSizes.map(value => ({ label: String(value), value })),
 ]
 function documentRibbonFontOptions(locale?: string): RibbonOption[] {
@@ -187,13 +189,25 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const { state } = context
   const textFormattingDisabled = context.textFormattingDisabled ?? context.editingDisabled
   const fontSizeDisabled = textFormattingDisabled || context.fontSizeDisabled
+  const fontSizes = documentRibbonFontOptions(context.locale)
+  const fontSize = state.marks.fontSize ?? null
+  const namedSize = context.fontSizeNotation !== 'numeric' && fontSizes === chineseDocumentFontOptions
+    ? chineseFontSizes.find(([, points]) => points === fontSize)?.[0] : undefined
   const tocLabel = (key: string, fallback: string) => translate?.(key, fallback) ?? fallback
+  const { spacingRule = 'auto', lineHeight } = state.paragraph
+  const lineSpacingTitle = tocLabel('items.doc-line-height', '行距')
+  const mixedLineSpacing = state.mixedParagraph?.some(field => field === 'lineHeight' || field === 'spacingRule')
+  const lineSpacingStatus = mixedLineSpacing ? tocLabel('doc.paragraph-settings.mixed', '混合')
+    : lineHeight === undefined ? undefined
+    : spacingRule === 'auto' ? `${lineHeight}×`
+    : `${tocLabel(`doc.paragraph-settings.spacing-rule.${spacingRule}`, spacingRule === 'exact' ? '固定值' : '最小值')} ${lineHeight} px`
   const listControl = (kind: ListKind, icon: Component, title: string, row: number, column: number): RibbonItem => ({
     ...action(`doc-${kind}`, title, icon, 'doc.command.set-block-type', { type: kind }), type: 'split',
     disabled: context.editingDisabled, activated: !state.listPresetMixed && (state.listPreset ? listKind(state.listPreset) === kind : state.blockStyle === kind),
     shortcut: kind === 'numbered' ? 'Ctrl+Shift+7' : 'Ctrl+Shift+8', gridLayout: { row, column },
     popupComponent: DocumentListPicker, popupCommandId: 'doc.command.change-list-type',
     popupProps: { kind, title: tocLabel(`items.doc-${kind}`, title), active: state.listPreset,
+      listNesting: context.listNesting?.kind === kind ? context.listNesting : undefined,
       canRestart: kind === 'numbered' && Boolean(context.numbering?.canRestart), canContinue: kind === 'numbered' && Boolean(context.numbering?.canContinue) },
   })
   const format = (id: string, title: string, icon: Component, key: 'bold' | 'italic' | 'underline' | 'strike'): RibbonItem => {
@@ -245,8 +259,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           }),
         ] },
         { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 140, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
-        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: 300 }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: state.marks.fontSize ?? null, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 },
-          options: documentRibbonFontOptions(context.locale), valueParams: value => ({ patch: { fontSize: Math.floor((Number(value) + 0.4) * 2) / 2 } }) },
+        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: 300 }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: namedSize ?? fontSize, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 },
+          options: fontSizes, valueParams: value => ({ patch: { fontSize: Math.floor((Number(value) + 0.4) * 2) / 2 }, fontSizeNotation: 'numeric' }) },
         action('doc-font-size-increase', '增大字号', Expand, 'doc.command.change-font-size', { direction: 1 },
           { order: 8.1, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, shortcut: 'Ctrl+]', gridLayout: { row: 1, column: 9, width: 32, minWidth: 28 } }),
         action('doc-font-size-decrease', '减小字号', Minimize, 'doc.command.change-font-size', { direction: -1 },
@@ -281,13 +295,25 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         ] },
         action('doc-indent-less', '减少缩进', IndentDecrease, 'doc.command.change-paragraph-indent', { direction: -1 }, { disabled: context.editingDisabled || !(context.indentation?.canDecrease ?? ((state.paragraph.indentStart ?? (state.paragraph.indent ?? 0) * 24) !== 0)), disabledReason: '当前选区无法减少缩进', gridLayout: { row: 1, column: 1 } }),
         action('doc-indent-more', '增加缩进', IndentIncrease, 'doc.command.change-paragraph-indent', { direction: 1 }, { disabled: context.editingDisabled || !(context.indentation?.canIncrease ?? true), disabledReason: '当前选区无法增加缩进', gridLayout: { row: 2, column: 1 } }),
-        { id: 'doc-line-height', type: 'select', title: '行距', disabled: context.editingDisabled, width: 76,
-          value: !state.paragraph.spacingRule || state.paragraph.spacingRule === 'auto' ? state.paragraph.lineHeight ?? null : null,
-          placeholder: state.paragraph.spacingRule && state.paragraph.spacingRule !== 'auto'
-            ? `${tocLabel(`doc.paragraph-settings.spacing-rule.${state.paragraph.spacingRule}`, state.paragraph.spacingRule === 'exact' ? '固定值' : '最小值')} ${state.paragraph.lineHeight ?? ''} px` : '混合',
-          commandId: 'doc.command.format-paragraph', gridLayout: { row: 1, column: 2 }, options: [1, 1.15, 1.5, 2, 2.5, 3].map((value) => ({ label: `${value} 倍`, value })), valueParams: (value) => ({ patch: { spacingRule: 'auto', lineHeight: Number(value) } }) },
+        // ONLYOFFICE web-apps f79972a4, Docs view/Toolbar.js:645–669 and controller/Toolbar.js:684–704,1785–1815.
+        { id: 'doc-line-height', type: 'menu', title: '行距', disabled: context.editingDisabled, icon: ListCollapse, showLabel: true,
+          tooltip: lineSpacingStatus ? `${lineSpacingTitle} (${lineSpacingStatus})` : lineSpacingTitle,
+          gridLayout: { row: 1, column: 2, width: 100, minWidth: 72, showLabel: true }, children: [
+            ...['1.0', '1.15', '1.5', '2.0', '2.5', '3.0'].map(label => {
+              const multiplier = Number(label)
+              return action(`doc-line-height-${multiplier}`, label, undefined, 'doc.command.format-paragraph', { patch: { spacingRule: 'auto', lineHeight: multiplier } },
+                { activated: !mixedLineSpacing && spacingRule === 'auto' && lineHeight !== undefined && Math.abs(lineHeight - multiplier) < 0.0001 })
+            }),
+            action('doc-line-spacing-options', '行距参数', undefined, 'sidebar.operation.doc-paragraph-setting-panel'),
+            { id: 'doc-line-spacing-separator', title: '', type: 'button', separator: true },
+            ...(['before', 'after'] as const).map(position => {
+              const remove = state.paragraphSpacing?.[position] === true
+              const title = `${remove ? '删除' : '增加'}${position === 'before' ? '段前' : '段后'}间距`
+              return action(`doc-toggle-space-${position}`, title, undefined, 'doc.command.toggle-paragraph-spacing', { position },
+                { titleKey: `items.doc-${remove ? 'remove' : 'add'}-space-${position}` })
+            }),
+          ] },
         { id: 'doc-paragraph-spacing', type: 'menu', title: '段落间距', disabled: context.editingDisabled, icon: IndentIncrease, gridLayout: { row: 2, column: 2 }, children: [
-          ...(['before', 'after'] as const).map(position => action(`doc-toggle-space-${position}`, `${state.paragraphSpacing?.[position] ? '删除' : '增加'}${position === 'before' ? '段前' : '段后'}间距`, IndentIncrease, 'doc.command.toggle-paragraph-spacing', { position })),
           ...(['spaceBefore', 'spaceAfter'] as const).map((key) => ({ id: `doc-${key}`, type: 'menu' as const, title: key === 'spaceBefore' ? '段前间距' : '段后间距', children: [0, 6, 8, 12, 18, 24, 36].map((value) => action(`doc-${key}-${value}`, `${value} 像素`, IndentIncrease, 'doc.command.format-paragraph', { patch: { [key]: value } }, { activated: state.paragraph[key] === value })) })),
         ] },
       ] },
@@ -639,6 +665,9 @@ export function documentCommandFromRibbon(id: string, params: unknown): Document
   }
   if (id === 'doc.command.change-paragraph-indent') {
     return record(params) && (params.direction === -1 || params.direction === 1) ? { id, direction: params.direction } : undefined
+  }
+  if (id === 'doc.command.set-list-nesting-level') {
+    return record(params) && isDocumentListNestingLevel(params.level) ? { id, level: params.level } : undefined
   }
   if (id === 'doc.command.restart-list-numbering') {
     if (params === undefined) return { id }

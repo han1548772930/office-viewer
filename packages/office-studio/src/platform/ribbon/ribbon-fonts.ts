@@ -56,7 +56,8 @@ export function confirmRibbonDraft(item: RibbonItem, draft: string): string | nu
   const text = draft.trim()
   if (!text || item.disabled || item.hidden) return
   if (item.edit?.kind === 'font') return item.options?.find(option => !option.disabled && option.label.toLowerCase().includes(text.toLowerCase()))?.value
-  if (item.edit?.kind !== 'number' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return
-  const number = Number(text)
+  // ONLYOFFICE web-apps f79972a4, Docs and Sheets controller/Toolbar.js onFontSizeChanged.
+  if (item.edit?.kind !== 'number' || !/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(text)) return
+  const number = Number(text.replace(',', '.'))
   return Number.isFinite(number) ? Math.max(item.edit.min, Math.min(item.edit.max, number)) : undefined
 }

@@ -1,6 +1,7 @@
 import type { OfficeLocale } from '../../office-i18n.ts'
 
 const en = {
+  'doc.list.change-level': 'Change list level',
   'doc.page-settings.paper-size.custom': 'Custom',
   'page-settings.modern-width': 'Content width', 'page-settings.modern-width-narrow': 'Narrow', 'page-settings.modern-width-medium': 'Medium', 'page-settings.modern-width-wide': 'Wide',
   'doc.context.menu-label': 'Document context menu', 'doc.context.layout-group': 'Layout', 'doc.context.table-group': 'Table',
@@ -39,6 +40,7 @@ const en = {
 }
 
 const zh = {
+  'doc.list.change-level': '更改列表级别',
   'doc.page-settings.paper-size.custom': '自定义',
   'page-settings.modern-width': '内容宽度', 'page-settings.modern-width-narrow': '窄', 'page-settings.modern-width-medium': '适中', 'page-settings.modern-width-wide': '宽',
   'doc.context.menu-label': '文档上下文菜单', 'doc.context.layout-group': '布局', 'doc.context.table-group': '表格',
@@ -98,10 +100,37 @@ const toolbarGroups: Record<OfficeLocale, Record<string, string>> = {
   'zh-TW': { 'groups.doc-layout-extensions': '段落工具', 'groups.doc-home-extensions': '其他工具', 'groups.doc-insert-extensions': '更多插入' },
 }
 
-export const documentSettingsLocaleMessages: Partial<Record<OfficeLocale, Record<string, string>>> = {
-  'ar-SA': { ...en, ...toolbarGroups['ar-SA'] }, 'ca-ES': { ...en, ...toolbarGroups['ca-ES'] }, 'de-DE': { ...en, ...toolbarGroups['de-DE'] }, 'en-US': { ...en, ...toolbarGroups['en-US'] },
-  'es-ES': { ...en, ...toolbarGroups['es-ES'] }, 'fa-IR': { ...en, ...toolbarGroups['fa-IR'] }, 'fr-FR': { ...en, ...toolbarGroups['fr-FR'] }, 'id-ID': { ...en, ...toolbarGroups['id-ID'] },
-  'it-IT': { ...en, ...toolbarGroups['it-IT'] }, 'ja-JP': { ...en, ...toolbarGroups['ja-JP'] }, 'ko-KR': { ...en, ...toolbarGroups['ko-KR'] }, 'pl-PL': { ...en, ...toolbarGroups['pl-PL'] },
-  'pt-BR': { ...en, ...toolbarGroups['pt-BR'] }, 'ru-RU': { ...en, ...toolbarGroups['ru-RU'] }, 'sk-SK': { ...en, ...toolbarGroups['sk-SK'] }, 'vi-VN': { ...en, ...toolbarGroups['vi-VN'] },
-  'zh-CN': { ...zh, ...toolbarGroups['zh-CN'] }, 'zh-HK': { ...zh, ...toolbarGroups['zh-HK'] }, 'zh-TW': { ...zh, ...toolbarGroups['zh-TW'] },
+// Adapted from ONLYOFFICE/web-apps f79972a4, apps/documenteditor/main/locale, DE.Views.Toolbar.textLineSpaceOptions
+// and text{Add,Rem}Space{Before,After}. Chinese retains local paragraph terminology; missing entries are independently translated.
+// Source copyright and terms: third_party/onlyoffice-ribbon-locales/NOTICE and LICENSE.
+const lineSpacingMenuLabels: Record<OfficeLocale, readonly [options: string, addBefore: string, removeBefore: string, addAfter: string, removeAfter: string]> = {
+  'ar-SA': ['إعدادات المسافات بين الاسطر', 'أضف مسافة قبل الفقرة', 'حذف المسافة قبل الفقرة', 'أضف مسافة بعد الفقرة', 'حذف المسافة بعد الفقرة'],
+  'ca-ES': ['Opcions d’interlineat', 'Afegeix espai abans del paràgraf', 'Suprimeix l’espai abans del paràgraf', 'Afegeix espai després del paràgraf', 'Suprimeix l’espai després del paràgraf'],
+  'de-DE': ['Optionen zum Zeilenabstand', 'Abstand vor Absatz hinzufügen', 'Abstand vor Absatz entfernen', 'Abstand nach Absatz hinzufügen', 'Abstand nach Absatz entfernen'],
+  'en-US': ['Line spacing options', 'Add space before paragraph', 'Remove space before paragraph', 'Add space after paragraph', 'Remove space after paragraph'],
+  'es-ES': ['Opciones de interlineado', 'Añadir espacio antes del párrafo', 'Eliminar espacio antes del párrafo', 'Añadir espacio después del párrafo', 'Eliminar espacio después del párrafo'],
+  'fa-IR': ['گزینه‌های فاصلهٔ خطوط', 'افزودن فاصله پیش از پاراگراف', 'حذف فاصله پیش از پاراگراف', 'افزودن فاصله پس از پاراگراف', 'حذف فاصله پس از پاراگراف'],
+  'fr-FR': ["Options d'interligne", 'Ajouter un espace avant le paragraphe', "Supprimer l'espace avant le paragraphe", 'Ajouter un espace après le paragraphe', "Supprimer l'espace après le paragraphe"],
+  'id-ID': ['Opsi spasi baris', 'Tambah ruang sebelum paragraf', 'Hapus spasi sebelum paragraf', 'Tambah ruang setelah paragraf', 'Hapus spasi setelah paragraf'],
+  'it-IT': ['Opzioni interlinea', 'Aggiungi spazio prima del paragrafo', 'Rimuovi spazio prima del paragrafo', 'Aggiungi spazio dopo il paragrafo', 'Rimuovi spazio dopo il paragrafo'],
+  'ja-JP': ['行間オプション', '段落の前にスペースを追加', '段落の前のスペースを削除', '段落の後にスペースを追加', '段落の後のスペースを削除'],
+  'ko-KR': ['줄 간격 옵션', '문단 앞 간격 추가', '문단 앞 간격 제거', '문단 뒤 간격 추가', '문단 뒤 간격 제거'],
+  'pl-PL': ['Opcje interlinii', 'Dodaj odstęp przed akapitem', 'Usuń odstęp przed akapitem', 'Dodaj odstęp za akapitem', 'Usuń odstęp za akapitem'],
+  'pt-BR': ['Opções de espaçamento entre linhas', 'Adicione espaço antes do parágrafo', 'Remover espaço antes do parágrafo', 'Adicione espaço após o parágrafo', 'Remover espaço após o parágrafo'],
+  'ru-RU': ['Параметры междустрочного интервала', 'Добавить интервал перед абзацем', 'Удалить интервал перед абзацем', 'Добавить интервал после абзаца', 'Удалить интервал после абзаца'],
+  'sk-SK': ['Možnosti riadkovania', 'Pridať medzeru pred odsekom', 'Odstrániť medzeru pred odsekom', 'Pridať medzeru za odsekom', 'Odstrániť medzeru za odsekom'],
+  'vi-VN': ['Tùy chọn giãn dòng', 'Thêm khoảng cách trước đoạn văn', 'Xóa khoảng cách trước đoạn văn', 'Thêm khoảng cách sau đoạn văn', 'Xóa khoảng cách sau đoạn văn'],
+  'zh-CN': ['行距参数', '增加段前间距', '删除段前间距', '增加段后间距', '删除段后间距'],
+  'zh-HK': ['行距選項', '段前新增間距', '移除段落前間距', '段後新增間距', '移除段落後間距'],
+  'zh-TW': ['行距選項', '段前新增間距', '移除段落前間距', '段後新增間距', '移除段落後間距'],
 }
+
+export const documentSettingsLocaleMessages: Partial<Record<OfficeLocale, Record<string, string>>> = Object.fromEntries(
+  (Object.keys(toolbarGroups) as OfficeLocale[]).map(locale => {
+    const [options, addBefore, removeBefore, addAfter, removeAfter] = lineSpacingMenuLabels[locale]
+    return [locale, { ...(locale.startsWith('zh-') ? zh : en), ...toolbarGroups[locale],
+      'items.doc-line-spacing-options': options, 'items.doc-add-space-before': addBefore, 'items.doc-remove-space-before': removeBefore,
+      'items.doc-add-space-after': addAfter, 'items.doc-remove-space-after': removeAfter,
+    }]
+  }),
+)

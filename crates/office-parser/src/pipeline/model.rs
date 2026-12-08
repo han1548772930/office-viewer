@@ -488,6 +488,9 @@ impl ParseFailure {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbookPayload {
+    /// Slicer and timeline projections from related XLSX parts and drawing anchors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_slicers: Option<crate::native_slicer_source::NativeSlicerSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_cell_metadata: Option<office_io_common::native_cell_metadata::CellMetadataCatalog>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1021,6 +1024,7 @@ mod tests {
     #[test]
     fn spreadsheet_payload_uses_tagged_model_type_and_data() {
         let payload = DocumentModel::Spreadsheet(WorkbookPayload {
+            native_slicers: None,
             native_cell_metadata: None,
             native_workbook_views: None,
             native_workbook_revisions: None,

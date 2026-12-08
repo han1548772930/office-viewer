@@ -19,10 +19,12 @@ test('size confirmation clamps by editor, preserves decimals and keeps arbitrary
   assert.match(runFont({ fontFamily: 'Arial', fontSize: 3 }), /^4px Arial,/)
   for (const min of [1, 6]) {
     const item = { type: 'select', edit: { kind: 'number', min, max: 400 }, options: fontSizeOptions, commandId: 'size' }
-    for (const invalid of ['', 'Infinity', '0x80', '12px']) assert.equal(confirmRibbonDraft(item, invalid), undefined)
+    for (const invalid of ['', 'Infinity', '0x80', '12px', '13,5.2', '1,234,50']) assert.equal(confirmRibbonDraft(item, invalid), undefined)
     assert.equal(confirmRibbonDraft(item, '0'), min)
     assert.equal(confirmRibbonDraft(item, '401'), 400)
-    assert.deepEqual(ribbonInvocation(item, confirmRibbonDraft(item, '13.5')), { commandId: 'size', params: 13.5 })
+    for (const entered of ['13.5', '13,5']) {
+      assert.deepEqual(ribbonInvocation(item, confirmRibbonDraft(item, entered)), { commandId: 'size', params: 13.5 })
+    }
     for (const n of [NaN, 401, min - 1]) assert.equal(ribbonInvocation(item, n), undefined)
     assert.equal(ribbonInvocation({ ...item, disabled: true }, 13.5), undefined)
     assert.equal(ribbonInvocation({ ...item, edit: undefined }, 13.5), undefined)

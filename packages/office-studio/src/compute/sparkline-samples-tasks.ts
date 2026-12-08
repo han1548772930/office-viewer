@@ -27,9 +27,12 @@ export function estimateSparklineSamplesMemory(params: SparklineSamplesParams): 
   validateSparklineSamplesParams(params)
   const inputLength = params.series.reduce((sum, series) => sum + series.sourceCount, 0)
   const outputLength = params.series.reduce((sum, series) => sum + Math.min(series.sourceCount, series.maxPoints), 0)
-  const offsetsBytes = (params.series.length + 1) * 4
+  return estimateSparklineSamplesMemoryForCounts(inputLength, outputLength, params.series.length)
+}
+export function estimateSparklineSamplesMemoryForCounts(inputLength: number, outputLength: number, seriesCount: number) {
+  const offsetsBytes = (seriesCount + 1) * 4
   const inputBytes = inputLength * 17 + offsetsBytes, outputBytes = outputLength * 21 + offsetsBytes
-  return { inputBytes, outputBytes, estimatedPeakBytes: inputBytes * 2 + outputBytes * 2 + outputLength * 128 + params.series.length * 256 + 8 * 1024 * 1024 }
+  return { inputBytes, outputBytes, estimatedPeakBytes: inputBytes * 2 + outputBytes * 2 + outputLength * 128 + seriesCount * 256 + 8 * 1024 * 1024 }
 }
 export function validateSparklineSamplesTask(value: unknown): asserts value is SparklineSamplesTask {
   if (!record(value) || !keys(value, ['kind', 'values', 'states', 'dates', 'offsets', 'params']) || value.kind !== 'sparklineSamples'

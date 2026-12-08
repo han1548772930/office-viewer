@@ -44,7 +44,7 @@ import { applyDocumentStoryTextFormatting, applyDocumentStoryFontSizeChange } fr
 import { prepareDocumentStoryFieldRefresh, type DocumentStoryFieldRefreshRequest } from '../services/document-story-fields'
 import { assertDocumentParagraphPaginationChangesEditable, assertDocumentTextSelectionEditable } from '../services/document-text-formatting'
 import { hasManagedDocumentQuotePagination, reconcileDocumentQuotePagination } from '../model/document-paragraph-pagination'
-import { applyListNestingLevel, blockListLevel, blockListPreset, isListPreset, listKind, presetNumberingDefinition, type ListPreset } from '../model/document-lists'
+import { applyListNestingLevel, blockListLevel, blockListPreset, formatListOrdinal, isListPreset, listKind, presetNumberingDefinition, type ListKind, type ListPreset } from '../model/document-lists'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, blockNumberingLevelIndex, clearBlockNumbering, cloneNumberingDefinition, consecutiveNumberingGroup, copyBlockNumbering, numberingDefinitionFromParts, numberingRecord } from '../model/document-numbering'
 import { officeNumberingPrefixLength } from '../model/document-office-numbering-marker'
 import { documentTextFieldRanges, documentTextFields, insertDocumentTextFields, transformDocumentTextFieldsForBlockEdit, transformDocumentTextFieldsForBlockRangeEdit } from '../model/document-text-fields'
@@ -119,6 +119,7 @@ export type DocumentBodyCommand =
   | { id: 'doc.command.set-block-type'; type: DocumentBlock['type']; level?: number }
   | { id: 'doc.command.change-list-type'; listType: ListPreset }
   | { id: 'doc.command.change-list-nesting-level'; direction: -1 | 1 }
+  | { id: 'doc.command.set-list-nesting-level'; level: number }
   | { id: 'doc.command.restart-list-numbering'; start?: number }
   | { id: 'doc.command.continue-list-numbering' }
   | { id: 'doc.command.toggle-checklist-item'; blockId: string; checked?: boolean }
@@ -342,6 +343,55 @@ export function canContinueDocumentNumbering(model: DocumentModel, selection: Do
   if (!plan || !previous || sameNumberingSequence(model, previous, plan.block)) return false
   const targets = blockNumberingId(previous) ? plan.targets : [...legacyNumberingTargets(model, previous), ...plan.targets]
   return numberingPermissionsAllowed(model, targets, permissionContext)
+}
+
+export function isDocumentListNestingLevel(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 8
+}
+
+// ONLYOFFICE sdkjs 9d213886, word/api.js asc_SetNumberingLvl checks paragraph locks
+// before changing the level of each numbered paragraph under its existing NumId.
+function listNestingTargets(model: DocumentModel, selection: DocumentSelection, context: DocumentPermissionContext) {
+  return selectedTargets(model, selection).flatMap(target => {
+    const block = blockAtPoint(model, target)
+    if (!block || block.type === 'checklist' || !blockHasNumbering(block)) return []
+    const range = { anchor: { ...target, offset: 0 }, focus: { ...target, offset: runText(block.runs).length } }
+    assertDocumentPermission(model.permissionRules ?? [], context, 'edit', permissionTargetsForSelection(model, range))
+    assertDocumentTextSelectionEditable(model, range)
+    const preset = blockListPreset(block)
+    const definition = blockNumberingDefinition(block) ?? (preset ? presetNumberingDefinition(preset) : undefined)
+    const { index, maximum, level } = blockListLevel(block)
+    const kind: ListKind = level?.format !== 'none' && orderedNumberingParagraph(block) ? 'numbered' : 'bullet'
+    return [{ target, block, definition, index, maximum, kind }]
+  })
+}
+
+function supportsNestingLevel(paragraph: ReturnType<typeof listNestingTargets>[number], level: number): boolean {
+  return level <= paragraph.maximum && (paragraph.definition?.levels.some(entry => entry.ilvl === level) ?? true)
+}
+
+export interface DocumentListNestingMenuState {
+  kind: ListKind
+  level?: number
+  options: Array<{ value: number; preview?: string; disabled: boolean }>
+}
+
+export function documentListNestingMenuState(model: DocumentModel, selection: DocumentSelection,
+  context: DocumentPermissionContext): DocumentListNestingMenuState | undefined {
+  let targets: ReturnType<typeof listNestingTargets>
+  try { targets = listNestingTargets(model, selection, context) } catch { return undefined }
+  const first = targets[0]
+  if (!first || targets.some(paragraph => paragraph.kind !== first.kind)) return undefined
+  const levels = first.definition?.levels
+  return { kind: first.kind, level: targets.every(paragraph => paragraph.index === first.index) ? first.index : undefined,
+    options: Array.from({ length: 9 }, (_, value) => ({ value,
+      preview: levels?.find(level => level.ilvl === value)?.text?.replace(/%([1-9])/g, (_, slot: string) => {
+        const source = levels?.find(level => level.ilvl === Number(slot) - 1)
+        return formatListOrdinal(source?.start ?? 1, source?.format ?? 'decimal', source?.minimumDigits, source?.customFormat)
+      }),
+      disabled: targets.some(paragraph => !supportsNestingLevel(paragraph, value)),
+    })),
+  }
 }
 
 type ParagraphIndentChange = { target: TextTarget; block: DocumentBlock; level?: number; left?: number }
@@ -698,6 +748,15 @@ function executeDocumentCommandMutation(
       })
       selection = replaceImportedNumberingMarkers(model, changes.map(change => change.target), selection, context)
       for (const change of changes) applyListNestingLevel(change.block, change.level)
+      return selection
+    }
+    case 'doc.command.set-list-nesting-level': {
+      if (!isDocumentListNestingLevel(command.level)) throw new RangeError('List nesting level must be an integer from 0 to 8')
+      const targets = listNestingTargets(model, selection, context)
+      if (targets.some(paragraph => !supportsNestingLevel(paragraph, command.level))) throw new RangeError('The numbering definition does not contain this level')
+      const changes = targets.filter(paragraph => paragraph.index !== command.level)
+      selection = replaceImportedNumberingMarkers(model, changes.map(change => change.target), selection, context)
+      for (const { block } of changes) applyListNestingLevel(block, command.level)
       return selection
     }
     case 'doc.command.restart-list-numbering':

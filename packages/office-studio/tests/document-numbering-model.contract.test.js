@@ -9,7 +9,7 @@ import { createParagraph, createTable } from '../src/features/document/model/doc
 import { blockListLevel, formatListOrdinal, paragraphListMarkers } from '../src/features/document/model/document-lists.ts'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, numberingDefinitionFromParts } from '../src/features/document/model/document-numbering.ts'
 import { officeNumberingMarkerBaseline, officeNumberingModelContract, officeNumberingPrefixContract, officeNumberingPrefixLength } from '../src/features/document/model/document-office-numbering-marker.ts'
-import { canContinueDocumentNumbering, canRestartDocumentNumbering, documentTabCommand, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { canContinueDocumentNumbering, canRestartDocumentNumbering, documentListNestingMenuState, documentTabCommand, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { documentThreadCommentAnchorStatus } from '../src/features/document/comments/thread-comments.ts'
 import { createDocumentRibbon, documentCommandFromRibbon } from '../src/components/document/document-ribbon.ts'
 
@@ -33,6 +33,65 @@ describe('numbering model', () => {
   function listed(id, level, numbering) {
     return { ...createParagraph(id), id, type: 'numbered', level, metadata: { numberingListId: 'shared', numberingDefinition: numbering } }
   }
+
+  test('absolute list level updates mixed levels across plain paragraphs without replacing native or preset numbering', () => {
+    const native = definition([
+      { ilvl: 0, start: 1, format: 'decimal', text: '%1.' },
+      { ilvl: 1, start: 1, format: 'lowerLetter', text: '%2.' },
+      { ilvl: 4, start: 3, format: 'upperRoman', text: '%1.%5)' },
+    ])
+    const model = createBlankDocument()
+    const heading = listed('heading', 2, native), plain = { ...createParagraph('unchanged'), id: 'plain' }
+    heading.type = 'heading'; heading.metadata.numberingLevel = 1
+    const preset = { ...createParagraph('preset'), id: 'preset', type: 'numbered', level: 6, list: { id: 'own-list', preset: 'ORDER_LIST' } }
+    model.blocks = [listed('first', 0, native), plain, heading, preset, listed('tail', 1, native)]
+    const selection = { anchor: { blockId: 'tail', offset: 0 }, focus: { blockId: 'first', offset: 0 } }
+    const permission = { documentId: model.id ?? '', userId: 'local-user' }
+    const menu = documentListNestingMenuState(model, selection, permission)
+    assert.equal(menu.kind, 'numbered')
+    assert.equal(menu.level, undefined)
+    assert.deepEqual(menu.options[4], { value: 4, preview: '1.III)', disabled: false })
+    assert.equal(menu.options[3].disabled, true)
+    const studio = new OfficeStudio({ document: model }), doc = new FDocument(studio, studio.activeDocumentId)
+    try {
+      const command = documentCommandFromRibbon('doc.command.set-list-nesting-level', { level: 4 })
+      const before = doc.saveModel(), result = doc.executeCommand(command, selection)
+      assert.deepEqual(result.selection, selection)
+      const changed = doc.saveModel(), [first, kept, outline, authored, tail] = changed.blocks
+      assert.deepEqual([first.level, outline.level, outline.metadata.numberingLevel, authored.level, tail.level], [4, 2, 4, 4, 1])
+      assert.deepEqual(kept, before.blocks[1])
+      assert.deepEqual(blockNumberingDefinition(first), blockNumberingDefinition(before.blocks[0]))
+      assert.deepEqual(blockNumberingDefinition(outline), blockNumberingDefinition(before.blocks[2]))
+      assert.equal(blockNumberingId(first), blockNumberingId(before.blocks[0]))
+      assert.deepEqual(authored.list, before.blocks[3].list)
+      assert.equal(studio.editor.history.units[doc.id].undo.length, 1)
+      assert.equal(doc.executeCommand(command, selection).changed, false)
+      assert.equal(studio.editor.history.units[doc.id].undo.length, 1)
+      doc.undo(); assert.deepEqual(doc.saveModel().blocks, before.blocks)
+      doc.redo(); assert.deepEqual(doc.saveModel().blocks, changed.blocks)
+      const reopened = new OfficeStudio({ document: changed })
+      try { assert.deepEqual(new FDocument(reopened, reopened.activeDocumentId).saveModel().blocks, changed.blocks) }
+      finally { reopened.dispose() }
+    } finally { studio.dispose() }
+  })
+
+  test('absolute list level preflights sparse imported levels and late paragraph locks before any change', () => {
+    const model = createBlankDocument(), native = definition([{ ilvl: 0, format: 'bullet', text: '●' }, { ilvl: 2, format: 'bullet', text: '■' }])
+    model.blocks = [listed('first', 0, native), listed('second', 0, native)]
+    const selection = { anchor: { blockId: 'first', offset: 2 }, focus: { blockId: 'second', offset: 2 } }
+    const context = { documentId: model.id ?? '', userId: 'local-user' }
+    const available = documentListNestingMenuState(model, selection, context)
+    assert.equal(available.kind, 'bullet')
+    assert.deepEqual(available.options.filter(option => !option.disabled).map(option => option.value), [0, 2])
+    const type = 'doc.command.set-list-nesting-level', before = structuredClone(model.blocks)
+    assert.throws(() => executeDocumentCommand(model, selection, { id: type, level: 1 }, context), /does not contain this level/)
+    assert.deepEqual(model.blocks, before)
+    for (const level of [-1, 1.5, 9, '2']) assert.equal(documentCommandFromRibbon(type, { level }), undefined)
+    model.permissionRules = [{ id: 'list-level-lock', scope: 'paragraph', targetId: 'second', action: 'edit', effect: 'deny', userIds: ['local-user'] }]
+    assert.equal(documentListNestingMenuState(model, selection, context), undefined)
+    assert.throws(() => executeDocumentCommand(model, selection, { id: type, level: 2 }, context))
+    assert.deepEqual(model.blocks, before)
+  })
 
   test('paragraph normalization reads twips, line rules, signed indentation and explicit zero spacing', () => {
     const model = normalizeDocument(envelope([

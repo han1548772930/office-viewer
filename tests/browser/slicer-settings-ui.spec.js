@@ -72,6 +72,28 @@ for (const [variant, id] of ['classic', 'grid'].flatMap(variant => [ids.slicer, 
     await action('undo'); assert.deepEqual((await state()).model, before.model); await action('redo'); assert.deepEqual((await state()).settings[id], settings)
   })
 
+for (const [variant, id, affine] of [['classic', ids.slicer, true], ['grid', ids.table, false]]) {
+  test(`${variant} ${id} button width resizes the drawing, preserves filters and survives reopen`, async () => {
+    await mount({ variant, affine }); await openSettings(id)
+    const before = await state(), width = draft().getByRole('spinbutton', { name: '按钮宽度', exact: true })
+    await expect(width).toBeEnabled()
+    await number('列数', 2); await number('按钮宽度', 82)
+    assert.deepEqual((await state()).model, before.model)
+    await draft().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
+    const saved = await state(), updated = info(saved, id), previous = info(before, id)
+    if (affine) assert.deepEqual(updated.drawingGeometry, { ...previous.drawingGeometry, width: 176 })
+    else assert.equal(updated.layout.width, 176)
+    assert.equal(saved.settings[id].columnCount, 2)
+    assert.deepEqual(retained(saved), retained(before))
+    assert.equal(saved.commands.filter(command => command.id === 'sheet.command.update-slicer-presentation').length, 1)
+    await expect(itemButtons(id).first()).toHaveCSS('width', '82px')
+    await action('undo'); assert.deepEqual((await state()).model, before.model)
+    await action('redo'); await action('reopen'); await openSettings(id)
+    await expect.poll(async () => Number(await width.inputValue())).toBe(82)
+    await expect(itemButtons(id).first()).toHaveCSS('width', '82px')
+  })
+}
+
 test('inherited caption follows a changed name and can be changed independently without altering source labels', async () => {
   await mount({ captionInherited: true }); await openSettings(); const before = await state()
   await expect(draft().getByRole('checkbox', { name: '使用名称作为标题', exact: true })).toBeChecked()

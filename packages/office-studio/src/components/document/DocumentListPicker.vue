@@ -1,14 +1,27 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { Button, Form, FormItem, InputNumber } from 'antdv-next'
+import { computed, inject, ref } from 'vue'
+import { Button, Form, FormItem, InputNumber, Select } from 'antdv-next'
+import type { DocumentListNestingMenuState } from '../../features/document/commands/document-commands'
 import { listMarker, listPickerPresets, type ListKind, type ListPreset } from '../../features/document/model/document-lists'
+import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme'
 
-const props = defineProps<{ kind: ListKind; active?: ListPreset; title: string; canRestart?: boolean; canContinue?: boolean; disabled?: boolean }>()
+const props = defineProps<{ kind: ListKind; active?: ListPreset; title: string; canRestart?: boolean; canContinue?: boolean; disabled?: boolean;
+  listNesting?: DocumentListNestingMenuState }>()
 const emit = defineEmits<{ insert: [value: ListPreset]; execute: [commandId: string, params?: Record<string, unknown>] }>()
+const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const themeStyle = useRibbonTheme()
 const numbering = ref<{ start: number | null }>({ start: 1 })
 const composing = ref(false)
+const levelLabel = computed(() => t('doc.list.change-level', '更改列表级别'))
+const levelOptions = computed(() => (props.listNesting?.options ?? []).map(option => ({ ...option,
+  label: option.preview ? `${option.value + 1} · ${option.preview}` : String(option.value + 1),
+})))
+function chooseLevel(value: unknown) {
+  if (props.disabled || !props.listNesting?.options.some(option => option.value === value && !option.disabled)) return
+  emit('execute', 'doc.command.set-list-nesting-level', { level: value })
+}
+function popupContainer(trigger: HTMLElement) { return trigger.parentElement ?? trigger }
 function restart() {
   if (props.disabled) return
   const start = numbering.value.start
@@ -35,14 +48,22 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
         </span>
       </span>
     </Button>
-    <Form v-if="kind === 'numbered'" class="doc-numbering-actions" :model="numbering" :disabled="disabled" layout="vertical" @finish="restart">
-      <FormItem label="起始编号" name="start" :rules="[{ required: true, type: 'integer', min: 0, max: 2147483647 }]">
-        <InputNumber v-model:value="numbering.start" :min="0" :max="2147483647" :precision="0" :disabled="disabled || !canRestart" aria-label="起始编号"
-          @compositionstart="composing = true" @compositionend="composing = false" />
-      </FormItem>
-      <Button html-type="submit" :disabled="disabled || !canRestart || composing">重新编号</Button>
-      <Button :disabled="disabled || !canContinue" @mousedown.prevent @click="emit('execute', 'doc.command.continue-list-numbering')">继续前一编号</Button>
-    </Form>
+    <div class="doc-numbering-actions">
+      <Form :disabled="disabled" layout="vertical">
+        <FormItem :label="levelLabel">
+          <Select :value="listNesting?.level" :placeholder="levelLabel" :aria-label="levelLabel" :options="levelOptions"
+            :disabled="disabled || !levelOptions.some(option => !option.disabled)" :get-popup-container="popupContainer" @update:value="chooseLevel" />
+        </FormItem>
+      </Form>
+      <Form v-if="kind === 'numbered'" class="doc-numbering-restart" :model="numbering" :disabled="disabled" layout="vertical" @finish="restart">
+        <FormItem label="起始编号" name="start" :rules="[{ required: true, type: 'integer', min: 0, max: 2147483647 }]">
+          <InputNumber v-model:value="numbering.start" :min="0" :max="2147483647" :precision="0" :disabled="disabled || !canRestart" aria-label="起始编号"
+            @compositionstart="composing = true" @compositionend="composing = false" />
+        </FormItem>
+        <Button html-type="submit" :disabled="disabled || !canRestart || composing">重新编号</Button>
+        <Button :disabled="disabled || !canContinue" @mousedown.prevent @click="emit('execute', 'doc.command.continue-list-numbering')">继续前一编号</Button>
+      </Form>
+    </div>
   </div>
 </template>
 
@@ -61,6 +82,7 @@ const cards = computed(() => listPickerPresets[props.kind].map(preset => ({
 }
 .doc-list-row i { min-width: 2px; flex: 1; height: 4px; border-radius: 2px; background: var(--ribbon-border); }
 .doc-numbering-actions { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; padding-block-start: 6px; border-block-start: 1px solid var(--ribbon-border); }
+.doc-numbering-restart { display: flex; flex-direction: column; gap: 6px; }
 .doc-numbering-actions :deep(.ant-form-item) { margin-block-end: 0; }
 .doc-numbering-actions :deep(.ant-input-number) { width: 100%; }
 </style>

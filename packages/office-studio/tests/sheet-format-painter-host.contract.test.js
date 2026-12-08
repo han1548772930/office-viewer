@@ -6,6 +6,13 @@ import * as adapters from '../src/services/excelViewAdapter.ts'
 import * as commands from '../src/features/sheet-workbench/sheet-format-painter-session.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { OfficeComputeClient } from '../src/compute/client.ts'
+import { ComputeError } from '../src/compute/errors.ts'
+import { sheetRangeTaskViews as taskViews } from '../src/compute/sheet-range-protocol.ts'
+import { readSheetRangeOutput } from '../src/compute/sheet-range-tasks.ts'
+import { calculateSheetRange } from '../src/compute/sheet-range.worker.ts'
+import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
+import { installSheetRangeSubmit } from './fixtures/sheet-range-compute.js'
 
 const copy = value => JSON.parse(JSON.stringify(toRaw(value)))
 const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, endRow, startCol: col, endCol })
@@ -35,6 +42,8 @@ function setup(options = {}) {
     userId: () => 'local-user', region: () => 'zh-CN', active: () => active.value, editing: () => false,
     canStart: () => true, hasObjectSelection: () => false,
     prepareView: options.prepare ?? (candidate => candidate),
+    prepareManualWorkerView: options.prepareManualWorkerView,
+    rangeTask: options.rangeTask,
     applyView: candidate => { view.value = candidate; options.afterApply?.(view.value) },
     changed: (recalculate, lease) => {
       if (lease?.current && !lease.current()) return
@@ -60,6 +69,30 @@ test('a standalone reactive view publishes one complete format edit and retains 
     assert.deepEqual(owner.view.value.sheets[0].cells.N11, before.sheets[0].cells.N11)
     assert.equal(owner.subject.painterActive.value, false)
   } finally { owner.dispose() }
+})
+
+test('standalone manual calculation prepares the accepted painter result directly from Worker author cells', async () => {
+  const compute = new OfficeComputeClient()
+  const { requests } = installSheetRangeSubmit(compute, { ComputeError, taskViews, readSheetRangeOutput, calculateSheetRange, createWasmTaskControl })
+  const owner = setup({
+    rangeTask: { compute, run: (_label, action) => action({}), cancel() {} },
+    prepare: () => { throw new Error('The manual Worker candidate should be projected only once') },
+    async prepareManualWorkerView(model, previous, check) {
+      check()
+      assert.equal(previous.sheets[0].cells['3:3'].style.fill, null)
+      assert.equal(model.sheets[0].cells['3:3'].style.fill, '#abcdef')
+      assert.equal(model.sheets[0].cells['3:3'].value, .25)
+      return adapters.toExcelWorkbookViewAsync(model, { check })
+    },
+  })
+  try {
+    assert.equal(await owner.activate(), true)
+    assert.equal(await owner.subject.runFormatPainterCommand(commands.SHEET_FORMAT_PAINTER_ASYNC_COMMANDS.apply, { ranges: [range(3, 3)] }), true)
+    assert.equal(requests.length, 1)
+    assert.equal(owner.emitted.length, 1)
+    assert.equal(owner.emitted[0].workbook.sheets[0].cells.D4.background, '#abcdef')
+    assert.equal(owner.subject.painterActive.value, false)
+  } finally { owner.dispose(); compute.dispose() }
 })
 
 test('an unrelated in-place author edit during async preparation rejects the complete older painter candidate', async () => {

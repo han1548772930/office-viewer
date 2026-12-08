@@ -181,7 +181,7 @@ test('font-size ribbon rejects absent, scalar and array payloads without throwin
 
 test('Docs font picker uses ONLYOFFICE locale presets and emits real half-point commands', () => {
   const model = fixture(), selection = select('p', 0, 4), state = documentToolbarState(model, selection)
-  const fontSize = locale => createDocumentRibbon({ locale, state, canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false,
+  const fontSize = (locale, fontSizeNotation) => createDocumentRibbon({ locale, state, fontSizeNotation, canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false,
     paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: true }).flatMap(tab => tab.groups).flatMap(group => group.items)
     .find(item => item.id === 'doc-font-size')
   const en = fontSize('en-US'), zh = fontSize('zh-CN')
@@ -196,6 +196,12 @@ test('Docs font picker uses ONLYOFFICE locale presets and emits real half-point 
   }
   executeDocumentCommand(model, selection, resolve(zh, '五号'), context)
   assert.deepEqual(model.blocks[0].runs.map(run => run.fontSize), [10.5, 10.5])
+  state.marks.fontSize = 10.5
+  assert.equal(fontSize('zh-CN').value, '五号')
+  assert.equal(fontSize('zh-CN', 'numeric').value, 10.5)
+  assert.equal(fontSize('zh-TW').value, 10.5)
+  state.marks.fontSize = 13
+  assert.equal(fontSize('zh-CN', 'named').value, 13)
   for (const [draft, expected] of [['12.1', 12.5], ['12.61', 13], ['0', 1], ['350', 300]]) {
     assert.equal(resolve(en, confirmRibbonDraft(en, draft)).patch.fontSize, expected)
   }

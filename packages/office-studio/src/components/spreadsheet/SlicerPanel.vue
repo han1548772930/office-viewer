@@ -5,6 +5,7 @@ import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ChevronDown, Link }
 import type { OfficeStudio } from '../../api/office-studio'
 import { readPivotTablePanelWorkbook, type PivotTablePanelHostContext, type PivotTablePanelStandaloneContext } from '../../features/pivot/services/pivot-table-panel-host.ts'
 import type { CellRange, SlicerModel, SlicerType } from '../../domain/model'
+import type { SlicerCanvasDataState } from '../../features/slicer/slicer-canvas-data.ts'
 import { slicerPalette } from '../../features/slicer/slicer-renderer'
 import {
   applyPanelSlicerPresentation, insertPanelSlicer, readPanelSlicerArrangement, readSlicerPanelState, slicerPanelSourceKey,
@@ -16,7 +17,7 @@ import { applyPanelSlicerConnections, readPanelSlicerConnections, slicerConnecti
   type SlicerConnectionsPanelSnapshot } from '../../features/slicer/slicer-connections-panel-state'
 import { SLICER_STYLE_NAMES, listSlicerStyleNames } from '../../features/slicer/slicer-style-catalog'
 import { applyPanelSlicerSettings, buildPanelSlicerGeometryPatch, buildPanelSlicerSettingsPatch, createSlicerPanelEditDraft,
-  readPanelSlicerSettings, slicerSettingsPanelCurrent, slicerSettingsPanelDraftError,
+  panelSlicerMemberViewport, readPanelSlicerSettings, setPanelSlicerButtonWidth, slicerSettingsPanelCurrent, slicerSettingsPanelDraftError,
   type SlicerPanelEditDraft, type SlicerSettingsPanelSnapshot } from '../../features/slicer/slicer-settings-panel-state.ts'
 import SlicerCacheOptionsDialog from '../../features/slicer/SlicerCacheOptionsDialog.vue'
 import { applyPanelTimelineSettings, buildPanelTimelineGeometryPatch, buildPanelTimelineSettingsPatch, createTimelinePanelEditDraft,
@@ -36,6 +37,7 @@ const props = withDefaults(defineProps<{
   sourceRange?: CellRange
   initialKind?: SlicerType
   selectedSlicerId?: string
+  memberData?: SlicerCanvasDataState
   initialSection?: 'settings' | 'styles' | 'connections'
 }>(), { initialKind: 'slicer', initialSection: 'settings', active: true })
 const emit = defineEmits<{
@@ -136,6 +138,9 @@ const settingsStale = computed(() => Boolean(settingsOwner.value && (snapshot.va
 const canConfigure = computed(() => setting.value?.canConfigure === true && !settingsStale.value
   && (setting.value.info.type === 'slicer' ? Boolean(settingsSnapshot.value) : Boolean(timelineSettingsSnapshot.value)))
 const settingsDisabled = computed(() => busy.value || !canConfigure.value || composing.value)
+const buttonWidthDisabled = computed(() => settingsDisabled.value || draft.value?.lockedPosition || originalDraft.value?.lockedPosition
+  || (props.memberData?.pending && props.memberData.total === undefined))
+const buttonWidth = computed(() => draft.value ? panelSlicerMemberViewport(draft.value, props.memberData?.total)?.itemWidth : undefined)
 const textDisabled = computed(() => busy.value || !canConfigure.value && !composing.value)
 const settingsValidationError = computed(() => draft.value?.type === 'slicer' && originalDraft.value && settingsSnapshot.value
   ? slicerSettingsPanelDraftError(settingsSnapshot.value, draft.value, originalDraft.value)
@@ -456,6 +461,10 @@ function setViewNumber(key: 'columnCount' | 'rowHeight' | 'startItem', value: un
   if (!draft.value || settingsDisabled.value) return
   draft.value[key] = typeof value === 'number' ? value : undefined
 }
+function setButtonWidth(value: unknown): void {
+  if (!draft.value || buttonWidthDisabled.value || typeof value !== 'number') return
+  setPanelSlicerButtonWidth(draft.value, value, props.memberData?.total)
+}
 function resetDisplayDefaults(): void {
   if (!draft.value || settingsDisabled.value) return
   draft.value.captionFromName = true; draft.value.caption = draft.value.name
@@ -574,6 +583,7 @@ async function saveConnections(): Promise<void> {
           <FormItem :label="null"><Checkbox v-if="draft.type === 'slicer'" :checked="draft.showCaption ?? true" :disabled="settingsDisabled" @update:checked="draft.showCaption = $event">显示标题</Checkbox><Checkbox v-else :checked="draft.showHeader ?? true" :disabled="settingsDisabled" @update:checked="draft.showHeader = $event">显示标题</Checkbox></FormItem>
           <template v-if="draft.type === 'slicer'">
             <FormItem class="slicer-number" layout="horizontal" label="列数"><InputNumber :value="draft.columnCount ?? 1" :min="1" :max="20000" :precision="0" aria-label="列数" :disabled="settingsDisabled" @update:value="setViewNumber('columnCount', $event)" /></FormItem>
+            <FormItem class="slicer-number" layout="horizontal" label="按钮宽度" :html-for="`${controlId}-button-width`"><InputNumber :id="`${controlId}-button-width`" :value="buttonWidth" :min="0.0001" :max="100000" :precision="4" aria-label="按钮宽度" :disabled="buttonWidthDisabled" @update:value="setButtonWidth" /></FormItem>
             <FormItem class="slicer-number" layout="horizontal" label="按钮高度"><InputNumber :value="draft.rowHeight" :min="1 / 9525" :max="4294967295 / 9525" :precision="6" aria-label="按钮高度" :disabled="settingsDisabled" @update:value="setViewNumber('rowHeight', $event)" /></FormItem>
             <FormItem class="slicer-number" layout="horizontal" label="首个显示项"><InputNumber :value="draft.startItem === undefined ? 1 : draft.startItem + 1" :min="1" :max="4294967296" :precision="0" aria-label="首个显示项" :disabled="settingsDisabled" @update:value="setViewNumber('startItem', typeof $event === 'number' ? $event - 1 : undefined)" /></FormItem>
             <FormItem :label="null"><Checkbox :checked="draft.lockedPosition ?? false" :disabled="settingsDisabled" @update:checked="draft.lockedPosition = $event">锁定位置</Checkbox></FormItem>

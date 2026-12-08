@@ -2,7 +2,7 @@ import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
 import { createApp, h, nextTick, ref, shallowRef, watch } from 'vue'
 import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio, FOffice, FSheetTimeline } from '../../src/index.ts'
+import { CalculationMode, OfficeStudio, FOffice, FSheetTimeline } from '../../src/index.ts'
 import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
 import { setSheetDrawingSelection, getSheetDrawingSelection } from '../../src/api/sheet-drawing-selection.ts'
 import { WorkbenchDisplayKey } from '../../src/platform/workbench-display.ts'
@@ -45,7 +45,10 @@ async function release() {
 }
 async function mount(options = {}) {
   await release(); commands.length = notices.length = 0; dark.value = options.dark ?? false; variant.value = options.variant ?? 'classic'
-  slot.value = new OfficeStudio({ workbook: options.model ?? timelineSettingsUiWorkbook(options), currentUserId: options.currentUserId ?? 'local-user' })
+  // These settings and filter cases use the cached date/error records from the
+  // manual-calculation fixture. Prevent initial formula work from replacing that baseline mid-edit.
+  slot.value = new OfficeStudio({ workbook: options.model ?? timelineSettingsUiWorkbook(options),
+    currentUserId: options.currentUserId ?? 'local-user', initialFormulaComputing: CalculationMode.NO_CALCULATION })
   preparePivotFixtureReports(model())
   originalExecute = studio().executeCommand
   view.value = toExcelWorkbookView(model())

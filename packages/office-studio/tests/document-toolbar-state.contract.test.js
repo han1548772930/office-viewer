@@ -8,7 +8,7 @@ import { normalizeDocument as importDocument } from '../src/parser/documentNorma
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { documentStructuredBlockAtSelection } from '../src/features/document/commands/document-structure-commands.ts'
 import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
-import { createRibbonMenuModel } from '../src/platform/ribbon/ribbon-command-menu.ts'
+import { createRibbonMenuModel, ribbonMenuInvocation } from '../src/platform/ribbon/ribbon-command-menu.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { documentOrientedPage, documentPageSettingsError, documentPaperSize } from '../src/components/document/document-page-settings.ts'
 import { permissionTargetsForSelection, resolveDocumentPermission } from '../src/features/document/permissions/document-permissions.ts'
@@ -444,7 +444,9 @@ test('paragraph Ribbon actions dispatch relative indentation and change fixed sp
     canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: false,
   }
   const items = createDocumentRibbon(context).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
-  const toggles = items.find(item => item.id === 'doc-paragraph-spacing').children.slice(0, 2)
+  const lineSpacing = items.find(item => item.id === 'doc-line-height')
+  const menu = createRibbonMenuModel(lineSpacing.children)
+  const toggles = lineSpacing.children.slice(-2)
   assert.deepEqual(toggles.map(item => item.title), ['增加段前间距', '增加段后间距'])
   assert.deepEqual(toggles.map(item => documentCommandFromRibbon(item.commandId, item.params)), [
     { id: 'doc.command.toggle-paragraph-spacing', position: 'before' }, { id: 'doc.command.toggle-paragraph-spacing', position: 'after' },
@@ -454,10 +456,20 @@ test('paragraph Ribbon actions dispatch relative indentation and change fixed sp
   assert.equal(increase.disabled, true)
   assert.deepEqual(documentCommandFromRibbon(decrease.commandId, decrease.params), { id: 'doc.command.change-paragraph-indent', direction: -1 })
   assert.deepEqual(documentCommandFromRibbon(increase.commandId, increase.params), { id: 'doc.command.change-paragraph-indent', direction: 1 })
-  const lineSpacing = items.find(item => item.id === 'doc-line-height')
-  assert.equal(lineSpacing.value, null)
-  assert.match(lineSpacing.placeholder, /24 px/)
-  assert.deepEqual(documentCommandFromRibbon(lineSpacing.commandId, lineSpacing.valueParams(1.5)), { id: 'doc.command.format-paragraph', patch: { spacingRule: 'auto', lineHeight: 1.5 } })
+  assert.equal(lineSpacing.type, 'menu')
+  assert.match(lineSpacing.tooltip, /24 px/)
+  assert.deepEqual(lineSpacing.children.map(item => item.title), ['1.0', '1.15', '1.5', '2.0', '2.5', '3.0', '行距参数', '', '增加段前间距', '增加段后间距'])
+  assert.deepEqual(menu.selectedKeys, [])
+  assert.deepEqual(ribbonMenuInvocation(menu, 'doc-line-spacing-options'), { commandId: 'sidebar.operation.doc-paragraph-setting-panel', params: undefined })
+  const preset = ribbonMenuInvocation(menu, 'doc-line-height-1.5')
+  assert.deepEqual(documentCommandFromRibbon(preset.commandId, preset.params), { id: 'doc.command.format-paragraph', patch: { spacingRule: 'auto', lineHeight: 1.5 } })
+  const automatic = { ...context.state, paragraph: { spacingRule: 'auto', lineHeight: 1.50001 } }
+  const spacing = state => createDocumentRibbon({ ...context, state }).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
+    .find(item => item.id === 'doc-line-height')
+  assert.deepEqual(createRibbonMenuModel(spacing(automatic).children).selectedKeys, ['doc-line-height-1.5'])
+  const mixedSpacing = spacing({ ...automatic, mixedParagraph: ['lineHeight'] })
+  assert.match(mixedSpacing.tooltip, /混合/)
+  assert.deepEqual(createRibbonMenuModel(mixedSpacing.children).selectedKeys, [])
   const denied = createDocumentRibbon({ ...context, editingDisabled: true }).find(tab => tab.id === 'home').groups.flatMap(group => group.items)
   for (const id of ['doc-indent-less', 'doc-indent-more', 'doc-line-height', 'doc-paragraph-spacing']) assert.equal(denied.find(item => item.id === id).disabled, true)
   assert.equal(documentCommandFromRibbon('doc.command.change-paragraph-indent', { direction: 0 }), undefined)

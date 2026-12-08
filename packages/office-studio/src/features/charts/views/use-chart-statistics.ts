@@ -137,9 +137,13 @@ export function useChartStatistics(host: ChartStatisticsViewHost) {
     }
   }
 
-  // Studio revisions arrive through its service. Only standalone callers need
-  // to observe their external model; the production path never traverses all cells.
-  watch(() => host.studio() ? undefined : host.workbook(), workbook => {
+  // Only a standalone sheet with charts needs to observe in-place cell edits.
+  // Keep the chart catalog reactive so inserting/removing the first chart starts/stops observation.
+  watch(() => {
+    const workbook = host.studio() ? undefined : host.workbook()
+    const sheetId = host.activeSheetId()
+    return workbook?.charts?.some(chart => chart.sheetId === sheetId) ? workbook : undefined
+  }, workbook => {
     if (workbook?.id) standaloneRevisions.set(workbook.id, (standaloneRevisions.get(workbook.id) ?? 0) + 1)
     scheduleRefresh()
   }, { deep: true, flush: 'sync' })
