@@ -16,5 +16,7 @@ mod inverse;
 mod mapping;
 #[path = "document_watermark_package_markup.rs"]
 mod markup;
+#[path = "document_watermark_projection_normalization.rs"]
+mod normalization;
 
 pub use inverse::invert_projection;

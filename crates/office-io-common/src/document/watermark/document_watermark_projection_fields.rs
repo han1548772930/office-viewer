@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use crate::conditional_format_xml::{Content, Element};
 
 use super::mapping::{WORD, changed};
+use super::markup;
 
 const INTERNAL: &str = "urn:office-studio:watermark-inverse-field";
 const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
@@ -200,6 +201,33 @@ fn parse_field(
 }
 
 pub(super) fn prepare(node: &mut Element, retained: &mut Retained) -> Result<(), String> {
+    if node.is(WORD, "fldSimple") {
+        if !markup::plain_container(node, &[(WORD, "instr"), (WORD, "dirty"), (WORD, "fldLock")]) {
+            return Err(changed("unknown simple field metadata"));
+        }
+        let code = node
+            .attribute_ns(WORD, "instr")
+            .ok_or_else(|| changed("simple field instruction"))?;
+        let lock = match node.attribute_ns(WORD, "fldLock") {
+            None | Some("0" | "false" | "off") => "0",
+            Some("1" | "true" | "on") => "1",
+            _ => return Err(changed("simple field lock")),
+        };
+        if code.contains("urn:office-studio:watermark-picture:") {
+            return Err(changed(
+                "generated simple field has no verified picture proof",
+            ));
+        }
+        let mut field = Element::new(INTERNAL, "field");
+        field.set_attr("code", code);
+        field.set_attr("lock", lock);
+        retained
+            .entry(format!("{lock}:{code}"))
+            .or_default()
+            .push(vec![node.clone()]);
+        *node = field;
+        return Ok(());
+    }
     for child in &mut node.children {
         prepare(child, retained)?;
     }

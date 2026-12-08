@@ -51,7 +51,7 @@ async function drag(start, dx, dy, cancel = false) {
 test('single chart movement paints in the preview frame without rebuilding ECharts, then commits once', async () => {
   await page.evaluate(() => window.sheetDrawingFixture.select([{ kind: 'chart', id: 'c' }]))
   const before = await state(), start = await page.evaluate(() => window.sheetDrawingFixture.point('chart', 'c', { x: 0.03, y: 0.03 }))
-  await page.evaluate(() => document.addEventListener('pointerdown', event => { window.dragPointerId = event.pointerId }, { once: true }))
+  await page.evaluate(() => document.addEventListener('pointerdown', event => { window.dragPointerId = event.pointerId }, { once: true, capture: true }))
   await page.mouse.move(start.x, start.y); await page.mouse.down()
   // Let selection and pointer clearing settle before measuring placement-only work.
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))

@@ -149,10 +149,11 @@ fn metadata_container(node: &Element) -> bool {
                 | "tcBorders"
                 | "tblCellMar"
                 | "tcMar"
+                | "sdtPr"
         )
 }
 
-fn empty_default_property(node: &Element) -> bool {
+fn empty_default_property(node: &Element, parent: &Element) -> bool {
     word(node, "vAlign")
         && attribute(node, "val") == Some("top")
         && markup::plain_leaf(node, &["val"])
@@ -160,6 +161,11 @@ fn empty_default_property(node: &Element) -> bool {
             && markup::plain_leaf(node, &["w", "type"])
             && attribute(node, "w") == Some("0")
             && attribute(node, "type") == Some("dxa")
+        || word(parent, "sectPr")
+            && word(node, "type")
+            && attribute(node, "val") == Some("nextPage")
+            && markup::plain_leaf(node, &["val"])
+        || word(parent, "sdt") && word(node, "sdtEndPr") && markup::plain_leaf(node, &[])
 }
 
 fn note_kind(node: &Element) -> Option<&str> {
@@ -263,7 +269,19 @@ fn visit(node: &Element, context: &Context<'_>, base: &Properties) -> Result<Str
     output.push('|');
     let mut paragraph_base = base.clone();
     if word(node, "p") {
-        let (properties, run, identity) = context.styles.paragraph(styles::child(node, "pPr"))?;
+        let (mut properties, run, identity) =
+            context.styles.paragraph(styles::child(node, "pPr"))?;
+        // A section boundary is structural content. Resolve its relationships
+        // and defaults through this visitor instead of hashing its raw XML.
+        if let Some(section) =
+            styles::child(node, "pPr").and_then(|node| styles::child(node, "sectPr"))
+        {
+            properties.0.remove(&format!("{WORD}:sectPr:structure"));
+            properties.0.insert(
+                format!("{WORD}:sectPr:structure"),
+                visit(section, context, base)?,
+            );
+        }
         encode(&mut output, &identity);
         encode(&mut output, &properties.encode());
         paragraph_base = run;
@@ -289,7 +307,7 @@ fn visit(node: &Element, context: &Context<'_>, base: &Properties) -> Result<Str
                     .get(*index)
                     .ok_or("DOCX_WATERMARK_PACKAGE_PROOF_INVALID: invalid XML child index")?;
                 if cache(current, node, context)
-                    || empty_default_property(current)
+                    || empty_default_property(current, node)
                     || word(node, "p") && word(current, "pPr")
                     || word(node, "r") && word(current, "rPr")
                 {

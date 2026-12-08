@@ -126,7 +126,7 @@ impl<'parts> Package<'parts> {
 }
 
 pub(super) struct Mapping {
-    pub(super) owners: BTreeMap<String, String>,
+    pub(super) owners: BTreeMap<String, Vec<String>>,
 }
 
 fn section_links(node: &Element, output: &mut Vec<BTreeMap<String, String>>) -> Result<(), String> {
@@ -169,7 +169,7 @@ fn section_links(node: &Element, output: &mut Vec<BTreeMap<String, String>>) -> 
 impl Mapping {
     pub(super) fn new(original: &Package<'_>, current: &Package<'_>) -> Result<Self, String> {
         let mut result = Self {
-            owners: BTreeMap::from([(original.main.clone(), current.main.clone())]),
+            owners: BTreeMap::from([(original.main.clone(), vec![current.main.clone()])]),
         };
         let mut original_links = Vec::new();
         let mut current_links = Vec::new();
@@ -248,14 +248,17 @@ impl Mapping {
     fn insert(&mut self, original: String, current: String) -> Result<(), String> {
         if self
             .owners
-            .get(&original)
-            .is_some_and(|previous| previous != &current)
+            .iter()
+            .any(|(owner, targets)| owner != &original && targets.contains(&current))
         {
             return Err(changed(
-                "one author owner split into different current owners",
+                "different author owners collapsed into one current owner",
             ));
         }
-        self.owners.insert(original, current);
+        let targets = self.owners.entry(original).or_default();
+        if !targets.contains(&current) {
+            targets.push(current);
+        }
         Ok(())
     }
 
@@ -288,9 +291,13 @@ impl Mapping {
                         part.content_type, part.byte_length
                     )
                 } else if original && self.owners.contains_key(&key) {
-                    format!("owner:{}", self.owners[&key])
-                } else if !original && self.owners.values().any(|value| value == &key) {
                     format!("owner:{key}")
+                } else if let Some((owner, _)) = self
+                    .owners
+                    .iter()
+                    .find(|(_, values)| !original && values.contains(&key))
+                {
+                    format!("owner:{owner}")
                 } else {
                     format!(
                         "xml:{}:{}",
@@ -319,11 +326,8 @@ impl Mapping {
         original: &Package<'_>,
         current: &Package<'_>,
         owner: &str,
+        current_owner: &str,
     ) -> Result<(), String> {
-        let current_owner = self
-            .owners
-            .get(owner)
-            .ok_or_else(|| changed("restored owner"))?;
         let before = self.tokens(original, owner, true)?;
         let observed = self.tokens(current, current_owner, false)?;
         fn visit(

@@ -4,11 +4,10 @@ import { createChartDefinition } from '../../src/features/charts/chart-engine.ts
 import { initializeWorkbookDrawingStates } from '../../src/features/sheet-drawings/sheet-drawing-model-lifecycle.ts'
 import { sheetDrawingRefAffectedRanges } from '../../src/features/sheet-drawings/sheet-drawing-host.ts'
 import { preparePivotFixtureReports } from './prepare-pivot-fixture.js'
+import { pivotChartUIIds } from './pivot-chart-ui-ids.js'
 
-// Real sparse cells and real report/chart models. This deferred fixture has not been executed.
-export const pivotChartUIIds = Object.freeze({ unit: 'pivot-chart-ui-book', source: 'data', host: 'reports', other: 'dashboard',
-  cache: 'pivot-chart-ui-cache', primary: 'ui-primary-report', secondary: 'ui-secondary-report',
-  owned: 'ui-owned-chart', linked: 'ui-linked-chart', foreign: 'ui-foreign-chart' })
+// Real sparse cells and real report/chart models.
+export { pivotChartUIIds }
 export const pivotChartUIRange = Object.freeze({ startRow: 2, endRow: 6, startCol: 3, endCol: 7 })
 export const pivotChartUIOptions = Object.freeze({ repeatRowLabels: false, showRowGrandTotal: false, showColGrandTotal: false,
   showRowSubtotals: false, showColSubtotals: false, valuePosition: 'column' })

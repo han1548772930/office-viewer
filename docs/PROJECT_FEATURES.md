@@ -8,6 +8,7 @@
 
 ## 当前统一验证
 
+- 续接透视图/绘图的五项待测已通过：来源变化保留筛选草稿、重开读取新成员、Studio 替换、ΣValues 列位置，以及同帧拖动预览/一次历史/取消。修复测试常量的浏览器依赖、参数化迁移、独立脚本入口与 Canvas 指针捕获；生产逻辑未因旧夹具放宽。报告见 `.codex-artifacts/validation-20261208/{pivot-members-values-resumed,drawing-native-capture-fixed}.json`。表格资源边界 6 项及透视混合/空白类型 1 项已通过，复用前轮日志 `table-source-resource-boundary.log`、`pivot-cache-type-boundary.log`；其余队列继续，整体未验收。
 - 数据验证单元格浏览器 53/53、新增复选框定向浏览器 2/2、验证宿主销毁契约 32/32 通过，保留此前复选框 44 项结果；移除两个旧文件级 Vite 启动器，统一复用服务。报告见 `.codex-artifacts/validation-20261208/{validation-cell-resumed,checkbox-resumed,validation-host-disposal}.json`；挂载中 Studio 销毁的最终浏览器复验仍待完成。
 - 原生切片器补齐隐藏日期字段、缓存/关联/绘图与作者配置校验；Excel 16.0 build 20228 已正常打开生产 writer 导出并另存，三个控件、表格 North、透视 South、时间线 2026-01-01 至 01-03 及透视结果 15 保留，另存后生产 parser 回读也通过。四项导入、五项切片器 writer 及四项透视定向契约通过；匹配 WASM 的界面导出重开仍待验收。报告见 `.codex-artifacts/validation-20261208/{native-slicer-excel-pivot-fixed,native-slicer-excel-reimport-assertions}.json`。
 - 修复表格 `dataDxfId` 依赖丢失和重映射，资源预算覆盖 DXF/主题/调色板；纠正透视缓存类型标志、小计及空布局结构，普通透视文件也已通过真实 Excel 打开。归一化 11 项、表格 writer 16 项、真实 Excel 日期列解析写出回读 1 项和完整类型检查通过；对应日志为 `table-dxf-{normalization,writer,sort-fixed,excel-fixture,types}`，其它样本与最终 WASM 往返继续验收。

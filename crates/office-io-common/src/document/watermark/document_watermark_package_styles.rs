@@ -124,6 +124,7 @@ fn property_default(kind: &str) -> Properties {
             ("ind:right", "0"),
             ("ind:firstLine", "0"),
             ("jc:val", "left"),
+            ("outlineLvl:val", "9"),
             ("wordWrap:val", "1"),
             ("snapToGrid:val", "1"),
             ("bidi:val", "0"),
@@ -144,6 +145,21 @@ fn property_default(kind: &str) -> Properties {
 }
 
 impl Styles {
+    /// Whether an unstyled table inherits only Word's neutral built-in table.
+    pub(crate) fn plain_table_defaults(&self, properties: &Element) -> Result<bool, String> {
+        if child(properties, "tblStyle").is_some() {
+            return Ok(false);
+        }
+        for (id, style) in &self.definitions {
+            if word_attribute(style, "type") == Some("table")
+                && matches!(word_attribute(style, "default"), Some("1" | "true" | "on"))
+            {
+                return self.automatic_builtin(id, &self.identity(id)?);
+            }
+        }
+        Ok(true)
+    }
+
     /// Interpret recorded native content using the current authoritative styles.
     /// Only IDs are aliased; no current style, default or theme is replaced.
     pub(crate) fn with_original_ids(&self, original: &Self) -> Result<Self, String> {
@@ -542,6 +558,18 @@ impl Styles {
                 return Err(
                     "DOCX_WATERMARK_PACKAGE_PROOF_INVALID: duplicate effective property".into(),
                 );
+            }
+            if node.is(WORD, "numPr")
+                && markup::plain_container(node, &[])
+                && node.children.len() == 1
+                && node.children[0].is(WORD, "numId")
+                && word_attribute(&node.children[0], "val") == Some("0")
+                && markup::plain_leaf(&node.children[0], &["val"])
+            {
+                // numId=0 explicitly cancels inherited numbering. Missing
+                // numPr is equivalent only when no numbering was inherited.
+                destination.0.remove(&format!("{WORD}:numPr:structure"));
+                continue;
             }
             if node.is(WORD, "pStyle") || node.is(WORD, "rStyle") {
                 for evidence in markup::unknown_frame(node, &[], &["val"]) {

@@ -1078,9 +1078,23 @@ for (const variant of ['classic', 'grid']) for (const mode of ['history', 'reope
   `condition-panel ${mode} invalidation preserves a competing focus and gives a fresh owner to reopening in ${variant}`, async () => {
     await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-boundary') }, variant)
     await select('G7'); const original = await conditionalRules(); await openConditionalPanel(); await editConditionalRule('A1:A4', '=A1>8')
-    const name = page.getByRole('textbox', { name: '名称框', exact: true }); await name.focus()
+    const name = page.getByRole('textbox', { name: '名称框', exact: true }); await name.focus(); await expect(name).toBeFocused()
+    await page.evaluate(() => {
+      window.focusTrace = []
+      window.tracedName = document.activeElement
+      window.tracedName.addEventListener('blur', () => window.focusTrace.push({ kind: 'blur-event', connected: window.tracedName.isConnected, disabled: window.tracedName.disabled, stack: new Error().stack }))
+      const blur = HTMLElement.prototype.blur
+      HTMLElement.prototype.blur = function (...args) { window.focusTrace.push({ kind: 'blur-call', target: this.outerHTML.slice(0, 400), stack: new Error().stack }); return blur.apply(this, args) }
+      const original = HTMLElement.prototype.focus
+      HTMLElement.prototype.focus = function (...args) {
+        window.focusTrace.push({ target: this.outerHTML.slice(0, 400), stack: new Error().stack })
+        return original.apply(this, args)
+      }
+    })
     await page.evaluate(value => { if (value === 'history') window.painterFixture.clearHistory(); else window.painterFixture.reopenSameId() }, mode)
-    await expect(conditionalPanel()).toBeHidden(); await expect(name).toBeFocused()
+    await expect(conditionalPanel()).toBeHidden()
+    console.log('conditional-focus-trace', JSON.stringify(await page.evaluate(() => ({ calls: window.focusTrace, connected: window.tracedName.isConnected, active: document.activeElement?.outerHTML.slice(0, 400) }))))
+    await expect(name).toBeFocused()
     assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await conditionalRules(), original); assert.equal((await history()).undo, 0)
     await openConditionalPanel(); await editConditionalRule()
     await expect(conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })).toHaveValue('A2:A5')
@@ -1148,7 +1162,8 @@ for (const { variant, type, source } of ['classic', 'grid'].flatMap(variant => [
   await command('sheet.menu.data-validation')
   await page.getByRole('menuitem', { name: '管理验证规则', exact: true }).click()
   const panel = page.getByRole('complementary', { name: '数据验证', exact: true })
-  if (await panel.getByRole('button', { name: '返回规则列表', exact: true }).isVisible()) await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: '返回规则列表', exact: true }).click()
   await panel.locator('.validation-rule-main').first().click()
   const rangeInput = panel.getByRole('textbox', { name: '数据验证应用区域', exact: true })
   await rangeInput.fill('D4:E5')

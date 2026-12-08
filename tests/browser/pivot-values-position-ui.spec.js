@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
-import { pivotChartFieldButtonsIds as ids } from '../../packages/office-studio/tests/fixtures/pivot-chart-field-buttons-fixture.js'
+import { pivotChartUIIds as ids } from '../../packages/office-studio/tests/fixtures/pivot-chart-ui-ids.js'
 
 // Shared source workbench; native IME and WebGPU need separate acceptance.
 let page
@@ -81,8 +81,7 @@ async function changeOwner(change) {
   if (change === 'host') await fixtureAction('switchSheet')
 }
 
-test.each(['classic', 'grid'].flatMap(variant => ['row', 'column'].flatMap(position => [0, 1, 2, -1].map(index => [variant, position, index]))))
-  ('%s ordinary %s/%s uses one real configure for Values, pending destination and history/reopen', async (variant, position, index) => {
+for (const [variant, position, index] of ['classic', 'grid'].flatMap(variant => ['row', 'column'].flatMap(position => [0, 1, 2, -1].map(index => [variant, position, index])))) test(`${variant} ordinary ${position}/${index} uses one real configure for Values, pending destination and history/reopen`, async () => {
     await mount('table', { variant }); await openTable(); const before = await state()
     await tablePanel().getByRole('textbox', { name: '透视表起始单元格', exact: true }).fill('K30'); await direction(tablePanel(), '透视表', position, index)
     assert.deepEqual((await state()).model, before.model); const marker = tablePanel().getByTestId('pivot-table-values-field')
@@ -104,7 +103,7 @@ test('ordinary None hides the special item, retains measures and saves the colum
   assert.deepEqual(current.data, before.data); await fixtureAction('undo'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['row', 'column'])('ordinary %s raw out-of-range index remains a visible retained option with a clamped marker', async position => {
+for (const position of ['row', 'column']) test(`ordinary ${position} raw out-of-range index remains a visible retained option with a clamped marker`, async () => {
   await mount('table', { valuePosition: position, valueIndex: 99 }); await openTable()
   await expect(tablePanel().getByTestId('pivot-table-values-field')).toHaveAttribute('data-values-index', '99')
   await expect(tablePanel().getByTestId('pivot-table-values-field')).toHaveAttribute('data-values-effective-index', '2')
@@ -113,7 +112,7 @@ test.each(['row', 'column'])('ordinary %s raw out-of-range index remains a visib
   await expect(page.locator('.ant-select-dropdown:visible').getByText('指定位置 100（当前末位）', { exact: true })).toBeVisible(); assert.equal(report(await state()).options.valueIndex, 99)
 })
 
-test.each(['row', 'column'])('ordinary ΣValues drag to %s inserts before the real field and remains a draft until configure', async position => {
+for (const position of ['row', 'column']) test(`ordinary ΣValues drag to ${position} inserts before the real field and remains a draft until configure`, async () => {
   await mount('table', { valuePosition: position === 'row' ? 'column' : 'row', valueIndex: 1 }); await openTable(); const before = await state()
   const name = position === 'row' ? 'Region' : 'Segment', field = report(before).fields.find(field => field.name === name)
   await tablePanel().getByTestId('pivot-table-values-field').dragTo(tablePanel().locator(`.pivot-area-grid [data-field-id="${field.id}"]`))
@@ -122,13 +121,13 @@ test.each(['row', 'column'])('ordinary ΣValues drag to %s inserts before the re
   await tablePanel().getByRole('button', { name: '应用字段配置', exact: true }).click(); await waitHistory(1); assertRendered(await state(), position, 0)
 })
 
-test.each(['筛选', '值'])('ordinary ΣValues cannot be dropped into the %s area as a fake source field', async area => {
+for (const area of ['筛选', '值']) test(`ordinary ΣValues cannot be dropped into the ${area} area as a fake source field`, async () => {
   await mount('table', { valueIndex: 1 }); await openTable(); const before = await state()
   await tablePanel().getByTestId('pivot-table-values-field').dragTo(tablePanel().locator(`.pivot-area-grid section[aria-label="${area}区域"]`))
   await expect(tablePanel().getByTestId('pivot-table-values-field')).toHaveAttribute('data-values-position', 'column'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['row', 'column'])('ordinary %s real field move retains the shared Values gap and pending location', async position => {
+for (const position of ['row', 'column']) test(`ordinary ${position} real field move retains the shared Values gap and pending location`, async () => {
   await mount('table', { valuePosition: position, valueIndex: 1 }); await openTable()
   await tablePanel().getByRole('textbox', { name: '透视表起始单元格', exact: true }).fill('K30')
   const name = position === 'row' ? 'Region' : 'Segment', current = await state(), field = report(current).fields.find(field => field.name === name)
@@ -137,8 +136,7 @@ test.each(['row', 'column'])('ordinary %s real field move retains the shared Val
   await expect(tablePanel().getByRole('textbox', { name: '透视表起始单元格', exact: true })).toHaveValue('K30'); assert.equal((await state()).history.undo, 0)
 })
 
-test.each(['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(position => [0, 1, 2, -1].map(index => [ownership, position, index]))))
-  ('%s chart panel %s/%s commits index and direction with one configure and intact chart appearance', async (ownership, position, index) => {
+for (const [ownership, position, index] of ['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(position => [0, 1, 2, -1].map(index => [ownership, position, index])))) test(`${ownership} chart panel ${position}/${index} commits index and direction with one configure and intact chart appearance`, async () => {
     const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, valueIndex: 99 }); await openChart(chartId)
     const before = await state(), chart = before.model.charts.find(chart => chart.id === chartId); await direction(chartPanel(), '透视图', position, index)
     assert.deepEqual((await state()).model, before.model); await expect(chartPanel().getByTestId('pivot-chart-values-field')).toHaveAttribute('data-values-index', String(index))
@@ -151,7 +149,7 @@ test.each(['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(pos
     await fixtureAction('undo'); assert.deepEqual((await state()).model, before.model)
   })
 
-test.each(['owned', 'linked'])('%s chart panel None preserves all measures and survives snapshot reopen', async ownership => {
+for (const ownership of ['owned', 'linked']) test(`${ownership} chart panel None preserves all measures and survives snapshot reopen`, async () => {
   const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, valueIndex: 1 }); await openChart(chartId)
   const before = await state(); await direction(chartPanel(), '透视图', 'none'); await chartPanel().getByRole('button', { name: '应用透视图', exact: true }).click(); await waitHistory(1)
   const saved = await state(); assert.deepEqual(saved.valuesPosition, { position: 'none', index: 1 }); assert.deepEqual(saved.reportMatrix, before.reportMatrix)
@@ -160,14 +158,13 @@ test.each(['owned', 'linked'])('%s chart panel None preserves all measures and s
   await expect(chartPanel().getByRole('combobox', { name: '透视图 ΣValues 插入位置', exact: true })).toBeDisabled(); assert.equal(report(await state()).options.valuePosition, 'none')
 })
 
-test.each(['owned', 'linked'])('%s single measure retains legacy row preference while the synthetic field stays hidden', async ownership => {
+for (const ownership of ['owned', 'linked']) test(`${ownership} single measure retains legacy row preference while the synthetic field stays hidden`, async () => {
   const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, multipleValues: false, valuePosition: 'row', valueIndex: 1 })
   await expect(valuesCard()).toHaveCount(0); const current = await state(); assert.deepEqual(current.valuesPosition, { position: 'row', index: 1 })
   assert.equal(current.reportMatrix[1][1], 'Values'); assert.equal(report(current).fields.filter(field => field.area === 'value').length, 1)
 })
 
-test.each(['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(position => [0, 1].map(index => [ownership, position, index]))))
-  ('%s overlay Values menu %s/%s uses a real owner-bearing report edit and actual axis placement', async (ownership, position, index) => {
+for (const [ownership, position, index] of ['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(position => [0, 1].map(index => [ownership, position, index])))) test(`${ownership} overlay Values menu ${position}/${index} uses a real owner-bearing report edit and actual axis placement`, async () => {
     const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, valuePosition: position, valueIndex: 99 })
     const before = await state(); await openValuesMenu(chartId); await menuIndex(index); await waitHistory(1)
     const current = await state(); assert.deepEqual(current.valuesPosition, { position, index }); assertRendered(current, position, index)
@@ -176,8 +173,7 @@ test.each(['owned', 'linked'].flatMap(ownership => ['row', 'column'].flatMap(pos
     await fixtureAction('undo'); assert.deepEqual((await state()).model, before.model)
   })
 
-test.each(['owned', 'linked'].flatMap(ownership => ['row', 'column'].map(position => [ownership, position])))
-  ('%s overlay native Values drag to %s submits one guarded position edit', async (ownership, position) => {
+for (const [ownership, position] of ['owned', 'linked'].flatMap(ownership => ['row', 'column'].map(position => [ownership, position]))) test(`${ownership} overlay native Values drag to ${position} submits one guarded position edit`, async () => {
     const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, valuePosition: position === 'row' ? 'column' : 'row', valueIndex: 1 })
     const name = position === 'row' ? 'Region' : 'Segment', before = await state()
     await valuesCard().dragTo(root(chartId).getByRole('button', { name: `打开透视图字段${name}`, exact: true })); await waitHistory(1)
@@ -192,18 +188,17 @@ test('Values in the same-area overflow remains a layout item and can be moved to
   assert.equal(report(current).fields.length, report(before).fields.length); assert.equal(report(current).fields.filter(field => field.area === 'value').length, 2)
 })
 
-test.each([{ readonly: true }, { protectedOutput: true }, { protectedChart: true }])('viewable protection %j keeps Values visible and blocks menu/drag edits', async options => {
+for (const options of [{ readonly: true }, { protectedOutput: true }, { protectedChart: true }]) test(`viewable protection ${JSON.stringify(options)} keeps Values visible and blocks menu/drag edits`, async () => {
   const chartId = options.protectedOutput ? ids.linked : ids.owned; await mount('chart', { ...options, chartId, valueIndex: 0 }); const before = await state()
   await expect(valuesCard().getByRole('button', { name: '透视图 ΣValues 位置菜单', exact: true })).toBeDisabled()
   await expect(valuesCard()).toHaveAttribute('draggable', 'false'); assert.deepEqual((await state()).model, before.model); assert.equal(before.history.undo, 0)
 })
 
-test.each([{ hiddenSource: true }, { hiddenOutput: true }])('unreadable %j report cannot expose a synthetic Values button', async options => {
+for (const options of [{ hiddenSource: true }, { hiddenOutput: true }]) test(`unreadable ${JSON.stringify(options)} report cannot expose a synthetic Values button`, async () => {
   await mount('chart', { ...options, chartId: ids.linked, valueIndex: 0 }); await expect(valuesCard()).toHaveCount(0); assert.equal((await state()).history.undo, 0)
 })
 
-test.each(['owned', 'linked'].flatMap(ownership => ['source', 'history', 'user', 'host'].map(change => [ownership, change])))
-  ('pending %s overlay Values rejects changed %s owner without partial report/cells/history', async (ownership, change) => {
+for (const [ownership, change] of ['owned', 'linked'].flatMap(ownership => ['source', 'history', 'user', 'host'].map(change => [ownership, change]))) test(`pending ${ownership} overlay Values rejects changed ${change} owner without partial report/cells/history`, async () => {
     const chartId = ownership === 'owned' ? ids.owned : ids.linked; await mount('chart', { chartId, valueIndex: 0 }); await openValuesMenu(chartId)
     await fixtureAction('delayEdits'); await page.getByRole('menuitem', { name: '放到行区域', exact: true }).click()
     await page.waitForFunction(() => window.pivotChartFieldButtonsFixture.pendingEdits().length === 1); await changeOwner(change); const before = await state()
@@ -218,13 +213,13 @@ test('old overlay Values finally cannot clear a newer busy edit after a history 
   await fixtureAction('releaseEdit'); await waitHistory(1); assert.deepEqual((await state()).valuesPosition, { position: 'column', index: 1 })
 })
 
-test.each(['classic', 'grid'])('%s Values marker and Ant menu inherit theme tokens without changing content', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} Values marker and Ant menu inherit theme tokens without changing content`, async () => {
   await mount('chart', { variant, valueIndex: 0 }); const before = await state(), light = await valuesCard().evaluate(node => getComputedStyle(node).color)
   await fixtureAction('appearance', true, variant); assert.notEqual(await valuesCard().evaluate(node => getComputedStyle(node).color), light)
   await openValuesMenu(); await expect(page.getByRole('menuitem').filter({ hasText: 'ΣValues 插入位置' })).toBeVisible(); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['table', 'chart'])('%s Ant composition blocks Values edits and preserves the stale input until composition ends', async workbench => {
+for (const workbench of ['table', 'chart']) test(`${workbench} Ant composition blocks Values edits and preserves the stale input until composition ends`, async () => {
   await mount(workbench, { valueIndex: 1 }); if (workbench === 'table') await openTable(); else await openChart()
   const target = workbench === 'table' ? tablePanel() : chartPanel()
   const input = workbench === 'table' ? target.getByRole('textbox', { name: '透视表起始单元格', exact: true }) : target.locator('.field-card').first().getByRole('textbox').first()

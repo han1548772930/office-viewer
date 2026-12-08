@@ -163,9 +163,10 @@ const drawingFixture = { mount, state, history: historyState, point, authorPoint
   async switchSheet(id) { book().setActiveSheet(id); await settled(); return state() },
   async zoom(value) { display.value = { ...display.value, zoom: value }; await settled(); return state() },
   async previewChartMove(point, pointerId) {
-    window.dispatchEvent(new PointerEvent('pointermove', { pointerId, clientX: point.x, clientY: point.y, buttons: 1 }))
+    // Native drawing movement is captured by the shared Canvas owner.
+    canvas().root.dispatchEvent(new PointerEvent('pointermove', { pointerId, clientX: point.x, clientY: point.y, buttons: 1, bubbles: true }))
     await nextTick()
-    // This callback follows ChartOverlay's queued callback in the same browser frame.
+    // Observe the same frame queued by the production Canvas move handler.
     return new Promise(resolve => requestAnimationFrame(() => resolve(state())))
   },
   async appearance(value, layout) { dark.value = value; variant.value = layout; await settled(); return state() },

@@ -11,10 +11,15 @@ use crate::document_watermark_page_flow;
 
 use super::fields::{self, Retained};
 use super::mapping::{Mapping, Package, WORD, changed};
+use super::normalization;
 use super::xml::{self, Context};
 
 const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 const INTERNAL: &str = "urn:office-studio:watermark-inverse-field";
+
+#[cfg(test)]
+#[path = "document_watermark_projection_inverse_tests.rs"]
+mod tests;
 
 fn projection_id(node: &Element) -> Option<&str> {
     if node.is(DRAWING, "docPr") {
@@ -126,6 +131,7 @@ fn prepared(
     retained: &mut Retained,
 ) -> Result<Element, String> {
     let mut node = node.clone();
+    normalization::prepare(&mut node, context.styles, false)?;
     bookmark_tokens(&mut node)?;
     fields::prepare(&mut node, retained)?;
     generated_anchor(&mut node, false);
@@ -139,6 +145,74 @@ fn retain_namespaces(node: &mut Element, current: &Element) {
             node.set_attr(name, value);
         }
     }
+}
+
+fn ends_in_table(node: &Element) -> bool {
+    node.is(WORD, "tbl")
+        || node.is(WORD, "sdt")
+            && node
+                .children
+                .iter()
+                .find(|child| child.is(WORD, "sdtContent"))
+                .and_then(|child| child.children.last())
+                .is_some_and(ends_in_table)
+}
+
+fn retain_terminal_paragraph(
+    before: &mut Element,
+    observed: &Element,
+    context: &Context<'_>,
+) -> Result<(), String> {
+    let Some(body) = before
+        .children
+        .iter_mut()
+        .find(|node| node.is(WORD, "body"))
+    else {
+        return Ok(());
+    };
+    let Some(current) = observed.children.iter().find(|node| node.is(WORD, "body")) else {
+        return Ok(());
+    };
+    let before_end = body
+        .children
+        .iter()
+        .rposition(|node| !node.is(WORD, "sectPr"));
+    let current_end = current
+        .children
+        .iter()
+        .rposition(|node| !node.is(WORD, "sectPr"));
+    let (Some(before_end), Some(current_end)) = (before_end, current_end) else {
+        return Ok(());
+    };
+    if !ends_in_table(&body.children[before_end])
+        || current_end == 0
+        || !ends_in_table(&current.children[current_end - 1])
+    {
+        return Ok(());
+    }
+    let terminal = &current.children[current_end];
+    if !terminal.is(WORD, "p")
+        || canonical(terminal, context)? != canonical(&Element::new(WORD, "p"), context)?
+    {
+        return Ok(());
+    }
+    // Word materializes the mandatory paragraph after a final table. Retain
+    // that current paragraph in the result instead of deleting current content.
+    let insertion = before_end + 1;
+    body.children.insert(insertion, terminal.clone());
+    for item in &mut body.content {
+        if let crate::conditional_format_xml::Content::Child(index) = item {
+            if *index >= insertion {
+                *index += 1;
+            }
+        }
+    }
+    let content_at = body.content.iter().position(|item| matches!(item, crate::conditional_format_xml::Content::Child(index) if *index == insertion + 1)).unwrap_or(body.content.len());
+    body.content.insert(
+        content_at,
+        crate::conditional_format_xml::Content::Child(insertion),
+    );
+    Ok(())
 }
 
 /// Undo only recorded native projections in a complete current package.
@@ -160,6 +234,17 @@ pub fn invert_projection(
     let mapping = Mapping::new(&original, &current)?;
     let original_styles = current.styles.with_original_ids(&original.styles)?;
     let mut owners = BTreeSet::from([original.main.clone()]);
+    // A save can clone a shared header/footer for a later section. Verify every
+    // clone before rebasing any main-document reference to its logical owner.
+    for owner in mapping.owners.keys() {
+        if original
+            .xml
+            .get(owner)
+            .is_some_and(|node| node.is(WORD, "hdr") || node.is(WORD, "ftr"))
+        {
+            owners.insert(owner.clone());
+        }
+    }
     for flow in &source.page_flows {
         owners.insert(opc::part_name_key(&flow.part_name)?);
     }
@@ -177,68 +262,72 @@ pub fn invert_projection(
                 "global-resource projection requires a dedicated inverse",
             ));
         }
-        let observed_owner = mapping
+        let observed_owners = mapping
             .owners
             .get(&owner)
             .ok_or_else(|| changed(format!("unmapped projection owner {owner}")))?;
-        let before = original
-            .xml
-            .get(&owner)
-            .ok_or_else(|| changed("recorded projected part"))?;
-        let observed = current
-            .xml
-            .get(observed_owner)
-            .ok_or_else(|| changed("current projected part"))?;
-        let before_relations = mapping.tokens(&original, &owner, true)?;
-        let observed_relations = mapping.tokens(&current, observed_owner, false)?;
-        let before_context = Context {
-            relationships: &before_relations,
-            notes: &original.notes,
-            styles: &original_styles,
-            page_borders: true,
-        };
-        let observed_context = Context {
-            relationships: &observed_relations,
-            notes: &current.notes,
-            styles: &current.styles,
-            page_borders: true,
-        };
-        let mut retained = Retained::new();
-        let expected = prepared(before, &before_context, &mut Retained::new())?;
-        let actual = prepared(observed, &observed_context, &mut retained)?;
-        if canonical(&expected, &before_context)? != canonical(&actual, &observed_context)? {
-            return Err(changed(format!("author content in {owner}")));
-        }
-        let mut authored = if let Some(flow) = source
-            .page_flows
-            .iter()
-            .find(|flow| opc::part_name_key(&flow.part_name).is_ok_and(|key| key == owner))
-        {
-            let xml = original.parts[&owner]
+        for observed_owner in observed_owners {
+            let before = original
                 .xml
-                .as_deref()
-                .ok_or_else(|| changed("original flow XML"))?;
-            let restored = document_watermark_page_flow::restore(xml, flow)?
-                .ok_or_else(|| changed("recorded projection proof"))?;
-            native::parse(&restored)?
-        } else {
-            before.clone()
-        };
-        let ids = source
-            .projections
-            .iter()
-            .filter(|projection| {
-                opc::part_name_key(&projection.part_name).is_ok_and(|key| key == owner)
-            })
-            .map(|projection| projection.drawing_id.as_str())
-            .collect::<BTreeSet<_>>();
-        remove_drawings(&mut authored, &ids);
-        fields::prepare(&mut authored, &mut Retained::new())?;
-        mapping.rebase(&mut authored, &original, &current, &owner)?;
-        fields::emit(&mut authored, &mut retained)?;
-        retain_namespaces(&mut authored, observed);
-        authored.validate_fragment()?;
-        result.insert(observed_owner.clone(), authored.render().into_bytes());
+                .get(&owner)
+                .ok_or_else(|| changed("recorded projected part"))?;
+            let observed = current
+                .xml
+                .get(observed_owner)
+                .ok_or_else(|| changed("current projected part"))?;
+            let before_relations = mapping.tokens(&original, &owner, true)?;
+            let observed_relations = mapping.tokens(&current, observed_owner, false)?;
+            let before_context = Context {
+                relationships: &before_relations,
+                notes: &original.notes,
+                styles: &original_styles,
+                page_borders: true,
+            };
+            let observed_context = Context {
+                relationships: &observed_relations,
+                notes: &current.notes,
+                styles: &current.styles,
+                page_borders: true,
+            };
+            let mut retained = Retained::new();
+            let mut expected = prepared(before, &before_context, &mut Retained::new())?;
+            let actual = prepared(observed, &observed_context, &mut retained)?;
+            retain_terminal_paragraph(&mut expected, &actual, &observed_context)?;
+            if canonical(&expected, &before_context)? != canonical(&actual, &observed_context)? {
+                return Err(changed(format!("author content in {owner}")));
+            }
+            let mut authored = if let Some(flow) = source
+                .page_flows
+                .iter()
+                .find(|flow| opc::part_name_key(&flow.part_name).is_ok_and(|key| key == owner))
+            {
+                let xml = original.parts[&owner]
+                    .xml
+                    .as_deref()
+                    .ok_or_else(|| changed("original flow XML"))?;
+                let restored = document_watermark_page_flow::restore(xml, flow)?
+                    .ok_or_else(|| changed("recorded projection proof"))?;
+                native::parse(&restored)?
+            } else {
+                before.clone()
+            };
+            let ids = source
+                .projections
+                .iter()
+                .filter(|projection| {
+                    opc::part_name_key(&projection.part_name).is_ok_and(|key| key == owner)
+                })
+                .map(|projection| projection.drawing_id.as_str())
+                .collect::<BTreeSet<_>>();
+            remove_drawings(&mut authored, &ids);
+            fields::prepare(&mut authored, &mut Retained::new())?;
+            mapping.rebase(&mut authored, &original, &current, &owner, observed_owner)?;
+            fields::emit(&mut authored, &mut retained)?;
+            retain_terminal_paragraph(&mut authored, observed, &observed_context)?;
+            retain_namespaces(&mut authored, observed);
+            authored.validate_fragment()?;
+            result.insert(observed_owner.clone(), authored.render().into_bytes());
+        }
     }
     Ok(result)
 }
@@ -282,48 +371,51 @@ mod diagnostics {
             .with_original_ids(&original.styles)
             .expect("current styles");
         let mut output = serde_json::Map::new();
-        for (owner, observed_owner) in &mapping.owners {
-            if !original.xml.get(owner).is_some_and(|node| {
-                ["document", "hdr", "ftr", "footnotes", "endnotes"].contains(&node.name.as_str())
-            }) {
-                continue;
-            }
-            let before_relations = mapping
-                .tokens(&original, owner, true)
-                .expect("original relations");
-            let observed_relations = mapping
-                .tokens(&current, observed_owner, false)
-                .expect("current relations");
-            let before_context = Context {
-                relationships: &before_relations,
-                notes: &original.notes,
-                styles: &styles,
-                page_borders: true,
-            };
-            let observed_context = Context {
-                relationships: &observed_relations,
-                notes: &current.notes,
-                styles: &current.styles,
-                page_borders: true,
-            };
-            for (name, node, context) in [
-                (
-                    format!("source/{owner}"),
-                    &original.xml[owner],
-                    &before_context,
-                ),
-                (
-                    format!("word/{owner}"),
-                    &current.xml[observed_owner],
-                    &observed_context,
-                ),
-            ] {
-                let prepared = prepared(node, context, &mut Retained::new()).expect("prepared");
-                output.insert(format!("{name}/xml"), serde_json::json!(prepared.render()));
-                output.insert(
-                    name,
-                    serde_json::json!(canonical(&prepared, context).expect("canonical")),
-                );
+        for (owner, observed_owners) in &mapping.owners {
+            for observed_owner in observed_owners {
+                if !original.xml.get(owner).is_some_and(|node| {
+                    ["document", "hdr", "ftr", "footnotes", "endnotes"]
+                        .contains(&node.name.as_str())
+                }) {
+                    continue;
+                }
+                let before_relations = mapping
+                    .tokens(&original, owner, true)
+                    .expect("original relations");
+                let observed_relations = mapping
+                    .tokens(&current, observed_owner, false)
+                    .expect("current relations");
+                let before_context = Context {
+                    relationships: &before_relations,
+                    notes: &original.notes,
+                    styles: &styles,
+                    page_borders: true,
+                };
+                let observed_context = Context {
+                    relationships: &observed_relations,
+                    notes: &current.notes,
+                    styles: &current.styles,
+                    page_borders: true,
+                };
+                for (name, node, context) in [
+                    (
+                        format!("source/{owner}"),
+                        &original.xml[owner],
+                        &before_context,
+                    ),
+                    (
+                        format!("word/{owner}"),
+                        &current.xml[observed_owner],
+                        &observed_context,
+                    ),
+                ] {
+                    let prepared = prepared(node, context, &mut Retained::new()).expect("prepared");
+                    output.insert(format!("{name}/xml"), serde_json::json!(prepared.render()));
+                    output.insert(
+                        name,
+                        serde_json::json!(canonical(&prepared, context).expect("canonical")),
+                    );
+                }
             }
         }
         std::fs::write(

@@ -454,7 +454,7 @@ function cloneRule(rule: SheetConditionalFormatRule): SheetConditionalFormatRule
 </script>
 
 <template>
-  <Drawer :open="open" :title="t('conditional.title', '条件格式')" placement="right" :size="384" :mask="false" :closable="!composing" :keyboard="!composing" :focusable="{ focusTriggerAfterClose: false }" :after-open-change="afterDrawerOpenChange" :styles="{ header: { padding: '16px 16px 8px' }, body: { padding: '16px' }, footer: { padding: '16px', display: 'flex', justifyContent: 'flex-end', gap: '8px' } }" @close="closePanel">
+  <Drawer :open="open" :title="t('conditional.title', '条件格式')" placement="right" :size="384" :mask="false" :closable="!composing" :keyboard="!composing" :focusable="{ trap: false, focusTriggerAfterClose: false }" :after-open-change="afterDrawerOpenChange" :styles="{ header: { padding: '16px 16px 8px' }, body: { padding: '16px' }, footer: { padding: '16px', display: 'flex', justifyContent: 'flex-end', gap: '8px' } }" @close="closePanel">
     <div class="conditional-panel" :style="themeStyle" @compositionstart.capture="composing = true" @compositionend.capture="composing = false" @keydown.capture="panelKeydown">
       <aside v-if="!editing" class="conditional-rule-list" :aria-label="t('conditional.rules', '规则')">
         <Form layout="vertical" class="conditional-rule-scope" @submit.prevent>

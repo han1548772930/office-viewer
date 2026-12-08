@@ -213,6 +213,12 @@ fn word_saveas2_artifacts_restore_author_projection() {
     let mut cases = Vec::new();
     for row in report["cases"].as_array().expect("Word matrix cases") {
         let id = row["id"].as_str().expect("Word case identity");
+        if std::env::var("OFFICE_DOCS_WORD_CASES")
+            .ok()
+            .is_some_and(|cases| !cases.split(',').any(|case| case == id))
+        {
+            continue;
+        }
         let path = row["roundtripPath"]
             .as_str()
             .expect("actual Word SaveAs2 path");

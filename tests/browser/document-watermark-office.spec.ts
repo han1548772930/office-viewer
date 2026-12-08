@@ -251,6 +251,11 @@ if (wordReportPath) {
       { bytes: [...bytes], id: `${row.id}-word-reopen` })
     await mkdir(info.outputDir, { recursive: true })
     await writeFile(info.outputPath('word-reopen.json'), JSON.stringify(result, null, 2), 'utf8')
+    expect(result.summary.watermark).toEqual(contract.source.watermark)
+    expect(result.diagnostics.filter(value => {
+      const diagnostic = value as { message?: string }
+      return /DOCX_WATERMARK_(?:PAGE_FLOW_NATIVE_CHANGED|NATIVE_CHANGED|PROJECTION_CHANGED|PACKAGE_NOT_EQUIVALENT)/u.test(diagnostic.message ?? '')
+    })).toEqual([])
     for (const text of contract.source.text) expect(result.summary.text.some(value => value.includes(text))).toBe(true)
     // The COM matrix verifies native w:id. Word can remove the editor's private ID attribute.
     const controlSemantics = (controls: Summary['controls']) => controls.map(({ id: _id, ...control }) => control)
