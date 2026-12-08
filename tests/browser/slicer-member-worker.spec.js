@@ -1,31 +1,22 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium } from '@playwright/test'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { test } from '@playwright/test'
 
-// Real production Worker/Rust/WASM drafts. Requires a newly built local
-// protocol-2 artifact with create_slicer_members; never skips to a JS double.
-// No server, browser, build, test or benchmark has run for these drafts.
-let server, browser, context, page, url
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/slicer-member-worker.html', import.meta.url))
+const fixtureURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page
 const errors = []
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/slicer-member-worker.html"] }, cacheDir: 'test-results/vite-cache/slicer-member-worker', configFile: resolve(process.cwd(), 'tests/benchmarks/vite.config.ts'), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No real slicer Worker fixture port')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/slicer-member-worker.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext(); page = await context.newPage()
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
-  await page.goto(url); await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready')
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(fixtureURL)
+  await page.waitForFunction(() => document.querySelector('#status')?.textContent === 'ready')
 })
-afterEach(async () => {
-  try { await page?.evaluate(() => window.slicerMemberWorkerFixture?.dispose()); assert.deepEqual(errors, []) }
-  finally { await context?.close() }
+test.afterEach(async ({ page }) => {
+  await page.evaluate(() => window.slicerMemberWorkerFixture?.dispose())
+  assert.deepEqual(errors, [])
 })
-afterAll(async () => { await browser?.close(); await server?.close() })
 const run = (method, ...args) => page.evaluate(({ method, args }) => window.slicerMemberWorkerFixture[method](...args), { method, args })
 const ascending = [0, 10, 1, 13, 2, 12, 8, 7, 3, 5, 4, 6]
 const available = [10, 1, 13, 12, 7, 3, 4]

@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-afterAll(() => vite.close())
-const { normalizeDocument } = await vite.ssrLoadModule('/packages/office-studio/src/parser/documentNormalizer.ts')
+import { test } from 'vitest'
+import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 
 function envelope(blocks) {
   return {

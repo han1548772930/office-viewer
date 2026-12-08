@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict'
-import { test, afterAll } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import { OfficeStudio, FDocument } from '../src/index.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createRun, createTable, runsForTarget, tableForBlock } from '../src/features/document/model/document-model.ts'
-
-// Updated contract drafts. This batch has not run tests, a browser or Office file acceptance.
-
-const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
-const { deleteDocumentNote, insertDocumentNote, normalizeDocumentNotes, noteReferencePoint, prepareDocumentNoteMutation, updateDocumentNote } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/notes/document-notes.ts')
-const { documentNoteInsertState } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-note-command-state.ts')
-const { OfficeStudio, FDocument } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts')
-afterAll(() => vite.close())
+import { deleteDocumentNote, insertDocumentNote, normalizeDocumentNotes, noteReferencePoint, prepareDocumentNoteMutation, updateDocumentNote } from '../src/features/document/notes/document-notes.ts'
+import { documentNoteInsertState } from '../src/features/document/commands/document-note-command-state.ts'
 
 test('note insertion tracking shares the Facade command, one content history and reject/undo/redo', () => {
   const source = createBlankDocument(); source.id = 'tracked-note-command'

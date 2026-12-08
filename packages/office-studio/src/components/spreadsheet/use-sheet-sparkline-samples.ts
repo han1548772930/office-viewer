@@ -1,4 +1,4 @@
-import { onActivated, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { nextTick, onActivated, onDeactivated, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { CellRange, SparklineSpec } from '../../domain/model.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { parseCellKey } from '../../services/excelViewAdapter.ts'
@@ -34,25 +34,28 @@ export function useSheetSparklineSamples(context: Context) {
   function sync(): void {
     clear()
     if (!active.value || disposed) return
-    const workbook = context.workbook(), sheet = context.sheet(), service = context.service(), documentId = context.documentId(),
-      modelRevision = context.modelRevision(), history = context.historyGeneration(), permission = context.permissionGeneration(),
-      userId = context.userId(), token = generation, task = controller = new AbortController()
-    const assertCurrent = () => {
-      if (task.signal.aborted || disposed || !active.value || generation !== token) throw new ComputeError('COMPUTE_CANCELLED', '迷你图画布准备已取消。')
-      if (context.workbook() !== workbook || context.sheet().cells !== sheet.cells || context.sheet().id !== sheet.id
-        || context.service() !== service || context.documentId() !== documentId || context.modelRevision() !== modelRevision
-        || context.historyGeneration() !== history || context.permissionGeneration() !== permission || context.userId() !== userId) {
-        throw new ComputeError('COMPUTE_STALE_RESULT', '迷你图画布的来源、历史或权限上下文已改变。')
-      }
-      context.assertCurrent()
-    }
-    currentOwner = assertCurrent
-    const specs: SparklineSpec[] = []
-    for (const key in sheet.cells) { const spec = sheet.cells[key]?.sparkline; if (spec) specs.push(spec) }
-    if (!specs.length) return
-    pending.value = true
+    const token = generation, task = controller = new AbortController()
     request = (async () => {
       try {
+        // The worksheet and its source guard are separate props updated during one parent render.
+        await nextTick()
+        if (task.signal.aborted || generation !== token || !active.value || disposed) return
+        const workbook = context.workbook(), sheet = context.sheet(), service = context.service(), documentId = context.documentId(),
+          modelRevision = context.modelRevision(), history = context.historyGeneration(), permission = context.permissionGeneration(), userId = context.userId()
+        const assertCurrent = () => {
+          if (task.signal.aborted || disposed || !active.value || generation !== token) throw new ComputeError('COMPUTE_CANCELLED', '迷你图画布准备已取消。')
+          if (context.workbook() !== workbook || context.sheet().cells !== sheet.cells || context.sheet().id !== sheet.id
+            || context.service() !== service || context.documentId() !== documentId || context.modelRevision() !== modelRevision
+            || context.historyGeneration() !== history || context.permissionGeneration() !== permission || context.userId() !== userId) {
+            throw new ComputeError('COMPUTE_STALE_RESULT', '迷你图画布的来源、历史或权限上下文已改变。')
+          }
+          context.assertCurrent()
+        }
+        currentOwner = assertCurrent
+        const specs: SparklineSpec[] = []
+        for (const key in sheet.cells) { const spec = sheet.cells[key]?.sparkline; if (spec) specs.push(spec) }
+        if (!specs.length) return
+        pending.value = true
         assertCurrent()
         if (service && localClient) { localClient.dispose(); localClient = undefined; localService = undefined }
         if (!service && !localService) { localClient = new OfficeComputeClient(); localService = new SparklineSamplesService(localClient) }
@@ -90,10 +93,10 @@ export function useSheetSparklineSamples(context: Context) {
     }
   }
   async function ensurePrepared(range?: CellRange): Promise<void> {
-    if (!currentOwner && active.value) sync()
-    const token = generation, owner = currentOwner
+    if (!request && active.value) sync()
+    const token = generation
     await request
-    if (generation !== token || currentOwner !== owner) throw new ComputeError('COMPUTE_STALE_RESULT', '截图迷你图的准备请求已被新的来源替代。')
+    if (generation !== token) throw new ComputeError('COMPUTE_STALE_RESULT', '截图迷你图的准备请求已被新的来源替代。')
     assertReady(range)
   }
   watch([context.workbook, context.sheet, context.service, context.documentId, context.modelRevision,

@@ -1,17 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
-
-let server
-let apiModule
-
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  apiModule = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-})
-
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import * as apiModule from '../src/index.ts'
 
 test('sparkline creation, editing, clearing, undo and workbook save use the shared command history', () => {
   const studio = new apiModule.OfficeStudio()

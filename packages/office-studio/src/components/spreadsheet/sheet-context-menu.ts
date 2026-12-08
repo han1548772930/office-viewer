@@ -62,7 +62,7 @@ export interface SheetContextMenuContext {
   canStructureColumns?: boolean
   canVisibilityRows?: boolean
   canVisibilityColumns?: boolean
-  sparkline?: { ranges: ApiRange[]; primary: string; canEdit: boolean; canDelete: boolean; expectedRevision?: number }
+  sparkline?: { ranges: ApiRange[]; primary: string; canEdit: boolean; canDelete: boolean; canDeleteGroup: boolean; expectedRevision?: number }
   outline?: { context: SheetOutlineCommandContext; owner: Pick<SheetOutlineCommandInput, 'expectedRevision' | 'expectedHistoryGeneration' | 'expectedUserId'> }
   table?: { target: SheetTableFilterTarget; startRow: number; endRow: number; startCol: number; endCol: number;
     firstDataRow: number; lastDataRow: number; canEditRows: boolean; canEditColumns: boolean; canEdit: boolean }
@@ -231,6 +231,8 @@ export function createSheetContextMenuItems(hit: GridHit, options: SheetContextM
         params: { sheetId: options.sheetId, ranges: options.sparkline.ranges, primary: options.sparkline.primary, expectedRevision: options.sparkline.expectedRevision } },
       { id: 'remove-sparkline', label: '删除迷你图', commandId: 'sheet.command.remove-sparkline', disabled: !options.sparkline.canDelete,
         params: { sheetId: options.sheetId, ranges: options.sparkline.ranges, expectedRevision: options.sparkline.expectedRevision, isSingle: true } },
+      { id: 'remove-sparkline-group', label: '删除整组迷你图', commandId: 'sheet.command.remove-sparkline', disabled: !options.sparkline.canDeleteGroup,
+        params: { sheetId: options.sheetId, ranges: options.sparkline.ranges, expectedRevision: options.sparkline.expectedRevision, isSingle: false } },
     ] }] : []
   const table = options.table, selectedTableRange = options.selectedRanges?.[0]
   const tableActions: SheetContextMenuItem[] = hit.kind === 'cell' && table && selectedTableRange ? [

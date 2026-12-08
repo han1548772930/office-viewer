@@ -3,12 +3,6 @@
   <head><meta charset="UTF-8"><title>Slicer member real Worker fixture</title></head>
   <body>
     <main id="status">loading</main>
-    <style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-      import { createSlicerMemberWorkerRuntime } from './slicer-member-worker-runtime.js'
-      window.slicerMemberWorkerFixture = createSlicerMemberWorkerRuntime()
-      document.querySelector('#status').textContent = 'ready'
-    </script>
+    <style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module" src="./slicer-member-worker-page.js"></script>
   </body>
 </html>

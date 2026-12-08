@@ -1,7 +1,10 @@
-import { describe, test, afterAll, afterEach, beforeAll } from 'vitest'
+import { describe, test, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
+import { validateDocumentOfficeSource } from '../src/parser/documentOfficeSource.ts'
 import { createParagraph, createTable } from '../src/features/document/model/document-model.ts'
 import { blockListLevel, formatListOrdinal, paragraphListMarkers } from '../src/features/document/model/document-lists.ts'
 import { blockHasNumbering, blockNumberingDefinition, blockNumberingId, numberingDefinitionFromParts } from '../src/features/document/model/document-numbering.ts'
@@ -9,7 +12,6 @@ import { officeNumberingMarkerBaseline, officeNumberingModelContract, officeNumb
 import { canContinueDocumentNumbering, canRestartDocumentNumbering, documentTabCommand, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { documentThreadCommentAnchorStatus } from '../src/features/document/comments/thread-comments.ts'
 import { createDocumentRibbon, documentCommandFromRibbon } from '../src/components/document/document-ribbon.ts'
-import { createServer } from 'vite'
 
 describe('numbering model', () => {
   function envelope(blocks, numberingDefinitions, extra = {}) {
@@ -395,22 +397,8 @@ describe('numbering ribbon', () => {
 })
 
 describe('numbering source', () => {
-  // Draft contracts for the final unified verification phase; no WASM is run.
-
-
-
-
-  let server, OfficeStudio, FDocument, normalizeDocument, validateDocumentOfficeSource
   const studios = new Set()
-  beforeAll(async () => {
-    server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-    ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-    ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-    ;({ normalizeDocument } = await server.ssrLoadModule('/packages/office-studio/src/parser/documentNormalizer.ts'))
-    ;({ validateDocumentOfficeSource } = await server.ssrLoadModule('/packages/office-studio/src/parser/documentOfficeSource.ts'))
-  })
   afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-  afterAll(async () => { await server?.close() })
 
   const copy = value => structuredClone(value)
   const WORD = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'

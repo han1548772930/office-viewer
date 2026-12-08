@@ -17,6 +17,8 @@ import { documentStorySelectionFormatting } from '../src/features/document/servi
 import { storyBuffer } from '../src/features/document/services/story-editor.ts'
 import { createDocumentRibbon, documentCommandFromRibbon } from '../src/components/document/document-ribbon.ts'
 import { documentToolbarState } from '../src/components/document/document-toolbar-state.ts'
+import { confirmRibbonDraft } from '../src/platform/ribbon/ribbon-fonts.ts'
+import { ribbonInvocation } from '../src/platform/ribbon/ribbon-schema.ts'
 
 const context = { documentId: 'font-step', userId: 'editor' }
 const select = (id, start, end = start) => ({ anchor: { blockId: id, offset: start }, focus: { blockId: id, offset: end } })
@@ -175,4 +177,28 @@ test('font-size ribbon rejects absent, scalar and array payloads without throwin
   for (const params of [undefined, null, false, 1, '1', [], { direction: 0 }, { direction: '1' }]) {
     assert.equal(documentCommandFromRibbon('doc.command.change-font-size', params), undefined)
   }
+})
+
+test('Docs font picker uses ONLYOFFICE locale presets and emits real half-point commands', () => {
+  const model = fixture(), selection = select('p', 0, 4), state = documentToolbarState(model, selection)
+  const fontSize = locale => createDocumentRibbon({ locale, state, canUndo: false, canRedo: false, outline: false, focus: false, fullscreen: false,
+    paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: true }).flatMap(tab => tab.groups).flatMap(group => group.items)
+    .find(item => item.id === 'doc-font-size')
+  const en = fontSize('en-US'), zh = fontSize('zh-CN')
+  assert.deepEqual(en.options.map(option => option.value), [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72, 96])
+  assert.deepEqual(fontSize('zh-TW').options, en.options)
+  assert.deepEqual(zh.options.slice(0, 16).map(option => [option.label, option.params.patch.fontSize]),
+    [['初号', 42], ['小初', 36], ['一号', 26], ['小一', 24], ['二号', 22], ['小二', 18], ['三号', 16], ['小三', 15], ['四号', 14], ['小四', 12], ['五号', 10.5], ['小五', 9], ['六号', 7.5], ['小六', 6.5], ['七号', 5.5], ['八号', 5]])
+  assert.equal(zh.options.at(-1).value, 96)
+  const resolve = (item, value) => {
+    const invocation = ribbonInvocation(item, value)
+    return documentCommandFromRibbon(invocation.commandId, invocation.params)
+  }
+  executeDocumentCommand(model, selection, resolve(zh, '五号'), context)
+  assert.deepEqual(model.blocks[0].runs.map(run => run.fontSize), [10.5, 10.5])
+  for (const [draft, expected] of [['12.1', 12.5], ['12.61', 13], ['0', 1], ['350', 300]]) {
+    assert.equal(resolve(en, confirmRibbonDraft(en, draft)).patch.fontSize, expected)
+  }
+  assert.equal(confirmRibbonDraft(en, 'invalid'), undefined)
+  assert.equal(documentCommandFromRibbon('doc.command.format-text', { patch: { fontSize: 400 } }).patch.fontSize, 400)
 })

@@ -1,22 +1,11 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as engine from '../src/features/slicer/slicer-engine.ts'
+import * as connections from '../src/features/slicer/slicer-connections.ts'
+import * as fixture from './fixtures/slicer-connections-fixture.js'
+import * as charts from '../src/features/charts/chart-engine.ts'
 
-// Deferred contract drafts. No test/build/browser/benchmark has been executed for this batch.
-let server, api, engine, connections, fixture, charts
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, engine, connections, fixture, charts] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-engine.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-connections.ts'),
-    server.ssrLoadModule('/packages/office-studio/tests/fixtures/slicer-connections-fixture.js'),
-    server.ssrLoadModule('/packages/office-studio/src/features/charts/chart-engine.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 const clone = value => structuredClone(value)
 const view = (workbook, key = 'slicer') => workbook.slicers.find(control => control.id === fixture.connectionFixtureIds[key])
 const refs = (...keys) => ({ pivotTables: keys.filter(key => key !== 'owned' && key !== 'linked').map(key => ({

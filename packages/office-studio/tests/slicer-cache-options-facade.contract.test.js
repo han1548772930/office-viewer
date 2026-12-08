@@ -1,20 +1,13 @@
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { OfficeComputeClient } from '../src/compute/client.ts'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { beforeAll, test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as fixture from './fixtures/pivot-filter-fixture.js'
 
-// Real command/history/cancellation drafts only. This setup and every test remain unexecuted.
-let server, api, fixture, computeOptions
-beforeAll(async () => {
-  computeOptions = await nodeComputeWorkerOptions()
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, fixture] = await Promise.all([server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/tests/fixtures/pivot-filter-fixture.js')])
-})
-afterAll(async () => { await server?.close() })
+let computeOptions
+beforeAll(async () => { computeOptions = await nodeComputeWorkerOptions() })
+
 const json = value => JSON.parse(JSON.stringify(value)), kinds = ['pivot', 'table']
 const authored = book => { const snapshot = json(book.save()); delete snapshot.modified; return snapshot }
 function setup(t, kind) {

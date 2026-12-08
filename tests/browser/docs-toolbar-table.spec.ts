@@ -3,6 +3,8 @@ import { expect, test, type Page } from '@playwright/test'
 import type { DocumentModel } from '../../packages/office-studio/src/domain/model'
 import type { DocumentTable } from '../../packages/office-studio/src/features/document/model/document-model'
 
+test.use({ permissions: ['clipboard-read', 'clipboard-write'] })
+
 const ribbon = (page: Page) => page.getByTestId('workbench-ribbon')
 const bridge = (page: Page) => page.getByLabel('文档文字输入')
 

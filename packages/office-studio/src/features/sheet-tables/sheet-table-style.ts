@@ -1,6 +1,5 @@
 import type { SheetCellStylePatch, SheetRangeThemeStyle, SheetTableModel } from '../../domain/model.ts'
-import { SHEET_BUILTIN_RANGE_THEMES } from '../sheet-workbench/sheet-range-theme-presets.ts'
-import { composeSheetRangeThemeSections } from '../sheet-workbench/sheet-range-theme-resolver.ts'
+import { composeSheetRangeThemeSections, sheetRangeThemeByName } from '../sheet-workbench/sheet-range-theme-resolver.ts'
 import colors from './sheet-table-theme-colors.json'
 
 export interface SheetTableStyleContext { tables?: readonly SheetTableModel[]; rangeThemes?: Readonly<Record<string, SheetRangeThemeStyle>> }
@@ -18,9 +17,7 @@ function freeze<T>(value: T): T {
 export const SHEET_TABLE_BUILTIN_THEMES: Readonly<Record<string, SheetRangeThemeStyle>> = freeze(Object.fromEntries(presets.map(theme => [theme.name, theme])))
 export const SHEET_TABLE_BUILTIN_THEME_NAMES: readonly string[] = Object.freeze(presets.map(theme => theme.name))
 export function sheetTableThemeByName(name: string, context: SheetTableStyleContext = {}): SheetRangeThemeStyle | undefined {
-  return Object.hasOwn(SHEET_TABLE_BUILTIN_THEMES, name) ? SHEET_TABLE_BUILTIN_THEMES[name]
-    : Object.hasOwn(SHEET_BUILTIN_RANGE_THEMES, name) ? SHEET_BUILTIN_RANGE_THEMES[name]
-      : context.rangeThemes && Object.hasOwn(context.rangeThemes, name) ? context.rangeThemes[name] : undefined
+  return Object.hasOwn(SHEET_TABLE_BUILTIN_THEMES, name) ? SHEET_TABLE_BUILTIN_THEMES[name] : sheetRangeThemeByName(name, context)
 }
 /** Absence preserves fixed theme semantics; explicit choices control emphasis
  * while keeping the physical outer border. Rust emits a table-specific variant. */

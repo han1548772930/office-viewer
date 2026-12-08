@@ -1,6 +1,6 @@
 // Deferred fixed-source section columns, native DTO and public-body contracts.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph } from '../src/features/document/model/document-model.ts'
@@ -10,6 +10,11 @@ import { DocumentSectionFlow } from '../src/features/document/layout/document-se
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { insertDocumentNote, updateDocumentNote } from '../src/features/document/notes/document-notes.ts'
 import { documentSectionSetupFromBody, documentSectionSetupToBody } from '../src/api/document-body-section.ts'
+import { documentToPublicSnapshot } from '../src/api/document-output.ts'
+import { documentFromInput } from '../src/api/model-utils.ts'
+import { FDocument } from '../src/api/facade.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { createWasmTaskControl } from '../src/platform/wasm/task-protocol.ts'
 import { normalizeParsedDocumentSectionGeometry } from '../src/parser/documentSectionGeometry.ts'
 import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
 import { nativeStructureEnvelope, copy } from './fixtures/document-native-structures.js'
@@ -18,6 +23,9 @@ const cases = JSON.parse(readFileSync(new URL('../../../tests/fixtures/docs/sect
 const measurer = { measure: text => Array.from(text).length * 10 }
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`)
 const columns = [{ width: 100, paddingEnd: 20 }, { width: 250, paddingEnd: 7 }]
+const nativePrograms = ['wasm/office_parser', 'wasm-writer/office_writer'].map(path => ({
+  js: new URL(`../../../public/${path}.js`, import.meta.url), wasm: new URL(`../../../public/${path}_bg.wasm`, import.meta.url),
+}))
 function model() {
   const document = createBlankDocument()
   document.page = { width: 600, height: 360, marginLeft: 50, marginRight: 50, marginTop: 30, marginBottom: 30 }
@@ -48,6 +56,45 @@ test('actual text wraps anew in its narrower and wider section columns without m
   assert.ok(lines.some(line => line.column === 0)); assert.ok(lines.some(line => line.column === 1 && line.end - line.start > 8))
   assert.ok(lines.filter(line => line.column === 0).every(line => line.end - line.start <= 8))
   assert.deepEqual(document, before)
+})
+
+test.skipIf(!nativePrograms.every(({ js, wasm }) => existsSync(js) && existsSync(wasm)))('native DOCX and public import retain continuous section and editable nested columns in Canvas', async () => {
+  const [parser, writer] = await Promise.all(nativePrograms.map(async ({ js, wasm }) => {
+    const program = await import(/* @vite-ignore */ js.href)
+    program.initSync({ module: readFileSync(wasm) })
+    return program
+  }))
+  const input = JSON.parse(readFileSync(new URL('../../../tests/fixtures/docs/continuous-object-columns.office.json', import.meta.url), 'utf8'))
+  const studio = new OfficeStudio({ document: input }), document = new FDocument(studio, input.id)
+  let authored
+  try {
+    studio.activateDocument(input.id)
+    const image = document.getImages().find(candidate => candidate.getImage()?.alt === 'Flow image')
+    assert.ok(image?.setSize(90, 100)); assert.equal(document.undo(), true); assert.equal(document.redo(), true)
+    authored = document.getModel()
+  } finally { studio.dispose() }
+  const output = await writer.write_office_utf8('document', new TextEncoder().encode(JSON.stringify(authored)),
+    createWasmTaskControl('export', 'continuous-columns-write', input.id, 0), { format: 'docx' })
+  let envelope
+  try {
+    const parsed = await parser.parse_document(output.copy_bytes(), 'continuous-columns.docx',
+      createWasmTaskControl('parse', 'continuous-columns-read', input.id, 0))
+    envelope = parsed.envelope
+    assert.equal(envelope.format, 'docx')
+  } finally { output.free() }
+  const imported = normalizeDocument(envelope)
+  const publicSnapshot = documentToPublicSnapshot(imported)
+  const reopened = documentFromInput(publicSnapshot)
+  for (const current of [imported, reopened]) {
+    assert.equal(current.blocks.find(block => block.type === 'sectionBreak')?.sectionBreak?.type, 'continuous')
+    assert.deepEqual(current.sectionSetup.columnProperties, [{ width: 100, paddingEnd: 20 }, { width: 240, paddingEnd: 0 }])
+    const layout = layoutDocument(current, measurer), [first, next] = layout.pages[0].sections
+    assert.ok(first && next, JSON.stringify(layout.pages.map(page => page.sections.map(section => ({ id: section.id, height: section.usedHeight })))))
+    assert.equal(next.y, first.y + first.usedHeight)
+    assert.deepEqual(layout.images.map(image => [image.alt, image.height]).sort(), [['Flow image', 100], ['Nested image', 24]])
+    assert.ok(layout.cells.length > 0)
+    assert.ok(layout.containers.some(container => container.kind === 'columns'))
+  }
 })
 
 test('independent note or column-group frames override body columns and can also provide their own distinct widths', () => {

@@ -1,36 +1,16 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-let server
-let commands
-let modelUtils
-let domain
-let numbering
-let lists
-let controls
-let stories
-let headerFooter
-let blockHosts
-let storyFormatting
-let toolbar
-
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  commands = await server.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-  modelUtils = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  numbering = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-numbering.ts')
-  lists = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-lists.ts')
-  controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-  stories = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-story.ts')
-  headerFooter = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/section-header-footer.ts')
-  blockHosts = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-block-host.ts')
-  storyFormatting = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-story-formatting.ts')
-  toolbar = await server.ssrLoadModule('/packages/office-studio/src/components/document/document-toolbar-state.ts')
-})
-
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import * as commands from '../src/features/document/commands/document-commands.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as domain from '../src/domain/model.ts'
+import * as numbering from '../src/features/document/model/document-numbering.ts'
+import * as lists from '../src/features/document/model/document-lists.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as stories from '../src/features/document/model/document-story.ts'
+import * as headerFooter from '../src/features/document/services/section-header-footer.ts'
+import * as blockHosts from '../src/features/document/services/document-block-host.ts'
+import * as storyFormatting from '../src/features/document/services/document-story-formatting.ts'
+import * as toolbar from '../src/components/document/document-toolbar-state.ts'
 
 function paragraph(id, text) { return { ...modelUtils.createParagraph(text), id } }
 function documentWith(blocks) { return { ...domain.createBlankDocument(), id: 'named-style-doc', blocks } }

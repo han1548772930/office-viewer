@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict'
-import { afterAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-const { createBlankDocument } = await vite.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-const { createParagraph, createRun } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-const { normalizeDocument } = await vite.ssrLoadModule('/packages/office-studio/src/parser/documentNormalizer.ts')
-const { executeDocumentCommand } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-
-afterAll(() => vite.close())
+import { test } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph, createRun } from '../src/features/document/model/document-model.ts'
+import { normalizeDocument } from '../src/parser/documentNormalizer.ts'
+import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 
 test('parser normalization recognizes vertical alignment from inline style DTOs', () => {
   const imported = normalizeDocument({

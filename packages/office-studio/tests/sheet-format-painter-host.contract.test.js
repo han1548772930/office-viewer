@@ -1,22 +1,12 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { effectScope, ref, toRaw } from 'vue'
+import * as painterModule from '../src/components/spreadsheet/use-sheet-format-painter.ts'
+import * as adapters from '../src/services/excelViewAdapter.ts'
+import * as commands from '../src/features/sheet-workbench/sheet-format-painter-session.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 
-let server, painterModule, adapters, commands
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[painterModule, adapters, commands] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/use-sheet-format-painter.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/services/excelViewAdapter.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/sheet-workbench/sheet-format-painter-session.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 const copy = value => JSON.parse(JSON.stringify(toRaw(value)))
 const range = (row, col, endRow = row, endCol = col) => ({ startRow: row, endRow, startCol: col, endCol })
 function gate() {

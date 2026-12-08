@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createRun, runText } from '../src/features/document/model/document-model.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
@@ -236,15 +237,8 @@ test('story font formatting rejects linked, locked, unauthorized, unknown and su
   assert.equal(documentStoryTextFormattingState(linked, { sectionId: 'linked', story: 'header', start: 0, end: 1 }, context(linked)).available, false)
 })
 
-let server, OfficeStudio, FDocument
 const studios = new Set()
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 function open(model) {
   const studio = new OfficeStudio({ document: model, currentUserId: 'editor' }); studios.add(studio); studio.activateDocument(model.id)
   return { studio, document: new FDocument(studio, model.id) }

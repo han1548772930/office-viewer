@@ -1,21 +1,12 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { toExcelWorkbookView, toExcelWorkbookViewAsync } from '../src/services/excelViewAdapter.ts'
 import { cloneWorkbookModelAsync } from '../src/services/workbook-snapshot-preparation.ts'
 import { prepareWorkbookViewPublication, takePreparedWorkbookView } from '../src/services/workbook-view-publication.ts'
 
-let server, api, publication
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  publication = await server.ssrLoadModule('/packages/office-studio/src/services/workbook-view-publication.ts')
-})
-afterAll(async () => { await server?.close() })
 function source(count = 1025) {
   const workbook = createBlankWorkbook(), sheet = workbook.sheets[0]
   workbook.id = 'publication-workbook'
@@ -85,7 +76,7 @@ test('a real asynchronous edit publishes a completed view with one independent h
     const events = []
     studio.events.addEvent('ContentChanged', () => {
       const model = studio.getWorkbookModel(unitId)
-      const view = publication.takePreparedWorkbookView(model, owner, { unitId, modelRevision: studio.getWorkbookRevision(unitId), region: 'zh-CN' })
+      const view = takePreparedWorkbookView(model, owner, { unitId, modelRevision: studio.getWorkbookRevision(unitId), region: 'zh-CN' })
       if (view) events.push({ model, view })
     })
     const pending = studio.commitWorkbookAsync(unitId, 'Large format', draft => {
@@ -120,7 +111,7 @@ test('view preparation failures and cancellation during normalization leave auth
       await assert.rejects(pending, error => cancellation ? error.code === 'COMPUTE_CANCELLED' : error.message === 'View rejected')
       assert.deepEqual(cloneModel(studio.getWorkbookModel(unitId)), before)
       assert.equal(studio.getWorkbookRevision(unitId), revision); assert.equal(studio.editor.history.units[unitId].undo.length, 0)
-      assert.equal(publication.takePreparedWorkbookView(studio.getWorkbookModel(unitId), {}, { unitId, modelRevision: revision, region: 'zh-CN' }), undefined)
+      assert.equal(takePreparedWorkbookView(studio.getWorkbookModel(unitId), {}, { unitId, modelRevision: revision, region: 'zh-CN' }), undefined)
     } finally { studio.dispose() }
   }
 })
@@ -137,7 +128,7 @@ test('explicit asynchronous view opt-out and ordinary synchronous commits retain
       assert.equal(result, true)
       const model = studio.getWorkbookModel(unitId)
       assert.equal(model.sheets[0].cells['0:0'].value, 'Changed')
-      assert.equal(publication.takePreparedWorkbookView(model, owner,
+      assert.equal(takePreparedWorkbookView(model, owner,
         { unitId, modelRevision: studio.getWorkbookRevision(unitId), region: 'zh-CN' }), undefined)
       assert.equal(studio.editor.history.units[unitId].undo.length, 1)
     } finally { studio.dispose() }

@@ -1,31 +1,25 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
 
-// Deferred real Ant/Workbench/Canvas2D/Facade drafts. No browser, server, build or checks have run.
-let server, browser, context, page, url
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/slicer-connections-workbench.html', import.meta.url))
+const fixtureURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page
 const errors = [], ids = { slicer: 'slicer-a', shared: 'slicer-b', table: 'table-slicer', timeline: 'timeline-a', host: 'reports', other: 'other' }
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/slicer-connections-workbench.html"] }, cacheDir: 'test-results/vite-cache/slicer-settings-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No settings fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/slicer-connections-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage()
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
+test.use({ viewport: { width: 1440, height: 1100 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(url); await page.waitForFunction(() => window.slicerConnectionsFixture?.state().model.slicers.length === 4)
-}, 60_000)
-afterEach(async () => {
-  try { await page?.evaluate(() => window.slicerConnectionsFixture?.dispose()); assert.deepEqual(errors, []) }
-  finally { await context?.close() }
+  await page.goto(fixtureURL)
+  await page.waitForFunction(() => Boolean(window.slicerConnectionsFixture))
 })
-afterAll(async () => { await browser?.close(); await server?.close() })
+test.afterEach(async ({ page }) => {
+  await page.evaluate(() => window.slicerConnectionsFixture?.dispose())
+  assert.deepEqual(errors, [])
+})
 const action = (method, ...args) => page.evaluate(({ method, args }) => window.slicerConnectionsFixture[method](...args), { method, args })
 const state = () => action('state'), draft = () => page.getByTestId('slicer-settings-form'), dialog = () => page.getByRole('dialog', { name: '排序与无数据项', exact: true })
 const toolbar = () => page.getByRole('toolbar', { name: '切片器格式', exact: true })
@@ -50,7 +44,7 @@ async function caption(value) {
   if (await inherited.isChecked()) await inherited.uncheck()
   await draft().getByRole('textbox', { name: '标题', exact: true }).fill(value)
 }
-async function waitHistory(expected) { await page.waitForFunction(expected => window.slicerConnectionsFixture.state().history.undo === expected, expected) }
+async function waitHistory(expected) { await page.waitForFunction(expected => window.slicerConnectionsFixture.history().undo === expected, expected) }
 async function changeOwner(kind) {
   if (kind === 'source') await action('changeSource')
   if (kind === 'history') await action('clearHistory')
@@ -58,8 +52,7 @@ async function changeOwner(kind) {
   if (kind === 'host') await action('switchSheet', ids.other)
 }
 
-test.each(['classic', 'grid'].flatMap(variant => [ids.slicer, ids.table].map(id => [variant, id])))
-  ('%s %s settings save all eight public values once without changing shared filter or drawing', async (variant, id) => {
+for (const [variant, id] of ['classic', 'grid'].flatMap(variant => [ids.slicer, ids.table].map(id => [variant, id]))) test(`${variant} ${id} settings save all eight public values once without changing shared filter or drawing`, async () => {
     await mount({ variant, viewDefaults: true }); await openSettings(id); const before = await state()
     await draft().getByRole('textbox', { name: '切片器名称', exact: true }).fill(`UI ${id}`); await caption('Independent UI caption')
     await number('列数', 2); await number('按钮高度', 30.125); await number('首个显示项', 2)
@@ -90,7 +83,7 @@ test('inherited caption follows a changed name and can be changed independently 
   assert.equal((await state()).settings[ids.slicer].name, 'Renamed UI view'); assert.equal((await state()).settings[ids.slicer].caption, 'Caption override')
 })
 
-test.each([ids.slicer, ids.table])('%s reset display defaults retains name, clears optional author properties and reopens cleanly', async id => {
+for (const id of [ids.slicer, ids.table]) test(`${id} reset display defaults retains name, clears optional author properties and reopens cleanly`, async () => {
   await mount({ authoredSettings: true }); if (id === ids.table) await action('updateSettings', id, { caption: 'Table custom', columnCount: 2, rowHeight: 30,
     startItem: 1, showCaption: false, lockedPosition: false, style: 'SlicerStyleDark2' })
   await openSettings(id); const before = await state(); await draft().getByRole('button', { name: '还原显示默认值', exact: true }).click()
@@ -103,7 +96,7 @@ test.each([ids.slicer, ids.table])('%s reset display defaults retains name, clea
   await expect(draft().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled(); assert.deepEqual((await state()).settings[id], saved.settings[id])
 })
 
-test.each([ids.slicer, ids.table])('%s mixed display and geometry draft commits once and undo restores authored affine data', async id => {
+for (const id of [ids.slicer, ids.table]) test(`${id} mixed display and geometry draft commits once and undo restores authored affine data`, async () => {
   await mount(); await openSettings(id); const before = await state(); await caption('Mixed geometry caption')
   await draft().getByText('大小与属性', { exact: true }).click(); await number('宽度', 300); await number('高度', 220)
   assert.deepEqual((await state()).model, before.model); await draft().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
@@ -113,7 +106,7 @@ test.each([ids.slicer, ids.table])('%s mixed display and geometry draft commits 
   assert.deepEqual(retained(saved), retained(before)); await action('undo'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['duplicate', 'empty-caption'])('%s display validation disables submission before any history or source change', async kind => {
+for (const kind of ['duplicate', 'empty-caption']) test(`${kind} display validation disables submission before any history or source change`, async () => {
   await mount(); await openSettings(); const before = await state()
   if (kind === 'duplicate') await draft().getByRole('textbox', { name: '切片器名称', exact: true }).fill(` ${(before.settings[ids.shared].name).toUpperCase()} `)
   else await caption('')
@@ -127,7 +120,7 @@ test('row height keeps EMU precision while the one-based first displayed item ma
   await expect(itemButtons()).toHaveText(['North', 'South']); await expect(itemButtons(ids.shared).first()).toHaveText('North')
 })
 
-test.each([ids.slicer, ids.table])('%s cache dialog uses the real shared setter and sorted Ant items without changing retained filters', async id => {
+for (const id of [ids.slicer, ids.table]) test(`${id} cache dialog uses the real shared setter and sorted Ant items without changing retained filters`, async () => {
   await mount(); await openCache(id); const before = await state(); await option('切片器成员排序', '降序'); await option('切片器自定义列表排序', '关闭')
   assert.deepEqual((await state()).model, before.model); await dialog().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
   const current = await state(); assert.deepEqual(current.cacheOptions[id], { sortOrder: 'descending', customListSort: false })
@@ -138,8 +131,7 @@ test.each([ids.slicer, ids.table])('%s cache dialog uses the real shared setter 
   await action('undo'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['none', 'showItemsWithDataAtTop', 'showItemsWithNoData'].flatMap(cross => [false, true].map(hide => [cross, hide])))
-  ('March context %s/hide=%s drives typed members and rendered order while retaining selected North', async (cross, hide) => {
+for (const [cross, hide] of ['none', 'showItemsWithDataAtTop', 'showItemsWithNoData'].flatMap(cross => [false, true].map(hide => [cross, hide]))) test(`March context ${cross}/hide=${hide} drives typed members and rendered order while retaining selected North`, async () => {
     await mount({ marchContext: true, cacheOptions: { hideItemsWithNoData: hide } }); await action('setItems', ids.slicer, ['North']); await openCache()
     const before = await state(), label = cross === 'none' ? '不标记无数据项' : cross === 'showItemsWithDataAtTop' ? '有数据项置顶' : '显示无数据项'
     await option('切片器无数据项显示', label)
@@ -180,15 +172,14 @@ test('saving shared options keeps an unsaved parent display draft stale until an
   assert.equal((await state()).history.undo, 1)
 })
 
-test.each([ids.slicer, ids.table])('%s viewable read-only host preserves the control and disables settings entry', async id => {
+for (const id of [ids.slicer, ids.table]) test(`${id} viewable read-only host preserves the control and disables settings entry`, async () => {
   await mount({ readonly: true }); await action('select', id); const before = await state()
   const trigger = toolbar().getByRole('button', { name: '切片器设置', exact: true })
   await expect(trigger).toBeDisabled(); await trigger.evaluate(element => element.click())
   await expect(draft()).toHaveCount(0); assert.deepEqual((await state()).model, before.model); assert.deepEqual((await state()).history, before.history)
 })
 
-test.each(['settings', 'cacheOptions'].flatMap(kind => ['source', 'history', 'user', 'host'].map(change => [kind, change])))
-  ('pending %s rejects changed %s owner at actual dispatch without partial settings/cache/history', async (kind, change) => {
+for (const [kind, change] of ['settings', 'cacheOptions'].flatMap(kind => ['source', 'history', 'user', 'host'].map(change => [kind, change]))) test(`pending ${kind} rejects changed ${change} owner at actual dispatch without partial settings/cache/history`, async () => {
     await mount(); if (kind === 'settings') { await openSettings(); await caption('Late old caption') } else { await openCache(); await option('切片器成员排序', '降序') }
     await action('delayMutation', kind); await (kind === 'settings' ? draft() : dialog()).getByRole('button', { name: /^确\s*定$/ }).click()
     await page.waitForFunction(kind => window.slicerConnectionsFixture.pendingMutations(kind) === 1, kind)
@@ -205,13 +196,13 @@ test('an old cache finally cannot clear a newer busy command after a history rer
   await action('releaseMutation', 'cacheOptions', 0); await waitHistory(1); await expect(dialog()).not.toBeVisible()
 })
 
-test.each(['classic', 'grid'])('%s settings and Ant sorting popup inherit theme tokens without changing content', async variant => {
+for (const variant of ['classic', 'grid']) test(`${variant} settings and Ant sorting popup inherit theme tokens without changing content`, async () => {
   await mount({ variant }); await openCache(); const before = await state(), light = await dialog().locator('.slicer-cache-options').evaluate(node => getComputedStyle(node).color)
   await action('appearance', true, variant); assert.notEqual(await dialog().locator('.slicer-cache-options').evaluate(node => getComputedStyle(node).color), light)
   await option('切片器成员排序', '降序'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['切片器名称', '标题'])('synthetic Ant composition in %s pins text and blocks Enter/Escape until owner-safe completion', async name => {
+for (const name of ['切片器名称', '标题']) test(`synthetic Ant composition in ${name} pins text and blocks Enter/Escape until owner-safe completion`, async () => {
   await mount(); await openSettings(); const input = draft().getByRole('textbox', { name, exact: true }); await input.focus()
   await input.evaluate(node => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
   await input.evaluate(node => { node.value = '中'; node.dispatchEvent(new InputEvent('input', { bubbles: true, data: '中', isComposing: true, inputType: 'insertCompositionText' })) })
@@ -228,7 +219,7 @@ test('Timeline keeps its independent presentation fields and does not expose Sli
   await expect(draft().getByRole('button', { name: '排序与无数据项', exact: true })).toHaveCount(0); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['custom', 'unknown'])('%s style gallery uses document resources and retains imported overrides until an explicit default choice', async kind => {
+for (const kind of ['custom', 'unknown']) test(`${kind} style gallery uses document resources and retains imported overrides until an explicit default choice`, async () => {
   await mount({ customStyles: true, customOverride: kind === 'custom', unknownStyle: kind === 'unknown' }); await openSettings(); const before = await state()
   await draft().getByRole('button', { name: '选择样式', exact: true }).click()
   await expect(page.getByRole('group', { name: '样式图库', exact: true }).getByRole('button', { name: 'Office fixture style', exact: true })).toBeVisible()
@@ -238,7 +229,7 @@ test.each(['custom', 'unknown'])('%s style gallery uses document resources and r
   await draft().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1); assert.equal((await state()).settings[ids.slicer].style, undefined)
 })
 
-test.each(['settings', 'cacheOptions'])('disposing the workbench removes pending %s UI and rejects its late owner', async kind => {
+for (const kind of ['settings', 'cacheOptions']) test(`disposing the workbench removes pending ${kind} UI and rejects its late owner`, async () => {
   await mount(); if (kind === 'settings') { await openSettings(); await caption('Late disposed caption') } else { await openCache(); await option('切片器成员排序', '降序') }
   await action('delayMutation', kind); await (kind === 'settings' ? draft() : dialog()).getByRole('button', { name: /^确\s*定$/ }).click()
   await page.waitForFunction(kind => window.slicerConnectionsFixture.pendingMutations(kind) === 1, kind)

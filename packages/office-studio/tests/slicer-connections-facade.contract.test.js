@@ -1,17 +1,8 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as fixture from './fixtures/slicer-connections-fixture.js'
 
-// Deferred real registry/Facade/history integration drafts; none have been run.
-let server, api, fixture
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, fixture] = await Promise.all([server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/tests/fixtures/slicer-connections-fixture.js')])
-})
-afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 const history = f => f.studio.editor.history.units[f.unitId]?.undo.length ?? 0
 const model = f => f.studio.getWorkbookModel(f.unitId)

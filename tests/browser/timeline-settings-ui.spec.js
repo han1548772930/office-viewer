@@ -1,33 +1,27 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
 
-// Deferred real Ant/Workbench/Canvas2D/Facade/date-source/history drafts. Nothing has been started or checked.
-let server, browser, context, page, url
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/timeline-settings-workbench.html', import.meta.url))
+const fixtureURL = '/@fs/' + fixturePath.replaceAll('\\', '/')
+let page
 const errors = [], ids = { primary: 'timeline-primary', shared: 'timeline-copy', slicer: 'timeline-mixed-slicer', host: 'dashboard', source: 'data', other: 'output' }
 const conditionOptions = [['equal', '等于', 80], ['notEqual', '不等于', 210], ['newerThan', '晚于', 200], ['newerThanOrEqual', '晚于或等于', 280],
   ['olderThan', '早于', 10], ['olderThanOrEqual', '早于或等于', 90], ['between', '介于（含两端）', 110], ['notBetween', '不介于（含两端）', 180]]
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/timeline-settings-workbench.html"] }, cacheDir: 'test-results/vite-cache/timeline-settings-ui', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(), server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No Timeline settings fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/timeline-settings-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage()
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
+test.use({ viewport: { width: 1440, height: 1100 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(url); await page.waitForFunction(() => window.timelineSettingsFixture?.state().model.slicers.length === 3)
-}, 60_000)
-afterEach(async () => {
-  try { await page?.evaluate(() => window.timelineSettingsFixture?.dispose()); assert.deepEqual(errors, []) }
-  finally { await context?.close() }
+  await page.goto(fixtureURL)
+  await page.waitForFunction(() => Boolean(window.timelineSettingsFixture))
 })
-afterAll(async () => { await browser?.close(); await server?.close() })
+test.afterEach(async ({ page }) => {
+  await page.evaluate(() => window.timelineSettingsFixture?.dispose())
+  assert.deepEqual(errors, [])
+})
 const action = (method, ...args) => page.evaluate(({ method, args }) => window.timelineSettingsFixture[method](...args), { method, args })
 const state = () => action('state'), form = () => page.getByTestId('slicer-settings-form'), filter = () => page.getByRole('dialog', { name: '时间线日期筛选', exact: true })
 const toolbar = () => page.getByRole('toolbar', { name: '切片器格式', exact: true })
@@ -60,7 +54,7 @@ async function caption(value) {
   if (await inherited.isChecked()) await inherited.uncheck()
   await form().getByRole('textbox', { name: '标题', exact: true }).fill(value)
 }
-async function waitHistory(expected) { await page.waitForFunction(expected => window.timelineSettingsFixture.state().history.undo === expected, expected) }
+async function waitHistory(expected) { await page.waitForFunction(expected => window.timelineSettingsFixture.history().undo === expected, expected) }
 async function waitPending(kind, count = 1) { await page.waitForFunction(({ kind, count }) => window.timelineSettingsFixture.pending(kind) === count, { kind, count }) }
 async function editRange(startDate, endDate, wholeDay = false) {
   await option(filter(), '时间线筛选方式', '日期范围（结束值不含）')
@@ -80,8 +74,7 @@ async function changeOwner(kind) {
   if (kind === 'host') await action('switchSheet', ids.other)
 }
 
-test.each([['pivot', 'Output · 透视表 1'], ['ownedPivotChart', 'Dashboard · 透视图 1']])
-  ('real %s insertion uses the shared source dialog and formal Timeline Info before Canvas/history publish', async (kind, sourceLabel) => {
+for (const [kind, sourceLabel] of [['pivot', 'Output · 透视表 1'], ['ownedPivotChart', 'Dashboard · 透视图 1']]) test(`real ${kind} insertion uses the shared source dialog and formal Timeline Info before Canvas/history publish`, async () => {
     await mount(); const before = await state()
     await page.getByRole('tab', { name: '数据', exact: true }).click()
     await page.getByRole('toolbar', { name: '数据', exact: true }).getByRole('button', { name: '时间线', exact: true }).click()
@@ -98,8 +91,7 @@ test.each([['pivot', 'Output · 透视表 1'], ['ownedPivotChart', 'Dashboard ·
     await action('undo'); assert.deepEqual((await state()).model, before.model)
   })
 
-test.each(['classic', 'grid'].flatMap(variant => [ids.primary, ids.shared].map(id => [variant, id])))
-  ('%s %s settings edit all ten formal values once while shared filtering and source stay intact', async (variant, id) => {
+for (const [variant, id] of ['classic', 'grid'].flatMap(variant => [ids.primary, ids.shared].map(id => [variant, id]))) test(`${variant} ${id} settings edit all ten formal values once while shared filtering and source stay intact`, async () => {
     await mount({ variant, viewDefaults: true }); await openSettings(id); const before = await state(), day = first(before), otherId = id === ids.primary ? ids.shared : ids.primary
     await form().getByRole('textbox', { name: '时间线名称', exact: true }).fill(`UI calendar ${id}`); await caption('UI calendar caption')
     await option(form(), '时间级别', '年'); await option(form(), '选择级别', '日')
@@ -159,15 +151,14 @@ test('unknown imported Timeline style stays visible until an explicit clear rest
   const saved = await state(); assert.equal(saved.timelines[ids.primary].settings.style, undefined); assert.deepEqual(retainedDisplay(saved), retainedDisplay(before))
 })
 
-test.each(['duplicate', 'empty-caption'])('%s Timeline display validation blocks submission and preserves content/history', async kind => {
+for (const kind of ['duplicate', 'empty-caption']) test(`${kind} Timeline display validation blocks submission and preserves content/history`, async () => {
   await mount(); await openSettings(); const before = await state()
   if (kind === 'duplicate') await form().getByRole('textbox', { name: '时间线名称', exact: true }).fill(` ${before.timelines[ids.shared].settings.name.toUpperCase()} `)
   else await caption('')
   await expect(form().getByRole('button', { name: /^确\s*定$/ })).toBeDisabled(); assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, 0)
 })
 
-test.each([false, true].flatMap(date1904 => [false, true].map(wholeDay => [date1904, wholeDay])))
-  ('date1904=%s/wholeDay=%s range retains exact half-open author endpoints and filters all connected reports', async (date1904, wholeDay) => {
+for (const [date1904, wholeDay] of [false, true].flatMap(date1904 => [false, true].map(wholeDay => [date1904, wholeDay]))) test(`date1904=${date1904}/wholeDay=${wholeDay} range retains exact half-open author endpoints and filters all connected reports`, async () => {
     await mount({ date1904 }); await openFilter(); const before = await state(), day = first(before)
     await expect(filter().getByTestId('timeline-inclusive-date-bounds')).toContainText(date1904 ? '1904 日期系统' : '1900 日期系统')
     await editRange(day + .5, day + .75, wholeDay); assert.deepEqual((await state()).model, before.model)
@@ -180,7 +171,7 @@ test.each([false, true].flatMap(date1904 => [false, true].map(wholeDay => [date1
     await action('undo'); assert.deepEqual((await state()).model, before.model); await action('redo'); assert.deepEqual((await state()).timelines[ids.primary].range, range)
   })
 
-test.each(conditionOptions)('UI condition %s (%s) retains its one/two operands, uses the shared intent and includes the correct original dates', async (operator, label, total) => {
+for (const [operator, label, total] of conditionOptions) test(`UI condition ${operator} (${label}) retains its one/two operands, uses the shared intent and includes the correct original dates`, async () => {
   await mount(); await openFilter(); const before = await state(), day = first(before), between = operator === 'between' || operator === 'notBetween'
   await editCondition(operator, label, between ? day + .25 : day + .5, day + .75); assert.deepEqual((await state()).model, before.model)
   await filter().getByRole('button', { name: /^确\s*定$/ }).click(); await waitHistory(1)
@@ -192,7 +183,7 @@ test.each(conditionOptions)('UI condition %s (%s) retains its one/two operands, 
   await action('undo'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each(['range', 'condition'])('UI clears a retained %s through the canonical undefined range command and undo restores it', async kind => {
+for (const kind of ['range', 'condition']) test(`UI clears a retained ${kind} through the canonical undefined range command and undo restores it`, async () => {
   await mount(); const initial = await state(), day = first(initial)
   if (kind === 'range') await action('setRange', ids.primary, { startDate: day + .5, endDate: day + .75 })
   else await action('setCondition', ids.primary, { operator: 'equal', expected: day + .5 })
@@ -213,7 +204,7 @@ test('filling original source calendar days deliberately creates next-day midnig
   assert.deepEqual((await state()).timelines[ids.primary].range, { startDate: day, endDate: day + 32 })
 })
 
-test.each(['noDates', 'hiddenSource'])('%s retains authored filter information while an unreliable source blocks a new range', async kind => {
+for (const kind of ['noDates', 'hiddenSource']) test(`${kind} retains authored filter information while an unreliable source blocks a new range`, async () => {
   await mount(); const initial = await state(), day = first(initial)
   await mount({ [kind]: true, range: { startDate: day + .5, endDate: day + .75 } }); await openFilter(); const before = await state()
   await expect(filter().getByTestId('timeline-retained-date-filter')).toContainText('不含')
@@ -250,8 +241,7 @@ test('cancelling a date dialog preserves the parent Timeline draft and returns f
   assert.deepEqual((await state()).model, before.model); assert.equal((await state()).history.undo, 0)
 })
 
-test.each(['settings', 'range', 'condition', 'clear'].flatMap(kind => ['source', 'history', 'user', 'host', 'closed'].map(change => [kind, change])))
-  ('pending UI %s rejects changed %s without a late edit or clearing replacement state', async (kind, change) => {
+for (const [kind, change] of ['settings', 'range', 'condition', 'clear'].flatMap(kind => ['source', 'history', 'user', 'host', 'closed'].map(change => [kind, change]))) test(`pending UI ${kind} rejects changed ${change} without a late edit or clearing replacement state`, async () => {
     await mount(); const initial = await state(), day = first(initial)
     if (kind === 'clear') await action('setRange', ids.primary, { startDate: day + .25, endDate: day + 1 })
     if (kind === 'settings') { await openSettings(); await caption('Old pending settings') }
@@ -281,7 +271,7 @@ test('old clear params guard and finally leave a fresh pending clear busy and co
   await action('release', 'clear'); await waitHistory(1); await expect(filter()).not.toBeVisible(); assert.equal((await state()).timelines[ids.primary].range, undefined)
 })
 
-test.each(['range', 'condition'])('synthetic %s IME composition retains stale Ant input and blocks Enter/Escape until explicit reread', async kind => {
+for (const kind of ['range', 'condition']) test(`synthetic ${kind} IME composition retains stale Ant input and blocks Enter/Escape until explicit reread`, async () => {
   await mount(); await openFilter(); const before = await state(), day = first(before)
   if (kind === 'range') await editRange(day + .5, day + .75); else await editCondition('equal', '等于', day + .5)
   const input = filter().getByRole('spinbutton', { name: kind === 'range' ? '时间线开始日期精确日期值' : '时间线条件日期精确日期值', exact: true })
@@ -294,7 +284,7 @@ test.each(['range', 'condition'])('synthetic %s IME composition retains stale An
   assert.equal((await state()).history.undo, before.history.undo + 1)
 })
 
-test.each([[false, 'classic'], [true, 'grid']])('dark=%s/%s uses inherited Ant theme for date controls/popups while retaining the current draft', async (dark, variant) => {
+for (const [dark, variant] of [[false, 'classic'], [true, 'grid']]) test(`dark=${dark}/${variant} uses inherited Ant theme for date controls/popups while retaining the current draft`, async () => {
   await mount({ authoredSettings: true, dark, variant }); await openFilter(); const before = await state()
   const originalColor = await filter().getByTestId('timeline-date-filter-form').evaluate(element => getComputedStyle(element).color)
   await action('appearance', !dark, variant); const nextColor = await filter().getByTestId('timeline-date-filter-form').evaluate(element => getComputedStyle(element).color)

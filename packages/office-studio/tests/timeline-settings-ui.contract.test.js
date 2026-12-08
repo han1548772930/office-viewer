@@ -1,27 +1,16 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, test, vi } from 'vitest'
-import { createServer } from 'vite'
+import { test, vi } from 'vitest'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { timelineSettingsUiWorkbook, timelineUiIds as ids } from './fixtures/timeline-settings-ui-fixture.js'
 import { timelineFirst, timelineReportTotals } from './fixtures/timeline-filter-fixture.js'
 import { createSlicerMemberTestClient } from './fixtures/slicer-member-compute-fixture.js'
 import { preparePivotFixtureReports } from './fixtures/prepare-pivot-fixture.js'
+import * as api from '../src/index.ts'
+import * as settings from '../src/features/slicer/timeline-settings-panel-state.ts'
+import * as dates from '../src/features/slicer/timeline-range-panel-state.ts'
+import * as panel from '../src/features/slicer/slicer-panel-state.ts'
+import * as hooks from '../src/features/slicer/use-timeline-date-filter.ts'
 
-// Deferred real Facade/model/command/history/controller contracts. No checks have run.
-let server, api, settings, dates, panel, hooks
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, settings, dates, panel, hooks] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/timeline-settings-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/timeline-range-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/use-timeline-date-filter.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 const optional = ['caption', 'style', 'scrollPosition', 'showHeader', 'showSelectionLabel', 'showTimeLevel', 'showHorizontalScrollbar']
 const operators = ['equal', 'notEqual', 'newerThan', 'newerThanOrEqual', 'olderThan', 'olderThanOrEqual', 'between', 'notBetween']

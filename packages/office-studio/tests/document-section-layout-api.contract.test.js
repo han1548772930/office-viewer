@@ -1,25 +1,18 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as docModel from '../src/features/document/model/document-model.ts'
+import * as layoutModule from '../src/features/document/layout/document-layout.ts'
+import * as settings from '../src/features/document/services/document-settings.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
+import * as storyModel from '../src/features/document/model/document-story.ts'
+import * as storyEditor from '../src/features/document/services/story-editor.ts'
+import * as codec from '../src/api/document-body-codec.ts'
 
-// Deferred public-command/history/layout drafts, 2026-11-22. Not executed.
-let server, OfficeStudio, FDocument, domain, docModel, layoutModule, settings, sections, storyModel, storyEditor, codec
 const studios = new Set()
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  docModel = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  layoutModule = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
-  settings = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-settings.ts')
-  sections = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/section-header-footer.ts')
-  storyModel = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-story.ts')
-  storyEditor = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/story-editor.ts')
-  codec = await server.ssrLoadModule('/packages/office-studio/src/api/document-body-codec.ts')
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const copy = value => structuredClone(value)
 const measurer = { measure: text => Array.from(text).length * 10 }
 const range = blockId => ({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 0 } })

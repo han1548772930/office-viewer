@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { createRenderer, h, nextTick, shallowReactive, shallowRef } from 'vue'
 import { createSparklineSamplesHostReader } from '../src/api/sparkline-samples-context.ts'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { CalculationMode } from '../src/api/formula-public-contract.ts'
+import { useSheetSparklineSamples } from '../src/components/spreadsheet/use-sheet-sparkline-samples.ts'
+import { ComputeError } from '../src/compute/errors.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
 import { createSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
@@ -88,4 +91,64 @@ test('external owner, history, permissions and function generation invalidate a 
     assert.ok(api.getFormulaCustomFunctionGeneration() > generation)
     assert.throws(() => functions.assertCurrent(), error => error.code === 'COMPUTE_STALE_RESULT'); registration.dispose()
   } finally { api.dispose() }
+})
+
+function mountCanvasSamples(t) {
+  const initial = toExcelWorkbookView(sample()), calls = [], permission = shallowRef(0)
+  const guardFor = sheet => current => {
+    if (current !== sheet) throw new ComputeError('COMPUTE_STALE_RESULT', 'Worksheet and guard belong to different views')
+  }
+  const props = shallowReactive({ sheet: initial.sheets[0], workbook: initial, guard: guardFor(initial.sheets[0]) })
+  const service = { async prepare(workbook, sheetId, specs, options) {
+    options.assertCurrent()
+    calls.push({ workbook, sheetId, signal: options.signal })
+    return { samples: new Map(specs.map(spec => [spec, { sourceStatus: 'ready', sources: [] }])) }
+  } }
+  let samples
+  const canvas = { props: ['sheet', 'workbook', 'guard'], setup(current) {
+    samples = useSheetSparklineSamples({ workbook: () => current.workbook, sheet: () => current.sheet, service: () => service,
+      documentId: () => 'host', modelRevision: () => 1, historyGeneration: () => 1, permissionGeneration: () => permission.value,
+      userId: () => 'reader', assertCurrent: () => current.guard(current.sheet), canReadSource: () => true })
+    return () => null
+  } }
+  const root = {}
+  const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {}, parentNode: () => root, nextSibling: () => null })
+  const app = renderer.createApp({ setup: () => () => h(canvas, { sheet: props.sheet, workbook: props.workbook, guard: props.guard }) })
+  app.mount(root)
+  t.onTestFinished(() => app.unmount())
+  return { samples, calls, changePermissions: () => { permission.value++ }, showSparkline() {
+    const workbook = toExcelWorkbookView(sample()), sheet = workbook.sheets[0]
+    sheet.cells.A1.sparkline = { type: 'line', sourceRange: 'A1:A3' }
+    // The owner guard is published after the new worksheet and formula view.
+    Object.assign(props, { sheet, workbook, guard: guardFor(sheet) })
+    return workbook
+  } }
+}
+
+test('Canvas publishes prepared samples once after worksheet and source guard props update together', async t => {
+  const fixture = mountCanvasSamples(t)
+  await fixture.samples.ensurePrepared()
+  const workbook = fixture.showSparkline()
+  await nextTick()
+  await fixture.samples.ensurePrepared()
+  assert.equal(fixture.calls.length, 1)
+  assert.equal(fixture.calls[0].workbook, workbook)
+  assert.equal(fixture.calls[0].sheetId, 'data')
+  assert.equal(fixture.samples.error.value, '')
+})
+
+test('a replaced owner rejects a screenshot waiting on a queued preparation before the Worker starts', async t => {
+  const fixture = mountCanvasSamples(t)
+  fixture.showSparkline()
+  await nextTick()
+  await fixture.samples.ensurePrepared()
+  const previous = fixture.calls[0].signal
+  fixture.changePermissions()
+  const old = assert.rejects(fixture.samples.ensurePrepared(), error => error.code === 'COMPUTE_STALE_RESULT')
+  fixture.changePermissions()
+  assert.equal(previous.aborted, true)
+  await old
+  await fixture.samples.ensurePrepared()
+  assert.equal(fixture.calls.length, 2)
+  assert.equal(fixture.calls[1].signal.aborted, false)
 })

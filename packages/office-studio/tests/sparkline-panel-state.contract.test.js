@@ -1,23 +1,11 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { parseSparklineReference } from '../src/features/sparkline/sparkline-reference.ts'
 import { sparklineCell, sparklineJson, sparklineWorkbook } from './fixtures/sparkline-workbench-fixture.js'
+import * as api from '../src/index.ts'
+import * as panel from '../src/features/sparkline/sparkline-panel-state.ts'
+import * as model from '../src/features/sparkline/sparkline-model.ts'
 
-// Deferred draft/owner/full-footprint contracts against the real Facade and content history.
-// The Vite SSR loader below has not been started and none of these drafts has run.
-let server, api, panel, model
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, panel, model] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/sparkline/sparkline-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/sparkline/sparkline-model.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 function setup(value = sparklineWorkbook()) {
   const studio = new api.OfficeStudio({ workbook: value, currentUserId: 'local-user' }), book = api.FOffice.newAPI(studio).getActiveWorkbook()
   const target = { workbookId: book.getId(), sheetId: 'data' }, sheet = book.getSheetBySheetId('data')

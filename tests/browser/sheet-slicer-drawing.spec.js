@@ -1,33 +1,24 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
 
-// Deferred real Workbench/Ant/Canvas2D/native transaction drafts. No fixture, browser or server has been started.
-// Windows IME, WebGPU, independent Office files and large-sample performance remain separate acceptance work.
-let server, browser, context, page, url
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-drawing-workbench.html', import.meta.url))
+const fixtureURL = `/@fs/${fixturePath.replaceAll('\\', '/')}?slicers`
+let page
 const errors = []
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/sheet-drawing-workbench.html"] }, configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    cacheDir: 'node_modules/.vite-drawing/sheet-slicer-drawing',
-    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-drawing-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1000 } }); page = await context.newPage()
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(url); await page.waitForFunction(() => window.sheetDrawingFixture?.state().scene.objects.length === 3)
-  await page.evaluate(() => window.sheetDrawingFixture.mount({ withSlicers: true }))
-  await page.waitForFunction(() => window.sheetDrawingFixture.state().scene.objects.length === 5)
+  await page.goto(fixtureURL)
+  await page.waitForFunction(() => Boolean(window.sheetDrawingFixture))
   await expect(page.locator('[data-slicer-id="s"] [data-slicer-control="item"]').first()).toBeVisible()
-}, 60_000)
-afterEach(async () => { try { await page?.evaluate(() => window.sheetDrawingFixture?.dispose()); assert.deepEqual(errors, []) } finally { await context?.close() } })
-afterAll(async () => { await browser?.close(); await server?.close() })
+})
+test.afterEach(async ({ page }) => {
+  await page.evaluate(() => window.sheetDrawingFixture?.dispose())
+  assert.deepEqual(errors, [])
+})
 const state = () => page.evaluate(() => window.sheetDrawingFixture.state())
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const toolbar = () => page.getByRole('toolbar', { name: '绘图组合工具', exact: true })
@@ -43,7 +34,7 @@ async function clickControl(id, kind, index = 0, modifier) {
   if (modifier) await page.keyboard.down(modifier)
   try { await page.mouse.click(point.x, point.y) } finally { if (modifier) await page.keyboard.up(modifier) }
 }
-async function waitHistory(expected) { await page.waitForFunction(expected => window.sheetDrawingFixture.state().history.undo === expected, expected) }
+async function waitHistory(expected) { await page.waitForFunction(expected => window.sheetDrawingFixture.history().undo === expected, expected) }
 async function menuAction(button, label) {
   await toolbar().getByRole('button', { name: button, exact: true }).click()
   await page.getByRole('menuitem', { name: label, exact: true }).last().click()

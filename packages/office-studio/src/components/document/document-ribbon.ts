@@ -18,7 +18,7 @@ import { validateDocumentParagraphStylePatch } from '../../features/document/ser
 import { DOCUMENT_NAMED_PARAGRAPH_STYLES, orderedSelection, sameTarget, textTargets, type DocumentNamedParagraphStyle, type DocumentSelection } from '../../features/document/model/document-model.ts'
 import { documentBlockChildContainers } from '../../features/document/model/document-structural-blocks'
 import { documentTableSelectedTextTargets } from '../../features/document/model/document-table-selection'
-import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema'
+import type { RibbonItem, RibbonOption, RibbonTab } from '../../platform/ribbon/ribbon-schema'
 import { featureSearchRibbonItem, shortcutPanelRibbonItem } from '../../platform/ribbon/feature-search'
 import { fontSizeOptions, ribbonFontOptions, type OfficeFontList } from '../../platform/ribbon/ribbon-fonts'
 import type { DocumentToolbarState } from './document-toolbar-state'
@@ -63,6 +63,7 @@ export interface DocumentRibbonContext {
   notes?: DocumentNoteRibbonContext
   table?: DocumentTableRibbonContext
   fontList?: OfficeFontList
+  locale?: string
   painterActive?: boolean
   painterUnavailable?: boolean
   clearFormatting?: { available: boolean; reason?: string }
@@ -142,6 +143,24 @@ export interface DocumentRibbonContext {
 }
 
 const action = (id: string, title: string, icon: Component | undefined, commandId = id, params?: unknown, more: Partial<RibbonItem> = {}): RibbonItem => ({ id, type: 'button', title, icon, commandId, params, ...more })
+
+/** ONLYOFFICE web-apps f79972a4, documenteditor view/Toolbar.js and
+ * controller/Toolbar.js define Docs' named sizes and half-point input. */
+const documentFontSizes = [{ label: '8', value: 8 }, ...fontSizeOptions, { label: '96', value: 96 }]
+const chineseFontSizes = [
+  ['初号', 42], ['小初', 36], ['一号', 26], ['小一', 24], ['二号', 22], ['小二', 18], ['三号', 16], ['小三', 15],
+  ['四号', 14], ['小四', 12], ['五号', 10.5], ['小五', 9], ['六号', 7.5], ['小六', 6.5], ['七号', 5.5], ['八号', 5],
+] as const
+const chineseNumericFontSizes = [5, 5.5, 6.5, 7.5, 8, 9, 10, 10.5, 11, 12, 14, 15, 16, 18, 20, 22, 24, 26, 28, 36, 42, 48, 72, 96]
+const chineseDocumentFontOptions: RibbonOption[] = [
+  ...chineseFontSizes.map(([label, fontSize]) => ({ label, value: label, params: { patch: { fontSize } } })),
+  ...chineseNumericFontSizes.map(value => ({ label: String(value), value })),
+]
+function documentRibbonFontOptions(locale?: string): RibbonOption[] {
+  const language = locale?.toLowerCase().replaceAll('_', '-')
+  return language?.split('-')[0] === 'zh' && language !== 'zh-tw' ? chineseDocumentFontOptions : documentFontSizes
+}
+
 function reviewRibbonAction(context: DocumentRibbonContext, name: DocumentReviewPanelAction, label: string,
   icon: Component | undefined, column: number, writes = false): RibbonItem {
   return action(`doc-review-${name}`, label, icon, DOCUMENT_REVIEW_COMMANDS.open, { action: name }, {
@@ -226,7 +245,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           }),
         ] },
         { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 140, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
-        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: 400 }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: state.marks.fontSize ?? null, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 }, options: fontSizeOptions, valueParams: (value) => ({ patch: { fontSize: Number(value) } }) },
+        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: 300 }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: state.marks.fontSize ?? null, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 },
+          options: documentRibbonFontOptions(context.locale), valueParams: value => ({ patch: { fontSize: Math.floor((Number(value) + 0.4) * 2) / 2 } }) },
         action('doc-font-size-increase', '增大字号', Expand, 'doc.command.change-font-size', { direction: 1 },
           { order: 8.1, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, shortcut: 'Ctrl+]', gridLayout: { row: 1, column: 9, width: 32, minWidth: 28 } }),
         action('doc-font-size-decrease', '减小字号', Minimize, 'doc.command.change-font-size', { direction: -1 },

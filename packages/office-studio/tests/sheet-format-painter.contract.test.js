@@ -1,8 +1,8 @@
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { assertModelSnapshot } from './fixtures/assert-model-snapshot.js'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import { OfficeStudio, FOffice } from '../src/index.ts'
 import { createPinia } from 'pinia'
 import { effectScope, reactive, shallowRef } from 'vue'
 import { createBlankWorkbook, createCell, defaultCellStyle } from '../src/domain/model.ts'
@@ -401,12 +401,6 @@ test('separate Pinia instances keep interaction sessions isolated from document 
   second.cancel(); assert.equal(first.state.mode, 'once')
 })
 
-let vite, OfficeStudio, FOffice
-beforeAll(async () => {
-  vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, 60_000)
-afterAll(async () => { await vite?.close() })
 async function withStudio(run, workbook = sample()) {
   const studio = new OfficeStudio({ workbook, currentUserId: 'local-user' })
   try { return await run(studio, FOffice.newAPI(studio)) } finally { studio.dispose() }

@@ -4,7 +4,11 @@ import { createSheetContextMenuItems, sheetContextMenuFeatureSearchContext, shee
   translateSheetContextMenuItems } from '../src/components/spreadsheet/sheet-context-menu.ts'
 import { createBlankWorkbook } from '../src/domain/model.ts'
 import { sheetClipboardCapabilities } from '../src/features/sheet-workbench/sheet-clipboard-capabilities.ts'
+import { sparklineContextCapability } from '../src/features/sparkline/sparkline-context-menu.ts'
+import { createSheetRangeProtectionRule } from '../src/features/sheet-protection/range-protection.ts'
 import { collectFeatureSearchResults } from '../src/platform/ribbon/feature-search.ts'
+import { toExcelWorkbookView } from '../src/services/excelViewAdapter.ts'
+import { sparklineWorkbook } from './fixtures/sparkline-workbench-fixture.js'
 
 const options = { sheetId: 'sheet-a', canDeleteRow: true, canDeleteColumn: true, frozen: true, hasHiddenRows: true, hasHiddenColumns: true, canConvertText: true }
 const flattenItems = (items) => items.flatMap(item => [item, ...flattenItems(item.children ?? [])])
@@ -156,7 +160,7 @@ test('feature-search keeps image, hyperlink and sparkline ownership parameters w
   const state = { ...options, hasHyperlink: true, hasCellImages: true, canSaveCellImages: false,
     contextImage: { id: 'cell-picture', row: 1, column: 1 },
     sparkline: { primary: 'B3', ranges: [{ sheetId: 'sheet-a', startRow: 2, endRow: 2, startColumn: 1, endColumn: 1 }],
-      canEdit: false, canDelete: true, expectedRevision: 7 } }
+      canEdit: false, canDelete: true, canDeleteGroup: true, expectedRevision: 7 } }
   const before = JSON.stringify(state)
   const groups = sheetContextMenuFeatureSearchContext({ kind: 'cell', row: 2, column: 1, key: 'B3' }, state, (_key, fallback) => fallback)
   const items = flattenItems(groups[0].items)
@@ -167,7 +171,23 @@ test('feature-search keeps image, hyperlink and sparkline ownership parameters w
   assert.match(items.find(item => item.id === 'edit-sparkline').disabledReason, /权限/)
   assert.deepEqual(items.find(item => item.id === 'remove-sparkline').params, { sheetId: 'sheet-a', ranges: state.sparkline.ranges,
     expectedRevision: 7, isSingle: true })
+  assert.deepEqual(items.find(item => item.id === 'remove-sparkline-group').params, { sheetId: 'sheet-a', ranges: state.sparkline.ranges,
+    expectedRevision: 7, isSingle: false })
   assert.equal(JSON.stringify(state), before)
+})
+
+test('sparkline context checks selected and whole-group protection independently', () => {
+  const workbook = sparklineWorkbook(), sheet = workbook.sheets[0]
+  const first = { startRow: 0, endRow: 0, startCol: 6, endCol: 6 }
+  const peer = { ...first, startRow: 1, endRow: 1 }
+  sheet.rangeProtectionRules = [createSheetRangeProtectionRule({ id: 'peer', permissionId: 'peer', editState: 'onlyMe', viewState: 'noOneElseCanView' }, [peer], 'peer')]
+  const view = toExcelWorkbookView(workbook).sheets[0]
+  assert.deepEqual(sparklineContextCapability(view, [first], 'G1', 'local-user'),
+    { visible: true, canDelete: true, canDeleteGroup: false, canEdit: false })
+  assert.deepEqual(sparklineContextCapability(view, [peer], 'G2', 'local-user'),
+    { visible: false, canDelete: false, canDeleteGroup: false, canEdit: false })
+  assert.deepEqual(sparklineContextCapability(view, [first], 'G1', 'peer'),
+    { visible: true, canDelete: true, canDeleteGroup: true, canEdit: true })
 })
 
 test('feature-search outline commands retain revision, history generation, user and whole-axis selection', () => {

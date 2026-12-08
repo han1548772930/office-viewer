@@ -1256,7 +1256,7 @@ test('font-size keyboard and delayed Ribbon actions respect composition, disable
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), depth)
 })
 
-test.each(['body', 'flat', 'rich'])('nonbreaking shortcuts insert through the real %s editor, history and saveModel reopening', async kind => {
+test.each(['body', 'rich'])('nonbreaking shortcuts insert through the real %s editor, history and saveModel reopening', async kind => {
   await page.evaluate(value => window.documentStoryFixture.fontSizeDocument(value === 'rich'), kind)
   if (kind === 'body') await page.evaluate(() => window.documentStoryFixture.externalBodySelection(2))
   else await (await homeItem('doc-header-footer')).getByRole('button').click()

@@ -1,24 +1,24 @@
-import { describe, afterAll, beforeAll, test } from 'vitest'
+import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { createServer } from 'vite'
+import * as domain from '../src/domain/model.ts'
+import * as model from '../src/features/document/model/document-model.ts'
+import * as controls from '../src/features/document/services/content-controls.ts'
+import * as notes from '../src/features/document/notes/document-note-editing.ts'
+import * as content from '../src/features/document/notes/document-note-content.ts'
+import * as settings from '../src/features/document/notes/document-note-settings.ts'
+import * as fields from '../src/features/document/model/document-text-fields.ts'
+import * as stories from '../src/features/document/model/document-story-blocks.ts'
+import * as hosts from '../src/features/document/services/document-block-host.ts'
+import * as inspection from '../src/features/document/layout/document-block-host-inspection.ts'
+import * as layout from '../src/features/document/layout/document-layout.ts'
+import * as state from '../src/features/document/controllers/document-note-settings-state.ts'
+import * as draft from '../src/features/document/controllers/document-note-settings-draft.ts'
+import * as canvas from '../src/features/document/controllers/document-note-canvas.ts'
+import * as panel from '../src/features/document/controllers/document-note-panel.ts'
+import * as decoration from '../src/features/document/model/document-note-decoration-host.ts'
+import * as api from '../src/index.ts'
 
 describe('note controls', () => {
-  // DOC-11/DOC-12 contract drafts. No tests, browser, native IO or performance acceptance were run in this batch.
-  let server, domain, model, controls, notes, content, settings, fields, stories, hosts
-  beforeAll(async () => {
-    server = await createServer({ cacheDir: 'node_modules/.vite/document-note-controls', optimizeDeps: { noDiscovery: true },
-      server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-    domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-    model = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-    controls = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/content-controls.ts')
-    notes = await server.ssrLoadModule('/packages/office-studio/src/features/document/notes/document-note-editing.ts')
-    content = await server.ssrLoadModule('/packages/office-studio/src/features/document/notes/document-note-content.ts')
-    settings = await server.ssrLoadModule('/packages/office-studio/src/features/document/notes/document-note-settings.ts')
-    fields = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-text-fields.ts')
-    stories = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-story-blocks.ts')
-    hosts = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-block-host.ts')
-  })
-  afterAll(async () => { await server?.close() })
   const copy = value => structuredClone(value)
   function paragraph(id, text = '') { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }
   const story = blocks => stories.projectDocumentStoryBlocks({ blocks, runs: [], paragraphs: [] }, 'display').content
@@ -170,26 +170,6 @@ describe('note controls', () => {
 })
 
 describe('note inspection', () => {
-  // DOC-12 inspection/session drafts. No tests, browser, Office file reopen or performance acceptance were run.
-  let server, domain, model, stories, hosts, inspection, layout, state, draft, canvas, panel, decoration, settings, api
-  beforeAll(async () => {
-    server = await createServer({ cacheDir: 'node_modules/.vite/document-note-inspection', optimizeDeps: { noDiscovery: true },
-      server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-    domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-    model = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-    stories = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-story-blocks.ts')
-    hosts = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-block-host.ts')
-    inspection = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-block-host-inspection.ts')
-    layout = await server.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
-    state = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/document-note-settings-state.ts')
-    draft = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/document-note-settings-draft.ts')
-    canvas = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/document-note-canvas.ts')
-    panel = await server.ssrLoadModule('/packages/office-studio/src/features/document/controllers/document-note-panel.ts')
-    decoration = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-note-decoration-host.ts')
-    settings = await server.ssrLoadModule('/packages/office-studio/src/features/document/notes/document-note-settings.ts')
-    api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  })
-  afterAll(async () => { await server?.close() })
   const copy = value => structuredClone(value), measurer = { measure: text => [...text].length * 7 }
   const permission = { documentId: 'note-inspection', userId: 'editor' }
   function paragraph(id, text = '') { const block = model.createParagraph(text); block.id = id; block.runs[0].id = id + '-run'; return block }

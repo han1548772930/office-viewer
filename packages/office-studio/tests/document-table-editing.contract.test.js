@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
+import { afterEach, test } from 'vitest'
 import { createPinia } from 'pinia'
-import { createServer } from 'vite'
 import { appendDocumentTableCell } from '../src/features/document/rendering/document-table-scene'
+import * as domain from '../src/domain/model.ts'
+import * as model from '../src/features/document/model/document-model.ts'
+import * as grid from '../src/features/document/model/document-table-grid.ts'
+import * as selections from '../src/features/document/model/document-table-selection.ts'
+import * as navigation from '../src/features/document/model/document-table-navigation.ts'
+import * as commands from '../src/features/document/commands/document-commands.ts'
+import * as mutations from '../src/features/document/commands/table-mutations.ts'
+import * as style from '../src/features/document/model/document-table-style.ts'
+import * as continuation from '../src/features/document/model/document-table-continuations.ts'
+import * as blockPaste from '../src/features/document/services/document-block-paste.ts'
+import * as clipboard from '../src/features/document/services/document-clipboard.ts'
+import * as fields from '../src/features/document/model/document-text-fields.ts'
+import * as search from '../src/features/document/services/document-search.ts'
+import * as input from '../src/features/document/stores/document-input-store.ts'
+import * as indexed from '../src/api/document-indexed-input.ts'
+import * as facade from '../src/api/facade.ts'
+import * as tableApi from '../src/api/document-tables.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
 
 // DOC-06 contract drafts. Execute only during the agreed unified verification phase.
-let server, domain, model, grid, selections, navigation, commands, mutations, style, continuation, blockPaste, clipboard, fields, search, input, indexed, facade, tableApi, OfficeStudio
 const studios = new Set()
+afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
 test('editor table edges retain author-defined fractional thickness when zoomed', () => {
   const rectangle = { x: 10, y: 20, width: 60, height: 35 }
   const page = { x: 0, y: 0, width: 100, height: 100 }
@@ -20,30 +37,6 @@ test('editor table edges retain author-defined fractional thickness when zoomed'
   assert.equal(defaults.length, 3)
   assert.ok(defaults.every(command => command.pixelSnap))
 })
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-table-editing', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  model = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  grid = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-grid.ts')
-  selections = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-selection.ts')
-  navigation = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-navigation.ts')
-  commands = await server.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-  mutations = await server.ssrLoadModule('/packages/office-studio/src/features/document/commands/table-mutations.ts')
-  style = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-style.ts')
-  continuation = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-continuations.ts')
-  blockPaste = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-block-paste.ts')
-  clipboard = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-clipboard.ts')
-  fields = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-text-fields.ts')
-  search = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-search.ts')
-  input = await server.ssrLoadModule('/packages/office-studio/src/features/document/stores/document-input-store.ts')
-  indexed = await server.ssrLoadModule('/packages/office-studio/src/api/document-indexed-input.ts')
-  facade = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts')
-  tableApi = await server.ssrLoadModule('/packages/office-studio/src/api/document-tables.ts')
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-})
-afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
-
 const copy = value => structuredClone(value)
 const paragraph = (id, text, marks = {}) => ({ ...model.createParagraph(text, marks), id })
 const rect = (startRow, startColumn, endRow = startRow, endColumn = startColumn) => ({ startRow, endRow, startColumn, endColumn })

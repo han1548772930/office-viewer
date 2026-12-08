@@ -1,23 +1,19 @@
 import assert from 'node:assert/strict'
 import { File as NodeFile } from 'node:buffer'
-import { afterAll, afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, beforeEach, test, vi } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as atoms from '../src/features/document/images/document-image-atom.ts'
+import * as imageModel from '../src/features/document/images/document-image-model.ts'
+import * as commands from '../src/api/document-image-commands.ts'
+import * as codec from '../src/api/document-body-codec.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
+import * as storyBlocks from '../src/features/document/model/document-story-blocks.ts'
 
-// Deferred real-Facade/command/history/codec contracts. No Vite server or test has been started.
-let server, OfficeStudio, FDocument, domain, modelUtils, atoms, imageModel, commands, codec, sections, storyBlocks
 const studios = new Set(), copy = value => structuredClone(value)
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'node_modules/.vite/document-image-inline-facade', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, modelUtils, atoms, imageModel, commands, codec, sections, storyBlocks] = await Promise.all([
-    'domain/model', 'features/document/model/document-model', 'features/document/images/document-image-atom',
-    'features/document/images/document-image-model', 'api/document-image-commands', 'api/document-body-codec',
-    'features/document/services/section-header-footer', 'features/document/model/document-story-blocks',
-  ].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
 beforeEach(() => {
   vi.stubGlobal('File', NodeFile)
   vi.stubGlobal('Image', class {
@@ -30,7 +26,6 @@ beforeEach(() => {
   })
 })
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear(); vi.unstubAllGlobals() })
-afterAll(async () => { await server?.close() })
 const paragraph = (id, text = '') => ({ ...modelUtils.createParagraph(text), id })
 const atom = (id, patch = {}) => {
   const run = modelUtils.createRun()

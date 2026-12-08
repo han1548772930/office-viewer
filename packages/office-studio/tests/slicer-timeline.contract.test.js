@@ -1,35 +1,12 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
-
-let server
-let api
-let panel
-let renderer
-let layoutApi
-let tableApi
-let viewAdapter
-let drawingApi
-
-beforeAll(async () => {
-  server = await createServer({
-    configFile: resolve(process.cwd(), 'vite.config.ts'),
-    root: process.cwd(),
-    server: { middlewareMode: true, hmr: false },
-    appType: 'custom',
-    logLevel: 'error',
-  })
-  api = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  panel = await server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-panel-state.ts')
-  renderer = await server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-renderer.ts')
-  layoutApi = await server.ssrLoadModule('/packages/office-studio/src/rendering/spreadsheet/layout.ts')
-  tableApi = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-tables/sheet-tables.ts')
-  viewAdapter = await server.ssrLoadModule('/packages/office-studio/src/services/excelViewAdapter.ts')
-  drawingApi = await server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-drawing.ts')
-})
-
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as panel from '../src/features/slicer/slicer-panel-state.ts'
+import * as renderer from '../src/features/slicer/slicer-renderer.ts'
+import * as layoutApi from '../src/rendering/spreadsheet/layout.ts'
+import * as tableApi from '../src/features/sheet-tables/sheet-tables.ts'
+import * as viewAdapter from '../src/services/excelViewAdapter.ts'
+import * as drawingApi from '../src/features/slicer/slicer-drawing.ts'
 
 async function setup(rows, { date1904 = false, labels = [0] } = {}) {
   const model = api.createBlankWorkbook()

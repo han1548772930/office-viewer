@@ -51,6 +51,18 @@ test('Unicode expansion, final sigma, Chinese, emoji and an explicit locale keep
   assert.throws(() => documentTextCaseEdits('😀', 1, 2, { mode: 'upper' }), RangeError)
 })
 
+test.each([
+  ['use NASA with iPhone', 'Use NASA With Iphone'],
+  ['Hello WORLD', 'Hello WORLD'],
+  ['Powerful NASA Launch', 'Powerful Nasa Launch'],
+  ['meet NASA, and call ESA', 'Meet NASA, And Call ESA'],
+])('capitalizing words follows the source phrase casing in %s', (before, after) => {
+  const state = open(fixture(before)), range = select('text', 0, before.length)
+  state.document.executeCommand({ id: 'doc.command.change-text-case', mode: 'capitalize' }, range)
+  assert.equal(runText(state.document.getModel().blocks[0].runs), after)
+  assert.equal(count(state), before === after ? 0 : 1)
+})
+
 test('partial, reversed and multi-paragraph ranges retain paragraph identity and rich formatting', () => {
   const model = fixture(); model.blocks = [paragraph('first', ''), paragraph('second', 'unCHANGED')]
   model.blocks[0].runs = [createRun('pre ', { italic: true }), createRun('ßa', { bold: true, href: 'https://example.org', color: '#123456' }), createRun(' post', { underline: true })]

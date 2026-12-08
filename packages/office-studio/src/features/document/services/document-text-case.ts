@@ -32,19 +32,52 @@ const cased = (text: string) => /\p{Cased}/u.test(text)
 const upper = (text: string, locale?: string) => locale ? text.toLocaleUpperCase(locale) : text.toUpperCase()
 const lower = (text: string, locale?: string) => locale ? text.toLocaleLowerCase(locale) : text.toLowerCase()
 
+function capitalizationCase(text: string, locale?: string) {
+  const first = /\p{Cased}/u.exec(text)
+  const allUpper = text === upper(text, locale)
+  const initialUpper = !first || first[0] === upper(first[0], locale)
+  const rest = first ? text.slice(first.index + first[0].length) : ''
+  const title = initialUpper && rest.length > 0 && rest === lower(rest, locale)
+  return { allUpper, initialUpper, title, regular: allUpper || title || text === lower(text, locale) }
+}
+
+/** ONLYOFFICE sdkjs 9d213886, word/Editor/ChangeCase.js: mixed phrases preserve
+ * established words such as NASA while normalizing inconsistent word casing. */
+function capitalizationWords(text: string, start: number, end: number, locale?: string) {
+  const words: Array<{ first: number; end: number; lowerRemainder: boolean }> = []
+  let phrase: Array<{ first: number; end: number; regular: boolean; selected: ReturnType<typeof capitalizationCase> }> = []
+  function finishPhrase() {
+    if (!phrase.length) return
+    const titleWithUppercaseTail = phrase[0].selected.title && phrase.slice(1).every(word => word.selected.allUpper)
+    const normalizeTitle = !titleWithUppercaseTail && phrase.every(word => word.selected.initialUpper && word.selected.regular)
+    for (const word of phrase) words.push({ first: word.first, end: word.end, lowerRemainder: normalizeTitle || !word.regular })
+    phrase = []
+  }
+  for (const word of new Intl.Segmenter(locale, { granularity: 'word' }).segment(text)) {
+    if (word.index >= end) break
+    if (!word.isWordLike) {
+      if (/[\p{P}\r\n\uFFFC]/u.test(word.segment)) finishPhrase()
+      continue
+    }
+    const wordEnd = word.index + word.segment.length
+    if (wordEnd <= start) continue
+    const first = word.segment.search(/\p{Cased}/u)
+    phrase.push({ first: first < 0 ? wordEnd : word.index + first, end: wordEnd,
+      regular: capitalizationCase(word.segment, locale).regular,
+      selected: capitalizationCase(text.slice(Math.max(start, word.index), Math.min(end, wordEnd)), locale) })
+  }
+  finishPhrase()
+  return words
+}
+
 /** Keep source UTF-16 addresses so expansions (ß → SS) can transform anchors. */
 export function documentTextCaseEdits(text: string, start: number, end: number, request: DocumentTextCaseRequest): Array<Omit<CaseEdit, 'target'>> {
   assertDocumentTextCaseRequest(request)
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > text.length
     || !isDocumentTextBoundary(text, start) || !isDocumentTextBoundary(text, end)) throw new RangeError('大小写转换的文字范围无效。')
-  const starts = new Set<number>()
-  if (request.mode === 'capitalize') for (const word of new Intl.Segmenter(request.locale, { granularity: 'word' }).segment(text)) {
-    if (!word.isWordLike) continue
-    let offset = word.index
-    for (const char of word.segment) { if (cased(char)) { starts.add(offset); break }; offset += char.length }
-  }
+  const capitalized = request.mode === 'capitalize' ? capitalizationWords(text, start, end, request.locale) : []
   const edits: Array<Omit<CaseEdit, 'target'>> = []
-  let offset = 0, sentenceStart = true
+  let offset = 0, wordIndex = 0, sentenceStart = true
   for (const char of text) {
     const length = char.length, isCased = cased(char)
     if (offset >= start && offset + length <= end && isCased) {
@@ -53,7 +86,13 @@ export function documentTextCaseEdits(text: string, start: number, end: number, 
         case 'upper': changed = upper(char, request.locale); break
         case 'lower': changed = lower(char, request.locale); break
         case 'toggle': changed = char === lower(char, request.locale) ? upper(char, request.locale) : lower(char, request.locale); break
-        case 'capitalize': changed = starts.has(offset) ? upper(char, request.locale) : lower(char, request.locale); break
+        case 'capitalize': {
+          while (capitalized[wordIndex] && capitalized[wordIndex].end <= offset) wordIndex++
+          const word = capitalized[wordIndex]
+          changed = word?.first === offset ? upper(char, request.locale)
+            : word && word.first < offset && word.lowerRemainder ? lower(char, request.locale) : char
+          break
+        }
         case 'sentence': changed = sentenceStart ? upper(char, request.locale) : lower(char, request.locale); break
       }
       // Unicode lowercasing of a final capital sigma depends on the complete

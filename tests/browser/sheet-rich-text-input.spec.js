@@ -1,38 +1,19 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
-import { installSheetCanvasFrameClock, sheetCanvasFrames } from './canvas-browser-helpers.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { installSheetCanvasFrameClock, sheetCanvasFrames } from '../../packages/office-studio/tests/canvas-browser-helpers.js'
 
-// Draft only: native events run through the real library controls when the user authorizes validation.
-const fixturePath = '/__sheet-rich-text-input-test__'
-const fixture = readFileSync(new URL('./fixtures/sheet-rich-text-input.html', import.meta.url), 'utf8')
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-rich-text-input', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-rich-text-input-fixture', configureServer(vite) {
-      vite.middlewares.use(fixturePath, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) }
-        catch (error) { next(error) }
-      })
-    },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen()
-  const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
-  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-rich-text-input.html', import.meta.url))
+const fixtureURL = `/@fs/${fixturePath.replaceAll('\\', '/')}`
+let page, errors
+test.use({ viewport: { width: 1440, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage; errors = []
   page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible()
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+  await page.goto(fixtureURL); await expect(grid()).toBeVisible()
+})
+test.afterEach(() => assert.deepEqual(errors, []))
 
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
@@ -193,6 +174,8 @@ test('multiline paste and Alt+Enter record programmatic ranges through the AutoC
     element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
   })
   await expect(page.locator('.canvas-cell-input textarea')).toBeFocused(); await expect(editor()).toHaveValue('abX\nYab')
+  await expect(page.locator('.canvas-cell-input')).toHaveCSS('outline-style', 'none')
+  await expect(editor()).toHaveCSS('outline-style', 'none')
   await editor().press('Alt+Enter'); await expect(editor()).toHaveValue('abX\nY\nab'); await editor().press('Enter')
   const cell = (await snapshot()).sheets[0].cells['0:0']
   assert.equal(cell.richText.find(run => run.id === 'two').text, 'X\nY\n')
@@ -238,7 +221,7 @@ test('canonical validation choices replace the full rich value through their typ
 })
 
 test('the same input bridge works in standalone mode and keeps theme, focus and library-owned overlays', async () => {
-  await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible()
+  await page.goto(fixtureURL + '?standalone'); await expect(grid()).toBeVisible()
   await page.evaluate(() => window.richInputFixture.appearance(true, 'grid'))
   const input = await edit(); await range(input, 2, 4); await input.press('Delete'); await input.pressSequentially('ab'); await input.press('Enter')
   assert.deepEqual(identities((await snapshot()).sheets[0].cells['0:0']), [['one', 'abab'], ['marker', ''], ['three', 'ab']])

@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { shallowRef } from 'vue'
+import * as product from '../src/index.ts'
+import * as menus from '../src/platform/ribbon/workbench-menu-registry.ts'
+import * as inputLocks from '../src/features/sheet-workbench/sheet-input-command-locks.ts'
 
-let server, product, menus, inputLocks
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  product = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  menus = await server.ssrLoadModule('/packages/office-studio/src/platform/ribbon/workbench-menu-registry.ts')
-  inputLocks = await server.ssrLoadModule('/packages/office-studio/src/features/sheet-workbench/sheet-input-command-locks.ts')
-})
-afterAll(async () => { await server?.close() })
 function runtime(t) {
   const model = product.createBlankWorkbook(); model.id = 'menu-workbook'; model.calculationMode = 'manual'
   const studio = new product.OfficeStudio({ workbook: model }), api = product.FOffice.newAPI(studio)

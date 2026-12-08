@@ -1,17 +1,8 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as fixtures from './fixtures/sparkline-workbench-fixture.js'
 
-// Real Facade/command/history drafts. The harness runs only in unified validation.
-let server, api, fixtures
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, fixtures] = await Promise.all([server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/tests/fixtures/sparkline-workbench-fixture.js')])
-})
-afterAll(async () => { await server?.close() })
 function setup(legacy = false) {
   const workbook = fixtures.sparklineWorkbook()
   if (legacy) delete workbook.sheets[0].cells['0:6'].sparkline.groupId

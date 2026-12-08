@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { expect, test, type Page } from '@playwright/test'
+import type { DocumentModel } from '../../packages/office-studio/src/domain/model'
+import type { DocumentLayout } from '../../packages/office-studio/src/features/document/layout/document-layout'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
-import { expect, test } from '@playwright/test'
 
 type WorkbenchSnapshot = {
   text: string
@@ -174,6 +177,77 @@ test('Canvas input bridge commits Chinese composition as one undoable edit', asy
   await expect.poll(async () => (await snapshot(page)).text).toBe('中文输入')
 })
 
+test('header nonbreaking shortcuts retain typing format, history and native DOCX content', async ({ page }) => {
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const base = officeAPI.getActiveDocument()!.getModel()
+    const [paragraph] = base.blocks
+    const [run] = paragraph.runs
+    officeAPI.createDocument({ ...base, id: 'header-nonbreaking-shortcuts', sectionHeaderFooters: {
+      first: { header: 'abCD', footer: 'Footer', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '',
+        differentFirstPage: false, differentOddEven: false, linkToPrevious: false,
+        storyContent: { header: { runs: [{ ...run, id: 'left', text: 'ab', fontSize: 10, bold: true },
+          { ...run, id: 'right', text: 'CD', fontSize: 20, italic: true }],
+        paragraphs: [{ startOffset: 0, endOffset: 4, style: paragraph.style }] } } },
+    } })
+  })
+  const ribbon = page.locator('.document-workbench').getByTestId('workbench-ribbon')
+  await ribbon.getByRole('button', { name: '页眉和页脚', exact: true }).click()
+  const bridge = page.getByRole('textbox', { name: '编辑页眉', exact: true })
+  await expect(bridge).toHaveValue('abCD')
+  await expect(bridge).toBeFocused()
+  await bridge.evaluate((element: HTMLTextAreaElement) => {
+    element.setSelectionRange(2, 2)
+    element.dispatchEvent(new Event('select', { bubbles: true }))
+  })
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const doc = officeAPI.getActiveDocument()!
+    const input = doc.getInputState()
+    if (input?.location.kind !== 'story' || input.location.range.start !== 2 || input.location.range.end !== 2) {
+      throw new Error('Header typing format requires the collapsed story selection')
+    }
+    const blockId = doc.getModel().blocks[0].id
+    const point = { blockId, offset: 0 }
+    doc.executeCommand({ id: 'doc.command.format-text', story: input.location.range, patch: { fontSize: 29 } }, { anchor: point, focus: point })
+    if (doc.getInputState()?.marks.fontSize !== 29) throw new Error('Header typing format was not set')
+  })
+
+  const header = () => evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const doc = officeAPI.getActiveDocument()!
+    const model = doc.getModel(), { header, footer, storyContent } = model.sectionHeaderFooters!.first
+    return { header, footer, blocks: model.blocks, undo: studio.editor.history.units[doc.id]?.undo.length ?? 0,
+      sizes: storyContent?.header?.runs.flatMap(run => [...run.text].filter(char => char === '\u00a0' || char === '\u2011').map(() => run.fontSize)) }
+  })
+  const before = await header()
+  await expect(bridge).toBeFocused()
+  await bridge.press('Control+Shift+Space')
+  await expect.poll(header).toEqual({ ...before, header: 'ab\u00a0CD', undo: before.undo + 1, sizes: [29] })
+  await page.keyboard.press('Control+Shift+Minus')
+  const after = { ...before, header: 'ab\u00a0\u2011CD', undo: before.undo + 2, sizes: [29, 29] }
+  await expect.poll(header).toEqual(after)
+  await page.keyboard.press('Control+z')
+  await expect.poll(header).toEqual({ ...before, header: 'ab\u00a0CD', undo: before.undo + 1, sizes: [29] })
+  await page.keyboard.press('Control+y')
+  await expect.poll(header).toEqual(after)
+
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
+    const source = officeAPI.getActiveDocument()!
+    const draft = source.saveModel()
+    const snapshotId = 'header-nonbreaking-snapshot'
+    const restored = officeAPI.createDocument({ ...draft, id: snapshotId }, { makeCurrent: false }).getModel()
+    const snapshotContent = { blocks: restored.blocks, sections: restored.sectionHeaderFooters }
+    studio.disposeUnit(snapshotId)
+    const file = await officeAPI.exportDocByUnitIdAsync(source.id)
+    const target = file && await officeAPI.importDocToUnitIdAsync(file)
+    const first = target && officeAPI.getDocument(target)?.getModel().sectionHeaderFooters?.first
+    if (!first) throw new Error('The exported DOCX did not reopen with its section header')
+    return { snapshotContent, originalSections: draft.sectionHeaderFooters,
+      native: { header: first.header, footer: first.footer,
+        sizes: first.storyContent?.header?.runs.flatMap(run => [...run.text].filter(char => char === '\u00a0' || char === '\u2011').map(() => run.fontSize)) } }
+  })
+  expect(reopened.snapshotContent).toEqual({ blocks: after.blocks, sections: reopened.originalSections })
+  expect(reopened.native).toEqual({ header: after.header, footer: after.footer, sizes: after.sizes })
+})
+
 test('recent paste choices replace formatting in the same Canvas undo entry', async ({ page }) => {
   const bridge = page.getByLabel('文档文字输入')
   await bridge.focus()
@@ -288,6 +362,132 @@ test('document context menus group paragraph and table actions and preserve tabl
   await expect(menu).toBeHidden()
   await page.getByLabel('文档文字输入').press('Control+Z')
   await expect.poll(async () => (await snapshot(page)).blocks).not.toContain('table')
+})
+
+test('continuous columns reflow image sizing, undo and native DOCX reopening', async ({ page }) => {
+  const source = JSON.parse(readFileSync(new URL('../fixtures/docs/continuous-object-columns.office.json', import.meta.url), 'utf8')) as DocumentModel
+  await evaluateWorkbench(page, ({ officeAPI }, input) => { officeAPI.createDocument(input) }, source)
+
+  const geometry = () => continuousColumnGeometry(page)
+  await expect.poll(async () => (await geometry())?.images.map(image => image.alt).sort()).toEqual(['Flow image', 'Nested image'])
+  const before = (await geometry())!
+  expect(before.pageSections).toEqual([2])
+  expect(before.nextSectionTop).toBe(before.sectionBottom)
+  expect(before.cells).toBeGreaterThan(0)
+  expect(before.containers).toContain('columns')
+  const flow = before.images.find(image => image.alt === 'Flow image')!
+  const point = await page.locator('.document-scroll').evaluate((scroll, { image, layoutWidth }) => {
+    const bounds = scroll.getBoundingClientRect(), center = Math.max(0, (scroll.clientWidth - layoutWidth) / 2)
+    return { x: bounds.left + center - scroll.scrollLeft + image.x + image.width / 2,
+      y: bounds.top - scroll.scrollTop + image.y + image.height / 2 }
+  }, { image: flow, layoutWidth: before.layoutWidth })
+  await page.mouse.click(point.x, point.y)
+  await expect(page.getByRole('toolbar', { name: '图片操作', exact: true })).toBeVisible()
+  const depth = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const doc = officeAPI.getActiveDocument()!
+    const image = doc.getImages().find(candidate => candidate.getImage()?.alt === 'Flow image')
+    if (!image) throw new Error('Flow image missing from current document')
+    const depth = studio.editor.history.units[doc.id]?.undo.length ?? 0
+    if (!image.setSize(90, 100) || studio.editor.history.units[doc.id].undo.length !== depth + 1) throw new Error('Expected one image resize history entry')
+    return depth
+  })
+  await expect.poll(async () => (await geometry())?.images.find(image => image.alt === 'Flow image')?.height).toBe(100)
+  const changed = (await geometry())!
+  expect(changed.nextSectionTop).toBe(changed.sectionBottom)
+  expect(changed.text).toBe(before.text)
+  await evaluateWorkbench(page, ({ officeAPI, studio }, expected) => {
+    const doc = officeAPI.getActiveDocument()!; doc.undo()
+    if (studio.editor.history.units[doc.id].undo.length !== expected) throw new Error('Resize undo did not restore content history')
+  }, depth)
+  await expect.poll(geometry).toEqual(before)
+  await evaluateWorkbench(page, ({ officeAPI }) => { officeAPI.getActiveDocument()!.redo() })
+  await expect.poll(geometry).toEqual(changed)
+
+  const imported = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const doc = officeAPI.getActiveDocument()!
+    const file = await officeAPI.exportDocByUnitIdAsync(doc.id)
+    if (!file) throw new Error('Missing DOCX export')
+    const id = await officeAPI.importDocToUnitIdAsync(file)
+    const model = id && officeAPI.getDocument(id)?.getModel()
+    if (!id || !model) throw new Error('DOCX did not reopen')
+    return { id, breaks: model.blocks.flatMap(block => block.sectionBreak?.type ?? []), columns: model.sectionSetup?.columnProperties }
+  })
+  expect(imported).toMatchObject({ breaks: ['continuous'], columns: [{ width: 100, paddingEnd: 20 }, { width: 240, paddingEnd: 0 }] })
+  await expect(page.getByText('第 1 页，共 1 页', { exact: true })).toBeVisible({ timeout: 25_000 })
+  await expect.poll(async () => (await geometry())?.id).toBe(imported.id)
+  await expect.poll(async () => (await geometry())?.pageSections).toEqual([2])
+  await expect.poll(async () => (await geometry())?.images.map(image => image.alt).sort()).toEqual(['Flow image', 'Nested image'])
+  const reopened = (await geometry())!
+  expect(reopened.images.find(image => image.alt === 'Flow image')?.height).toBeCloseTo(100, 1)
+  expect(reopened.text).toContain('Table content')
+  expect(reopened.text).toContain('Group text')
+  expect(reopened.cells).toBeGreaterThan(0)
+  expect(reopened.containers).toContain('columns')
+  expect(reopened.nextSectionTop).toBe(reopened.sectionBottom)
+})
+
+function continuousColumnGeometry(page: Page) {
+  return page.evaluate(() => {
+    let component = document.querySelector<HTMLElement>('.document-workbench')?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const state = component?.setupState as { model: DocumentModel; footerLayoutPublication?: { complete: boolean; source: DocumentModel; layout?: DocumentLayout } } | undefined
+    const publication = state?.footerLayoutPublication, layout = publication?.layout
+    if (!layout || !publication?.complete || publication.source !== state?.model) return null
+    const [first, next] = layout.pages[0]?.sections ?? []
+    return { id: state.model.id, layoutWidth: layout.width, pageSections: layout.pages.map(page => page.sections.length),
+      sectionBottom: first ? first.y + first.usedHeight : undefined, nextSectionTop: next?.y,
+      text: layout.lines.flatMap(line => line.glyphs).map(glyph => glyph.text).join(''), cells: layout.cells.length,
+      containers: layout.containers?.map(container => container.kind) ?? [],
+      images: layout.images.map(image => ({ alt: image.alt, x: image.x, y: image.y, width: image.width, height: image.height })) }
+  })
+}
+
+test('a legacy document file restores unequal columns before Canvas input and snapshot reopening', async ({ page }) => {
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: 'legacy-section.office.json', mimeType: 'application/json',
+    buffer: readFileSync(new URL('../fixtures/docs/legacy-section-snapshot.json', import.meta.url)) })
+  const current = () => evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const doc = officeAPI.getActiveDocument()!, model = doc.getModel(), unit = studio.editor.history.units[doc.id]
+    return { id: doc.id, status: model.metadata?.geometryStatus, columns: model.sectionSetup?.columnProperties,
+      undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: studio.editor.history.isDirty(doc.id),
+      text: model.blocks[0].runs.map(run => run.text).join('') }
+  })
+  const widths = [{ width: 100, paddingEnd: 20 }, { width: 240, paddingEnd: 0 }]
+  await expect.poll(current).toMatchObject({ status: 'native-section-geometry', columns: widths, undo: 0, redo: 0, dirty: false })
+  const before = await current()
+  await page.waitForFunction(id => {
+    let component = document.querySelector<HTMLElement>('.document-workbench')?.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const publication = component?.setupState.footerLayoutPublication as { complete: boolean; source: DocumentModel; layout?: DocumentLayout } | undefined
+    return publication?.complete && publication.source.id === id && publication.layout?.lines.some(line => line.column === 1 && line.glyphs.length > 0)
+  }, before.id)
+  const point = await page.locator('.document-scroll').evaluate((scroll, id) => {
+    let component = scroll.__vueParentComponent
+    while (component && component.type?.__name !== 'DocumentWorkbench') component = component.parent
+    const publication = component?.setupState.footerLayoutPublication as { complete: boolean; source: DocumentModel; layout?: DocumentLayout } | undefined
+    const layout = publication?.complete && publication.source.id === id && publication.layout
+    if (!layout) throw new Error('The prepared legacy model has no current Canvas layout')
+    const line = layout.lines.find(line => line.column === 1 && line.glyphs.length > 0)
+    if (!line) throw new Error('Expected editable text in the second column')
+    const [glyph] = line.glyphs, bounds = scroll.getBoundingClientRect(), center = Math.max(0, (scroll.clientWidth - layout.width) / 2)
+    scroll.scrollTop = Math.max(0, line.y - 70)
+    return { x: bounds.left + center - scroll.scrollLeft + glyph.x + Math.min(glyph.width / 4, 1),
+      y: bounds.top - scroll.scrollTop + line.y + line.height / 2, offset: glyph.offset }
+  }, before.id)
+  const bridge = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await page.mouse.click(point.x, point.y)
+  await expect(bridge).toBeFocused()
+  await page.keyboard.insertText('迁移😀')
+  const edited = before.text.slice(0, point.offset) + '迁移😀' + before.text.slice(point.offset)
+  await expect.poll(current).toMatchObject({ text: edited, undo: 1, dirty: true })
+  await bridge.press('Control+z')
+  await expect.poll(current).toMatchObject({ text: before.text, undo: 0, redo: 1, dirty: false })
+  await bridge.press('Control+Shift+z')
+  await expect.poll(current).toMatchObject({ text: edited, undo: 1, redo: 0, dirty: true })
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const source = officeAPI.getActiveDocument()!
+    officeAPI.createDocument({ ...source.saveModel(), id: 'restored-legacy-section-copy' })
+  })
+  await expect.poll(current).toMatchObject({ id: 'restored-legacy-section-copy', text: edited, columns: widths, undo: 0, redo: 0, dirty: false })
 })
 
 

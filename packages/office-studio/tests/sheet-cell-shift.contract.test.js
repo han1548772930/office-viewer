@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import { OfficeStudio, FOffice } from '../src/index.ts'
 import { createBlankSheet, createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
 import { assertSheetCellShiftEdit, inverseSheetCellShiftPosition, mapSheetCellShiftPosition, transformSheetCellShiftRange } from '../src/domain/sheet-cell-shift.ts'
@@ -323,12 +323,6 @@ test('stop validation rejects the complete candidate before a partial-merge conf
   const before = cloneModel(model); assert.throws(() => planWorkbookCellShiftCommand(model, 'data', range(1), 'down'), /非负|验证/); assert.deepEqual(model, before)
 })
 
-let vite, OfficeStudio, FOffice
-beforeAll(async () => {
-  vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, 60_000)
-afterAll(async () => { await vite?.close() })
 function runtime(t, model = sample()) {
   const studio = new OfficeStudio({ workbook: model, sheetTextMeasure: text => [...text].length * 8 })
   t.onTestFinished(() => studio.dispose()); const api = FOffice.newAPI(studio), book = api.getActiveWorkbook()

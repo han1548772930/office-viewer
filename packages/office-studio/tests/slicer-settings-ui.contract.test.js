@@ -1,30 +1,21 @@
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { OfficeComputeClient } from '../src/compute/client.ts'
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { beforeAll, test } from 'vitest'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { slicerSettingsUiWorkbook } from './fixtures/slicer-settings-ui-fixture.js'
 import { connectionFixtureIds as ids } from './fixtures/slicer-connections-fixture.js'
 import { preparePivotFixtureReports } from './fixtures/prepare-pivot-fixture.js'
+import * as api from '../src/index.ts'
+import * as settings from '../src/features/slicer/slicer-settings-panel-state.ts'
+import * as cache from '../src/features/slicer/slicer-cache-options-panel-state.ts'
+import * as panel from '../src/features/slicer/slicer-panel-state.ts'
+import * as hooks from '../src/features/slicer/use-slicer-cache-options.ts'
+import * as rendering from '../src/features/slicer/slicer-renderer.ts'
 
-// Deferred real Facade/model/command/history/controller contracts. No checks have run.
-let server, api, settings, cache, panel, hooks, rendering, computeOptions
-beforeAll(async () => {
-  computeOptions = await nodeComputeWorkerOptions()
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, settings, cache, panel, hooks, rendering] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-settings-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-cache-options-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/use-slicer-cache-options.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-renderer.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
+let computeOptions
+beforeAll(async () => { computeOptions = await nodeComputeWorkerOptions() })
+
 const json = value => JSON.parse(JSON.stringify(value))
 function setup(options = {}) {
   const computeClient = new OfficeComputeClient(computeOptions)

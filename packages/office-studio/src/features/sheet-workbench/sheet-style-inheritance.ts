@@ -60,7 +60,10 @@ export function composeSheetCellStyles(...sources: (SheetCellStylePatch | null |
     if (!source) continue
     const patch = coherentWrapPatch(source)
     if (patch.fill !== undefined && patch.patternFill === undefined && result.patternFill) result.patternFill = null
-    for (const key of styleKeys) if (patch[key] !== undefined) Object.assign(result, { [key]: cloneModel(patch[key]) })
+    for (const key of styleKeys) {
+      const value = patch[key]
+      if (value !== undefined) Object.assign(result, { [key]: value !== null && typeof value === 'object' ? cloneModel(value) : value })
+    }
     for (const key of fontKeys) if (source.font?.[key] !== undefined) Object.assign(result.font, { [key]: source.font[key] })
   }
   return result
@@ -69,11 +72,10 @@ export function composeSheetCellStyles(...sources: (SheetCellStylePatch | null |
 export function resolveSheetStyleSource(source: SheetStyleSource | undefined, context: SheetStyleContext = {}): SheetCellStylePatch | undefined {
   if (source == null) return undefined
   if (typeof source !== 'string') return source
-  const style = context.styles && own(context.styles, source) ? context.styles[source] : undefined
-  // Fixed Styles.get retains the binding when removeStyles deletes its entry.
   // Missing entries contribute no properties; re-adding the same ID reconnects
-  // every default/axis/cell consumer without replacing those authored bindings.
-  return style
+  // every consumer. The `in` lookup also tracks absent entries in live views.
+  const styles = context.styles
+  return styles && source in styles && own(styles, source) ? styles[source] : undefined
 }
 
 /** Public snapshots carry effective s for consumers and authored bindings for lossless reopen.
@@ -113,7 +115,7 @@ export function sheetInheritedCellStyle(sheet: SheetStyleSheet, row: number, col
 
 export function sheetAxisStyleSource(sheet: SheetStyleSheet, axis: 'row' | 'column', index: number): SheetStyleSource | undefined {
   const points = axis === 'row' ? sheet.rowStyles : sheet.columnStyles
-  return points && own(points, index) ? points[index] : sheetAxisSpanAt(axis === 'row' ? sheet.rowStyleSpans : sheet.columnStyleSpans, index)?.value
+  return points && index in points && own(points, index) ? points[index] : sheetAxisSpanAt(axis === 'row' ? sheet.rowStyleSpans : sheet.columnStyleSpans, index)?.value
 }
 
 export function hasInheritedSheetStyle(sheet: SheetStyleSheet, row: number, col: number, context: SheetStyleContext = {}, themeStyle?: SheetStyleSource): boolean {

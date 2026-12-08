@@ -1,21 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
 import { DOCUMENT_BODY_TOKENS as T } from '../src/api/document-body-types.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as model from '../src/features/document/model/document-model.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
+import * as segments from '../src/api/document-segments.ts'
+import * as structures from '../src/features/document/model/document-structural-blocks.ts'
+import * as inputMapping from '../src/api/document-api-input-selection.ts'
 
-let server, OfficeStudio, FDocument, domain, model, sections, segments, structures, inputMapping
 const studios = new Set(), copy = value => structuredClone(value)
-beforeAll(async () => {
-  server = await createServer({ configFile: process.cwd() + '/vite.config.ts', root: process.cwd(), cacheDir: 'node_modules/.vite/document-paragraph-actions',
-    optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, model, sections, segments, structures, inputMapping] = await Promise.all(['domain/model', 'features/document/model/document-model',
-    'features/document/services/section-header-footer', 'api/document-segments', 'features/document/model/document-structural-blocks',
-    'api/document-api-input-selection'].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const paragraph = (id, text = id) => ({ ...model.createParagraph(text), id })
 const selection = (id, offset = 0) => ({ anchor: { blockId: id, offset }, focus: { blockId: id, offset } })
 const history = (studio, id) => studio.editor.history.units[id].undo.length

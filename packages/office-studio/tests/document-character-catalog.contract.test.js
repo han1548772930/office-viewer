@@ -1,27 +1,20 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
+import { afterEach, test } from 'vitest'
 import { createPinia } from 'pinia'
-import { createServer } from 'vite'
 import { buildDocumentEmojiGroups, buildDocumentEmojiLocale, documentEmojiLocaleTitleFallbacks } from '../../../scripts/generate-document-emojis.mjs'
+import * as catalog from '../src/features/document/model/document-character-catalog.ts'
+import * as characters from '../src/features/document/services/document-special-characters.ts'
+import * as preferences from '../src/features/document/stores/document-character-preferences-store.ts'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as documentModel from '../src/features/document/model/document-model.ts'
+import metadata from '../src/features/document/model/document-character-source.generated.json'
 
 // Deferred real catalog/generator/Pinia/public-API contracts, 2026-11-28.
 // The generator's pure functions are imported; this suite never downloads or generates files.
-let server, catalog, characters, preferences, metadata, OfficeStudio, FDocument, domain, documentModel
 const stores = new Set(), studios = new Set()
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  catalog = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-character-catalog.ts')
-  characters = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-special-characters.ts')
-  preferences = await server.ssrLoadModule('/packages/office-studio/src/features/document/stores/document-character-preferences-store.ts')
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  domain = await server.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-  documentModel = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-  metadata = JSON.parse(await readFile('packages/office-studio/src/features/document/model/document-character-source.generated.json', 'utf8'))
-})
 afterEach(() => { for (const store of stores) { store.releaseStorage(); store.$dispose() } stores.clear(); for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const preferenceStore = () => { const store = preferences.useDocumentCharacterPreferencesStore(createPinia()); stores.add(store); return store }
 function memoryStorage(initial = null, rejectWrites = false) {
   let value = initial, reads = 0

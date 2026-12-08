@@ -1,16 +1,12 @@
 import assert from 'node:assert/strict'
-import { test, afterAll } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { applySectionHeaderFooter, documentSectionIds, resolveSectionHeaderFooter } from '../src/features/document/services/section-header-footer.ts'
 import { createParagraph } from '../src/features/document/model/document-model.ts'
 import { editStoryBuffer, replaceStoryRange, storyBuffer, storyDateField } from '../src/features/document/services/story-editor.ts'
-
-const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom' })
-const { layoutDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
-const { executeDocumentCommand } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-const { sceneFromDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/rendering/document-scene.ts')
-afterAll(() => vite.close())
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
+import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { sceneFromDocument } from '../src/features/document/rendering/document-scene.ts'
 
 function modelWithSection() {
   const model = createBlankDocument()

@@ -1,23 +1,14 @@
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { OfficeComputeClient } from '../src/compute/client.ts'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { beforeAll, test } from 'vitest'
+import * as api from '../src/index.ts'
+import * as fixture from './fixtures/slicer-connections-fixture.js'
+import * as selection from '../src/features/slicer/slicer-control-selection.ts'
 
-// Real registry/Facade/report/history drafts. All execution is deferred.
-let server, api, fixture, computeOptions, selection
-beforeAll(async () => {
-  computeOptions = await nodeComputeWorkerOptions()
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, fixture, selection] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/tests/fixtures/slicer-connections-fixture.js'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-control-selection.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
+let computeOptions
+beforeAll(async () => { computeOptions = await nodeComputeWorkerOptions() })
+
 const json = value => JSON.parse(JSON.stringify(value))
 const total = chart => (chart.getData().series[0]?.values ?? []).reduce((sum, value) => sum + value, 0)
 function authored(book) { const value = json(book.save()); delete value.modified; return value }

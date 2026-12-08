@@ -1,19 +1,8 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, onTestFinished, test } from 'vitest'
-import { createServer } from 'vite'
+import { onTestFinished, test } from 'vitest'
 import { connectionFixtureIds as ids, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
-
-let server, api, owners
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, owners] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/pivot/services/pivot-table-panel-host.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
+import * as api from '../src/index.ts'
+import * as owners from '../src/features/pivot/services/pivot-table-panel-host.ts'
 
 function setup() {
   const studio = new api.OfficeStudio({ workbook: slicerConnectionsWorkbook(), currentUserId: 'local-user' })

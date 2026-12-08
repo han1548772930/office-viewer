@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterAll, test } from 'vitest'
-import { createServer } from 'vite'
-const vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-afterAll(() => vite.close())
-const { createBlankDocument } = await vite.ssrLoadModule('/packages/office-studio/src/domain/model.ts')
-const { createParagraph, createRun, collapsedSelection, textTargets } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-const { clampDocumentZoom, documentCharacterCount, documentSelectionCharacterCount, documentToolbarState } = await vite.ssrLoadModule('/packages/office-studio/src/components/document/document-toolbar-state.ts')
-const { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode } = await vite.ssrLoadModule('/packages/office-studio/src/components/document/document-ribbon.ts')
-const { normalizeDocument: importDocument } = await vite.ssrLoadModule('/packages/office-studio/src/parser/documentNormalizer.ts')
-const { executeDocumentCommand } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
-const { documentStructuredBlockAtSelection } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-structure-commands.ts')
-const { createDocumentTableViewSelection } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-table-selection.ts')
-const { createRibbonMenuModel } = await vite.ssrLoadModule('/packages/office-studio/src/platform/ribbon/ribbon-command-menu.ts')
-const { layoutDocument } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/layout/document-layout.ts')
-const { documentOrientedPage, documentPageSettingsError, documentPaperSize } = await vite.ssrLoadModule('/packages/office-studio/src/components/document/document-page-settings.ts')
-const { permissionTargetsForSelection, resolveDocumentPermission } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/permissions/document-permissions.ts')
+import { test } from 'vitest'
+import { createBlankDocument } from '../src/domain/model.ts'
+import { createParagraph, createRun, collapsedSelection, textTargets } from '../src/features/document/model/document-model.ts'
+import { clampDocumentZoom, documentCharacterCount, documentSelectionCharacterCount, documentToolbarState } from '../src/components/document/document-toolbar-state.ts'
+import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode } from '../src/components/document/document-ribbon.ts'
+import { normalizeDocument as importDocument } from '../src/parser/documentNormalizer.ts'
+import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { documentStructuredBlockAtSelection } from '../src/features/document/commands/document-structure-commands.ts'
+import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
+import { createRibbonMenuModel } from '../src/platform/ribbon/ribbon-command-menu.ts'
+import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
+import { documentOrientedPage, documentPageSettingsError, documentPaperSize } from '../src/components/document/document-page-settings.ts'
+import { permissionTargetsForSelection, resolveDocumentPermission } from '../src/features/document/permissions/document-permissions.ts'
 
 test('a DOCX title retains its font slots from normalization through caret state, glyphs and range formatting', () => {
   const model = importDocument({ fileName: 'fonts.docx', format: 'docx', payload: { data: { blocks: [{ id: 'p', type: 'section_heading', details: { styleId: 'Title', inlines: [{ type: 'text', text: 'A中', style: { fontFamilyAscii: 'Arial', fontFamilyEastAsia: 'SimSun' } }] } }] } } })

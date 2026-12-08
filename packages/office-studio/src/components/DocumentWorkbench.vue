@@ -1091,6 +1091,7 @@ const ribbonTabs = computed(() => {
       adjacent: noteAdjacent.value, disabled: !inputStateActive.value || documentInputComposing.value },
     table: !legacyStoryActive.value ? tableRibbonContext.value : undefined,
     fontList: documentFontList.value,
+    locale: officeLocale.value,
     fontsDisabled: fontAssetsDisabled.value,
     watermarkDisabled: watermarkEditorDisabled.value,
     characterPreferences: characterPreferences.value,

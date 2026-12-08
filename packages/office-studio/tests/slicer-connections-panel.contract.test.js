@@ -1,25 +1,14 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { connectionFixtureIds as ids, connectionReportSelection, slicerConnectionsWorkbook } from './fixtures/slicer-connections-fixture.js'
+import * as api from '../src/index.ts'
+import * as panel from '../src/features/slicer/slicer-panel-state.ts'
+import * as connections from '../src/features/slicer/slicer-connections-panel-state.ts'
+import * as owners from '../src/features/slicer/slicer-panel-owner.ts'
+import * as drawings from '../src/features/sheet-drawings/sheet-drawing-host.ts'
+import * as ribbon from '../src/components/spreadsheet/sheet-ribbon.ts'
+import * as schema from '../src/platform/ribbon/ribbon-schema.ts'
 
-// Deferred model/Facade/panel contracts. No test or Vite hook below has been run.
-let server, api, panel, connections, owners, drawings, ribbon, schema
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, panel, connections, owners, drawings, ribbon, schema] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-connections-panel-state.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/slicer/slicer-panel-owner.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/sheet-drawings/sheet-drawing-host.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/components/spreadsheet/sheet-ribbon.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/platform/ribbon/ribbon-schema.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 const model = f => f.studio.getWorkbookModel(f.unitId)
 const history = f => f.studio.editor.history.units[f.unitId]?.undo.length ?? 0

@@ -1,25 +1,14 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { resolve } from 'node:path'
-import { createServer } from 'vite'
+import { test } from 'vitest'
 import { drawingAffineBounds } from '../src/domain/drawing-affine.ts'
 import { GRID_HEADER_HEIGHT, GRID_HEADER_WIDTH } from '../src/rendering/spreadsheet/layout.ts'
 import { sheetClipboardObjectRange } from '../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { slicerDrawingAuthor, slicerDrawingRefs, slicerDrawingWorkbook } from './fixtures/slicer-drawing-model-fixture.js'
 import { assertWorkbookContent } from './fixtures/assert-model-snapshot.js'
+import * as api from '../src/index.ts'
+import * as host from '../src/features/sheet-drawings/sheet-drawing-host.ts'
+import * as broker from '../src/api/sheet-drawing-selection.ts'
 
-// Deferred registry/Facade/history integration. No server hook or test below has been executed.
-let server, api, host, broker
-beforeAll(async () => {
-  server = await createServer({ configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[api, host, broker] = await Promise.all([
-    server.ssrLoadModule('/packages/office-studio/src/index.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/features/sheet-drawings/sheet-drawing-host.ts'),
-    server.ssrLoadModule('/packages/office-studio/src/api/sheet-drawing-selection.ts'),
-  ])
-})
-afterAll(async () => { await server?.close() })
 const json = value => JSON.parse(JSON.stringify(value))
 const history = f => f.studio.editor.history.units[f.unitId]?.undo.length ?? 0
 const model = f => f.studio.getWorkbookModel(f.unitId)

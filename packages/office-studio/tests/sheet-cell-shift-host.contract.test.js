@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { test } from 'vitest'
+import { OfficeStudio, FOffice } from '../src/index.ts'
 import { effectScope, nextTick, ref, shallowRef } from 'vue'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { cloneModel } from '../src/domain/serialization.ts'
@@ -146,12 +146,6 @@ test('standalone right-click confirm dispatch rejects a filtered tail before pre
   } finally { state.dispose() }
 })
 
-let vite, OfficeStudio, FOffice
-beforeAll(async () => {
-  vite = await createServer({ configFile: './vite.config.ts', server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio, FOffice } = await vite.ssrLoadModule('/packages/office-studio/src/index.ts'))
-}, 60_000)
-afterAll(async () => { await vite?.close() })
 function studioHost(t, merged = false) {
   const model = sample(merged), studio = new OfficeStudio({ workbook: model, sheetTextMeasure: text => [...text].length * 8 }), state = host(model, studio)
   t.onTestFinished(() => { state.dispose(); studio.dispose() })

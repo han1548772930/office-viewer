@@ -1,257 +1,26 @@
 import assert from 'node:assert/strict'
-import { canvasFontMatches } from './canvas-browser-helpers.js'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import vue from '@vitejs/plugin-vue'
-import { createServer } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { canvasFontMatches } from '../../packages/office-studio/tests/canvas-browser-helpers.js'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
 
-const fixturePath = '/__sheet-format-painter-test__'
-const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Sheets format painter</title><style>body{margin:0}#app{height:100vh;min-width:0}</style></head><body><div id="app"></div><style data-sheets-test-host>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column;min-height:0}</style><script type="module">
-import 'antdv-next/dist/reset.css'
-import 'antdv-next/dist/antd.css'
-import { computed, createApp, h, ref } from 'vue'
-import { ConfigProvider, theme } from 'antdv-next'
-import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { FOffice } from '/packages/office-studio/src/api/facade'
-import ExcelWorkbench from '/packages/office-studio/src/components/ExcelWorkbench.vue'
-import { createBlankWorkbook, createCell, defaultCellStyle } from '/packages/office-studio/src/domain/model'
-import { applyExcelWorkbookView, parseCellKey, toExcelWorkbookView } from '/packages/office-studio/src/services/excelViewAdapter'
-import { SpreadsheetGeometry } from '/packages/office-studio/src/rendering/spreadsheet/layout'
-import { createSpreadsheetScene } from '/packages/office-studio/src/rendering/spreadsheet/scene'
-import { createWorkspaceUnitKey } from '/examples/workbench/src/workspace-unit-key'
-const copy = value => JSON.parse(JSON.stringify(value))
-const initial = createBlankWorkbook(), sheet = initial.sheets[0]
-initial.id = 'painter-browser'; initial.name = '格式刷'; initial.calculationMode = 'manual'; initial.activeSheetId = sheet.id = 'painter-main'
-sheet.rowCount = 200; sheet.columnCount = 26; sheet.defaultColumnWidth = 90; sheet.defaultRowHeight = 26
-sheet.cells['0:0'] = createCell(0, 0, 123.456)
-sheet.cells['0:0'].style = { ...defaultCellStyle(), font: { family: 'Courier New', size: 18, bold: true, italic: true, underline: true, strike: false, color: '#123456' }, fill: '#abcdef', horizontal: 'right', vertical: 'bottom', wrap: true, wrapStrategy: 'wrap', numberFormat: '0.00', border: { bottom: { style: 'double', color: '#336699' } }, rotation: 45, rotationVertical: false, shrinkToFit: true, indent: 2, metadata: { vendor: { id: 'source-style' } } }
-sheet.cells['0:1'] = createCell(0, 1, 'source B1'); sheet.cells['0:1'].style.font.italic = true
-sheet.cells['1:0'] = createCell(1, 0, 'source A2'); sheet.cells['1:0'].style.fill = '#00ff00'
-sheet.cells['1:1'] = createCell(1, 1, 'default source')
-sheet.cells['3:3'] = { ...createCell(3, 3, .25), formula: '=1/4', dataType: 'formula', cachedDataType: 'number', display: '0.25', metadata: { target: 'formula' }, hyperlink: 'https://target.test' }
-sheet.cells['3:4'] = { ...createCell(3, 4, '00123'), dataType: 'text', richText: [{ text: '00123', style: { italic: true } }], metadata: { target: 'text' } }
-sheet.cells['4:3'] = createCell(4, 3, 7); sheet.cells['4:4'] = createCell(4, 4, false); sheet.cells['4:4'].style.font.bold = true
-sheet.cells['10:13'] = createCell(10, 13, 'outside')
-const second = copy(createBlankWorkbook().sheets[0]); second.id = 'painter-second'; second.name = '第二工作表'; second.rowCount = 200; second.columnCount = 26; second.defaultColumnWidth = 90; second.defaultRowHeight = 26
-second.cells['3:3'] = createCell(3, 3, 'second target'); initial.sheets.push(second)
-for (const sheet of initial.sheets) for (const cell of Object.values(sheet.cells)) {
-  cell.authoredStyle = copy(cell.style)
-  cell.dataType ??= cell.formula ? 'formula' : typeof cell.value === 'number' ? 'number' : typeof cell.value === 'boolean' ? 'boolean' : cell.value === null ? 'blank' : 'text'
-  cell.cachedDataType ??= null
-  cell.hyperlink ??= null
-}
-Object.assign(initial, applyExcelWorkbookView(initial, toExcelWorkbookView(initial)))
-const standalone = new URLSearchParams(location.search).has('standalone'), studio = new OfficeStudio({ workbook: initial }), api = FOffice.newAPI(studio)
-let base = copy(initial), pointerId = 0
-let emitted = 0
-const view = ref(standalone ? toExcelWorkbookView(initial) : undefined), dark = ref(false), variant = ref('classic'), workbenchRef = ref(), notices = [], executed = [], requests = [], valueChanges = [], canceled = new Set()
-const unitKey = createWorkspaceUnitKey()
-const direction = computed(() => studio.regionalSettings.locale.value === 'ar-SA' ? 'rtl' : 'ltr')
-studio.events.addEvent('CommandExecuted', event => executed.push(copy(event)))
-studio.events.addEvent('SheetValueChanged', event => valueChanges.push(copy(event)))
-studio.events.addEvent('SheetFormatPainterConfirmationRequested', event => requests.push(copy(event)))
-studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.has(event.id)) event.cancel = true })
-document.addEventListener('pointerdown', event => { pointerId = event.pointerId }, true)
-const current = () => standalone ? base : studio.editor.workbook.model
-const renderedWorkbook = () => standalone ? view.value : workbenchRef.value?.$?.setupState.workbook
-const active = () => current().sheets.find(item => item.id === current().activeSheetId) ?? current().sheets[0]
-const replace = model => { if (standalone) { base = model; view.value = toExcelWorkbookView(model) } else studio.editor.workbook.replace(model) }
-// Observe real component wiring through the fixture; no product-only testing API is exported.
-function findComponent(vnode, name) {
-  if (vnode?.component) {
-    if ((vnode.component.type.__name ?? vnode.component.type.name) === name) return vnode.component
-    const nested = findComponent(vnode.component.subTree, name)
-    if (nested) return nested
-  }
-  if (Array.isArray(vnode?.children)) for (const child of vnode.children) {
-    const nested = findComponent(child, name)
-    if (nested) return nested
-  }
-}
-let conditionalReentry
-window.painterFixture = {
-  snapshot: (id) => copy(id ? studio.getWorkbookModel(id) : current()),
-  cell: (key, sheetId) => copy(current().sheets.find(sheet => sheet.id === sheetId)?.cells[key] ?? null),
-  revision: () => studio.getWorkbookRevision(current().id),
-  state: () => copy(studio.sheetFormatPainter.state), source: () => studio.sheetFormatPainter.getSource(),
-  history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, emits: emitted } },
-  commands: () => copy(executed), notifications: () => copy(notices), requests: () => copy(requests),
-  valueChanges: () => copy(valueChanges),
-  conditionalPreview: () => copy(findComponent(workbenchRef.value?.$?.subTree, 'SpreadsheetCanvas')?.props.conditionalFormatPreview ?? []),
-  selectionState: () => copy(studio.getSelectionState(current().id, active().id)),
-  clearHistory: () => studio.editor.history.clear(current().id),
-  reopenSameId: () => { const saved = copy(current()); studio.disposeUnit(saved.id); studio.createWorkbook(saved) },
-  reenterConditional: mode => {
-    conditionalReentry?.dispose(); conditionalReentry = undefined
-    if (!mode) return
-    conditionalReentry = studio.events.addEvent('CommandExecuted', event => {
-      if (event.id !== 'sheet.command.set-conditional-formats') return
-      if (mode === 'content') api.getActiveWorkbook().getActiveSheet().getRange('N11').setValue('listener revision')
-      else {
-        const previous = studio.activeWorkbookId
-        studio.createWorkbook({ ...copy(initial), id: 'painter-reentrant-book' }); studio.activateWorkbook(previous)
-      }
-    })
-  },
-  cancel: (id, enabled) => { if (enabled) canceled.add(id); else canceled.delete(id) },
-  appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
-  variant: value => { variant.value = value },
-  selections: (ranges, options = {}) => studio.setSelections(current().id, active().id, ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startCol: range.startCol ?? range.startColumn, endCol: range.endCol ?? range.endColumn })), options),
-  command: (id, ranges, extra = {}) => studio.executeCommandSync(id, { unitId: current().id, sheetId: active().id, ...(ranges ? { ranges } : {}), ...extra }),
-  uiPaint(ranges) {
-    void workbenchRef.value.$.setupState.finishFormatPainterSelection({ canceled: false, key: 'B6',
-      ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow, startColumn: range.startCol, endColumn: range.endCol }))
-    }).then(() => console.info('painter-fixture:completed'))
-  },
-  setSourceSize: value => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('A1').setFontSize(value),
-  mutate: () => api.getActiveWorkbook().getSheetBySheetId('painter-main').getRange('N11').setValue('new revision'),
-  mutateStandalone: () => { const model = copy(current()); model.sheets[0].cells['10:13'] = createCell(10, 13, 'new standalone revision'); replace(model) },
-  mutateStandaloneView: value => { const cell = view.value.sheets[0].cells.N11; cell.value = value; cell.rawValue = value },
-  mutateSourceConditional: () => { const model = copy(current()); model.sheets[0].conditionalFormats[0].style.fill = '#3344dd'; replace(model) },
-  activateSheet: id => { if (standalone) { base.activeSheetId = id; view.value = toExcelWorkbookView(base) } else api.getActiveWorkbook().setActiveSheet(id) },
-  activateWorkbook: id => studio.activateWorkbook(id),
-  newWorkbook: () => api.createWorkbook({ ...copy(initial), id: 'painter-other-book' }),
-  reopen: model => api.createWorkbook({ ...model, id: 'painter-reopened' }),
-  seed: mode => {
-    const model = copy(initial), source = model.sheets[0]
-    if (mode === 'large-range') source.rowCount = 200_000
-    if (mode === 'numeric-bars') source.cells['1:0'] = createCell(1, 0, 0)
-    if (mode === 'merged' || mode === 'conditional-merged') source.mergedRanges = [{ startRow: 0, endRow: 0, startCol: 0, endCol: 1 }]
-    if (mode === 'frozen') { source.frozenRows = 1; source.frozenCols = 1; source.hiddenRows = [2] }
-    if (mode === 'rich-fonts') {
-      Object.assign(source.cells['0:0'].style, { rotation: 0, shrinkToFit: false, indent: 0, wrap: false, wrapStrategy: 'overflow' })
-      source.cells['3:4'].style = copy(source.cells['0:0'].style)
-      source.cells['3:4'].richText = [{ text: '00123', fontSize: 32, color: '#ff0000', id: 'target-run', vendor: { keep: true } }]
-    }
-    if (mode === 'conditional' || mode === 'conditional-merged') {
-      for (const cell of Object.values(source.cells)) cell.style = defaultCellStyle()
-      source.conditionalFormats = [
-        { id: 'painter-cf-source', type: 'expression', ranges: [{ startRow: 0, endRow: 0, startCol: 0, endCol: 0 }], operator: 'greaterThan', formula1: '=A1>0', style: { fill: '#35a65f' }, priority: 1, stopIfTrue: true, metadata: { vendor: { keep: true } } },
-        { id: 'painter-cf-target', type: 'cellIs', ranges: [{ startRow: 3, endRow: 4, startCol: 3, endCol: 4 }], operator: 'greaterThan', formula1: '0', style: { fill: '#dc3344' }, priority: 2, stopIfTrue: false },
-      ]
-    }
-    if (mode === 'conditional-boundary' || mode === 'conditional-value-formula') {
-      for (const target of model.sheets) {
-        for (const cell of Object.values(target.cells)) cell.style = defaultCellStyle()
-        for (const [row, value] of [[0, 7], [1, 2], [2, 9], [3, 6], [4, 10]]) target.cells[row + ':0'] = createCell(row, 0, value)
-      }
-      source.conditionalFormats = [{ id: 'painter-cf-boundary', type: 'expression', ranges: [{ startRow: 1, endRow: 4, startCol: 0, endCol: 0 }],
-        operator: 'greaterThan', formula1: '=A1>5', style: { fill: '#35a65f', vendor: { style: ['keep'] } }, priority: 1, stopIfTrue: false,
-        vendor: { root: ['keep'] }, config: { custom: { config: ['keep'] } }, metadata: { vendor: { keep: ['keep'] } } }]
-      if (mode === 'conditional-value-formula') Object.assign(source.conditionalFormats[0], { type: 'highlightCell', subType: 'formula', formula1: '', value: '=A1>5' })
-    }
-    if (mode === 'conditional-imported') {
-      source.conditionalFormats = [
-        { id: 'cf-imported-expression', type: 'highlightCell', subType: 'formula', ranges: [{ startRow: 0, endRow: 3, startCol: 0, endCol: 0 }],
-          operator: 'greaterThan', formula1: '=UNSUPPORTED([VendorColumn])', style: { fill: '#35a65f' }, priority: 1, stopIfTrue: false, metadata: { vendor: ['keep'] } },
-        { id: 'cf-imported-number', type: 'cellIs', ranges: [{ startRow: 3, endRow: 3, startCol: 3, endCol: 3 }],
-          operator: 'greaterThan', formula1: '=UNSUPPORTED([VendorColumn])', style: { fill: '#35a65f' }, priority: 2, stopIfTrue: false },
-      ]
-    }
-    if (mode === 'conditional-independent') {
-      source.conditionalFormats = [
-        { id: 'cf-independent-first', type: 'cellIs', ranges: [{ startRow: 0, endRow: 3, startCol: 0, endCol: 0 }],
-          operator: 'greaterThan', formula1: '5', style: { fill: '#35a65f' }, priority: 1, stopIfTrue: false, metadata: { vendor: ['first'] } },
-        { id: 'cf-independent-second', type: 'cellIs', ranges: [{ startRow: 3, endRow: 4, startCol: 3, endCol: 3 }],
-          operator: 'greaterThan', formula1: '0', style: { fill: '#dc3344' }, priority: 2, stopIfTrue: false },
-        { id: 'cf-independent-locked', type: 'cellIs', ranges: [{ startRow: 10, endRow: 10, startCol: 13, endCol: 13 }],
-          operator: 'greaterThan', formula1: '0', style: { fill: '#3344dd' }, priority: 3, stopIfTrue: false, metadata: { vendor: ['locked'] } },
-      ]
-    }
-    if (mode === 'conditional-scope') {
-      source.conditionalFormats = [
-        { id: 'cf-scope-first', type: 'cellIs', ranges: [{ startRow: 0, endRow: 3, startCol: 0, endCol: 0 },
-          { startRow: 14, endRow: 14, startCol: 9, endCol: 9 }],
-          operator: 'greaterThan', formula1: '5', style: { fill: '#35a65f' }, priority: 4, stopIfTrue: false,
-          config: { custom: { source: ['first'] } }, metadata: { source: ['first'] } },
-        { id: 'cf-scope-hidden', type: 'cellIs', ranges: [{ startRow: 10, endRow: 10, startCol: 13, endCol: 13 }],
-          operator: 'greaterThan', formula1: '0', style: { fill: '#3344dd' }, priority: 9, stopIfTrue: false,
-          metadata: { source: ['hidden'] } },
-        { id: 'cf-scope-last', type: 'cellIs', ranges: [{ startRow: 3, endRow: 4, startCol: 3, endCol: 3 }],
-          operator: 'greaterThan', formula1: '0', style: { fill: '#dc3344' }, priority: 13, stopIfTrue: false },
-      ]
-    }
-    for (const sheet of model.sheets) for (const cell of Object.values(sheet.cells)) {
-      cell.authoredStyle = copy(cell.style)
-      cell.dataType ??= cell.formula ? 'formula' : typeof cell.value === 'number' ? 'number' : typeof cell.value === 'boolean' ? 'boolean' : cell.value === null ? 'blank' : 'text'
-      cell.cachedDataType ??= null
-      cell.hyperlink ??= null
-    }
-    replace(applyExcelWorkbookView(model, toExcelWorkbookView(model))); studio.editor.history.clear(model.id); executed.length = 0; emitted = 0; requests.length = 0; valueChanges.length = 0
-  },
-  protect: (target, viewState = 'othersCanView') => {
-    const model = copy(current())
-    model.sheets[0].rangeProtectionRules = [{ id: 'locked-painter', permissionId: 'locked-painter-p', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState, description: '', ranges: [target] }]
-    replace(model)
-  },
-  removeSource: () => { const model = copy(current()); model.sheets = model.sheets.filter(item => item.id !== 'painter-main'); model.activeSheetId = 'painter-second'; replace(model) },
-  pointerId: () => pointerId,
-  sceneAt: (address, sheetId) => {
-    const view = renderedWorkbook(), position = parseCellKey(address), rendered = view.sheets.find(item => item.id === (sheetId ?? current().activeSheetId)) ?? view.sheets[0]
-    const geometry = new SpreadsheetGeometry(rendered), viewport = { width: 1600, height: 800, scrollLeft: 0, scrollTop: 0, zoom: 1 }
-    const rect = geometry.cellRect(position.row, position.col, viewport)
-    const scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], selectedRanges: [], suppressFillHandle: true })
-    const cellCommands = scene.commands.filter(item => 'x' in item && 'y' in item
-      && item.x >= rect.x && item.x < rect.x + rect.width && item.y >= rect.y && item.y < rect.y + rect.height)
-    return {
-      rect,
-      fills: cellCommands.filter(item => item.kind === 'rect' && item.x === rect.x && item.y === rect.y
-        && item.width === rect.width && item.height === rect.height).map(item => item.fill),
-      rectColors: cellCommands.filter(item => item.kind === 'rect').map(item => item.fill),
-      text: cellCommands.filter(item => item.kind === 'text').map(item => item.text),
-      fonts: cellCommands.filter(item => item.kind === 'text').map(item => item.font),
-    }
-  },
-  rect: (address, header) => {
-    const position = parseCellKey(address), element = document.querySelector('.spreadsheet-canvas'), scroll = element.querySelector('.canvas-scroll'), bounds = element.getBoundingClientRect()
-    const view = renderedWorkbook(), sheet = view.sheets.find(item => item.id === current().activeSheetId) ?? view.sheets[0], geometry = new SpreadsheetGeometry(sheet)
-    const rect = geometry.cellRect(position.row, position.col, { width: bounds.width, height: bounds.height, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: Number(document.querySelector('.sheet-zoom-value')?.textContent?.replace('%', '')) / 100 || 1 })
-    return { x: bounds.left + (header === 'row' ? 12 : rect.x + Math.min(12, rect.width / 2)), y: bounds.top + (header === 'column' ? 12 : rect.y + rect.height / 2) }
-  },
-  markerPixels: async () => {
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-    const canvas = document.querySelector('.canvas-surface canvas'), context = canvas.getContext('2d'), data = context.getImageData(0, 0, Math.min(canvas.width, 230), Math.min(canvas.height, 100)).data
-    let hash = 2166136261; for (const value of data) hash = Math.imul(hash ^ value, 16777619)
-    return hash >>> 0
-  },
-}
-createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
-  default: () => h(ExcelWorkbench, { ref: workbenchRef,
-    key: standalone ? 'standalone-painter' : unitKey('workbook', studio.editor.workbook.model.id, studio.editor.history.units[studio.editor.workbook.model.id]),
-    modelValue: standalone ? view.value : undefined, studioWorkbookModel: standalone ? undefined : studio.editor.workbook.model,
-    studio: standalone ? undefined : studio, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
-    'onUpdate:modelValue': value => { emitted++; if (standalone) { base = applyExcelWorkbookView(base, value); view.value = value } else studio.editor.replaceWorkbookFromView(value, studio.regionalSettings.region.value) },
-    onUndo: () => api.getActiveWorkbook().undo(), onRedo: () => api.getActiveWorkbook().redo(), onNotify: value => notices.push(copy(value)),
-  }),
-}) }).mount('#app')
-window.addEventListener('pagehide', () => studio.dispose(), { once: true })
-</script></body></html>`
-
-let server, browser, page, baseURL, errors
-beforeAll(async () => {
-  server = await createServer({ cacheDir: 'test-results/vite-cache/sheet-format-painter', configFile: false, root: process.cwd(), plugins: [vue(), {
-    name: 'sheet-format-painter-fixture', configureServer(vite) {
-      vite.middlewares.use(fixturePath, async (_req, res, next) => {
-        try { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(await vite.transformIndexHtml(fixturePath, fixture)) } catch (error) { next(error) }
-      })
-    },
-  }], server: { host: '127.0.0.1', port: 0, watch: null, hmr: false, ws: false }, logLevel: 'error' })
-  await server.listen()
-  const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('Vite did not allocate an HTTP port')
-  baseURL = 'http://127.0.0.1:' + address.port + fixturePath
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-afterAll(async () => { await browser?.close(); await server?.close() })
-beforeEach(async () => {
-  errors = []; page = await browser.newPage({ viewport: { width: 1800, height: 900 } })
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-format-painter-workbench.html', import.meta.url))
+const baseURL = `/@fs/${fixturePath.replaceAll('\\', '/')}`
+let page, errors
+test.use({ viewport: { width: 1800, height: 900 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors = []
+  page.setDefaultTimeout(10_000)
+  page.setDefaultNavigationTimeout(30_000)
+  page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(baseURL); await expect(grid()).toBeVisible({ timeout: 30_000 }); await expect(canvas()).toHaveCount(1)
+  await page.goto(baseURL)
+  await expect(grid()).toBeVisible({ timeout: 30_000 })
+  await expect(canvas()).toHaveCount(1)
   await canvas().evaluate(element => { element.dataset.painterTestMount = 'original' })
-}, 60_000)
-afterEach(async () => { try { assert.deepEqual(errors, []) } finally { await page?.close() } })
+})
+test.afterEach(() => assert.deepEqual(errors, []))
 const grid = () => page.getByRole('grid', { name: '工作表画布', exact: true })
 const canvas = () => page.locator('.canvas-surface canvas')
 const editor = () => page.locator('.canvas-cell-input input, .canvas-cell-input textarea')
@@ -310,6 +79,7 @@ test('standalone in-place host updates remain editable and a model echo publishe
 })
 
 for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' : 'Studio'} UI painter publishes one complete Worker result`, async () => {
+  test.setTimeout(180_000)
   if (standalone) { await page.goto(baseURL + '?standalone'); await expect(grid()).toBeVisible() }
   await page.evaluate(() => window.painterFixture.seed('large-range'))
   await select('A1'); const before = await snapshot(); await arm()
@@ -333,7 +103,7 @@ for (const standalone of [false, true]) test(`large ${standalone ? 'standalone' 
       await expect.poll(async () => (await cell('100005:1'))?.style.fill).toBe('#abcdef')
     } finally { await final.dispose() }
   }
-}, 180_000)
+})
 
 test('run-only painting updates Canvas font and one history entry while preserving target text', async () => {
   await page.evaluate(() => window.painterFixture.seed('rich-fonts'))
@@ -984,7 +754,7 @@ test('condition-panel list actions keep independent protected priorities and rej
   }
 })
 
-test.each(['classic', 'grid'])('condition-panel scope follows the last selection, library theme and cancel focus in %s', async variant => {
+for (const variant of ['classic', 'grid']) test(`condition-panel scope follows the last selection, library theme and cancel focus in ${variant}`, async () => {
   await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-scope') }, variant)
   await select('A1')
   const before = await snapshot(), beforeRevision = await revision()
@@ -1023,8 +793,8 @@ test.each(['classic', 'grid'])('condition-panel scope follows the last selection
   assert.equal((await history()).undo, 0)
 })
 
-test.each(['classic', 'grid'].flatMap(variant => ['edit', 'clear'].map(action => ({ variant, action }))))(
-  'condition-panel scoped $action retains hidden protection and one reversible snapshot in $variant', async ({ variant, action }) => {
+for (const variant of ['classic', 'grid']) for (const action of ['edit', 'clear']) test(
+  `condition-panel scoped ${action} retains hidden protection and one reversible snapshot in ${variant}`, async () => {
     await page.evaluate(value => {
       window.painterFixture.variant(value)
       window.painterFixture.seed('conditional-scope')
@@ -1071,8 +841,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['edit', 'clear'].map(action =>
   },
 )
 
-test.each(['classic', 'grid'].flatMap(variant => [false, true].map(locked => ({ variant, locked }))))(
-  'condition-panel scoped move crosses hidden priority slots with protection=$locked in $variant', async ({ variant, locked }) => {
+for (const variant of ['classic', 'grid']) for (const locked of [false, true]) test(
+  `condition-panel scoped move crosses hidden priority slots with protection=${locked} in ${variant}`, async () => {
     await page.evaluate(({ variant, locked }) => {
       window.painterFixture.variant(variant)
       window.painterFixture.seed('conditional-scope')
@@ -1171,8 +941,8 @@ test('condition-panel style edits preserve unedited imported expression and nume
   assert.equal((await history()).undo, 2); assert.deepEqual(await valueEvents(), [])
 })
 
-test.each(['classic', 'grid'].flatMap(variant => ['othersCanView', 'noOneElseCanView'].map(viewState => ({ variant, viewState }))))(
-  'condition-panel hides a multi-range rule whose remote scope is protected in $variant with $viewState', async ({ variant, viewState }) => {
+for (const variant of ['classic', 'grid']) for (const viewState of ['othersCanView', 'noOneElseCanView']) test(
+  `condition-panel hides a multi-range rule whose remote scope is protected in ${variant} with ${view}State`, async () => {
     await page.evaluate(({ variant, viewState }) => {
       window.painterFixture.variant(variant); window.painterFixture.seed('conditional-scope')
       window.painterFixture.protect({ startRow: 14, endRow: 14, startCol: 9, endCol: 9 }, viewState)
@@ -1191,8 +961,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['othersCanView', 'noOneElseCan
   },
 )
 
-test.each(['classic', 'grid'].flatMap(variant => [false, true].map(locked => ({ variant, locked }))))(
-  'condition-panel native dragging moves visible IDs across hidden priority slots with protection=$locked in $variant', async ({ variant, locked }) => {
+for (const variant of ['classic', 'grid']) for (const locked of [false, true]) test(
+  `condition-panel native dragging moves visible IDs across hidden priority slots with protection=${locked} in ${variant}`, async () => {
     await page.evaluate(({ variant, locked }) => {
       window.painterFixture.variant(variant); window.painterFixture.seed('conditional-scope')
       if (locked) window.painterFixture.protect({ startRow: 10, endRow: 10, startCol: 13, endCol: 13 })
@@ -1222,7 +992,7 @@ test.each(['classic', 'grid'].flatMap(variant => [false, true].map(locked => ({ 
   },
 )
 
-test.each(['classic', 'grid'])('condition-panel composition keeps Ant inputs editable and blocks submission, cancellation and Escape in %s', async variant => {
+for (const variant of ['classic', 'grid']) test(`condition-panel composition keeps Ant inputs editable and blocks submission, cancellation and Escape in ${variant}`, async () => {
   await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-boundary') }, variant)
   await select('G7'); const before = await snapshot(); await openConditionalPanel(); await editConditionalRule()
   const input = conditionalPanel().getByRole('textbox', { name: '应用范围', exact: true })
@@ -1242,7 +1012,7 @@ test.each(['classic', 'grid'])('condition-panel composition keeps Ant inputs edi
   assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
 })
 
-test.each(['classic', 'grid'])('condition-panel hover, keyboard focus and edited scopes preview the Canvas without changing selection or history in %s', async variant => {
+for (const variant of ['classic', 'grid']) test(`condition-panel hover, keyboard focus and edited scopes preview the Canvas without changing selection or history in ${variant}`, async () => {
   await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-scope') }, variant)
   await select('A1'); const before = await snapshot(), selection = await page.evaluate(() => window.painterFixture.selectionState())
   await openConditionalPanel(); assert.deepEqual(await conditionalPreview(), [])
@@ -1259,7 +1029,7 @@ test.each(['classic', 'grid'])('condition-panel hover, keyboard focus and edited
   assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await snapshot(), before)
 })
 
-test.each(['classic', 'grid'])('a directly opened conditional editor previews its initial selection before the first input in %s', async variant => {
+for (const variant of ['classic', 'grid']) test(`a directly opened conditional editor previews its initial selection before the first input in ${variant}`, async () => {
   await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-scope') }, variant)
   await select('A1:A2'); const before = await snapshot()
   await page.getByRole('tab', { name: '数据', exact: true }).click(); await command('sheet.operation.open-conditional-formatting')
@@ -1270,8 +1040,8 @@ test.each(['classic', 'grid'])('a directly opened conditional editor previews it
   assert.deepEqual(await conditionalPreview(), []); assert.deepEqual(await snapshot(), before); assert.equal((await history()).undo, 0)
 })
 
-test.each(['classic', 'grid'].flatMap(variant => ['history', 'reopen'].map(mode => ({ variant, mode }))))(
-  'condition-panel $mode invalidation preserves a competing focus and gives a fresh owner to reopening in $variant', async ({ variant, mode }) => {
+for (const variant of ['classic', 'grid']) for (const mode of ['history', 'reopen']) test(
+  `condition-panel ${mode} invalidation preserves a competing focus and gives a fresh owner to reopening in ${variant}`, async () => {
     await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-boundary') }, variant)
     await select('G7'); const original = await conditionalRules(); await openConditionalPanel(); await editConditionalRule('A1:A4', '=A1>8')
     const name = page.getByRole('textbox', { name: '名称框', exact: true }); await name.focus()
@@ -1285,8 +1055,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['history', 'reopen'].map(mode 
   },
 )
 
-test.each(['classic', 'grid'].flatMap(variant => ['content', 'activation'].map(mode => ({ variant, mode }))))(
-  'condition-panel command listener $mode changes invalidate the old owner without taking over a new drawer in $variant', async ({ variant, mode }) => {
+for (const variant of ['classic', 'grid']) for (const mode of ['content', 'activation']) test(
+  `condition-panel command listener ${mode} changes invalidate the old owner without taking over a new drawer in ${variant}`, async () => {
     await page.evaluate(value => { window.painterFixture.variant(value); window.painterFixture.seed('conditional-boundary') }, variant)
     await select('G7'); await openConditionalPanel(); await editConditionalRule('A1:A4', '=A1>8')
     await page.evaluate(value => window.painterFixture.reenterConditional(value), mode)
@@ -1324,9 +1094,9 @@ test('switching sheets closes condition-panel drafts before they can be submitte
   await conditionalPanel().getByRole('button', { name: /^取\s*消$/ }).click(); await expectConditionalClosed()
 })
 
-test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMap(type =>
+for (const { variant, type, source } of ['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMap(type =>
   ['inline', 'reference'].map(source => ({ variant, type, source })),
-)))('$variant $type $source management preserves option colors through edits, history and snapshot reopen', async ({ variant, type, source }) => {
+))) test(`${variant} ${type} ${source} management preserves option colors through edits, history and snapshot reopen`, async () => {
   await page.evaluate(value => window.painterFixture.variant(value), variant)
   await page.evaluate(rule => window.painterFixture.command('sheet.command.set-data-validation', undefined, { rule }), {
     id: 'colored-validation', type,
@@ -1391,8 +1161,8 @@ test.each(['classic', 'grid'].flatMap(variant => ['list', 'listMultiple'].flatMa
   await expect.poll(async () => (await snapshot()).sheets[0].dataValidations[0]).toEqual(converted)
 })
 
-test.each(['classic', 'grid'].flatMap(variant => ['whole', 'checkbox', 'list', 'listMultiple'].map(type => ({ variant, type }))))(
-  '$variant $type conversion does not invent list colors from a numeric or checkbox operand', async ({ variant, type }) => {
+for (const variant of ['classic', 'grid']) for (const type of ['whole', 'checkbox', 'list', 'listMultiple']) test(
+  `${variant} ${type} conversion does not invent list colors from a numeric or checkbox operand`, async () => {
     await page.evaluate(value => window.painterFixture.variant(value), variant)
     await page.evaluate(rule => window.painterFixture.command('sheet.command.set-data-validation', undefined, { rule }), {
       id: 'uncolored-validation', type,

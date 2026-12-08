@@ -1,18 +1,7 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-
-let server
-let clipboard
-let models
-
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  clipboard = await server.ssrLoadModule('/packages/office-studio/src/features/document/services/document-clipboard.ts')
-  models = await server.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
-})
-
-afterAll(async () => { await server?.close() })
+import { test } from 'vitest'
+import * as clipboard from '../src/features/document/services/document-clipboard.ts'
+import * as models from '../src/features/document/model/document-model.ts'
 
 test('binary-only clipboard data becomes a real image paste and remains an empty plain-text projection', () => {
   const image = models.createParagraph(); image.type = 'image'; image.runs = []

@@ -1,5 +1,6 @@
-import { describe, test, afterAll, beforeAll } from 'vitest'
+import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
+import * as module from '../src/index.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { toExcelCellView } from '../src/services/excelViewAdapter.ts'
 import { createSheetCellEditSession } from '../src/features/sheet-workbench/sheet-cell-edit-session.ts'
@@ -11,10 +12,8 @@ import { planSheetCellInlineFontFormat, planSheetCellInlineStyle } from '../src/
 import { planSheetCellInput } from '../src/features/sheet-workbench/sheet-cell-input-command.ts'
 import { setSheetCellStyleProperties } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
 import { sheetCellRichTextFromPublicBody } from '../src/features/sheet-images/sheet-cell-body-style.ts'
-import { createServer } from 'vite'
 
 describe('cell inline format', () => {
-  // Draft: model, operation and input-commit contracts; not executed.
   const defaults = { region: 'en-US', currentYear: 2026, userId: 'local-user' }
   const trace = (source, operations = [], sessionId = 'inline-draft') => ({ version: 1, sessionId, source, operations })
   const format = (at, input, start, end, field, value) => ({ at, input, start, end, field, value })
@@ -369,13 +368,6 @@ describe('cell inline format', () => {
 })
 
 describe('cell inline format api', () => {
-  // Draft: real command registration, content history and snapshot integration; not executed.
-  let server, module
-  beforeAll(async () => {
-    server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-    module = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  })
-  afterAll(async () => { await server?.close() })
   function runtime(t) {
     const model = module.createBlankWorkbook(); model.id = 'inline-api'; model.calculationMode = 'manual'
     model.sheets = ['First', 'Second'].map((name, index) => ({ ...module.createBlankSheet(name), id: 'inline-api-' + index, rowCount: 30, columnCount: 12 }))

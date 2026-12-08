@@ -18,8 +18,9 @@ export interface SheetRangeThemeSheet extends SheetAxisDimensions {
   autoFilter?: SpreadsheetSheet['autoFilter']
 }
 export function sheetRangeThemeByName(name: string, context: SheetRangeThemeContext = {}): SheetRangeThemeStyle | undefined {
+  const themes = context.rangeThemes
   return Object.hasOwn(SHEET_BUILTIN_RANGE_THEMES, name) ? SHEET_BUILTIN_RANGE_THEMES[name]
-    : context.rangeThemes && Object.hasOwn(context.rangeThemes, name) ? context.rangeThemes[name] : undefined
+    : themes && name in themes && Object.hasOwn(themes, name) ? themes[name] : undefined
 }
 export function sheetRangeThemeRangesIntersect(first: CellRange, second: CellRange): boolean {
   return first.startRow <= second.endRow && first.endRow >= second.startRow && first.startCol <= second.endCol && first.endCol >= second.startCol

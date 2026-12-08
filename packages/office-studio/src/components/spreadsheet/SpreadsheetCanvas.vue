@@ -54,6 +54,7 @@ import { createSheetRichTextEditorScene, hitSheetRichTextEditor, hitSheetRichTex
 import { clampSheetRichTextEditorScroll, stepSheetRichTextEditorDragScroll } from '../../rendering/spreadsheet/rich-text-editor-scroll.ts'
 import type { ExcelCellView, ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { sheetViewCellAt } from '../../services/excelViewAdapter.ts'
+import { createSheetCellPresentationReader } from './sheet-cell-presentation.ts'
 import { fillPreviewRange, hitSelectionFillHandle, SHEET_SELECTION_STROKE_WIDTH, sheetCopyOutlineCommands } from '../../rendering/spreadsheet/selection'
 import { nextSheetCopyDashOffset, SHEET_CARET_BLINK_ON, SHEET_CARET_BLINK_OFF } from '../../rendering/spreadsheet/selection-animation.ts'
 import { detectSheetFillDownEndRow, type SheetFillApplyType } from '../../features/sheet-workbench/sheet-fill.ts'
@@ -398,7 +399,8 @@ const conditionalExpressions = useSheetConditionalExpressions({
   userId: () => props.currentUserId ?? 'local-user', region: () => region.value, assertCurrent: () => props.sparklineAssertCurrent?.(),
   canViewCell: (row, column) => cellPaintOptions.value.canViewCell?.(row, column) !== false,
 })
-const preparedCellPaintOptions = computed(() => ({ ...cellPaintOptions.value, conditionalFormatScopes: conditionalStatistics.read.value,
+const cellPresentationAt = createSheetCellPresentationReader(() => props.sheet)
+const preparedCellPaintOptions = computed(() => ({ ...cellPaintOptions.value, cellAt: cellPresentationAt, conditionalFormatScopes: conditionalStatistics.read.value,
   conditionalFormatFormulas: conditionalExpressions.read.value }))
 const cellPaint = computed(() => {
   fontRevision.value
@@ -813,8 +815,9 @@ const editInputStyles = computed(() => ({
     borderRadius: 0,
     background: useRichTextEditor.value ? 'transparent' : editedCell.value?.background ?? '#ffffff',
     boxShadow: 'none',
+    outline: 'none',
   },
-  input: { boxSizing: 'border-box' as const, height: '100%', padding: 0,
+  input: { boxSizing: 'border-box' as const, height: '100%', padding: 0, outline: 'none', boxShadow: 'none',
     color: useRichTextEditor.value && !composing.value ? 'transparent' : editedCell.value?.color ?? SHEET_DEFAULT_TEXT_COLOR,
     caretColor: useRichTextEditor.value && !composing.value ? 'transparent' : editorCaretColor(editedCell.value?.background ?? '#ffffff'),
     font: 'inherit', textAlign: sheetCellTextAlignment(editedCell.value),
@@ -822,7 +825,7 @@ const editInputStyles = computed(() => ({
     textDecorationLine: [editedCell.value?.underline ? 'underline' : '', editedCell.value?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || 'none' },
 }))
 const editTextAreaStyles = computed(() => ({
-  root: { boxSizing: 'border-box' as const, height: '100%', minHeight: 0, border: 0, borderRadius: 0, background: 'transparent', boxShadow: 'none' },
+  root: { boxSizing: 'border-box' as const, height: '100%', minHeight: 0, border: 0, borderRadius: 0, background: 'transparent', boxShadow: 'none', outline: 'none' },
   textarea: { ...editInputStyles.value.input, minHeight: 0, border: 0, borderRadius: 0, resize: 'none' as const,
     lineHeight: `${editFont.value.lineHeight}px`, whiteSpace: sheetCellWrapStrategy(editedCell.value) === 'wrap' ? 'pre-wrap' as const : 'pre' as const,
     overflow: useRichTextEditor.value && !composing.value ? 'hidden' : 'auto', background: 'transparent', boxShadow: 'none',
@@ -1180,7 +1183,7 @@ function createSheetContextMenuContext(hit: GridHit): SheetContextMenuContext {
     canVisibilityColumns: columnRanges.length > 0 && canEditSheet && canEditProtectedRanges(props.sheet, columnRanges, userId),
     sparkline: sparkline?.visible ? { ranges: ranges.map(range => ({ startRow: range.startRow, endRow: range.endRow,
       startColumn: range.startCol, endColumn: range.endCol, sheetId: props.sheet.id })), primary, canEdit: sparkline.canEdit,
-      canDelete: sparkline.canDelete, expectedRevision: props.workbookRevision } : undefined,
+      canDelete: sparkline.canDelete, canDeleteGroup: sparkline.canDeleteGroup, expectedRevision: props.workbookRevision } : undefined,
     outline: hit.kind === 'row' || hit.kind === 'column' ? { context: { unitId: props.workbookId ?? 'standalone-workbook',
       sheetId: props.sheet.id, sheet: props.sheet, userId, selections: (hit.kind === 'row' ? rowRanges : columnRanges).map(range => ({
         ...range, rangeType: hit.kind === 'row' ? 1 as const : 2 as const })) }, owner: outlineOwner() } : undefined,

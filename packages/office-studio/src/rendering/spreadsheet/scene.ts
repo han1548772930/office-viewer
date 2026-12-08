@@ -57,6 +57,8 @@ export function sheetNumberFormatPreviewPatternAt(preview: SheetNumberFormatPrev
 }
 
 export interface SpreadsheetSceneOptions {
+  /** Canvas-owned presentation reader; detached renders resolve directly. */
+  cellAt?: (row: number, column: number) => ExcelCellView
   suppressFreezeGuides?: boolean
   chartPageTheme?: { canvas: string; paper: string; border: string }
   /** Host appearance only; author cell colors and printed content are separate. */
@@ -125,7 +127,7 @@ export function displayCell(cell: ExcelCellView | undefined, date1904 = false, r
 export type SpreadsheetScene = RenderScene & { hyperlinkHits: Array<SheetCellTextHyperlinkHit & { key: string }> }
 export type SpreadsheetDrawingSceneOptions = Pick<SpreadsheetSceneOptions, 'overlayCommands' | 'imageCommands' | 'drawingOrder'>
 export type SpreadsheetSceneLayers = SpreadsheetScene & { drawingOffset: number; cellBackground: RetainedSceneBackground }
-type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
+type SpreadsheetCellPaintOptions = Pick<SpreadsheetSceneOptions, 'cellAt' | 'interactionTheme' | 'gridlinesColor' | 'sparklineContext' | 'region'
   | 'searchMatchAt' | 'numberFormatPreview' | 'imageSource' | 'imageStatus' | 'imageVisible' | 'backgroundImageSource'
   | 'backgroundImageVersion' | 'validationTagTheme' | 'validationTagOptions' | 'checkboxRenderable' | 'checkboxStaticState'
   | 'validationInvalid' | 'validationInvalidColor' | 'cellNoteAt' | 'cellNoteColor' | 'cellThreadStateAt' | 'cellThreadColor'
@@ -142,6 +144,7 @@ export function createSpreadsheetScene(geometry: SpreadsheetGeometry, viewport: 
 /** Selection changes reuse the exact cell paint order, including why a tint
  * belongs below text, search highlights and authored borders. */
 export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewport: GridViewport, options: SpreadsheetCellPaintOptions) {
+  const cellAt = options.cellAt ?? ((row: number, column: number) => sheetViewCellAt(geometry.sheet, row, column))
   const headerWidth = geometry.headerWidth, headerHeight = geometry.headerHeight
   const interaction = createSpreadsheetInteractionTheme(options.interactionTheme)
   const gridlineColor = geometry.sheet.showGridlines === false ? undefined
@@ -188,7 +191,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
       date1904: geometry.sheet.date1904 ?? false, modified: false, pivotTables: [] }
   }
   const paintCell = (row: number, column: number, clip: RenderRect, foreground: DrawCommand[], borders: DrawCommand[], visibleRange: CellRange, foregroundOnly = false) => {
-    const key = cellAddress(row, column), cell = sheetViewCellAt(geometry.sheet, row, column), rect = geometry.cellRect(row, column, viewport)
+    const key = cellAddress(row, column), cell = cellAt(row, column), rect = geometry.cellRect(row, column, viewport)
     const merge = geometry.mergeAt(row, column)
     // A merged owner can contribute to several frozen panes. Paint its full
     // frame in the receiving pane, then clip, just like its selection outline.
@@ -262,7 +265,7 @@ export function createSpreadsheetCellPaint(geometry: SpreadsheetGeometry, viewpo
     if (!foregroundOnly) tintPositions.push({ index: commands.length, key, row, column, rect, clip })
     if ((cell?.border || merge) && !foregroundOnly) {
       const segments = merge ? sheetMergedBorderSegments({ startRow: merge.startRow, endRow: merge.endRow, startCol: merge.startColumn, endCol: merge.endColumn },
-        (segmentRow, segmentCol) => sheetViewCellAt(geometry.sheet, segmentRow, segmentCol).border, visibleRange)
+        (segmentRow, segmentCol) => cellAt(segmentRow, segmentCol).border, visibleRange)
         : (['top', 'bottom', 'left', 'right'] as const).map(side => ({ side, row, col: column, edge: cell?.border?.[side] }))
       for (const segment of segments) {
         const { side } = segment, edge = borderEdge(segment.edge)

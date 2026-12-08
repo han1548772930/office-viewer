@@ -307,7 +307,12 @@ test('Sheets uses classic Ribbon, a formula header, Canvas and one product foote
   const nameBox = formula.getByRole('textbox', { name: '名称框', exact: true })
   const nameBoxFrame = formula.locator('.name-box-frame')
   await expect.poll(async () => (await nameBoxFrame.boundingBox())?.width).toBe(100)
-  await expect.poll(async () => (await nameBox.boundingBox())?.width).toBe(99)
+  await expect(nameBoxFrame).toHaveCSS('border-inline-end-style', 'solid')
+  await expect.poll(() => nameBox.evaluate(input => {
+    const frame = input.closest('.name-box-frame')!
+    const divider = Number.parseFloat(getComputedStyle(frame).borderInlineEndWidth)
+    return Math.abs(input.getBoundingClientRect().width + divider - frame.getBoundingClientRect().width)
+  })).toBeLessThan(0.1)
   await expect(nameBox).toHaveCSS('border-top-left-radius', '0px')
   await expect(formula.getByRole('textbox', { name: '公式编辑', exact: true })).toHaveCSS('border-top-left-radius', '0px')
   const fontSelector = ribbon(page).locator('[data-ribbon-item="sheet.command.set-font-family"] .ribbon-select').filter({ visible: true })

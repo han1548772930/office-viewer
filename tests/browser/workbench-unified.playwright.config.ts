@@ -5,8 +5,14 @@ import officeWorkbench from './office-workbench.playwright.config'
 export default defineConfig({
   ...officeWorkbench,
   testMatch: [
-    'office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts', 'office-sync-journal.spec.ts', 'office-worker-smoke.spec.ts',
-    'document-workbench.spec.ts', 'sheet-quick-validation.spec.ts',
+    'office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts', 'office-sync-journal.spec.ts',
+    'document-workbench.spec.ts', 'document-comparison.spec.ts', 'document-mail-merge-mapping.spec.ts',
+    'document-native-editing-protection.spec.ts', 'document-spelling.spec.ts',
+    'sheet-quick-validation.spec.ts', 'sheet-cell-editing.spec.ts',
+    'sheet-rich-text-input.spec.js', 'sheet-cell-inline-format.spec.js', 'sheet-format-painter.spec.js',
+    'sheet-sparkline-settings.spec.js', 'sheet-sparkline-preparation.spec.js', 'sheet-slicer-drawing.spec.js',
+    'slicer-settings-ui.spec.js', 'slicer-connections-ui.spec.js', 'timeline-settings-ui.spec.js', 'slicer-member-worker.spec.js',
+    'sheet-toolbar.spec.ts', 'sheet-data-toolbar.spec.ts', 'docs-toolbar-table.spec.ts', 'feature-panels.spec.ts',
     'sheet-view-toolbar.spec.ts', 'sheet-print.spec.ts',
     'sheet-outline-workbench.spec.ts', 'sheet-outline-dialogs.spec.ts',
   ],

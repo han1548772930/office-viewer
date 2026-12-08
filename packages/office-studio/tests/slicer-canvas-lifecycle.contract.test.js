@@ -1,21 +1,14 @@
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test, vi } from 'vitest'
-import { createServer } from 'vite'
+import { beforeAll, test, vi } from 'vitest'
 import { effectScope, shallowRef } from 'vue'
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import { slicerDrawingWorkbook } from './fixtures/slicer-drawing-model-fixture.js'
+import * as sdk from '../src/index.ts'
+import * as canvas from '../src/features/slicer/use-slicer-canvas-data.ts'
+import * as panel from '../src/features/pivot/services/pivot-table-panel-host.ts'
 
-let server, sdk, canvas, panel, computeOptions
-beforeAll(async () => {
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  ;[sdk, canvas, panel] = await Promise.all([
-    '/packages/office-studio/src/index.ts',
-    '/packages/office-studio/src/features/slicer/use-slicer-canvas-data.ts',
-    '/packages/office-studio/src/features/pivot/services/pivot-table-panel-host.ts',
-  ].map(path => server.ssrLoadModule(path)))
-  computeOptions = await nodeComputeWorkerOptions()
-})
-afterAll(async () => { await server?.close() })
+let computeOptions
+beforeAll(async () => { computeOptions = await nodeComputeWorkerOptions() })
 
 function setup(t, workbook) {
   workbook.calculationMode = 'manual'

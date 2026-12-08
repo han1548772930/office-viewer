@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { afterEach, test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as modelUtils from '../src/features/document/model/document-model.ts'
+import * as codec from '../src/api/document-body-codec.ts'
+import * as layout from '../src/features/document/layout/document-layout.ts'
+import * as borders from '../src/features/document/model/document-horizontal-line.ts'
+import * as segments from '../src/api/document-segments.ts'
+import * as sections from '../src/features/document/services/section-header-footer.ts'
 
-let server, OfficeStudio, FDocument, domain, modelUtils, codec, layout, borders, segments, sections
 const studios = new Set(), copy = value => structuredClone(value)
-beforeAll(async () => {
-  server = await createServer({ configFile: process.cwd() + '/vite.config.ts', root: process.cwd(), cacheDir: 'node_modules/.vite/document-paragraph-public-style', optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, modelUtils, codec, layout, borders, segments, sections] = await Promise.all(['domain/model', 'features/document/model/document-model',
-    'api/document-body-codec', 'features/document/layout/document-layout', 'features/document/model/document-horizontal-line', 'api/document-segments',
-    'features/document/services/section-header-footer'].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const paragraph = (id, text = id) => ({ ...modelUtils.createParagraph(text), id })
 const edge = (color = '#123456') => ({ width: 0.5, padding: 4, color: { rgb: color }, dashStyle: 1, style: 'double', future: 'retained' })
 const allEdges = () => Object.fromEntries(['Top', 'Left', 'Bottom', 'Right', 'Between'].map(side => ['border' + side, edge()]))

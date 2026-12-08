@@ -1,16 +1,13 @@
 import { nodeComputeWorkerOptions } from './fixtures/node-compute-worker.js'
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
+import { beforeAll, test } from 'vitest'
+import * as module from '../src/index.ts'
+import * as externalFormula from '../src/api/sheet-formula-external-references.ts'
 
-let server, module, formulaRecalculationOptions, externalFormula
+let formulaRecalculationOptions
 beforeAll(async () => {
   formulaRecalculationOptions = await nodeComputeWorkerOptions()
-  server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', logLevel: 'error' })
-  module = await server.ssrLoadModule('/packages/office-studio/src/index.ts')
-  externalFormula = await server.ssrLoadModule('/packages/office-studio/src/api/sheet-formula-external-references.ts')
 })
-afterAll(async () => { await server?.close() })
 const copy = value => JSON.parse(JSON.stringify(value))
 function runtime(t, options = {}) {
   const model = module.createBlankWorkbook(); model.id = 'input-api-book'; model.calculationMode = 'manual'

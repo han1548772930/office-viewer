@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
-import { afterAll, afterEach, beforeAll, test } from 'vitest'
-import { createServer } from 'vite'
-let server, OfficeStudio, FDocument, domain, model
+import { afterEach, test } from 'vitest'
+import { OfficeStudio } from '../src/api/office-studio.ts'
+import { FDocument } from '../src/api/facade.ts'
+import * as domain from '../src/domain/model.ts'
+import * as model from '../src/features/document/model/document-model.ts'
+
 const studios = new Set(), copy = value => structuredClone(value)
-beforeAll(async () => {
-  server = await createServer({ configFile: process.cwd() + '/vite.config.ts', root: process.cwd(), cacheDir: 'node_modules/.vite/document-section-facade',
-    optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: 'custom', logLevel: 'error' })
-  ;({ OfficeStudio } = await server.ssrLoadModule('/packages/office-studio/src/api/office-studio.ts'))
-  ;({ FDocument } = await server.ssrLoadModule('/packages/office-studio/src/api/facade.ts'))
-  ;[domain, model] = await Promise.all(['domain/model', 'features/document/model/document-model'].map(path => server.ssrLoadModule('/packages/office-studio/src/' + path + '.ts')))
-})
 afterEach(() => { for (const studio of studios) studio.dispose(); studios.clear() })
-afterAll(async () => { await server?.close() })
 const paragraph = (id, text = id) => ({ ...model.createParagraph(text), id })
 function open(input = { ...domain.createBlankDocument(), id: 'section-facade', blocks: [paragraph('a', 'Alpha'), paragraph('tail', 'Tail')] }) {
   const studio = new OfficeStudio({ document: input, currentUserId: 'owner' }); studios.add(studio); studio.activateDocument(input.id)

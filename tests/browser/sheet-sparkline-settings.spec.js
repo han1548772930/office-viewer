@@ -1,32 +1,25 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, test } from 'vitest'
-import { chromium, expect } from '@playwright/test'
-import { createServer } from 'vite'
-import { chooseAntSelect } from './ant-select-browser-helpers.js'
+import { fileURLToPath } from 'node:url'
+import { expect, test } from '@playwright/test'
+import { chooseAntSelect } from '../../packages/office-studio/tests/ant-select-browser-helpers.js'
 
-// Deferred real Workbench/Ant/Canvas2D/history/save-reopen drafts. No server or browser has been started.
-// Synthetic composition below does not accept Windows native IME, WebGPU, Office files or performance.
-let server, browser, context, page, url
+const fixturePath = fileURLToPath(new URL('../../packages/office-studio/tests/fixtures/sheet-sparkline-workbench.html', import.meta.url))
+const fixtureURL = `/@fs/${fixturePath.replaceAll('\\', '/')}`
+let page
 const errors = []
-beforeAll(async () => {
-  server = await createServer({ optimizeDeps: { entries: ["packages/office-studio/tests/fixtures/sheet-sparkline-workbench.html"] }, cacheDir: 'test-results/vite-cache/sheet-sparkline-settings', configFile: resolve(process.cwd(), 'vite.config.ts'), root: process.cwd(),
-    server: { host: '127.0.0.1', port: 0, watch: null, hmr: false }, logLevel: 'error' })
-  await server.listen(); const address = server.httpServer.address()
-  if (!address || typeof address === 'string') throw new Error('No Sparkline fixture port allocated')
-  url = `http://127.0.0.1:${address.port}/packages/office-studio/tests/fixtures/sheet-sparkline-workbench.html`
-  browser = await chromium.launch({ channel: 'msedge', headless: true })
-}, 60_000)
-beforeEach(async () => {
-  errors.length = 0; context = await browser.newContext({ viewport: { width: 1440, height: 1100 } }); page = await context.newPage()
-  page.setDefaultTimeout(10_000); page.setDefaultNavigationTimeout(30_000); page.on('pageerror', error => errors.push(error.message))
+test.use({ viewport: { width: 1440, height: 1100 } })
+test.beforeEach(async ({ page: testPage }) => {
+  page = testPage
+  errors.length = 0
+  page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }))
-  await page.goto(url); await page.waitForFunction(() => window.sparklineFixture?.state().groups.length === 2)
-}, 60_000)
-afterEach(async () => {
-  try { await page?.evaluate(() => window.sparklineFixture?.dispose()); assert.deepEqual(errors, []) } finally { await context?.close() }
+  await page.goto(fixtureURL)
+  await page.waitForFunction(() => Boolean(window.sparklineFixture))
 })
-afterAll(async () => { await browser?.close(); await server?.close() })
+test.afterEach(async ({ page }) => {
+  await page.evaluate(() => window.sparklineFixture?.dispose())
+  assert.deepEqual(errors, [])
+})
 const action = (method, ...args) => page.evaluate(({ method, args }) => window.sparklineFixture[method](...args), { method, args })
 const state = () => action('state'), form = () => page.getByTestId('sparkline-panel')
 const selectLabels = { '迷你图类型': '类型', '迷你图主题': '主题', '迷你图线宽': '线宽', '迷你图下限方式': '下限', '迷你图上限方式': '上限',
@@ -37,7 +30,7 @@ const value = (snapshot, address, sheetId = 'data') => {
   for (const character of match[1]) column = column * 26 + character.charCodeAt(0) - 64
   return snapshot.model.sheets.find(sheet => sheet.id === sheetId).cells[`${Number(match[2]) - 1}:${column - 1}`]?.sparkline ?? null
 }
-async function waitHistory(expected) { await page.waitForFunction(expected => window.sparklineFixture.state().history.undo === expected, expected) }
+async function waitHistory(expected) { await page.waitForFunction(expected => window.sparklineFixture.history().undo === expected, expected) }
 async function option(label, text) {
   await chooseAntSelect(page, select(label), text)
 }
@@ -51,8 +44,8 @@ async function apply() { await form().getByRole('button', { name: /^应\s*用$/ 
 async function advanced() { await form().getByRole('tab', { name: '高级设置', exact: true }).click() }
 const typeNames = { line: '折线图', column: '柱形图', winloss: '胜负图', pie: '饼图' }
 
-test.each(['classic', 'grid'].flatMap(variant => Object.keys(typeNames).map(type => [variant, type])))
-  ('%s Ribbon inserts real %s sparklines from multiple source areas and changes actual Canvas pixels', async (variant, type) => {
+for (const variant of ['classic', 'grid']) for (const type of Object.keys(typeNames)) {
+  test(`${variant} Ribbon inserts real ${type} sparklines from multiple source areas and changes actual Canvas pixels`, async () => {
     await action('mount', { withGroups: false, variant }); await action('select', ['I1', 'I3'])
     const before = await state(), pixels = await action('pixels', 'I1')
     await page.getByRole('tab', { name: /^插\s*入$/ }).click()
@@ -65,11 +58,15 @@ test.each(['classic', 'grid'].flatMap(variant => Object.keys(typeNames).map(type
     const saved = await state(), first = value(saved, 'I1'), second = value(saved, 'I3')
     assert.equal(first.type, type); assert.equal(second.type, type); assert.equal(first.groupId, second.groupId)
     assert.equal(first.sourceRange, 'B1:E1'); assert.equal(second.sourceRange, "'Data, O''Neil'!B2:E2")
-    assert.equal(saved.commands.filter(command => command.id === 'sheet.command.set-sparklines').length, 1)
-    assert.notEqual((await action('pixels', 'I1')).hash, pixels.hash)
+    const commands = saved.commands.filter(command => command.id === 'sheet.command.set-sparklines-async')
+    assert.equal(commands.length, 1)
+    assert.equal(commands[0].params.request.kind, 'insert')
+    await action('waitForPaint', 'I1')
+    await expect.poll(async () => (await action('pixels', 'I1')).hash).not.toBe(pixels.hash)
     await action('undo'); assert.deepEqual((await state()).model, before.model)
     await action('redo'); await action('reopen'); assert.deepEqual(value(await state(), 'I3'), second)
   })
+}
 
 test('the UI rectangle placement chooses source rows for a square even with horizontal targets', async () => {
   await action('mount', { withGroups: false }); await open(['I1:J1']); await fields('B1:C2', 'I1:J1')
@@ -77,7 +74,7 @@ test('the UI rectangle placement chooses source rows for a square even with hori
   const saved = await state(); assert.equal(value(saved, 'I1').sourceRange, 'B1:C1'); assert.equal(value(saved, 'J1').sourceRange, 'B2:C2')
 })
 
-test.each(['cell', 'row', 'column'])('the %s Canvas context menu opens real full-group editing and removal entries', async kind => {
+for (const kind of ['cell', 'row', 'column']) test(`the ${kind} Canvas context menu opens real full-group editing and removal entries`, async () => {
   if (kind === 'cell') await action('select', ['G1']); else await action('selectAxis', kind)
   const point = await action('point', 'G1', kind)
   await page.mouse.click(point.x, point.y, { button: 'right' })
@@ -88,7 +85,7 @@ test.each(['cell', 'row', 'column'])('the %s Canvas context menu opens real full
   assert.equal((await state()).history.undo, 0)
 })
 
-test.each(['cell', 'row'])('the %s Canvas deletion preserves unselected members of the same sparkline group', async kind => {
+for (const kind of ['cell', 'row']) test(`the ${kind} Canvas deletion preserves unselected members of the same sparkline group`, async () => {
   if (kind === 'cell') await action('select', ['G1']); else await action('selectAxis', kind)
   const before = await state(), point = await action('point', 'G1', kind)
   await page.mouse.click(point.x, point.y, { button: 'right' })
@@ -105,6 +102,37 @@ test.each(['cell', 'row'])('the %s Canvas deletion preserves unselected members 
   assert.deepEqual(value(await state(), 'G2'), value(before, 'G2'))
 })
 
+test('Canvas context group deletion clears all touched members in one undoable command and preserves other groups', async () => {
+  const before = await state(), point = await action('point', 'G1')
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '迷你图', exact: true }).last().hover()
+  await page.getByRole('menuitem', { name: '删除整组迷你图', exact: true }).last().click()
+  await waitHistory(1)
+  const removed = await state()
+  for (const address of ['G1', 'G2']) assert.equal(value(removed, address), null)
+  for (const address of ['G4', 'G5']) assert.deepEqual(value(removed, address), value(before, address))
+  const commands = removed.commands.filter(command => command.id === 'sheet.command.remove-sparkline')
+  assert.equal(commands.length, 1)
+  assert.equal(commands[0].params.isSingle, false)
+  await action('undo'); assert.deepEqual((await state()).model, before.model)
+  await action('redo'); await action('reopen')
+  for (const address of ['G1', 'G2']) assert.equal(value(await state(), address), null)
+})
+
+test('Canvas context can delete a writable item while disabling deletion of its protected group', async () => {
+  await action('mount', { protectedMember: true, memberUnreadable: true })
+  const before = await state(), point = await action('point', 'G1')
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '迷你图', exact: true }).last().hover()
+  await expect(page.getByRole('menuitem', { name: '删除整组迷你图', exact: true }).last()).toBeDisabled()
+  await page.getByRole('menuitem', { name: '删除迷你图', exact: true }).last().click()
+  await waitHistory(1)
+  const removed = await state()
+  assert.equal(value(removed, 'G1'), null)
+  assert.deepEqual(value(removed, 'G2'), value(before, 'G2'))
+  await action('undo'); assert.deepEqual((await state()).model, before.model)
+})
+
 test('basic Ant settings apply presets, six markers, line width and gradient to the entire selected group', async () => {
   await open(['G2']); const before = await state(), south = value(before, 'G4')
   await option('迷你图主题', '清新'); await option('迷你图线宽', '4 px')
@@ -117,7 +145,8 @@ test('basic Ant settings apply presets, six markers, line width and gradient to 
     assert.equal(current.lineWidth, 4); assert.equal(current.showGradient, true)
     assert.ok(Object.values(current.points).every(point => point.visible && point.color === '#f8be15'))
   }
-  assert.deepEqual(value(saved, 'G4'), south); assert.ok(saved.scene.commands.some(command => command.kind === 'polygon' && command.fill.startsWith('rgba(46,187,122,')))
+  assert.deepEqual(value(saved, 'G4'), south)
+  assert.ok((await action('scene')).commands.some(command => command.kind === 'polygon' && command.fill.startsWith('rgba(46,187,122,')))
   await action('undo'); assert.deepEqual((await state()).model, before.model)
 })
 
@@ -168,7 +197,7 @@ test('combine/uncombine keep the panel open, affect only selected members and us
   await action('undo'); assert.deepEqual((await state()).model, before.model)
 })
 
-test.each([['item', '删除当前迷你图'], ['group', '删除整组迷你图']])('clear %s commits once, preserves source content and survives undo/save-reopen', async (scope, label) => {
+for (const [scope, label] of [['item', '删除当前迷你图'], ['group', '删除整组迷你图']]) test(`clear ${scope} commits once, preserves source content and survives undo/save-reopen`, async () => {
   await open(['G1']); const before = await state(); await form().getByRole('button', { name: label, exact: true }).click(); await waitHistory(1)
   const saved = await state(); assert.equal(value(saved, 'G1'), null)
   if (scope === 'item') assert.deepEqual(value(saved, 'G2'), value(before, 'G2')); else assert.equal(value(saved, 'G2'), null)
@@ -183,7 +212,7 @@ test('item source relocation and group settings publish together in one native h
   await apply(); await waitHistory(1)
   const saved = await state(); assert.equal(value(saved, 'G2'), null); assert.equal(value(saved, 'G1').lineWidth, 3)
   assert.equal(value(saved, 'I3').groupId, 'north'); assert.equal(value(saved, 'I3').sourceRange, "'Data, O''Neil'!B2:E2")
-  const commands = saved.commands.filter(command => command.id === 'sheet.command.set-sparklines'); assert.equal(commands.length, 1)
+  const commands = saved.commands.filter(command => command.id === 'sheet.command.set-sparklines-async'); assert.equal(commands.length, 1)
   assert.equal(commands[0].params.request.kind, 'change-source'); assert.deepEqual(commands[0].params.request.settings, { lineWidth: 3 })
   await action('undo'); assert.deepEqual((await state()).model, before.model); await action('redo'); await action('reopen')
   assert.deepEqual(value(await state(), 'I3'), value(saved, 'I3'))
@@ -214,7 +243,7 @@ test('a real false result preserves the panel and produces neither applied nor c
   await expect(form()).toBeVisible()
 })
 
-test.each(['revision', 'history', 'host'])('dirty panel drafts remain visible and block publication after %s changes', async kind => {
+for (const kind of ['revision', 'history', 'host']) test(`dirty panel drafts remain visible and block publication after ${kind} changes`, async () => {
   await open(); await option('迷你图数据操作', '修改当前迷你图的数据与位置')
   const input = form().getByRole('textbox', { name: '迷你图源数据区域', exact: true }); await input.fill('B2:E2')
   if (kind === 'revision') await action('editCell', 'B1', 777)
@@ -234,7 +263,7 @@ test('explicit reload discards a stale draft and captures the latest real source
   await fields('B2:E2', 'I1'); await apply(); await waitHistory(2); assert.equal(value(await state(), 'I1').sourceRange, 'B2:E2')
 })
 
-test.each(['target', 'studio'])('retained Ant input callbacks cannot edit a replacement %s panel', async kind => {
+for (const kind of ['target', 'studio']) test(`retained Ant input callbacks cannot edit a replacement ${kind} panel`, async () => {
   await action('mount', { withGroups: false }); await open(['I1'])
   const callback = await action('captureCallback', '迷你图源数据区域')
   if (kind === 'studio') await action('switchUser', 'peer')
@@ -285,7 +314,7 @@ test('Ant form, popups and Canvas retain editable theme behavior in classic and 
   await action('zoom', 125); await action('scroll', 30, 10); assert.ok((await action('pixels', 'G1')).bytes > 0)
 })
 
-test.each(['cancel', 'apply'])('the production panel restores the captured Ant name-box focus after %s', async mode => {
+for (const mode of ['cancel', 'apply']) test(`the production panel restores the captured Ant name-box focus after ${mode}`, async () => {
   await action('mount', { withGroups: false }); const name = page.getByRole('textbox', { name: '名称框', exact: true })
   await name.focus(); await open(['I1'])
   if (mode === 'cancel') await form().getByRole('button', { name: /^取\s*消$/ }).click()
