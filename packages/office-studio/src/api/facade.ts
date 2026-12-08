@@ -44,6 +44,8 @@ import { ChartStyleBuilder, ChartStyleFacade } from './chart-style.ts'
 import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-theme-registry'
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
 import { officeConversionFor } from './office-conversion'
+import { hasPdfUnitId, pdfUnitsFor } from './pdf-facade.ts'
+import type { FPdf, PdfCreateOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
 import { INSERT_CHART_SHEET_COMMAND, type InsertChartSheetCommandInput } from './chart-sheet-commands.ts'
@@ -580,7 +582,22 @@ export class FOffice {
   importDocToUnitIdAsync(file: File | string, options?: IExchangeDocImportOption): Promise<string | undefined> { return officeConversionFor(this.studio).importDocToUnitId(file, options) }
   importDocToSnapshotAsync(file: File | string, options?: IExchangeDocImportOption): Promise<UniverDocumentData | undefined> { return officeConversionFor(this.studio).importDocToSnapshot(file, options) }
   exportDocByUnitIdAsync(unitId: string, options?: IExchangeOleExportOption): Promise<File | undefined> { return officeConversionFor(this.studio).exportDocByUnitId(unitId, options) }
+  createPdf(options?: PdfCreateOptions): FPdf { return pdfUnitsFor(this.studio).create(options) }
+  openPdf(file: File, options?: PdfOpenOptions): Promise<FPdf> { return pdfUnitsFor(this.studio).open(file, options) }
+  restorePdf(snapshot: PdfSnapshot, options?: PdfOpenOptions): Promise<FPdf> { return pdfUnitsFor(this.studio).restore(snapshot, options) }
+  getPdf(unitId: string): FPdf | null { return pdfUnitsFor(this.studio).get(unitId) }
+  getActivePdf(): FPdf | null { return pdfUnitsFor(this.studio).get() }
+  setActivePdf(unitId: string): void { pdfUnitsFor(this.studio).setActive(unitId) }
+  closePdf(unitId: string): boolean { return pdfUnitsFor(this.studio).close(unitId) }
+  registerPdfPermissionProvider(unitId: string, provider: PdfPermissionProvider): Disposable {
+    return pdfUnitsFor(this.studio).providePermission(unitId, provider)
+  }
   exportPdfAsync(unitId?: string, options: IExchangeOleExportOption = {}): Promise<File> {
+    if (unitId !== undefined && hasPdfUnitId(this.studio, unitId)) {
+      const pdf = this.getPdf(unitId)
+      if (!pdf) return Promise.reject(new Error('PDF unit is still opening.'))
+      return pdf.exportPdf({ signal: options.signal })
+    }
     const id = unitId ?? (this.studio.editor.state.activeKind === 'workbook' ? this.studio.activeWorkbookId : this.studio.activeDocumentId)
     if (this.studio.getWorkbookModel(id)) return officeConversionFor(this.studio).exportSheetByUnitId(id, ExchangeFormat.PDF, undefined, options)
     const document = this.studio.getDocumentModel(id)

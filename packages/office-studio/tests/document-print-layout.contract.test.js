@@ -41,6 +41,29 @@ test('physical current/range/reverse order is independent from section logical P
   assert.equal(last.width, 420); assert.equal(last.height, 240)
   assert.throws(() => selectDocumentPrintPages(layout, normalizeDocumentPrintSettings({ scope: 'pages', startPage: 1, endPage: 40000 })))
 })
+test('custom ranges use physical page order and merge singles, descending ranges, overlap and open ends', () => {
+  const pages = Array.from({ length: 7 }, (_, index) => ({ index, pageNumber: index % 3 + 1 }))
+  const layout = { pages }
+  const settings = normalizeDocumentPrintSettings({ scope: 'custom', pageRanges: '7, 4-3，2, -2, 6-, 7' })
+  assert.deepEqual(selectDocumentPrintPages(layout, settings), [pages[0], pages[1], pages[2], pages[3], pages[5], pages[6]])
+  assert.deepEqual(selectDocumentPrintPages(layout, { ...settings, reverse: true }).map(page => page.index), [6, 5, 3, 2, 1, 0])
+  assert.deepEqual(layout.pages.map(page => page.index), [0, 1, 2, 3, 4, 5, 6])
+})
+test.each([undefined, null, '', '-', '0', '1,,3', '1--3', '1-2-3', '2.5', '1e2', '2 4', '1-40001'])('invalid custom range %j stops before page selection', pageRanges => {
+  const options = pageRanges === undefined ? { scope: 'custom' } : { scope: 'custom', pageRanges }
+  assert.throws(() => normalizeDocumentPrintSettings(options), { code: 'DOC_PRINT_INVALID_RANGE' })
+})
+test('physical range bounds and the output budget apply before repeated copies render', () => {
+  const layout = { pages: Array.from({ length: 41 }, (_, index) => ({ index })) }
+  const repeated = Array.from({ length: 1_000 }, () => '1-40').join(',')
+  const select = (pageRanges, copies = 1) => selectDocumentPrintPages(layout, normalizeDocumentPrintSettings({ scope: 'custom', pageRanges, copies }))
+  assert.equal(select(repeated, 999).length, 40, 'copies count unique selected pages')
+  assert.throws(() => select(`${repeated},41`, 999), { code: 'DOC_PRINT_PAGE_LIMIT' })
+  for (const pageRanges of ['1,42', '1-42', '42-']) assert.throws(() => select(pageRanges), { code: 'DOC_PRINT_PAGE_RANGE' })
+  assert.throws(() => normalizeDocumentPrintSettings({ scope: 'custom', pageRanges: '42' }, layout.pages.length), { code: 'DOC_PRINT_PAGE_RANGE' })
+  assert.throws(() => normalizeDocumentPrintSettings({ scope: 'all', pageRanges: '1' }), { code: 'DOC_PRINT_INVALID_RANGE' })
+  assert.throws(() => select('1,'.repeat(40_000) + '1'), { code: 'DOC_PRINT_INVALID_RANGE' })
+})
 test('selected print pages collect source body, inherited story and author targets before rendering', () => {
   const model = fixture(); model.watermark = author({ kind: 'document' })
   const blank = { header: 'Shared', footer: 'Footer', firstPageHeader: '', firstPageFooter: '', evenPageHeader: '', evenPageFooter: '', differentFirstPage: false, differentOddEven: false, linkToPrevious: false }
@@ -55,10 +78,12 @@ test('print permission remains independent from export and scoped view denial st
   const model = fixture(), layout = layoutDocument(model, measurer)
   model.permissionRules = [{ id: 'no-export', scope: 'document', action: 'export', effect: 'deny', userIds: [] }]
   assert.doesNotThrow(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context))
-  model.permissionRules.push({ id: 'no-print', scope: 'document', action: 'print', effect: 'deny', userIds: [] })
-  assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context))
+  assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context, 'export'), /export permission denied/)
+  model.permissionRules = [{ id: 'no-print', scope: 'document', action: 'print', effect: 'deny', userIds: [] }]
+  assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context), /print permission denied/)
+  assert.doesNotThrow(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context, 'export'))
   model.permissionRules = [{ id: 'hidden-body', scope: 'paragraph', targetId: 'body', action: 'view', effect: 'deny', userIds: [] }]
-  assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context))
+  for (const action of ['print', 'export']) assert.throws(() => assertDocumentPrintPages(model, layout, [layout.pages[0]], context, action), /view permission denied/)
 })
 test('print scene reuses content and page-watermark ordering without selection/caret/page shadow', () => {
   const model = fixture(), layout = layoutDocument(model, measurer), page = layout.pages[0], back = {}, front = {}, point = { blockId: 'body', offset: 0 }

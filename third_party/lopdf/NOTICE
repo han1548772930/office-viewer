@@ -1,0 +1,6 @@
+lopdf 0.48.0 is used by crates/office-pdf for PDF parsing and object-level
+serialization. Source: https://github.com/J-F-Liu/lopdf/tree/v0.48.0.
+The crate is pinned in Cargo.toml with default features disabled and the
+wasm_js feature enabled for browser targets. The application owns the page
+plan, edit commands, permissions, Worker lifetime and document history.
+The upstream Montserrat font sample is outside the runtime integration.

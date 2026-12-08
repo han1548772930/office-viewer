@@ -16,7 +16,7 @@ export type OfficeWriterFactory = () => OfficeWriterClient
  * it does not replace permissions, model publication or the formula engine. */
 export type OfficeComputeWorkerFactory = () => ComputeWorkerPort
 export type OfficeSignatureFactory = () => OfficeSignatureClient
-export type OfficeAuxiliaryWorkerKind = 'formulaExpressions' | 'smartArt' | 'pdfWriter' | 'documentSearch'
+export type OfficeAuxiliaryWorkerKind = 'formulaExpressions' | 'smartArt' | 'pdfWriter' | 'pdfNative' | 'documentSearch'
   | 'documentMath' | 'documentPagination' | 'documentMailMergeQuery' | 'documentSnapshot' | 'documentSpelling' | 'officeSignature'
 export interface OfficeAuxiliaryWorkerRequest { kind: OfficeAuxiliaryWorkerKind; url: URL; options: WorkerOptions; unitId?: string }
 /** The existing feature protocol and authoritative engine remain unchanged. */

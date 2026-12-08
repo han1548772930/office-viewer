@@ -5,7 +5,7 @@ import officeWorkbench from './office-workbench.playwright.config'
 export default defineConfig({
   ...officeWorkbench,
   testMatch: [
-    'office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts', 'office-sync-journal.spec.ts', 'office-pdf-output.spec.ts',
+    'office-workbench.spec.ts', 'office-collaboration.spec.ts', 'office-programmatic-roundtrip.spec.ts', 'office-sync-journal.spec.ts', 'office-pdf-output.spec.ts', 'pdf-native-pages.spec.ts',
     'document-workbench.spec.ts', 'document-comparison.spec.ts', 'document-mail-merge-mapping.spec.ts',
     'document-native-editing-protection.spec.ts', 'document-spelling.spec.ts',
     'sheet-quick-validation.spec.ts', 'sheet-cell-editing.spec.ts', 'sheet-canvas-recovery.spec.ts', 'sheet-checkbox-feedback.spec.js', 'sheet-validation-cell.spec.js',

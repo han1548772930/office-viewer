@@ -39,7 +39,7 @@ export class DocumentPrintPageRasterOwner {
       viewport = { width: page.width, height: page.height, scrollLeft: page.x, scrollTop: page.y, zoom: 100 }, pages = new Set([page.index]),
       properties = documentDrawingEffectiveProperties(prepared.model),
       shapes = documentLayoutShapes(prepared.layout).filter(shape => shape.page === page.index && properties.get('shape:' + shape.shape.id)?.visible !== false)
-    assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission)
+    assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission, prepared.outputAction)
     const owner = this.shapes = new DocumentShapeRasterOwner(() => {}, () => {}, maximumBytes)
     try {
       const shapeOptions = { computeClientFactory: options.computeClientFactory, pages, dpr: prepared.settings.dpr, hostDocument: this.host }
@@ -62,7 +62,7 @@ export class DocumentPrintPageRasterOwner {
           ...options, onProgress: undefined, deadline: options.deadline ?? performance.now() + 60_000, maxWorkingBytes: remainingBytes, hostDocument: this.host,
         })
       }
-      assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission); assertDocumentPrintTask(options)
+      assertDocumentPrintPages(prepared.model, prepared.layout, [page], permission, prepared.outputAction); assertDocumentPrintTask(options)
       if (this.disposed) throw new DocumentPrintError('CANCELLED', '文档打印图形宿主已释放。')
       this.prepared = prepared; this.page = page.index
       this.glyphs = new DocumentGlyphRasterOwner(this.host,

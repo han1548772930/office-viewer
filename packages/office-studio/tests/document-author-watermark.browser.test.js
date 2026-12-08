@@ -142,6 +142,53 @@ test.each(['color', 'grayscale'])('isolated actual %s print output captures cont
   const dialog = page.getByRole('dialog', { name: '打印文档', exact: true }); await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: /^取\s*消$/ }).click(); await expect(dialog).toBeHidden(); await expect(page.getByLabel('文档文字输入', { exact: true })).toBeFocused()
 })
+test('Docs print dialog validates and outputs unique nonconsecutive physical pages in reverse for each copy', async () => {
+  await page.waitForFunction(() => window.documentWatermarkFixture.ready())
+  const before = await history()
+  await page.evaluate(() => {
+    window.docsCustomPrintFrames = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLIFrameElement) || !node.title.endsWith(' — 打印')) continue
+        const output = node.contentWindow
+        output.print = () => {
+          window.docsCustomPrintFrames.push(Array.from(node.contentDocument.querySelectorAll('.office-print-page'),
+            element => Number(element.dataset.physicalPage)))
+          output.dispatchEvent(new Event('afterprint'))
+          observer.disconnect()
+        }
+      }
+    })
+    observer.observe(document.body, { childList: true })
+  })
+  assert.equal(await page.evaluate(() => window.documentWatermarkFixture.printOpen({ copies: 2, reverse: true, dpr: 1 })), true)
+  const dialog = page.getByRole('dialog', { name: '打印文档', exact: true })
+  await dialog.getByRole('combobox', { name: '文档打印范围' }).click()
+  await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').getByText('自定义页码', { exact: true }).click()
+  const ranges = dialog.getByRole('textbox', { name: '文档打印物理页码' })
+  const print = dialog.getByRole('button', { name: /^打\s*印$/ })
+  await ranges.fill('1,40000')
+  await print.click()
+  await expect(dialog.getByText('打印页码超出当前文档的物理页数。')).toBeVisible()
+  expect(await page.evaluate(() => window.docsCustomPrintFrames)).toEqual([])
+  await ranges.fill('3,1,3')
+  await print.click()
+  await expect.poll(() => page.evaluate(() => window.docsCustomPrintFrames)).toEqual([[3, 1, 3, 1]])
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
+  assert.deepEqual(await history(), before)
+}, 60_000)
+
+test('Docs Facade exports authorized custom PDF pages even with printing denied and retains its save point', async () => {
+  const result = await page.evaluate(() => window.documentWatermarkFixture.exportPdfRanges())
+  assert.equal(result.pdf, true)
+  assert.equal(result.mime, 'application/pdf')
+  assert.equal(result.name, 'print-range-fixture.pdf')
+  assert.deepEqual(result.mediaBoxes, [[420, 315], [300, 225], [420, 315], [300, 225]])
+  assert.deepEqual(result.permissions, { print: false, export: true })
+  assert.equal(result.before.dirty, true)
+  assert.deepEqual(result.after, result.before)
+}, 60_000)
 test('real writer/parser Worker/WASM roundtrip preserves authored objects and live history', async () => {
   await open(); await addText('Native DOCX 中文😀'); await manager().getByRole('button', { name: /^应\s*用$/ }).click(); await expect(manager()).toBeHidden()
   const before = await history(), snapshot = await page.evaluate(() => window.documentWatermarkFixture.snapshot())

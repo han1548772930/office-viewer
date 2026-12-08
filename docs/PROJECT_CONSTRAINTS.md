@@ -4,29 +4,30 @@
 
 ## 目标与执行
 
-- 实现 ONLYOFFICE 对应的 Sheets / Docs 办公功能，保留本项目原有全部功能及 Pro 范围，不交付精简版、展示版或占位入口。
-- **功能和已有行为纠错直接对照 ONLYOFFICE。不得再查看 Univer 源码。** Univer 只保留已经约定的对外配置、插件、命令、Facade、主题和多实例契约；兼容性从本项目公共类型、现有实现和契约草稿维护。
-- 按完整目标批量推进，不逐项请求确认。按用户当前要求，只开启一个 Docs 子任务；主任务负责 Sheets、共享边界、接口协调和唯一功能清单，双方明确文件归属。
+- 实现 ONLYOFFICE 对应的 Sheets、Docs 和 PDF 功能，保留本项目原有功能及 Pro 范围。独立 PDF 工作台与 Sheets、Docs 转 PDF 都按原生文件和真实交互验收。 [PDF 范围](PROJECT_FEATURES.md#pdf)
+- 功能实现和已有行为纠错直接对照固定 ONLYOFFICE 源码。Univer 功能范围以公开规格、API 和演示核对，继续遵守禁止查看 Univer 源码的约定。对外兼容以本项目公共类型、现有实现和契约为准。
+- 按完整目标批量推进。只开启一个 Docs 子任务，主任务负责 Sheets、PDF、共享边界、接口协调与唯一功能清单，共享文件提前协调归属。
 - 功能清单记录当前实现、具体待完成项和验收状态，不重复堆叠日期流水账，不另建功能专题或第二份进度表。
-- 当前用户明确要求全面测试并边测边修，已进入统一验证阶段，覆盖类型、单元、组件、Canvas、Rust/WASM、浏览器、Office 往返及性能；每项保留实际结果与未覆盖场景，Rust 格式化遵守 Rust 规范。
+- 当前先完成 PDF 功能清点和实现。类型、单元、组件、Canvas、Rust/WASM、浏览器、原生文件往返及性能统一后置，冒烟放在队尾。保留实际证据与未覆盖场景，Rust 格式化遵守 Rust 规范。
 - 包管理只用 pnpm；代码、Rust crate、Worker/WASM 协议和服务均在本项目。未经请求不发布、不安装商业 SDK。
 
 ## ONLYOFFICE 源码采用
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |
-| `../web-apps` | `f79972a400c3a696490094961772d1f86fac1b82` | 工作台、菜单、控制器、状态和 SDK 调用；10.0 开发来源 |
-| `../onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | C++ core、格式转换和 x2t/WASM 构建 |
+| `../web-apps` | `f79972a400c3a696490094961772d1f86fac1b82` | 工作台、菜单、控制器、状态和 SDK 调用，PDF 桌面与在线入口见 `apps/pdfeditor` |
+| `../onlyoffice-x2t-wasm` | `17bd0351dd86be42e98382086938e18969a4e7ab` | C++ core、x2t/WASM、格式转换及 `core/PdfFile` 原生 PDF 读写和编辑 |
 | `../onlyoffice-web-comp` | `99dbe255893b82fba46b82b337c571eb7d41f668` | SDK 集成、Worker、字体资源、保存与实例管理；所带 SDK 为 9.4.0 build 129 |
 | `../sdkjs`（若已检出） | `9d2138866d929be32f1d107e8b5bfae36156e097` | Sheets / Docs 模型、命令、布局与绘制；10.0 源码 |
 
-- 路径相对 `office-viewer` 仓库根目录。当前工作区参考仓库位于 `D:\rust_test`，续接时复用已核实的固定提交和来源路径。
+- 参考仓库路径相对 `office-viewer` 仓库根目录。续接时复用已核实的固定提交和来源路径。
 - 参考仓库版本不同，私有 API、枚举、格式不能假定兼容；控制器调用不等于已经核实 SDK 算法。
 - 用户已授权直接采用有用代码。保留来源路径/提交、原始版权、许可证及要求的声明；在相关源码和 `third_party` 记录依赖、修改和适配。现有许可文件及法律声明保留。
 - C++ 算法可以直接转为 Rust。保持整数/浮点、编码/字节序、数值边界、错误与文件语义，移除全局状态和平台耦合，分别进入 parser/writer/compute/IO 模块。不要只包一层调用就记为 Rust 移植。
 - 复用项目模型、命令、历史、Worker 和 IO，不引入第二套权威引擎或强制 SDK 工作台，不以 iframe、Editor.bin 或私有服务协议替代本项目能力。
 - 逐入口追踪模型、服务、撤销和保存重开。菜单/上下文/快捷键/无界面能力同属范围；按钮数、文件数、测试数不能当功能完成数。
 - 没有对应公开源码时依据公开规格与 Office 样本实现，保留待核实状态，不删除需求。不要求复制像素细节，但需记录行为差异。
+- PDF 确认格式与行为后可复用适用的 Rust 库。按实际使用范围登记版本、来源、许可证、依赖和适配，验证浏览器 WASM、原生文件保真与内存。库负责 PDF 结构或计算操作，公共模型、命令、权限和历史由项目管理。
 
 <a id="workbench-architecture"></a>
 
@@ -38,12 +39,12 @@
 | --- | --- |
 | `examples/workbench/src/App.vue` | 仅应用装配、文件/类型切换和统一 ConfigProvider |
 | `packages/office-studio/src/api` | 稳定公开类型、Facade、事件、命令及兼容别名 |
-| `src/domain`、`src/features/document/model` | 版本化领域模型、运行/段落/表格/节/story、稳定身份和资源 |
+| `src/domain`、各产品 feature 的 model | 版本化领域模型和资源身份，包括 Docs 运行/段落/表格/节/story，以及 PDF 页、内容对象、批注与表单 |
 | `src/platform`、`src/stores` | Ribbon schema、主题、能力、历史；Pinia 的 model/session/selection/view/task 状态 |
 | `src/features` | 各功能模型、服务、命令、控制器和界面，按职责拆分 |
 | `src/rendering`、`src/features/document/layout` | 度量、几何、布局、场景、命中、WebGPU/Canvas2D |
 | `src/compute`、`src/parser` | Worker 调度、版本化协议、预算、取消、错误与过期结果校验 |
-| `crates/office-parser` | 格式路由、duke-pages/rxls 适配、类型化 DTO、诊断及来源保留 |
+| `crates/office-parser` | 格式路由、duke-pages/rxls 和原生 PDF 适配、类型化 DTO、诊断及来源保留 |
 | `crates/office-writer` | 真正的 XLSX/DOCX/PDF 写出、关系与资源 |
 | `crates/office-io-common` | 读写共享的格式、来源、范围与编码语义 |
 | `crates/office-compute` | 唯一权威计算域、可测试的纯算法和有界 WASM 入口 |
@@ -56,6 +57,7 @@ Rust crate 的 `src/lib.rs` 维护公开入口。解析器按 `pipeline`、`docu
 
 - 解析 DTO、领域模型、布局数据和渲染结果分开。持久模型保存内容、结构、作者样式、公式、来源和资源身份；DOM/GPU/Worker/WASM 句柄、指针、lease、未提交输入和面板状态不进入快照。
 - Sheets 采用稀疏格与尺寸/隐藏原因索引；原始值、公式、计算缓存、显示文本分开。Docs 保留独立 story 和真实块结构，不以页面像素或 HTML 代替模型。
+- PDF 单元保存源文件或稳定资源引用、页与对象身份、顺序、页框和旋转，以及可持久化编辑。位图、字符坐标索引和 GPU 纹理是派生数据。写出保留未修改的可识别结构及未知内容，按变更更新页目标、批注、字段和资源引用，并报告无法保留的内容。
 - 配置、视图操作与作者内容分开；视图是否持久化逐字段声明。避免每帧全量克隆和 Proxy 直接 structuredClone。
 - 同一计算域只保留一个权威引擎；缓存和 Rust retained mirror 带版本，不独立提交另一份内容。
 - 原生 OOXML part、关系、未知扩展和媒体有保留/诊断策略，修改后显式更新依赖；模型保真不足时扩展解析/写出，不静默丢弃。
@@ -89,7 +91,7 @@ command 组织业务事务，mutation 可序列化/可重放，operation 管理�
 | 菜单与 Ribbon | Tab/Group/Item schema，顺序、classic/grid/折叠、溢出/上下文、图标/文案/提示可配置；hidden/disabled/activated/value/混合态分开 |
 | 菜单 Facade | 保留 createMenu/createSubmenu/updateMenuConfig/setRibbonType；不同入口可有不同菜单 ID，但通过统一命令执行 |
 | 命令与事件 | command/mutation/operation 注册、稳定 ID/兼容别名、参数与能力校验、可取消前后事件及一致错误；异步提交重验上下文 |
-| Facade 与模型 | 保留 FOffice/FUniver、Workbook/Worksheet/Range/Selection、Document/Paragraph/TextRange/Section 及现有扩展的公开签名、稳定身份和可观察行为；UI/store/SDK 私有对象不泄漏为公共模型 |
+| Facade 与模型 | 保留 FOffice/FUniver、Workbook/Worksheet/Range/Selection、Document/Paragraph/TextRange/Section 及现有扩展公开签名。PDF 提供可无界面创建、编辑、查询、快照保存和恢复的单元、页和对象接口，沿用稳定身份和所有权约定 |
 | UI Parts 与组件 | setUIVisible/isUIVisible/registerUIPart/registerComponent/getComponentManager；global/header/header-menu/content/footer/left-sidebar/floating/unit/custom-header/custom-left/custom-right/custom-footer/toolbar 各位置可定制 |
 | 侧栏、弹窗与反馈 | openSidebar/openDialog/showMessage 走统一主题宿主；组件标签/props、ID、尺寸、显隐及开关回调按 owner 管理，关闭恢复焦点 |
 | 快捷键 | getShortcut/FShortcut 的 enableShortcut/disableShortcut/triggerShortcut/dispatchShortcutEvent；按 owner 租约与实例隔离，编辑/IME/模态上下文和权限仍生效 |
@@ -113,6 +115,7 @@ command 组织业务事务，mutation 可序列化/可重放，operation 管理�
 ## 服务与持久协议
 
 - 独立 Rust/ntex 服务位于项目内；Office 解析、转换、写出复用前端 Worker/Rust/WASM，服务不重复建设转换引擎。连接服务为可选，本地编辑可离线。
+- 原生 PDF 导入、合并及导出沿用本项目 Worker/Rust/WASM。协作、权限、确认为准的版本、持久历史和作业沿用本项目 Rust/ntex。系统打印和文件下载分别检查对应权限，两者都检查目标页可见性。
 - 内容事务含 protocolVersion/unitId/clientId/transactionId/baseServerRevision；服务每次写入重验身份和权限，原子持久化后确认，重复同内容请求幂等、同 ID 不同内容拒绝。
 - 同文档确定性排序/重基，离线队列、补取与日志裁剪后快照可恢复；presence 不混入内容日志。文本、行列、锚点、对象、资源各有变换规则。
 - 快照、变更、权限、评论、资源、历史版本和去重索引持久化。恢复生成新版本并广播，重启不丢已确认结果；媒体删除检查当前、历史和作业引用。

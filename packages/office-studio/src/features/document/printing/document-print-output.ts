@@ -15,6 +15,7 @@ function canvasBlob(canvas: HTMLCanvasElement, prepared: PreparedDocumentPrint):
 export async function outputDocumentPrint(prepared: PreparedDocumentPrint): Promise<boolean> {
   const options = prepared.options, host = options.hostDocument ?? document
   assertDocumentPrintTask(options)
+  if (prepared.outputAction !== 'print') throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '系统打印需要已授权的打印任务。')
   const frame = host.createElement('iframe'), surfaceHost = host.createElement('div'), grayscale = host.createElement('canvas'), urls: string[] = []
   const rasters = new DocumentPrintPageRasterOwner(host)
   let surface: RenderSurface | undefined, disposed = false, closeTimer: ReturnType<typeof setTimeout> | undefined

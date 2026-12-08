@@ -254,6 +254,7 @@ import type { SheetTextMeasure } from '../features/sheet-workbench/sheet-cell-te
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
 import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
+import { capturePdfCommandTarget, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
@@ -1287,6 +1288,10 @@ export class OfficeStudio {
     const check = (action: 'export' | 'print' | 'copy') => action === 'copy' ? copyGuard?.() : guard(action)
     guards.add(check); this.outputPermissionGuards.set(unitId, guards)
     return { dispose: () => { guards.delete(check); if (!guards.size && this.outputPermissionGuards.get(unitId) === guards) this.outputPermissionGuards.delete(unitId) } }
+  }
+  assertRegisteredOutputPermission(unitId: string, action: 'export' | 'print'): void {
+    this.assertAlive()
+    for (const guard of this.outputPermissionGuards.get(unitId) ?? []) guard(action)
   }
   assertCanCopyContent(unitId: string): void {
     this.assertAlive()
@@ -2688,7 +2693,8 @@ export class OfficeStudio {
     // Fixed Univer facade exposes history through its own BeforeUndo/Redo and
     // Undo/Redo events, excluding these commands from generic command events.
     if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P, R>)(params)
-    const commandTarget = this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
+    const commandTarget = capturePdfCommandTarget(this, id, params)
+      ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
       ?? this.captureWorkbookCommandTarget(id, params)
     const event: ApiEventMap['BeforeCommandExecute'] = {
       id,
@@ -2720,7 +2726,8 @@ export class OfficeStudio {
         if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
         exportTarget = captureOfficeExportCommandTarget(this, id, params)
         signatureTarget = captureOfficeSignatureCommandTarget(this, id, params)
-        const commandTarget = this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
+        const commandTarget = capturePdfCommandTarget(this, id, params)
+          ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
           ?? this.captureWorkbookCommandTarget(id, params) ?? exportTarget ?? signatureTarget
         const event: ApiEventMap['BeforeCommandExecute'] = { id, params: isOfficeSignatureCommand(id) ? officeSignatureCommandData(params) : params, unitId: commandTarget?.unitId ?? commandUnitId(params), kind: this.commandKind(id, params) }
         this.events.emit('BeforeCommandExecute', event)
@@ -3176,7 +3183,7 @@ export class OfficeStudio {
     const workbookIds = [...this.workbooks.keys()]
     const documentIds = [...this.documents.keys()]
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
-    for (const cleanup of [disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients, disposeStudioSignatureClients, disposeOfficeSignatureTasks, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
+    for (const cleanup of [disposePdfUnitsFor, disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients, disposeStudioSignatureClients, disposeOfficeSignatureTasks, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
       disposeSheetCellThreadEditor, disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
       cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))
@@ -5334,6 +5341,7 @@ export class OfficeStudio {
   }
 
   private assertContentUnitIdentity(kind: OfficeKind, id: string): void {
+    if (hasPdfUnitId(this, id)) throw new TypeError('The Office unit ID is already used by a PDF.')
     const opposite = kind === 'workbook' ? this.documents.has(id) || this.editor.document.model.id === id
       : this.workbooks.has(id) || this.editor.workbook.model.id === id
     if (opposite) throw new TypeError('工作簿与文档必须使用不同标识，不能共用内容历史。')

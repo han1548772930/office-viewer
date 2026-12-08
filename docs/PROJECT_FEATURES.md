@@ -1,6 +1,6 @@
 # 本项目功能清单
 
-更新：2026-12-08。功能实现只对照 ONLYOFFICE；保留 [Univer 对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)，不再查看 Univer 源码。原 Sheets / Docs 全部功能及 Pro 范围保留。
+更新日期为 2026-12-08。保留 Sheets、Docs 的完整功能及 Pro 范围，新增独立 PDF 编辑器及其 Pro 能力。功能范围从 Univer 公开产品文档、API 和演示核对，实现和行为对照固定 ONLYOFFICE 源码，沿用项目的开放契约。 [对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)
 
 状态：**已接通**＝已有生产实现、尚未验收；**部分实现**＝已知仍需补功能；**待核实**＝尚未确认完整实现；**已完成**＝实现及验收均完成。目前没有整组全部验收完成的证据。
 
@@ -125,7 +125,7 @@
 | SHEET-25 | 切片器和时间线 | 部分实现 | 透视与表格切片器、时间线设置及历史已验；匹配 WASM 的三种控件联动和 XLSX 重开、独立 Excel 另存后回读通过。其余组合与大样本性能未验收 |
 | SHEET-26 | 迷你图 | 已接通 | 已补分组缓存、标记/零轴/胜负极值、数据与日期轴引用迁移、分组隔离及外链槽解析；新增隐藏汇总行日期轴依赖导入和日期制转换；草稿、权限和 Office 往返未验收 |
 | SHEET-27 | 行列大纲分组 | 已接通 | 验证嵌套、保护及隐藏组合 |
-| SHEET-28 | 打印、分页、截图和 PDF | 部分实现 | 原生 VML 页眉图片、裁剪、奇偶页和页码已验；点胶首件样本的原生 Print_Area #REF! 更换区域闭环、其余分页和实际打印仍待验收 |
+| SHEET-28 | 打印、分页、截图和 PDF | 部分实现 | 原生 VML 页眉图片、裁剪、奇偶页和页码已验。按工作表适合页数及失效区域的临时忽略已有专项证据。按表黑白、草稿、批注、错误值、点胶原始样本和系统实际输出待补或验收。Office 转 PDF 见 [PDF-01](#pdf-office-output) |
 | SHEET-29 | 多格式工作簿读取和 XLSX 写出 | 部分实现 | Excel 2003 XML 可读取并导出 XLSX，打印区域、重复标题、纸张和页眉页脚已验证 Excel 重开。其他旧格式复杂资源待验收 |
 | SHEET-30 | 工作簿、工作表和范围保护 | 部分实现 | XLSX 保留次窗口。旧共享工作簿可审阅单元格及显式样式变更、更名、可逆行列增删和区域移动。行列恢复含本地公式和样式，补偿记录保留双表身份。复合结构、同步及 Office 往返待补或验收。 [原生移动记录](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.revisionmove) |
 
@@ -153,9 +153,76 @@
 | DOC-18 | 形状、连接器、组合和 SmartArt | 部分实现 | VML 混合组保留图片裁剪、成员顺序及独立故事区锚点。WordArt 预设、调点、填充、轮廓和缩放接原生读写。复杂旧特效及独立 Office 重开待补或验收 |
 | DOC-19 | 可编辑文档图表 | 部分实现 | Canvas 数据页与本地工作簿刷新走一次历史，后者支持动态引用、命名区、跨表计算与嵌入 XLSX 缓存。样式编辑保留原工作簿。在线外链、分组气泡、嵌入簿原位编辑及 Word 往返待补或验收 |
 | DOC-20 | 文字和图片水印 | 已接通 | 浏览器 DOCX 水印矩阵 15 项、独立 Word 另存及匹配 WASM 回读 15 项通过；其他 Office 样本待验收 |
-| DOC-21 | 打印和 PDF | 已接通 | 已验 WebGPU 彩色/灰度打印图像、逆序、取消与资源释放；混合纸张、其余图形和系统实际输出待验收 |
+| DOC-21 | 打印和 PDF | 部分实现 | 已验 WebGPU 彩色/灰度打印图像、逆序、取消与资源释放。已接独立 Rust/WASM 位图 PDF。非连续物理页、打印选区、混合纸张、图形与系统实际输出待补或验收。原生保真和下载见 [PDF-01](#pdf-office-output) |
 | DOC-22 | DOC/DOCX/ODT 读取和 DOCX 写出 | 部分实现 | 合成原生 DOCX 验证 52 MiB OLE 显示资源上限，截断文件报告格式损坏。约 153 MiB 的安卓样本仍受 50 MiB 预算限制，实物及资源保真待复验 |
 | DOC-23 | 字数、页数和排版进度 | 已接通 | 验证选区统计、取消和真实进度 |
+
+<a id="pdf"></a>
+
+## PDF 工作台与转换
+
+Univer 官方 PDF 对照表覆盖 15 类 70 项，列为支持 26 项、部分支持 8 项。支持项覆盖浏览与查找 4、文本与撤销 5、图像与对象 5、页面操作 5、标注 4、AcroForm 填写 1、保存和打印 2。部分支持项为书签和目标、链接和动作、查找替换、提取拆分、裁页及纸张、可搜索 OCR、可编辑 OCR、多文件批处理。OCR 与批处理仍有外部处理边界。公开指南还列出独立 PDF 单元、列表、表格、分隔线、原生文字、无界面 Facade 和工作台扩展。对照表中其余 36 项提供差异线索，按已核实的 ONLYOFFICE 补充入口进入项目范围。 [Univer PDF 功能对照](https://docs.univer.ai/overview/features/pdf) [Univer PDFs 集成指南](https://docs.univer.ai/guides/pdfs)
+
+Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持久单元导出，独立 PDF Print，以及协作、持久历史和相关权限。导出处理当前已接纳的编辑，在线协作导出使用已确认的修订。本项目用已有 Worker/Rust/WASM 和 Rust/ntex 服务实现对应能力。Sheets 和 Docs 的公开 PDF 输出来自各自打印模块和浏览器保存，独立 PDF 的原生导入导出另有转换接口。 [转换总览](https://docs.univer.ai/overview/features/shared/file-conversion) [PDF 导入导出](https://docs.univer.ai/guides/pdfs/features/import-export) [PDF 打印](https://docs.univer.ai/guides/pdfs/features/print) [PDF 协作](https://docs.univer.ai/guides/pdfs/features/collaboration) [PDF 编辑历史](https://docs.univer.ai/guides/pdfs/features/edit-history) [Sheets 打印](https://docs.univer.ai/guides/sheets/features/print) [Docs 打印](https://docs.univer.ai/guides/docs/features/print)
+
+<a id="pdf-office-output"></a>
+
+| ID | 功能 | 状态 | 简短待办 |
+| --- | --- | --- | --- |
+| PDF-01 | Sheets 和 Docs 打印、独立 PDF 输出 | 部分实现 | 已接分页 Canvas、JPEG 页流与 Rust 写出。按各自页计划完成范围、选区、奇偶页、纸型和权限。分开验收可搜索文字、链接、目录、表单、字体和 PDF/A |
+| PDF-02 | 原生打开、新建、保存和重开 | 待实现 | 建立 PDF 单元，保留源文件、页树、内容流、资源和原生交互对象。接入选择、拖放、应用内打开、另存、快照恢复和显式保真诊断 |
+| PDF-03 | Canvas 阅读与导航 | 待实现 | 页面、缩略图、页码跳转、适配页宽/整页、缩放、手形/选择和多页视图。验证旋转页、扫描页、大文件、键盘与无障碍 |
+| PDF-04 | 文字选取、复制、查找和替换 | 待实现 | 索引原生文字和命中几何，支持大小写、全词、上下个与定位。选中项或批量替换须能撤销并原生重开，扫描 PDF 使用 OCR 文字层 |
+| PDF-05 | 编辑文字、段落、列表和表格 | 待实现 | 添加和改写可解析原文及文本框，支持移动、缩放、字体、字号、粗斜体、颜色、对齐、换行、方向、列表、表格与分隔线。验证嵌入字体、CJK、IME 和非拉丁文字 |
+| PDF-06 | 图片和对象 | 待实现 | 插入、替换、移动、缩放、旋转、裁剪、叠放、剪贴板与检查器。区分可编辑对象和页面原资源，保存原有剪裁及图形状态 |
+| PDF-07 | 页组织与页面尺寸 | 待实现 | 插入空白页、删除、重排、左右旋转、裁切与改尺寸，共用页身份和一次历史。验证继承页框、旋转坐标和跨页引用 |
+| PDF-08 | 合并、追加、提取、拆分和批处理 | 待实现 | 保留页顺序与原生资源，支持按选择页输出、批量作业、进度、取消和失败回滚。公开自动化示例与原生文件行为分别验收 |
+| PDF-09 | 书签、链接与目标 | 待实现 | 保留及编辑多级书签、Web 链接、页目标和命名目标，补目录导航及创建链接。调整页树后验证跳转目标和触发权限 |
+| PDF-10 | 原生标注与自由绘图 | 待实现 | 高亮、下划线、删除线、波浪线及墨迹，支持颜色、粗细、删除、选区和绘图。以原生注释及外观流保存并独立阅读器重开 |
+| PDF-11 | AcroForm 填写 | 待实现 | 阅读、聚焦、前后跳转、改值、复位和提交。测试文本、选择、复选、单选及字段映射，原生保存值和外观 |
+| PDF-12 | PDF 打印和打印预览 | 待实现 | 复用当前页内容与权限，支持全页、当前页、奇偶、自定义范围、缩放、方向、彩色和标注/表单内容选择。验证打印资源释放及系统输出 |
+| PDF-13 | OCR 和扫描件 | 待实现 | 接受识别结果的文本、行序、位置和置信信息，分别生成可搜索文字层和可编辑对象。识别与文档应用分层，分别记录本地或可替换识别服务依赖 |
+| PDF-14 | PDF Pro 转换和公开 API | 待实现 | 原生文件与可恢复快照双向转换，兼容基于单元 ID 和基于快照的导出，提供无界面页面、对象、原文和资源操作以及可替换 Worker |
+| PDF-15 | 编辑历史、协作、权限和版本 | 待实现 | 菜单、快捷键及 Facade 共用命令和原子 mutation，支持撤销重做、并发变换、离线重连、持久评论与版本恢复。按页、对象或字段重验能力 |
+| PDF-16 | 配置、多实例和 UI 扩展 | 待实现 | 配置、插件、主题、字体、方向、命令、事件、文件路由与侧栏沿用共享契约。核对浏览/批注/编辑/填表模式、classic/grid、窄屏溢出和实例隔离 |
+| PDF-17 | ONLYOFFICE 页内对象和排版 | 待实现 | 形状、文本艺术字、图片、高级裁剪、图表、页码、文本标注和表格属性。接真实命令、检查器、层序、历史和原生保存 |
+| PDF-18 | ONLYOFFICE 评论、盖章和签署外观 | 待实现 | 文本或页面评论、回复、提及、解决、过滤、内置/自定义图章、文本标注和键入/手写/图片签名。签署外观与证书验证单独验收 |
+| PDF-19 | ONLYOFFICE 表单设计与角色 | 待实现 | 创建文本、下拉/组合框、复选、单选、图片、签名、日期、邮箱、电话、邮编、卡号和复合字段。接属性、预览、顺序、清空、角色和原生 AcroForm 写出 |
+| PDF-20 | ONLYOFFICE 永久脱敏 | 待实现 | 支持选区、页范围及查找标记，分别提交和撤销标记。应用后移除真实内容，检查对象流、增量版本、文字提取及独立阅读器 |
+| PDF-21 | ONLYOFFICE 隐藏数据与文件信息 | 待实现 | 读取文件属性和统计，按选项清理元数据、批注、附件、表单、隐藏及已剪裁内容。验证未选内容和相关引用保留 |
+| PDF-22 | ONLYOFFICE 文件保护和证书 | 待实现 | 按宿主能力核对打开密码、权限限制及签名/签章入口，分别验收保护、证书签名和验证。应用权限与 PDF 文件权限分别执行 |
+| PDF-23 | ONLYOFFICE 文件交付选项 | 待实现 | 核对保存、下载、在线副本、版本恢复及 PDF/A、DOCX、RTF、TXT、JPG、PNG。各格式单列保真和权限，PDF/A 使用标准验证器 |
+| PDF-24 | ONLYOFFICE 工作台辅助能力 | 待实现 | 缩略图管理、目录导航、参数设置、上下文快捷操作、记录/运行宏和插件。按实际宿主能力核对桌面合并、在线分享、聊天、自动保存和恢复 |
+
+ONLYOFFICE 补充条目来自固定 PDF 工作台及原生核心。桌面、在线、授权和文档模式分别核对，实际入口随宿主能力变化。 [PDF 用户指南](https://helpcenter.onlyoffice.com/docs/userguides/pdf-editor) [文件保存与打印](https://helpcenter.onlyoffice.com/docs/userguides/pdf-editor/tools-and-settings/save-print-download) [脱敏和隐藏信息](https://helpcenter.onlyoffice.com/docs/userguides/pdf-editor/basic-operations/redact) [原生 PDF 编辑](https://github.com/ONLYOFFICE/core/blob/master/PdfFile/PdfEditor.cpp)
+
+### ONLYOFFICE PDF 入口清点
+
+计数采用固定 `web-apps f79972a4` 的源码位置，包含文字标签和占位插槽。不同模式可能复用位置。以下按区域给出已核对的经典布局、条件、控制器和命令。
+
+| 区域 | 固定源码位置与数量 | 条件、入口顺序与命令链路 |
+| --- | --- | --- |
+| 常驻与 Home | `template/Toolbar.template`，共享 5 组 11 位，Home 浏览/批注 4 组 10 位，表单提交 1 组 3 位，编辑分支 6 组 33 位 | 共享保存、历史、查看和剪贴板。Home 按模式切换导航、填写、文字和页面编辑。当前页删除、旋转经 `controller/Toolbar.js:774,2799,2804` 调用 `asc_CanRemovePages`、`asc_RemovePage`、`asc_RotatePage` |
+| File | `template/FileMenu.template` 与 `view/FileMenu.js:435`，17 个导航项、10 个面板 | 保存、另存/下载、副本、打印、文件信息、权限、保护与历史分别受宿主和文档能力约束。`controller/LeftMenu.js:253,262,333` 分派 `asc_DownloadAs`、`asc_Print` |
+| Insert | `view/InsTab.js:52`，6 个有控件的组、11 位，另有 1 个隐藏空组 | 编辑且非填表模式。按页、文字及对象、链接等组排列。`controller/InsTab.js:682` 调用 `asc_AddPage`，插入位置取当前页之前或之后 |
+| Forms | `view/FormsTab.js:62`，5 组 19 位，含角色标签 | 编辑或表单查看时还需 `canFeatureForms`。字段、角色、查找、清空和预览经 `controller/FormsTab.js:135,215,265` 到字段创建和表单状态 |
+| Redact | `view/RedactTab.js:63`，3 组 5 位 | 编辑且非填表模式。标记、范围、查找、应用和清理经 `controller/RedactTab.js:125,187,201,215`；查找可用 `asc_RedactSearchElement` 和 `asc_RedactAllSearchElements` |
+| Comment、Collaboration、View | Comment 5 组 9 位，注入 Draw 1 组 5 位。共享 Collaboration 有 9 组 16 个静态位置。View 7 组 12 位，含缩放标签 | Draw 经 `controller/Toolbar.js:1703` 注入。协作槽按评论、分享、并编、历史和聊天权限出现。查看模式、缩放与导航经 PDF `controller/ViewTab.js`、`Statusbar.js` 和 `PageThumbnails.js` |
+| 扩展和溢出 | 3 个工具栏插件注册事件、1 个画布上下文扩展入口、动态插件标签及图表辅助标签。共享 More 工厂 1 个，左右侧栏各有 1 个溢出位 | `controller/Toolbar.js:401,677,1722,2985`、`controller/DocumentHolderExt.js:121,1469`。More 按标签和可用宽度生成，插件与图表随宿主和选择动态出现 |
+| 侧栏和右键菜单 | `template/LeftMenu.template` 有 7 个直接按钮、5 个面板，`template/RightMenu.template` 有 10 个对象/签署面板。 `view/DocumentHolderExt.js` 有 8 个顶层菜单、35 个菜单构造、147 个静态菜单项构造 | 按浏览、浏览页、编辑、表格、图片/形状、文字、编辑页和表单分派。动态列表、只读权限、对象锁和所选页面仍需实测 |
+
+工作台统一以固定路径为证据。完整逐入口菜单项、项目命令 ID、grid 位置、动态显隐与禁用，以及每项的撤销和文件重开继续核对。上表统计用于复查覆盖面，功能状态见 PDF 功能表。 [PDF 工作台源码](https://github.com/ONLYOFFICE/web-apps/tree/f79972a400c3a696490094961772d1f86fac1b82/apps/pdfeditor/main/app) [PDF 模式和权限](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/pdfeditor/main/app/controller/Main.js#L1339) [共享工具栏布局](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/common/main/lib/component/Mixtbar.js)
+
+### Rust PDF 库核对
+
+| 候选 | 已核对的能力 | 待验项 |
+| --- | --- | --- |
+| `pdf_oxide` 0.3.78 | 首选评估。MIT 或 Apache-2.0。公开 Rust API 有内存读写、页面操作、注释和表单接口，支持 WASM 及可选渲染。 [crate](https://docs.rs/crate/pdf_oxide/0.3.78) [编辑接口](https://docs.rs/pdf_oxide/latest/pdf_oxide/editor/struct.DocumentEditor.html) | 用项目工具链和真实样本实测 WASM、原生往返、中文字体和解压/渲染峰值，逐项核对加密、签名、脱敏和 PDF/A |
+| `lopdf` | MIT。提供 PDF 对象、页树、内容流及原生读写接口。 [crate](https://docs.rs/lopdf/latest/lopdf/) | 可评估用于特定结构读写，需实测导入后的对象分配和内存 |
+| `hayro` | 纯 Rust 的页面栅格渲染候选，提供页面解译和位图输出。 [crate](https://docs.rs/hayro/latest/hayro/) | 需核对浏览器构建、页面外观覆盖、加密和透明度限制 |
+| `pdfium-render` | Rust 绑定，涵盖页面渲染、读取和编辑，浏览器需要配套 PDFium WASM。 [绑定说明](https://github.com/ajrcarey/pdfium-render#webassembly-wasm) | 评估双模块部署、平台依赖、内存及现有 WASM 构建约束 |
+
+当前项目原生写出仅见 Office 转 PDF 的页流路径，内核候选尚未接入。实现先接真实 PDF 的打开、页编辑、撤销及保存重开，再接编辑对象、批注、表单、转换与协作。第三方依赖按可替换适配和保真要求验收。 [现有输出服务](../packages/office-studio/src/services/office-pdf-export.ts) [Rust PDF 写出](../crates/office-writer/src/pdf)
 
 <a id="onlyoffice-additions"></a>
 
@@ -227,15 +294,16 @@
 
 ## 统一验收
 
-统一验证已执行并按上述报告记录。已通过项复用结果，只复验失败项、新增场景及受后续改动影响的部分；未覆盖功能继续保留未验收。
+已有验证按上述报告记录。当前先完成 PDF 清点和实现，类型、单元、Rust/WASM、浏览器和 Office 样本等统一后置，全部冒烟排在专项及回归之后。已有通过项仅覆盖对应版本和场景。
 
 入口清点直接读取固定 ONLYOFFICE 提交，覆盖 173 个源码文件和 15 条动态链路，包括布局、插件注册与卸载、上下文、溢出、外部 OLE 和图示。运行时布局、动态可用数量与 Pro 许可待核对。 [入口源码清单](../third_party/onlyoffice-ui/entry-inventory.json)
 
 - [ ] ONLYOFFICE 全部入口及已有行为对照收口。
 - [ ] 单元、契约、类型、前端构建及 Rust/WASM 检查。
 - [ ] 浏览器、真实 IME、主题、焦点、权限及多实例。
-- [ ] XLSX/DOCX/PDF 和独立 Office 往返。
+- [ ] XLSX/DOCX 独立 Office 往返，Office 转 PDF 保真及原生 PDF 在独立阅读器中编辑、保存和重开。
 - [ ] 双客户端协作、离线重连、持久服务及同步作业。
-- [ ] WebGPU/Canvas2D、大文件、取消、复制和内存基准。
+- [ ] WebGPU/Canvas2D、大文件、取消、复制和内存基准。在当前 32 GB 机器串行运行重型任务，监测整机可用内存。
+- [ ] 全部专项与回归结束后执行队尾冒烟。
 
 实现入口：[公开 API](../packages/office-studio/src/api)、[Sheets](../packages/office-studio/src/features/sheet-workbench)、[Docs](../packages/office-studio/src/features/document)、[Rust 模块](../crates)、[服务](../services/office-server)。约束见 [PROJECT_CONSTRAINTS.md](PROJECT_CONSTRAINTS.md) 与 [渲染计算标准](RENDERING_AND_COMPUTE_STANDARD.md)。

@@ -19,7 +19,9 @@ test('headless print returns false and a mounted document receives one request w
   assert.equal(doc.print(), false)
   const requests = [], binding = doc.bindPrintEditor({ open(settings) { requests.push(settings); return true } }); onTestFinished(() => binding.dispose())
   assert.equal(doc.print({ scope: 'current', color: 'grayscale' }), true)
-  assert.deepEqual(requests, [{ scope: 'current', color: 'grayscale' }]); assert.deepEqual(model(), before); assert.deepEqual(studio.editor.history.units[doc.id], history)
+  assert.equal(doc.print({ scope: 'custom', pageRanges: '1,3-5', reverse: true }), true)
+  assert.deepEqual(requests, [{ scope: 'current', color: 'grayscale' }, { scope: 'custom', pageRanges: '1,3-5', reverse: true }])
+  assert.deepEqual(model(), before); assert.deepEqual(studio.editor.history.units[doc.id], history)
 })
 test('document edit denial permits printing while print and export denials remain independent', t => {
   const state = fixture(t, [rule('readonly', 'edit'), rule('no-export', 'export')])
@@ -49,7 +51,7 @@ test('an accessor or invalid partial print setting fails before reading getters 
   const state = fixture(t); let reads = 0
   const settings = Object.defineProperty({}, 'copies', { enumerable: true, get() { reads++; return 2 } })
   assert.throws(() => state.doc.print(settings)); assert.equal(reads, 0)
-  for (const invalid of [{ scope: 'selection' }, { copies: 0 }, { startPage: 4, endPage: 2 }, { dpr: 8 }]) assert.throws(() => state.doc.print(invalid))
+  for (const invalid of [{ scope: 'selection' }, { scope: 'custom', pageRanges: '1,,3' }, { copies: 0 }, { startPage: 4, endPage: 2 }, { dpr: 8 }]) assert.throws(() => state.doc.print(invalid))
 })
 test('before-command owner replacement does not redirect an old print request into the new editor', t => {
   const state = fixture(t); let opened = 0

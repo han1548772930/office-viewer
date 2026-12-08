@@ -58,10 +58,10 @@ function printHost() {
     printed: () => printed, frame: () => frame }
 }
 
-function printPages(host, color, options) {
+function printPages(host, color, options, outputAction = 'print') {
   return outputDocumentPrint({ model: { name: 'Printed document' }, residentBytes: 0,
     pages: [0, 1].map(index => ({ index, pageNumber: index + 1, width: 120, height: 80 })),
-    settings: { copies: 1, dpr: 1, color }, beginPrint() {},
+    settings: { copies: 1, dpr: 1, color }, outputAction, beginPrint() {},
     options: { hostDocument: host.document, ...options },
   })
 }
@@ -87,5 +87,12 @@ test('cancelling after the first decoded page releases its print resources witho
   assert.deepEqual(host.revoked, ['blob:page-1'])
   assert.equal(host.frame().removed, true)
   assert.equal(host.dispose.mock.calls.length, 1)
+  assert.equal(host.printed(), 0)
+})
+
+test('PDF export preparation cannot be sent to the system print dialog', async () => {
+  const host = printHost()
+  await assert.rejects(printPages(host, 'color', {}, 'export'), { code: 'DOC_PRINT_INVALID_SETTINGS' })
+  assert.equal(host.frame(), undefined)
   assert.equal(host.printed(), 0)
 })

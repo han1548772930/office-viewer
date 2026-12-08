@@ -1,0 +1,16 @@
+ONLYOFFICE native PDF page operations
+
+Reference: onlyoffice-x2t-wasm, 17bd0351dd86be42e98382086938e18969a4e7ab.
+Paths: core/PdfFile/PdfEditor.cpp (DeletePage, AddPage, MovePage);
+       core/PdfFile/SrcWriter/Document.cpp (CDocument::MovePage);
+       core/PdfFile/PdfReader.cpp (GetPageInfo, BUILDING_WASM_MODULE).
+Copyright (c) Ascensio System SIA 2010-2023. The reference code is licensed
+under GNU Affero General Public License version 3 with the additional
+notices stated in its headers. See LICENSE in this directory.
+
+The page order, insertion/deletion constraints and native page editing
+behavior inform crates/office-pdf/src/page_tree.rs and
+packages/office-studio/src/features/pdf/pdf-page-plan.ts. The app applies a
+durable page plan, materializes inherited attributes before reparenting
+pages, and delegates object decoding and serialization to lopdf. C++ platform
+state, pointers and the source SDK's UI assets are not included.

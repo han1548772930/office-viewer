@@ -53,9 +53,12 @@ export function documentPrintPageTargets(model: DocumentModel, layout: DocumentL
   for (const rule of documentWatermarkRulesForPage(model, page, undefined, layout.pages)) add(documentWatermarkRuleTargets(model, rule))
   return [...result.values()]
 }
-export function assertDocumentPrintPages(model: DocumentModel, layout: DocumentLayout, pages: readonly LayoutPage[], context: DocumentPermissionContext): void {
+export type DocumentPrintOutputAction = 'print' | 'export'
+
+export function assertDocumentPrintPages(model: DocumentModel, layout: DocumentLayout, pages: readonly LayoutPage[], context: DocumentPermissionContext,
+  action: DocumentPrintOutputAction = 'print'): void {
   const rules = model.permissionRules ?? []
-  assertDocumentPermission(rules, context, 'print')
+  assertDocumentPermission(rules, context, action)
   for (const page of pages) {
     const targets = documentPrintPageTargets(model, layout, page)
     assertDocumentPermission(rules, context, 'view', targets)

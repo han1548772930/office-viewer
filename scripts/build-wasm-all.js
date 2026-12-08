@@ -4,30 +4,31 @@ import { fileURLToPath } from 'node:url'
 
 const workspace = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
 const pnpm = process.env.npm_execpath
-if (!pnpm) throw new Error('请通过 pnpm run build:wasm:all 启动 WASM 并行构建。')
+if (!pnpm) throw new Error('请通过 pnpm run build:wasm:all 启动 WASM 构建。')
 
 // pnpm may be a native executable or a Node.js CLI, depending on its installation.
 // Execute its real entry directly so Windows does not reinterpret script names.
 const nodeCLI = /\.[cm]?js$/i.test(pnpm)
 const command = nodeCLI ? process.execPath : pnpm
 const prefix = nodeCLI ? [pnpm] : []
-const scripts = ['build:wasm', 'build:compute', 'build:writer', 'build:bridge']
+const scripts = ['build:wasm', 'build:compute', 'build:writer', 'build:bridge', 'build:pdf']
+const env = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '2' }
 
-const results = await Promise.all(scripts.map(script => new Promise(resolve => {
+for (const script of scripts) {
   console.log(`[wasm] ${script}`)
-  const child = spawn(command, [...prefix, 'run', script], { cwd: workspace, stdio: 'inherit' })
-  child.once('error', error => {
-    console.error(`[wasm] ${script}: ${error.message}`)
-    resolve({ script, code: 1 })
+  const code = await new Promise(resolve => {
+    const child = spawn(command, [...prefix, 'run', script], { cwd: workspace, env, stdio: 'inherit' })
+    child.once('error', error => {
+      console.error(`[wasm] ${script}: ${error.message}`)
+      resolve(1)
+    })
+    child.once('close', (exitCode, signal) => {
+      if (exitCode !== 0) console.error(`[wasm] ${script} 构建失败（${signal ?? exitCode ?? 'unknown'}）。`)
+      resolve(exitCode ?? 1)
+    })
   })
-  child.once('close', (code, signal) => {
-    if (code !== 0) console.error(`[wasm] ${script} 构建失败（${signal ?? code ?? 'unknown'}）。`)
-    resolve({ script, code: code ?? 1 })
-  })
-})))
-
-const failures = results.filter(result => result.code !== 0)
-if (failures.length) {
-  console.error(`[wasm] 构建失败：${failures.map(result => result.script).join(', ')}`)
-  process.exitCode = 1
+  if (code !== 0) {
+    process.exitCode = code
+    break
+  }
 }

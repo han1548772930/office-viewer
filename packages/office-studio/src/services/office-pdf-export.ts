@@ -78,7 +78,9 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         admission(sheets.estimatedWorkingBytes, pageBytes)
         const product = createSheetPrintPageScene(sheets, page, { ...common, watermarkCanvas, watermarkPixelRatio: dpr, watermarkVersion: index + 1, conditionalFormatFormulas })
         try {
-          surface.resize(page.size.w, page.size.h, dpr); surface.render(product.scene); await yieldSheetPrint(common)
+          surface.resize(page.size.w, page.size.h, dpr)
+          surface.render(product.scene)
+          // Capture the submitted WebGPU frame before the browser can present and recycle it.
           const blob = await waitSheetPrint(encodePage(surface.canvas, check), common)
           admission(sheets.estimatedWorkingBytes, pageBytes, blob.size * 3)
           const bytes = new Uint8Array(await waitSheetPrint(blob.arrayBuffer(), common))
@@ -94,7 +96,7 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         paginationWorkerFactory: options.auxiliaryWorkers && (() => options.auxiliaryWorkers!('documentPagination')),
         settings: { ...requested.documentSettings, dpr }, permission: { documentId: model.id ?? context.unitId, userId },
         user: options.watermarkUser, instanceWatermark: options.instanceDocumentWatermark, chartThemes: options.chartThemes,
-        onProgress: (stage, completed, total) => { check(); options.onProgress?.({ stage: 'loading', message: `正在准备 PDF ${stage}（${completed}/${total}）` }); check() } })
+        onProgress: (stage, completed, total) => { check(); options.onProgress?.({ stage: 'loading', message: `正在准备 PDF ${stage}（${completed}/${total}）` }); check() } }, 'export')
       rasters = new DocumentPrintPageRasterOwner(host)
       let count = 0
       for (let copy = 0; copy < docs.settings.copies; copy++) for (const page of docs.pages) {
@@ -107,7 +109,9 @@ export async function exportOfficePdf(model: WorkbookModel | DocumentModel, opti
         admission(docs.residentBytes + rasters.estimatedBytes, pageBytes, cssBytes * 5)
         const scene = rasters.scene(docs, page)
         admission(docs.residentBytes + rasters.estimatedBytes, pageBytes, cssBytes * 5)
-        surface.resize(page.width, page.height, dpr); surface.render(scene); await yieldDocumentPrint(docs.options)
+        surface.resize(page.width, page.height, dpr)
+        surface.render(scene)
+        // Both the grayscale copy and direct JPEG capture read the current frame.
         let source = surface.canvas
         if (docs.settings.color === 'grayscale') {
           grayscale.width = source.width; grayscale.height = source.height

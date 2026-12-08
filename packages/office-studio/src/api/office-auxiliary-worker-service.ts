@@ -6,6 +6,7 @@ import type { Disposable } from './events.ts'
 import formulaExpressionsUrl from '../compute/formula-expression-source.worker.ts?worker&url'
 import smartArtUrl from '../features/sheet-shapes/sheet-smart-art.worker.ts?worker&url'
 import pdfWriterUrl from '../parser/pdf.worker.ts?worker&url'
+import pdfNativeUrl from '../features/pdf/pdf-native.worker.ts?worker&url'
 import documentSearchUrl from '../features/document/compute/document-text-search.worker.ts?worker&url'
 import documentMathUrl from '../features/document/latex/latex-math.worker.ts?worker&url'
 import documentPaginationUrl from '../features/document/layout/document-pagination.worker.ts?worker&url'
@@ -21,7 +22,7 @@ const ownedWorkers = new WeakSet<Worker>()
 
 export function defaultAuxiliaryWorkerRequest(kind: OfficeAuxiliaryWorkerKind, unitId?: string): OfficeAuxiliaryWorkerRequest {
   const urls: Record<OfficeAuxiliaryWorkerKind, string> = {
-    formulaExpressions: formulaExpressionsUrl, smartArt: smartArtUrl, pdfWriter: pdfWriterUrl,
+    formulaExpressions: formulaExpressionsUrl, smartArt: smartArtUrl, pdfWriter: pdfWriterUrl, pdfNative: pdfNativeUrl,
     documentSearch: documentSearchUrl, documentMath: documentMathUrl, documentPagination: documentPaginationUrl,
     documentMailMergeQuery: documentMailMergeQueryUrl, documentSnapshot: documentSnapshotUrl, documentSpelling: documentSpellingUrl,
     officeSignature: officeSignatureUrl,

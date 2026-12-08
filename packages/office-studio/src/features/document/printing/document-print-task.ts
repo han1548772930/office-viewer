@@ -3,11 +3,14 @@ import type { DocumentPermissionContext } from '../permissions/document-permissi
 import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
 import { assertDocumentWatermarkJson } from '../watermark/document-watermark-model'
 import type { DocumentTextWorkerFactories } from '../layout/document-text-preparation'
+import { DOCUMENT_PHYSICAL_FRAME_LIMIT } from '../layout/document-frame-replay'
 
 export const DOCUMENT_PRINT_COMMAND = 'doc.command.print'
+export const DOCUMENT_PRINT_RANGE_MAX_LENGTH = DOCUMENT_PHYSICAL_FRAME_LIMIT * 12
 
 export interface DocumentPrintSettings {
-  scope: 'all' | 'pages' | 'current'; startPage: number; endPage: number; currentPage: number
+  scope: 'all' | 'pages' | 'current' | 'custom'; startPage: number; endPage: number; currentPage: number
+  pageRanges?: string
   copies: number; reverse: boolean; color: 'color' | 'grayscale'; dpr: number
 }
 export interface DocumentPrintOptions extends DocumentTextWorkerFactories {
@@ -23,14 +26,35 @@ export class DocumentPrintError extends Error {
     this.code = code;
      this.name = 'DocumentPrintError' }
 }
-export function normalizeDocumentPrintSettings(value: unknown = {}): DocumentPrintSettings {
+
+// ONLYOFFICE web-apps f79972a4, apps/documenteditor/main/app/controller/Print.js:98-135
+// accepts single pages, intervals and open ends in the physical-page field.
+export function documentPrintPageRanges(value: unknown, pageCount = DOCUMENT_PHYSICAL_FRAME_LIMIT): Array<{ start: number; end: number }> {
+  const invalid = () => new DocumentPrintError('DOC_PRINT_INVALID_RANGE', '请输入有效的物理页码范围，如 1,3-5,8-。')
+  if (typeof value !== 'string' || !value || value.length > DOCUMENT_PRINT_RANGE_MAX_LENGTH) throw invalid()
+  const entries = value.split(/[,，]/u, DOCUMENT_PHYSICAL_FRAME_LIMIT + 1)
+  if (entries.length > DOCUMENT_PHYSICAL_FRAME_LIMIT) throw invalid()
+  return entries.map(entry => {
+    const match = /^(\d*)(?:\s*(-)\s*(\d*))?$/u.exec(entry.trim())
+    if (!match || (!match[1] && !match[3])) throw invalid()
+    const start = match[1] ? Number(match[1]) : 1
+    const end = match[3] ? Number(match[3]) : match[2] ? pageCount : start
+    if (![start, end].every(page => Number.isSafeInteger(page) && page > 0 && page <= DOCUMENT_PHYSICAL_FRAME_LIMIT)) throw invalid()
+    if (start > pageCount || end > pageCount) throw new DocumentPrintError('DOC_PRINT_PAGE_RANGE', '打印页码超出当前文档的物理页数。')
+    return { start: Math.min(start, end), end: Math.max(start, end) }
+  })
+}
+
+export function normalizeDocumentPrintSettings(value: unknown = {}, pageCount?: number): DocumentPrintSettings {
   assertDocumentWatermarkJson(value)
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['scope', 'startPage', 'endPage', 'currentPage', 'copies', 'reverse', 'color', 'dpr'].includes(key))) throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '文档打印设置字段无效。')
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !['scope', 'startPage', 'endPage', 'currentPage', 'pageRanges', 'copies', 'reverse', 'color', 'dpr'].includes(key))) throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '文档打印设置字段无效。')
   const settings: DocumentPrintSettings = { scope: 'all', startPage: 1, endPage: 1, currentPage: 1, copies: 1, reverse: false, color: 'color', dpr: 2, ...value }
-  if (!['all', 'pages', 'current'].includes(settings.scope) || !['color', 'grayscale'].includes(settings.color) || typeof settings.reverse !== 'boolean'
-    || ['startPage', 'endPage', 'currentPage'].some(key => { const value = settings[key as 'startPage' | 'endPage' | 'currentPage']; return !Number.isSafeInteger(value) || value < 1 || value > 40_000 })
+  if (!['all', 'pages', 'current', 'custom'].includes(settings.scope) || !['color', 'grayscale'].includes(settings.color) || typeof settings.reverse !== 'boolean'
+    || [settings.startPage, settings.endPage, settings.currentPage].some(page => !Number.isSafeInteger(page) || page < 1 || page > DOCUMENT_PHYSICAL_FRAME_LIMIT)
     || settings.endPage < settings.startPage || !Number.isSafeInteger(settings.copies) || settings.copies < 1 || settings.copies > 999
     || ![1, 2, 3, 4].includes(settings.dpr)) throw new DocumentPrintError('DOC_PRINT_INVALID_SETTINGS', '文档打印页码、份数或质量设置无效。')
+  if (settings.scope === 'custom') documentPrintPageRanges(settings.pageRanges, pageCount)
+  else if (settings.pageRanges !== undefined) throw new DocumentPrintError('DOC_PRINT_INVALID_RANGE', '自定义页码仅用于自定义打印范围。')
   return settings
 }
 export function assertDocumentPrintTask(options: DocumentPrintOptions): void {
