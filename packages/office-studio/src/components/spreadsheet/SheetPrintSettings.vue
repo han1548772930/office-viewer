@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, InputNumber, Select, Tabs } from 'antdv-next'
 import type { SheetPrintLayoutConfig, SheetPrintRenderConfig, SheetPrintSettings, SheetPrintSheetSettings } from '../../domain/sheet-print.ts'
 import { SHEET_PRINT_FIT_MAX_PAGES, SHEET_PRINT_HEADER_FOOTER_SYMBOLS } from '../../domain/sheet-print.ts'
@@ -8,6 +8,7 @@ import { normalizeSheetPrintSettings, sheetPrintFitPages, SHEET_PRINT_PAPER_SIZE
 import { formatSheetPrintRanges, formatSheetPrintRepeat, parseSheetPrintBreaks, parseSheetPrintRanges, parseSheetPrintRepeat } from '../../features/sheet-print/sheet-print-ui.ts'
 const props = defineProps<{ value: SheetPrintSettings; sheets: readonly { id: string; name: string; visible?: boolean }[]; activeSheetId: string; disabled?: boolean }>()
 const emit = defineEmits<{ change: [value: SheetPrintSettings] }>()
+const formId = useId()
 const tab = ref('page'), sheetId = ref(props.activeSheetId), rangeText = ref(''), repeatRows = ref(''), repeatColumns = ref(''), rowBreaks = ref(''), columnBreaks = ref(''), localError = ref(''), footerTarget = ref<keyof SheetPrintRenderConfig['headerFooterSetting']>('bottomCenter')
 const layout = computed(() => ({ ...props.value.layout, ...props.value.sheets?.[sheetId.value]?.layout })), render = computed(() => ({ ...props.value.render, ...props.value.sheets?.[sheetId.value]?.render })),
   fitPages = computed(() => sheetPrintFitPages(layout.value)),
@@ -75,11 +76,11 @@ function footer(key: keyof SheetPrintRenderConfig['headerFooterSetting'], value:
           <FormItem label="页面方向"><Select :value="layout.direction" :options="[{value:'Portrait',label:'纵向'},{value:'Landscape',label:'横向'}]" @change="setLayout('direction', $event)" /></FormItem></div>
         <FormItem label="自定义纸张"><Checkbox :checked="!!layout.pageSizeCustom" @change="$event.target.checked ? pageDimension('w', SHEET_PRINT_PAPER_SIZES[layout.paperSize].w) : clearCustomPaper()">使用自定义尺寸（CSS像素）</Checkbox></FormItem>
         <div v-if="layout.pageSizeCustom" class="field-pair"><FormItem label="宽度"><InputNumber :value="layout.pageSizeCustom.w" :min="100" :max="10000" @change="pageDimension('w', $event)" /></FormItem><FormItem label="高度"><InputNumber :value="layout.pageSizeCustom.h" :min="100" :max="10000" @change="pageDimension('h', $event)" /></FormItem></div>
-        <FormItem v-if="sheets.length > 1" label="缩放工作表"><Select v-model:value="sheetId" aria-label="缩放工作表" :options="sheetOptions" /></FormItem>
-        <FormItem label="缩放"><Select aria-label="缩放" :value="layout.scale" :options="[{value:'Origin',label:'原始大小 (100%)'},{value:'FitWidth',label:'适合宽度'},{value:'FitHeight',label:'适合高度'},{value:'FitPage',label:'适合一页'},{value:'FitPages',label:'指定页数'},{value:'Custom',label:'自定义'}]" @change="setLocalLayout({ scale: $event })" /></FormItem>
+        <FormItem v-if="sheets.length > 1" label="缩放工作表" :html-for="`${formId}-sheet`"><Select :id="`${formId}-sheet`" v-model:value="sheetId" :options="sheetOptions" /></FormItem>
+        <FormItem label="缩放" :html-for="`${formId}-scale`"><Select :id="`${formId}-scale`" :value="layout.scale" :options="[{value:'Origin',label:'原始大小 (100%)'},{value:'FitWidth',label:'适合宽度'},{value:'FitHeight',label:'适合高度'},{value:'FitPage',label:'适合一页'},{value:'FitPages',label:'指定页数'},{value:'Custom',label:'自定义'}]" @change="setLocalLayout({ scale: $event })" /></FormItem>
         <div v-if="layout.scale === 'FitPages' && fitPages" class="field-pair">
-          <FormItem label="横向页数（0 为自动）"><InputNumber aria-label="横向页数" :value="fitPages.width" :min="0" :max="SHEET_PRINT_FIT_MAX_PAGES" :precision="0" @change="setFitPages('width', $event)" /></FormItem>
-          <FormItem label="纵向页数（0 为自动）"><InputNumber aria-label="纵向页数" :value="fitPages.height" :min="0" :max="SHEET_PRINT_FIT_MAX_PAGES" :precision="0" @change="setFitPages('height', $event)" /></FormItem>
+          <FormItem label="横向页数（0 为自动）" :html-for="`${formId}-fit-width`"><InputNumber :id="`${formId}-fit-width`" :value="fitPages.width" :min="0" :max="SHEET_PRINT_FIT_MAX_PAGES" :precision="0" @change="setFitPages('width', $event)" /></FormItem>
+          <FormItem label="纵向页数（0 为自动）" :html-for="`${formId}-fit-height`"><InputNumber :id="`${formId}-fit-height`" :value="fitPages.height" :min="0" :max="SHEET_PRINT_FIT_MAX_PAGES" :precision="0" @change="setFitPages('height', $event)" /></FormItem>
         </div>
         <FormItem v-if="layout.scale === 'Custom'" label="自定义缩放（%）"><InputNumber :value="layout.customScale * 100" :min="1" :max="400" @change="$event !== null && setLocalLayout({ customScale: Number($event) / 100 })" /></FormItem>
         <FormItem label="页边距"><Select :value="layout.margin" :options="[{value:'Normal',label:'正常'},{value:'Narrow',label:'窄'},{value:'Wide',label:'宽'},{value:'None',label:'无'},{value:'Custom',label:'自定义'}]" @change="setLayout('margin', $event)" /></FormItem>

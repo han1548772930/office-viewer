@@ -9,6 +9,9 @@ use crate::{model::WorkbookPayload, xlsx_parts::{self, WorkbookParts}};
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const STRICT_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const DRAWING_MAIN: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const DRAWING_2014: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+const CREATION_ID_EXTENSION: &str = "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}";
+const V1_TILE_RELATIONSHIP_ID: &str = "rIdWatermarkTile";
 fn invalid(message: &str) -> String { format!("SHEET_WATERMARK_SOURCE_INVALID: {message}") }
 
 fn relationship(archive: &mut ZipArchive<Cursor<&[u8]>>, owner: &str, id: &str, kind: &str) -> Result<String, String> {
@@ -25,6 +28,84 @@ fn relation_id<'a>(node: &'a Element, name: &str) -> Result<&'a str, String> {
 fn child_ns<'a>(node: &'a Element, namespace: &str, name: &str) -> Option<&'a Element> {
     node.children.iter().find(|child| child.is(namespace, name))
 }
+
+fn child_ns_mut<'a>(node: &'a mut Element, namespace: &str, name: &str) -> Option<&'a mut Element> {
+    node.children.iter_mut().find(|child| child.is(namespace, name))
+}
+
+fn is_watermark(shape: &Element) -> bool {
+    shape.is(contract::DRAWING_NS, "sp")
+        && child_ns(shape, contract::DRAWING_NS, "nvSpPr")
+            .and_then(|node| child_ns(node, contract::DRAWING_NS, "cNvPr"))
+            .and_then(|properties| properties.attribute_ns("", "name")) == Some(contract::SHAPE_NAME)
+}
+
+fn only_attributes(node: &Element, allowed: &[&str]) -> bool {
+    node.attrs.keys().all(|key| key == "xmlns" || key.starts_with("xmlns:") || allowed.contains(&key.as_str()))
+}
+
+fn guid(value: &str) -> bool {
+    let Some(value) = value.strip_prefix('{').and_then(|value| value.strip_suffix('}')) else { return false; };
+    let mut groups = value.split('-');
+    [8, 4, 4, 4, 12].into_iter().all(|length| {
+        groups.next().is_some_and(|group| group.len() == length && group.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }) && groups.next().is_none()
+}
+
+fn excel_creation_id_list(list: &Element) -> bool {
+    let [extension] = list.children.as_slice() else { return false; };
+    let [creation_id] = extension.children.as_slice() else { return false; };
+    list.is(DRAWING_MAIN, "extLst") && only_attributes(list, &[]) && list.text.trim().is_empty()
+        && extension.is(DRAWING_MAIN, "ext") && only_attributes(extension, &["uri"]) && extension.text.trim().is_empty()
+        && extension.attribute_ns("", "uri") == Some(CREATION_ID_EXTENSION)
+        && creation_id.is(DRAWING_2014, "creationId") && only_attributes(creation_id, &["id"])
+        && creation_id.children.is_empty() && creation_id.text.trim().is_empty()
+        && creation_id.attribute_ns("", "id").is_some_and(guid)
+}
+
+fn native_image_relationship(drawing: &mut Element, projection: &contract::WatermarkProjection) -> Result<String, String> {
+    let mut anchors = drawing.children.iter_mut().filter(|anchor| anchor.children.iter().any(is_watermark));
+    let anchor = anchors.next().filter(|anchor| anchor.is(contract::DRAWING_NS, "absoluteAnchor"))
+        .ok_or_else(|| invalid("missing absolute watermark anchor"))?;
+    if anchors.next().is_some() { return Err(invalid("duplicate native watermark anchors")); }
+    let mut shapes = anchor.children.iter_mut().filter(|shape| is_watermark(shape));
+    let shape = shapes.next().ok_or_else(|| invalid("missing native watermark shape"))?;
+    if shapes.next().is_some() { return Err(invalid("duplicate native watermark shapes")); }
+
+    // Excel can reassign shape and relationship IDs and add non-visual
+    // metadata on resave. Reconstruct the v1 writer's fingerprint without
+    // changing the relationship used to check the actual embedded image.
+    for attribute in ["macro", "textlink"] {
+        if shape.attribute_ns("", attribute) == Some("") { shape.remove_attr(attribute); }
+    }
+    let properties = child_ns_mut(shape, contract::DRAWING_NS, "nvSpPr")
+        .and_then(|node| child_ns_mut(node, contract::DRAWING_NS, "cNvPr"))
+        .ok_or_else(|| invalid("missing watermark non-visual properties"))?;
+    if !properties.attribute_ns("", "id").and_then(|value| value.parse::<u32>().ok()).is_some_and(|id| id > 0) {
+        return Err(invalid("invalid native watermark shape ID"));
+    }
+    properties.set_attr("id", projection.shape_id.to_string());
+    if matches!(properties.children.as_slice(), [list] if excel_creation_id_list(list)) {
+        properties.replace_children(excel_creation_id_list, Vec::new());
+    }
+    let blip = child_ns_mut(shape, contract::DRAWING_NS, "spPr")
+        .and_then(|properties| child_ns_mut(properties, DRAWING_MAIN, "blipFill"))
+        .and_then(|fill| child_ns_mut(fill, DRAWING_MAIN, "blip"))
+        .ok_or_else(|| invalid("missing watermark bitmap"))?;
+    let mut embeds = blip.attrs.keys().filter(|key| {
+        key.rsplit(':').next() == Some("embed")
+            && matches!(blip.attribute_namespaces.get(*key).map(String::as_str), Some(REL_NS | STRICT_REL_NS))
+    });
+    let key = embeds.next().cloned().ok_or_else(|| invalid("missing watermark bitmap relationship ID"))?;
+    if embeds.next().is_some() { return Err(invalid("duplicate watermark bitmap relationship IDs")); }
+    let image_id = blip.attrs.insert(key, V1_TILE_RELATIONSHIP_ID.into())
+        .ok_or_else(|| invalid("missing watermark bitmap relationship ID"))?;
+    if anchor.fingerprint() != projection.fingerprint {
+        return Err(invalid("native watermark geometry or fill changed; stale author configuration was not applied"));
+    }
+    Ok(image_id)
+}
+
 fn read_source(archive: &mut ZipArchive<Cursor<&[u8]>>, parts: &WorkbookParts) -> Result<Option<contract::WatermarkSource>, String> {
     let mut found = None; let mut total = 0usize;
     for path in &parts.custom_xml {
@@ -61,17 +142,10 @@ pub(crate) fn restore(bytes: &[u8], workbook: &mut WorkbookPayload) -> Result<()
         let drawings = worksheet.children.iter().filter(|node| node.is_main("drawing")).collect::<Vec<_>>();
         if drawings.len() != 1 { return Err(invalid("missing or duplicate worksheet drawing owner")); }
         let drawing_path = relationship(&mut archive, &sheet.path, relation_id(drawings[0], "id")?, "drawing")?;
-        let drawing = xml::parse(&xlsx_parts::required_xml_part(&mut archive, &drawing_path)?)?;
+        let mut drawing = xml::parse(&xlsx_parts::required_xml_part(&mut archive, &drawing_path)?)?;
         if !drawing.is(contract::DRAWING_NS, "wsDr") { return Err(invalid("invalid native drawing root")); }
-        let anchors = drawing.children.iter().filter(|anchor| anchor.is(contract::DRAWING_NS, "absoluteAnchor") && anchor.children.iter()
-            .filter(|node| node.is(contract::DRAWING_NS, "sp")).any(|shape| child_ns(shape, contract::DRAWING_NS, "nvSpPr").and_then(|node| child_ns(node, contract::DRAWING_NS, "cNvPr"))
-                .is_some_and(|node| node.attribute_ns("", "id").and_then(|value| value.parse::<u32>().ok()) == Some(projection.shape_id)
-                    && node.attribute_ns("", "name") == Some(contract::SHAPE_NAME)))).collect::<Vec<_>>();
-        if anchors.len() != 1 || anchors[0].fingerprint() != projection.fingerprint { return Err(invalid("native watermark geometry or fill changed; stale author configuration was not applied")); }
-        let blips = anchors[0].children.iter().filter_map(|shape| child_ns(shape, contract::DRAWING_NS, "spPr")).filter_map(|properties| child_ns(properties, DRAWING_MAIN, "blipFill"))
-            .flat_map(|fill| fill.children.iter().filter(|node| node.is(DRAWING_MAIN, "blip"))).collect::<Vec<_>>();
-        if blips.len() != 1 { return Err(invalid("missing or duplicate watermark bitmap")); }
-        let image_path = relationship(&mut archive, &drawing_path, relation_id(blips[0], "embed")?, "image")?;
+        let image_id = native_image_relationship(&mut drawing, projection)?;
+        let image_path = relationship(&mut archive, &drawing_path, &image_id, "image")?;
         if !media_fingerprints.contains_key(&image_path) {
             let file = archive.by_name(&image_path).map_err(|error| invalid(&error.to_string()))?;
             if file.size() > 8 * 1024 * 1024 { return Err("SHEET_WATERMARK_LIMIT: native tile exceeds 8 MiB".into()); }

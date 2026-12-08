@@ -1,5 +1,4 @@
-//! Deferred real writer -> ZIP/native projection -> parser author contracts.
-//! Office/LibreOffice rendering is separate and has not been accepted.
+//! Writer -> ZIP/native projection -> parser author contracts.
 use std::io::{Cursor, Read, Write};
 use office_io_common::{conditional_format_xml::{self as xml, Element}, sheet_watermark as contract};
 use serde_json::{Value, json};
@@ -44,6 +43,61 @@ fn rewrite_text(bytes: &[u8], path: &str, edit: impl Fn(String) -> String) -> Ve
 }
 fn rejected_source(bytes: &[u8]) -> String {
     crate::parser::parse_office_bytes(bytes, "edited-watermark.xlsx").unwrap_err().error.details.unwrap_or_default()
+}
+
+fn excel_resave_projection(bytes: &[u8]) -> Vec<u8> {
+    let bytes = rewrite_text(bytes, "xl/drawings/drawing1.xml", |xml| xml
+        .replace("<xdr:sp>", r#"<xdr:sp macro="" textlink="">"#)
+        .replace(r#"<xdr:cNvPr id="1" name="Office Studio Watermark"/>"#,
+            r#"<xdr:cNvPr id="2" name="Office Studio Watermark"><a:extLst><a:ext uri="{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{00000000-0008-0000-0000-000002000000}"/></a:ext></a:extLst></xdr:cNvPr>"#)
+        .replace(r#"r:embed="rIdWatermarkTile""#, r#"r:embed="rId1""#));
+    rewrite_text(&bytes, "xl/drawings/_rels/drawing1.xml.rels", |xml| {
+        xml.replace(r#"Id="rIdWatermarkTile""#, r#"Id="rId1""#)
+    })
+}
+
+#[test]
+fn excel_resaved_projection_restores_v1_watermarks_with_reassigned_native_ids() {
+    for repeat in [true, false] {
+        let value = model(repeat);
+        let bytes = excel_resave_projection(&encode(&value));
+        let drawing = text(&bytes, "xl/drawings/drawing1.xml");
+        assert!(drawing.contains("a16:creationId") && drawing.contains(r#"r:embed="rId1""#));
+        assert_eq!(parsed(&bytes)["payload"]["data"]["watermark"], value["watermark"]);
+    }
+}
+
+#[test]
+fn resaved_watermarks_still_require_the_original_visual_and_a_unique_typed_projection() {
+    let bytes = excel_resave_projection(&encode(&model(true)));
+    let drawing_path = "xl/drawings/drawing1.xml";
+    for (from, to) in [
+        (r#"macro="""#, r#"macro="AssignedMacro""#),
+        (r#"textlink="""#, r#"textlink="Sheet1!A1""#),
+        ("drawing/2014/main", "drawing/2019/main"),
+        ("</a:extLst>", r#"<a:ext uri="unrecognized"/></a:extLst>"#),
+        (r#"tx="-2381""#, r#"tx="0""#),
+        (r#"sx="4050000""#, r#"sx="100000""#),
+        (r#"r:embed="rId1""#, r#"r:embed="missing""#),
+    ] {
+        let changed = rewrite_text(&bytes, drawing_path, |xml| {
+            assert!(xml.contains(from)); xml.replace(from, to)
+        });
+        assert!(rejected_source(&changed).contains("SHEET_WATERMARK_SOURCE_INVALID"), "{from}");
+    }
+
+    let duplicate = rewrite_text(&bytes, drawing_path, |xml| {
+        let (prefix, _) = xml.split_once("<xdr:absoluteAnchor").unwrap();
+        let (anchor, _) = xml[prefix.len()..].split_once("</xdr:absoluteAnchor>").unwrap();
+        let second = anchor.replace(r#"id="2""#, r#"id="1""#);
+        xml.replace("</xdr:wsDr>", &format!("{second}</xdr:absoluteAnchor></xdr:wsDr>"))
+    });
+    assert!(rejected_source(&duplicate).contains("duplicate native watermark anchors"));
+
+    let external = rewrite_text(&bytes, "xl/drawings/_rels/drawing1.xml.rels", |xml| {
+        xml.replace(r#"Target="../media/officeWatermark.png""#, r#"Target="https://example.test/tile.png" TargetMode="External""#)
+    });
+    assert!(rejected_source(&external).contains("internal typed relationship"));
 }
 
 #[test]

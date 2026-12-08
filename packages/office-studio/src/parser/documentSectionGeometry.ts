@@ -39,8 +39,7 @@ export function normalizeParsedDocumentSectionGeometry(value: unknown): Document
   }
   if (source.sectionStart !== undefined) {
     if (!['nextPage', 'continuous', 'nextColumn', 'evenPage', 'oddPage'].includes(String(source.sectionStart))) throw new TypeError('原生文档分节类型无效。')
-    // The physical break belongs to the existing preceding marker mapping.
-    // Keep this native field in source provenance; do not reassign it by index.
+    // Rust resolves the native section start into the body break marker.
   }
   if (source.unsupportedFeatures !== undefined && (!Array.isArray(source.unsupportedFeatures)
     || source.unsupportedFeatures.some(feature => typeof feature !== 'string'))) throw new TypeError('原生文档节未映射特征无效。')

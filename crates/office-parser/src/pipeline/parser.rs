@@ -1,13 +1,16 @@
+use std::collections::BTreeMap;
+
 use crate::conditional_format_sidecar::ConditionalFormatSidecar;
 use crate::model::{
     AnchorCellPayload, BorderPayload, CellPayload, ChartCachedPointPayload, ChartDrawingPayload,
     ChartPayload, ChartSeriesCachePayload, ChartSeriesPayload, ChartSeriesStylePayload,
     DataValidationPayload, DataValidationRangePayload, DimensionPayload, DocumentCommentPayload,
     DocumentCommentTargetPayload, DocumentDormantStoryOwnerPayload, DocumentModel, DocumentPayload,
-    DocumentSectionLayoutPayload, DocumentStoryReferencePayload, FontPayload, FreezePanePayload,
-    HyperlinkPayload, LocalDefinedNamePayload, ParseEnvelope, ParseFailure, ParserDiagnostics,
-    ProtectionPayload, RangePayload, RichTextRunPayload, SCHEMA_VERSION, SheetPayload,
-    StyleLossPayload, StylePayload, WorkbookPayload, WorkbookPropertiesPayload,
+    DocumentSectionGeometryPayload, DocumentSectionLayoutPayload, DocumentStoryReferencePayload,
+    FontPayload, FreezePanePayload, HyperlinkPayload, LocalDefinedNamePayload, ParseEnvelope,
+    ParseFailure, ParserDiagnostics, ProtectionPayload, RangePayload, RichTextRunPayload,
+    SCHEMA_VERSION, SheetPayload, StyleLossPayload, StylePayload, WorkbookPayload,
+    WorkbookPropertiesPayload,
 };
 use crate::pivot_sidecar::PivotSidecar;
 use crate::sparkline_sidecar::SparklineSidecar;
@@ -560,12 +563,40 @@ fn parse_document_impl(
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(ParseFailure::office_file)?;
+    let sections = source_model
+        .metadata
+        .sections
+        .as_deref()
+        .unwrap_or_default();
+    let section_geometries = sections
+        .iter()
+        .map(|section| {
+            section_geometry::read(section.section_properties_xml.as_deref(), &note_scope)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ParseFailure::office_file)?;
     for (_, _, warnings) in &mut section_notes {
         document.warnings.append(warnings);
     }
     document.warnings.append(&mut native_notes.warnings);
     document.warnings.extend(format_warnings);
-    insert_section_breaks(&mut document, &source_model);
+    let closing_section_types = !is_docx
+        || (!watermark_restoration.main_page_flow_changed
+            && docx_package.as_ref().is_some_and(|package| {
+                package
+                    .parts
+                    .get(body_part)
+                    .and_then(|part| {
+                        crate::document_native_xml::opening_namespaces(&part.content).ok()
+                    })
+                    .is_some_and(|scope| uses_legacy_project_layout(&scope))
+            }));
+    insert_section_breaks(
+        &mut document,
+        &source_model,
+        &section_geometries,
+        closing_section_types,
+    );
     insert_paragraph_breaks(&mut document, &source_model);
     let comment_warnings = crate::document_format_sidecar::restore_sdt_comment_targets(
         &source_model,
@@ -607,21 +638,19 @@ fn parse_document_impl(
             story_text: story.clone(),
         }
     };
-    let section_layout = source_model
-        .metadata
-        .sections
-        .as_deref()
-        .unwrap_or_default()
+    let section_layout = sections
         .iter()
         .zip(section_notes)
-        .map(|(section, (note_properties, suppress_endnotes, _))| {
+        .zip(section_geometries)
+        .map(|((section, notes), geometry)| {
+            let (note_properties, suppress_endnotes, _) = notes;
             let (margin_header, margin_footer) = story_distances(
                 section
                     .section_properties_xml
                     .as_deref()
                     .unwrap_or_default(),
             );
-            Ok(DocumentSectionLayoutPayload {
+            DocumentSectionLayoutPayload {
                 margin_header,
                 margin_footer,
                 start_node_index: section.start_node_index,
@@ -638,14 +667,10 @@ fn parse_document_impl(
                     .collect(),
                 note_properties,
                 suppress_endnotes,
-                geometry: section_geometry::read(
-                    section.section_properties_xml.as_deref(),
-                    &note_scope,
-                )?,
-            })
+                geometry,
+            }
         })
-        .collect::<Result<Vec<_>, String>>()
-        .map_err(ParseFailure::office_file)?;
+        .collect();
     let dormant_story_owners = story_owners
         .owners
         .into_iter()
@@ -938,7 +963,25 @@ fn story_distances(xml: &str) -> (Option<f64>, Option<f64>) {
     }
 }
 
-fn insert_section_breaks(document: &mut StructuredDocument, source_model: &duke_pages::DocModel) {
+fn uses_legacy_project_layout(scope: &BTreeMap<String, String>) -> bool {
+    use office_io_common::document_note_source::NOTE_EXTENSION_NAMESPACE;
+    use office_io_common::document_table_source::TABLE_SOURCE_NAMESPACE;
+
+    // The old project's document root always declares this vocabulary and
+    // its dedicated compatibility prefix, even when no tables or notes exist.
+    // An ordinary native document's section type belongs to its own sectPr.
+    scope.get("ov").map(String::as_str) == Some(TABLE_SOURCE_NAMESPACE)
+        && scope.get("officeNote").map(String::as_str) == Some(NOTE_EXTENSION_NAMESPACE)
+        && scope.get("officeNoteMc").map(String::as_str)
+            == Some("http://schemas.openxmlformats.org/markup-compatibility/2006")
+}
+
+fn insert_section_breaks(
+    document: &mut StructuredDocument,
+    source_model: &duke_pages::DocModel,
+    geometries: &[Option<DocumentSectionGeometryPayload>],
+    closing_section_types: bool,
+) {
     let Some(sections) = source_model.metadata.sections.as_ref() else {
         return;
     };
@@ -950,19 +993,11 @@ fn insert_section_breaks(document: &mut StructuredDocument, source_model: &duke_
         if node_index == 0 || node_index >= source_model.nodes.len() {
             continue;
         }
-        let break_type = match section_break_type(
-            sections[section_index - 1]
-                .section_properties_xml
-                .as_deref(),
-        ) {
-            Ok(break_type) => break_type,
-            Err(()) => {
-                document.warnings.push(format!(
-                    "Section starting at body node {node_index} has an unsupported break type and was imported as nextPage."
-                ));
-                "nextPage"
-            }
-        };
+        let type_index = section_index - usize::from(closing_section_types);
+        let break_type = geometries[type_index]
+            .as_ref()
+            .and_then(|geometry| geometry.section_start.as_deref())
+            .unwrap_or("nextPage");
         let replace_empty_boundary = matches!(
             source_model.nodes.get(node_index - 1),
             Some(DocNode::Paragraph(_))
@@ -1121,48 +1156,6 @@ fn body_block_position(document: &StructuredDocument, node_index: usize) -> Opti
                 .iter()
                 .any(|source| source.story == "body" && source.node_id.ends_with(&suffix))
     })
-}
-
-fn section_break_type(xml: Option<&str>) -> Result<&'static str, ()> {
-    let Some(xml) = xml else {
-        return Ok("nextPage");
-    };
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(element) | Event::Empty(element))
-                if local_name(element.name().as_ref().as_bytes()) == b"type" =>
-            {
-                let value = element
-                    .attributes()
-                    .with_checks(false)
-                    .filter_map(Result::ok)
-                    .find(|attribute| local_name(attribute.key.as_ref().as_bytes()) == b"val")
-                    .and_then(|attribute| {
-                        attribute
-                            .normalized_value_with(
-                                XmlVersion::Implicit1_0,
-                                1,
-                                quick_xml::escape::resolve_xml_entity,
-                            )
-                            .ok()
-                            .map(|value| value.into_owned())
-                    });
-                return match value.as_deref() {
-                    None | Some("nextPage") => Ok("nextPage"),
-                    Some("continuous") => Ok("continuous"),
-                    Some("nextColumn") => Ok("nextColumn"),
-                    Some("evenPage") => Ok("evenPage"),
-                    Some("oddPage") => Ok("oddPage"),
-                    Some(_) => Err(()),
-                };
-            }
-            Ok(Event::Eof) => return Ok("nextPage"),
-            Err(_) => return Err(()),
-            _ => {}
-        }
-    }
 }
 
 #[derive(Default)]
@@ -2481,7 +2474,13 @@ mod tests {
 
     #[test]
     fn docx_section_break_is_inserted_before_its_body_start_block() {
-        let document_xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t>First section</w:t></w:r></w:p><w:p><w:r><w:t>Second section</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#;
+        // Word 16.0.20625 resaves the floating-table/notes sample with the
+        // first type omitted and continuous on the properties of section two.
+        let document_xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+            <w:p><w:pPr><w:sectPr><w:cols w:num="2"/></w:sectPr></w:pPr><w:r><w:t>First section</w:t></w:r></w:p>
+            <w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:cols/></w:sectPr></w:pPr><w:r><w:t>Second section</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Third section</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#;
         let package = create_minimal_docx_package(Some(document_xml));
         let bytes = package_to_bytes(&package).expect("the DOCX fixture must serialize");
         let envelope = parse_office_bytes(&bytes, "section-break.docx")
@@ -2501,6 +2500,12 @@ mod tests {
 
         assert_eq!(blocks[marker_index - 1]["content"], "First section");
         assert_eq!(blocks[marker_index + 1]["content"], "Second section");
+        assert_eq!(
+            blocks[marker_index + 2]["details"]["sectionBreak"]["type"],
+            "nextPage",
+            "omitting the type on section three uses the native default"
+        );
+        assert_eq!(blocks[marker_index + 3]["content"], "Third section");
         assert!(
             payload["diagnostics"]["capabilities"]
                 .as_array()
@@ -2697,6 +2702,15 @@ mod tests {
         assert_eq!(data["evenAndOddHeaders"], true);
 
         let stories = data["blocks"].as_array().unwrap();
+        let section_types = stories
+            .iter()
+            .filter_map(|block| block["details"]["sectionBreak"]["type"].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            section_types,
+            ["nextPage", "continuous"],
+            "the earlier project writer's closing-section encoding retains its editable breaks"
+        );
         assert!(stories.iter().any(|block| {
             block["type"] == "header"
                 && block["content"]

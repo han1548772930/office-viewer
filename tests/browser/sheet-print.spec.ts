@@ -42,9 +42,9 @@ test('author specifies two page axes and reopens the saved native XLSX settings'
   const dialog = page.getByRole('dialog', { name: '打印设置' })
   const history = await page.evaluate(() => window.sheetPrintFixture.history())
   await dialog.getByRole('combobox', { name: '缩放', exact: true }).click()
-  await page.getByRole('option', { name: '指定页数', exact: true }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('指定页数', { exact: true }).click()
   for (const label of ['横向页数', '纵向页数']) {
-    const count = dialog.getByRole('spinbutton', { name: label, exact: true })
+    const count = dialog.getByRole('spinbutton', { name: new RegExp(`^${label}`) })
     await count.fill('2')
     await count.press('Tab')
     await expect(count).toHaveValue('2')

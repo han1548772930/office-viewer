@@ -26,6 +26,8 @@ pub(crate) struct DocumentWatermarkRestoration {
     /// Auxiliary OPC equivalence is needed only after the original native
     /// guards reject the current serialization.
     pub(crate) native_guards_accepted: bool,
+    /// A rejected main-document inverse leaves the current native sectPr in force.
+    pub(crate) main_page_flow_changed: bool,
     /// Owned temporary source for the one Duke parse and all later story readers.
     /// No application/source model may observe a mixture of these two packages.
     pub sanitized_package: Option<Vec<u8>>,
@@ -348,8 +350,14 @@ fn restore_authored<R: Read + Seek>(archive: &mut ZipArchive<R>, phase: Restorat
             for rule in &source.author.rules { if matches!(rule.scope, contract::Scope::Pages { .. }) { stale.insert(rule.id.clone()); } }
         }
     }
+    let main_key = opc::part_name_key(&main)?;
+    let main_page_flow_changed = stale_page_flow
+        && source.page_flows.iter().any(|flow| {
+            opc::part_name_key(&flow.part_name).is_ok_and(|part| part == main_key)
+        });
     let mut restoration = DocumentWatermarkRestoration {
         native_guards_accepted: stale.is_empty() && !stale_page_flow,
+        main_page_flow_changed,
         native_projection_owners: source.projections.iter().map(|proof| {
             Ok((opc::part_name_key(&proof.part_name)?, proof.drawing_id.clone()))
         }).collect::<Result<_, String>>()?,

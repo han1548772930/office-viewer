@@ -1,0 +1,449 @@
+{
+  "config": {
+    "argv": [
+      "C:\\Program Files\\nodejs\\node.exe",
+      "E:\\rust_test\\office-viewer\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "--config",
+      "tests/browser/workbench-unified.playwright.config.ts",
+      "office-pdf-output.spec.ts",
+      "--workers=1",
+      "--reporter=list,json"
+    ],
+    "configFile": "E:\\rust_test\\office-viewer\\tests\\browser\\workbench-unified.playwright.config.ts",
+    "rootDir": "E:/rust_test/office-viewer/tests/browser",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "E:/rust_test/office-viewer/test-results/workbench-unified",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "E:/rust_test/office-viewer/tests/browser",
+        "testIgnore": [],
+        "testMatch": [
+          "office-workbench.spec.ts",
+          "office-collaboration.spec.ts",
+          "office-programmatic-roundtrip.spec.ts",
+          "office-sync-journal.spec.ts",
+          "office-pdf-output.spec.ts",
+          "document-workbench.spec.ts",
+          "document-comparison.spec.ts",
+          "document-mail-merge-mapping.spec.ts",
+          "document-native-editing-protection.spec.ts",
+          "document-spelling.spec.ts",
+          "sheet-quick-validation.spec.ts",
+          "sheet-cell-editing.spec.ts",
+          "sheet-canvas-recovery.spec.ts",
+          "sheet-checkbox-feedback.spec.js",
+          "sheet-validation-cell.spec.js",
+          "sheet-rich-text-input.spec.js",
+          "sheet-cell-inline-format.spec.js",
+          "sheet-format-painter.spec.js",
+          "sheet-number-format.spec.js",
+          "sheet-range-editor.spec.js",
+          "sheet-formula-reference.spec.js",
+          "sheet-selection-input.spec.js",
+          "sheet-auto-fill.spec.js",
+          "sheet-image-workbench.spec.js",
+          "sheet-native-editable-range.spec.js",
+          "sheet-clipboard.spec.js",
+          "sheet-native-clipboard.spec.js",
+          "sheet-shape-workbench.spec.js",
+          "sheet-table-selector.spec.js",
+          "sheet-watermark-workbench.spec.js",
+          "workbench-shortcuts.spec.js",
+          "sheet-modal-focus.spec.js",
+          "sheet-range-theme.spec.js",
+          "sheet-range-theme-editor.spec.js",
+          "sheet-range-theme-structure.spec.js",
+          "sheet-sparkline-settings.spec.js",
+          "sheet-sparkline-preparation.spec.js",
+          "sheet-slicer-drawing.spec.js",
+          "slicer-settings-ui.spec.js",
+          "slicer-connections-ui.spec.js",
+          "timeline-settings-ui.spec.js",
+          "slicer-member-worker.spec.js",
+          "sheet-native-slicer-roundtrip.spec.js",
+          "pivot-chart-ui.spec.js",
+          "pivot-values-position-ui.spec.js",
+          "sheet-drawing-workbench.spec.js",
+          "sheet-toolbar.spec.ts",
+          "sheet-data-toolbar.spec.ts",
+          "docs-toolbar-table.spec.ts",
+          "feature-panels.spec.ts",
+          "sheet-view-toolbar.spec.ts",
+          "sheet-print.spec.ts",
+          "sheet-outline-workbench.spec.ts",
+          "sheet-outline-dialogs.spec.ts"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "E:\\rust_test\\office-viewer\\tests\\browser",
+        "snapshotDir": "E:\\rust_test\\office-viewer\\tests\\browser",
+        "testIgnore": [],
+        "testMatch": [
+          "office-workbench.spec.ts",
+          "office-collaboration.spec.ts",
+          "office-programmatic-roundtrip.spec.ts",
+          "office-sync-journal.spec.ts",
+          "office-pdf-output.spec.ts",
+          "document-workbench.spec.ts",
+          "document-comparison.spec.ts",
+          "document-mail-merge-mapping.spec.ts",
+          "document-native-editing-protection.spec.ts",
+          "document-spelling.spec.ts",
+          "sheet-quick-validation.spec.ts",
+          "sheet-cell-editing.spec.ts",
+          "sheet-canvas-recovery.spec.ts",
+          "sheet-checkbox-feedback.spec.js",
+          "sheet-validation-cell.spec.js",
+          "sheet-rich-text-input.spec.js",
+          "sheet-cell-inline-format.spec.js",
+          "sheet-format-painter.spec.js",
+          "sheet-number-format.spec.js",
+          "sheet-range-editor.spec.js",
+          "sheet-formula-reference.spec.js",
+          "sheet-selection-input.spec.js",
+          "sheet-auto-fill.spec.js",
+          "sheet-image-workbench.spec.js",
+          "sheet-native-editable-range.spec.js",
+          "sheet-clipboard.spec.js",
+          "sheet-native-clipboard.spec.js",
+          "sheet-shape-workbench.spec.js",
+          "sheet-table-selector.spec.js",
+          "sheet-watermark-workbench.spec.js",
+          "workbench-shortcuts.spec.js",
+          "sheet-modal-focus.spec.js",
+          "sheet-range-theme.spec.js",
+          "sheet-range-theme-editor.spec.js",
+          "sheet-range-theme-structure.spec.js",
+          "sheet-sparkline-settings.spec.js",
+          "sheet-sparkline-preparation.spec.js",
+          "sheet-slicer-drawing.spec.js",
+          "slicer-settings-ui.spec.js",
+          "slicer-connections-ui.spec.js",
+          "timeline-settings-ui.spec.js",
+          "slicer-member-worker.spec.js",
+          "sheet-native-slicer-roundtrip.spec.js",
+          "pivot-chart-ui.spec.js",
+          "pivot-values-position-ui.spec.js",
+          "sheet-drawing-workbench.spec.js",
+          "sheet-toolbar.spec.ts",
+          "sheet-data-toolbar.spec.ts",
+          "docs-toolbar-table.spec.ts",
+          "feature-panels.spec.ts",
+          "sheet-view-toolbar.spec.ts",
+          "sheet-print.spec.ts",
+          "sheet-outline-workbench.spec.ts",
+          "sheet-outline-dialogs.spec.ts"
+        ],
+        "timeout": 60000,
+        "use": {
+          "baseURL": "http://127.0.0.1:4193",
+          "browserName": "chromium",
+          "channel": "msedge",
+          "headless": true,
+          "viewport": {
+            "width": 1440,
+            "height": 1000
+          },
+          "screenshot": "off",
+          "video": "off",
+          "trace": {
+            "mode": "retain-on-failure",
+            "screenshots": false,
+            "snapshots": true,
+            "sources": false
+          }
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list"
+      ],
+      [
+        "json"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.65.2",
+    "workers": 1,
+    "webServer": {
+      "env": {
+        "OFFICE_BROWSER_TEST": "1"
+      },
+      "command": "pnpm --filter @office-studio/workbench dev --host 127.0.0.1 --port 4193 --strictPort",
+      "url": "http://127.0.0.1:4193/",
+      "reuseExistingServer": false,
+      "timeout": 30000,
+      "cwd": "E:\\rust_test\\office-viewer\\"
+    }
+  },
+  "suites": [
+    {
+      "title": "office-pdf-output.spec.ts",
+      "file": "office-pdf-output.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "workbook exports the submitted WebGPU image into the PDF",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 6848,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m\n    at E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts:114:62",
+                    "location": {
+                      "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                      "column": 62,
+                      "line": 114
+                    },
+                    "snippet": " \u001b[90m 112 |\u001b[39m     }\u001b[33m,\u001b[39m mode)\n \u001b[90m 113 |\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 114 |\u001b[39m     expect(\u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(() \u001b[33m=>\u001b[39m window\u001b[33m.\u001b[39mpdfOutputReads))\u001b[33m.\u001b[39mtoEqual([{ backend\u001b[33m:\u001b[39m \u001b[32m'webgpu'\u001b[39m\u001b[33m,\u001b[39m sameTask\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m }])\n \u001b[90m     |\u001b[39m                                                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 115 |\u001b[39m     expect(pages)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\n \u001b[90m 116 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m pages[\u001b[35m0\u001b[39m]\u001b[33m!\u001b[39m\n \u001b[90m 117 |\u001b[39m     expect(result\u001b[33m.\u001b[39mwhite)\u001b[33m.\u001b[39mtoBeGreaterThan(result\u001b[33m.\u001b[39msize \u001b[33m*\u001b[39m \u001b[35m0.5\u001b[39m)"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                        "column": 62,
+                        "line": 114
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m\n\n  112 |     }, mode)\n  113 |\n> 114 |     expect(await page.evaluate(() => window.pdfOutputReads)).toEqual([{ backend: 'webgpu', sameTask: true }])\n      |                                                              ^\n  115 |     expect(pages).toHaveLength(1)\n  116 |     const result = pages[0]!\n  117 |     expect(result.white).toBeGreaterThan(result.size * 0.5)\n    at E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts:114:62"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T13:12:19.863Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified\\office-pdf-output-workbook-09a60-d-WebGPU-image-into-the-PDF\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified\\office-pdf-output-workbook-09a60-d-WebGPU-image-into-the-PDF\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                    "column": 62,
+                    "line": 114
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "9f33ac683c46fbe1c185-e65528bf1ee39846029c",
+          "file": "office-pdf-output.spec.ts",
+          "line": 9,
+          "column": 3
+        },
+        {
+          "title": "document-color exports the submitted WebGPU image into the PDF",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 5722,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m\n    at E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts:114:62",
+                    "location": {
+                      "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                      "column": 62,
+                      "line": 114
+                    },
+                    "snippet": " \u001b[90m 112 |\u001b[39m     }\u001b[33m,\u001b[39m mode)\n \u001b[90m 113 |\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 114 |\u001b[39m     expect(\u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(() \u001b[33m=>\u001b[39m window\u001b[33m.\u001b[39mpdfOutputReads))\u001b[33m.\u001b[39mtoEqual([{ backend\u001b[33m:\u001b[39m \u001b[32m'webgpu'\u001b[39m\u001b[33m,\u001b[39m sameTask\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m }])\n \u001b[90m     |\u001b[39m                                                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 115 |\u001b[39m     expect(pages)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\n \u001b[90m 116 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m pages[\u001b[35m0\u001b[39m]\u001b[33m!\u001b[39m\n \u001b[90m 117 |\u001b[39m     expect(result\u001b[33m.\u001b[39mwhite)\u001b[33m.\u001b[39mtoBeGreaterThan(result\u001b[33m.\u001b[39msize \u001b[33m*\u001b[39m \u001b[35m0.5\u001b[39m)"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                        "column": 62,
+                        "line": 114
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m\n\n  112 |     }, mode)\n  113 |\n> 114 |     expect(await page.evaluate(() => window.pdfOutputReads)).toEqual([{ backend: 'webgpu', sameTask: true }])\n      |                                                              ^\n  115 |     expect(pages).toHaveLength(1)\n  116 |     const result = pages[0]!\n  117 |     expect(result.white).toBeGreaterThan(result.size * 0.5)\n    at E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts:114:62"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T13:12:27.503Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified\\office-pdf-output-document-74a06-d-WebGPU-image-into-the-PDF\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified\\office-pdf-output-document-74a06-d-WebGPU-image-into-the-PDF\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                    "column": 62,
+                    "line": 114
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "9f33ac683c46fbe1c185-f4900699f7c9fad23fca",
+          "file": "office-pdf-output.spec.ts",
+          "line": 9,
+          "column": 3
+        },
+        {
+          "title": "document-grayscale exports the submitted WebGPU image into the PDF",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 60000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 5588,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m\n    at E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts:114:62",
+                    "location": {
+                      "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                      "column": 62,
+                      "line": 114
+                    },
+                    "snippet": " \u001b[90m 112 |\u001b[39m     }\u001b[33m,\u001b[39m mode)\n \u001b[90m 113 |\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 114 |\u001b[39m     expect(\u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(() \u001b[33m=>\u001b[39m window\u001b[33m.\u001b[39mpdfOutputReads))\u001b[33m.\u001b[39mtoEqual([{ backend\u001b[33m:\u001b[39m \u001b[32m'webgpu'\u001b[39m\u001b[33m,\u001b[39m sameTask\u001b[33m:\u001b[39m \u001b[36mtrue\u001b[39m }])\n \u001b[90m     |\u001b[39m                                                              \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 115 |\u001b[39m     expect(pages)\u001b[33m.\u001b[39mtoHaveLength(\u001b[35m1\u001b[39m)\n \u001b[90m 116 |\u001b[39m     \u001b[36mconst\u001b[39m result \u001b[33m=\u001b[39m pages[\u001b[35m0\u001b[39m]\u001b[33m!\u001b[39m\n \u001b[90m 117 |\u001b[39m     expect(result\u001b[33m.\u001b[39mwhite)\u001b[33m.\u001b[39mtoBeGreaterThan(result\u001b[33m.\u001b[39msize \u001b[33m*\u001b[39m \u001b[35m0.5\u001b[39m)"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                        "column": 62,
+                        "line": 114
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // deep equality\u001b[22m\n\n\u001b[32m- Expected  - 1\u001b[39m\n\u001b[31m+ Received  + 1\u001b[39m\n\n\u001b[2m  Array [\u001b[22m\n\u001b[2m    Object {\u001b[22m\n\u001b[2m      \"backend\": \"webgpu\",\u001b[22m\n\u001b[32m-     \"sameTask\": true,\u001b[39m\n\u001b[31m+     \"sameTask\": false,\u001b[39m\n\u001b[2m    },\u001b[22m\n\u001b[2m  ]\u001b[22m\n\n  112 |     }, mode)\n  113 |\n> 114 |     expect(await page.evaluate(() => window.pdfOutputReads)).toEqual([{ backend: 'webgpu', sameTask: true }])\n      |                                                              ^\n  115 |     expect(pages).toHaveLength(1)\n  116 |     const result = pages[0]!\n  117 |     expect(result.white).toBeGreaterThan(result.size * 0.5)\n    at E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts:114:62"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-08T13:12:34.234Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified\\office-pdf-output-document-0c2be-d-WebGPU-image-into-the-PDF\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "E:\\rust_test\\office-viewer\\test-results\\workbench-unified\\office-pdf-output-document-0c2be-d-WebGPU-image-into-the-PDF\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "E:\\rust_test\\office-viewer\\tests\\browser\\office-pdf-output.spec.ts",
+                    "column": 62,
+                    "line": 114
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "9f33ac683c46fbe1c185-d1355377c901ecd9d28f",
+          "file": "office-pdf-output.spec.ts",
+          "line": 9,
+          "column": 3
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-08T13:12:19.114Z",
+    "duration": 21564.381,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 3,
+    "flaky": 0
+  }
+}
