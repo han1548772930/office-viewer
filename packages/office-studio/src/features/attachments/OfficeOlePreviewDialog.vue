@@ -9,12 +9,14 @@ import OfficeHistoryCanvas from '../history/views/OfficeHistoryCanvas.vue'
 import { toExcelWorkbookView } from '../../services/excelViewAdapter'
 import type { SheetClipboardPermissionEvaluator } from '../sheet-workbench/sheet-clipboard-capabilities'
 
-const props = defineProps<{ runtime: OfficeOleRuntime; studio: OfficeStudio }>()
+const props = defineProps<{ runtime: OfficeOleRuntime; studio: OfficeStudio; unitId: string }>()
 const emit = defineEmits<{ focus: [] }>()
 const ExcelWorkbench = defineAsyncComponent(() => import('../../components/ExcelWorkbench.vue'))
 const DocumentWorkbench = defineAsyncComponent(() => import('../../components/DocumentWorkbench.vue'))
 const { token } = theme.useToken(), zoom = ref(100)
-const preview = computed(() => props.runtime.previewState.value), loading = computed(() => props.runtime.previewLoading.value)
+// The runtime is shared by cached workbenches; only its source unit owns the dialog.
+const preview = computed(() => props.runtime.previewState.value?.target.unitId === props.unitId ? props.runtime.previewState.value : undefined)
+const loading = computed(() => props.runtime.previewLoading.value?.target.unitId === props.unitId ? props.runtime.previewLoading.value : undefined)
 const editing = computed(() => preview.value?.kind === 'edit-workbook' || preview.value?.kind === 'edit-document' ? preview.value : undefined)
 const workbook = computed(() => editing.value?.kind === 'edit-workbook' ? editing.value.studio.getWorkbookModel(editing.value.unitId) : undefined)
 const document = computed(() => editing.value?.kind === 'edit-document' ? editing.value.studio.getDocumentModel(editing.value.unitId) : undefined)

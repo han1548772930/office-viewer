@@ -2626,10 +2626,17 @@ function onWheel(event: WheelEvent) {
   const top = wheelRemainderY + (horizontal ? 0 : event.deltaY) * scaleY
   if (!Number.isFinite(left) || !Number.isFinite(top)) return
   event.preventDefault()
-  const dx = Math.trunc(left), dy = Math.trunc(top)
-  wheelRemainderX = left - dx; wheelRemainderY = top - dy
-  if (dx || dy) {
-    scroll.scrollBy({ left: dx, top: dy, behavior: 'instant' })
+  // A reverse gesture can consume the entire remainder without moving.
+  wheelRemainderX = 0; wheelRemainderY = 0
+  if (left || top) {
+    // Native offsets may be quantized to physical pixels at fractional DPR.
+    // Retain the unapplied distance, including native rounding, across events.
+    // Clamp the intended offset first so movement past an edge cannot build up
+    // a backlog that delays scrolling in the opposite direction.
+    const targetLeft = Math.max(0, Math.min(scroll.scrollWidth - scroll.clientWidth, scroll.scrollLeft + left))
+    const targetTop = Math.max(0, Math.min(scroll.scrollHeight - scroll.clientHeight, scroll.scrollTop + top))
+    scroll.scrollBy({ left: targetLeft - scroll.scrollLeft, top: targetTop - scroll.scrollTop, behavior: 'instant' })
+    wheelRemainderX = targetLeft - scroll.scrollLeft; wheelRemainderY = targetTop - scroll.scrollTop
     onScroll()
   }
 }

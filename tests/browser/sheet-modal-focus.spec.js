@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test'
+import { fileURLToPath } from 'node:url'
+
+const sourceRoot = '/@fs/' + fileURLToPath(new URL('../../packages/office-studio/src/', import.meta.url)).replaceAll('\\', '/')
 
 const grid = page => page.getByRole('grid', { name: '工作表画布', exact: true })
 const runtime = async page => page.evaluate(async () => {
@@ -85,4 +88,84 @@ test('canceling the chart move dialog restores its selected chart without creati
   await dialog.getByRole('button', { name: /^取\s*消$/u }).click()
   await expect(dialog).toBeHidden(); await expect(chart).toBeFocused()
   expect(await runtime(page)).toEqual(before)
+})
+
+async function seedAttachment(page) {
+  await page.evaluate(async sourceRoot => {
+    const { studio } = await import('/src/runtime.ts')
+    const { createSheetShape } = await import(sourceRoot + 'features/sheet-shapes/sheet-shape-authoring.ts')
+    const { officeOleDigest } = await import(sourceRoot + 'features/attachments/office-ole-io.ts')
+    const { OFFICE_OLE_DRAWING, OFFICE_OLE_RESOURCE } = await import(sourceRoot + 'domain/office-ole-attachment.ts')
+    const canvas = document.createElement('canvas'); canvas.width = 4; canvas.height = 4
+    const context = canvas.getContext('2d'); context.fillStyle = '#3064c7'; context.fillRect(0, 0, 4, 4)
+    const dataBase64 = canvas.toDataURL('image/png').split(',')[1]
+    const bytes = Uint8Array.from(atob(dataBase64), character => character.charCodeAt(0)), sha256 = await officeOleDigest(bytes)
+    const id = studio.activeWorkbookId
+    studio.commitWorkbook(id, 'Attachment focus fixture', candidate => {
+      const sheet = candidate.sheets.find(sheet => sheet.id === candidate.activeSheetId)
+      const shape = createSheetShape(sheet.id, { id: 'focus-attachment', preset: 'rect', left: 240, top: 160, width: 160, height: 100 })
+      shape.metadata = { ...shape.metadata, [OFFICE_OLE_DRAWING]: { version: 1, attachmentId: sha256, fileName: '焦点附件.png', status: 'ready' } }
+      sheet.shapes = [...(sheet.shapes ?? []), shape]
+      candidate.metadata = { ...candidate.metadata, [OFFICE_OLE_RESOURCE]: { version: 1, files: {
+        [sha256]: { name: '焦点附件.png', mimeType: 'image/png', size: bytes.length, sha256, dataBase64 },
+      } } }
+    })
+    window.modalAttachmentTarget = { unitId: id, carrierId: 'focus-attachment' }
+  }, sourceRoot)
+}
+
+test('closing an attachment preview releases its image URL and restores a reversible sheet edit', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await seedAttachment(page)
+  const before = await runtime(page)
+  for (const close of ['button', 'escape']) {
+    await page.evaluate(async () => {
+      const { studio } = await import('/src/runtime.ts')
+      await studio.executeCommand('ole.operation.preview', window.modalAttachmentTarget)
+    })
+    const dialog = page.getByRole('dialog', { name: '焦点附件.png', exact: true })
+    const preview = dialog.getByRole('img', { name: '焦点附件.png', exact: true })
+    await expect(preview).toBeVisible()
+    await expect.poll(() => preview.evaluate(image => image.complete && image.naturalWidth)).toBe(4)
+    const url = await preview.getAttribute('src')
+    if (close === 'button') await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    else await dialog.press('Escape')
+    await expect(dialog).toBeHidden(); await expect(grid(page)).toBeFocused()
+    expect(await page.evaluate(async url => { try { await fetch(url); return false } catch { return true } }, url)).toBe(true)
+    expect(await runtime(page)).toEqual(before)
+  }
+  await editAfterClose(page, before)
+  expect(errors).toEqual([])
+})
+
+test('switching away from an attachment owner closes its cached dialog and releases the preview', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await seedAttachment(page)
+  const before = await runtime(page)
+  await page.evaluate(async () => {
+    const { studio } = await import('/src/runtime.ts')
+    await studio.executeCommand('ole.operation.preview', window.modalAttachmentTarget)
+  })
+  const dialog = page.getByRole('dialog', { name: '焦点附件.png', exact: true })
+  await expect(dialog).toHaveCount(1)
+  const url = await dialog.getByRole('img', { name: '焦点附件.png', exact: true }).getAttribute('src')
+  await page.evaluate(async () => {
+    const { officeAPI } = await import('/src/runtime.ts')
+    officeAPI.setActiveKind('document')
+  })
+  await expect(page.locator('.document-workbench')).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  expect(await page.evaluate(async url => { try { await fetch(url); return false } catch { return true } }, url)).toBe(true)
+  await page.evaluate(async () => {
+    const { officeAPI } = await import('/src/runtime.ts')
+    officeAPI.setActiveKind('workbook')
+  })
+  await expect(grid(page)).toBeVisible(); await expect(dialog).toHaveCount(0)
+  const name = page.getByRole('textbox', { name: '名称框', exact: true })
+  await name.fill('A1'); await name.press('Enter')
+  expect(await runtime(page)).toEqual(before)
+  await editAfterClose(page, before)
+  expect(errors).toEqual([])
 })

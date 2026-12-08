@@ -42,7 +42,8 @@ onBeforeUnmount(() => runtime.value.deactivate(props.unitId))
         </template>
       </Alert>
     </div>
-    <OfficeOlePreviewDialog :runtime="runtime" :studio="studio" @focus="emit('focus')" />
+    <OfficeOlePreviewDialog v-if="active" :key="unitId" :runtime="runtime" :studio="studio" :unit-id="unitId"
+      @focus="active && !studio.isDisposed && emit('focus')" />
   </div>
 </template>
 

@@ -22,6 +22,13 @@ const nameBox = () => page.getByRole('textbox', { name: '名称框', exact: true
 const dialog = () => page.getByRole('dialog', { name: '范围主题', exact: true })
 const snapshot = () => page.evaluate(() => window.rangeThemeFixture.snapshot())
 async function select(address) { await nameBox().fill(address); await nameBox().press('Enter') }
+async function rangeThemeButton() {
+  const visible = page.locator('.ribbon-visible-groups [data-ribbon-item="sheet.operation.open-range-theme"]:visible, .ribbon-grid-toolbar [data-ribbon-item="sheet.operation.open-range-theme"]:visible').first()
+  if (await visible.count()) return visible.getByRole('button')
+  const overflow = page.locator('.ribbon-overflow-panel:visible')
+  if (!await overflow.count()) await page.locator('.ribbon-more-button:visible, .ribbon-grid-more-button:visible').click()
+  return overflow.locator('[data-ribbon-item="sheet.operation.open-range-theme"]').getByRole('button')
+}
 async function open() {
   const button = page.getByRole('button', { name: '范围主题', exact: true })
   if (!await button.isVisible()) await page.getByRole('button', { name: /^更多(?:功能)?$/, exact: true }).click()
@@ -81,7 +88,7 @@ for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid'
     if (host === 'cell') await grid().press('F2')
     if (host === 'formula') await input.focus()
     await input.fill('未提交主题草稿')
-    const rangeTheme = page.locator('[data-ribbon-item="sheet.operation.open-range-theme"]:visible').first().getByRole('button')
+    let rangeTheme = await rangeThemeButton()
     for (const composing of [false, true]) {
       if (composing) {
         await input.dispatchEvent('compositionstart')
@@ -99,14 +106,15 @@ for (const host of ['cell', 'formula']) for (const variant of ['classic', 'grid'
       assert.deepEqual(await snapshot(), before); assert.deepEqual(await page.evaluate(() => window.rangeThemeFixture.history()), depth)
     }
     await input.dispatchEvent('compositionend', { data: '未提交主题草稿' }); await expect(rangeTheme).toBeDisabled()
-    await input.press('Escape'); await expect(grid()).toBeFocused(); await expect(rangeTheme).toBeEnabled(); await open()
+    await input.press('Escape'); await expect(grid()).toBeFocused()
+    rangeTheme = await rangeThemeButton(); await expect(rangeTheme).toBeEnabled(); await rangeTheme.click(); await expect(dialog()).toBeVisible()
     await expect(rangeTheme).toBeDisabled()
     await page.getByTestId('workbench-ribbon').evaluate((element, commandId) => element.__vueParentComponent.emit('execute', commandId, { themeName: 'default' }), SHEET_RANGE_THEME_COMMANDS.set)
     await expect(dialog()).toBeVisible(); assert.deepEqual(await snapshot(), before)
     assert.deepEqual(await page.evaluate(() => window.rangeThemeFixture.history()), depth)
     await dialog().getByRole('button', { name: /^取\s*消$/ }).click()
     await expect(dialog()).toBeHidden(); await expect(grid()).toBeFocused(); await expect(nameBox()).toHaveValue('A1')
-    await expect(rangeTheme).toBeEnabled(); assert.deepEqual(await snapshot(), before)
+    await expect(await rangeThemeButton()).toBeEnabled(); assert.deepEqual(await snapshot(), before)
     assert.deepEqual(await page.evaluate(() => window.rangeThemeFixture.history()), depth)
 })
 

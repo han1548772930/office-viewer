@@ -96,6 +96,42 @@ test('wheel input commits its offsets immediately and paints the latest frozen v
   assert.deepEqual(await history(), before)
 })
 
+async function assertFractionalWheel() {
+  await page.evaluate(() => window.selectionInputFixture.seed({ freeze: { rows: 2, columns: 2 } }))
+  await select('C3')
+  const before = await history()
+  const result = await page.evaluate(() => {
+    const scroll = document.querySelector('.canvas-scroll')
+    const dispatch = deltaY => scroll.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY }))
+    const start = scroll.scrollTop
+    for (let index = 0; index < 16; index++) dispatch(.25)
+    const forward = scroll.scrollTop - start
+    for (let index = 0; index < 16; index++) dispatch(-.25)
+    const reversed = scroll.scrollTop - start
+    dispatch(-1e9); dispatch(-1e9)
+    const top = scroll.scrollTop
+    dispatch(8)
+    const fromTop = scroll.scrollTop
+    dispatch(1e9); dispatch(1e9)
+    const bottom = scroll.scrollTop
+    dispatch(-8)
+    return { forward, reversed, top, fromTop, fromBottom: bottom - scroll.scrollTop, pixel: 1 / devicePixelRatio }
+  })
+  assert.ok(Math.abs(result.forward - 4) < .01)
+  // Native scroll offsets are quantized; a retained subpixel remainder is
+  // acceptable, while repeated gestures must not lose whole physical pixels.
+  assert.ok(Math.abs(result.reversed) <= result.pixel + .00001, JSON.stringify(result))
+  assert.equal(result.top, 0); assert.ok(Math.abs(result.fromTop - 8) < .01)
+  assert.ok(Math.abs(result.fromBottom - 8) < .01)
+  assert.deepEqual(await history(), before)
+}
+
+test('fractional wheel deltas accumulate and reversing at either scroll edge has no hidden backlog', assertFractionalWheel)
+for (const dpr of [1.25, 1.5, 2]) test.describe(`fractional wheel DPR ${dpr}`, () => {
+  test.use({ deviceScaleFactor: dpr })
+  test('accumulation and scroll-edge reversal preserve physical pixel remainders', assertFractionalWheel)
+})
+
 test('copy source marks advance until disabled, reduced motion or hidden-page lifecycle stops their Canvas frames', async () => {
   await installSheetCanvasFrameClock(page)
   await select('A1:B2'); await grid().press('Control+c'); await page.clock.runFor(160)

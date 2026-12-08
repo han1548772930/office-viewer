@@ -31,6 +31,7 @@ test('compute benchmark smoke keeps JS and Worker/WASM indices equivalent at sma
     }
     assert.match(result.routing.thresholdStatus, /provisional/)
     assert.match(result.methodology.coldDefinition, /not a guaranteed disk-cold load/)
+    assert.match(result.methodology.serving, /Production bundle served by Vite preview/)
     await stat(output.jsonPath)
     const outputs = await readdir(outputDirectory)
     assert.equal(outputs.length, 1)

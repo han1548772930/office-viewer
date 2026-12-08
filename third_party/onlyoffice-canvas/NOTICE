@@ -1,5 +1,14 @@
 ONLYOFFICE Canvas interaction behavior reference
 
+Attachment preview ownership and focus restoration follow web-apps
+f79972a400c3a696490094961772d1f86fac1b82,
+apps/spreadsheeteditor/main/app/controller/DocumentHolderExt.js,
+initExternalEditors (lines 292-314): a single external OLE editor owns the
+dialog and returns keyboard editing to its document holder on hide. This
+project uses its own attachment runtime and Antdv Next Modal, scopes the
+preview to the active source unit, releases object URLs on close, and prevents
+inactive cached workbenches from opening duplicate dialogs.
+
 Reference repository: E:\rust_test\onlyoffice-web-comp
 Revision: 99dbe255893b82fba46b82b337c571eb7d41f668
 SDK: 9.4.0 build 129

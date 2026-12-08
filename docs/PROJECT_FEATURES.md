@@ -8,20 +8,24 @@
 
 ## 当前统一验证
 
+- 队尾冒烟通过：生产 Worker 的 DOCX/XLSX 确定性写出、原生筛选及手动/筛选隐藏行 2 项；计算冒烟 1 项验证 128/512 行排序筛选在 JS、新 Worker 和复用 Worker/WASM 的结果一致。旧基准开发服务器页面加载超时已修为预先构建后静态预览，保留原断言并在报告注明测量方式；浏览器、服务及临时构建目录均关闭/清理。报告见 `.codex-artifacts/validation-20261208/{production-worker-final-smoke,compute-bundled-smoke}.json`，不作为大样本性能达标证据。
+- 滚轮按浏览器实际位移保留小数余数，清除反向输入刚好抵消的旧余数，并在边界截断累计量。冻结区域即时绘制及小数/边缘反向两项通过，另补 DPR 1.25、1.5、2 三项通过；报告见 `.codex-artifacts/validation-20261208/{wheel-remainder-final,wheel-dpr-matrix}.json`。范围主题 classic/grid × 单元格/公式栏四项均通过，经典布局测试改从实际溢出菜单取入口；报告见 `{range-theme-wheel-pending,range-theme-wheel-final}.json`，通过项不再重跑。
+- 附件预览修正共享 runtime 在缓存工作台重复弹窗：仅活动来源 unit 显示，关闭后释放图片 URL 并恢复 Canvas。关闭按钮/Escape、继续编辑及撤销的浏览器用例通过，见 `.codex-artifacts/validation-20261208/attachment-preview-focus-current.json`；切换至 Docs 后释放预览、返回 Sheets 继续编辑也通过，见 `attachment-preview-owner-switch.json`。
+- 最新滚轮及附件修复的类型编译、库和示例工作台生产构建通过，见 `.codex-artifacts/validation-20261208/attachment-wheel-final-build-exit.json`；先前完整类型检查见 `modal-recovery-types-exit.json`。构建仍提示部分模块同时静态/动态导入，不能据此声称分块或首屏性能达标。原 67 文件浏览器报告按改名/拆分关系归并后，1,228 个唯一用例通过、已记录失败队列清零，见 `main-browser-recovered-results.json`；新增共享附件用例另计，不据此声称所有入口或未执行场景已经验收。
 - Docs 21 个真实弹层的关闭回调接入当前控件 API；形状插入未选对象时补齐 Canvas 焦点恢复，并检查文档、选区、用户及宿主会话，避免过期回调夺焦。按 ONLYOFFICE `Toolbar.js:2029` → `Main.js:1041` 的编辑完成行为核对。22/22 定向浏览器通过（15 入口、6 组件、1 过期焦点），仅复验失败项，专用测试服务已关闭。报告见 `.codex-artifacts/validation-20261208/docs-modal-focus-merged.json`；真实 Windows IME 仍未验收。
 - Sheets 插入与编辑剩余队列 42/42 通过：固定数组图表跨页原生剪贴板 1、形状绘制/文字/定位/IME 4、迷你图余下 7 组合及关闭/过期焦点 3、classic/grid 表格创建与保护/历史/重开 15、水印 9、快捷键 3。水印实测 Canvas2D 和真实 WebGPU 的 DPR 1.25 场景，两端均通过；不据此宣称完整后端或性能验收。报告见 `.codex-artifacts/validation-20261208/insert-table-watermark-remaining.json`，这些通过项不再重复执行。
 - Sheets 25 个弹层及共享搜索、扩展、图表移动、附件预览按当前 `antdv-next` 实现接入 `closable.afterClose`，恢复原有关闭后的清理/焦点回调。迷你图、表格、水印和形状闭环已过；共享搜索 classic/grid、Facade 扩展 IME/单次关闭/继续编辑、图表移动取消、打印关闭、计算选项和评论共 7 项也通过。报告见 `.codex-artifacts/validation-20261208/sheet-shared-modal-focus.json`；其余未覆盖入口保留未验收。停用打印测试的文件级 Vite 启动器，复用共享服务；完整 `pnpm run check:types` 通过，日志见 `modal-recovery-types.log`。
 - 原生保护修正稀疏空格首次写入时把缺省超链接与 `null` 误判为插入链接；相关契约 10 项通过，包括密码区域授权、区域外拒绝、普通文本清除及真实超链接限制。清理失效 Vite 缓存后，密码解锁恢复编辑并保留区域外保护、外部来源读取权限恢复要求重新选区两条浏览器也通过。报告见 `.codex-artifacts/validation-20261208/{native-protection-sparse-text,formula-unlock-current-source}.json`。
 - 外部公式鼠标拾取保留作者工作簿活动状态，同次编辑生成原生外链关系，真实 XLSX 保存重开通过。复用 `.codex-artifacts/validation-20261208/formula-unlock-resumed.json` 的这一通过项。
 - Docs 原生 Word 水印/分栏往返 15/15 通过，保留原 14 项，仅复验 `empty-column-minimum`。SDT 属性按语义规范化，customXml 通过主文档关系及命名空间定位 Word 改名的部件，并限制预算、拒绝重复来源；相关 18 项契约通过。parser/writer WASM 已重建并用于回读。报告见 `.codex-artifacts/validation-20261208/docs-watermark-word-reimport-merged.json` 与 `docs-current-handoff.json`；其余 Office 场景未验收。
-- 清除格式 8 组合、合并 8 组合、名称框/IME 两项及复制选区动画一项共 19 项通过；清除内容 8 组合修正实际按钮与溢出定位后通过。覆盖 Studio/独立宿主、单元格/公式栏、classic/grid 的草稿、历史与重开。报告见 `.codex-artifacts/validation-20261208/{range-input-matrix-resumed,clear-image-unlock-fixed}.json`；区域解锁继续定向复验。
+- 清除格式 8 组合、合并 8 组合、名称框/IME 两项及复制选区动画一项共 19 项通过；清除内容 8 组合修正实际按钮与溢出定位后通过。覆盖 Studio/独立宿主、单元格/公式栏、classic/grid 的草稿、历史与重开。报告见 `.codex-artifacts/validation-20261208/{range-input-matrix-resumed,clear-image-unlock-fixed}.json`；区域解锁的后续通过结果见上述原生保护记录。
 - 图片 HTML 粘贴修复以已解析的便携图片检查目标权限，来源 Studio 关闭后仍能粘贴且不绕过拒绝规则；仿射图片与两张行内图片/富文本的浏览器两项通过，相关剪贴板 UI 契约 72 项通过。契约移除旧独立 SSR 服务，直接导入现有源码。报告见 `.codex-artifacts/validation-20261208/{clear-image-unlock-fixed,clipboard-portable-image-ui}.json`。
 - 数字百分比编辑精度、后缀与 F2 光标经过真实历史和重开通过；函数参数拾取的取消保留及接受后回写原单元格通过。结果见 `.codex-artifacts/validation-20261208/{number-range-pending-resumed,input-media-interrupted-passed}.json` 的逐项记录；同批失败项继续修复，不重复已通过项。
 - 匹配 WASM 的原生切片器浏览器往返通过：表格 North、透视 South、时间线日期和结果 15、一次历史及 XLSX 保存重开均保留。修复 Studio 销毁后应用壳以已释放模型重建工作台，双产品缓存卸载、历史释放及关闭后的快捷键/路由均通过，两项结果见 `.codex-artifacts/validation-20261208/native-slicer-workspace-disposal-fixed.json`；复用先前独立 Excel 另存结果，不重复运行。
 - 格式刷剩余 18 项及新增宿主生命周期 4 项累计 22 项通过。条件格式按保留组件和重建组件分别验证焦点、草稿失效与重新打开；纠正重建后仍要求旧节点焦点的夹具假设，移除临时焦点拦截。列表颜色管理等待真实面板挂载，覆盖 classic/grid、单选/多选及内联/引用来源。复用 `.codex-artifacts/validation-20261208/{painter-remaining-resumed,painter-focus-list-second-fix,painter-host-lifetime-resumed}.json` 的逐项通过结果，不重跑；其余 Sheets 队列继续。
 - 续接透视图/绘图的五项待测已通过：来源变化保留筛选草稿、重开读取新成员、Studio 替换、ΣValues 列位置，以及同帧拖动预览/一次历史/取消。修复测试常量的浏览器依赖、参数化迁移、独立脚本入口与 Canvas 指针捕获；生产逻辑未因旧夹具放宽。报告见 `.codex-artifacts/validation-20261208/{pivot-members-values-resumed,drawing-native-capture-fixed}.json`。表格资源边界 6 项及透视混合/空白类型 1 项已通过，复用前轮日志 `table-source-resource-boundary.log`、`pivot-cache-type-boundary.log`；其余队列继续，整体未验收。
-- 数据验证单元格浏览器 53/53、新增复选框定向浏览器 2/2、验证宿主销毁契约 32/32 通过，保留此前复选框 44 项结果；移除两个旧文件级 Vite 启动器，统一复用服务。报告见 `.codex-artifacts/validation-20261208/{validation-cell-resumed,checkbox-resumed,validation-host-disposal}.json`；挂载中 Studio 销毁的最终浏览器复验仍待完成。
-- 原生切片器补齐隐藏日期字段、缓存/关联/绘图与作者配置校验；Excel 16.0 build 20228 已正常打开生产 writer 导出并另存，三个控件、表格 North、透视 South、时间线 2026-01-01 至 01-03 及透视结果 15 保留，另存后生产 parser 回读也通过。四项导入、五项切片器 writer 及四项透视定向契约通过；匹配 WASM 的界面导出重开仍待验收。报告见 `.codex-artifacts/validation-20261208/{native-slicer-excel-pivot-fixed,native-slicer-excel-reimport-assertions}.json`。
+- 数据验证单元格浏览器 53/53、新增复选框定向浏览器 2/2、验证宿主销毁契约 32/32 通过，保留此前复选框 44 项结果；移除两个旧文件级 Vite 启动器，统一复用服务。报告见 `.codex-artifacts/validation-20261208/{validation-cell-resumed,checkbox-resumed,validation-host-disposal}.json`；挂载中 Studio 销毁的最终浏览器已由上述双产品缓存释放用例验证，不重复运行。
+- 原生切片器补齐隐藏日期字段、缓存/关联/绘图与作者配置校验；Excel 16.0 build 20228 已正常打开生产 writer 导出并另存，三个控件、表格 North、透视 South、时间线 2026-01-01 至 01-03 及透视结果 15 保留，另存后生产 parser 回读也通过。四项导入、五项切片器 writer 及四项透视定向契约通过；匹配 WASM 的界面导出重开已通过上述浏览器补测。报告见 `.codex-artifacts/validation-20261208/{native-slicer-excel-pivot-fixed,native-slicer-excel-reimport-assertions}.json`。
 - 修复表格 `dataDxfId` 依赖丢失和重映射，资源预算覆盖 DXF/主题/调色板；纠正透视缓存类型标志、小计及空布局结构，普通透视文件也已通过真实 Excel 打开。归一化 11 项、表格 writer 16 项、真实 Excel 日期列解析写出回读 1 项和完整类型检查通过；对应日志为 `table-dxf-{normalization,writer,sort-fixed,excel-fixture,types}`，其它样本与最终 WASM 往返继续验收。
 - 导入 XLSX 滚动复用画布有界单元格样式缓存；样式 ID、行列、表格及范围主题变更可失效重算。使用同一原始 182 格工作簿（1000×20、115% 缩放）、Edge 131、Ryzen 7 5800H、1440×900、DPR 1.5 的 90 次滚轮比较，绘制均为 91 帧，帧间隔 P95 从 78.9 ms 降到 18.2 ms。最大帧间隔依旧超过 1 秒，内存、多后端和大样本未验收。原样本四格只留 2 px 编辑边框，文本、数字、日期、公式、空白、合并、折行和保护路径已过定向浏览器。原始报告在 `.codex-artifacts/validation-20261208/imported-sheet-*.json`。
 - 画布、继承和编辑定向契约 28 文件 294 项，菜单、格式刷、编辑 API 和工作簿发布的 8 个直接导入契约 204 项通过。富文本、行内格式及迷你图/切片器的测试迁入 `pnpm run test:browser:workbench`，复用现有服务，停用旧文件级 Vite 启动器。经典名称框以实际分隔线宽度检查输入对齐，定向复测通过。
@@ -63,7 +67,7 @@
 - 独立 Microsoft Word/Excel 16.0 build20228 打开并另存 4 个导出样本成功，其实际另存文件再次浏览器导入 4/4 通过；报告为 `test-results/native-office-roundtrip.json`。仅覆盖报告列出的样本，完整格式/Pro 保真仍未验收。
 - 主任务 22 批覆盖 517 个契约文件，其中 Docs 表格工具栏交由唯一子任务；其余 516 文件的最新结果为 7,996 项通过、0 项失败，包含初始化失败后补跑，未重复累计定向复测。已修多窗口切表误改主工作簿活动页、Solver 指定目标值时重复优化同一等式导致可行解误报数值失败、文本导入把引号内换行/空格计入错误分隔符。Solver 原生计算全套 169/169 通过。组件浏览器及完整功能仍未收口。
 - 关联工作簿发布失败回滚时同步重建计算客户端版本，防止后续编辑被误判版本倒退；关联发布/历史/同步会话 29/29 通过。签名工作簿激活改为核对当前编辑模型 ID，避免比较到另一个工作簿；签名证据 9/9 通过，激活/归档联合回归仍需收口。
-- Ribbon 的 40 个新增入口/标签页/分组目录覆盖 19 种语言，来源和适配保存在 `third_party/onlyoffice-ribbon-locales/`，区分单元格评论与批注；i18n 契约 9/9 通过。非 Docs 67 个组件浏览器文件已执行前 5 批并续跑第 6 批，图表对象/曲线/旭日图/矩形树图等复测 33 项通过，标题悬停/编辑/拖动 6/6 通过；绘图区 Tooltip 拦截恢复按钮已修，恢复单项/位置/大小/整体布局的真实浏览器复验通过，透视图面板测试已改用实际命令边界；配对/配置边界 15 项、展示与派生缓存 6 项、图案像素 1 项通过。透视图菜单遮挡值字段按钮已修，9 项定位契约和 2 条 Amount 入口浏览器复验通过；词云上传/取消/主题 4 项、值显示方式整文件 118 项通过。完整图表工作台 8 项通过，测试的动态导入/同步编辑改为持有并释放模块句柄，避免操作已执行但浏览器自动化丢失 Promise 的误报；剩余批次继续执行。Docs 唯一子任务继续浏览器验证；性能、真实输入法和全功能验收仍未完成。
+- Ribbon 的 40 个新增入口/标签页/分组目录覆盖 19 种语言，来源和适配保存在 `third_party/onlyoffice-ribbon-locales/`，区分单元格评论与批注；i18n 契约 9/9 通过。非 Docs 原 67 文件组件浏览器队列已执行并完成失败项定向复验，图表对象/曲线/旭日图/矩形树图等复测 33 项通过，标题悬停/编辑/拖动 6/6 通过；绘图区 Tooltip 拦截恢复按钮已修，恢复单项/位置/大小/整体布局的真实浏览器复验通过，透视图面板测试已改用实际命令边界；配对/配置边界 15 项、展示与派生缓存 6 项、图案像素 1 项通过。透视图菜单遮挡值字段按钮已修，9 项定位契约和 2 条 Amount 入口浏览器复验通过；词云上传/取消/主题 4 项、值显示方式整文件 118 项通过。完整图表工作台 8 项通过，测试的动态导入/同步编辑改为持有并释放模块句柄，避免操作已执行但浏览器自动化丢失 Promise 的误报；已完成报告归并，重复/改名用例复用已有结果。Docs 唯一子任务已交接并关闭测试服务；性能、真实输入法和全功能验收仍未完成。
 - 按最新要求只开启一个 Docs 子任务，主任务负责 Sheets 和共享边界；不频繁构建 WASM。优先原生与前端测试，一批 Rust 修复完成后再统一构建并进行匹配产物的浏览器/文件验证。原始日志在忽略目录 `.codex-artifacts/validation-20261207/`，非另一份功能清单。
 
 ## 共享功能
@@ -143,7 +147,7 @@
 | DOC-17 | Callout 标注块 | 已接通 | 验证主题、对象和 Office 重开 |
 | DOC-18 | 形状、连接器、组合和 SmartArt | 部分实现 | VML 混合组保留图片裁剪、成员顺序及独立故事区锚点。WordArt 预设、调点、填充、轮廓和缩放接原生读写。复杂旧特效及独立 Office 重开待补或验收 |
 | DOC-19 | 可编辑文档图表 | 部分实现 | Canvas 数据页与本地工作簿刷新走一次历史，后者支持动态引用、命名区、跨表计算与嵌入 XLSX 缓存。样式编辑保留原工作簿。在线外链、分组气泡、嵌入簿原位编辑及 Word 往返待补或验收 |
-| DOC-20 | 文字和图片水印 | 已接通 | 浏览器 DOCX 水印矩阵 15 项累计通过；独立 Word 重排和其他 Office 样本待验收 |
+| DOC-20 | 文字和图片水印 | 已接通 | 浏览器 DOCX 水印矩阵 15 项、独立 Word 另存及匹配 WASM 回读 15 项通过；其他 Office 样本待验收 |
 | DOC-21 | 打印和 PDF | 已接通 | 验证混合纸张、图形和真实输出 |
 | DOC-22 | DOC/DOCX/ODT 读取和 DOCX 写出 | 部分实现 | 合成原生 DOCX 验证 52 MiB OLE 显示资源上限，截断文件报告格式损坏。约 153 MiB 的安卓样本仍受 50 MiB 预算限制，实物及资源保真待复验 |
 | DOC-23 | 字数、页数和排版进度 | 已接通 | 验证选区统计、取消和真实进度 |
@@ -218,7 +222,7 @@
 
 ## 统一验收
 
-当前批次已做语法解析、相对引用、diff 检查及 Rust 格式化。新增契约及浏览器草稿留待批测。
+统一验证已执行并按上述报告记录。已通过项复用结果，只复验失败项、新增场景及受后续改动影响的部分；未覆盖功能继续保留未验收。
 
 入口清点直接读取固定 ONLYOFFICE 提交，覆盖 173 个源码文件和 15 条动态链路，包括布局、插件注册与卸载、上下文、溢出、外部 OLE 和图示。运行时布局、动态可用数量与 Pro 许可待核对。 [入口源码清单](../third_party/onlyoffice-ui/entry-inventory.json)
 
