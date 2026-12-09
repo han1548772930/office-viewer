@@ -1,0 +1,5 @@
+//! Password protection, redaction, metadata editing, and sanitization.
+
+pub(crate) mod protection;
+pub(crate) mod redaction;
+pub(crate) mod sanitize;

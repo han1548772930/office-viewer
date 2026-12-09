@@ -1,0 +1,646 @@
+//! Native edits of PDF text-showing operators. The source glyph encoding is
+//! preserved and every modified string must be representable in that font.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use lopdf::content::{Content, Operation};
+use lopdf::{Dictionary, Document, Encoding, Object, ObjectId, Stream};
+use regex::{self, Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+
+use crate::content::content_objects;
+use crate::document::page_tree::PdfError;
+
+const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_EDIT_BYTES: usize = 64 * 1024;
+const MAX_PAGE_EDITS: usize = 128;
+const MAX_REPLACEMENTS: usize = 16_000;
+
+/// Find and replace within the native text-showing operators of a page.
+/// Occurrences are counted in the PDF content stream's order, starting at zero.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTextEdit {
+    pub query: String,
+    pub replacement: String,
+    pub match_case: bool,
+    pub whole_word: bool,
+    #[serde(default)]
+    pub occurrence: Option<usize>,
+    #[serde(default)]
+    pub expected_count: Option<usize>,
+}
+
+impl PdfTextEdit {
+    pub fn new(query: String, replacement: String, match_case: bool, whole_word: bool) -> Self {
+        Self {
+            query,
+            replacement,
+            match_case,
+            whole_word,
+            occurrence: None,
+            expected_count: None,
+        }
+    }
+
+    fn pattern(&self) -> Result<Regex, PdfError> {
+        if self.query.is_empty()
+            || self.query.len() > 1024
+            || self.replacement.len() > MAX_EDIT_BYTES
+            || self.replacement.contains(['\r', '\n', '\0'])
+            || self
+                .occurrence
+                .is_some_and(|index| index >= MAX_REPLACEMENTS)
+        {
+            return Err(PdfError::Invalid("Invalid native PDF text replacement"));
+        }
+        let escaped = regex::escape(&self.query);
+        let literal = if self.whole_word {
+            format!(r"\b{escaped}\b")
+        } else {
+            escaped
+        };
+        RegexBuilder::new(&literal)
+            .case_insensitive(!self.match_case)
+            .size_limit(512 * 1024)
+            .dfa_size_limit(512 * 1024)
+            .build()
+            .map_err(|_| PdfError::Invalid("Invalid PDF text replacement expression"))
+    }
+}
+
+struct Segment {
+    index: usize,
+    text: String,
+    range: Range<usize>,
+    edits: Vec<(Range<usize>, bool)>,
+}
+
+fn replace_strings(
+    operands: &mut Vec<Object>,
+    encoding: &Encoding<'_>,
+    pattern: &Regex,
+    edit: &PdfTextEdit,
+    seen: &mut usize,
+    growth_budget: &mut usize,
+) -> Result<usize, PdfError> {
+    let mut text = String::new();
+    let mut segments = Vec::new();
+    for (index, operand) in operands.iter().enumerate() {
+        if let Object::String(bytes, _) = operand {
+            let decoded = Document::decode_text(encoding, bytes)?;
+            let start = text.len();
+            if start.saturating_add(decoded.len()) > MAX_PAGE_BYTES {
+                return Err(PdfError::Limit);
+            }
+            text.push_str(&decoded);
+            segments.push(Segment {
+                index,
+                text: decoded,
+                range: start..text.len(),
+                edits: Vec::new(),
+            });
+        }
+    }
+    let mut remove_adjustment = vec![false; operands.len()];
+    let mut replacements: usize = 0;
+    for hit in pattern.find_iter(&text) {
+        let occurrence = *seen;
+        *seen = seen.checked_add(1).ok_or(PdfError::Limit)?;
+        if *seen > MAX_REPLACEMENTS {
+            return Err(PdfError::Limit);
+        }
+        if edit
+            .occurrence
+            .is_some_and(|selected| selected != occurrence)
+        {
+            continue;
+        }
+        if hit.as_str() == edit.replacement {
+            continue;
+        }
+        let first = segments.partition_point(|segment| segment.range.end <= hit.start());
+        let mut previous = None;
+        for segment in &mut segments[first..] {
+            if segment.range.start >= hit.end() {
+                break;
+            }
+            let start = hit.start().max(segment.range.start) - segment.range.start;
+            let end = hit.end().min(segment.range.end) - segment.range.start;
+            if start >= end {
+                continue;
+            }
+            segment.edits.push((start..end, previous.is_none()));
+            if let Some(previous_index) = previous {
+                // Kerning between strings entirely inside this match belongs
+                // to the replaced glyph run. Keep spacing outside the match.
+                for index in previous_index + 1..segment.index {
+                    if matches!(operands[index], Object::Integer(_) | Object::Real(_)) {
+                        remove_adjustment[index] = true;
+                    }
+                }
+            }
+            previous = Some(segment.index);
+        }
+        replacements += 1;
+    }
+    if replacements == 0 {
+        return Ok(0);
+    }
+    let growth = replacements
+        .saturating_mul(edit.replacement.len())
+        .saturating_mul(4);
+    *growth_budget = growth_budget.checked_sub(growth).ok_or(PdfError::Limit)?;
+    let mut encoded_total: usize = 0;
+    for segment in segments {
+        let Object::String(bytes, _) = &mut operands[segment.index] else {
+            return Err(PdfError::Invalid("Invalid PDF text operand"));
+        };
+        if segment.edits.is_empty() {
+            continue;
+        }
+        if Document::encode_text(encoding, &segment.text) != *bytes {
+            return Err(PdfError::Invalid(
+                "PDF font does not preserve the original glyph codes",
+            ));
+        }
+        let mut edited = segment.text;
+        let inserted = segment.edits.iter().filter(|(_, first)| *first).count();
+        if edited
+            .len()
+            .saturating_add(inserted.saturating_mul(edit.replacement.len()))
+            > MAX_PAGE_BYTES
+        {
+            return Err(PdfError::Limit);
+        }
+        for (range, first) in segment.edits.into_iter().rev() {
+            edited.replace_range(range, if first { &edit.replacement } else { "" });
+        }
+        let encoded = Document::encode_text(encoding, &edited);
+        // Subset and custom-encoded fonts may lack the replacement glyphs.
+        // Never silently drop them or substitute a different character.
+        if Document::decode_text(encoding, &encoded)? != edited {
+            return Err(PdfError::Invalid(
+                "Replacement text is not available in the PDF font",
+            ));
+        }
+        encoded_total = encoded_total.saturating_add(encoded.len());
+        if encoded_total > MAX_PAGE_BYTES {
+            return Err(PdfError::Limit);
+        }
+        *bytes = encoded;
+    }
+    let mut index = 0;
+    operands.retain(|_| {
+        let keep = !remove_adjustment[index];
+        index += 1;
+        keep
+    });
+    Ok(replacements)
+}
+
+fn replace_operation(
+    operation: &mut Operation,
+    encoding: &Encoding<'_>,
+    pattern: &Regex,
+    edit: &PdfTextEdit,
+    seen: &mut usize,
+    growth_budget: &mut usize,
+) -> Result<usize, PdfError> {
+    if operation.operator == "TJ" {
+        if let [Object::Array(items)] = operation.operands.as_mut_slice() {
+            return replace_strings(items, encoding, pattern, edit, seen, growth_budget);
+        }
+    } else {
+        let index = if operation.operator == "\"" { 2 } else { 0 };
+        if let Some(operand @ Object::String(_, _)) = operation.operands.get_mut(index) {
+            let mut items = vec![std::mem::replace(operand, Object::Null)];
+            let count = replace_strings(&mut items, encoding, pattern, edit, seen, growth_budget)?;
+            *operand = items
+                .pop()
+                .ok_or(PdfError::Invalid("Missing PDF text operand"))?;
+            return Ok(count);
+        }
+    }
+    Err(PdfError::Invalid("Invalid PDF text-showing operation"))
+}
+
+/// Applies a sequence to one retained page, in content-stream order. The
+/// changed stream is page-local, so shared content of other pages stays intact.
+pub(crate) fn apply_text_edits(
+    document: &mut Document,
+    page: ObjectId,
+    edits: &[PdfTextEdit],
+    working_bytes: usize,
+) -> Result<Vec<usize>, PdfError> {
+    let (counts, content) = prepare_text_edits(document, page, edits, working_bytes)?;
+    if let Some(content) = content {
+        let mut streams = Vec::with_capacity(3);
+        for (index, bytes) in content.segments.into_iter().enumerate() {
+            if index == 1 {
+                if let Some(overlay) = content.overlay {
+                    streams.push(Object::Reference(overlay));
+                }
+            }
+            if !bytes.is_empty() {
+                let stream = document.try_add_object(Stream::new(Dictionary::new(), bytes))?;
+                streams.push(Object::Reference(stream));
+            }
+        }
+        document.get_dictionary_mut(page)?.set("Contents", streams);
+    }
+    Ok(counts)
+}
+
+struct PreparedContent {
+    overlay: Option<ObjectId>,
+    segments: Vec<Vec<u8>>,
+}
+
+fn native_content_groups(
+    document: &Document,
+    page: ObjectId,
+    limit: usize,
+) -> Result<(Option<ObjectId>, Vec<Content>), PdfError> {
+    let overlay = content_objects::owned_streams(document, page)?;
+    let mut groups = vec![Vec::new()];
+    let mut remaining = limit;
+    for id in document.get_page_contents(page) {
+        if Some(id) == overlay {
+            if groups.len() != 1 {
+                return Err(PdfError::Invalid("Repeated PDF author content layer"));
+            }
+            groups.push(Vec::new());
+            continue;
+        }
+        let stream = document.get_object(id)?.as_stream()?;
+        let bytes = stream.decompressed_content_with_limit(remaining)?;
+        remaining = remaining
+            .checked_sub(bytes.len().saturating_add(1))
+            .ok_or(PdfError::Limit)?;
+        let group = groups
+            .last_mut()
+            .ok_or(PdfError::Invalid("Missing PDF content group"))?;
+        group.extend_from_slice(&bytes);
+        group.push(b'\n');
+    }
+    if overlay.is_some() && groups.len() != 2 {
+        return Err(PdfError::Invalid("Missing PDF author content layer"));
+    }
+    let groups: Vec<Content> = groups
+        .into_iter()
+        .map(|bytes| Content::decode(&bytes))
+        .collect::<Result<_, _>>()?;
+    Ok((overlay, groups))
+}
+
+fn prepare_text_edits(
+    document: &Document,
+    page: ObjectId,
+    edits: &[PdfTextEdit],
+    working_bytes: usize,
+) -> Result<(Vec<usize>, Option<PreparedContent>), PdfError> {
+    if edits.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    if edits.len() > MAX_PAGE_EDITS
+        || edits
+            .iter()
+            .map(|edit| edit.query.len().saturating_add(edit.replacement.len()))
+            .sum::<usize>()
+            > MAX_EDIT_BYTES
+    {
+        return Err(PdfError::Limit);
+    }
+    let limit = MAX_PAGE_BYTES.min(working_bytes / 16);
+    let (overlay, mut groups) = native_content_groups(document, page, limit)?;
+    let operations: usize = groups.iter().map(|group| group.operations.len()).sum();
+    if operations > limit / 16 {
+        return Err(PdfError::Limit);
+    }
+    let fonts = document.get_page_fonts(page)?;
+    let mut encodings = BTreeMap::new();
+    let mut growth_budget = limit.saturating_sub(operations.saturating_mul(16));
+    let mut counts = Vec::with_capacity(edits.len());
+    for edit in edits {
+        let pattern = edit.pattern()?;
+        let mut font = None;
+        let mut stack = Vec::new();
+        let mut seen = 0;
+        let mut replaced: usize = 0;
+        for operation in groups.iter_mut().flat_map(|group| &mut group.operations) {
+            match operation.operator.as_str() {
+                "q" => {
+                    if stack.len() >= 256 {
+                        return Err(PdfError::Limit);
+                    }
+                    stack.push(font.clone());
+                }
+                "Q" => font = stack.pop().flatten(),
+                "Tf" => {
+                    font = Some(
+                        operation
+                            .operands
+                            .first()
+                            .ok_or(PdfError::Invalid("Missing PDF font operand"))?
+                            .as_name()?
+                            .to_vec(),
+                    );
+                }
+                "Tj" | "TJ" | "'" | "\"" => {
+                    let Some(font) = font.as_ref() else { continue };
+                    if !encodings.contains_key(font) {
+                        let Some(dictionary) = fonts.get(font) else {
+                            continue;
+                        };
+                        if encodings.len() >= 16 {
+                            encodings.clear();
+                        }
+                        let Ok(encoding) =
+                            dictionary.get_font_encoding_with_limit(document, limit / 8)
+                        else {
+                            continue;
+                        };
+                        encodings.insert(font.clone(), encoding);
+                    }
+                    if let Some(encoding) = encodings.get(font) {
+                        replaced = replaced.saturating_add(replace_operation(
+                            operation,
+                            encoding,
+                            &pattern,
+                            edit,
+                            &mut seen,
+                            &mut growth_budget,
+                        )?);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if edit
+            .expected_count
+            .is_some_and(|expected| expected != replaced)
+        {
+            return Err(PdfError::Invalid(
+                "PDF text replacement no longer matches its source",
+            ));
+        }
+        counts.push(replaced);
+    }
+    if counts.iter().any(|count| *count != 0) {
+        let segments = groups
+            .iter()
+            .map(Content::encode)
+            .collect::<Result<Vec<_>, _>>()?;
+        if segments.iter().map(Vec::len).sum::<usize>() > limit {
+            return Err(PdfError::Limit);
+        }
+        return Ok((counts, Some(PreparedContent { overlay, segments })));
+    }
+    Ok((counts, None))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PageTextEditRequest {
+    pub source_index: Option<usize>,
+    pub edits: Vec<PdfTextEdit>,
+    #[serde(default)]
+    pub objects: Vec<ObjectText>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ObjectText {
+    id: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ObjectTextReplacement {
+    id: String,
+    text: String,
+    count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageTextEditResult {
+    count: usize,
+    objects: Vec<ObjectTextReplacement>,
+}
+
+fn replace_object_text(
+    object: &ObjectText,
+    edit: &PdfTextEdit,
+    pattern: &Regex,
+    remaining: &mut usize,
+) -> Result<Option<ObjectTextReplacement>, PdfError> {
+    if object.id.trim().is_empty() || object.id.len() > 256 || object.text.len() > MAX_EDIT_BYTES {
+        return Err(PdfError::Invalid("Invalid PDF text object"));
+    }
+    *remaining = remaining
+        .checked_sub(object.id.len().saturating_add(object.text.len()))
+        .ok_or(PdfError::Limit)?;
+    // An explicitly selected ordinal addresses the original text-show stream.
+    if edit.occurrence.is_some() {
+        return Ok(None);
+    }
+    let mut text = String::new();
+    let mut count = 0;
+    let mut start = 0;
+    for hit in pattern.find_iter(&object.text) {
+        if hit.as_str() == edit.replacement {
+            continue;
+        }
+        count += 1;
+        let required = text
+            .len()
+            .saturating_add(hit.start() - start)
+            .saturating_add(edit.replacement.len());
+        if required > MAX_EDIT_BYTES || count > MAX_REPLACEMENTS {
+            return Err(PdfError::Limit);
+        }
+        text.push_str(&object.text[start..hit.start()]);
+        text.push_str(&edit.replacement);
+        start = hit.end();
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    text.push_str(&object.text[start..]);
+    if text.len() > MAX_EDIT_BYTES {
+        return Err(PdfError::Limit);
+    }
+    *remaining = remaining.checked_sub(text.len()).ok_or(PdfError::Limit)?;
+    Ok(Some(ObjectTextReplacement {
+        id: object.id.clone(),
+        text,
+        count,
+    }))
+}
+
+pub(crate) fn validate_text_edits(
+    source: Option<&[u8]>,
+    pages: &[PageTextEditRequest],
+    working_bytes: usize,
+) -> Result<Vec<PageTextEditResult>, PdfError> {
+    use crate::document::page_tree;
+    if pages.is_empty() || pages.len() > 4000 {
+        return Err(PdfError::Invalid("Invalid PDF replacement page selection"));
+    }
+    let document = source
+        .map(|bytes| page_tree::load_pdf(bytes, working_bytes))
+        .transpose()?;
+    let ids = if let Some(document) = &document {
+        if page_tree::has_signatures(document) {
+            return Err(PdfError::Signed);
+        }
+        page_tree::source_pages(document, page_tree::page_root(document)?)?
+    } else {
+        Vec::new()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut remaining: usize = 2 * 1024 * 1024;
+    let mut result = Vec::with_capacity(pages.len());
+    for page in pages {
+        if page.edits.is_empty() || page.objects.len() > 512 {
+            return Err(PdfError::Invalid("Invalid PDF replacement page"));
+        }
+        for edit in &page.edits {
+            remaining = remaining
+                .checked_sub(edit.query.len().saturating_add(edit.replacement.len()))
+                .ok_or(PdfError::Limit)?;
+        }
+        let count = match page.source_index {
+            Some(index) => {
+                if !seen.insert(index) {
+                    return Err(PdfError::Invalid("Repeated PDF replacement page"));
+                }
+                let id = *ids
+                    .get(index)
+                    .ok_or(PdfError::Invalid("Unknown PDF replacement page"))?;
+                let document = document
+                    .as_ref()
+                    .ok_or(PdfError::Invalid("Missing PDF replacement source"))?;
+                let (counts, _bytes) =
+                    prepare_text_edits(document, id, &page.edits, working_bytes)?;
+                *counts
+                    .last()
+                    .ok_or(PdfError::Invalid("Missing PDF replacement result"))?
+            }
+            None => {
+                if page.edits.len() != 1 {
+                    return Err(PdfError::Invalid(
+                        "Invalid native text edits for a blank PDF page",
+                    ));
+                }
+                0
+            }
+        };
+        let last = page
+            .edits
+            .last()
+            .ok_or(PdfError::Invalid("Missing PDF replacement expression"))?;
+        let pattern = last.pattern()?;
+        let mut objects = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
+        for object in &page.objects {
+            if !ids.insert(&object.id) {
+                return Err(PdfError::Invalid("Duplicate PDF text object"));
+            }
+            if let Some(replacement) = replace_object_text(object, last, &pattern, &mut remaining)?
+            {
+                objects.push(replacement);
+            }
+        }
+        result.push(PageTextEditResult { count, objects });
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use lopdf::{Document, Object, ObjectId, Stream, dictionary};
+
+    use super::{PdfTextEdit, apply_text_edits};
+
+    const MEMORY: usize = 32 * 1024 * 1024;
+
+    fn fixture() -> (Document, ObjectId, ObjectId) {
+        let mut document = Document::with_version("1.7");
+        let root = document.add_object(dictionary! { "Type" => "Pages" });
+        let font = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding"
+        });
+        let stream = document.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 20 100 Td [(Hel) -20 (lo) 5 ( World)] TJ T* (HELLO) Tj (hello) ' ET"
+                .to_vec(),
+        ));
+        let page = dictionary! {
+            "Type" => "Page", "Parent" => root, "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            "Contents" => stream
+        };
+        let first = document.add_object(page.clone());
+        let second = document.add_object(page);
+        let tree = document.get_dictionary_mut(root).expect("page tree");
+        tree.set(
+            "Kids",
+            vec![Object::Reference(first), Object::Reference(second)],
+        );
+        tree.set("Count", 2);
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        document.trailer.set("Root", catalog);
+        (document, first, second)
+    }
+
+    #[test]
+    fn replaces_split_strings_in_order_without_changing_a_shared_page_stream() {
+        let (mut document, first, second) = fixture();
+        let original = document.get_page_content(second);
+        let mut edit = PdfTextEdit::new("hello".into(), "Good".into(), false, true);
+        edit.occurrence = Some(0);
+        edit.expected_count = Some(1);
+        let counts = apply_text_edits(&mut document, first, &[edit], MEMORY)
+            .expect("replace the first match across a TJ array");
+        assert_eq!(counts, [1], "only the requested occurrence is replaced");
+        assert_eq!(
+            document.get_page_content(second),
+            original,
+            "shared page content stays untouched"
+        );
+        let text = document.extract_text(&[1]).expect("read back edited text");
+        assert!(
+            text.contains("Good World") && text.contains("HELLO") && text.contains("hello"),
+            "edited page retains unselected text: {text:?}"
+        );
+    }
+
+    #[test]
+    fn rejects_unrepresentable_glyphs_and_stale_counts_before_setting_contents() {
+        let (mut document, first, _) = fixture();
+        let original = document.get_page_content(first);
+        let unsupported = PdfTextEdit::new("Hello".into(), "\u{4e2d}".into(), true, false);
+        assert!(
+            apply_text_edits(&mut document, first, &[unsupported], MEMORY).is_err(),
+            "a standard Western font cannot encode the requested CJK character"
+        );
+        let mut stale = PdfTextEdit::new("Hello".into(), "Hi".into(), true, false);
+        stale.expected_count = Some(9);
+        assert!(
+            apply_text_edits(&mut document, first, &[stale], MEMORY).is_err(),
+            "reject stale source match count"
+        );
+        assert_eq!(
+            document.get_page_content(first),
+            original,
+            "failed edits leave the source content intact"
+        );
+    }
+}

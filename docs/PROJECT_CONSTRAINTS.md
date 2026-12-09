@@ -46,6 +46,7 @@
 | `src/compute`、`src/parser` | Worker 调度、版本化协议、预算、取消、错误与过期结果校验 |
 | `crates/office-parser` | 格式路由、duke-pages/rxls 和原生 PDF 适配、类型化 DTO、诊断及来源保留 |
 | `crates/office-writer` | 真正的 XLSX/DOCX/PDF 写出、关系与资源 |
+| `crates/office-pdf` | 原生 PDF 文档与页面、内容、批注、表单、导航、安全、导出和渲染，WASM 入口独立于领域模块 |
 | `crates/office-io-common` | 读写共享的格式、来源、范围与编码语义 |
 | `crates/office-compute` | 唯一权威计算域、可测试的纯算法和有界 WASM 入口 |
 | `crates/office-wasm-bridge` | Future/Promise、控制 DTO、TypedArray、平台/DOM 适配和内存生命周期 |

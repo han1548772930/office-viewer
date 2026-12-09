@@ -150,20 +150,19 @@ fn parse_document_impl(
         .as_deref()
         .unwrap_or(bytes);
     let mut native_embeds = if is_docx {
-        crate::document_native_embeds::prepare(watermark_input, budget)
-            .map_err(|details| {
-                if details.starts_with("OFFICE_NATIVE_EMBED_LIMIT:")
-                    || details.starts_with("DOCX_CUSTOM_XML_RESOURCE_LIMIT:")
-                {
-                    ParseFailure::new(
-                        crate::model::ParseErrorCode::ParserFailure,
-                        "Embedded objects exceed the document parser resource limit",
-                        Some(details),
-                    )
-                } else {
-                    ParseFailure::office_file(details)
-                }
-            })?
+        crate::document_native_embeds::prepare(watermark_input, budget).map_err(|details| {
+            if details.starts_with("OFFICE_NATIVE_EMBED_LIMIT:")
+                || details.starts_with("DOCX_CUSTOM_XML_RESOURCE_LIMIT:")
+            {
+                ParseFailure::new(
+                    crate::model::ParseErrorCode::ParserFailure,
+                    "Embedded objects exceed the document parser resource limit",
+                    Some(details),
+                )
+            } else {
+                ParseFailure::office_file(details)
+            }
+        })?
     } else {
         crate::document_native_embeds::Restoration::default()
     };
@@ -437,6 +436,25 @@ fn parse_document_impl(
     let document_author_properties = docx_package
         .as_ref()
         .and_then(document_revisions::author_properties);
+    let body_part = source_model
+        .metadata
+        .source_part_names
+        .as_ref()
+        .and_then(|names| names.get("document"))
+        .map(String::as_str)
+        .unwrap_or("word/document.xml");
+    // Retain only the section convention before releasing the parsed packages.
+    let closing_section_types = !is_docx
+        || (!watermark_restoration.main_page_flow_changed
+            && docx_package.as_ref().is_some_and(|package| {
+                package
+                    .parts
+                    .get(body_part)
+                    .and_then(|part| {
+                        crate::document_native_xml::opening_namespaces(&part.content).ok()
+                    })
+                    .is_some_and(|scope| uses_legacy_project_layout(&scope))
+            }));
     drop(docx_package);
     drop(doc_package);
     if is_docx || format == "doc" {
@@ -536,13 +554,6 @@ fn parse_document_impl(
     };
     let note_scope = crate::document_paragraph_source::canonical_scope(&source_model)
         .map_err(ParseFailure::office_file)?;
-    let body_part = source_model
-        .metadata
-        .source_part_names
-        .as_ref()
-        .and_then(|names| names.get("document"))
-        .map(String::as_str)
-        .unwrap_or("word/document.xml");
     let document_note_columns = native_notes
         .settings
         .footnote
@@ -580,17 +591,6 @@ fn parse_document_impl(
     }
     document.warnings.append(&mut native_notes.warnings);
     document.warnings.extend(format_warnings);
-    let closing_section_types = !is_docx
-        || (!watermark_restoration.main_page_flow_changed
-            && docx_package.as_ref().is_some_and(|package| {
-                package
-                    .parts
-                    .get(body_part)
-                    .and_then(|part| {
-                        crate::document_native_xml::opening_namespaces(&part.content).ok()
-                    })
-                    .is_some_and(|scope| uses_legacy_project_layout(&scope))
-            }));
     insert_section_breaks(
         &mut document,
         &source_model,
@@ -790,7 +790,8 @@ fn parse_document_impl(
     diagnostics.warnings.extend(comment_note_warnings);
     let comments = (!comments.is_empty()).then_some(comments);
     Ok(ParseEnvelope {
-        native_signatures: crate::native_signature_source::read(bytes, &format).map_err(ParseFailure::office_file)?,
+        native_signatures: crate::native_signature_source::read(bytes, &format)
+            .map_err(ParseFailure::office_file)?,
         schema_version: SCHEMA_VERSION,
         parser_version: env!("CARGO_PKG_VERSION").to_owned(),
         format,
@@ -1374,8 +1375,7 @@ fn parse_workbook(
         })
         .collect::<Vec<_>>();
     if format == "xlsx" {
-        crate::xlsx_blank_styles::restore(bytes, &mut sheets)
-            .map_err(ParseFailure::office_file)?;
+        crate::xlsx_blank_styles::restore(bytes, &mut sheets).map_err(ParseFailure::office_file)?;
     }
     let native_active_sheet = if format == "xlsx" {
         crate::chart_sheet_sidecar::restore(bytes, &mut sheets).map_err(|details| {
@@ -1656,7 +1656,8 @@ fn parse_workbook(
     }
     let diagnostics = ParserDiagnostics::spreadsheet(&payload, warnings);
     Ok(ParseEnvelope {
-        native_signatures: crate::native_signature_source::read(bytes, &format).map_err(ParseFailure::office_file)?,
+        native_signatures: crate::native_signature_source::read(bytes, &format)
+            .map_err(ParseFailure::office_file)?,
         schema_version: SCHEMA_VERSION,
         parser_version: env!("CARGO_PKG_VERSION").to_owned(),
         format,
