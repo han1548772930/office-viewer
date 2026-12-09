@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pdfPageIndexAt, pdfPageSize, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { pdfPageIndexAt, pdfPageSize, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -29,6 +29,14 @@ describe('PDF page viewport', () => {
     expect(intersecting.every(frame => visible.includes(frame))).toBe(true)
     expect(visible.length - intersecting.length).toBeLessThanOrEqual(2)
     expect(visiblePdfPages(frames, frames.at(-1)!.top, 800).at(-1)?.id).toBe('3999')
+  })
+
+  it('keeps the horizontal reading fraction when zoom or sidebar width changes', () => {
+    const [from] = positionPdfPages([source], { width: 400, height: 500 }, 150).frames
+    const [to] = positionPdfPages([source], { width: 300, height: 500 }, 300).frames
+    // 90px of scroll places the old center 30px right of the strip midpoint.
+    expect(restorePdfScrollLeft(from!, to!, 90, 520, 1000, 400, 300)).toBe(410)
+    expect(restorePdfScrollLeft(to!, from!, 410, 1000, 520, 300, 600)).toBe(0)
   })
 
   it('preserves the reading position within the same page when the sidebar or zoom changes', () => {

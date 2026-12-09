@@ -12,7 +12,7 @@ import { interactionTint } from '../../rendering/interaction-colors.ts'
 import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { annotationHex, hitPdfAnnotation, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { hitContentObject, movedObjectBounds, objectDraftCommands, objectFrameCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, objectHandleAt, pdfResizeCursor, movedObjectBounds, objectDraftCommands, objectFrameCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
@@ -54,11 +54,13 @@ const props = defineProps<{
   updateAnnotation?: boolean
   removeAnnotation?: boolean
   stampMovable?: boolean
+  designingFields?: boolean
   filling?: boolean
   formFields?: readonly PdfFormField[]
   activeFieldId?: string
   fieldFrames?: readonly PdfRectangle[]
   objectTool?: PdfObjectTool | null
+  transformLocked?: boolean
   paintingFormat?: boolean
   objects?: readonly PdfContentObject[]
   selectedObject?: PdfContentObject
@@ -100,6 +102,29 @@ const error = ref('')
 const loading = ref(true)
 const painted = ref(false)
 const hoverLink = ref(false)
+const hoverPoint = shallowRef<PdfPagePoint>()
+const objectCursor = computed(() => {
+  const point = hoverPoint.value
+  if (!point || !painted.value || props.thumbnail) return undefined
+  if (props.objectTool !== 'select-object') {
+    if (props.objectTool || props.drawingRegion || props.annotationTool) return undefined
+    if (props.filling) {
+      const field = fieldAt(point)
+      if (!field) return 'default'
+      if (props.designingFields) return 'pointer'
+      return field.readOnly ? 'default' : field.kind === 'text' ? 'text' : 'pointer'
+    }
+    return stampAt(point) ? 'move' : undefined
+  }
+  const selected = props.selectedObject
+  if (selected && !props.paintingFormat && !props.transformLocked) {
+    const handle = objectHandleAt(selected.bounds, point, props.width, props.height, selected.angle)
+    if (handle) return pdfResizeCursor(handle, selected.angle)
+  }
+  const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
+  return object ? (props.paintingFormat ? 'copy' : props.transformLocked ? 'pointer' : 'move') : 'default'
+})
+function clearHover(): void { hoverPoint.value = undefined; hoverLink.value = false }
 const pageMenu = shallowRef<{ point: PdfPagePoint; link?: PdfPageLink; copy?: boolean; annotation?: PdfAnnotation; object?: PdfContentObject }>()
 const draggedRegion = shallowRef<PdfRectangle>()
 const inkPreview = shallowRef<readonly PdfPoint[]>()
@@ -151,7 +176,7 @@ let drag: {
   element: HTMLElement; pointerId: number; origin: PdfPagePoint; clientX: number; clientY: number; point: PdfPagePoint; frame?: number
 } & ({ kind: 'region' | 'note' } | { kind: 'text'; moved: boolean } | { kind: 'ink'; points: PdfPoint[] } | StampDrag) | undefined
 const objectPointer = usePdfObjectPointer({
-  tool: () => props.objectTool, objects: () => props.objects ?? [], selected: () => props.selectedObject,
+  transformLocked: () => !!props.transformLocked, tool: () => props.objectTool, objects: () => props.objects ?? [], selected: () => props.selectedObject,
   revision: () => props.revision, rotation: () => props.page.rotation, width: () => props.width, height: () => props.height,
   select: (id, openPanel, cell) => props.pickObject ? props.pickObject(id, openPanel, cell) : emit('selectObject', id, openPanel, cell),
   create: (input, revision) => emit('createObject', input, revision),
@@ -201,6 +226,14 @@ function linkAt(event: MouseEvent): PdfPageLink | undefined {
   }
 }
 
+function fieldAt(point: PdfPagePoint): PdfFormField | undefined {
+  const fields = props.formFields ?? []
+  for (let index = fields.length - 1; index >= 0; index--) {
+    const field = fields[index]!, [x, y, right, bottom] = field.bounds
+    if (point.x >= x && point.x <= right && point.y >= y && point.y <= bottom) return field
+  }
+}
+
 function stampAt(point: PdfPagePoint): PdfAnnotation | undefined {
   if (!props.stampMovable || !props.annotations?.length) return
   const annotation = hitPdfAnnotation(props.annotations, [point.x, point.y], props.page, props.width, props.height)
@@ -222,12 +255,8 @@ function onPointerDown(event: PointerEvent, element: HTMLElement): void {
   if (props.objectTool && objectPointer.start(event, element, point)) return
   if (props.filling) {
     event.preventDefault()
-    const fields = props.formFields ?? []
-    for (let index = fields.length - 1; index >= 0; index--) {
-      const item = fields[index]!
-      const [x, y, right, bottom] = item.bounds
-      if (point.x >= x && point.x <= right && point.y >= y && point.y <= bottom) { emit('pickField', item.id); return }
-    }
+    const field = fieldAt(point)
+    if (field) { emit('pickField', field.id); return }
     emit('releaseField')
     return
   }
@@ -280,7 +309,12 @@ function updateDrag(current: NonNullable<typeof drag>, event: PointerEvent): voi
 function onPointerMove(event: PointerEvent): void {
   if (objectPointer.move(event)) return
   const current = drag
-  if (!current) { hoverLink.value = !props.drawingRegion && !props.annotationTool && !props.markingText && !props.filling && !props.objectTool && !!linkAt(event); return }
+  if (!current) {
+    hoverPoint.value = (props.objectTool === 'select-object' || props.stampMovable || props.filling) && event.currentTarget instanceof HTMLElement && event.pointerType !== 'touch'
+      ? pointAt(event, event.currentTarget) : undefined
+    hoverLink.value = !props.drawingRegion && !props.annotationTool && !props.markingText && !props.filling && !props.objectTool && !!linkAt(event)
+    return
+  }
   if (event.pointerId !== current.pointerId) return
   updateDrag(current, event)
   if (current.frame !== undefined) return
@@ -426,6 +460,7 @@ watch([() => props.pdf, () => props.page, () => props.revision, () => props.draw
   pageMenu.value = undefined
   cancelPointer()
 })
+watch(() => props.transformLocked, locked => { if (locked) objectPointer.cancel() })
 watch(() => props.selectedAnnotation?.id, id => { if (drag?.kind === 'stamp' && drag.stamp.id !== id) cancelPointer() })
 watch(() => props.startText, start => {
   if (!start && drag?.kind === 'text') cancelPointer()
@@ -470,7 +505,7 @@ watch([surface, () => props.pdf, () => props.page, () => props.revision, () => g
     const pageChanged = !previous || previous[0] !== current || previous[1] !== pdf || previous[2] !== page || previous[5] !== includeAnnotations
     if (pageChanged) {
       painted.value = false
-      hoverLink.value = false
+      clearHover()
       pressPoint = undefined
       renderedDpi = undefined
       resetRaster(current)
@@ -587,16 +622,16 @@ function paint(current: RenderSurface): void {
     if (props.selectedCell) commands.push(...tableCellFrameCommands(props.selectedObject, bounds, props.selectedCell, width, height, props.page.rotation,
       token.value.colorPrimary, interactionTint(token.value.colorPrimary, .12)))
     commands.push(...objectFrameCommands(bounds, props.selectedObject.angle, width, height, token.value.colorPrimary,
-      token.value.colorBgContainer, Math.max(3, 6 * width / props.width)))
+      token.value.colorBgContainer, width / props.width, !props.transformLocked))
   }
   current.render({ width, height, background: '#fff', commands })
 }
 
-watch([() => geometry.value.width, () => geometry.value.height, () => props.highlights, () => props.viewportRegion, () => token.value.colorWarning,
+watch([() => geometry.value.width, () => geometry.value.height, () => props.highlights, () => props.viewportRegion, () => token.value.colorWarning, () => token.value.colorBgContainer,
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
-  objectPointer.preview, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
+  objectPointer.preview, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
   if (surface.value) paint(surface.value)
 }, { flush: 'post' })
 
@@ -631,8 +666,8 @@ onBeforeUnmount(() => {
     :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id"
     :data-pdf-viewport-region="viewportRegion ? JSON.stringify(viewportRegion) : undefined"
     :data-pdf-redaction-marks="redactionMarks?.length || undefined"
-    :style="{ width: `${width}px`, height: `${height}px` }"
-    @pointerdown="activatePointer" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="hoverLink = false"
+    :style="{ width: `${width}px`, height: `${height}px`, cursor: objectPointer.cursor.value ?? objectCursor }"
+    @pointerdown="activatePointer" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="clearHover"
     @pointercancel="cancelPointer($event.pointerId)" @lostpointercapture="lostPointerCapture"
     @click="onPageClick" @dblclick="editTextObject" @contextmenu="openPageMenu">
     <div ref="host" class="pdf-raster" :style="canvasStyle" />

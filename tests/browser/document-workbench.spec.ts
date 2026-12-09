@@ -206,12 +206,12 @@ test('Docs font picker applies Chinese sizes and half-point input through histor
   await expect(size).toHaveValue('13')
   await size.fill('350')
   await size.press('Enter')
-  await expect.poll(format).toEqual({ sizes: [300], undo: before.undo + 3 })
+  await expect.poll(format).toEqual({ sizes: [350], undo: before.undo + 3 })
   await expect(bridge).toBeFocused()
   await bridge.press('Control+z')
   await expect.poll(format).toEqual({ sizes: [13], undo: before.undo + 2 })
   await bridge.press('Control+Shift+z')
-  await expect.poll(format).toEqual({ sizes: [300], undo: before.undo + 3 })
+  await expect.poll(format).toEqual({ sizes: [350], undo: before.undo + 3 })
 
   const saved = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const current = officeAPI.getActiveDocument()!, id = 'docs-font-size-reopened'
@@ -219,7 +219,7 @@ test('Docs font picker applies Chinese sizes and half-point input through histor
     try { return reopened.getModel().blocks[0].runs.filter(run => run.text).map(run => [run.text, run.fontSize]) }
     finally { studio.disposeUnit(id) }
   })
-  expect(saved).toEqual([['字号检查', 300]])
+  expect(saved).toEqual([['字号检查', 350]])
 })
 
 for (const variant of ['classic', 'grid'] as const) test(`Home line spacing in ${variant} overflow edits the selected paragraphs and reopens`, async ({ page }) => {

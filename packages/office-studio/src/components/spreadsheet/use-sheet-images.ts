@@ -106,6 +106,7 @@ export function useSheetImages(context: SheetImageUiContext) {
     const state = capture(input)
     if (pending.value || editor.value || saving.value) return null
     const kind = id === SHEET_IMAGE_COMMANDS.insertFloat ? 'floating' : id === SHEET_IMAGE_COMMANDS.insertCell ? 'cell' : 'background'
+    if (kind === 'cell' && state.host.view.sheets.find(sheet => sheet.id === state.input.sheetId)?.chartSheet) return null
     if (kind !== 'background') assertSelectionPermission(state)
     imageError.value = ''; progress.value = ''; busy.value = false
     return new Promise(resolve => {
@@ -184,6 +185,7 @@ export function useSheetImages(context: SheetImageUiContext) {
     try {
       const id = commandId as SheetImageCommandId, readOnly = id === SHEET_IMAGE_COMMANDS.saveCell || id === SHEET_IMAGE_COMMANDS.save
       const state = capture(params, readOnly)
+      if (id === SHEET_IMAGE_COMMANDS.insertCell && state.host.view.sheets.find(sheet => sheet.id === state.input.sheetId)?.chartSheet) return false
       let input = state.input
       if (sheetImageAlignTypeForOperation(id, input.alignType) !== undefined && input.imageIds === undefined && input.drawingIds === undefined && input.drawings === undefined)
         input = { ...input, imageIds: [...selectedImageIds.value] }

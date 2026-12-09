@@ -1,3 +1,4 @@
+import { readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import type { Disposable } from './events.ts'
 import { cloneModel } from '../domain/serialization.ts'
@@ -89,6 +90,7 @@ export function registerSheetImageCommands(api: OfficeStudio): Disposable {
   }
   for (const id of asynchronousIds) registrations.push(api.registerCommand<SheetImageCommandInput | undefined, Promise<boolean>>(id, async params => {
     const state = imageTarget(api, params), input = state.input
+    if (id === SHEET_IMAGE_COMMANDS.insertCell && readChartSheet(state.target.sheet)) return false
     return withTask(state.target.unitId, input.signal, async signal => {
       let resources = input.resources, images = input.images
       const options = { signal, current: () => { state.assertCurrent(); return true } }

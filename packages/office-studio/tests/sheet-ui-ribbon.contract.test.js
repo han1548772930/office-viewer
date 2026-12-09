@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { CalendarDays, Info, TextCursor } from 'lucide-vue-next'
+import { ArrowRightToLine, CalendarDays, Info, MoveRight, TextCursor, WrapText } from 'lucide-vue-next'
 import { createSheetRibbon } from '../src/components/spreadsheet/sheet-ribbon.ts'
 import { placeRibbonGridItems, ribbonInvocation, visibleRibbonTabs } from '../src/platform/ribbon/ribbon-schema.ts'
 import { SHEET_COMMON_FUNCTION_CATALOG, SHEET_FUNCTION_CATALOG } from '../src/features/sheet-workbench/sheet-function-catalog.ts'
@@ -77,6 +77,42 @@ test('Home content clear keeps its extension position and uses value-edit capabi
   }
 })
 
+test('Home tools place fixed entries before native extensions in classic and retain their grid slots', () => {
+  const tools = visibleRibbonTabs(createSheetRibbon(state)).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
+  assert.deepEqual(tools.items.map(item => item.id), [
+    'sheet.operation.open-range-protection', 'sheet.menu.print', 'base-ui.operation.toggle-shortcut-panel',
+    'ui.operation.open-feature-search', 'sheet.command.clear-content', 'sheet.operation.open-range-theme',
+    'sheet.menu.cell-protection', 'sheet.operation.open-native-workbook-protection', 'sheet.operation.open-native-protection',
+    'sheet.operation.open-native-editable-ranges', 'office.operation.open-signatures',
+  ])
+  const fixed = placeRibbonGridItems(tools.items).filter(slot => slot.column <= 6)
+  assert.deepEqual(fixed.map(({ row, column, item }) => [row, column, item.id]), [
+    [1, 1, 'sheet.operation.open-range-protection'], [1, 2, 'base-ui.operation.toggle-shortcut-panel'],
+    [1, 3, 'sheet.menu.print'], [1, 5, 'sheet.command.clear-content'], [1, 6, 'sheet.operation.open-range-theme'],
+    [2, 2, 'ui.operation.open-feature-search'],
+  ])
+})
+
+test('protection, print and clear subcommands respect their own capabilities', () => {
+  const items = flatten(createSheetRibbon({ ...state, layoutEditable: false, nativeProtectionAvailable: false,
+    printAvailable: false, clearContentEditable: false, clearFormatEditable: true }))
+  const get = id => items.find(item => item.id === id)
+  for (const id of ['sheet.menu.cell-protection', 'sheet.menu.print']) {
+    assert.equal(get(id).disabled, true)
+    assert.ok(get(id).children.every(child => child.disabled && !ribbonInvocation(child)))
+  }
+  for (const id of ['sheet.operation.open-native-workbook-protection', 'sheet.operation.open-native-protection',
+    'sheet.operation.open-native-editable-ranges']) assert.equal(ribbonInvocation(get(id)), undefined)
+  const clear = get('sheet.command.clear-content')
+  assert.equal(clear.type, 'menu')
+  assert.equal(clear.disabled, false)
+  assert.deepEqual(clear.children.filter(child => ribbonInvocation(child)).map(child => child.commandId), ['sheet.command.clear-format'])
+  const styleDenied = flatten(createSheetRibbon({ ...state, clearFormatEditable: false })).find(item => item.id === clear.id)
+  assert.equal(styleDenied.type, 'split')
+  assert.deepEqual(styleDenied.children.filter(child => ribbonInvocation(child)).map(child => child.commandId),
+    ['sheet.command.clear-content', 'sheet.command.clear-comments'])
+})
+
 test('Home range protection requests a new rule and retains the fixed toolbar position', () => {
   const tools = createSheetRibbon(state).find(tab => tab.id === 'home').groups.find(group => group.id === 'tools')
   const protection = tools.items.find(item => item.id === 'sheet.operation.open-range-protection')
@@ -115,6 +151,20 @@ test('Home range theme uses its input capability and keeps the existing extensio
     assert.deepEqual(rangeTheme.gridLayout, { row: 1, column: 6, rowSpan: 2, showLabel: true })
     assert.deepEqual(ribbonInvocation(rangeTheme), context.disabled ? undefined : { commandId: 'sheet.operation.open-range-theme', params: undefined })
     assert.equal(tools.items[0].disabled, !context.hasSheet)
+  }
+})
+
+test('number selector and quick buttons resolve the primary pattern before the legacy format hint', () => {
+  for (const [pattern, hint, key, percent, currency] of [
+    ['0.000%', 'currency', 'percent', true, false],
+    ['"$"#,##0.00', 'percent', 'currency', false, true],
+    ['"€"#,##0.00', 'currency', 'currency', false, false],
+    [null, 'percent', null, false, false],
+    [undefined, 'currency', 'currency', false, true],
+  ]) {
+    const number = createSheetRibbon({ ...state, region: 'en-US', numberFormat: hint, numberFormatPattern: pattern })
+      .find(tab => tab.id === 'home').groups.find(group => group.id === 'number')
+    assert.deepEqual(number.items.slice(0, 3).map((item, index) => index ? item.activated : item.value), [key, percent, currency])
   }
 })
 
@@ -251,6 +301,35 @@ test('shrink-to-fit leaves the toggle value to the shared command for uniform an
     const shrink = flatten(createSheetRibbon({ ...state, shrinkToFit })).find(item => item.id === 'sheet.command.set-shrink-to-fit')
     assert.deepEqual(ribbonInvocation(shrink), { commandId: 'sheet.command.set-shrink-to-fit', params: undefined })
     assert.equal(shrink.activated, shrinkToFit === true)
+  }
+})
+
+test('Home text wrap shows the selected strategy glyph without marking mixed selections as overflow', () => {
+  const icons = { overflow: MoveRight, wrap: WrapText, clip: ArrowRightToLine }
+  for (const strategy of ['overflow', 'wrap', 'clip', null]) {
+    const root = flatten(createSheetRibbon({ ...state, wrapStrategy: strategy })).find(item => item.id === 'sheet.menu.text-wrap')
+    assert.equal(root.icon, icons[strategy ?? 'overflow'])
+    assert.deepEqual(root.children.map(child => child.params), ['overflow', 'wrap', 'clip'])
+    for (const child of root.children) {
+      assert.equal(child.icon, icons[child.params])
+      assert.equal(child.activated, child.params === strategy)
+    }
+  }
+})
+
+test('rotation presets have distinct glyphs and use horizontal as the display fallback', () => {
+  const menu = (rotation, rotationVertical = false) => flatten(createSheetRibbon({ ...state, rotation, rotationVertical }))
+    .find(item => item.id === 'sheet.menu.text-rotation')
+  const base = menu(undefined)
+  assert.equal(new Set(base.children.map(child => child.icon)).size, 6)
+  for (const child of base.children) {
+    const root = menu(child.params === 'v' ? 0 : child.params, child.params === 'v')
+    assert.equal(root.icon, child.icon)
+    assert.deepEqual(root.children.filter(entry => entry.activated).map(entry => entry.params), [child.params])
+  }
+  for (const value of [null, 25]) {
+    assert.equal(menu(value).icon, base.children[0].icon)
+    assert.ok(menu(value).children.every(child => !child.activated))
   }
 })
 
@@ -422,6 +501,24 @@ test('formula capability and drawing focus disable insertion without disabling w
   }
   const enabled = createSheetRibbon({ ...state, formulaEditable: true, fontEditable: false }).find(tab => tab.id === 'formulas')
   assert.ok(enabled.groups.find(group => group.id === 'formula-edit').items.every(item => !item.disabled))
+})
+
+test('Insert media separates comment navigation from writes and keeps chart-sheet image modes distinct', () => {
+  const media = visibleRibbonTabs(createSheetRibbon({ ...state, chartSheet: true, hyperlinkAvailable: true, imageEditable: true,
+    cellThread: { present: true, open: true, editable: false }, commentPanel: { available: true, open: true } }))
+    .find(tab => tab.id === 'insert').groups.find(group => group.id === 'media').items
+  assert.deepEqual(media.slice(0, 4).map(item => item.id), ['sheet.menu.image', 'sheet.operation.insert-hyperlink',
+    'sheet.operation.toggle-comment-panel', 'sheet.operation.show-comment-modal'])
+  assert.deepEqual(media[0].children.map(child => !!ribbonInvocation(child)), [true, false])
+  assert.equal(media[1].disabled, true)
+  assert.equal(media[2].activated, true)
+  assert.ok(ribbonInvocation(media[2]))
+  assert.equal(ribbonInvocation(media[3]), undefined)
+  assert.deepEqual(placeRibbonGridItems(media).filter(slot => slot.column === 3).map(slot => slot.item.id),
+    ['sheet.operation.toggle-comment-panel', 'sheet.operation.show-comment-modal'])
+  assert.ok(media.find(item => item.id === 'sheet.operation.open-sparkline-selector').disabled)
+  const insert = flatten(createSheetRibbon(state)).find(item => item.id === 'sheet.operation.insert-chart')
+  assert.deepEqual(ribbonInvocation(insert.children.find(child => child.params === 'line')), { commandId: insert.commandId, params: 'line' })
 })
 
 test('Insert cell tools fill two rows in source order and keep their quick-rule commands', () => {

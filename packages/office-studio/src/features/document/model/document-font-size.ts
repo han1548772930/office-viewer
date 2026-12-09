@@ -1,6 +1,9 @@
 import { createDocumentDefaultStyle, type DocumentModel } from '../../../domain/model'
 import { marksAtPoint, runText, runsForTarget, selectionCollapsed, type DocumentSelection, type RunPatch } from './document-model'
 
+/** Fixed Univer Docs FontSizeSelectorMenuItemFactory upper bound, in points. */
+export const DOCUMENT_MAX_FONT_SIZE = 400
+
 export type DocumentFontSizeDirection = -1 | 1
 
 export function assertDocumentFontSizeDirection(direction: unknown): asserts direction is DocumentFontSizeDirection {
@@ -15,7 +18,7 @@ export function documentNextFontSize(size: number, direction: DocumentFontSizeDi
   const steps = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72]
   if (direction === 1) {
     if (size < 8) return size >= 7 ? 8 : Math.floor(size + 1)
-    if (size >= 72) return Math.min(300, 10 * Math.floor(size / 10 + 1))
+    if (size >= 72) return Math.min(DOCUMENT_MAX_FONT_SIZE, 10 * Math.floor(size / 10 + 1))
     return steps.find(value => value > size)!
   }
   if (size <= 8) return Math.max(Math.floor(size - 1), 1)

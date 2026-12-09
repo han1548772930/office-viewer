@@ -450,6 +450,11 @@ test.each([['flat', 'classic', false], ['flat', 'grid', true], ['rich', 'classic
   const before = await snapshot(), selectedText = kind === 'flat' ? 'word' : 'Rich header'
   const previousCommands = await interactionCommands()
   await initialInput.evaluate(element => {
+    for (const key of ['b', 'i', 'u']) {
+      for (const modifiers of [{ ctrlKey: true, altKey: true }, { metaKey: true, shiftKey: true }]) {
+        element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, code: 'Key' + key.toUpperCase(), ...modifiers }))
+      }
+    }
     for (const [code, key] of [['KeyX', 'X'], ['KeyL', 'L'], ['KeyE', 'E'], ['KeyR', 'R'], ['KeyJ', 'J'], ['Digit7', '&'], ['Digit8', '*']]) {
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true }))
       element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key, code, ctrlKey: true, shiftKey: true, altKey: true }))

@@ -129,6 +129,7 @@ interface DragState {
   originY: number
   position: { x: number; y: number }
   size: { width: number; height: number }
+  projection: Pick<ChartDisplay, 'position' | 'size' | 'drawingGeometry'>
   contentSize: { width: number; height: number }
   pane: ChartDrawingViewport
 }
@@ -496,8 +497,7 @@ function scaleRelationContent(event: WheelEvent, item: ChartDisplay): void {
   if (props.readOnly) return
   if (item.chart.type !== 'relation' || drag.value || !commandIndexes.has(item.chart.id)) return
   event.preventDefault(); event.stopPropagation()
-  const point = chartAxisPointerLocalPoint(pointerPoint(event), item.position,
-    defaultChartView())
+  const point = chartDrawingLocalPoint(item, pointerPoint(event), chartView(item.chart.id))
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? item.size.height : 1)
   try {
     updatePointerFrame(item.chart.id, chartRenderer.scaleContent(item.chart.id, point, delta))
@@ -547,12 +547,6 @@ function chartMenuPosition(item: ChartDisplay): ChartVector | undefined {
     { x, y, width: menuViewport.value.width - x, height: menuViewport.value.height - y },
     (item.chart.ownedPivot || item.chart.pivotTableId) && pivotChartControls(item.chart).showFieldButtons ? 'center' : 'top')
 }
-function chartAxisPointerLocalPoint(point: ChartVector, position: ChartVector, view: ChartDrawingViewport): ChartVector {
-  const active = drag.value, item = displayCharts.value.find(item => item.position === position || item.chart.position === position
-    || active?.position === position && active.chartId === item.chart.id)
-  return chartDrawingLocalPoint(item ?? { position, size: { width: 1, height: 1 } }, point, item ? chartView(item.chart.id) : view)
-}
-
 function selectChart(chartId: string): void {
   if (selectedTitle.value && selectedTitle.value.chartId !== chartId) closeTitleSelection()
   if (selectedPlotArea.value && selectedPlotArea.value.chartId !== chartId) closePlotAreaSelection()
@@ -653,7 +647,7 @@ async function applyTitleSpec(selection: TitleSelection | null, value: ChartTitl
   }
 }
 async function editTitle(event: MouseEvent, item: ChartDisplay): Promise<void> {
-  const local = chartAxisPointerLocalPoint(pointerPoint(event), item.position, defaultChartView())
+  const local = chartDrawingLocalPoint(item, pointerPoint(event), chartView(item.chart.id))
   const hit = chartRenderer.getTitleHit(item.chart.id, local)
   if (!hit) return
   event.preventDefault(); event.stopPropagation()
@@ -664,7 +658,7 @@ async function editTitle(event: MouseEvent, item: ChartDisplay): Promise<void> {
 }
 async function editChartObject(event: MouseEvent, item: ChartDisplay): Promise<void> {
   if (props.readOnly) return
-  const point = chartAxisPointerLocalPoint(pointerPoint(event), item.position, defaultChartView())
+  const point = chartDrawingLocalPoint(item, pointerPoint(event), chartView(item.chart.id))
   if (chartRenderer.getTitleHit(item.chart.id, point)) { await editTitle(event, item); return }
   const legend = chartRenderer.getLegendHit(item.chart.id, point)
   const element = chartRenderer.getElementHit(item.chart.id, point, event.shiftKey)
@@ -850,7 +844,7 @@ function elementOutlineCommands(): DrawCommand[] {
 }
 function hoverChart(event: PointerEvent, item: ChartDisplay): void {
   if (!mounted || drag.value || !root.value || !commandIndexes.has(item.chart.id)) return
-  const local = chartAxisPointerLocalPoint(pointerPoint(event), item.position, defaultChartView())
+  const local = chartDrawingLocalPoint(item, pointerPoint(event), chartView(item.chart.id))
   const pivotTarget = chartRenderer.getPivotAxisHit(item.chart.id, local)
   if (pivotTarget) {
     clearChartPointer(); hoveredPivotAxis.value = { chartId: item.chart.id, target: pivotTarget }; queueOverlayFrame(); return
@@ -968,8 +962,7 @@ function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resi
       // Remove transient pointer graphics before querying native z-order.
       // The pointer is view state and must not shield an authored mark.
       updatePointerFrames()
-      const local = chartAxisPointerLocalPoint(point, item.position,
-        defaultChartView())
+      const local = chartDrawingLocalPoint(item, point, chartView(item.chart.id))
       const pivotTarget = chartRenderer.getPivotAxisHit(item.chart.id, local)
       if (pivotTarget && selectPivotCategory(item, pivotTarget, false)) return
       pivotAxis.close()
@@ -1027,6 +1020,7 @@ function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resi
     originY: point.y,
     position: frame ? { x: GRID_HEADER_WIDTH + frame.left, y: GRID_HEADER_HEIGHT + frame.top } : { ...item.position },
     size: frame ? { width: frame.width, height: frame.height } : { ...item.size },
+    projection: { position: { ...item.position }, size: { ...item.size }, drawingGeometry: item.drawingGeometry },
     contentSize: { ...item.size },
     pane: { ...chartView(item.chart.id) },
   }
@@ -1081,8 +1075,7 @@ function applyPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'c
   const point = pointerPoint(event)
   if (active.mode === 'legend' || active.mode === 'element') return
   if (active.mode === 'sankey-node') {
-    desiredContentDrag = { chartId: active.chartId, pointerId: active.pointerId, point: chartAxisPointerLocalPoint(point, active.position,
-      defaultChartView()) }
+    desiredContentDrag = { chartId: active.chartId, pointerId: active.pointerId, point: chartDrawingLocalPoint(active.projection, point, active.pane) }
     queueOverlayFrame()
     return
   }
@@ -1184,8 +1177,7 @@ function onPointerUp(event: PointerEvent): void {
     queueOverlayFrame(); return
   }
   if (active.mode === 'legend') {
-    const point = pointerPoint(event), local = chartAxisPointerLocalPoint(point, active.position,
-      defaultChartView())
+    const point = pointerPoint(event), local = chartDrawingLocalPoint(active.projection, point, active.pane)
     drag.value = null
     releaseDragPointer(active)
     if (Math.hypot(point.x - active.originX, point.y - active.originY) > 4
@@ -1201,8 +1193,7 @@ function onPointerUp(event: PointerEvent): void {
     return
   }
   if (active.mode === 'sankey-node') {
-    desiredContentDrag = { chartId: active.chartId, pointerId: active.pointerId, point: chartAxisPointerLocalPoint(pointerPoint(event), active.position,
-      defaultChartView()) }
+    desiredContentDrag = { chartId: active.chartId, pointerId: active.pointerId, point: chartDrawingLocalPoint(active.projection, pointerPoint(event), active.pane) }
     try { flushContentDrag() }
     catch (error) { onPointerCancel(); pointerError.value = error instanceof Error ? error.message : '图表内容拖动失败'; return }
     if (drag.value !== active) return
@@ -1377,34 +1368,46 @@ function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
     if (event.type === 'pointerdown') authorPanes.set(item.chart.id, defaultChartView())
     return
   }
+  if (event.type === 'pointermove') event.target.closest<HTMLElement>('.chart-hitbox')?.style.removeProperty('cursor')
   if (event.type === 'pointerdown') routedClickChartId = undefined
   if (event.type === 'click' && routedClickChartId === item.chart.id) {
     routedClickChartId = undefined; event.preventDefault(); event.stopPropagation(); return
   }
   if (event.type !== 'pointermove') clearChartPointer(item.chart.id)
   if (props.routeDrawingEvent?.(event, item.chart.id)) {
-    if (event.type === 'pointerdown') routedClickChartId = item.chart.id
+    if (event.type === 'pointermove') event.target.closest<HTMLElement>('.chart-hitbox')?.style.removeProperty('cursor')
+  if (event.type === 'pointerdown') routedClickChartId = item.chart.id
     return
   }
   authorPanes.set(item.chart.id, defaultChartView())
 }
 
 /** Frozen pane hits use the same author controller as the library-owned input bridge. */
-function routeCanvasEvent(event: MouseEvent, chartId: string, pane: Pick<ChartDrawingViewport, 'scrollLeft' | 'scrollTop' | 'headerWidth' | 'headerHeight'>): void {
+function routeCanvasEvent(event: MouseEvent, chartId: string, pane: Pick<ChartDrawingViewport, 'scrollLeft' | 'scrollTop' | 'headerWidth' | 'headerHeight'>): string | undefined {
   if (props.readOnly) return
   const item = displayCharts.value.find(item => item.chart.id === chartId)
   if (!mounted || !props.active || !item) return
   routedPane = { ...defaultChartView(), ...pane }; authorPanes.set(chartId, { ...routedPane })
   try {
+    const pointer = event instanceof PointerEvent && (event.type === 'pointerdown' || event.type === 'pointermove')
+    const target = pointer && selectedPlotArea.value?.chartId === chartId ? chartRenderer.getPlotAreaTarget(chartId) : undefined
+    const point = pointer && pointerPoint(event)
+    const handle = target && point ? chartPlotAreaHandlePoints(target).find(handle => {
+      const projected = chartDrawingViewportPoint(item, handle, routedPane!)
+      return Math.hypot(point.x - projected.x, point.y - projected.y) <= 6
+    }) : undefined
     if (event.type === 'pointerdown' && event instanceof PointerEvent) {
-      const target = selectedPlotArea.value?.chartId === chartId ? chartRenderer.getPlotAreaTarget(chartId) : undefined,
-        point = pointerPoint(event), handle = target ? chartPlotAreaHandlePoints(target).find(handle => {
-          const projected = chartDrawingViewportPoint(item, handle, routedPane!)
-          return Math.hypot(point.x - projected.x, point.y - projected.y) <= 6
-        }) : undefined
       beginDrag(event, item, handle ? 'plot-area' : 'move', handle?.handle)
     }
-    else if (event.type === 'pointermove' && event instanceof PointerEvent) hoverChart(event, item)
+    else if (event.type === 'pointermove' && event instanceof PointerEvent) {
+      if (handle) {
+        clearChartPointer(chartId)
+        return canEditChart(item.chart) ? CHART_PLOT_AREA_HANDLES.find(entry => entry.handle === handle.handle)?.cursor : 'default'
+      }
+      hoverChart(event, item)
+      return hoveredPivotAxis.value?.chartId === chartId ? 'pointer' : hoveredTitle.value?.chartId === chartId ? 'text'
+        : !canEditChart(item.chart) ? 'default' : hoveredElement.value?.chartId === chartId ? 'pointer' : 'move'
+    }
     else if (event.type === 'dblclick') editChartObject(event, item)
     else if (event.type === 'wheel' && event instanceof WheelEvent) scaleRelationContent(event, item)
     else if (event.type === 'contextmenu') {
@@ -1700,7 +1703,7 @@ onUnmounted(() => {
 watch(() => [props.headerWidth, props.headerHeight] as const, () => {
   onPointerCancel(); authorPanes.clear(); routedPane = undefined; queueOverlayFrame()
 })
-defineExpose({ routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, pasteDrawingClipboard: objectActions.paste })
+defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, pasteDrawingClipboard: objectActions.paste })
 </script>
 
 <template>

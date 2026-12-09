@@ -1,3 +1,4 @@
+import { readChartSheet } from '../charts/chart-sheet-model.ts'
 import type { CellRange, SpreadsheetSheet } from '../../domain/model.ts'
 import type { SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import { createCell } from '../../domain/model.ts'
@@ -60,7 +61,7 @@ export interface SheetImageCommandInput {
   showSaveDialog?: boolean
   signal?: AbortSignal
 }
-export type SheetImageTargetSheet = Pick<SpreadsheetSheet, 'id' | 'images' | 'backgroundImage'>
+export type SheetImageTargetSheet = Pick<SpreadsheetSheet, 'id' | 'images' | 'backgroundImage' | 'metadata'>
 export interface SheetImagePlan {
   images?: SheetFloatingImage[]
   backgroundImage?: SheetBackgroundImage
@@ -126,6 +127,7 @@ const imageRange = (image: SheetFloatingImage): CellRange => cellRange(image.anc
 /** All media changes are prepared before publication; no resource is registered ahead of content. */
 export function planSheetImageCommand(sheet: SheetImageTargetSheet, id: SheetImageCommandId, input: SheetImageCommandInput,
   anchor = { row: 0, column: 0 }, previousCellImage?: SheetCellImage, axes?: SheetImageAxes): SheetImagePlan {
+  if (id === SHEET_IMAGE_COMMANDS.insertCell && readChartSheet(sheet)) throw new Error('图表工作表不支持单元格图片。')
   const result: SheetImagePlan = { affected: [], changed: false, writesImages: false, writesBackground: false }
   const row = sheetImageIndex(input.row ?? anchor.row, 'row'), column = sheetImageIndex(input.column ?? anchor.column, 'column')
   const alignType = sheetImageAlignTypeForOperation(id, input.alignType)

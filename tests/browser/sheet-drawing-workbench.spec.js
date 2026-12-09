@@ -42,6 +42,10 @@ async function waitSelection(expected) {
   await page.waitForFunction(expected => JSON.stringify(window.sheetDrawingFixture.state().selection.map(ref => `${ref.kind}:${ref.id}`).sort()) === JSON.stringify(expected), keys(expected))
 }
 async function waitHistory(expected) { await page.waitForFunction(expected => window.sheetDrawingFixture.state().history.undo === expected, expected) }
+async function expectHitCursor(point, cursor) {
+  await page.mouse.move(point.x, point.y)
+  await expect.poll(() => page.evaluate(({ x, y }) => getComputedStyle(document.elementFromPoint(x, y)).cursor, point)).toBe(cursor)
+}
 async function drag(start, dx, dy, cancel = false) {
   await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(start.x + dx, start.y + dy, { steps: 8 })
   if (cancel) await page.keyboard.press('Escape')
@@ -124,8 +128,10 @@ test('shared Canvas resize and rotation handles retain native author size/source
   await page.evaluate(selection => window.sheetDrawingFixture.select(selection), mixed); await menuAction('组合或取消组合', '组合')
   await page.waitForFunction(() => window.sheetDrawingFixture.state().selection[0]?.kind === 'group')
   const before = await state(), resize = await page.evaluate(() => window.sheetDrawingFixture.control('se'))
+  await expectHitCursor(resize, 'se-resize')
   await drag(resize, 50, 30); await waitHistory(before.history.undo + 1)
   const resized = await state(), rotate = await page.evaluate(() => window.sheetDrawingFixture.control('rotate'))
+  await expectHitCursor(rotate, 'move')
   await drag(rotate, 35, 10); await waitHistory(resized.history.undo + 1)
   const transformed = await state()
   assert.deepEqual(transformed.model.charts[0].size, before.model.charts[0].size); assert.deepEqual(transformed.model.charts[0].source, before.model.charts[0].source)
@@ -167,6 +173,7 @@ test('frozen chart title and plot resize input use the same author controller at
   await page.evaluate(() => window.sheetDrawingFixture.freeze(16, 6)); await page.evaluate(() => window.sheetDrawingFixture.zoom(125))
   await page.evaluate(() => window.sheetDrawingFixture.scroll(120, 80))
   const titlePoint = await page.evaluate(() => window.sheetDrawingFixture.authorPoint('title', undefined, { frozenX: true, frozenY: true })), before = await state()
+  await expectHitCursor(titlePoint, 'text')
   await drag(titlePoint, 12.5, 6.25); await waitHistory(before.history.undo + 1)
   const titled = await state(); assert.deepEqual(titled.model.charts[0].position, before.model.charts[0].position)
   assert.notDeepEqual(titled.model.charts[0].options.titleStyle.manualLayout, before.model.charts[0].options.titleStyle.manualLayout)

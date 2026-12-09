@@ -84,16 +84,22 @@ export function usePdfContentObjects(options: {
 
   function stop(): void { cancelImage(); mode.value = null; clearSelection() }
 
-  function activate(tool: PdfObjectTool): void {
+  function activate(tool: PdfObjectTool): boolean {
     const owner = capture()
-    if (!owner || !owns(owner)) return
-    if (mode.value === tool) { stop(); restoreSoon(); return }
-    if (tool !== 'select-object' && owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addContentObject, owner.pdf.getId()).length) return
+    if (!owner || !owns(owner)) return false
+    if (mode.value === tool) {
+      // Selection is a mode choice, not an insertion-tool toggle.
+      if (tool !== 'select-object') stop()
+      restoreSoon()
+      return true
+    }
+    if (tool !== 'select-object' && owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addContentObject, owner.pdf.getId()).length) return false
     cancelImage()
     options.stopOtherTools()
     mode.value = tool
     clearSelection()
     options.focus()
+    return true
   }
 
   function selectCell(cell: PdfTableCellPosition): void {
@@ -121,7 +127,7 @@ export function usePdfContentObjects(options: {
     return true
   }
 
-  function create(input: PdfContentObjectInput, revision: number): void {
+  function create(input: PdfContentObjectInput, revision: number): string | undefined {
     const owner = capture()
     if (!owner || !owns(owner, revision) || mode.value !== input.kind) return
     if (input.kind === 'image') {
@@ -132,38 +138,41 @@ export function usePdfContentObjects(options: {
     try {
       const id = owner.pdf.addContentObject(owner.pageId, input)
       if (!id || !sameView(owner)) return
-      select(id, false)
+      if (!select(id, false) || !sameView(owner) || selected.value?.id !== id) return
       if (input.kind === 'text' || pdfStructuredKind(input.kind)) focusText.value++
       else restoreSoon()
+      return id
     } catch (reason) { options.report(reason) }
   }
 
-  function insertDivider(): void {
+  function insertDivider(): boolean {
     const owner = capture()
     const geometry = options.page()
     if (!owner || !geometry || !owns(owner)
-      || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addContentObject, owner.pdf.getId()).length) return
+      || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addContentObject, owner.pdf.getId()).length) return false
     const page = owner.pdf.getPageById(owner.pageId)
-    if (!page) return
+    if (!page) return false
     const [width, height] = geometry.rotation % 180 === 0 ? [geometry.width, geometry.height] : [geometry.height, geometry.width]
     const dividerWidth = Math.min(200, width * .8)
     try {
       const divider = insertPdfDivider(page, { left: (width - dividerWidth) / 2, top: height / 2, width: dividerWidth })
-      if (!sameView(owner)) return
+      if (!sameView(owner)) return true
       cancelImage()
       options.stopOtherTools()
       select(divider.getId(), false)
-    } catch (reason) { options.report(reason) }
+      return true
+    } catch (reason) { options.report(reason); return false }
   }
 
-  function chooseImage(replace = false): void {
+  function chooseImage(replace = false): boolean {
     const owner = capture(), target = replace ? selected.value : undefined
-    if (!owner || !owns(owner) || imageBusy.value || imageRequest.value || replace && target?.kind !== 'image') return
+    if (!owner || !owns(owner) || imageBusy.value || imageRequest.value || replace && target?.kind !== 'image') return false
     const command = replace ? PDF_COMMANDS.replaceImage : PDF_COMMANDS.addImage
-    if (owner.studio.getCommandDisabledReasons(command, owner.pdf.getId()).length) return
+    if (owner.studio.getCommandDisabledReasons(command, owner.pdf.getId()).length) return false
     if (!replace) { options.stopOtherTools(); stop() }
     restoreImageFocus = owner
     imageRequest.value = { owner, target: target?.id }
+    return true
   }
 
   function confirmImage(file: File): void {
@@ -224,22 +233,27 @@ export function usePdfContentObjects(options: {
 
   function transform(id: string, bounds: PdfObjectBounds, revision: number): void { patch(id, { bounds }, revision, true) }
 
-  function remove(): void {
+  function remove(): boolean {
     const owner = capture(), object = selected.value
-    if (!owner || !object || !owns(owner)) return
+    if (!owner || !object || !owns(owner)) return false
     try {
-      if (owner.pdf.removeContentObject(owner.pageId, object.id)) { clearSelection(); restoreSoon() }
-    } catch (reason) { options.report(reason) }
+      const changed = owner.pdf.removeContentObject(owner.pageId, object.id)
+      if (changed && sameView(owner) && selectedId.value === object.id) { clearSelection(); restoreSoon() }
+      return changed
+    } catch (reason) { options.report(reason); return false }
   }
 
-  function layer(direction: 'front' | 'back' | 'forward' | 'backward'): void {
+  function layer(direction: 'front' | 'back' | 'forward' | 'backward'): boolean {
     const owner = capture(), object = selected.value
-    if (!owner || !object || !owns(owner)) return
+    if (!owner || !object || !owns(owner)) return false
     const from = objects.value.findIndex(value => value.id === object.id)
     const index = direction === 'front' ? objects.value.length - 1 : direction === 'back' ? 0 : direction === 'forward' ? from + 1 : from - 1
-    if (index < 0 || index >= objects.value.length || from === index) return
-    try { if (owner.pdf.moveContentObject(owner.pageId, object.id, index)) restoreSoon() }
-    catch (reason) { options.report(reason) }
+    if (from < 0 || index < 0 || index >= objects.value.length || from === index) return false
+    try {
+      const changed = owner.pdf.moveContentObject(owner.pageId, object.id, index)
+      if (changed && sameView(owner) && selectedId.value === object.id) restoreSoon()
+      return changed
+    } catch (reason) { options.report(reason); return false }
   }
 
   function nudge(dx: number, dy: number): void {

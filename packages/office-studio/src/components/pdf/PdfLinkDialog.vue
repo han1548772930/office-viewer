@@ -7,7 +7,7 @@ import type { PdfLinkDialogRequest } from './use-pdf-link-editor.ts'
 import { normalizePdfDestination, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import PdfDestinationFields from './PdfDestinationFields.vue'
 
-const props = defineProps<{ request?: PdfLinkDialogRequest; pages: readonly PdfPage[]; pageId: string; error: string }>()
+const props = defineProps<{ request?: PdfLinkDialogRequest; pages: readonly PdfPage[]; pageId: string; error: string; locked?: boolean }>()
 const emit = defineEmits<{ submit: [rectangle: PdfRectangle, target: PdfLinkTarget]; cancel: []; closed: [] }>()
 const fieldsId = useId()
 const targetKinds = [{ label: '网页链接', value: 'uri' }, { label: '本文档中的页面', value: 'page' }]
@@ -34,7 +34,7 @@ watch(() => props.request, request => {
 }, { immediate: true })
 
 function confirm(): void {
-  if (!props.request || composing.value) return
+  if (!props.request || props.locked || composing.value) return
   const { kind, url, pageId, x, y, width, height } = draft.value
   let rectangle = props.request.rectangle
   if (!props.request.link) {
@@ -63,7 +63,7 @@ function confirm(): void {
 <template>
   <Modal :open="!!request" :title="request?.link ? '编辑链接' : '插入链接'" width="min(480px, calc(100vw - 24px))"
     :focusable="{ focusTriggerAfterClose: false }" :closable="{ afterClose: () => emit('closed'), disabled: composing }"
-    :keyboard="!composing" :mask="{ closable: false }" ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: composing }"
+    :keyboard="!composing" :mask="{ closable: false }" ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: composing || locked }"
     destroy-on-hidden @ok="confirm" @cancel="emit('cancel')">
     <Form v-if="request" :model="draft" layout="vertical" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="链接类型" :html-for="`${fieldsId}-kind`"><Select :id="`${fieldsId}-kind`" v-model:value="draft.kind" :options="targetKinds" :virtual="false" /></FormItem>

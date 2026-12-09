@@ -8,7 +8,7 @@ import { drawingDescendants, drawingGraph, drawingGroupFrame, drawingRefKey, pla
 import { drawingGroupFrameDelta } from '../../features/drawing-groups/drawing-group-geometry.ts'
 import { drawingResizeHandleAllowed } from '../../features/drawing-groups/drawing-transform-policy.ts'
 import { hitSheetDrawingFrame, pickSheetDrawing, sheetDrawingGestureFrame, sheetDrawingPaneLayouts, sheetDrawingWorldPoint,
-  type SheetDrawingHandle, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
+  sheetDrawingHandleCursor, type SheetDrawingHandle, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
 
 interface DrawingCanvasContext {
   scene(): SheetDrawingScene | undefined
@@ -234,6 +234,19 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   onUnmounted(() => { disposed = true; active = false; cancel() })
   return { commands, selection, sharedControls, editable, transformable, canGroup, canUngroup, menuPosition, previewGeometry, error, editingGroupId,
     hasGesture: () => !!gesture.value,
+    dragCursor: () => gesture.value && sheetDrawingHandleCursor(gesture.value.handle),
+    controlCursor: (position: { x: number; y: number }) => {
+      const handle = hitControls(position)?.handle
+      return handle && sheetDrawingHandleCursor(handle)
+    },
+    bodyCursor: (target: SheetDrawingRef) => {
+      const index = graph.value
+      return !context.blocked() && index && drawingDescendants(index, [target]).every(ref => {
+        if (ref.kind === 'group') return true
+        const object = index.objects.get(drawingRefKey(ref))
+        return object && object.editable !== false && object.transformable !== false
+      }) ? 'move' : 'default'
+    },
     hasControlAt: (position: { x: number; y: number }) => Boolean(hitControls(position)?.handle),
     pick, begin, move, end, cancel, selectAt, enterGroup, keydown, run }
 }

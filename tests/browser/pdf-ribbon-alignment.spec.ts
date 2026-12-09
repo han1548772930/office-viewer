@@ -114,6 +114,45 @@ test('PDF zoom aliases and footer respect shared locks and cancellable zoom even
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
+test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const viewport = workbench.locator('.pdf-viewport')
+  const percentage = workbench.getByRole('button', { name: '重置缩放' })
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 100 })
+  })
+  await viewport.focus()
+  const wheel = (ctrlKey: boolean, metaKey: boolean, deltaY: number) => viewport.evaluate((el, init) =>
+    !el.dispatchEvent(new WheelEvent('wheel', { ...init, bubbles: true, cancelable: true })), { ctrlKey, metaKey, deltaY })
+  expect(await wheel(false, false, -80)).toBe(false)
+  expect(await wheel(true, false, -80)).toBe(true)
+  await expect(percentage).toHaveText('114%')
+  expect(await wheel(false, true, 80)).toBe(true)
+  await expect(percentage).toHaveText('100%')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+test('PDF thumbnail drop uses the released row instead of the previous hover row', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const ids = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.insertPage(1); pdf.insertPage(2)
+    return pdf.getPages().map(item => item.id)
+  })
+  const rows = workbench.locator('.pdf-thumbnail-item')
+  await expect(rows).toHaveCount(3)
+  await rows.evaluateAll(items => {
+    const transfer = new DataTransfer()
+    const send = (index: number, type: string) => {
+      const item = items[index]!, rect = item.getBoundingClientRect()
+      item.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer, clientY: rect.bottom - 1 }))
+    }
+    send(0, 'dragstart'); send(1, 'dragover'); send(2, 'drop')
+  })
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(item => item.id)))
+    .toEqual([ids[1], ids[2], ids[0]])
+})
+
 test('PDF thumbnail scrolling, selection, center scrolling and zoom preserve the current reading page', async ({ page }) => {
   const workbench = await openPdf(page)
   const viewport = workbench.locator('.pdf-viewport')
@@ -200,12 +239,46 @@ test('PDF visible neighboring pages accept the first ink gesture and keep the an
   })).toBe(0)
 })
 
+test('annotation commands reject a different target page without cancelling the active pen', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const result = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.insertPage(1)
+    const [current, other] = pdf.getPages()
+    const revision = pdf.getRevision()
+    const started = studio.executeCommandSync('pdf.ui.annotation-ink', { unitId: pdf.getId(), pageId: current!.id })
+    const refused = ['highlight', 'underline', 'strikeout', 'squiggly', 'ink', 'text', 'stamp'].map(kind =>
+      studio.executeCommandSync('pdf.ui.annotation-' + kind, { unitId: pdf.getId(), pageId: other!.id }))
+    return { started, refused, unchanged: revision === pdf.getRevision() }
+  })
+  expect(result).toEqual({ started: true, refused: Array(7).fill(false), unchanged: true })
+  await expect(workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')).toHaveAttribute('data-pdf-annotation-tool', 'ink')
+})
+
+test('page insertion commands reject a different target page without editing the active page', async ({ page }) => {
+  await openPdf(page)
+  const result = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.insertPage(1)
+    const pages = pdf.getPages(), revision = pdf.getRevision()
+    const params = { unitId: pdf.getId(), pageId: pages[1]!.id }
+    const refused = ['pdf.ui.insert-divider', 'pdf.ui.insert-table', 'pdf.ui.insert-text-box', 'pdf.ui.insert-image', 'pdf.ui.insert-link',
+      'pdf.ui.insert-form-text', 'pdf.ui.insert-checkbox', 'pdf.ui.insert-radio', 'pdf.ui.insert-dropdown', 'pdf.ui.insert-list']
+      .map(command => studio.executeCommandSync(command, params))
+    const beforeInsert = pdf.getRevision()
+    const accepted = studio.executeCommandSync('pdf.ui.insert-divider', { ...params, pageId: pages[0]!.id })
+    return { refused, unchanged: beforeInsert === revision, accepted, edits: pdf.getRevision() - beforeInsert }
+  })
+  expect(result).toEqual({ refused: Array(10).fill(false), unchanged: true, accepted: true, edits: 1 })
+})
+
 test('switching from an inline draft to another PDF tool commits once and respects IME', async ({ page }) => {
   const workbench = await openPdf(page)
   const id = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
     const id = target.addContentObject({ kind: 'text', text: 'Before', bounds: [.2, .2, .6, .32] })!
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() }) // reselecting must preserve object hit testing
     return id
   })
   const paper = workbench.locator('[data-pdf-current-page=true] .pdf-page-canvas')
@@ -216,9 +289,17 @@ test('switching from an inline draft to another PDF tool commits once and respec
   await expect(input).toBeFocused()
   await input.fill('After')
   await input.dispatchEvent('compositionstart')
-  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
-    studio.executeCommandSync('pdf.ui.hand', { unitId: officeAPI.getActivePdf()!.getId() })
-  })
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    return [
+      studio.executeCommandSync('pdf.ui.set-page-layout', { unitId, layout: 'continuous' }),
+      studio.executeCommandSync('pdf.ui.set-page-layout', { unitId, layout: 'single' }),
+      studio.executeCommandSync('pdf.ui.document-information', { unitId }),
+      studio.executeCommandSync('pdf.ui.object-forward', { unitId }),
+      studio.executeCommandSync('pdf.ui.remove-object', { unitId }),
+      studio.executeCommandSync('pdf.ui.hand', { unitId }),
+    ]
+  })).toEqual([true, false, false, false, false, false])
   await expect(input).toBeVisible()
   await input.dispatchEvent('compositionend', { data: 'After' })
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {

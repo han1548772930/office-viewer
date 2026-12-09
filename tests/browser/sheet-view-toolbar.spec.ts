@@ -99,6 +99,25 @@ test('workbook comments compose, reply and resolve through the same modal and re
 })
 
 
+test('Insert media opens the selected-cell discussion by shortcut and lists it without changing history', async ({ page }) => {
+  const ribbon = page.getByTestId('workbench-ribbon')
+  await ribbon.getByRole('tab', { name: '插入', exact: true }).click()
+  const grid = page.getByRole('grid', { name: '工作表画布', exact: true })
+  await grid.press('Control+Alt+m')
+  const editor = page.getByRole('dialog', { name: /B2/ })
+  await editor.getByRole('textbox', { name: '评论内容' }).fill('media thread')
+  await editor.getByRole('button', { name: '发表评论' }).click()
+  await expect(editor.getByText('media thread', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: '关闭', exact: true }).last().click()
+  const before = await capture(page)
+  await ribbon.getByRole('button', { name: '打开评论', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '评论管理' })
+  await expect(panel).toContainText('media thread')
+  await panel.getByRole('button', { name: /!B2$/ }).click()
+  await expect(editor.getByText('media thread', { exact: true })).toBeVisible()
+  expect(await capture(page)).toEqual(before)
+})
+
 test('freeze first row at a scrolled origin and undo through the same workbook history', async ({ page }) => {
   const ribbon = page.getByTestId('workbench-ribbon')
   const grid = page.getByRole('grid', { name: '工作表画布', exact: true })

@@ -110,6 +110,21 @@ async function allStories() {
   await page.locator('.ant-select-dropdown').getByText('整个文档', { exact: true }).click()
 }
 
+test('Docs find re-focuses the query without closing or discarding replacement input', async () => {
+  await page.setViewportSize({ width: 3000, height: 900 })
+  const find = page.locator('[data-ribbon-item="doc-find"] button:visible').first()
+  await find.click()
+  await expect(query()).toBeFocused()
+  await query().fill('alpha')
+  await query().press('Control+h')
+  await expect(replacement()).toBeFocused()
+  await replacement().fill('beta')
+  await find.click()
+  await expect(query()).toBeFocused()
+  await expect(query()).toHaveValue('alpha')
+  await expect(replacement()).toHaveValue('beta')
+})
+
 test('the footer shows actual formula worker counts only after the layout delay', async () => {
   const trigger = page.locator('.document-statusbar .page-status')
   await expect(trigger).toContainText('第 1 页')

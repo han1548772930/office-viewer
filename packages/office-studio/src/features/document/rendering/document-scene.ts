@@ -62,7 +62,7 @@ export interface DocumentSceneOptions { glyphRaster?: DocumentGlyphRasterOwner }
  */
 export interface DocumentSceneOptions { caretCommands?: DrawCommand[] }
 export interface DocumentSceneOptions { remotePresence?: readonly OfficePresenceMember[] }
-export interface DocumentSceneOptions {drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
+export interface DocumentSceneOptions {drawingHandles?:boolean;drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
@@ -274,7 +274,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     if (!visiblePages.has(range.page) || !visible(range)) continue
     commands.push({ kind: 'rect', ...rect(range), fill: `rgba(${primary}, 0.08)`, clip: rect(layout.pages[range.page]!) })
   }
-  const ordered = editor && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
+  const ordered = editor && !editor.drawingSelection?.length && !story && !tableView && !selectionCollapsed(editor.selection) ? orderedSelection(selectionModel, editor.selection) : undefined
   const targetOrder = ordered ? new Map(textTargets(selectionModel).map((target, index) => [targetKey(target), index])) : undefined
   const first = ordered ? targetOrder!.get(targetKey(ordered.start)) : undefined
   const last = ordered ? targetOrder!.get(targetKey(ordered.end)) : undefined
@@ -443,7 +443,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const selected = editor.shapeSelection
     appendDrawingOutline(shapePreview?.key === selected.key ? shapePreview.geometry : selected.geometry, editor.shapeHandles === true)
   }
-  if (editor?.focused && editor.caretVisible && !story && !editor.imageSelection && !editor.shapeSelection && selectionCollapsed(editor.selection)) {
+  if (editor?.focused && editor.caretVisible && !story && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
     if (caret && visible(caret)) (editor.caretCommands ?? commands).push(editorCaretCommand(rect(caret), Math.max(1, scale), caretColor))
   }
@@ -476,7 +476,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const selected of drawingSelection) {
     const geometry = drawingPreview
       ? { ...selected.geometry, matrix: multiplyDrawingAffine(drawingPreview.transform, selected.geometry.matrix) } : selected.geometry
-    appendDrawingOutline(geometry, drawingSelection.length === 1)
+    appendDrawingOutline(geometry, drawingSelection.length === 1 && editor?.drawingHandles !== false)
   }
   return { width: viewport.width, height: viewport.height, background: interaction?.background ?? '#eef1f5', commands }
 }

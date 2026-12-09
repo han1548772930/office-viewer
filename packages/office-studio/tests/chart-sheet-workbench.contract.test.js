@@ -172,6 +172,17 @@ test('the chart-sheet type entry replaces Grid insertion, keeps all catalog choi
   assert.equal(entries({ hasSheet: true, chartSheet: true }).find(item => item.id === menu.id).disabled, true)
 })
 
+test('chart-sheet cell image insertion refuses the request before asking for media or recording history', async t => {
+  const { book, source } = fixture()
+  const report = plans.planChartSheetMove(book, 'chart', source.id, { type: 1, name: 'Report', sheetId: 'report' }, 'local-user').workbook
+  const studio = new facade.OfficeStudio({ workbook: report })
+  t.onTestFinished(() => studio.dispose())
+  const revision = studio.getWorkbookRevision(report.id)
+  assert.equal(await studio.executeCommand('sheet.command.insert-cell-image', { unitId: report.id, sheetId: 'report',
+    resources: [{}] }), false)
+  assert.equal(studio.getWorkbookRevision(report.id), revision)
+})
+
 test('Facade creation/move uses one history entry and refuses targets from another runtime', async () => {
   const { book } = fixture(), studio = new facade.OfficeStudio(), api = facade.FOffice.newAPI(studio)
   const current = api.createWorkbook(book), source = current.getActiveSheet(), info = structuredClone(book.charts[0])

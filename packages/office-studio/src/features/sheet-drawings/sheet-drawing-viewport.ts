@@ -51,6 +51,10 @@ export function sheetDrawingGeometryRange(geometry: SpreadsheetGeometry, frame: 
   return { startRow: locate(geometry.rows, bounds.top), endRow: locate(geometry.rows, interior(bounds.top + bounds.height, bounds.top)),
     startCol: locate(geometry.columns, bounds.left), endCol: locate(geometry.columns, interior(bounds.left + bounds.width, bounds.left)) }
 }
+export function sheetDrawingHandleCursor(handle?: SheetDrawingHandle): string {
+  return !handle || handle === 'rotate' ? 'move' : `${handle}-resize`
+}
+
 export function hitSheetDrawingFrame(layouts: readonly SheetDrawingPaneLayout[], position: { x: number; y: number }, controls = true): { layout: SheetDrawingPaneLayout; handle?: SheetDrawingHandle } | undefined {
   const inside = (clip: RenderRect) => position.x >= clip.x && position.y >= clip.y && position.x <= clip.x + clip.width && position.y <= clip.y + clip.height
   if (controls) for (const layout of [...layouts].reverse()) {

@@ -100,3 +100,12 @@ export function restorePdfScroll(previous: readonly PositionedPdfPage[], next: r
   const ratio = Math.max(0, Math.min(1, (readingPosition - from.top) / from.height))
   return Math.max(0, to.top + ratio * to.height - pdfReadingPosition(0, nextHeight))
 }
+
+/** Preserve the page-relative horizontal reading point at the viewport center.
+ * Each page is centered in the strip, including mixed portrait/landscape pages. */
+export function restorePdfScrollLeft(from: PositionedPdfPage, to: PositionedPdfPage, left: number,
+  previousContent: number, nextContent: number, previousWidth: number, nextWidth: number): number {
+  const before = Math.max(previousContent, previousWidth), after = Math.max(nextContent, nextWidth)
+  const offset = left + (previousWidth - before) / 2
+  return Math.max(0, Math.min(after - nextWidth, (after - nextWidth) / 2 + offset * to.width / from.width))
+}

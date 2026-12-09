@@ -4,7 +4,7 @@ import type { FPdf, PdfFormField, PdfFormValue } from '../src/api/pdf-facade.ts'
 import type { OfficeStudio } from '../src/api/office-studio.ts'
 import { usePdfFormFill } from '../src/components/pdf/use-pdf-form-fill.ts'
 
-function fixture() {
+function fixture(allowNavigation = true) {
   const field = (id: string, pageId: string): PdfFormField => ({ id, fieldId: id, designId: null, pageId, rotation: 0,
     bounds: [.1, .1, .5, .2], kind: 'text', name: id, label: id, value: { kind: 'text', text: 'Before' },
     defaultValue: null, readOnly: false, required: false, multiline: false, password: false, maxLength: null,
@@ -20,7 +20,7 @@ function fixture() {
   const studio = { currentUserId: 'author', isDisposed: false, getCommandDisabledReasons: () => [] } as unknown as OfficeStudio
   const scope = effectScope()
   const form = scope.run(() => usePdfFormFill({ pdf: () => pdf, studio: () => studio, revision, pageId, enabled, active,
-    permitted: () => enabled.value, visible: () => true, navigate: id => { pageId.value = id },
+    permitted: () => enabled.value, visible: () => true, navigate: id => { if (!allowNavigation) return false; pageId.value = id; return true },
     focus: () => { focusCount++ }, stopOtherTools: () => {}, report: () => {} }))!
   form.toggle()
   function remote(id: string, text: string) {
@@ -69,6 +69,20 @@ describe('PDF form input ownership', () => {
       expect(h.pageId.value).toBe('p2')
       expect(h.form.selected.value?.id).toBe('second')
       expect(h.patches).toEqual([{ id: 'first', value: { kind: 'text', text: 'Saved before Tab' } }])
+    } finally { h.scope.stop() }
+  })
+  it('keeps the active widget when the shared page command rejects Tab', () => {
+    const h = fixture(false)
+    try {
+      h.form.change({ kind: 'text', text: 'Local' })
+      expect(h.form.select('missing')).toBe(false)
+      expect(h.form.pickOnCanvas('second')).toBe(false)
+      expect(h.form.draft.value).toEqual({ kind: 'text', text: 'Local' })
+      expect(h.patches).toHaveLength(0)
+      expect(h.form.navigate(1)).toBe(false)
+      expect(h.pageId.value).toBe('p1')
+      expect(h.form.selected.value?.id).toBe('first')
+      expect(h.patches).toHaveLength(1)
     } finally { h.scope.stop() }
   })
   it('discards revoked drafts and invalidates focus scheduled before disposal', async () => {

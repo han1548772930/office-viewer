@@ -4,7 +4,7 @@ import { Alert, ColorPicker, Form, FormItem, Input, InputNumber, Modal } from 'a
 import { annotationHex, annotationRgb, PDF_ANNOTATION_LABELS, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import type { PdfAnnotationDialogRequest } from './use-pdf-annotations.ts'
 
-const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string }>()
+const props = defineProps<{ request?: PdfAnnotationDialogRequest; error: string; locked?: boolean }>()
 const emit = defineEmits<{ submit: [style: PdfAnnotationStyle, content: string]; cancel: []; closed: [] }>()
 const draft = ref({ color: '#ffcc00', opacity: 100 as number | null, lineWidth: 1.5 as number | null, content: '' })
 const composing = ref(false)
@@ -29,7 +29,7 @@ watch(() => props.request, request => {
 }, { immediate: true })
 
 function confirm(): void {
-  if (!props.request || composing.value) return
+  if (!props.request || composing.value || props.locked) return
   const { color, opacity, lineWidth, content } = draft.value
   const rgb = annotationRgb(color)
   if (!rgb || opacity == null || !Number.isFinite(opacity) || opacity < 0 || opacity > 100 || lineWidth == null
@@ -49,7 +49,7 @@ function confirm(): void {
 <template>
   <Modal :open="!!request" :title="title" width="min(440px, calc(100vw - 24px))" :focusable="{ focusTriggerAfterClose: false }"
     :closable="{ afterClose: () => emit('closed'), disabled: composing }" :keyboard="!composing" :mask="{ closable: false }"
-    ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: composing }" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')">
+    ok-text="应用" cancel-text="取消" :ok-button-props="{ disabled: composing || locked }" destroy-on-hidden @ok="confirm" @cancel="emit('cancel')">
     <Form v-if="request" :model="draft" layout="vertical" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="颜色"><ColorPicker v-model:value="draft.color" aria-label="批注颜色" value-format="hex" disabled-alpha show-text /></FormItem>
       <FormItem label="不透明度"><InputNumber v-model:value="draft.opacity" aria-label="批注不透明度" :min="0" :max="100" :precision="0" suffix="%" /></FormItem>

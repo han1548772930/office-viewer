@@ -24,7 +24,22 @@ export function useDocumentChartEditor(environment:{model():DocumentModel;source
     return {source:environment.source(),session:session&&cloneModel(session),userId:environment.permission().userId,
       host:host&&cloneModel(host),selection:cloneModel(environment.selection())}
   }
-  function editable(){try{if(selectedId.value)assertDocumentChartEditable(environment.model(),selectedId.value,environment.permission());else{const selection=environment.selection();if(selection.tableSelection)return false;assertDocumentTextSelectionEditable(environment.model(),selection);const targets=permissionTargetsForSelection(environment.model(),selection);assertDocumentPermission(environment.model().permissionRules??[],environment.permission(),'view',targets);assertDocumentPermission(environment.model().permissionRules??[],environment.permission(),'edit',targets)}return true}catch{return false}}
+  function targetEditable(id?: string): boolean {
+    try {
+      const model = environment.model(), permission = environment.permission()
+      if (id) assertDocumentChartEditable(model, id, permission)
+      else {
+        const selection = environment.selection()
+        if (selection.tableSelection) return false
+        assertDocumentTextSelectionEditable(model, selection)
+        const targets = permissionTargetsForSelection(model, selection)
+        for (const action of ['view', 'edit'] as const) assertDocumentPermission(model.permissionRules ?? [], permission, action, targets)
+      }
+      return true
+    } catch { return false }
+  }
+  const editable = () => targetEditable(selectedId.value)
+  const canInsert = computed(() => !environment.inactive() && targetEditable() && (!open.value || inserting.value))
   function current(){const latest=environment.session();return !!token&&!disposed&&!environment.inactive()&&editable()&&token.source===environment.source()&&token.userId===environment.permission().userId&&sameDocumentBlockHost(token.host,environment.host())&&JSON.stringify(token.selection)===JSON.stringify(environment.selection())&&(!token.session&&!latest||!!token.session?.valid&&!!latest?.valid&&token.session.generation===latest.generation&&token.session.modelRevision===latest.modelRevision&&sameDocumentInputLocation(token.session.location,latest.location))}
   function assertGridAccess(action:DocumentPermissionAction):void{
     if(!open.value||!current())throw new Error('图表或输入位置已变化，请重新打开。')
@@ -35,11 +50,10 @@ export function useDocumentChartEditor(environment:{model():DocumentModel;source
     if(!current())throw new Error('图表或输入位置已变化，请重新打开。')
   }
   function show(id?:string){if(disposed||environment.inactive())return false;const chart=id?environment.model().charts?.find(chart=>chart.id===id):undefined;if(id&&!chart)return false
-    if(chart)try{assertDocumentChartEditable(environment.model(),chart.id,environment.permission())}catch{return false}
+    if (!targetEditable(id)) return false
     if(open.value&&current())return selectedId.value===id
     const point=environment.selection().focus,chartId=chart?.id??documentId('chart');selectedId.value=chart?.id;inserting.value=!chart
     draft.value=chart?cloneModel(chart):{id:chartId,type:'column',data:{fields:['类别','数值'],records:[]},geometry:drawingAffineFromFrame({left:0,top:0,width:360,height:220}),placement:{anchor:{paragraphId:point.cellBlockId??point.blockId,runId:'pending-chart'},wrappingStyle:'inline',...(environment.host()?{host:environment.host()}:{})},legend:{visible:true,position:'bottom'},categoryField:0,valueFields:[1],xAxis:{scaleType:'linear'},yAxis:{scaleType:'linear'},revision:0}
-    if(!editable())return false
     token=capture(environment.beginSession?.()??environment.session())
     if(!current()){token=undefined;return false}
     error.value='';open.value=true;return true}
@@ -54,5 +68,5 @@ export function useDocumentChartEditor(environment:{model():DocumentModel;source
     }catch(reason){error.value=reason instanceof Error?reason.message:String(reason)}finally{applying=false}}
   function remove(){if(selectedId.value&&current()&&environment.execute({id:'doc.command.remove-chart',chartId:selectedId.value})){selectedId.value=undefined;open.value=false}}
   watch(()=>[environment.source(),environment.session()?.generation,environment.permission().userId],()=>{if(open.value&&!applying&&!current())error.value='图表或输入位置已变化，请重新打开。'})
-  onDeactivated(close);onUnmounted(()=>{disposed=true;close()});return {open,inserting,selectedId,selected,draft,error,current,assertGridAccess,show,close,closed,apply,remove}
+  onDeactivated(close);onUnmounted(()=>{disposed=true;close()});return {open,inserting,canInsert,selectedId,selected,draft,error,current,assertGridAccess,show,close,closed,apply,remove}
 }

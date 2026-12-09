@@ -1,3 +1,4 @@
+import { sheetDrawingHandleCursor } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
 import { computed, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { SheetFloatingImage } from '../../domain/sheet-images.ts'
 import type { SheetDrawingAffineGeometry } from '../../domain/sheet-drawings.ts'
@@ -197,13 +198,17 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     cropSession.value = { ...state }; context.select(original.id); context.render()
     return { handled: true }
   }
+  function pointerHit(position: { x: number; y: number }) {
+    const controls = context.selectionControls?.() !== false && selectedEditable.value
+    const selectionHit = controls && !cropSession.value && selectedImages.value.length > 1 ? hitSheetFloatingImage(selectionLayouts.value, position.x, position.y, '__sheet_image_selection__') : undefined
+    return selectionHit?.handle ? selectionHit : hitSheetFloatingImage(cropSession.value ? layouts.value.filter(layout => layout.image.id === cropSession.value!.original.id) : layouts.value,
+      position.x, position.y, !controls || selectedImages.value.length > 1 && !cropSession.value ? undefined : context.selectedId(), !cropSession.value)
+  }
   function begin(position: { x: number; y: number }, event: PointerEvent): boolean {
     if (!active || disposed || context.editing() || context.composing() || context.painter() || event.button !== 0 && event.button !== 2) return false
     const cropping = cropSession.value
     if (cropping && !isCropCurrent(cropping)) cancelCrop()
-    const selectionHit = !cropSession.value && selectedImages.value.length > 1 ? hitSheetFloatingImage(selectionLayouts.value, position.x, position.y, '__sheet_image_selection__') : undefined
-    const hit = selectionHit?.handle ? selectionHit : hitSheetFloatingImage(cropSession.value ? layouts.value.filter(layout => layout.image.id === cropSession.value!.original.id) : layouts.value,
-      position.x, position.y, selectedImages.value.length > 1 && !cropSession.value ? undefined : context.selectedId(), !cropSession.value)
+    const hit = pointerHit(position)
     if (cropSession.value && !hit) {
       context.crop(SHEET_IMAGE_CROP_OPERATIONS.close, {}); event.preventDefault(); event.stopPropagation(); return true
     }
@@ -346,9 +351,16 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   onUnmounted(() => { disposed = true; cancel(); cancelCrop(); cache.dispose() })
   return { imageError, imageVersion, sceneOptions, menuPosition, selectedEditable, begin, move, end, editAt, selectAt, keydown, cancel,
     retryImages: () => { if (active && !disposed) { imageError.value = ''; cache.retry() } },
-    hasControlAt: (position: { x: number; y: number }) => context.selectionControls?.() !== false && Boolean(hitSheetFloatingImage(
-      selectedImages.value.length > 1 ? selectionLayouts.value : layouts.value, position.x, position.y,
-      selectedImages.value.length > 1 ? '__sheet_image_selection__' : context.selectedId())?.handle),
+    hasControlAt: (position: { x: number; y: number }) => Boolean(pointerHit(position)?.handle),
+    cursorAt: (position: { x: number; y: number }) => {
+      if (gesture.value) return sheetDrawingHandleCursor(gesture.value.handle)
+      if (context.editing() || context.composing() || context.painter()) return undefined
+      const hit = pointerHit(position)
+      if (!hit || !hit.handle && !cropSession.value && context.hitAllowed?.(hit.layout.image.id, position) === false) return undefined
+      if (hit.handle) return sheetDrawingHandleCursor(hit.handle)
+      const range = sheetImageGeometryRange(context.geometry(), hit.layout.image)
+      return canEditWorksheetProtection(context.sheet(), context.userId()) && canEditProtectedRanges(context.sheet(), [range], context.userId()) ? 'move' : 'default'
+    },
     operateImageCrop, isCropping: computed(() => Boolean(cropSession.value)),
     hasGesture: () => Boolean(gesture.value) }
 }

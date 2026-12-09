@@ -414,6 +414,7 @@ test('number-format entries preserve cell and formula drafts until cancel, then 
 test('the ordered format menu and percent button apply their distinct defaults through public history', async () => {
   await selectRange('A1')
   const menu = await openFormats(true)
+  await expect(menu.locator('.ant-menu-item-selected')).toHaveCount(0)
   assert.deepEqual(await menu.locator('.sheet-number-format-row > span:first-child').allTextContents(), [
     '常规', '文本', '数值', '百分比', '科学记数', '会计', '财务数值', '货币', '货币取整', '日期', '时间', '日期时间', '持续时间', '更多格式',
   ])

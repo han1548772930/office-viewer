@@ -12,6 +12,7 @@ import { PDF_WORKBENCH_ACTIONS as actions } from '../../features/pdf/pdf-workben
 const props = defineProps<{
   pdf: FPdf
   pages: readonly PdfPage[]
+  userId: string
   currentId: string
   revision: number
   queue: PdfRasterQueue
@@ -39,8 +40,15 @@ const { token } = theme.useToken()
 const scroller = ref<HTMLElement>()
 const scrollTop = ref(0)
 const visibleHeight = ref(0)
+const previewWidth = ref(PREVIEW_WIDTH)
 const activeIndex = computed(() => props.pages.findIndex(page => page.id === props.currentId))
 const dragId = ref('')
+let dragOwner: { pdf: FPdf; revision: number; user: string } | undefined
+const dragType = 'application/x-office-studio-pdf-page'
+function currentDrag(): boolean {
+  return !!dragOwner && dragOwner.pdf === props.pdf && dragOwner.revision === props.revision
+    && dragOwner.user === props.userId && props.pdf.getRevision() === dragOwner.revision && canMove(dragId.value)
+}
 const drop = ref<{ index: number; after: boolean }>()
 let observer: ResizeObserver | undefined
 
@@ -51,7 +59,7 @@ const visible = computed(() => {
     const sideways = page.rotation % 180 !== 0
     const width = sideways ? page.height : page.width
     const height = sideways ? page.width : page.height
-    const scale = Math.min(PREVIEW_WIDTH / width, PREVIEW_HEIGHT / height)
+    const scale = Math.min(previewWidth.value / width, PREVIEW_HEIGHT / height)
     return { page, index: first.value + offset, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
   })
 })
@@ -71,6 +79,14 @@ function updateScroll(): void {
   if (!element) return
   scrollTop.value = element.scrollTop
   visibleHeight.value = element.clientHeight
+}
+
+// Use the actual Ant button content box (including theme padding and scrollbar
+// gutter), not a CSS max-width applied to just one axis of the rendered canvas.
+function measureViewport(): void {
+  updateScroll()
+  const paper = scroller.value?.querySelector<HTMLElement>('.pdf-thumbnail-paper')
+  if (paper && paper.clientWidth > 0) previewWidth.value = Math.min(PREVIEW_WIDTH, paper.clientWidth)
 }
 
 type ThumbnailMenuItem = {
@@ -116,40 +132,46 @@ function canMove(pageId: string): boolean {
 
 function startDrag(event: DragEvent, pageId: string): void {
   if (!canMove(pageId) || !event.dataTransfer) { event.preventDefault(); return }
+  finishDrag()
+  dragOwner = { pdf: props.pdf, revision: props.revision, user: props.userId }
   dragId.value = pageId
   event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('application/x-office-studio-pdf-page', pageId)
+  event.dataTransfer.setData(dragType, pageId)
 }
 
 function dragOver(event: DragEvent, index: number): void {
-  if (!dragId.value || !canMove(dragId.value) || !event.dataTransfer) return
+  if (!currentDrag() || !event.dataTransfer) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'move'
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   drop.value = { index, after: event.clientY >= rect.top + rect.height / 2 }
 }
 
-function finishDrag(): void { dragId.value = ''; drop.value = undefined }
+function finishDrag(): void { dragOwner = undefined; dragId.value = ''; drop.value = undefined }
 
-function dropPage(event: DragEvent): void {
-  const id = dragId.value, placement = drop.value
+function dropPage(event: DragEvent, targetId: string): void {
+  const id = dragId.value
+  const valid = currentDrag() && event.dataTransfer?.getData(dragType) === id
   finishDrag()
-  if (!id || !placement || !canMove(id)) return
-  event.preventDefault()
+  if (!valid) return
   const from = props.pages.findIndex(page => page.id === id)
-  const target = placement.index + (placement.after ? 1 : 0)
+  const to = props.pages.findIndex(page => page.id === targetId)
+  if (from < 0 || to < 0) return
+  event.preventDefault()
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const target = to + (event.clientY >= rect.top + rect.height / 2 ? 1 : 0)
   const index = target - (from < target ? 1 : 0)
   if (from >= 0 && from !== index) emit('move', id, index)
 }
 
 watch([() => props.currentId, activeIndex], revealActive, { flush: 'post' })
-watch([() => props.pdf, () => props.revision, () => props.editable], finishDrag)
+watch([() => props.pdf, () => props.revision, () => props.userId, () => props.editable], finishDrag, { flush: 'sync' })
 watch(() => dragId.value && canMove(dragId.value), allowed => { if (!allowed) finishDrag() })
 onMounted(() => {
-  updateScroll()
+  measureViewport()
   revealActive()
   if (scroller.value && typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(updateScroll)
+    observer = new ResizeObserver(measureViewport)
     observer.observe(scroller.value)
   }
 })
@@ -170,7 +192,7 @@ onBeforeUnmount(() => observer?.disconnect())
         <li v-for="item in visible" :key="item.page.id" class="pdf-thumbnail-item" :style="{ top: `${item.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
           :class="{ 'pdf-drop-before': drop?.index === item.index && !drop.after, 'pdf-drop-after': drop?.index === item.index && drop.after }"
           :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="canMove(item.page.id)" @dragstart="startDrag($event, item.page.id)"
-          @dragover="dragOver($event, item.index)" @dragend="finishDrag" @drop="dropPage">
+          @dragover="dragOver($event, item.index)" @dragend="finishDrag" @drop="dropPage($event, item.page.id)">
           <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
             :menu="{ items: menuItems(item.index, item.page.id), onClick: ({ key }) => executeAction(String(key), item.page.id) }">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
@@ -194,11 +216,11 @@ onBeforeUnmount(() => observer?.disconnect())
 .pdf-thumbnails-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
 .pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .pdf-thumbnail-list { position: relative; margin: 0; padding: 0; list-style: none; }
-.pdf-thumbnail-item { position: absolute; inset-inline: 4px; display: grid; place-items: center; }
+.pdf-thumbnail-item { position: absolute; inset-inline: 4px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; }
 .pdf-drop-before::before, .pdf-drop-after::after { content: ''; position: absolute; z-index: 1; inset-inline: 4px; height: 2px; background: v-bind('token.colorPrimary'); pointer-events: none; }
 .pdf-drop-before::before { inset-block-start: 0; }
 .pdf-drop-after::after { inset-block-end: 0; }
-.pdf-thumbnail { width: 100%; height: 194px; padding: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; }
+.pdf-thumbnail { min-width: 0; width: 100%; height: 194px; padding: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; }
 .pdf-thumbnail-current { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
 .pdf-thumbnail-paper { width: 100%; height: 158px; display: grid; place-items: center; min-width: 0; }
 .pdf-thumbnail-paper :deep(.pdf-page-canvas) { max-width: 100%; box-shadow: v-bind('token.boxShadowTertiary'); }

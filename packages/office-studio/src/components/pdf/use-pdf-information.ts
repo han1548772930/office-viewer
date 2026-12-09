@@ -39,14 +39,15 @@ export function usePdfInformation(options: {
     prior?.abort()
   }
 
-  function show(): void {
+  function show(): boolean {
     const context = capture()
-    if (open.value || !sameView(context)) return
+    if (open.value || !sameView(context)) return false
     owner = context
     information.value = context.pdf.getInformation()
     restore = undefined
     error.value = ''
     open.value = true
+    return true
   }
 
   function close(shouldRestore = true): void {

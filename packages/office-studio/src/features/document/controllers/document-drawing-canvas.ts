@@ -24,6 +24,14 @@ import {textTargets,findDocumentBlock} from '../model/document-model'
 export interface DocumentCanvasDrawing extends LayoutRect{ref:DocumentDrawingRef;geometry:DrawingAffineGeometry;page:number;host?:DocumentAuxiliaryBlockHost;groupId?:string;placement?:DocumentShapePlacement;selectable?:boolean;inkPath?:DocumentLayoutShape}
 export interface DocumentDrawingCanvasRequest {source:DocumentModel;selection:DocumentSelection;host?:DocumentAuxiliaryBlockHost;session?:DocumentInputSession;command:DocumentCommand}
 export function documentDrawingCanvasRequest(source:DocumentModel,selection:DocumentSelection,command:DocumentCommand,host?:DocumentAuxiliaryBlockHost,session?:DocumentInputSession):DocumentDrawingCanvasRequest{return {source,selection:cloneModel(selection),command,...(host?{host:cloneModel(host)}:{}),...(session?{session:cloneModel(session)}:{})}}
+/** Orient resize cursors in screen space, including flipped drawing frames. */
+export function documentDrawingHandleCursor(geometry: DrawingAffineGeometry, handle?: 'nw'|'ne'|'sw'|'se'|'rotate') {
+  if (!handle || handle === 'rotate') return 'move'
+  const { a, b, c, d } = geometry.matrix
+  const x = handle.endsWith('w') ? -1 : 1, y = handle.startsWith('n') ? -1 : 1
+  const angle = Math.atan2(b*x + d*y, a*x + c*y)
+  return (['ew-resize','nwse-resize','ns-resize','nesw-resize'] as const)[(Math.round(angle / (Math.PI/4)) + 4) % 4]!
+}
 export function documentDrawingGestureGeometry(geometry:DrawingAffineGeometry,start:{x:number;y:number},next:{x:number;y:number},handle?:'nw'|'ne'|'sw'|'se'|'rotate',snap=false):DrawingAffineGeometry{
   if(!handle)return {...geometry,matrix:{...geometry.matrix,e:geometry.matrix.e+next.x-start.x,f:geometry.matrix.f+next.y-start.y}}
   if(handle==='rotate'){const center=drawingAffinePoint(geometry.matrix,geometry.width/2,geometry.height/2);let angle=Math.atan2(next.y-center.y,next.x-center.x)-Math.atan2(start.y-center.y,start.x-center.x);if(snap)angle=Math.round(angle/(Math.PI/12))*Math.PI/12;const c=Math.cos(angle),s=Math.sin(angle);return {...geometry,matrix:multiplyDrawingAffine({a:c,b:s,c:-s,d:c,e:center.x-c*center.x+s*center.y,f:center.y-s*center.x-c*center.y},geometry.matrix)}}

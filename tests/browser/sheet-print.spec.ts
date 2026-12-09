@@ -115,6 +115,7 @@ test('active range screenshots contain real PNG pixels and optional headings cha
 })
 test('page-grid controls remain Ant components and redraw across theme changes', async ({ page }) => {
   await page.evaluate(() => window.sheetPrintFixture.pageGrid()); await expect(page.getByText('打印布局', { exact: true })).toBeVisible()
+  await expect(page.locator('.ant-drawer-section:visible').filter({ has: page.getByRole('checkbox') })).toHaveCSS('width', '312px')
   await expect(page.getByRole('checkbox', { name: '显示分页辅助线' })).toBeChecked(); await page.evaluate(() => window.sheetPrintFixture.appearance(true))
   await page.getByRole('checkbox', { name: '显示分页辅助线' }).uncheck(); await page.getByRole('checkbox', { name: '显示分页辅助线' }).check()
   await page.getByRole('button', { name: '关闭并隐藏辅助线' }).click(); await expect(page.getByText('打印布局', { exact: true })).toBeHidden()

@@ -4,7 +4,6 @@ import { Button, Menu, Popover, Tooltip } from 'antdv-next'
 import type { MenuInfo, MenuRef } from 'antdv-next'
 import { ChevronDown } from 'lucide-vue-next'
 import { formatSheetValue, sheetNumberFormatKey, sheetNumberFormatLabel, sheetNumberFormatMenu } from '../../features/sheet-workbench/sheet-number-format.ts'
-import { numberFormatWithoutDecimals } from '../../features/sheet-workbench/number-format-pattern.ts'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme.ts'
 import type { OfficeTranslator } from '../../i18n/office-i18n.ts'
 import { OfficeDirectionKey } from '../../i18n/office-i18n.ts'
@@ -32,8 +31,6 @@ const caption = computed(() => {
 })
 const items = computed(() => entries.value.map(entry => entry.type === 'divider' ? { key: entry.id, type: 'divider' as const }
   : { key: entry.id, label: t(`sheet.number-format.${entry.id}`, entry.label), disabled: props.disabled || props.measurement }))
-const selected = computed(() => entries.value.flatMap(entry => entry.type === 'format'
-  && props.pattern !== null && numberFormatWithoutDecimals(entry.pattern ?? 'General') === numberFormatWithoutDecimals(props.pattern) ? [entry.id] : []))
 watchPostEffect(() => {
   // Ant Menu 1.8 omits arbitrary ARIA attrs; its public list handle preserves
   // the menu name while the component continues to own item navigation.
@@ -88,7 +85,7 @@ watch(() => props.disabled || props.measurement, unavailable => { if (unavailabl
       </Tooltip>
       <template #content>
         <div :id="menuId" class="sheet-number-format-popup" :dir="direction" :style="themeStyle" @keydown.esc.capture="escape">
-        <Menu ref="menu" class="sheet-number-format-menu office-command-menu" :items="items" :selected-keys="selected" @click="choose">
+        <Menu ref="menu" class="sheet-number-format-menu office-command-menu" :items="items" :selectable="false" @click="choose">
           <template #labelRender="item">
             <span class="sheet-number-format-row"><span>{{ item.label }}</span><span class="sheet-number-format-preview">{{ preview(String(item.key)) }}</span></span>
           </template>

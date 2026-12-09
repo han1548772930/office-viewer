@@ -83,10 +83,10 @@ test('wheel input commits its offsets immediately and paints the latest frozen v
     const { scrollLeft, scrollTop } = scroll
     window.sheetCanvasFrameLog = []
     const dispatch = options => !scroll.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...options }))
-    const handled = [dispatch({ deltaY: .5 }), dispatch({ deltaY: .5 }), dispatch({ deltaY: 51 }), dispatch({ deltaY: 40, shiftKey: true })]
+    const handled = [dispatch({ deltaY: .5 }), dispatch({ deltaY: .5 }), dispatch({ deltaY: 51 }), dispatch({ deltaX: -3, deltaY: 14, shiftKey: true })]
     return { handled, left: scroll.scrollLeft - scrollLeft, top: scroll.scrollTop - scrollTop }
   })
-  assert.deepEqual(wheel, { handled: [true, true, true, true], left: 40, top: 52 })
+  assert.deepEqual(wheel, { handled: [true, true, true, true], left: 42, top: 52 })
   await page.clock.runFor(64)
   assert.equal((await sheetCanvasFrames(page)).length, 1)
   assert.deepEqual(await point(0, 0), frozen)

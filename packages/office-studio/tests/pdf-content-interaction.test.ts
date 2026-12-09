@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { normalizeContentObject, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
-import { hitContentObject, movedObjectBounds, objectCorners, objectDrawBounds, objectHandleAt } from '../src/components/pdf/pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectCorners, objectFrameCommands, pdfResizeCursor, objectDrawBounds, objectHandleAt } from '../src/components/pdf/pdf-content-interaction.ts'
 
 describe('PDF content object canvas geometry', () => {
   test('reverse dragging and straight lines yield bounded, nonempty native geometry', () => {
@@ -30,4 +30,32 @@ describe('PDF content object canvas geometry', () => {
     expect(hitContentObject([line], { x: .25, y: .2 }, 400, 200, 90)?.id).toBe('line')
     expect(hitContentObject([line], { x: .15, y: .15 }, 400, 200, 90)).toBeUndefined()
   })
+})
+
+test('maps opposite resize corners to the same cursor after rotation', () => {
+  expect(pdfResizeCursor('top-left', 0)).toBe('nwse-resize')
+  expect(pdfResizeCursor('bottom-right', 90)).toBe('nesw-resize')
+  expect(pdfResizeCursor('top-right', -45)).toBe('ns-resize')
+  expect(pdfResizeCursor('bottom-left', 45)).toBe('ew-resize')
+})
+
+test('PDF object outline and corner strokes scale with the render surface, not the document zoom', () => {
+  for (const scale of [.5, 1, 2]) {
+    const commands = objectFrameCommands([.2, .3, .8, .7], 30, 400 * scale, 300 * scale, '#123456', '#ffffff', scale)
+    expect(commands[0]).toMatchObject({ kind: 'line', width: scale, color: '#123456' })
+    expect(commands[4]).toMatchObject({ kind: 'rect', width: 8 * scale, height: 8 * scale, strokeWidth: 1.5 * scale })
+  }
+})
+
+test('side grips use the rotated edge axis for both hit and resize', () => {
+  const bounds = [.25, .25, .75, .75] as const
+  expect(objectHandleAt(bounds, { x: .5, y: .75 }, 400, 400, 90)).toBe('right')
+  expect(pdfResizeCursor('right', 90)).toBe('ns-resize')
+  expect(movedObjectBounds(bounds, .125, .125, 400, 400, 'top')).toEqual([.25, .375, .75, .75])
+})
+
+test('a locked object keeps its outline without advertising resize handles', () => {
+  const frame = objectFrameCommands([.1, .2, .8, .9], 45, 600, 400, '#246', '#fff', 1, false)
+  expect(frame).toHaveLength(4)
+  expect(frame.every(command => command.kind === 'line')).toBe(true)
 })

@@ -38,7 +38,7 @@ const count = ({ studio, document }) => studio.editor.history.units[document.id]
 test('Word font stepping follows SDK Hp boundaries rather than picker presets', () => {
   for (const [size, larger, smaller] of [[1, 2, 1], [5.5, 6, 4], [7.5, 8, 6], [8, 9, 7], [10.5, 11, 10],
     [12, 14, 11], [15, 16, 14], [28, 36, 26], [42, 48, 36], [72, 80, 48], [79, 80, 72], [80, 90, 72],
-    [80.5, 90, 80], [290, 300, 280], [300, 300, 290], [400, 300, 390]]) {
+    [80.5, 90, 80], [290, 300, 280], [300, 310, 290], [350, 360, 340], [399.5, 400, 390], [400, 400, 390]]) {
     assert.equal(documentNextFontSize(size, 1), larger)
     assert.equal(documentNextFontSize(size, -1), smaller)
   }
@@ -202,7 +202,7 @@ test('Docs font picker uses ONLYOFFICE locale presets and emits real half-point 
   assert.equal(fontSize('zh-TW').value, 10.5)
   state.marks.fontSize = 13
   assert.equal(fontSize('zh-CN', 'named').value, 13)
-  for (const [draft, expected] of [['12.1', 12.5], ['12.61', 13], ['0', 1], ['350', 300]]) {
+  for (const [draft, expected] of [['12.1', 12.5], ['12.61', 13], ['0', 1], ['350', 350], ['400', 400], ['401', 400]]) {
     assert.equal(resolve(en, confirmRibbonDraft(en, draft)).patch.fontSize, expected)
   }
   assert.equal(confirmRibbonDraft(en, 'invalid'), undefined)

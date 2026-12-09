@@ -1,13 +1,14 @@
 import { onBeforeUnmount, shallowRef } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
-import { hitContentObject, movedObjectBounds, objectDrawBounds, objectHandleAt, tableCellAtPoint, type PdfObjectBounds, type PdfObjectHandle, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectDrawBounds, objectHandleAt, pdfResizeCursor, tableCellAtPoint, type PdfObjectBounds, type PdfObjectHandle, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
 export interface PdfObjectPreview { bounds: PdfObjectBounds; kind: PdfContentObject['kind']; angle: number; flipX: boolean; moving: boolean }
 
 export function usePdfObjectPointer(options: {
   tool: () => PdfObjectTool | null | undefined
+  transformLocked: () => boolean
   objects: () => readonly PdfContentObject[]
   selected: () => PdfContentObject | undefined
   revision: () => number
@@ -23,10 +24,12 @@ export function usePdfObjectPointer(options: {
     tool: PdfObjectTool; width: number; height: number; object?: PdfContentObject; handle?: PdfObjectHandle; frame?: number
   }
   const preview = shallowRef<PdfObjectPreview>()
+  const cursor = shallowRef<string>()
   let gesture: Gesture | undefined
 
   function cancel(): void {
     const before = gesture
+    cursor.value = undefined
     gesture = undefined
     preview.value = undefined
     if (!before) return
@@ -42,13 +45,14 @@ export function usePdfObjectPointer(options: {
     const width = options.width(), height = options.height(), selected = options.selected()
     let object: PdfContentObject | undefined, handle: PdfObjectHandle | undefined
     if (tool === 'select-object') {
-      handle = selected && objectHandleAt(selected.bounds, origin, width, height, selected.angle)
+      handle = !options.transformLocked() && selected ? objectHandleAt(selected.bounds, origin, width, height, selected.angle) : undefined
       object = handle ? selected : hitContentObject(options.objects(), origin, width, height, options.rotation())
       if (options.select(object?.id ?? '', false) === false) return true
       if (object) object = options.objects().find(candidate => candidate.id === object!.id)
       if (!object) return true
     }
     gesture = { element, pointerId: event.pointerId, revision: options.revision(), origin, point: origin, tool, width, height, object, handle }
+    cursor.value = object ? (handle ? pdfResizeCursor(handle, object.angle) : options.transformLocked() ? 'pointer' : 'move') : 'crosshair'
     element.setPointerCapture(event.pointerId)
     return true
   }
@@ -62,7 +66,7 @@ export function usePdfObjectPointer(options: {
   function project(owner: Gesture): PdfObjectPreview | undefined {
     const dx = owner.point.x - owner.origin.x, dy = owner.point.y - owner.origin.y
     if (owner.object) {
-      if (Math.hypot(dx * owner.width, dy * owner.height) < 3) return undefined
+      if (options.transformLocked() || Math.hypot(dx * owner.width, dy * owner.height) < 3) return undefined
       const { kind, bounds, angle, flipX } = owner.object
       return { kind, bounds: movedObjectBounds(bounds, dx, dy, owner.width, owner.height, owner.handle, angle), angle, flipX, moving: true }
     }
@@ -106,5 +110,5 @@ export function usePdfObjectPointer(options: {
 
   function lost(event: PointerEvent): void { if (gesture?.pointerId === event.pointerId) cancel() }
   onBeforeUnmount(cancel)
-  return { preview, start, move, end, cancel, lost }
+  return { preview, cursor, start, move, end, cancel, lost }
 }

@@ -11,8 +11,15 @@ import {captureDocumentShapeCanvasTarget,documentShapeCanvasTargetCurrent,docume
 import {layoutSheetSmartArt} from '../src/features/sheet-shapes/sheet-smart-art.ts'
 import {shapeFixture,insertShape,measurer} from './document-shape-fixture.js'
 import {documentFreehandStrokeCommand,documentFreehandTouches} from '../src/features/document/controllers/document-freehand.ts'
-import {documentDrawingAtPoint,documentDrawingCanvasObjects} from '../src/features/document/controllers/document-drawing-canvas.ts'
+import {documentDrawingAtPoint,documentDrawingCanvasObjects,documentDrawingHandleCursor} from '../src/features/document/controllers/document-drawing-canvas.ts'
 import {isFreehandGeometry} from '../src/features/drawing-groups/freehand-stroke.ts'
+test('drawing transform handles follow rotated and mirrored axes, not the text cursor', () => {
+  const frame = (a,b,c,d) => ({width:60,height:20,matrix:{a,b,c,d,e:100,f:200}})
+  assert.equal(documentDrawingHandleCursor(frame(1,0,0,1),'nw'), 'nwse-resize')
+  assert.equal(documentDrawingHandleCursor(frame(0,1,-1,0),'nw'), 'nesw-resize')
+  assert.equal(documentDrawingHandleCursor(frame(-1,0,0,1),'ne'), 'nwse-resize')
+  assert.equal(documentDrawingHandleCursor(frame(1,0,0,1),'rotate'), 'move')
+})
 const wraps=['inline','wrapSquare','wrapTopAndBottom','behindText','inFrontOfText']
 
 test('freehand uses the actual page and source anchor and only selects the ink path', () => {

@@ -5,8 +5,8 @@ import { createParagraph, createRun, collapsedSelection, textTargets } from '../
 import { clampDocumentZoom, documentCharacterCount, documentSelectionCharacterCount, documentToolbarState } from '../src/components/document/document-toolbar-state.ts'
 import { createDocumentRibbon, documentCommandFromRibbon, documentRibbonSelectionHasCode } from '../src/components/document/document-ribbon.ts'
 import { normalizeDocument as importDocument } from '../src/parser/documentNormalizer.ts'
-import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
-import { documentStructuredBlockAtSelection } from '../src/features/document/commands/document-structure-commands.ts'
+import { documentFlowBreakTarget, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
+import { documentStructuredBlockAtSelection, documentWrapSelectionState } from '../src/features/document/commands/document-structure-commands.ts'
 import { createDocumentTableViewSelection } from '../src/features/document/model/document-table-selection.ts'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../src/platform/ribbon/ribbon-command-menu.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
@@ -321,6 +321,71 @@ test('ribbon schemas derive current values, mixed toggle behavior and dispatch v
   assert.deepEqual(documentCommandFromRibbon(checklist.commandId, checklist.params), { id: 'doc.command.set-block-type', type: 'checklist', level: undefined })
 })
 
+test('structure wrapping rejects a section boundary while existing group settings remain reachable', () => {
+  const model = createBlankDocument(), first = createParagraph('first'), last = createParagraph('last')
+  model.blocks = [first, { ...createParagraph(), type: 'sectionBreak', sectionBreak: { type: 'nextPage' } }, last]
+  const caret = collapsedSelection({ blockId: first.id, offset: 0 })
+  assert.equal(documentWrapSelectionState(model, caret).available, true)
+  const range = { anchor: caret.anchor, focus: { blockId: last.id, offset: 1 } }
+  const wrap = documentWrapSelectionState(model, range)
+  assert.equal(wrap.available, false)
+  const insert = createDocumentRibbon({ state: documentToolbarState(model, range), chartInsertionDisabled: true,
+    structureInsertion: { wrap, canOpenColumns: true, canOpenCallout: false } }).find(tab => tab.id === 'insert')
+  const [quote, callout, columns] = insert.groups.find(group => group.id === 'doc-insert-structured-blocks').items
+  assert.equal(quote.disabled, true)
+  assert.equal(callout.disabled, true)
+  assert.equal(columns.disabled, false)
+  assert.deepEqual(columns.children.map(child => child.disabled), [true, true, true, true, false])
+  const extras = insert.groups.find(group => group.id === 'doc-insert-extensions').items
+  assert.deepEqual(extras.map(item => item.order), [0, 0.1, 1, 2, 3])
+  assert.equal(extras.find(item => item.id === 'doc-insert-chart').disabled, true)
+  const occupied = new Set()
+  for (const { gridLayout: { row, column, rowSpan = 1 } } of extras) {
+    for (let r = row; r < row + rowSpan; r++) {
+      assert.ok(!occupied.has(r + ':' + column))
+      occupied.add(r + ':' + column)
+    }
+  }
+})
+
+test('insert media and adjacent menus expose the selection capabilities of their operations', () => {
+  const model = createBlankDocument()
+  const state = documentToolbarState(model, collapsedSelection({ blockId: model.blocks[0].id, offset: 0 }))
+  const context = { state, contentControlsAvailable: true, imageInsertionDisabled: true, codeInsertionDisabled: true,
+    latexInsertion: { available: false, reason: 'selection' }, tableOfContents: { available: true, insertDisabled: true } }
+  const items = patch => createDocumentRibbon({ ...context, ...patch }).find(tab => tab.id === 'insert').groups.flatMap(group => group.items)
+  const restricted = items({ tableControlInsertion: { repeatingAvailable: true } })
+  for (const id of ['doc-image', 'doc-code-block', 'doc-latex']) assert.equal(restricted.find(item => item.id === id).disabled, true)
+  assert.equal(restricted.find(item => item.id === 'doc-latex').disabledReason, 'selection')
+  assert.ok(restricted.find(item => item.id === 'doc-insert-table-of-contents').children.every(child => child.disabled))
+  const controls = restricted.find(item => item.id === 'doc-controls')
+  assert.equal(controls.params, 'repeatingSection')
+  assert.deepEqual(controls.children.filter(child => !child.disabled).map(child => child.params), ['repeatingSection'])
+  for (const patch of [{ tableControlInsertion: { repeatingAvailable: false } }, { editingDisabled: true }, { contentControlsAvailable: false }]) {
+    const denied = items(patch).find(item => item.id === 'doc-controls')
+    assert.ok(denied.disabled && denied.children.every(child => child.disabled))
+  }
+  const ordinary = items({}).find(item => item.id === 'doc-controls')
+  assert.equal(ordinary.params, 'richText')
+  assert.ok(ordinary.children.every(child => !child.disabled))
+})
+
+test('flow breaks reject cross-section ranges in both directions without disabling ordinary page breaks', () => {
+  const model = createBlankDocument(), first = createParagraph('one'), last = createParagraph('two')
+  model.blocks = [first, { ...createParagraph(), type: 'sectionBreak', sectionBreak: { type: 'nextPage' } }, last]
+  const a = { blockId: first.id, offset: 1 }, b = { blockId: last.id, offset: 1 }
+  assert.equal(documentFlowBreakTarget(model, collapsedSelection(a)).allowed, true)
+  for (const selection of [{ anchor: a, focus: b }, { anchor: b, focus: a }]) {
+    const target = documentFlowBreakTarget(model, selection)
+    assert.equal(target.allowed, false)
+    const tabs = createDocumentRibbon({ state: documentToolbarState(model, selection), flowBreakTargetDisabled: !target.allowed })
+    const items = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items)
+    const menu = items.find(item => item.id === 'doc-breaks')
+    assert.equal(menu.disabled, false)
+    assert.deepEqual(menu.children.map(child => child.disabled), [true, true, false])
+  }
+})
+
 test.each([
   ['before caret', 0, 1, 0, 1, false],
   ['after caret', 2, 1, 2, 1, false],
@@ -388,14 +453,14 @@ test('break menus follow body, auxiliary, table and Code capabilities while pres
     const item = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items).find(item => item.id === 'doc-breaks')
     const divider = tabs.find(tab => tab.id === 'insert').groups.flatMap(group => group.items).find(item => item.id === 'doc-divider')
     assert.equal(Boolean(divider.disabled), name === 'read-only' || name === 'Code', name)
-    assert.equal(Boolean(item.disabled), disabled, name)
+    assert.equal(Boolean(item.disabled), disabled || tableDisabled, name)
     assert.equal(Boolean(item.hidden), hidden, name)
-    assert.deepEqual(item.children.slice(0, 2).map(child => child.commandId), ['doc.command.insert-page-break', 'doc.command.insert-column-break'])
-    assert.equal(Boolean(item.children[0].disabled), false, name)
-    assert.equal(item.children[1].disabled, tableDisabled, name)
-    const sections = item.children.find(child => child.id === 'doc-section-breaks')
-    assert.equal(sections.disabled, tableDisabled, name)
-    assert.ok(sections.children.every(child => child.disabled === tableDisabled), name)
+    assert.deepEqual(item.children.map(child => child.id), ['doc-column-break', 'doc-section-breaks', 'doc-page-break'])
+    const [column, sections, page] = item.children
+    assert.equal(page.disabled, disabled || tableDisabled, name)
+    assert.equal(column.disabled, disabled || tableDisabled, name)
+    assert.equal(sections.disabled, disabled || tableDisabled, name)
+    assert.ok(sections.children.every(child => child.disabled === (disabled || tableDisabled)), name)
     assert.deepEqual(sections.children.map(child => documentCommandFromRibbon(child.commandId, child.params)),
       ['nextPage', 'continuous', 'nextColumn', 'evenPage', 'oddPage'].map(type => ({ id: 'doc.command.insert-section-break', type })))
     const view = tabs.find(tab => tab.id === 'view').groups.flatMap(group => group.items)

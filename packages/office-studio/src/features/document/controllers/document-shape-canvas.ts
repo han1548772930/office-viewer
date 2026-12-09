@@ -38,7 +38,7 @@ export function documentShapeCanvasHandles(shape: Pick<DocumentLayoutShape, 'geo
     distance = Math.hypot(edge.x - center.x, edge.y - center.y) || 1, stem = 24 / Math.max(.1, zoom / 100)
   return [...points, { kind: 'rotate', x: edge.x + (edge.x - center.x) / distance * stem, y: edge.y + (edge.y - center.y) / distance * stem }]
 }
-export function documentShapeCanvasHandleAt(shape: DocumentLayoutShape, x: number, y: number, zoom: number): DocumentShapeHandle | undefined {
+export function documentShapeCanvasHandleAt(shape: Pick<DocumentLayoutShape, 'geometry'>, x: number, y: number, zoom: number): DocumentShapeHandle | undefined {
   const tolerance = 7 / Math.max(.1, zoom / 100)
   return documentShapeCanvasHandles(shape, zoom).find(point => Math.hypot(point.x - x, point.y - y) <= tolerance)?.kind
 }

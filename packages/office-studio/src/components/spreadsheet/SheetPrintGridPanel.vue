@@ -7,7 +7,7 @@ defineProps<{ open: boolean; visible: boolean; settings: Settings; pageCount: nu
 const emit = defineEmits<{ change: [settings: Settings]; close: []; closed: []; print: []; save: []; 'update:visible': [value: boolean] }>()
 </script>
 <template>
-  <Drawer title="打印布局" :open="open" :size="370" :mask="false" :keyboard="true" :focusable="{ focusTriggerAfterClose: false }" :after-open-change="value => { if (!value) emit('closed') }" @close="emit('close')">
+  <Drawer title="打印布局" :open="open" :size="312" :mask="false" :keyboard="true" :focusable="{ focusTriggerAfterClose: false }" :after-open-change="value => { if (!value) emit('closed') }" @close="emit('close')">
     <Form layout="vertical"><FormItem><Checkbox :checked="visible" @change="emit('update:visible', $event.target.checked)">显示分页辅助线</Checkbox></FormItem></Form>
     <p role="status">{{ busy ? '正在计算分页' : `共 ${pageCount} 页` }}</p><Spin v-if="busy" /><Alert v-if="error" type="error" :title="error" show-icon />
     <SheetPrintSettings :value="settings" :sheets="sheets" :active-sheet-id="activeSheetId" @change="emit('change', $event)" />

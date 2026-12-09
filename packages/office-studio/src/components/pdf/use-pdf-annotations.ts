@@ -118,16 +118,17 @@ export function usePdfAnnotations(options: {
     create({ ...input, ...style.value })
   }
 
-  function activate(kind: PdfAnnotationKind): void {
+  function activate(kind: PdfAnnotationKind): boolean {
     const owner = capture()
-    if (!owner || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return
-    if (mode.value === kind) { mode.value = null; return }
+    if (!owner || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
+    if (mode.value === kind) { mode.value = null; return true }
     lastKind.value = kind
     mode.value = kind
     selectedId.value = ''
     show.value = true
     if (isPdfMarker(kind)) { options.activateSelect(); applyMarker() }
     else { options.clearSelection(); options.focus() }
+    return true
   }
 
   function finishInk(points: readonly PdfPoint[]): void {
@@ -152,14 +153,15 @@ export function usePdfAnnotations(options: {
     open(owner, { kind: 'text', style: style.value, input })
   }
 
-  function placeStamp(point: PdfPoint, requested: unknown): void {
+  function placeStamp(point: PdfPoint, requested: unknown): boolean {
     const owner = capture()
     const stamp = PDF_BUILTIN_STAMPS.find(entry => entry.name === (requested ?? lastStamp.value))
-    if (!owner || !stamp || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return
-    mode.value = null
-    if (create({ kind: 'stamp', stampName: stamp.name, color: stamp.color, bounds: pdfStampBounds(stamp.name, point, owner.page),
+    if (!owner || !stamp || !owns(owner) || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, owner.pdf.getId()).length) return false
+    const placed = create({ kind: 'stamp', stampName: stamp.name, color: stamp.color, bounds: pdfStampBounds(stamp.name, point, owner.page),
       ...(stamp.group === 'dynamic' ? { stampDate: pdfStampDate(new Date()) } : {}),
-    }, true)) lastStamp.value = stamp.name
+    }, true)
+    if (placed && sameView(owner)) { mode.value = null; lastStamp.value = stamp.name }
+    return placed
   }
 
   function moveStamp(id: string, bounds: PdfAnnotationBounds, revision: number): void {
@@ -203,20 +205,31 @@ export function usePdfAnnotations(options: {
       reviewState: current.resolved ? 'none' : 'completed' })
   }
 
+  const submitLocked = computed(() => {
+    const before = request.value
+    if (!before) return false
+    const native = before.value.annotation ? PDF_COMMANDS.updateAnnotation : before.value.input ? PDF_COMMANDS.addAnnotation : undefined
+    return !!native && !!before.owner.studio.getCommandDisabledReasons(native, before.owner.pdf.getId()).length
+  })
+
   function submit(appearance: PdfAnnotationStyle, content: string): void {
     const before = request.value
     if (!before || !owns(before.owner)) { close(false); return }
+    if (submitLocked.value) return
     const { owner, value } = before
     try {
       if (value.annotation) {
-        if (!owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, { ...appearance, content })) { error.value = '批注未修改。'; return }
+        const changed = owner.pdf.updateAnnotation(owner.page.id, value.annotation.id, { ...appearance, content })
+        if (request.value !== before) return
+        if (!changed) { error.value = '批注未修改。'; return }
       } else if (value.input) {
         const id = owner.pdf.addAnnotation(owner.page.id, { ...value.input, ...appearance, content })
+        if (request.value !== before) return
         if (!id) { error.value = '批注命令未提交。'; return }
         if (sameView(owner)) select(id)
       } else styles.value = { ...styles.value, [value.kind]: appearance }
-      close()
-    } catch (reason) { error.value = reason instanceof Error ? reason.message : '无法保存批注。' }
+      if (request.value === before) close()
+    } catch (reason) { if (request.value === before) error.value = reason instanceof Error ? reason.message : '无法保存批注。' }
   }
 
   function remove(annotation: PdfAnnotation): void {
@@ -224,7 +237,7 @@ export function usePdfAnnotations(options: {
     if (!owner || !owns(owner) || !annotations.value.some(item => item.id === annotation.id)) return
     try {
       if (!owner.pdf.removeAnnotation(owner.page.id, annotation.id)) return
-      if (selectedId.value === annotation.id) selectedId.value = ''
+      if (sameView(owner) && selectedId.value === annotation.id) selectedId.value = ''
       if (sameView(owner)) restoreSoon()
     } catch (reason) { options.report(reason) }
   }
@@ -242,5 +255,5 @@ export function usePdfAnnotations(options: {
   watch(() => options.pdf(), () => { panelOpen.value = false; show.value = true; styles.value = {}; lastStamp.value = 'D_Approved' })
 
   return { mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
-    select, clearSelection, edit, remove, reply, resolve, canResolve, settings, submit, close, closed }
+    select, clearSelection, edit, remove, reply, resolve, canResolve, settings, submitLocked, submit, close, closed }
 }

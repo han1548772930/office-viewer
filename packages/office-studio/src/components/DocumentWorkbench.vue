@@ -111,7 +111,7 @@ import { clampDocumentZoom, documentStoryToolbarState, documentToolbarState, typ
 import { documentParagraphSettingsStyle, type DocumentParagraphLineMetrics } from './document/document-paragraph-settings-state'
 import { documentParagraphPagination } from '../features/document/model/document-paragraph-pagination'
 import { documentOrientedPage, documentPaperSize, type DocumentPageMode, type DocumentPaperSize } from './document/document-page-settings'
-import { blockAtPoint, canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
+import { blockAtPoint, canChangeDocumentParagraphIndent, canContinueDocumentNumbering, canRestartDocumentNumbering, documentCommandSupportsBlockHost, documentFlowBreakTarget, documentListNestingMenuState, documentNamedParagraphStyleState, documentPageSetupCommandState, executeDocumentCommand, type DocumentCommand } from '../features/document/commands/document-commands'
 import { isDocumentFontCommand } from '../features/document/commands/document-font-commands'
 import { documentFontAssets, type DocumentFontAsset } from '../features/document/fonts/document-font-assets'
 import DocumentFontsPanel from './document/DocumentFontsPanel.vue'
@@ -147,7 +147,7 @@ import { captureDocumentContentControlFocusToken, documentContentControlFocusCur
 import { documentContentControlInputForSelection, documentContentControlSelectionAfterInsertion } from '../features/document/controllers/content-control-insertion'
 import { documentContentControlCommandIsTextInput, documentContentControlCommandUsesWholeCellInput, resolveDocumentContentControlTextInputId } from '../features/document/services/content-control-editing'
 import { codeBlockData, type DocumentCodeBlockData } from '../features/document/code-blocks/code-blocks.ts'
-import { documentStructuredBlockAtSelection, isDocumentStructureCommand, type DocumentStructureCommand } from '../features/document/commands/document-structure-commands'
+import { documentStructuredBlockAtSelection, documentWrapSelectionState, isDocumentStructureCommand, type DocumentStructureCommand } from '../features/document/commands/document-structure-commands'
 import { documentLatexSourceForSelection, getLatexFormulas, selectedLatexFormula, type LatexFormula, type LatexFormulaMode } from '../features/document/latex/latex-formula.ts'
 import { documentLatexSelectionState } from '../features/document/commands/document-latex-commands'
 import { documentLatexCanvasRequestCurrent, type DocumentLatexCanvasEditRequest } from '../features/document/controllers/document-latex-canvas'
@@ -640,6 +640,9 @@ const watermarkEditorDisabled = computed(() => !inputStateActive.value || docume
 const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
+const permissionPanelDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
+  || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
+watch(permissionPanelDisabled, disabled => { if (disabled) permissionPanelOpen.value = false })
 const pageSettingsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const zoomDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
@@ -670,7 +673,7 @@ watch([() => liveDocumentApi.value, () => props.fieldCacheAdapter, () => model.v
   if (pageSettingsOpen.value && !pageSettingsTargetCurrent()) setPageSettingsOpen(false, false)
 }, { flush: 'sync' })
 const canCreateComment = computed(() => {
-  if (legacyStoryActive.value || editingHost.value?.kind === 'story' && storyLinkedToPrevious.value || !canComment.value || selectionCollapsed(selection.value)
+  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || editingHost.value?.kind === 'story' && storyLinkedToPrevious.value || !canComment.value || selectionCollapsed(selection.value)
     || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'comment', permissionTargetsForSelection(editingModel.value, selection.value)).allowed) return false
   try { return documentCommentAnchorsForSelection(editingModel.value, selection.value).length > 0 }
   catch (error) { if (error instanceof RangeError || error instanceof TypeError) return false; throw error }
@@ -747,6 +750,8 @@ const previousTabBeforeToc = ref<string>()
 const canEditContextSelection = computed(() => resolveDocumentPermission(
   model.value.permissionRules ?? [], permissionContext.value, 'edit', permissionTargetsForSelection(editingModel.value, selection.value),
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
+const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value)
+const flowBreakTargetDisabled = computed(() => !documentFlowBreakTarget(editingModel.value, selection.value).allowed)
 const openEmbeddingTarget = ref<{ blockId: string; host?: DocumentAuxiliaryBlockHost }>()
 function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
   let source = model.value
@@ -1058,6 +1063,32 @@ const pictureReplacementState = computed(() => {
 const insertModalAvailable = computed(() => modalKind.value === 'link'
   ? !!hyperlinkDialog.value && structureTargetCurrent(hyperlinkDialog.value.target) && hyperlinkState.value.available
   : pictureReplacementState.value.available)
+const structureInsertion = computed(() => {
+  const { model: target, selection: range } = paragraphContext.value
+  const wrap = documentWrapSelectionState(target, range)
+  return { wrap, canOpenCallout: wrap.available || !!documentStructuredBlockAtSelection(target, range, 'callout'),
+    canOpenColumns: wrap.available || !!documentStructuredBlockAtSelection(target, range, 'columns') }
+})
+const tableControlInsertion = computed(() => {
+  const { model: target, selection: range } = paragraphContext.value
+  if (!range.tableSelection) return undefined
+  try {
+    documentContentControlInputForSelection(target, 'repeatingSection', range, 'ribbon-preview')
+    return { repeatingAvailable: true }
+  } catch (error) {
+    if (!(error instanceof RangeError || error instanceof TypeError)) throw error
+    return { repeatingAvailable: false }
+  }
+})
+const latexInsertion = computed(() => {
+  const target = paragraphContext.value
+  return documentLatexSelectionState(target.model, target.selection, permissionContext.value,
+    !inputStateActive.value || documentInputComposing.value || latexComposing.value || !!target.selection.tableSelection)
+})
+const imageInsertionDisabled = computed(() => {
+  const range = selection.value
+  return !!range.tableSelection || range.anchor.row != null || range.focus.row != null || !imageEditor.editable()
+})
 const ribbonTabs = computed(() => {
   void storyActionVersion.value
   const control = selectedContentControl.value
@@ -1079,6 +1110,7 @@ const ribbonTabs = computed(() => {
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
     freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
+    permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: searchDisabled.value || searchInputComposing.value,
     mailMergeDisabled: mailMergeDisabled.value,
     reviewDisabled: documentReviewDisabled.value, reviewReadOnly: documentReviewReadOnly.value || documentReviewOnly.value,
     reviewTracking: documentReviewTracking.value,
@@ -1111,6 +1143,12 @@ const ribbonTabs = computed(() => {
     mode: pageMode.value,
     editingDisabled: !inputStateActive.value || documentInputComposing.value || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value),
     selectionHasCode: selectionHasCode.value,
+    flowBreakTargetDisabled: flowBreakTargetDisabled.value,
+    tableInsertionDisabled: tableInsertionDisabled.value,
+    structureInsertion: structureInsertion.value, chartInsertionDisabled: !chartEditor.canInsert.value,
+    tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
+    imageInsertionDisabled: imageInsertionDisabled.value,
+    codeInsertionDisabled: codeDialogComposing.value || !!paragraphContext.value.selection.tableSelection,
     pageSettingsDisabled: pageSettingsDisabled.value,
     headerFooterOpenDisabled: !headerFooterNavigationAvailable.value || !headerFooterDefaultLocation.value
       || !canViewHeaderFooterStory(headerFooterDefaultLocation.value),
@@ -1797,7 +1835,7 @@ function openStructurePanel(kind: 'quote' | 'callout' | 'columns', blockId?: str
   const target = captureStructureTarget()
   if (!target) return
   const block = blockId ? findDocumentBlock(editingModel.value, blockId) : documentStructuredBlockAtSelection(editingModel.value, target.selection, kind)
-  if (blockId && block?.type !== kind) return
+  if ((blockId && block?.type !== kind) || (!block && !structureInsertion.value.wrap.available)) return
   structureDialog.value = { open: true, kind, ...(block ? { block: cloneModel(block) } : {}), target }
 }
 function executeStructurePanelCommand(command: DocumentStructureCommand) {
@@ -2752,6 +2790,7 @@ function applyTableProperties(command: DocumentTableCommand) {
 }
 function closeTableProperties() { scheduleInputFocus(() => canvasRef.value?.focus()) }
 function insertTableFromDialog(size: { rows: number; columns: number; options?: DocumentTableInsertOptions }) {
+  if (tableInsertionDisabled.value) return
   execute({ ...size.options, id: 'doc.command.create-table', rowCount: size.rows, colCount: size.columns })
 }
 function openTocInsertDialog(mode: 'automatic' | 'custom') {
@@ -2822,18 +2861,23 @@ function dismissTableContextMenu(event?: Event) {
   if (event?.target instanceof HTMLElement && event.target.closest('.document-context-menu')) return
   documentContextMenu.value = undefined
 }
+function openSearchPanel(field: 'query' | 'replacement') {
+  if (searchDisabled.value || searchInputComposing.value) return
+  showFind.value = true
+  void nextTick(() => {
+    if (showFind.value && !searchDisabled.value && !searchInputComposing.value) searchPanelRef.value?.focus(field)
+  })
+}
 function onWorkbenchKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (officeEmbedHasInnerBoundary(workbenchRef.value, event.target)) return
   const key = event.key.toLowerCase()
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['f', 'h', 's', 'p'].includes(key)) {
     if (!inputStateActive.value || documentInputComposing.value || searchInputComposing.value) return
+    if ((key === 'f' || key === 'h') && searchDisabled.value) return
     event.preventDefault(); event.stopPropagation()
     if (key === 'f' || key === 'h') {
-      if (!showFind.value) onRibbonExecute('doc.operation.toggle-find')
-      void nextTick(() => {
-        if (showFind.value && inputStateActive.value && !searchInputComposing.value) searchPanelRef.value?.focus(key === 'h' ? 'replacement' : 'query')
-      })
+      onRibbonExecute(key === 'h' ? 'ui.operation.open-replace-dialog' : 'ui.operation.open-find-dialog')
     } else if (key === 'p') onRibbonExecute('doc.command.print')
     else saveDocument()
     return
@@ -4183,6 +4227,8 @@ function onRibbonExecute(id: string, params?: unknown) {
   if (id === 'doc.operation.header-footer-control') { handleStoryAction(params); return }
   if (id === 'core.command.undo') { if (props.canUndo) undo(); return }
   if (id === 'core.command.redo') { if (props.canRedo) redo(); return }
+  if ((id === 'doc.command.insert-page-break' || id === 'doc.command.insert-column-break' || id === 'doc.command.insert-section-break')
+    && (!inputStateActive.value || documentInputComposing.value || selectionHasCode.value || toolbarState.value.table)) return
   const command = documentCommandFromRibbon(id, params)
   if (command) {
     const specialCharacter = id === 'doc.command.insert-special-character'
@@ -4235,7 +4281,7 @@ function onRibbonExecute(id: string, params?: unknown) {
       break
     }
     case 'doc.operation.open-notes': notesError.value = ''; setNotesPanelOpen(true); break
-    case 'doc.operation.open-permissions': permissionPanelOpen.value = true; break
+    case 'doc.operation.open-permissions': if (!permissionPanelDisabled.value) permissionPanelOpen.value = true; break
     case 'doc.operation.insert-code-block': openCodeBlockPanel(); break
     case 'doc.operation.insert-quote': execute({ id: 'doc.command.wrap-structured-block', blockType: 'quote' }); break
     case 'doc.operation.insert-callout': openStructurePanel('callout'); break
@@ -4273,11 +4319,16 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.command.update-selected-fields': refreshSelectedFields(model.value, currentStoryRange.value); break
     case 'doc.operation.create-table':
     case 'doc.operation.open-table':
-      if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value) break
+      if (tableInsertionDisabled.value) break
       tableInsertOpen.value = true
       break
     case 'doc.operation.open-image':
-    case 'doc.command.insert-float-image': insertImage(params && typeof params === 'object' && Reflect.get(params, 'paragraphMenuPlacement') === 'below' ? 'below' : undefined); break
+    case 'doc.command.insert-float-image': {
+      const below = params && typeof params === 'object' && Reflect.get(params, 'paragraphMenuPlacement') === 'below'
+      if (id === 'doc.command.insert-float-image' && !below && imageInsertionDisabled.value) break
+      insertImage(below ? 'below' : undefined)
+      break
+    }
     case 'doc.operation.edit-doc-image': if (selectedImageIds.value.length === 1) imageEditor.show('edit', selectedImageId.value); break
     case 'doc.operation.crop-image': if (selectedImageIds.value.length === 1) imageEditor.show('crop', selectedImageId.value); break
     case 'doc.operation.replace-image': if (selectedImageIds.value.length === 1) imageEditor.show('replace', selectedImageId.value); break
@@ -4410,7 +4461,13 @@ function onRibbonExecute(id: string, params?: unknown) {
       if (!params || typeof params !== 'object' || !('zoomRatio' in params) || typeof params.zoomRatio !== 'number') break
       if (setZoom(params.zoomRatio * 100)) scheduleInputFocus(() => canvasRef.value?.focus())
       break
-    case 'doc.operation.toggle-find': if (!searchInputComposing.value) { showFind.value = !showFind.value; if (showFind.value) void nextTick(() => { if (showFind.value && inputStateActive.value) searchPanelRef.value?.focus() }) }; break
+    case 'doc.operation.toggle-find':
+      if (searchInputComposing.value) break
+      if (showFind.value) { showFind.value = false; break }
+      openSearchPanel('query')
+      break
+    case 'ui.operation.open-find-dialog': openSearchPanel('query'); break
+    case 'ui.operation.open-replace-dialog': openSearchPanel('replacement'); break
     case 'doc.operation.open-page-settings':
       setPageSettingsOpen(true)
       break
@@ -4436,7 +4493,6 @@ const { request: watermarkRequest, busy: watermarkBusy, error: watermarkError, r
   apply: applyWatermarkEditor, cancel: cancelWatermarkEditor, closed: closedWatermarkEditor } = watermarkEditor
 const { request: printRequest, busy: printBusy, error: printError, progress: printProgress, readonlyReason: printReadonlyReason,
   print: printDocumentEditor, cancel: cancelPrintEditor, closed: closedPrintEditor } = printEditor
-const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || !canEditContextSelection.value)
 </script>
 
 <template>

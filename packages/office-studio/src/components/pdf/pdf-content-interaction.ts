@@ -6,7 +6,8 @@ import type { PdfPagePoint } from './pdf-text-selection.ts'
 
 export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
 export type PdfObjectBounds = readonly [number, number, number, number]
-export type PdfObjectHandle = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+type SideHandle = 'left' | 'right' | 'top' | 'bottom'
+export type PdfObjectHandle = SideHandle | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
 
 const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
 
@@ -79,8 +80,31 @@ export function objectCorners(bounds: PdfObjectBounds, angle: number, width: num
   return corners.map(([handle, x, y]) => ({ handle, point: rotatedPoint({ x, y }, bounds, angle, width, height) }))
 }
 
+function sideHandles(bounds: PdfObjectBounds, width: number, height: number, scale = 1) {
+  const [l, t, r, b] = bounds
+  const sides: { handle: SideHandle; x: number; y: number; w: number; h: number }[] = []
+  // Do not overlap the corners when a page/object is small on screen.
+  if ((r - l) * width >= 32 * scale) for (const handle of ['top', 'bottom'] as const)
+    sides.push({ handle, x: (l + r) / 2, y: handle === 'top' ? t : b, w: 16 * scale, h: 5 * scale })
+  if ((b - t) * height >= 32 * scale) for (const handle of ['left', 'right'] as const)
+    sides.push({ handle, x: handle === 'left' ? l : r, y: (t + b) / 2, w: 5 * scale, h: 16 * scale })
+  return sides
+}
+
 export function objectHandleAt(bounds: PdfObjectBounds, point: PdfPagePoint, width: number, height: number, angle = 0): PdfObjectHandle | undefined {
-  return objectCorners(bounds, angle, width, height).find(({ point: corner }) => Math.abs(point.x - corner.x) * width <= 6 && Math.abs(point.y - corner.y) * height <= 6)?.handle
+  const corner = objectCorners(bounds, angle, width, height).find(({ point: corner }) => Math.abs(point.x - corner.x) * width <= 6 && Math.abs(point.y - corner.y) * height <= 6)?.handle
+  if (corner) return corner
+  const local = rotatedPoint(point, bounds, -angle, width, height)
+  return sideHandles(bounds, width, height).find(side => Math.abs(local.x - side.x) * width <= side.w / 2 + 2
+    && Math.abs(local.y - side.y) * height <= side.h / 2 + 2)?.handle
+}
+
+/** Corner cursors rotate with the displayed object, not the physical monitor. */
+export function pdfResizeCursor(handle: PdfObjectHandle, angle: number) {
+  const diagonal = handle === 'left' || handle === 'right' ? 0 : handle === 'top' || handle === 'bottom' ? 90
+    : handle === 'top-left' || handle === 'bottom-right' ? 45 : 135
+  const sector = ((Math.round((diagonal + angle) / 45) % 4) + 4) % 4
+  return (['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'] as const)[sector]
 }
 
 export function movedObjectBounds(bounds: PdfObjectBounds, dx: number, dy: number, width: number, height: number, handle?: PdfObjectHandle, angle = 0): PdfObjectBounds {
@@ -91,18 +115,21 @@ export function movedObjectBounds(bounds: PdfObjectBounds, dx: number, dy: numbe
   }
   const minX = Math.min(right - left, 3 / width), minY = Math.min(bottom - top, 3 / height)
   const fromLeft = handle.endsWith('left'), fromTop = handle.startsWith('top')
+  const horizontal = handle !== 'top' && handle !== 'bottom', vertical = handle !== 'left' && handle !== 'right'
   if (angle) {
     const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
     const localX = (dx * width * cosine + dy * height * sine) / width
     const localY = (-dx * width * sine + dy * height * cosine) / height
-    const adjustedX = fromLeft ? clamp(localX, -(1 - right + left), right - left - minX) : clamp(localX, minX - (right - left), 1 - right + left)
-    const adjustedY = fromTop ? clamp(localY, -(1 - bottom + top), bottom - top - minY) : clamp(localY, minY - (bottom - top), 1 - bottom + top)
+    const adjustedX = !horizontal ? 0 : fromLeft ? clamp(localX, -(1 - right + left), right - left - minX) : clamp(localX, minX - (right - left), 1 - right + left)
+    const adjustedY = !vertical ? 0 : fromTop ? clamp(localY, -(1 - bottom + top), bottom - top - minY) : clamp(localY, minY - (bottom - top), 1 - bottom + top)
     const w = right - left + adjustedX * (fromLeft ? -1 : 1), h = bottom - top + adjustedY * (fromTop ? -1 : 1)
     const cx = (left + right) / 2 + (adjustedX * width * cosine - adjustedY * height * sine) / (2 * width)
     const cy = (top + bottom) / 2 + (adjustedX * width * sine + adjustedY * height * cosine) / (2 * height)
     const x = clamp(cx - w / 2, 0, 1 - w), y = clamp(cy - h / 2, 0, 1 - h)
     return [x, y, x + w, y + h]
   }
+  if (!horizontal) dx = 0
+  if (!vertical) dy = 0
   return [fromLeft ? clamp(left + dx, 0, right - minX) : left, fromTop ? clamp(top + dy, 0, bottom - minY) : top,
     fromLeft ? right : clamp(right + dx, left + minX, 1), fromTop ? bottom : clamp(bottom + dy, top + minY, 1)]
 }
@@ -142,16 +169,30 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
   }
 }
 
-export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, width: number, height: number, color: string, paper: string, size: number): DrawCommand[] {
+export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, width: number, height: number, color: string, paper: string, screenScale: number, showHandles = true): DrawCommand[] {
+  // Univer DEFAULT_TRANSFORMER_CONFIG: dimensions are screen pixels, not PDF points.
+  const size = 8 * screenScale
   const corners = objectCorners(bounds, angle, width, height).map(({ point }) => ({ x: point.x * width, y: point.y * height }))
   const [tl, tr, bl, br] = corners as [PdfPagePoint, PdfPagePoint, PdfPagePoint, PdfPagePoint]
   const perimeter = [tl, tr, br, bl, tl]
   const commands: DrawCommand[] = []
   for (let index = 1; index < perimeter.length; index++) {
     const a = perimeter[index - 1]!, b = perimeter[index]!
-    commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: 2 })
+    commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: screenScale })
   }
-  for (const { x, y } of corners) commands.push({ kind: 'rect', x: x - size / 2, y: y - size / 2, width: size, height: size, fill: paper, stroke: color, strokeWidth: 1 })
+  if (!showHandles) return commands
+  for (const { x, y } of corners) commands.push({ kind: 'rect', x: x - size / 2, y: y - size / 2, width: size, height: size, fill: paper, stroke: color, strokeWidth: 1.5 * screenScale })
+  for (const side of sideHandles(bounds, width, height, screenScale)) {
+    const points = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+      const p = rotatedPoint({ x: side.x + sx! * side.w / (2 * width), y: side.y + sy! * side.h / (2 * height) }, bounds, angle, width, height)
+      return { x: p.x * width, y: p.y * height }
+    })
+    commands.push({ kind: 'polygon', points, fill: paper })
+    points.forEach((p, index) => {
+      const next = points[(index + 1) % points.length]!
+      commands.push({ kind: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y, color, width: 1.5 * screenScale })
+    })
+  }
   return commands
 }
 

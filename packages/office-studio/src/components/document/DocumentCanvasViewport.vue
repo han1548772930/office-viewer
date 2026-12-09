@@ -98,20 +98,19 @@ import { assertDocumentShapeEditable, type DocumentShapeCommand } from '../../fe
 import DocumentShapeOverlay from './DocumentShapeOverlay.vue'
 import { documentShapeWrapPlacement } from './document-shape-ribbon'
 import DocumentDrawingOverlay from './DocumentDrawingOverlay.vue'
-import {documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingSelectedObjects,documentDrawingGroupCommand,documentDrawingUngroupCommand,documentDrawingEditable,documentDrawingGestureGeometry,documentDrawingTransformCommand,documentDrawingCanvasRequest,
+import {documentDrawingCanvasObjects,documentDrawingAtPoint,documentDrawingHandleCursor,documentDrawingSelectedObjects,documentDrawingGroupCommand,documentDrawingUngroupCommand,documentDrawingEditable,documentDrawingGestureGeometry,documentDrawingTransformCommand,documentDrawingCanvasRequest,
   type DocumentCanvasDrawing,type DocumentDrawingCanvasRequest} from '../../features/document/controllers/document-drawing-canvas'
 import type {DocumentDrawingRef} from '../../domain/document-shapes'
 import {drawingRefKey} from '../../features/drawing-groups/drawing-group-model'
 import {invertDrawingAffine,multiplyDrawingAffine} from '../../domain/drawing-affine'
 import {cloneModel} from '../../domain/serialization'
-import {documentShapeCanvasHandles} from '../../features/document/controllers/document-shape-canvas'
 import { captureDocumentShapeCanvasTarget, documentShapeAtPoint, documentShapeCanvasHandleAt, documentShapeCanvasTargetCurrent, documentShapeGestureCommand, documentShapeGestureGeometry,
   type DocumentShapeCanvasTarget, type DocumentShapeCanvasCommandRequest, type DocumentShapeCanvasOperationRequest, type DocumentShapeGesture } from '../../features/document/controllers/document-shape-canvas'
 import type { DrawingAffineGeometry } from '../../domain/drawing-affine'
 import { DocumentTextPreparation, type DocumentPreparationProgress, type DocumentTextWorkerFactories } from '../../features/document/layout/document-text-preparation'
 import { DocumentFontRegistry } from '../../features/document/fonts/document-font-registry'
 import { DocumentGlyphRasterOwner } from '../../features/document/rendering/document-glyph-raster'
-import { documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
+import { documentInlineFormatShortcut, documentNonbreakingCharacterShortcut } from '../../features/document/controllers/document-character-shortcuts'
 import { createDocumentCaretBlink } from '../../features/document/controllers/document-caret-blink'
 import { retainDocumentCaretScene } from '../../features/document/rendering/document-caret-scene'
 
@@ -289,10 +288,9 @@ function storyKeys(event: KeyboardEvent) {
       story: { sectionId: page.sectionId, story: storyKey, ...range } })
     return
   }
-  const verticalShortcut = mod && !event.altKey && !event.shiftKey && (event.code === 'Comma' || event.code === 'Period')
-  const strikeShortcut = mod && !event.altKey && event.shiftKey && event.code === 'KeyX'
-  if (mod && ['b', 'i', 'u'].includes(key) || verticalShortcut || strikeShortcut) {
-    if ((verticalShortcut || strikeShortcut) && (selectedImageIds.value.length || document.activeElement !== storyElement())) return
+  const inlineFormat = documentInlineFormatShortcut(event)
+  if (inlineFormat) {
+    if (selectedImageIds.value.length || document.activeElement !== storyElement()) return
     event.preventDefault(); event.stopPropagation()
     if (props.storyReadonly || storyComposing.value) return
     const source = props.model, location = props.story, page = location && layout.value.pageHeaderFooters[location.page]
@@ -300,15 +298,7 @@ function storyKeys(event: KeyboardEvent) {
     if (!page || page.isParityBlank || !storyKey) return
     syncStorySelection(event)
     if (!storyEventIsCurrent(event) || source !== props.model) return
-    if (strikeShortcut) {
-      emit('toggle-format', 'strike', source, { sectionId: page.sectionId, story: storyKey, ...range })
-      return
-    }
-    if (verticalShortcut) {
-      emit('toggle-format', event.code === 'Comma' ? 'subscript' : 'superscript', source, { sectionId: page.sectionId, story: storyKey, ...range })
-      return
-    }
-    emit('toggle-format', key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline', source, { sectionId: page.sectionId, story: storyKey, ...range })
+    emit('toggle-format', inlineFormat, source, { sectionId: page.sectionId, story: storyKey, ...range })
     return
   }
   if (key !== 'escape' && (!mod || !['s', 'z', 'y'].includes(key))) return
@@ -351,15 +341,31 @@ const shapeGesture = shallowRef<DocumentShapeGesture>(), shapePreview = shallowR
 const drawingObjects=computed(()=>documentDrawingCanvasObjects(props.model,layout.value,props.host)),selectedDrawings=computed(()=>documentDrawingSelectedObjects(drawingObjects.value,props.selectedDrawingRefs??[])),
   drawingGesture=shallowRef<{object:DocumentCanvasDrawing;source:DocumentModel;host?:DocumentAuxiliaryBlockHost;input?:DocumentInputSession;selection:DocumentSelection;drawingSelection:DocumentDrawingRef[];start:{x:number;y:number};handle?:'nw'|'ne'|'sw'|'se'|'rotate';pointerId:number}>(),drawingGeometryPreview=shallowRef<DrawingAffineGeometry>()
 const drawingPreview=computed(()=>drawingGesture.value&&drawingGeometryPreview.value?{refs:[drawingGesture.value.object.ref],transform:multiplyDrawingAffine(drawingGeometryPreview.value.matrix,invertDrawingAffine(drawingGesture.value.object.geometry.matrix))}:undefined)
-function drawingsEditable(){return active&&!disposed&&!legacyStoryActive.value&&!composing.value&&!storyComposing.value&&documentDrawingEditable(editingModel.value,props.selectedDrawingRefs??[],props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})}
+function drawingsEditable(refs = props.selectedDrawingRefs ?? []){return !readOnly.value && active&&!disposed&&!legacyStoryActive.value&&!composing.value&&!storyComposing.value&&documentDrawingEditable(editingModel.value,refs,props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})}
 function drawingDispatch(command:DocumentCommand){if(drawingsEditable())emit('drawing-command',documentDrawingCanvasRequest(props.model,props.selection,command,props.host,props.captureInputSession?.(props.model)))}
 function drawingGroup(){try{drawingDispatch(documentDrawingGroupCommand(editingModel.value,layout.value,drawingObjects.value,[...(props.selectedDrawingRefs??[])]))}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
 function drawingUngroup(){try{drawingDispatch(documentDrawingUngroupCommand(editingModel.value,layout.value,drawingObjects.value,props.selectedDrawingRefs??[]))}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
-function cancelDrawingGesture(){const gesture=drawingGesture.value;drawingGesture.value=undefined;drawingGeometryPreview.value=undefined;if(gesture&&scrollRef.value?.hasPointerCapture(gesture.pointerId))scrollRef.value.releasePointerCapture(gesture.pointerId);requestDraw()}
+function cancelDrawingGesture(){drawingCursor.value=undefined;const gesture=drawingGesture.value;drawingGesture.value=undefined;drawingGeometryPreview.value=undefined;if(gesture&&scrollRef.value?.hasPointerCapture(gesture.pointerId))scrollRef.value.releasePointerCapture(gesture.pointerId);requestDraw()}
+const drawingCursor = ref<string>()
+function drawingHit(point: { x: number; y: number } | undefined, behind: boolean) {
+  if (!point || !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value) return
+  const selected = selectedDrawings.value.length === 1 ? selectedDrawings.value[0] : undefined
+  const handle = selected && drawingsEditable() ? documentShapeCanvasHandleAt(selected, point.x, point.y, props.zoom) : undefined
+  const object = handle ? selected : documentDrawingAtPoint(drawingObjects.value, point.x, point.y, behind)
+  if (object) return { object, handle }
+}
+function updateDrawingCursor(result: ReturnType<typeof drawingHit>) {
+  if (!result || !result.handle && result.object.ref.kind !== 'group' && result.object.ref.kind !== 'chart') {
+    drawingCursor.value = undefined
+    return false
+  }
+  const { object, handle } = result
+  drawingCursor.value = drawingsEditable([object.ref]) ? documentDrawingHandleCursor(object.geometry, handle) : 'default'
+  return true
+}
 function drawingPointerDown(event:PointerEvent,point?:{x:number;y:number}):boolean{
-  if(!point)return false
-  const selected=selectedDrawings.value.length===1?selectedDrawings.value[0]:undefined,handle=selected&&drawingsEditable()?documentShapeCanvasHandles(selected,props.zoom).find(handle=>Math.hypot(handle.x-point.x,handle.y-point.y)<=7/Math.max(.1,props.zoom/100))?.kind:undefined,
-    hit=handle?selected:documentDrawingAtPoint(drawingObjects.value,point.x,point.y,event.altKey)
+  if (!point) return false
+  const result = drawingHit(point, event.altKey), hit = result?.object, handle = result?.handle
   if(!hit||!handle&&hit.ref.kind!=='group'&&hit.ref.kind!=='chart'&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)return false
   // Keep image-only selections in the image controller, which owns batch
   // transforms and clipboard. Mixed selections enter the shared drawing path.
@@ -368,12 +374,13 @@ function drawingPointerDown(event:PointerEvent,point?:{x:number;y:number}):boole
   const additive=event.ctrlKey||event.metaKey||event.shiftKey,selection:DocumentDrawingRef[]=additive?[...(props.selectedDrawingRefs?.length?props.selectedDrawingRefs:props.selectedShapeId?[{kind:'shape' as const,id:props.selectedShapeId}]:(props.selectedImageIds??[]).map(id=>({kind:'image' as const,id})))]:[],at=selection.findIndex(ref=>drawingRefKey(ref)===drawingRefKey(hit.ref))
   if(at>=0&&additive)selection.splice(at,1);else if(at<0)selection.push(hit.ref)
   event.preventDefault();cancelShapeGesture();cancelImageGesture();cancelSelectionDrag();emit('shape-selection',undefined);emit('image-selection',undefined);emit('drawing-selection',selection)
-  if(!additive&&documentDrawingEditable(editingModel.value,[hit.ref],props.permissionContext??{documentId:props.model.id??'',userId:'local-user'})){
+  updateDrawingCursor(result)
+  if(!additive&&drawingsEditable([hit.ref])){
     drawingGesture.value={object:hit,source:props.model,...(props.host?{host:cloneModel(props.host)}:{}),input:props.captureInputSession?.(props.model),selection:cloneDocumentSelection(props.selection),drawingSelection:cloneModel(selection),start:point,pointerId:event.pointerId,...(handle?{handle}:{})};scrollRef.value?.setPointerCapture(event.pointerId)}
   focus();requestDraw();return true
 }
 function drawingGestureCurrent(){const gesture=drawingGesture.value,latest=props.captureInputSession?.(props.model);return !!gesture&&drawingsEditable()&&gesture.source===props.model&&sameDocumentBlockHost(gesture.host,props.host)&&JSON.stringify(gesture.drawingSelection)===JSON.stringify(props.selectedDrawingRefs??[])&&JSON.stringify(gesture.selection)===JSON.stringify(props.selection)&&(!props.captureInputSession||!!gesture.input?.valid&&!!latest?.valid&&gesture.input.generation===latest.generation&&gesture.input.modelRevision===latest.modelRevision&&sameDocumentInputLocation(gesture.input.location,latest.location))}
-function drawingPointerMove(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(!drawingGestureCurrent()){cancelDrawingGesture();return true}const point=coordinatesFromEvent(event);if(point)drawingGeometryPreview.value=documentDrawingGestureGeometry(gesture.object.geometry,gesture.start,point,gesture.handle,event.shiftKey);event.preventDefault();requestDraw();return true}
+function drawingPointerMove(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(!drawingGestureCurrent()){cancelDrawingGesture();return true}const point=coordinatesFromEvent(event);if(point && (point.x !== gesture.start.x || point.y !== gesture.start.y))drawingGeometryPreview.value=documentDrawingGestureGeometry(gesture.object.geometry,gesture.start,point,gesture.handle,event.shiftKey);else drawingGeometryPreview.value=undefined;event.preventDefault();requestDraw();return true}
 function drawingPointerUp(event:PointerEvent):boolean{const gesture=drawingGesture.value;if(!gesture||gesture.pointerId!==event.pointerId)return false;if(event.type==='pointerup')drawingPointerMove(event);const geometry=drawingGeometryPreview.value,current=drawingGestureCurrent();cancelDrawingGesture();if(event.type==='pointerup'&&current&&geometry&&JSON.stringify(geometry)!==JSON.stringify(gesture.object.geometry))drawingDispatch(documentDrawingTransformCommand(editingModel.value,layout.value,gesture.object,geometry));return true}
 const canvasShape = computed(() => [...shapeRaster.sources.value.values()].map(value => value.shape).find(shape => shape.shape.id === props.selectedShapeId
   && sameDocumentBlockHost(shape.host, props.host)))
@@ -1250,7 +1257,7 @@ function prepareScene() {
     shapes: shapeRaster.sources.value, shapeSelection: canvasShape.value, shapeHandles: shapeEditable(),
     charts: chartRender.sources.value,
     permission:props.permissionContext,
-    drawingSelection:selectedDrawings.value,drawingPreview:drawingPreview.value,
+    drawingSelection:selectedDrawings.value,drawingHandles:drawingsEditable(),drawingPreview:drawingPreview.value,
     ...(shapeGesture.value && shapePreview.value ? {shapePreview:{key:shapeGesture.value.shape.key,geometry:shapePreview.value}} : {}),
     imageSelection: imageGesturePreview.value?.rectangle ?? selectedImageFrame.value, imageHandleColor: token.value.colorBgElevated,
     imageHandles: !imageReadOnly.value && imageGeometryState.value.available,
@@ -1290,6 +1297,7 @@ function closeAuthorWatermarkError() {
 }
 
 function onScroll() {
+  drawingCursor.value = undefined
   if (!scrollRef.value || viewport.value.scrollLeft === scrollRef.value.scrollLeft
     && viewport.value.scrollTop === scrollRef.value.scrollTop) return
   clearHyperlinkHover(); emit('hyperlink-hover-end')
@@ -1677,7 +1685,7 @@ function contextMenu(event: MouseEvent) {
 }
 
 function pointerMove(event: PointerEvent) {
-  if (freehand.move(event) || freehandMode.value) return
+  if (freehand.move(event) || freehandMode.value) { drawingCursor.value = undefined; return }
   if(drawingPointerMove(event))return
   if (shapePointerMove(event)) return
   if (imageGesture.value?.pointerId === event.pointerId) { event.preventDefault(); moveImageGesture(event); startDragAutoscroll(event, 'image'); return }
@@ -1688,6 +1696,10 @@ function pointerMove(event: PointerEvent) {
     return
   }
   const coordinates = coordinatesFromEvent(event)
+  if (updateDrawingCursor(drawingHit(coordinates, event.altKey))) {
+    clearContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); clearNoteHover(); hoverTable.value = undefined
+    return
+  }
   updateContentControlHover(event)
   updateHyperlinkHover(coordinates)
   updateNoteHover(coordinates)
@@ -1799,6 +1811,12 @@ function overlayDragPointer(pointer?: DocumentTableDragPointer) {
   else if (dragScrollSource === 'overlay') cancelDragAutoscroll()
 }
 
+function onLostCapture(event: PointerEvent) {
+  freehand.end(event)
+  if (drawingGesture.value?.pointerId === event.pointerId) cancelDrawingGesture()
+  if (shapeGesture.value?.pointerId === event.pointerId) cancelShapeGesture()
+  if (imageGesture.value?.pointerId === event.pointerId) cancelImageGesture()
+}
 function pointerUp(event: PointerEvent) {
   if (freehand.end(event)) return
   if (event.type === 'pointercancel') clearContentControlHover()
@@ -1827,6 +1845,12 @@ function pointerUp(event: PointerEvent) {
 
 function doubleClick(event: MouseEvent) {
   if (freehandMode.value) { event.preventDefault(); return }
+  const objectHit = drawingHit(coordinatesFromEvent(event), event.altKey)
+  if (objectHit && (objectHit.handle || objectHit.object.ref.kind === 'chart' || objectHit.object.ref.kind === 'group')) {
+    event.preventDefault()
+    if (!objectHit.handle && objectHit.object.ref.kind === 'chart' && drawingsEditable([objectHit.object.ref])) emit('drawing-operation', objectHit.object)
+    return
+  }
   const shapePoint=coordinatesFromEvent(event),shapeHit=shapePoint&&documentShapeAtPoint(shapeRaster.sources.value,shapePoint.x,shapePoint.y,props.host,event.altKey)
   if(shapeHit&&shapeEditable(shapeHit.shape.id)){event.preventDefault();const target=shapeTarget(shapeHit.shape.id)!;emit('shape-selection',target);emit('shape-operation',{target,mode:'text'});return}
   if (!active || disposed) return
@@ -2274,11 +2298,11 @@ function keydown(event: KeyboardEvent) {
     dispatchCommand({ id: 'doc.command.change-font-size', direction: event.code === 'BracketRight' ? 1 : -1 })
     return
   }
-  if (command && !event.altKey && (event.shiftKey ? event.code === 'KeyX' : event.code === 'Comma' || event.code === 'Period')) {
-    if (selectedImageIds.value.length || document.activeElement !== inputElement()) return
+  const inlineFormat = documentInlineFormatShortcut(event)
+  if (inlineFormat) {
+    if (selectedImageIds.value.length || selectedDrawings.value.length || canvasShape.value || document.activeElement !== inputElement()) return
     event.preventDefault(); event.stopPropagation()
-    if (event.code === 'KeyX') { emit('toggle-format', 'strike'); return }
-    emit('toggle-format', event.code === 'Comma' ? 'subscript' : 'superscript')
+    emit('toggle-format', inlineFormat)
     return
   }
   if (event.key === 'Escape') {
@@ -2321,11 +2345,7 @@ function keydown(event: KeyboardEvent) {
     else emit('undo')
   }
   else if (command && key === 's') { event.preventDefault(); event.stopPropagation(); emit('save') }
-  else if (command && ['b', 'i', 'u'].includes(key)) {
-    event.preventDefault()
-    const field = key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline'
-    emit('toggle-format', field)
-  } else if (event.key === 'Enter') {
+  else if (event.key === 'Enter') {
     event.preventDefault()
     dispatchCommand(command && !props.host ? { id: 'doc.command.insert-page-break' } : {
       id: 'doc.command.insert-text', text: event.shiftKey ? '\u2028' : '\n', ...(!event.shiftKey && !event.altKey && !command ? { autoFormat: 'enter' } : {}),
@@ -2420,7 +2440,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle" @wheel="onWheel">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="freehand.end" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" :style="{ cursor: freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"

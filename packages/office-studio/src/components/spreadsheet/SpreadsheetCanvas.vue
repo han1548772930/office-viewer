@@ -17,6 +17,7 @@ import { chartSheetFitRatio, chartSheetPageLayout } from '../../features/charts/
 import type { OfficePresenceMember } from '../../features/collaboration/office-presence-value'
 import type { ITimelineRange } from '../../domain/timeline-filters.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface'
+import { sheetShiftWheelDistance } from './sheet-shift-wheel.ts'
 import { sheetWheelZoomRatio, sheetZoomPercent } from '../../domain/sheet-zoom.ts'
 import type { SheetFormulaReferenceCanvasState } from '../../features/sheet-workbench/sheet-formula-reference-pick.ts'
 import type { GridHit, GridRange, GridViewport, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout'
@@ -201,7 +202,8 @@ const forwardEvent = defineEmits<{
   (event: 'drawing-command', commandId: string, input: SheetDrawingCommandInput): void
   (event: 'zoom', percent: number): void
   (event: 'viewport-origin', origin: { x: number; y: number }): void
-  (event: 'chart-event', eventValue: MouseEvent | KeyboardEvent, chartId: string, view: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }): void
+  (event: 'chart-hover-leave', chartId: string): void
+  (event: 'chart-event', eventValue: MouseEvent | KeyboardEvent, chartId: string, view: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }, cursor?: (value: string) => void): void
   (event: 'clear-checkbox-error'): void
   (event: 'open-filter-column', column: number): void
   (event: 'open-table-filter-column', tableId: string, column: number, row: number): void
@@ -950,7 +952,11 @@ const imageCanvas = useSheetImageCanvas({
   drawingOrder: () => drawingOrder.value?.filter(ref => ref.kind === 'image').map(ref => ref.id) ?? (props.sheet.images ?? []).map(image => image.id),
   drawingPreview: id => drawingCanvas.previewGeometry.value.get(`image:${id}`),
   selectionControls: () => !props.readOnly && !drawingCanvas.sharedControls.value,
-  hitAllowed: (id, position) => !props.drawingScene || drawingCanvas.pick(position)?.leaf.kind === 'image' && drawingCanvas.pick(position)?.leaf.id === id,
+  hitAllowed: (id, position) => {
+    if (!props.drawingScene) return true
+    const hit = drawingCanvas.pick(position)
+    return hit?.target.kind === 'image' && hit.target.id === id
+  },
   editing: () => Boolean(props.readOnly || props.editingKey || props.imageInteractionBlocked), composing: () => composing.value, painter: () => Boolean(props.formatPainter),
   color: () => token.value.colorPrimary, background: () => token.value.colorBgContainer,
   select: (id, additive, preserve) => emit('select-image', id, additive, preserve), edit: (id, row, column) => emit('edit-image', id, row, column),
@@ -1419,7 +1425,17 @@ function cellLinkAt(position: { x: number; y: number }, hit: GridHit): CellLinkH
     tooltip: readSheetHyperlinkTooltip(cell), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
 }
 
+let routedHoverChart: string | undefined
+function retireChartHover(next?: string): void {
+  if (routedHoverChart && routedHoverChart !== next) emit('chart-hover-leave', routedHoverChart)
+  routedHoverChart = next
+}
+function drawingHover(cursor?: string): void {
+  clearValidationHover(); hoveredNoteAddress.value = undefined; hyperlinkHover.value = undefined; fillHandleHovered.value = false
+  if (cursor && root.value) root.value.style.cursor = cursor
+}
 function onCanvasPointerLeave(): void {
+  retireChartHover()
   hideHyperlinkPopupSoon()
   clearValidationHover()
   hoveredNoteAddress.value = undefined
@@ -1671,20 +1687,27 @@ function emitChartEvent(event: MouseEvent, hit: DrawingHit): void {
   emit('chart-event', event, hit.leaf.id, {
     scrollLeft: geometry.value.sheetOriginX * viewport.value.zoom + (hit.layout.frozenX ? 0 : viewport.value.scrollLeft),
     scrollTop: geometry.value.sheetOriginY * viewport.value.zoom + (hit.layout.frozenY ? 0 : viewport.value.scrollTop),
-    headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight })
+    headerWidth: geometry.value.headerWidth, headerHeight: geometry.value.headerHeight }, event.type === 'pointermove' ? drawingHover : undefined)
 }
 /** Native chart hitboxes are an input bridge. Common Canvas order decides which drawing receives the event. */
 function routeDrawingEvent(event: MouseEvent, chartId: string): boolean {
   if (props.readOnly || !props.drawingScene || !root.value || !active || disposed) return false
-  const position = point(event), hit = drawingCanvas.pick(position), controls = drawingCanvas.hasControlAt(position) || imageCanvas.hasControlAt(position),
+  const position = point(event), hit = drawingCanvas.pick(position), controls = drawingCanvas.hasControlAt(position) || imageCanvas.hasControlAt(position) || !!shapeHandles.hit(position)
+      || canUseAxisGesture() && !!hitSheetFreezeGuide(geometry.value, viewport.value, position),
     sharedSelection = drawingCanvas.sharedControls.value && !!hit && props.selectedDrawingRefs?.some(ref => ref.kind === hit.target.kind && ref.id === hit.target.id),
     additive = event.type === 'pointerdown' && (event.ctrlKey || event.metaKey || event.shiftKey
       && !(props.selectedDrawingRefs?.length === 1 && props.selectedDrawingRefs[0]?.kind === 'chart' && props.selectedDrawingRefs[0].id === chartId))
   if (!controls && !additive && !sharedSelection && hit?.leaf.kind === 'chart' && hit.leaf.id === chartId && hit.target.kind === 'chart'
-    && !hit.layout.frozenX && !hit.layout.frozenY) return false
+    && !hit.layout.frozenX && !hit.layout.frozenY) { retireChartHover(); return false }
   event.preventDefault(); event.stopPropagation()
   if (event.type === 'pointerdown' && event instanceof PointerEvent) onPointerDown(event)
-  else if (event.type === 'pointermove' && event instanceof PointerEvent) onPointerMove(event)
+  else if (event.type === 'pointermove' && event instanceof PointerEvent) {
+    if (hit?.target.kind !== 'chart' || hit.target.id !== chartId || controls || sharedSelection) emit('chart-hover-leave', chartId)
+    onPointerMove(event)
+    // The chart input bridge, not the Canvas, is the DOM element under the pointer.
+    const bridge = event.target instanceof Element && event.target.closest<HTMLElement>('.chart-hitbox')
+    if (bridge) bridge.style.cursor = root.value.style.cursor
+  }
   else if (event.type === 'dblclick') onDoubleClick(event)
   else if (event.type === 'contextmenu') onContextMenu(event)
   else if (event.type === 'wheel' && event instanceof WheelEvent) onWheel(event)
@@ -1934,6 +1957,7 @@ function onPointerDown(event: PointerEvent) {
   if (active && !disposed) shapeHandles.preparePointer()
   if (gesturePointerId !== undefined || shapeHandles.hasGesture() || smartArtCanvas.hasGesture() || drawingCanvas.hasGesture() || imageCanvas.hasGesture() || !active || disposed) return
   if ((event.target as HTMLElement).closest('input, textarea')) return
+  retireChartHover()
   closeSlicerLevel()
   const position = point(event)
   if (event.button === 0 && props.freehandTool && props.freehandTool !== 'select') {
@@ -1971,7 +1995,7 @@ function onPointerDown(event: PointerEvent) {
   if (selectedControl && drawingCanvas.hasControlAt(position)) { slicerContentId.value = ''; timelineMenuId.value = '' }
   if (!props.readOnly && shapeHandles.begin(position, event)) return
   if (!props.readOnly && smartArtCanvas.begin(position, event)) return
-  if (!props.readOnly && drawingCanvas.begin(position, event)) return
+  if (!props.readOnly && !imageCanvas.hasControlAt(position) && drawingCanvas.begin(position, event)) return
   if (!props.readOnly && imageCanvas.begin(position, event)) {
     event.preventDefault(); event.stopPropagation(); root.value?.focus({ preventScroll: true })
     if (imageCanvas.hasGesture()) { gesturePointerId = event.pointerId; root.value?.setPointerCapture(event.pointerId) }
@@ -2112,17 +2136,37 @@ function onPointerMove(event: PointerEvent) {
     queueRender()
     return
   }
+  const guide = gesturePointerId === undefined && !drawingCanvas.hasGesture() && !shapeHandles.hasGesture() && !smartArtCanvas.hasGesture() && canUseAxisGesture()
+    ? hitSheetFreezeGuide(geometry.value, viewport.value, position) : undefined
+  if (guide) {
+    retireChartHover(); freezeHover.value = guide
+    drawingHover('move'); return
+  }
   if (smartArtCanvas.move(position, event)) { clearValidationHover(); return }
   if (shapeHandles.move(position, event)) { clearValidationHover(); return }
-  if (!shapeHandles.hasGesture() && shapeHandles.hit(position)) { clearValidationHover(); if (root.value) root.value.style.cursor = 'crosshair'; return }
-  if (drawingCanvas.move(position, event)) { clearValidationHover(); return }
-  if (imageCanvas.move(position, event)) { clearValidationHover(); return }
+  if (drawingCanvas.move(position, event)) { retireChartHover(); drawingHover(drawingCanvas.dragCursor()); return }
+  if (imageCanvas.move(position, event)) { retireChartHover(); drawingHover(imageCanvas.cursorAt(position)); return }
   if (richTextPress) { updateRichTextPointer(position); return }
   if (!props.readOnly && gesturePointerId === undefined) {
+    const control = shapeHandles.hit(position) ? 'crosshair' : drawingCanvas.controlCursor(position)
+    if (control) { retireChartHover(); drawingHover(control); return }
     const drawingHit = drawingCanvas.pick(position)
-    if (drawingHit?.leaf.kind === 'chart' && drawingHit.target.kind === 'chart') { clearValidationHover(); emitChartEvent(event, drawingHit); return }
-    if (drawingHit?.target.kind === 'group' || drawingHit?.target.kind === 'shape') { clearValidationHover(); if (root.value) root.value.style.cursor = 'move'; return }
+    const sharedBody = drawingHit && drawingCanvas.sharedControls.value && props.selectedDrawingRefs?.some(ref =>
+      ref.kind === drawingHit.target.kind && ref.id === drawingHit.target.id)
+    if (sharedBody && drawingHit && !['slicer', 'timeline'].includes(drawingHit.target.kind)) {
+      retireChartHover(); drawingHover(drawingCanvas.bodyCursor(drawingHit.target)); return
+    }
+    const imageCursor = (!props.drawingScene || drawingHit?.target.kind === 'image' || imageCanvas.hasControlAt(position))
+      && imageCanvas.cursorAt(position)
+    if (imageCursor) { retireChartHover(); drawingHover(imageCursor); return }
+    if (drawingHit?.leaf.kind === 'chart' && drawingHit.target.kind === 'chart') {
+      retireChartHover(drawingHit.leaf.id); drawingHover(); emitChartEvent(event, drawingHit); return
+    }
+    if (drawingHit?.target.kind === 'group' || drawingHit?.target.kind === 'shape') {
+      retireChartHover(); drawingHover(drawingCanvas.bodyCursor(drawingHit.target)); return
+    }
   }
+  retireChartHover()
   lastPointer = position
   if (pendingFillPress) { pendingFillPress.position = position; return }
   if (headerDrag.value || headerSelectionDrag) { updateHeaderGesture(position, event.ctrlKey || event.metaKey); return }
@@ -2616,14 +2660,12 @@ function onWheel(event: WheelEvent) {
   }
   const scroll = scroller.value
   if (!scroll || viewportRestorePending || !event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || !target || !scroll.contains(target)) return
-  // The worksheet owns wheel movement, like the fixed ONLYOFFICE controller
-  // ffj/auc/$tc. Native scrollbar drags still reach onScroll through the DOM.
+  // Scroll in DOM viewport pixels; native scrollbar drags still reach onScroll.
   const mode = event.deltaMode
   const scaleX = mode === 1 ? 24 : mode === 2 ? viewport.value.width : 1
   const scaleY = mode === 1 ? 24 : mode === 2 ? viewport.value.height : 1
-  const horizontal = event.shiftKey && event.deltaX === 0
-  const left = wheelRemainderX + (horizontal ? event.deltaY : event.deltaX) * scaleX
-  const top = wheelRemainderY + (horizontal ? 0 : event.deltaY) * scaleY
+  const left = wheelRemainderX + (event.shiftKey ? sheetShiftWheelDistance(event.deltaX, event.deltaY) : event.deltaX) * scaleX
+  const top = wheelRemainderY + (event.shiftKey ? 0 : event.deltaY * scaleY)
   if (!Number.isFinite(left) || !Number.isFinite(top)) return
   event.preventDefault()
   // A reverse gesture can consume the entire remainder without moving.

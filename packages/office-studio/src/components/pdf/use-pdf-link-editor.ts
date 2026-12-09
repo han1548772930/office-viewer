@@ -84,12 +84,13 @@ export function usePdfLinkEditor(options: {
     session.value = { owner, dialog }
   }
 
-  function begin(): void {
-    if (session.value) { cancel(); return }
+  function begin(): boolean {
+    if (session.value) { cancel(); return true }
     const owner = context()
-    if (!owner.pageId || !owns(owner) || !commandEnabled(owner, PDF_COMMANDS.addLink)) return
+    if (!owner.pageId || !owns(owner) || !commandEnabled(owner, PDF_COMMANDS.addLink)) return false
     session.value = { owner }
     options.focus()
+    return true
   }
 
   function place(rectangle: PdfRectangle): void {
@@ -110,16 +111,20 @@ export function usePdfLinkEditor(options: {
     session.value = { owner }
   }
 
-  function edit(link: PdfPageLink): void {
+  function edit(link: PdfPageLink): boolean {
     const owner = context()
-    if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.updateLink)) return
+    if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.updateLink)) return false
     const current = owner.pdf.getLinks(owner.pageId).find(candidate => candidate.id === link.id)
-    if (current) openDialog(owner, { rectangle: current.rectangle, link: current })
+    if (!current) return false
+    openDialog(owner, { rectangle: current.rectangle, link: current })
+    return true
   }
 
   function submit(rectangle: PdfRectangle, target: PdfLinkTarget): void {
     const before = session.value
-    if (!before?.dialog || !canContinue(before)) { cancel(false); return }
+    if (!before?.dialog) return
+    if (!owns(before.owner)) { cancel(false); return }
+    if (!canContinue(before)) return
     const { pdf, pageId } = before.owner
     const link = before.dialog.link
     if ((link?.target.kind === 'uri' && target.kind === 'uri' && link.target.url === target.url)
@@ -130,31 +135,33 @@ export function usePdfLinkEditor(options: {
     }
     try {
       const changed = link ? pdf.updateLink(pageId, link.id, target) : pdf.addLink(pageId, rectangle, target)
+      if (session.value !== before) return
       if (changed) cancel()
       else error.value = '链接命令未提交。'
     } catch (reason) {
-      error.value = reason instanceof Error ? reason.message : '无法保存 PDF 链接。'
+      if (session.value === before) error.value = reason instanceof Error ? reason.message : '无法保存 PDF 链接。'
     }
   }
 
-  function remove(link: PdfPageLink): void {
+  function remove(link: PdfPageLink): boolean {
     const owner = context()
-    if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.removeLink)) return
+    if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.removeLink)) return false
     try {
       const removed = owner.pdf.removeLink(owner.pageId, link.id)
       if (removed && sameView(owner)) {
         const after = context()
         void nextTick(() => restore(after))
       }
-    } catch (reason) { options.report(reason) }
+      return removed
+    } catch (reason) { options.report(reason); return false }
   }
 
-  watch(() => session.value && canContinue(session.value), allowed => {
+  watch(() => session.value && (session.value.dialog ? owns(session.value.owner) : canContinue(session.value)), allowed => {
     if (allowed === false && session.value) cancel(sameView(session.value.owner))
   })
 
   return {
     drawing: computed(() => !!session.value && !session.value.dialog),
-    dialog: computed(() => session.value?.dialog), error, begin, place, edit, submit, remove, cancel, closed, retarget,
+    dialog: computed(() => session.value?.dialog), locked: computed(() => !!session.value && !canContinue(session.value)), error, begin, place, edit, submit, remove, cancel, closed, retarget,
   }
 }

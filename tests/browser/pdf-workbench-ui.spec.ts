@@ -891,6 +891,14 @@ test('PDF link drawing on a rotated page, target editing and deletion share the 
   await edit.getByRole('combobox', { name: '链接类型' }).click()
   await page.getByRole('option', { name: '网页链接' }).click()
   await edit.getByRole('textbox', { name: '链接地址' }).fill('https://office.test/updated')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const lock = studio.acquireCommandLock(['pdf.command.update-link'], { id: 'link-draft-lock', message: 'locked' },
+      { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseLinkDraft: () => lock.dispose() })
+  })
+  await expect(edit.getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await expect(edit.getByRole('textbox', { name: '链接地址' })).toHaveValue('https://office.test/updated')
+  await page.evaluate(() => (window as Window & { releaseLinkDraft: () => void }).releaseLinkDraft())
   await edit.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(edit).toBeHidden()
   const updated = { ...created, target: { kind: 'uri', url: 'https://office.test/updated' } }
@@ -1096,6 +1104,14 @@ test('PDF note list edits and replies, deletes the annotation thread, and restor
   await note.getByRole('button', { name: '编辑批注' }).click()
   const change = page.getByRole('dialog', { name: '编辑便签' })
   await change.getByRole('textbox', { name: '批注内容' }).fill('Review updated.')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const lock = studio.acquireCommandLock(['pdf.command.update-annotation'], { id: 'annotation-draft-lock', message: 'locked' },
+      { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseAnnotationLock: () => lock.dispose() })
+  })
+  await expect(change.getByRole('button', { name: /^应\s*用$/ })).toBeDisabled()
+  await expect(change.getByRole('textbox', { name: '批注内容' })).toHaveValue('Review updated.')
+  await page.evaluate(() => (window as Window & { releaseAnnotationLock: () => void }).releaseAnnotationLock())
   await change.getByRole('button', { name: /^应\s*用$/ }).click()
   await expect(panel.getByText('Review updated.', { exact: true })).toBeVisible()
   const edited = panel.locator('.pdf-annotation-item').filter({ hasText: 'Review updated.' })

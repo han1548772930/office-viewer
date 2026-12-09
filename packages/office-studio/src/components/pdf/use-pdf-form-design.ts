@@ -64,8 +64,8 @@ export function usePdfFormDesign(options: {
 
   function toggle(): void { if (active.value) { stop(); options.focus() } else enable() }
 
-  function begin(kind: PdfFormKind): void {
-    if (busy.value || dialogOpen.value || !enable()) return
+  function begin(kind: PdfFormKind): boolean {
+    if (busy.value || dialogOpen.value || !enable()) return false
     cancel()
     selected.value = undefined
     const used = new Set(options.fields().map(field => field.name))
@@ -73,6 +73,7 @@ export function usePdfFormDesign(options: {
     while (used.has(`Field_${index}`)) index++
     draft.value = { id: `field-design-${globalThis.crypto.randomUUID()}`, kind, name: `Field_${index}`, widgets: [] }
     drawing.value = true
+    return true
   }
 
   function place(rectangle: PdfRectangle): void {
@@ -93,11 +94,13 @@ export function usePdfFormDesign(options: {
     dialogOpen.value = false
   }
 
-  function pick(id: string): void {
-    if (active.value && context && current(context) && !busy.value) {
-      selected.value = options.fields().find(field => field.id === id)
-      options.focus()
-    }
+  function pick(id: string): boolean {
+    if (!active.value || !context || !current(context) || busy.value) return false
+    const field = id ? options.fields().find(field => field.id === id && field.pageId === options.pageId.value) : undefined
+    if (id && !field) return false
+    selected.value = field
+    options.focus()
+    return true
   }
 
   async function apply(change: PdfFormDesignChange, newId?: string): Promise<void> {

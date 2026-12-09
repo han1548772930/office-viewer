@@ -12,7 +12,7 @@ import type { ChartType } from '../../domain/model.ts'
 import { sheetCrosshairPalette, type SheetCrosshairSwatch } from '../../features/sheet-crosshair/crosshair-highlight.ts'
 import { h, type Component } from 'vue'
 import {
-  AArrowDown, AArrowUp, AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter,
+  ArrowDownRight, FoldVertical, FoldHorizontal, AArrowDown, AArrowUp, ArrowRightToLine, MoveRight, AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter,
   AlignVerticalJustifyEnd, AlignVerticalJustifyStart, ArrowDownAZ, ArrowDownWideNarrow, ArrowUpAZ,
   BadgeDollarSign, Baseline, Bold, BookLock, Brush, Calculator, CalendarDays,
   ChartColumnIncreasing, ChartLine, ChartNoAxesColumnIncreasing, ChartNoAxesCombined,
@@ -35,8 +35,9 @@ import SheetBorderIcon from './SheetBorderIcon.vue'
 import SheetNumberFormatControl from './SheetNumberFormatControl.vue'
 import SheetColorControl from './SheetColorControl.vue'
 import { SHEET_STANDARD_COLORS, sheetColorHex } from '../../features/sheet-workbench/sheet-colors.ts'
-import { SHEET_NUMBER_FORMATS, sheetNumberFormatMenu } from '../../features/sheet-workbench/sheet-number-format.ts'
+import { SHEET_NUMBER_FORMATS, sheetNumberFormatKey, sheetNumberFormatMenu, sheetNumberFormatPattern } from '../../features/sheet-workbench/sheet-number-format.ts'
 import { SHEET_FUNCTION_CATEGORY_KEYS } from '../../i18n/sheet-function-category-labels.ts'
+import { describeSheetNumberFormat } from '../../features/sheet-workbench/number-format-render.ts'
 import { numberFormatCurrency, sheetCurrencySymbol } from '../../features/sheet-workbench/sheet-currency.ts'
 import { sheetBorderLabels, sheetBorderStyleLabels, type SheetBorderOptions, type SheetBorderPreset } from '../../features/sheet-workbench/sheet-toolbar-format.ts'
 import { localizeRibbon, type OfficeTranslator } from '../../i18n/office-i18n.ts'
@@ -70,7 +71,9 @@ export interface SheetRibbonState {
   workbookReviewAvailable?: boolean
   freehand?: FreehandRibbonState
   cellNote?: { present: boolean; editable: boolean; open: boolean }
-  cellThread?: { present: boolean; open: boolean }
+  cellThread?: { present: boolean; open: boolean; editable?: boolean }
+  commentPanel?: { available: boolean; open: boolean }
+  sparklineAvailable?: boolean
   clipboardCapabilities?: SheetClipboardCapabilities
   fontList?: OfficeFontList
   fontEditable?: boolean
@@ -82,6 +85,7 @@ export interface SheetRibbonState {
   layoutEditable?: boolean
   formulaEditable?: boolean
   rangeProtectionEditable?: boolean
+  nativeProtectionAvailable?: boolean
   nativeEditableRangesAvailable?: boolean
   rangeThemeEditable?: boolean
   imageEditable?: boolean
@@ -104,6 +108,7 @@ export interface SheetRibbonState {
   drawingFocused?: boolean
   canDeleteRow: boolean
   canDeleteColumn: boolean
+  chartInsertAvailable?: boolean
   chartAvailable: boolean
   chartSheet?: boolean
   chartTypeTarget?: { unitId: string; chartId: string; type: ChartType; revision: number; disabled: boolean }
@@ -187,8 +192,9 @@ const functionCategoryIcons: Record<string, Component> = {
   文本: TextCursor, '日期与时间': CalendarDays,
   '查找与引用': SearchCode, 财务: BadgeDollarSign, 工程: Settings2, 信息: Info, 数据库: Database,
 }
-const textRotationOptions: Array<[number | 'v', string]> = [
-  [0, '水平'], [-45, '左斜 45°'], [45, '右斜 45°'], ['v', '竖排'], [-90, '左转 90°'], [90, '右转 90°'],
+const wrapIcons = { overflow: MoveRight, wrap: WrapText, clip: ArrowRightToLine } as const
+const textRotationOptions: Array<[number | 'v', string, Component]> = [
+  [0, '水平', Baseline], [-45, '左斜 45°', ArrowUpRight], [45, '右斜 45°', ArrowDownRight], ['v', '竖排', TextCursor], [-90, '左转 90°', RotateCcw], [90, '右转 90°', RotateCw],
 ]
 
 /** The schema describes editor intents; UI, keyboard and menu callers use the same dispatcher. */
@@ -211,7 +217,13 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
   const borderDisabled = fontDisabled || state.borderEditable === false
   const formulaDisabled = !state.hasSheet || state.formulaEditable === false || state.drawingFocused === true
   const layoutDisabled = fontDisabled || state.layoutEditable === false
+  const contentDisabled = !state.hasSheet || state.clearContentEditable === false
+  const clearStyleDisabled = !state.hasSheet || (state.clearFormatEditable ?? state.clearContentEditable) === false
+  const nativeProtectionDisabled = !state.hasSheet || state.nativeProtectionAvailable === false
+  const printDisabled = !state.hasSheet || state.printAvailable === false
   const mergeDisabled = layoutDisabled || state.mergeEditable === false
+  const selectedRotation = state.rotationVertical ? 'v' : state.rotation === undefined ? 0 : state.rotation
+  const rotationIcon = textRotationOptions.find(([angle]) => angle === selectedRotation)?.[2] ?? Baseline
   const selectedWrapStrategy = state.wrapStrategy !== undefined ? state.wrapStrategy : state.wrap === undefined ? null : state.wrap ? 'wrap' : 'overflow'
   const mixedLabel = tr('common.mixed', '混合')
   const mark = (id: string, title: string, icon: Component, value: boolean | undefined, column: number, shortcut: string) => button(id, title, {
@@ -235,7 +247,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
   }
   const currencySymbol = sheetCurrencySymbol(state.region)
   const currentPattern = state.numberFormatPattern !== undefined ? state.numberFormatPattern
-    : state.numberFormat && Object.hasOwn(SHEET_NUMBER_FORMATS, state.numberFormat) ? SHEET_NUMBER_FORMATS[state.numberFormat as keyof typeof SHEET_NUMBER_FORMATS] : null
+    : state.numberFormat && Object.hasOwn(SHEET_NUMBER_FORMATS, state.numberFormat) ? sheetNumberFormatPattern(state.numberFormat as keyof typeof SHEET_NUMBER_FORMATS, state.region) : null
+  const currentFormatKey = sheetNumberFormatKey(currentPattern, state.region)
+  const patternType = currentPattern ? describeSheetNumberFormat(currentPattern)?.type : undefined
   const currencyIcon: Component = (props: { size?: number }) => h('svg', {
     'aria-hidden': 'true', focusable: 'false', viewBox: '0 0 24 24', width: props.size ?? 16, height: props.size ?? 16,
   }, [h('text', {
@@ -362,10 +376,10 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             button('sheet.menu.vertical.middle', '垂直居中', { commandId: 'sheet.command.set-vertical-align', params: 'middle', icon: AlignVerticalJustifyCenter, activated: state.vertical === 'middle', disabled: layoutDisabled }),
             button('sheet.menu.vertical.bottom', '底端对齐', { commandId: 'sheet.command.set-vertical-align', params: 'bottom', icon: AlignVerticalJustifyEnd, activated: state.vertical === 'bottom', disabled: layoutDisabled }),
           ] },
-          { id: 'sheet.menu.text-wrap', type: 'menu', title: '文本换行', tooltip: selectedWrapStrategy === null ? `文本换行（${mixedLabel}）` : '文本换行', icon: WrapText, hidden: state.drawingFocused, disabled: layoutDisabled, gridLayout: { row: 1, column: 2 }, children: [
-            button('sheet.menu.text-wrap.overflow', '溢出', { commandId: 'sheet.command.set-wrap-strategy', params: 'overflow', activated: selectedWrapStrategy === 'overflow', disabled: layoutDisabled }),
-            button('sheet.menu.text-wrap.wrap', '自动换行', { commandId: 'sheet.command.set-wrap-strategy', params: 'wrap', icon: WrapText, activated: selectedWrapStrategy === 'wrap', disabled: layoutDisabled }),
-            button('sheet.menu.text-wrap.clip', '截断', { commandId: 'sheet.command.set-wrap-strategy', params: 'clip', activated: selectedWrapStrategy === 'clip', disabled: layoutDisabled }),
+          { id: 'sheet.menu.text-wrap', type: 'menu', title: '文本换行', tooltip: selectedWrapStrategy === null ? `文本换行（${mixedLabel}）` : '文本换行', icon: wrapIcons[selectedWrapStrategy ?? 'overflow'], hidden: state.drawingFocused, disabled: layoutDisabled, gridLayout: { row: 1, column: 2 }, children: [
+            button('sheet.menu.text-wrap.overflow', '溢出', { commandId: 'sheet.command.set-wrap-strategy', params: 'overflow', icon: wrapIcons.overflow, activated: selectedWrapStrategy === 'overflow', disabled: layoutDisabled }),
+            button('sheet.menu.text-wrap.wrap', '自动换行', { commandId: 'sheet.command.set-wrap-strategy', params: 'wrap', icon: wrapIcons.wrap, activated: selectedWrapStrategy === 'wrap', disabled: layoutDisabled }),
+            button('sheet.menu.text-wrap.clip', '截断', { commandId: 'sheet.command.set-wrap-strategy', params: 'clip', icon: wrapIcons.clip, activated: selectedWrapStrategy === 'clip', disabled: layoutDisabled }),
           ] },
           button('sheet.command.set-shrink-to-fit', '缩小字体填充', {
             icon: Shrink,
@@ -374,61 +388,61 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             disabledReason: state.wrap === true ? '关闭自动换行后可使用缩小字体填充' : undefined,
             gridLayout: { row: 2, column: 2 },
           }),
-          { id: 'sheet.menu.text-rotation', type: 'menu', title: '文字方向', tooltip: state.rotation === null ? `文字方向（${mixedLabel}）` : '文字方向', icon: state.rotationVertical ? TextCursor : state.rotation === -45 || state.rotation === -90 ? RotateCcw : RotateCw, hidden: state.drawingFocused, disabled: layoutDisabled, gridLayout: { row: 1, column: 3 }, children: textRotationOptions.map(([angle, label]) => button(`sheet.menu.text-rotation.${angle}`, label, {
+          { id: 'sheet.menu.text-rotation', type: 'menu', title: '文字方向', tooltip: state.rotation === null ? `文字方向（${mixedLabel}）` : '文字方向', icon: rotationIcon, hidden: state.drawingFocused, disabled: layoutDisabled, gridLayout: { row: 1, column: 3 }, children: textRotationOptions.map(([angle, label, icon]) => button(`sheet.menu.text-rotation.${angle}`, label, {
             commandId: 'sheet.command.set-text-rotation', params: angle,
             disabled: layoutDisabled,
-            activated: angle === 'v' ? state.rotationVertical === true : state.rotationVertical !== true && state.rotation === angle,
-            icon: angle === 'v' ? TextCursor : angle === 0 ? Baseline : angle === -45 ? RotateCcw : angle === 45 ? RotateCw : angle === -90 ? RotateCcw : RotateCw,
+            activated: angle === selectedRotation,
+            icon,
           })) },
           { id: 'sheet.menu.merge', type: 'menu', title: '合并单元格', icon: TableCellsMerge, hidden: state.drawingFocused, disabled: mergeDisabled || !state.canMerge && !state.canUnmerge, activated: state.mergeActive === true, gridLayout: { row: 2, column: 3 }, children: [
             button('sheet.command.merge-all', '全部合并', { commandId: 'sheet.command.merge', params: 'all', icon: TableCellsMerge, disabled: mergeDisabled || !state.canMerge }),
-            button('sheet.command.merge-vertical', '垂直合并', { commandId: 'sheet.command.merge', params: 'vertical', icon: TableCellsMerge, disabled: mergeDisabled || !state.canMerge }),
-            button('sheet.command.merge-horizontal', '水平合并', { commandId: 'sheet.command.merge', params: 'horizontal', icon: TableCellsMerge, disabled: mergeDisabled || !state.canMerge }),
+            button('sheet.command.merge-vertical', '垂直合并', { commandId: 'sheet.command.merge', params: 'vertical', icon: FoldVertical, disabled: mergeDisabled || !state.canMerge }),
+            button('sheet.command.merge-horizontal', '水平合并', { commandId: 'sheet.command.merge', params: 'horizontal', icon: FoldHorizontal, disabled: mergeDisabled || !state.canMerge }),
             button('sheet.command.unmerge', '取消合并', { icon: TableCellsSplit, disabled: mergeDisabled || !state.canUnmerge }),
           ] },
         ] },
         { id: 'number', title: '数字', order: 30, items: [
           { id: 'sheet.command.set-number-format', commandId: 'sheet.command.set-number-format', type: 'select', title: '数字格式', width: 160, disabled: numberFormatDisabled,
-            value: state.numberFormat, placeholder: '混合或自定义', gridLayout: { row: 1, column: 1, columnSpan: 4, width: 160 }, inlineComponent: SheetNumberFormatControl,
+            value: currentFormatKey === 'mixed' || currentFormatKey === 'custom' ? null : currentFormatKey, placeholder: '混合或自定义', gridLayout: { row: 1, column: 1, columnSpan: 4, width: 160 }, inlineComponent: SheetNumberFormatControl,
             popupCommandId: 'sheet.command.set-number-format', popupProps: { pattern: currentPattern, region: state.region, title: tr('sheet.number-format.title', '数字格式'), translate: tr },
             options: sheetNumberFormatMenu(state.region).flatMap<RibbonOption>(entry => entry.type === 'divider' ? [] : entry.type === 'more'
               ? [{ label: entry.label, value: entry.id, commandId: 'sheet.operation.open-custom-number-format' }]
               : [{ label: entry.label, value: entry.id, params: { pattern: entry.pattern } }]),
           },
-          button('sheet.number-format.percent', '百分比格式', { commandId: 'sheet.command.set-percent-format', icon: Percent, disabled: numberFormatDisabled, activated: state.numberFormat === 'percent', gridLayout: { row: 2, column: 1 } }),
+          button('sheet.number-format.percent', '百分比格式', { commandId: 'sheet.command.set-percent-format', icon: Percent, disabled: numberFormatDisabled, activated: patternType === 'percent', gridLayout: { row: 2, column: 1 } }),
           button('sheet.number-format.currency', '货币格式', { commandId: 'sheet.command.set-currency-format', icon: currencyIcon, disabled: numberFormatDisabled,
-            activated: currentPattern !== null && ['currency', 'accounting', 'roundingCurrency'].includes(state.numberFormat ?? '') && numberFormatCurrency(currentPattern) === currencySymbol, gridLayout: { row: 2, column: 2 } }),
+            activated: currentPattern !== null && patternType === 'currency' && numberFormatCurrency(currentPattern) === currencySymbol, gridLayout: { row: 2, column: 2 } }),
           button('sheet.command.increase-decimals', '增加小数位', { icon: DecimalsArrowRight, disabled: numberFormatDisabled, gridLayout: { row: 2, column: 3 } }),
           button('sheet.command.decrease-decimals', '减少小数位', { icon: DecimalsArrowLeft, disabled: numberFormatDisabled, gridLayout: { row: 2, column: 4 } }),
         ] },
         { id: 'tools', title: '工具', order: 40, items: [
-          { id: 'sheet.menu.cell-protection', type: 'menu', title: '单元格保护', icon: LockKeyhole, disabled: !state.hasSheet, children: [
-            button('sheet.protection.lock', '锁定单元格', { commandId: 'sheet.command.set-cell-protection', params: { value: { locked: true } } }),
-            button('sheet.protection.unlock', '取消单元格锁定', { commandId: 'sheet.command.set-cell-protection', params: { value: { locked: false } } }),
-            button('sheet.protection.hide-formula', '隐藏公式', { commandId: 'sheet.command.set-cell-protection', params: { value: { hidden: true } } }),
-            button('sheet.protection.show-formula', '显示公式', { commandId: 'sheet.command.set-cell-protection', params: { value: { hidden: false } } }),
+          { id: 'sheet.menu.cell-protection', type: 'menu', title: '单元格保护', icon: LockKeyhole, order: 5, disabled: layoutDisabled, children: [
+            button('sheet.protection.lock', '锁定单元格', { commandId: 'sheet.command.set-cell-protection', disabled: layoutDisabled, params: { value: { locked: true } } }),
+            button('sheet.protection.unlock', '取消单元格锁定', { commandId: 'sheet.command.set-cell-protection', disabled: layoutDisabled, params: { value: { locked: false } } }),
+            button('sheet.protection.hide-formula', '隐藏公式', { commandId: 'sheet.command.set-cell-protection', disabled: layoutDisabled, params: { value: { hidden: true } } }),
+            button('sheet.protection.show-formula', '显示公式', { commandId: 'sheet.command.set-cell-protection', disabled: layoutDisabled, params: { value: { hidden: false } } }),
           ] },
           // WBProtection.js group: workbook, sheet, editable exceptions; the
           // account-based protection manager remains a distinct command.
-          button('sheet.operation.open-native-workbook-protection', '工作簿保护', { icon: BookLock, disabled: !state.hasSheet, showLabel: true }),
-          button('sheet.operation.open-native-protection', '工作表保护', { icon: FileLock2, disabled: !state.hasSheet, showLabel: true }),
-          button('sheet.operation.open-native-editable-ranges', '允许编辑区域', { icon: KeyRound, disabled: !state.hasSheet || state.nativeEditableRangesAvailable === false, showLabel: true }),
+          button('sheet.operation.open-native-workbook-protection', '工作簿保护', { icon: BookLock, order: 6, disabled: nativeProtectionDisabled, showLabel: true }),
+          button('sheet.operation.open-native-protection', '工作表保护', { icon: FileLock2, order: 7, disabled: nativeProtectionDisabled, showLabel: true }),
+          button('sheet.operation.open-native-editable-ranges', '允许编辑区域', { icon: KeyRound, order: 8, disabled: nativeProtectionDisabled || state.nativeEditableRangesAvailable === false, showLabel: true }),
           // ONLYOFFICE common Protection.js + spreadsheet SignatureSettings.js.
-          button(OPEN_OFFICE_SIGNATURES, '数字签名', { icon: ShieldCheck, disabled: !state.hasSheet, showLabel: true }),
-          button('sheet.operation.open-range-protection', '保护范围', { icon: ShieldCheck, params: { mode: 'add' }, disabled: !state.hasSheet || state.rangeProtectionEditable === false, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
+          button(OPEN_OFFICE_SIGNATURES, '数字签名', { icon: ShieldCheck, order: 9, disabled: !state.hasSheet, showLabel: true }),
+          button('sheet.operation.open-range-protection', '保护', { icon: ShieldCheck, params: { mode: 'add' }, disabled: !state.hasSheet || state.rangeProtectionEditable === false, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
           shortcutPanelRibbonItem(tr('shortcut-panel.title', '快捷键面板'), state.shortcutPanelOpen),
           featureSearchRibbonItem(tr('feature-search.title', '搜索功能')),
-          { id: 'sheet.menu.print', type: 'menu', title: '打印', icon: Printer, order: .01, showLabel: true, disabled: state.printAvailable === false || !state.hasSheet,
+          { id: 'sheet.menu.print', type: 'menu', title: '打印', icon: Printer, order: .01, showLabel: true, disabled: printDisabled,
             gridLayout: { row: 1, column: 3, rowSpan: 2, columnSpan: 2, showLabel: true }, children: [
-              button(SHEET_PRINT_COMMANDS.open, '打印', { icon: Printer, order: 0 }),
-              button(SHEET_PRINT_COMMANDS.openGrid, '分页', { icon: Grid2X2, order: 1, activated: state.printGridVisible }),
+              button(SHEET_PRINT_COMMANDS.open, '打印', { icon: Printer, order: 0, disabled: printDisabled }),
+              button(SHEET_PRINT_COMMANDS.openGrid, '打印布局', { icon: Settings2, order: 1, disabled: printDisabled, activated: state.printGridVisible }),
             ] },
-          { ...button('sheet.command.clear-content', '清除', { icon: Eraser, order: 3, showLabel: true, disabled: !state.hasSheet || state.clearContentEditable === false,
-            gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }), type: 'split', children: [
-            button('sheet.menu.clear-content', '清除内容', { commandId: 'sheet.command.clear-content' }),
-            button('sheet.menu.clear-format', '清除格式', { commandId: 'sheet.command.clear-format', disabled: state.clearFormatEditable === false }),
-            button('sheet.menu.clear-comments', '清除批注和评论', { commandId: 'sheet.command.clear-comments' }),
-            button('sheet.menu.clear-all', '清除全部', { commandId: 'sheet.command.clear-all' }),
+          { ...button('sheet.command.clear-content', '清除', { icon: Eraser, order: 3, showLabel: true, disabled: contentDisabled && clearStyleDisabled,
+            gridLayout: { row: 1, column: 5, rowSpan: 2, showLabel: true } }), type: contentDisabled ? 'menu' : 'split', children: [
+            button('sheet.menu.clear-content', '清除内容', { commandId: 'sheet.command.clear-content', disabled: contentDisabled }),
+            button('sheet.menu.clear-format', '清除格式', { commandId: 'sheet.command.clear-format', disabled: clearStyleDisabled }),
+            button('sheet.menu.clear-comments', '清除批注和评论', { commandId: 'sheet.command.clear-comments', disabled: contentDisabled }),
+            button('sheet.menu.clear-all', '清除全部', { commandId: 'sheet.command.clear-all', disabled: contentDisabled || clearStyleDisabled }),
           ] },
           button(OPEN_SHEET_RANGE_THEME_OPERATION, '范围主题', { icon: Palette, order: 4, showLabel: true, disabled: state.rangeThemeEditable === false || !state.hasSheet,
             gridLayout: { row: 1, column: 6, rowSpan: 2, showLabel: true } }),
@@ -441,20 +455,25 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
           { id: 'sheet.menu.image', title: '图片', type: 'menu', icon: Image, order: 0,
             disabled: !state.hasSheet || state.imageEditable === false, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true }, children: [
               button(SHEET_IMAGE_COMMANDS.insertFloat, '浮动图片', { icon: ImagePlus, disabled: !state.hasSheet || state.imageEditable === false }),
-              button(SHEET_IMAGE_COMMANDS.insertCell, '单元格图片', { icon: Image, disabled: !state.hasSheet || state.imageEditable === false }),
+              button(SHEET_IMAGE_COMMANDS.insertCell, '单元格图片', { icon: Image, disabled: !state.hasSheet || state.chartSheet === true || state.imageEditable === false }),
             ] },
-          button('sheet.operation.insert-hyperlink', '超链接', { icon: Link, showLabel: true, disabled: !state.hyperlinkAvailable, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
-          sheetShapeInsertRibbonItem(state.shapeControl?.editable ?? state.imageEditable !== false),
-          button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, hidden: state.chartSheet,
-            disabled: !state.chartAvailable, disabledReason: '图表需要绑定到已打开的工作簿' }),
+          button('sheet.operation.insert-hyperlink', '超链接', { icon: Link, order: 1, shortcut: 'Ctrl+K', showLabel: true, disabled: !state.hasSheet || state.chartSheet === true || !state.hyperlinkAvailable, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
+          button(SHEET_CELL_THREAD_COMMANDS.togglePanel, '打开评论', { icon: MessageSquare, order: 2, disabled: !state.hasSheet || !state.commentPanel?.available,
+            activated: state.commentPanel?.open === true, gridLayout: { row: 1, column: 3, showLabel: true } }),
+          button(SHEET_CELL_THREAD_COMMANDS.add, '添加评论', { icon: SquarePen, order: 2.1, shortcut: 'Ctrl+Alt+M', disabled: !state.hasSheet || !state.cellThread?.editable,
+            gridLayout: { row: 2, column: 3, showLabel: true } }),
+          sheetShapeInsertRibbonItem(state.hasSheet && (state.shapeControl?.editable ?? state.imageEditable !== false)),
+          { ...button('sheet.operation.insert-chart', '图表', { icon: ChartNoAxesCombined, order: 4, hidden: state.chartSheet,
+            disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) }), type: 'split', children: chartTypeSelectOptions().map(({ label, value }) =>
+              button(`sheet.menu.insert-chart.${value}`, label, { commandId: 'sheet.operation.insert-chart', params: value, disabled: !state.hasSheet || !(state.chartInsertAvailable ?? state.chartAvailable) })) },
           { id: 'sheet.menu.change-chart-type', commandId: 'sheet.command.update-chart', type: 'select', title: '更改图表类型',
             icon: ChartNoAxesCombined, order: 4, hidden: !state.chartSheet,
             disabled: !state.chartTypeTarget || state.chartTypeTarget.disabled,
             value: state.chartTypeTarget ? resolveChartType(state.chartTypeTarget.type).value : null,
-            options: chartTypeSelectOptions(), width: 150, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true },
+            options: chartTypeSelectOptions(), width: 150,
             valueParams: value => state.chartTypeTarget ? { unitId: state.chartTypeTarget.unitId, chartId: state.chartTypeTarget.chartId,
               expectedRevision: state.chartTypeTarget.revision, patch: { type: value } } : undefined },
-          button('sheet.operation.open-sparkline-selector', '迷你图', { icon: ChartLine, order: 5 }),
+          button('sheet.operation.open-sparkline-selector', '迷你图', { icon: ChartLine, order: 5, disabled: !state.hasSheet || state.chartSheet === true || !(state.sparklineAvailable ?? state.chartAvailable) }),
         ] },
         { id: 'cells', title: '单元格', order: 20, items: [
           { ...quick('sheet.operation.quick-data-validation.checkbox', '复选框', 'checkbox', SquareCheck), type: 'split', children: [

@@ -1171,17 +1171,25 @@ function insertBlocks(model: DocumentModel, selection: DocumentSelection, blocks
   return collapsedSelection(pointForBlock(point, tail, 0))
 }
 
+export function documentFlowBreakTarget(model: DocumentModel, selection: DocumentSelection):
+  { allowed: true; sectionId: string } | { allowed: false; reason: string } {
+  const { anchor: start, focus: end } = selection
+  if (selection.tableSelection || start.row != null || end.row != null || !model.blocks.some(block => block.id === start.blockId)
+    || start.blockId !== end.blockId && !model.blocks.some(block => block.id === end.blockId)) {
+    return { allowed: false, reason: '分节符和分栏符需要位于顶层正文。' }
+  }
+  const sectionId = sectionIdForBlock(model, start.blockId)
+  if (start.blockId !== end.blockId && sectionId !== sectionIdForBlock(model, end.blockId)) return { allowed: false, reason: '分节符和分栏符的选区不能跨节。' }
+  return { allowed: true, sectionId }
+}
+
 function insertBreakBlock(model: DocumentModel, selection: DocumentSelection, type: 'columnBreak' | 'sectionBreak', sectionType?: DocumentSectionBreakType): DocumentSelection {
   if (type === 'sectionBreak' && !['unspecified', 'nextPage', 'continuous', 'nextColumn', 'evenPage', 'oddPage'].includes(sectionType ?? '')) {
     throw new RangeError('分节符类型无效。')
   }
-  const { start, end } = orderedSelection(model, selection)
-  const startBlock = blockAtPoint(model, start), endBlock = blockAtPoint(model, end)
-  if (!startBlock || !endBlock || !model.blocks.includes(startBlock) || !model.blocks.includes(endBlock)) {
-    throw new RangeError('分节符和分栏符需要位于顶层正文。')
-  }
-  const sectionId = sectionIdForBlock(model, startBlock.id)
-  if (sectionId !== sectionIdForBlock(model, endBlock.id)) throw new RangeError('分节符和分栏符的选区不能跨节。')
+  const target = documentFlowBreakTarget(model, selection)
+  if (!target.allowed) throw new RangeError(target.reason)
+  const { sectionId } = target
   const split = replaceSelectionText(model, selection, '\n', undefined, { explicitFlowBreak: true })
   const index = model.blocks.findIndex((block) => block.id === split.focus.blockId)
   if (index < 0) throw new RangeError('新分节或分栏的位置已失效。')

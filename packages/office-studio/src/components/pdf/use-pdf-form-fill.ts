@@ -14,7 +14,7 @@ export function usePdfFormFill(options: {
   permitted: () => boolean
   active: Ref<boolean>
   visible: () => boolean
-  navigate: (pageId: string) => void
+  navigate: (pageId: string) => boolean
   focus: () => void
   stopOtherTools: () => void
   report: (reason: unknown) => void
@@ -70,16 +70,19 @@ export function usePdfFormFill(options: {
 
   function requestFocus(): void { focusRequest.value++ }
 
-  function load(field: PdfFormField, focus: boolean): void {
-    focusEpoch++
+  function load(field: PdfFormField, focus: boolean): boolean {
     const context = capture(field.id)
+    if (options.pageId.value !== field.pageId && !options.navigate(field.pageId)) return false
+    if (!canFill() || options.pageId.value !== field.pageId || options.pdf() !== context.pdf || options.studio() !== context.studio
+      || context.studio.isDisposed || context.studio.currentUserId !== context.userId || options.revision.value !== context.revision) return false
+    focusEpoch++
     owner = context
     selectedId.value = field.id
     draft.value = field.value
     error.value = ''
     composing.value = false
-    if (options.pageId.value !== field.pageId) options.navigate(field.pageId)
     if (focus && current(context)) requestFocus()
+    return true
   }
 
   function commit(): boolean {
@@ -110,27 +113,32 @@ export function usePdfFormFill(options: {
   }
 
   function select(id: string): boolean {
-    if (!canFill() || !commit()) return false
+    const before = capture(selectedId.value), pageId = options.pageId.value
+    if (!canFill() || !fields.value.some(field => field.id === id) || !commit() || !canFill()
+      || options.pdf() !== before.pdf || options.studio() !== before.studio || before.studio.currentUserId !== before.userId
+      || options.pageId.value !== pageId || before.widgetId !== selectedId.value) return false
     const field = fields.value.find(item => item.id === id)
     if (!field) return false
-    load(field, !field.readOnly)
+    return load(field, !field.readOnly)
+  }
+
+  function pickOnCanvas(id: string): boolean {
+    // Only the field list may deliberately navigate to another page.
+    if (!pageFields.value.some(field => field.id === id) || !select(id)) return false
+    const field = selected.value
+    if (!field || field.id !== id) return false
+    if (field.readOnly || !field.onValue || field.value.kind !== 'button') return true
+    if (field.kind === 'checkbox') return change({ kind: 'button', name: field.value.name === field.onValue ? null : field.onValue }, true)
+    if (field.kind === 'radio') return change({ kind: 'button', name: field.onValue }, true)
     return true
   }
 
-  function pickOnCanvas(id: string): void {
-    if (!select(id)) return
-    const field = selected.value
-    if (!field || field.readOnly || !field.onValue || field.value.kind !== 'button') return
-    if (field.kind === 'checkbox') change({ kind: 'button', name: field.value.name === field.onValue ? null : field.onValue }, true)
-    if (field.kind === 'radio') change({ kind: 'button', name: field.onValue }, true)
-  }
-
-  function navigate(direction: -1 | 1): void {
+  function navigate(direction: -1 | 1): boolean {
     const values = editableFields.value
-    if (!canFill() || !values.length) return
+    if (!canFill() || !values.length) return false
     const index = values.findIndex(field => field.id === selectedId.value)
     const target = index < 0 ? (direction === 1 ? 0 : values.length - 1) : (index + direction + values.length) % values.length
-    select(values[target]!.id)
+    return select(values[target]!.id)
   }
 
   function stop(commitDraft = false, restoreFocus = true): boolean {
@@ -156,24 +164,25 @@ export function usePdfFormFill(options: {
     else options.focus()
   }
 
-  function reset(clear: boolean): void {
-    if (!canFill() || composing.value) return
+  function reset(clear: boolean): boolean {
+    if (!canFill() || composing.value) return false
     const context = capture(selectedId.value), command = clear ? PDF_COMMANDS.clearFormFields : PDF_COMMANDS.resetFormFields
-    if (context.studio.getCommandDisabledReasons(command, context.pdf.getId()).length) return
+    if (context.studio.getCommandDisabledReasons(command, context.pdf.getId()).length) return false
     try {
       const changed = clear ? context.pdf.clearFormFields() : context.pdf.resetFormFields()
       if (changed && context.pdf === options.pdf() && context.userId === options.studio().currentUserId && canFill()) {
         const field = fields.value.find(item => item.id === selectedId.value)
         if (field) load(field, !field.readOnly)
       }
-    } catch (reason) { options.report(reason) }
+      return changed
+    } catch (reason) { options.report(reason); return false }
   }
 
-  function change(value: PdfFormValue, immediate = false): void {
-    if (!owner || !sameSession(owner) || selected.value?.readOnly) return
+  function change(value: PdfFormValue, immediate = false): boolean {
+    if (!owner || !sameSession(owner) || selected.value?.readOnly) return false
     draft.value = value
     if (current(owner)) error.value = ''
-    if (immediate) commit()
+    return !immediate || commit()
   }
 
   function cancelDraft(): void {

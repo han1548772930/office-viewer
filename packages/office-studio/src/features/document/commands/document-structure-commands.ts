@@ -101,6 +101,18 @@ function blocksForSelection(model: DocumentModel, selection: DocumentSelection, 
   return { container, blocks, start, end }
 }
 
+/** Read-only counterpart of the wrap command's block-range validation. */
+export function documentWrapSelectionState(model: DocumentModel, selection: DocumentSelection): { available: boolean; reason?: string } {
+  try {
+    blocksForSelection(model, selection)
+    if (!selection.tableSelection) assertDocumentTextSelectionEditable(model, selection)
+    return { available: true }
+  } catch (error) {
+    if (error instanceof Error) return { available: false, reason: error.message }
+    throw error
+  }
+}
+
 function freshParagraph(model: DocumentModel, text = '', code = false): DocumentBlock {
   const defaults = documentDefaultStyle(model), paragraph = createParagraph(text, { ...defaults.text, ...(code ? { fontFamily: 'Consolas' } : {}) })
   paragraph.style = { ...defaults.paragraph, ...(code ? { lineHeight: 1.35, spaceBefore: 0, spaceAfter: 0 } : {}) }

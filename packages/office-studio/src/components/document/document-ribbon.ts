@@ -43,6 +43,7 @@ import { createDocumentLatexRibbon, type DocumentLatexRibbonContext } from './do
 import { createDocumentShapeRibbon, documentShapeInsertRibbonItem, documentShapeObjectRibbonItem, type DocumentShapeRibbonState } from './document-shape-ribbon'
 import { createFreehandRibbon, type FreehandRibbonState } from '../../platform/ribbon/freehand-ribbon'
 import type { DocumentHyperlinkSelectionState } from '../../features/document/services/document-hyperlinks'
+import { DOCUMENT_MAX_FONT_SIZE } from '../../features/document/model/document-font-size'
 import { documentZoomOptions } from '../../features/document/services/document-zoom'
 import { DOCUMENT_HEADER_FOOTER_COMMANDS } from '../../features/document/controllers/document-header-footer-editor'
 import { assertDocumentTextCaseRequest, isDocumentTextCaseMode } from '../../features/document/services/document-text-case'
@@ -84,6 +85,8 @@ export interface DocumentRibbonContext {
   outline: boolean
   focus: boolean
   fullscreen: boolean
+  findDisabled?: boolean
+  permissionPanelDisabled?: boolean
   shortcutPanelOpen?: boolean
   paper: string
   orientation: string
@@ -93,6 +96,15 @@ export interface DocumentRibbonContext {
   mode?: 'traditional' | 'modern'
   editingHeaderFooter?: boolean
   editingAuxiliaryContent?: boolean
+  imageInsertionDisabled?: boolean
+  codeInsertionDisabled?: boolean
+  latexInsertion?: { available: boolean; reason?: string }
+  /** Structural selections accept only a validated repeating section. */
+  tableControlInsertion?: { repeatingAvailable: boolean }
+  structureInsertion?: { wrap: { available: boolean; reason?: string }; canOpenCallout: boolean; canOpenColumns: boolean }
+  chartInsertionDisabled?: boolean
+  flowBreakTargetDisabled?: boolean
+  tableInsertionDisabled?: boolean
   editingDisabled?: boolean
   selectionHasCode?: boolean
   characterPreferences?: DocumentCharacterPreferencesStore
@@ -189,6 +201,15 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const { state } = context
   const textFormattingDisabled = context.textFormattingDisabled ?? context.editingDisabled
   const fontSizeDisabled = textFormattingDisabled || context.fontSizeDisabled
+  const breaksDisabled = Boolean(context.editingDisabled || context.editingHeaderFooter || context.editingAuxiliaryContent
+    || context.selectionHasCode || context.structuredBlock?.type === 'code')
+  const flowBreakDisabled = breaksDisabled || !!state.table || !!context.flowBreakTargetDisabled
+  const tableInsertDisabled = !!(context.editingDisabled || context.tableInsertionDisabled)
+  const tocInsertDisabled = context.tableOfContents?.insertDisabled ?? true
+  const controlsDisabled = !!context.editingDisabled || !context.contentControlsAvailable || context.tableControlInsertion?.repeatingAvailable === false
+  const wrapDisabled = !!context.editingDisabled || context.structureInsertion?.wrap.available === false
+  const columnsDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenColumns === false
+  const calloutDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenCallout === false
   const fontSizes = documentRibbonFontOptions(context.locale)
   const fontSize = state.marks.fontSize ?? null
   const namedSize = context.fontSizeNotation !== 'numeric' && fontSizes === chineseDocumentFontOptions
@@ -204,7 +225,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const listControl = (kind: ListKind, icon: Component, title: string, row: number, column: number): RibbonItem => ({
     ...action(`doc-${kind}`, title, icon, 'doc.command.set-block-type', { type: kind }), type: 'split',
     disabled: context.editingDisabled, activated: !state.listPresetMixed && (state.listPreset ? listKind(state.listPreset) === kind : state.blockStyle === kind),
-    shortcut: kind === 'numbered' ? 'Ctrl+Shift+7' : 'Ctrl+Shift+8', gridLayout: { row, column },
+    order: kind === 'numbered' ? 7 : 8, shortcut: kind === 'numbered' ? 'Ctrl+Shift+7' : 'Ctrl+Shift+8', gridLayout: { row, column },
     popupComponent: DocumentListPicker, popupCommandId: 'doc.command.change-list-type',
     popupProps: { kind, title: tocLabel(`items.doc-${kind}`, title), active: state.listPreset,
       listNesting: context.listNesting?.kind === kind ? context.listNesting : undefined,
@@ -214,10 +235,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     const column = ['bold', 'italic', 'underline', 'strike'].indexOf(key) + 1
     return action(id, title, icon, 'doc.command.format-text', { patch: { [key]: state.marks[key] !== true } }, { order: column - 1, disabled: textFormattingDisabled, activated: state.marks[key] === true,
       shortcut: ({ bold: 'Ctrl+B', italic: 'Ctrl+I', underline: 'Ctrl+U', strike: 'Ctrl+Shift+X' })[key],
-      tooltip: state.mixedMarks.includes(key) ? `${title}（混合格式）` : title, gridLayout: { row: 2, column, width: 32, minWidth: 28 } })
+      tooltip: state.mixedMarks.includes(key) ? `${title}（混合格式）` : title, gridLayout: { row: 2, column, width: 44, minWidth: 28 } })
   }
   const verticalFormat = (id: string, title: string, icon: Component, value: 'subscript' | 'superscript'): RibbonItem => action(id, title, icon, 'doc.command.format-text', { patch: { verticalAlign: state.marks.verticalAlign === value ? 'baseline' : value } }, { order: value === 'subscript' ? 4 : 5, disabled: textFormattingDisabled, activated: state.marks.verticalAlign === value,
-    shortcut: value === 'subscript' ? 'Ctrl+,' : 'Ctrl+.', tooltip: state.mixedMarks.includes('verticalAlign') ? `${title}（混合格式）` : title, gridLayout: { row: 2, column: value === 'subscript' ? 6 : 5, width: 32, minWidth: 28 } })
+    shortcut: value === 'subscript' ? 'Ctrl+,' : 'Ctrl+.', tooltip: state.mixedMarks.includes('verticalAlign') ? `${title}（混合格式）` : title, gridLayout: { row: 2, column: value === 'subscript' ? 6 : 5, width: 44, minWidth: 28 } })
   const alignments = [{ value: 'left', title: '左对齐', icon: AlignLeft, shortcut: 'Ctrl+Shift+L' }, { value: 'center', title: '居中', icon: AlignCenter, shortcut: 'Ctrl+Shift+E' }, { value: 'right', title: '右对齐', icon: AlignRight, shortcut: 'Ctrl+Shift+R' }, { value: 'justify', title: '两端对齐', icon: AlignJustify, shortcut: 'Ctrl+Shift+J' }]
   const palette = (id: string, title: string, key: 'color' | 'highlight', icon: Component): RibbonItem => {
     const defaultColor = key === 'color' ? context.defaultTextColor ?? DOCUMENT_DEFAULT_TEXT_COLOR : context.defaultHighlightColor ?? '#315bc2'
@@ -229,7 +250,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         title: tocLabel(`items.${id}`, title), field: key, icon, defaultColor, lastColor,
         selectedColor: state.marks[key], mixed: state.mixedMarks.includes(key),
       },
-      gridLayout: { row: 2, column: key === 'color' ? 8 : 7, width: 40, minWidth: 38 },
+      gridLayout: { row: 2, column: key === 'color' ? 8 : 7, width: 52 },
       children: [
         ...DOCUMENT_STANDARD_COLORS.map((color) => action(`${id}-preset-${color.slice(1)}`, color.toUpperCase(), icon, 'doc.command.format-text', { patch: { [key]: color } }, { activated: !state.mixedMarks.includes(key) && state.marks[key]?.toLowerCase() === color, tooltip: color.toUpperCase(), swatch: color })),
         action(`${id}-reset`, tocLabel('document.color.reset', '重置颜色'), RemoveFormatting, 'doc.command.format-text', { patch: { [key]: defaultColor } }),
@@ -248,7 +269,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           DOCUMENT_PASTE_OPTIONS.map(({ value, label }) => action(`doc-paste-mode-${value}`, tocLabel(`doc.context.paste-special.${value}`, label), undefined, 'doc.command.paste-special', { value })) },
       ] },
       { id: 'doc-format', title: '字体与样式', order: 1, items: [
-        { id: 'doc-block-style', type: 'select', title: '段落样式', order: 5.5, disabled: context.editingDisabled || context.namedStyleDisabled, disabledReason: context.namedStyleDisabledReason, width: 120, value: state.namedStyle?.startsWith('heading') ? `H${state.namedStyle.slice(-1)}` : state.namedStyle ?? state.blockStyle ?? null, placeholder: '段落样式', gridLayout: { row: 1, column: 1, columnSpan: 2, width: 80, minWidth: 72 }, options: [
+        { id: 'doc-block-style', type: 'select', title: '段落样式', order: 5.5, disabled: context.editingDisabled || context.namedStyleDisabled, disabledReason: context.namedStyleDisabledReason, width: 120, value: state.namedStyle?.startsWith('heading') ? `H${state.namedStyle.slice(-1)}` : state.namedStyle ?? state.blockStyle ?? null, placeholder: '段落样式', gridLayout: { row: 1, column: 1, columnSpan: 2, width: 96, minWidth: 72 }, options: [
           ...([
             ['normal', 'normal', 'Normal'], ['title', 'title', 'Title'], ['subtitle', 'subtitle', 'Subtitle'],
             ['H1', 'heading1', 'Heading 1'], ['H2', 'heading2', 'Heading 2'], ['H3', 'heading3', 'Heading 3'],
@@ -258,8 +279,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
             return { label, value, preview: { fontSize: `${style.fontSize}px`, fontWeight: style.bold ? 700 : 400, color: style.color ? 'var(--ant-color-text-secondary, currentColor)' : undefined }, commandId: 'doc.command.set-paragraph-named-style', params: { namedStyle } }
           }),
         ] },
-        { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 140, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
-        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: 300 }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: namedSize ?? fontSize, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 },
+        { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 200, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
+        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: DOCUMENT_MAX_FONT_SIZE }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: namedSize ?? fontSize, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 112, minWidth: 108 },
           options: fontSizes, valueParams: value => ({ patch: { fontSize: Math.floor((Number(value) + 0.4) * 2) / 2 }, fontSizeNotation: 'numeric' }) },
         action('doc-font-size-increase', '增大字号', Expand, 'doc.command.change-font-size', { direction: 1 },
           { order: 8.1, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, shortcut: 'Ctrl+]', gridLayout: { row: 1, column: 9, width: 32, minWidth: 28 } }),
@@ -276,22 +297,22 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           { order: 10, disabled: context.fontsDisabled, gridLayout: { row: 1, column: 11, rowSpan: 2, showLabel: true } }),
       ] },
       { id: 'doc-layout', title: '段落与列表', order: 2, items: [
-        { id: 'doc-align', type: 'menu', title: '段落对齐', disabled: context.editingDisabled, icon: alignments.find((item) => item.value === state.paragraph.align)?.icon ?? AlignLeft, gridLayout: { row: 1, column: 1 }, children: alignments.map((item) => action(`doc-align-${item.value}`, item.title, item.icon, 'doc.command.format-paragraph', { patch: { align: item.value } }, { activated: state.paragraph.align === item.value, shortcut: item.shortcut })) },
+        { id: 'doc-align', order: 2, type: 'menu', title: '段落对齐', disabled: context.editingDisabled, icon: alignments.find((item) => item.value === state.paragraph.align)?.icon ?? AlignLeft, gridLayout: { row: 1, column: 1 }, children: alignments.map((item) => action(`doc-align-${item.value}`, item.title, item.icon, 'doc.command.format-paragraph', { patch: { align: item.value } }, { activated: state.paragraph.align === item.value, shortcut: item.shortcut })) },
         listControl('numbered', ListOrdered, '有序列表', 2, 1),
         listControl('bullet', List, '无序列表', 1, 2),
-        action('doc-checklist', '清单', ListTodo, 'doc.command.set-block-type', { type: 'checklist' }, { disabled: context.editingDisabled, activated: state.blockStyle === 'checklist', gridLayout: { row: 2, column: 2 } }),
-        action('doc-header-footer', '页眉和页脚', PanelTop, DOCUMENT_HEADER_FOOTER_COMMANDS.open, undefined, { hidden: context.mode === 'modern', disabled: context.headerFooterOpenDisabled, showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
+        action('doc-checklist', '清单', ListTodo, 'doc.command.set-block-type', { type: 'checklist' }, { order: 9, disabled: context.editingDisabled, activated: state.blockStyle === 'checklist', gridLayout: { row: 2, column: 2 } }),
+        action('doc-header-footer', '页眉和页脚', PanelTop, DOCUMENT_HEADER_FOOTER_COMMANDS.open, undefined, { order: 10, hidden: context.mode === 'modern', disabled: context.headerFooterOpenDisabled, showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
       ] },
       { id: 'doc-others', title: '其他', order: 3, items: [
-        action('doc-permissions', '文档权限', ShieldCheck, 'doc.operation.open-permissions', undefined, { order: 0, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
+        action('doc-permissions', '文档权限', ShieldCheck, 'doc.operation.open-permissions', undefined, { order: 0, disabled: context.permissionPanelDisabled, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
         shortcutPanelRibbonItem(tocLabel('shortcut-panel.title', '快捷键面板'), context.shortcutPanelOpen),
         featureSearchRibbonItem(tocLabel('feature-search.title', '搜索功能')),
-        action('doc-find', '查找', Search, 'doc.operation.toggle-find', undefined, { order: 3, gridLayout: { row: 1, column: 3 } }),
+        action('doc-find', '查找', Search, 'ui.operation.open-find-dialog', undefined, { order: 3, disabled: context.findDisabled, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: 3 } }),
       ] },
       { id: 'doc-layout-extensions', title: '段落工具', order: 4, items: [
         { id: 'doc-extra-styles', type: 'menu', title: '更多段落样式', icon: FileText, order: 10, disabled: context.editingDisabled, gridLayout: { row: 1, column: 3 }, children: [
           action('doc-heading-six', tocLabel('options.doc.doc-block-style.H6', '标题 6'), undefined, 'doc.command.set-block-type', { type: 'heading', level: 6 }, { activated: state.blockStyle === 'H6' }),
-          action('doc-quote', tocLabel('options.doc.doc-block-style.quote', '引用'), undefined, 'doc.operation.insert-quote', undefined, { activated: context.structuredBlock?.type === 'quote' || state.blockStyle === 'quote' }),
+          action('doc-quote', tocLabel('options.doc.doc-block-style.quote', '引用'), undefined, 'doc.operation.insert-quote', undefined, { disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason, activated: context.structuredBlock?.type === 'quote' || state.blockStyle === 'quote' }),
         ] },
         action('doc-indent-less', '减少缩进', IndentDecrease, 'doc.command.change-paragraph-indent', { direction: -1 }, { disabled: context.editingDisabled || !(context.indentation?.canDecrease ?? ((state.paragraph.indentStart ?? (state.paragraph.indent ?? 0) * 24) !== 0)), disabledReason: '当前选区无法减少缩进', gridLayout: { row: 1, column: 1 } }),
         action('doc-indent-more', '增加缩进', IndentIncrease, 'doc.command.change-paragraph-indent', { direction: 1 }, { disabled: context.editingDisabled || !(context.indentation?.canIncrease ?? true), disabledReason: '当前选区无法增加缩进', gridLayout: { row: 2, column: 1 } }),
@@ -329,51 +350,51 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { id: 'doc-insert-media', title: '媒体', order: 0, items: [
       documentShapeInsertRibbonItem(context.shapes?.canInsert ?? !context.editingDisabled),
       { ...action('doc-breaks', '分页符和分节符', Columns3, 'doc.operation.open-breaks', undefined, { order: 4, hidden: context.mode === 'modern',
-        disabled: context.editingDisabled || context.editingHeaderFooter || context.editingAuxiliaryContent || context.structuredBlock?.type === 'code',
+        disabled: breaksDisabled || !!state.table,
         showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'menu', children: [
-        action('doc-page-break', '分页符', undefined, 'doc.command.insert-page-break'),
-        action('doc-column-break', '分栏符', undefined, 'doc.command.insert-column-break', undefined, { disabled: !!state.table }),
-        { id: 'doc-section-breaks', type: 'menu', title: '分节符', disabled: !!state.table, children: [
+        action('doc-column-break', '分栏符', undefined, 'doc.command.insert-column-break', undefined, { disabled: flowBreakDisabled }),
+        { id: 'doc-section-breaks', type: 'menu', title: '分节符', disabled: flowBreakDisabled, children: [
           ...([
             ['nextPage', '下一页'],
             ['continuous', '连续'],
             ['nextColumn', '下一栏'],
             ['evenPage', '偶数页'],
             ['oddPage', '奇数页'],
-          ] as const).map(([type, title]) => action(`doc-section-break-${type}`, title, undefined, 'doc.command.insert-section-break', { type }, { disabled: !!state.table })),
+          ] as const).map(([type, title]) => action(`doc-section-break-${type}`, title, undefined, 'doc.command.insert-section-break', { type }, { disabled: flowBreakDisabled })),
         ] },
+        action('doc-page-break', '分页符', undefined, 'doc.command.insert-page-break', undefined, { disabled: breaksDisabled || !!state.table }),
       ] },
-      { ...action('doc-table', '表格', Grid2X2, 'doc.operation.create-table', undefined, { order: 2, disabled: context.editingDisabled, gridLayout: { row: 1, column: 2 } }), type: 'menu', children: [
-        action('doc-table-insert', '插入表格', Grid2X2, 'doc.operation.create-table'),
+      { ...action('doc-table', '表格', Grid2X2, 'doc.operation.create-table', undefined, { order: 2, disabled: tableInsertDisabled, gridLayout: { row: 1, column: 2 } }), type: 'menu', children: [
+        action('doc-table-insert', '插入表格', Grid2X2, 'doc.operation.create-table', undefined, { disabled: tableInsertDisabled }),
       ] },
       { ...action('doc-emoji', '表情', Smile, 'doc.operation.open-characters', 'emoji', { order: 5, disabled: context.editingDisabled, gridLayout: { row: 1, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'emoji', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       { ...action('doc-symbol', '符号', Omega, 'doc.operation.open-characters', 'symbol', { order: 6, disabled: context.editingDisabled, gridLayout: { row: 2, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'symbol', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
-      action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled, gridLayout: { row: 1, column: 4 } }),
+      action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled || context.imageInsertionDisabled, gridLayout: { row: 1, column: 4 } }),
       action('doc-bookmarks', '书签', Bookmark, 'doc.operation.open-bookmarks', undefined, { order: 0.1, disabled: context.bookmarks?.disabled,
         disabledReason: context.bookmarks?.reason, gridLayout: { row: 2, column: 6, showLabel: true } }),
       action('doc-link', '链接', Link, 'doc.operation.show-hyper-link-edit-popup', undefined, { order: 1,
         disabled: context.hyperlink ? !context.hyperlink.available : context.editingDisabled || !state.hasSelection,
         disabledReason: context.hyperlink?.reason, shortcut: 'Ctrl+K', gridLayout: { row: 1, column: 5 } }),
       action('doc-divider', '分隔线', SeparatorHorizontal, 'doc.command.horizontal-line', undefined, { order: 4, disabled: context.editingDisabled || context.selectionHasCode || context.structuredBlock?.type === 'code', gridLayout: { row: 2, column: 5 } }),
-      action('doc-code-block', '代码块', CodeXml, 'doc.operation.insert-code-block', undefined, { order: 7, disabled: context.editingDisabled, gridLayout: { row: 1, column: 7 } }),
-      action('doc-latex', 'LaTeX 公式', Sigma, 'doc.operation.open-latex', undefined, { order: 8, disabled: context.editingDisabled, gridLayout: { row: 2, column: 7 } }),
+      action('doc-code-block', '代码块', CodeXml, 'doc.operation.insert-code-block', undefined, { order: 7, disabled: context.editingDisabled || context.codeInsertionDisabled, gridLayout: { row: 1, column: 7 } }),
+      action('doc-latex', 'LaTeX 公式', Sigma, 'doc.operation.open-latex', undefined, { order: 8, disabled: context.editingDisabled || context.latexInsertion?.available === false, disabledReason: context.latexInsertion?.reason, gridLayout: { row: 2, column: 7 } }),
       ] },
       { id: 'doc-insert-cell', title: '目录', order: 1, items: [{
         ...action('doc-insert-table-of-contents', tocLabel('document.toc.insert', 'Table of Contents'), ListTree, 'doc.operation.insert-table-of-contents', undefined, {
           order: 7,
           hidden: context.tableOfContents?.available !== true,
-          disabled: context.tableOfContents?.insertDisabled ?? true,
+          disabled: tocInsertDisabled,
           tooltip: tocLabel('document.toc.insert', 'Table of Contents'),
           showLabel: true,
           gridLayout: { row: 1, column: 1, showLabel: true },
         }),
         type: 'menu',
         children: [
-          action('doc-insert-table-of-contents-automatic', tocLabel('document.toc.automatic', 'Automatic table'), ListTree, 'doc.operation.insert-table-of-contents', { mode: 'automatic' }),
-          action('doc-insert-table-of-contents-custom', tocLabel('document.toc.custom', 'Custom table of contents'), FileCog, 'doc.operation.insert-table-of-contents', { mode: 'custom' }),
+          action('doc-insert-table-of-contents-automatic', tocLabel('document.toc.automatic', 'Automatic table'), ListTree, 'doc.operation.insert-table-of-contents', { mode: 'automatic' }, { disabled: tocInsertDisabled }),
+          action('doc-insert-table-of-contents-custom', tocLabel('document.toc.custom', 'Custom table of contents'), FileCog, 'doc.operation.insert-table-of-contents', { mode: 'custom' }, { disabled: tocInsertDisabled }),
         ],
       },
-      { ...action('doc-controls', '内容控件', SquareCheckBig, 'doc.operation.insert-content-control', 'richText', { order: 7.1, showLabel: true, disabled: context.editingDisabled || !context.contentControlsAvailable, disabledReason: '内容控件需要连接文档命令服务', gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'split', children: [
+      { ...action('doc-controls', '内容控件', SquareCheckBig, 'doc.operation.insert-content-control', context.tableControlInsertion ? 'repeatingSection' : 'richText', { order: 7.1, showLabel: true, disabled: controlsDisabled, disabledReason: !context.contentControlsAvailable ? '内容控件需要连接文档命令服务' : undefined, gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'split', children: [
         ...[
           { type: 'richText', title: '富文本控件', icon: FilePenLine },
           { type: 'text', title: '纯文本控件', icon: Type },
@@ -386,25 +407,27 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           { type: 'repeatingSection', title: '重复节控件', icon: Copy },
           { type: 'group', title: '分组控件', icon: Layers2 },
           { type: 'docPartObj', title: '文档部件控件', icon: FileCog },
-        ].map((item) => action(`doc-controls-${item.type}`, item.title, item.icon, 'doc.operation.insert-content-control', item.type)),
+        ].map((item) => action(`doc-controls-${item.type}`, item.title, item.icon, 'doc.operation.insert-content-control', item.type,
+          { disabled: controlsDisabled || !!context.tableControlInsertion && item.type !== 'repeatingSection' })),
       ] },
       ] },
       { id: 'doc-insert-structured-blocks', title: '高级块', order: 2, items: [
-        action('doc-insert-quote', '引用块', Quote, 'doc.operation.insert-quote', undefined, { order: 0, disabled: context.editingDisabled, gridLayout: { row: 1, column: 1, showLabel: true } }),
-        action('doc-insert-callout', '标注块', MessageSquareText, 'doc.operation.insert-callout', undefined, { order: 1, disabled: context.editingDisabled, gridLayout: { row: 2, column: 1, showLabel: true } }),
-        { ...action('doc-insert-column-group', '多栏组', Columns3, 'doc.operation.insert-column-group', undefined, { order: 2, disabled: context.editingDisabled,
+        action('doc-insert-quote', '引用块', Quote, 'doc.operation.insert-quote', undefined, { order: 0, disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason, gridLayout: { row: 1, column: 1, showLabel: true } }),
+        action('doc-insert-callout', '标注块', MessageSquareText, 'doc.operation.insert-callout', undefined, { order: 1, disabled: calloutDisabled, gridLayout: { row: 2, column: 1, showLabel: true } }),
+        { ...action('doc-insert-column-group', '多栏组', Columns3, 'doc.operation.insert-column-group', undefined, { order: 2, disabled: columnsDisabled,
           gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }), type: 'split', children: [
-          ...[2, 3, 4, 5].map(columnCount => action(`doc-insert-column-group-${columnCount}`, `${columnCount} 栏`, undefined, 'doc.operation.insert-column-group', { columnCount })),
-          action('doc-insert-column-group-custom', '设置比例和间距', undefined, 'doc.operation.insert-column-group'),
+          ...[2, 3, 4, 5].map(columnCount => action(`doc-insert-column-group-${columnCount}`, `${columnCount} 栏`, undefined, 'doc.operation.insert-column-group', { columnCount }, { disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason })),
+          action('doc-insert-column-group-custom', '设置比例和间距', undefined, 'doc.operation.insert-column-group', undefined, { disabled: columnsDisabled }),
         ] },
       ] },
       { id: 'doc-insert-extensions', title: '更多', order: 3, items: [
+        action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { order: 0, activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
+        action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { order: 0.1, disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
         documentShapeObjectRibbonItem(),
-        action('doc-insert-chart','图表',Grid2X2,'doc.operation.open-chart-editor',undefined,{disabled:context.editingDisabled,order:2,gridLayout:{row:2,column:2,showLabel:true}}),
-      action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
-      action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
-      action('doc-author-watermark', '作者水印', FileText, 'doc.operation.edit-document-watermarks', undefined, { order: 2, disabled: context.watermarkDisabled,
-        showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
+        action('doc-insert-chart', '图表', Grid2X2, 'doc.operation.open-chart-editor', undefined, { order: 2,
+          disabled: context.editingDisabled || context.chartInsertionDisabled, gridLayout: { row: 1, column: 3, showLabel: true } }),
+        action('doc-author-watermark', '作者水印', FileText, 'doc.operation.edit-document-watermarks', undefined, { order: 3, disabled: context.watermarkDisabled,
+          showLabel: true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true } }),
       ] },
     ] },
     // ONLYOFFICE web-apps f79972a: ReviewChanges.js:94-106 places tracking,

@@ -38,6 +38,7 @@ test('Facade publication isolates comments, honors the whole merged area, and re
   t.onTestFinished(() => readOnly.dispose())
   const viewer = sdk.FOffice.newAPI(readOnly).getActiveWorkbook().getActiveSheet()
   assert.equal(viewer.getCellThread(0, 1).replies[0].text, 'reply')
+  assert.throws(() => readOnly.executeCommandSync(sdk.SHEET_CELL_THREAD_COMMANDS.add, { unitId: id, sheetId, row: 0, col: 1 }), /只读/)
   assert.throws(() => viewer.changeCellThread(0, 1, { kind: 'resolve', resolved: true }), /只读/)
   book.undo(); assert.equal(sheet.getCellThread(0, 1).replies, undefined)
   book.redo(); assert.equal(sheet.getCellThread(0, 1).replies[0].text, 'reply')
