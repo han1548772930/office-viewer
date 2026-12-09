@@ -156,6 +156,10 @@ pub struct PdfContentObjectSpec {
     pub font_size: f64,
     pub bold: bool,
     pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub strikeout: bool,
     pub text_color: [f64; 3],
     pub alignment: PdfContentAlignment,
     pub wrap: bool,
@@ -572,6 +576,8 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         font_size: number(b"FontSize")?,
         bold: boolean(b"Bold")?,
         italic: boolean(b"Italic")?,
+        underline: owner.has(b"Underline") && boolean(b"Underline")?,
+        strikeout: owner.has(b"Strikeout") && boolean(b"Strikeout")?,
         text_color: numeric_array(document, owner, b"TextColor")?,
         alignment: PdfContentAlignment::parse(name(b"Alignment")?).ok_or_else(invalid)?,
         wrap: boolean(b"Wrap")?,
@@ -692,7 +698,8 @@ fn write_spec(
         "ID" => lopdf::text_string(&spec.id), "Kind" => spec.kind.name(), "Bounds" => numbers(spec.bounds),
         "Angle" => spec.angle.rem_euclid(360.0), "LineWidth" => spec.line_width,
         "Text" => lopdf::text_string(&spec.text), "FontName" => lopdf::text_string(&spec.font_name), "FontSize" => spec.font_size,
-        "Bold" => spec.bold, "Italic" => spec.italic, "TextColor" => numbers(spec.text_color), "Alignment" => spec.alignment.name(),
+        "Bold" => spec.bold, "Italic" => spec.italic, "Underline" => spec.underline, "Strikeout" => spec.strikeout,
+        "TextColor" => numbers(spec.text_color), "Alignment" => spec.alignment.name(),
         "Wrap" => spec.wrap, "Direction" => spec.direction.name(), "FlipX" => spec.flip_x, "BasisRotation" => basis_rotation,
         "Form" => object,
     };
@@ -1236,6 +1243,37 @@ pub(super) fn show_text(
     output.push_str("> Tj ET\n");
 }
 
+/// Uses the same physical offsets for plain and structured text decorations.
+pub(super) fn decorate_text(
+    output: &mut String,
+    [x, y]: [f64; 2],
+    size: f64,
+    width: f64,
+    direction: PdfContentDirection,
+    underline: bool,
+    strikeout: bool,
+) {
+    if width <= 0.0 || !underline && !strikeout {
+        return;
+    }
+    output.push_str("q [] 0 d 0 J\n");
+    for (enabled, offset) in [(underline, -0.13), (strikeout, 0.29)] {
+        if !enabled {
+            continue;
+        }
+        let [x1, y1, x2, y2] = if direction == PdfContentDirection::Vertical {
+            let x = x + width - size * offset;
+            [x, y, x, y + size]
+        } else {
+            let y = y + size * offset;
+            [x, y, x + width, y]
+        };
+        writeln!(output, "{:.6} w {x1:.6} {y1:.6} m {x2:.6} {y2:.6} l S", size * 0.055)
+            .expect("writing a String cannot fail");
+    }
+    output.push_str("Q\n");
+}
+
 fn horizontal_text(
     document: &Document,
     page: ObjectId,
@@ -1291,6 +1329,8 @@ fn horizontal_text(
         if needs_actual {
             output.push_str("EMC\n");
         }
+        decorate_text(output, [x, y], size, measured + spaces as f64 * spacing,
+            spec.direction, spec.underline, spec.strikeout);
     }
     Ok(font.font)
 }
@@ -1377,6 +1417,7 @@ fn vertical_text(
         let x = placement.width - padding - (column as f64 + 1.0) * step + (step - width) / 2.0;
         let y = placement.height - padding - row as f64 * step - size;
         show_text(output, &font.encoded[index], x, y, size, &font, "OF0", 0.0);
+        decorate_text(output, [x, y], size, width, spec.direction, spec.underline, spec.strikeout);
     }
     Ok(font.font)
 }
@@ -2020,6 +2061,8 @@ mod tests {
             font_size: 16.0,
             bold: true,
             italic: false,
+            underline: false,
+            strikeout: false,
             text_color: [0.0, 0.0, 0.0],
             alignment: PdfContentAlignment::Center,
             wrap: true,

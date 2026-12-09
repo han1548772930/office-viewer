@@ -173,6 +173,8 @@ mod tests {
             font_size: 12.0,
             bold: false,
             italic: false,
+            underline: false,
+            strikeout: false,
             text_color: [0.0, 0.0, 0.0],
             alignment: PdfContentAlignment::Left,
             wrap: false,

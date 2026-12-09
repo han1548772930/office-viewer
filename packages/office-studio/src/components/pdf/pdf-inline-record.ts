@@ -1,7 +1,7 @@
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
-import { pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
-import { replacePdfTextRecordRange, updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
+import { normalizePdfStructuredContent, pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
+import { pdfTextRecordStyleAt, replacePdfTextRecordRange, updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
 import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
@@ -13,6 +13,9 @@ export function changePdfInlineRecord(body: PdfStructuredContent, id: string, te
   const records = pdfInlineRecords(body)
   if (!records.some(record => record.id === id)) throw new RangeError('PDF text record no longer exists.')
   if (records.find(record => record.id === id)!.text === text) return body
+  // Reuse the canonical record validator without renormalizing the entire table
+  // on every input. Reject byte limits and forbidden control characters atomically.
+  normalizePdfStructuredContent({ kind: 'paragraph', blocks: [{ id, text }] })
   if (body.kind === 'table') return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, text } : cell) }
   const update = <T extends { id: string; text: string }>(record: T): T => {
     const insertedLength = selection && text.length - record.text.length + selection.end - selection.start
@@ -27,7 +30,8 @@ export function changePdfInlineRecord(body: PdfStructuredContent, id: string, te
   return { ...body, items: body.items.map(item => item.id === id ? update(item) : item) }
 }
 
-export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string, layout?: PdfContentRecordLayout): PdfContentObject {
+export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string, layout?: PdfContentRecordLayout,
+  selection?: { start: number; end: number }): PdfContentObject {
   if (!body || !id) return object
   const record = pdfInlineRecords(body).find(record => record.id === id)
   if (!record) return object
@@ -37,14 +41,17 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
     return { ...object, body, text: cell.text, alignment: cell.style?.horizontalAlignment ?? object.alignment,
       fontName: cell.style?.fontFamily ?? object.fontName, fontSize: cell.style?.fontSize ?? object.fontSize,
       bold: cell.style?.bold ?? object.bold, italic: cell.style?.italic ?? object.italic,
+      underline: cell.style?.underline ?? object.underline, strikeout: cell.style?.strikeout ?? object.strikeout,
       textColor: layout?.textColor ?? (cell.style?.fontColor ? pdfStructuredRgb(cell.style.fontColor) : object.textColor),
       fill: layout?.fill !== undefined ? layout.fill : fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
   }
   const block = body.kind === 'paragraph' ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
-  return { ...object, body, text: block.text, fontName: block.textStyle?.fontFamily ?? object.fontName,
-    fontSize: block.textStyle?.fontSize ?? object.fontSize, bold: block.textStyle?.bold ?? object.bold,
-    italic: block.textStyle?.italic ?? object.italic, alignment: block.style?.align ?? object.alignment,
-    textColor: block.textStyle?.fill ? pdfStructuredRgb(block.textStyle.fill) : object.textColor }
+  const style = selection ? pdfTextRecordStyleAt(block, selection.start, selection.start === selection.end ? 'backward' : 'forward') : block.textStyle
+  return { ...object, body, text: block.text, fontName: style?.fontFamily ?? object.fontName,
+    fontSize: style?.fontSize ?? object.fontSize, bold: style?.bold ?? object.bold,
+    italic: style?.italic ?? object.italic, underline: style?.underline ?? object.underline, strikeout: style?.strikeout ?? object.strikeout,
+    alignment: block.style?.align ?? object.alignment,
+    textColor: style?.fill ? pdfStructuredRgb(style.fill) : object.textColor }
 }
 
 /** Projects the native layout into CSS pixels, including page and object rotation. */

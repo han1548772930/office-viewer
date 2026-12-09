@@ -11,7 +11,7 @@ import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts
 import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfDestinationView, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
-import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
+import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
 import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
@@ -251,17 +251,26 @@ const { objects: contentObjects, selected: selectedObject, panelOpen: contentPan
   imageRequest, imageBusy, imageError } = content
 let stagedStructuredContent: PdfStructuredContent | undefined
 const selectedObjectIndex = computed(() => contentObjects.value.findIndex(object => object.id === selectedObject.value?.id))
-const formatPainter = shallowRef<{ pdf: FPdf; userId: string; revision: number; sourceId: string; sourcePage: string;
-  format: PdfObjectFormatting; continuous: boolean }>()
+const formatPainter = shallowRef<{ pdf: FPdf; studio: OfficeStudio; userId: string; revision: number; sourceId: string; sourcePage: string;
+  sourceRecordId?: string; format?: PdfObjectFormatting; continuous: boolean; task?: AbortController }>()
 const canFormatSelection = computed(() => {
   const object = selectedObject.value
-  return canEditContent.value && !!object && !!pdfObjectFormatting(object)
+  return canEditContent.value && !!object && canFormatPdfObject(object)
 })
-watch([() => props.pdf, () => props.studio.currentUserId, revision, canEditContent], () => {
+watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId, revision, canEditContent], () => {
   const session = formatPainter.value
-  if (session && (session.pdf !== props.pdf || session.userId !== props.studio.currentUserId
+  if (session && (session.pdf !== props.pdf || session.studio !== props.studio || session.studio.isDisposed || session.userId !== props.studio.currentUserId
     || session.revision !== revision.value || !canEditContent.value)) formatPainter.value = undefined
 })
+watch(formatPainter, (session, previous) => { if (previous?.task !== session?.task) previous?.task?.abort() }, { flush: 'sync' })
+watch([currentId, () => selectedObject.value?.id, () => content.selectedCell.value, objectMode,
+  () => extensions.value?.isUIVisible('content')], () => {
+  const session = formatPainter.value
+  if (session && (objectMode.value !== 'select-object' || extensions.value?.isUIVisible('content') === false
+    || session.task && (session.sourcePage !== currentId.value || session.sourceId !== selectedObject.value?.id
+      || session.sourceRecordId !== selectedTextRecordId()))) formatPainter.value = undefined
+})
+onBeforeUnmount(() => { formatPainter.value = undefined })
 watch(currentId, () => { if (formatPainter.value) content.select('', false) }, { flush: 'post' })
 const pageFiles = usePdfPageFiles({
   pdf: () => props.pdf, studio: () => props.studio, revision, canAssemble: canOrganizePages, canExport, canCopy, queue, focus, navigate: pick,
@@ -352,8 +361,8 @@ const selectedTextFormatting = computed(() => {
     : { recordId: selectedTextRecordId() }
   const value = readPdfTextFormatting(object, selection)
   const pending = editing?.object.id === object.id ? inlineText.insertionStyle.value : undefined
-  return pending ? { ...value, fontName: pending.fontFamily ?? value.fontName, fontSize: pending.fontSize ?? value.fontSize,
-    bold: pending.bold ?? value.bold, italic: pending.italic ?? value.italic } : value
+  return pending ? { ...value, fontName: pending.fontFamily ?? object.fontName, fontSize: pending.fontSize ?? object.fontSize,
+    bold: pending.bold ?? object.bold, italic: pending.italic ?? object.italic } : value
 })
 const annotationScope = ref<'current' | 'all'>('all')
 let annotationSelectionEpoch = 0
@@ -857,36 +866,68 @@ function transformCanvasObject(id: string, bounds: Parameters<typeof content.tra
 
 // Univer shares single-use and continuous source/target sessions with the Canvas.
 // Fixed source: packages/ui/src/services/format-painter/format-painter-session.service.ts.
-function startFormatPainter(continuous = false): void {
+function startFormatPainter(continuous = false): boolean {
   if (formatPainter.value) {
     formatPainter.value = continuous ? { ...formatPainter.value, continuous: true } : undefined
     focus()
-    return
+    return true
   }
-  if (!canFormatSelection.value) return
+  if (!canFormatSelection.value || inlineText.busy.value || inlineDraft.value?.composing) return false
   const source = selectedObject.value, editing = inlineDraft.value
-  const format = source && pdfObjectFormatting(source, editing?.body && editing.object.id === source.id
-    ? { body: editing.body, recordId: editing.recordId, ...inlineText.selection.value } : {})
+  if (!source) return false
+  const selection = editing?.body && editing.object.id === source.id
+    ? { body: editing.body, recordId: editing.recordId, ...inlineText.selection.value, insertionStyle: inlineText.insertionStyle.value }
+    : { recordId: selectedTextRecordId() }
+  const format = source.kind === 'table' ? undefined : pdfObjectFormatting(source, selection)
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
   if (!prepareCurrentInput() || props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== user
-    || selectedObject.value?.id !== source?.id) return
+    || selectedObject.value?.id !== source.id) return false
   const object = selectedObject.value
-  if (!object || !format) return
-  formatPainter.value = {
-    pdf: props.pdf, userId: props.studio.currentUserId, revision: revision.value, sourceId: object.id, sourcePage: currentId.value, format, continuous,
+  if (!object || !format && object.kind !== 'table') return false
+  if (object.body?.kind === 'table' && selection.recordId) {
+    const index = object.body.cells.findIndex(cell => cell.id === selection.recordId)
+    if (index < 0) return false
+    content.selectCell({ row: Math.floor(index / object.body.columnCount), column: index % object.body.columnCount })
   }
+  const task = object.kind === 'table' ? new AbortController() : undefined
+  formatPainter.value = {
+    pdf, studio, userId: user, revision: revision.value, sourceId: object.id, sourcePage: currentId.value,
+    sourceRecordId: selection.recordId, format, continuous, task,
+  }
+  if (task) void pdf.getContentLayout(currentId.value, object.id, { signal: task.signal }).then(records => {
+    const session = formatPainter.value
+    if (!session || session.task !== task || task.signal.aborted || session.pdf !== props.pdf || session.studio !== props.studio
+      || studio.isDisposed || studio.currentUserId !== session.userId || revision.value !== session.revision
+      || currentId.value !== session.sourcePage || selectedObject.value?.id !== object.id
+      || selectedTextRecordId() !== session.sourceRecordId || !canEditContent.value
+      || actionLocked(session.continuous ? actions.formatPainterContinuous : actions.formatPainter)) {
+      if (session?.task === task) formatPainter.value = undefined
+      return
+    }
+    formatPainter.value = { ...session, task: undefined, format: pdfObjectFormatting(object, { recordId: session.sourceRecordId, tableLayout: records }) }
+  }).catch(reason => {
+    if (formatPainter.value?.task === task) {
+      const cancelled = task.signal.aborted
+      formatPainter.value = undefined
+      if (!cancelled) report(reason)
+    }
+  })
   focus()
+  return true
 }
 
 function selectCanvasObject(id: string, openPanel: boolean, cell?: PdfTableCellPosition): boolean {
   if ((inlineDraft.value || inlineText.busy.value || selectedObject.value?.id !== id || cell && (content.selectedCell.value?.row !== cell.row
     || content.selectedCell.value?.column !== cell.column)) && !prepareCurrentInput()) return false
   const session = formatPainter.value
+  if (session?.task) return false
   const target = session && contentObjects.value.find(object => object.id === id)
-  if (session && target && (session.sourceId !== id || session.sourcePage !== currentId.value)
-    && session.pdf === props.pdf && session.userId === props.studio.currentUserId && session.revision === revision.value
+  const targetCell = target?.body?.kind === 'table' && cell ? pdfTableRangeAtCell(target.body, cell) : undefined
+  const recordId = target?.body?.kind === 'table' ? target.body.cells[targetCell ? targetCell.top * target.body.columnCount + targetCell.left : 0]?.id : undefined
+  if (session?.format && target && (session.sourceId !== id || session.sourcePage !== currentId.value || session.sourceRecordId !== recordId)
+    && session.pdf === props.pdf && session.studio === props.studio && session.userId === props.studio.currentUserId && session.revision === revision.value
     && canEditContent.value && !actionLocked(session.continuous ? actions.formatPainterContinuous : actions.formatPainter)) {
-    const patch = pdfFormattingPatch(session.format, target)
+    const patch = pdfFormattingPatch(session.format, target, recordId)
     if (patch && content.patch(id, patch, session.revision) && formatPainter.value === session) {
       formatPainter.value = session.continuous ? { ...session, revision: revision.value } : undefined
     }
@@ -898,6 +939,11 @@ function clearFormatting(): boolean {
   if (!canFormatSelection.value || inlineText.busy.value || inlineDraft.value?.composing) return false
   const editing = inlineDraft.value
   if (editing?.body && editing.object.id === selectedObject.value?.id) {
+    if (editing.body.kind === 'table') {
+      const changed = inlineText.clearCellFormatting()
+      if (changed) formatPainter.value = undefined
+      return changed
+    }
     const defaults = pdfClearFormattingPatch(editing.object)
     if (!defaults) return false
     const changed = inlineText.formatText({ fontFamily: defaults.fontName, fontSize: defaults.fontSize,
@@ -907,7 +953,7 @@ function clearFormatting(): boolean {
   }
   if (!prepareCurrentInput()) return false
   const object = selectedObject.value
-  const patch = object && pdfClearFormattingPatch(object)
+  const patch = object && pdfClearFormattingPatch(object, selectedTextRecordId())
   if (!object || !patch) return false
   formatPainter.value = undefined
   return content.patch(object.id, patch, revision.value, true)
@@ -1441,6 +1487,8 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.moveBookmark: return onBookmarkAction('move', typeof params.value === 'string' ? params.value : undefined)
     case actions.removeBookmark: return onBookmarkAction('delete', typeof params.value === 'string' ? params.value : undefined)
     case actions.clearFormatting: return clearFormatting()
+    case actions.formatPainter: return startFormatPainter()
+    case actions.formatPainterContinuous: return startFormatPainter(true)
     case actions.textFont: return typeof params.value === 'string' && patchSelectedText({ fontName: params.value })
     case actions.textSize: return typeof params.value === 'number' && patchSelectedText({ fontSize: params.value })
     case actions.textBold: return patchSelectedText({ bold: !selectedTextFormatting.value?.bold })
@@ -1555,8 +1603,6 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.paste:
         if (pageID === currentId.value) void clipboard.paste(params.at ?? visiblePageCenter() ?? [.5, .5], nativePasteContent)
         return
-      case actions.formatPainter: startFormatPainter(); return
-      case actions.formatPainterContinuous: startFormatPainter(true); return
       case actions.annotationHighlight: startAnnotation('highlight'); return
       case actions.annotationUnderline: startAnnotation('underline'); return
       case actions.annotationStrikeout: startAnnotation('strikeout'); return
@@ -1905,7 +1951,7 @@ const tabs = computed<RibbonTab[]>(() => {
         placed(item(PDF_COMMANDS.undo, '撤销', Undo2, !canUndo.value), 1, 1),
         placed(item(PDF_COMMANDS.redo, '重做', Redo2, !canRedo.value), 2, 1),
         placed({ ...item(actions.formatPainter, '格式刷', Palette, !canFormatSelection.value && !formatPainter.value),
-          subId: actions.formatPainterContinuous, tooltip: '格式刷（双击连续使用，Esc 退出）', activated: !!formatPainter.value }, 1, 2),
+          subId: actions.formatPainterContinuous, tooltip: formatPainter.value?.task ? '正在读取表格格式…' : '格式刷（双击连续使用，Esc 退出）', activated: !!formatPainter.value }, 1, 2),
         placed(item(actions.clearFormatting, '清除格式', Eraser, !canFormatSelection.value), 2, 2),
       ] },
       { id: 'pdf-clipboard', title: '剪贴板', items: [
@@ -2237,6 +2283,7 @@ defineExpose({ save, saveCopy, focus })
             @select="id => execute(actions.selectBookmark, { value: id })" @execute="(command, id) => execute(command, { value: id })" />
         </template>
         <div ref="viewport" class="pdf-viewport" :class="{ 'is-hand-mode': handEnabled(), 'is-grabbing': grabbing, 'is-format-painter': !!formatPainter }" tabindex="0" role="region"
+          :aria-busy="!!formatPainter?.task"
           :aria-label="`PDF 第 ${selectedIndex + 1} 页，共 ${pages.length} 页`"
           :aria-description="drawingLink ? '按 Enter 输入链接区域，按 Escape 取消。' : designDrawing ? '按 Enter 放置字段，按 Escape 取消。' : undefined"
           :aria-keyshortcuts="drawingLink || designDrawing ? 'Enter Escape' : undefined"
@@ -2267,6 +2314,7 @@ defineExpose({ save, saveCopy, focus })
                 :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value" :locked="inlineText.locked.value"
                 :layout="inlineText.layout.value" :layout-current="inlineText.layoutCurrent.value"
                 :editor-owner="ribbonEditorOwner" @selection="inlineText.select"
+                :is-shortcut-enabled="() => extensions?.shortcuts.isEnabled() !== false"
                 @format="value => execute(value === 'bold' ? actions.textBold : actions.textItalic)"
                 :record-id="inlineDraft.recordId" :focus-version="inlineDraft.focusVersion" :caret="inlineDraft.caret"
                 :scale="frame.width / (selected.rotation % 180 === 0 ? selected.width : selected.height)" :page-rotation="selected.rotation"

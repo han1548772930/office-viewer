@@ -7,7 +7,7 @@ use lopdf::{Dictionary, Document, ObjectId, dictionary};
 use serde::{Deserialize, Serialize};
 
 use super::content_objects::{self, FontStyle, PdfContentObjectSpec};
-use super::form;
+use crate::forms::form;
 use crate::PdfError;
 
 pub(crate) const MAX_CHART_BYTES: usize = 64 * 1024;

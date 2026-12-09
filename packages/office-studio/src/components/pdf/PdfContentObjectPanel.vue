@@ -49,7 +49,7 @@ const fontOptions = ['Helvetica', 'Times-Roman', 'Courier', 'SimSun', 'Noto Sans
 interface Draft {
   x: number | null; y: number | null; width: number | null; height: number | null; angle: number | null
   fillEnabled: boolean; fill: string; strokeEnabled: boolean; stroke: string; lineWidth: number | null
-  text: string; fontName: string; fontSize: number | null; bold: boolean; italic: boolean; textColor: string
+  text: string; fontName: string; fontSize: number | null; bold: boolean; italic: boolean; underline: boolean; strikeout: boolean; textColor: string
   alignment: PdfContentObject['alignment']; direction: PdfContentObject['direction']; wrap: boolean; flipX: boolean
   crop: [number | null, number | null, number | null, number | null]
   body?: PdfStructuredContent
@@ -79,6 +79,7 @@ watch([() => props.object, () => props.revision, () => props.page.id, () => comp
     x: rounded(left * width), y: rounded(top * height), width: rounded((right - left) * width), height: rounded((bottom - top) * height), angle: object.angle,
     fillEnabled: !!object.fill, fill: annotationHex(object.fill ?? [1, 1, 1]), strokeEnabled: !!object.stroke, stroke: annotationHex(object.stroke ?? [0, 0, 0]),
     lineWidth: object.lineWidth, text: object.text, fontName: object.fontName, fontSize: object.fontSize, bold: object.bold, italic: object.italic,
+    underline: object.underline ?? false, strikeout: object.strikeout ?? false,
     textColor: annotationHex(object.textColor), alignment: object.alignment, direction: object.direction, wrap: object.wrap, flipX: object.flipX,
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
     body: object.body,
@@ -185,6 +186,8 @@ function commitDraft(): boolean {
   if (value.fontName !== before.fontName) patch.fontName = value.fontName
   if (value.bold !== before.bold) patch.bold = value.bold
   if (value.italic !== before.italic) patch.italic = value.italic
+  if (value.underline !== before.underline) patch.underline = value.underline
+  if (value.strikeout !== before.strikeout) patch.strikeout = value.strikeout
   if (value.wrap !== before.wrap) patch.wrap = value.wrap
   if (value.alignment !== before.alignment) patch.alignment = value.alignment
   if (value.direction !== before.direction) patch.direction = value.direction
@@ -297,6 +300,7 @@ function resetCrop(): void {
           <FormItem v-if="draft.body?.kind !== 'table'" label="文字颜色"><ColorPicker v-model:value="draft.textColor" value-format="hex" disabled-alpha aria-label="对象文字颜色" size="small" /></FormItem>
         </div>
         <div class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.bold">粗体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.italic">斜体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.wrap">自动换行</Checkbox></FormItem></div>
+        <div v-if="!draft.wordArt" class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.underline">下划线</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.strikeout">删除线</Checkbox></FormItem></div>
         <FormItem label="对齐" :html-for="`${fieldsId}-alignment`"><Select :id="`${fieldsId}-alignment`" v-model:value="draft.alignment" :options="alignmentOptions" :virtual="false" size="small" /></FormItem>
         <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
       </template>

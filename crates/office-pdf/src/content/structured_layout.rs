@@ -297,8 +297,8 @@ impl<'spec> Layout<'spec> {
             color: style
                 .and_then(|style| style.fill)
                 .unwrap_or(self.spec.text_color),
-            underline: style.and_then(|style| style.underline).unwrap_or(false),
-            strikeout: style.and_then(|style| style.strikeout).unwrap_or(false),
+            underline: style.and_then(|style| style.underline).unwrap_or(self.spec.underline),
+            strikeout: style.and_then(|style| style.strikeout).unwrap_or(self.spec.strikeout),
         }
     }
 
@@ -1911,25 +1911,8 @@ pub(super) fn paint(
                 if line.original.is_some() {
                     output.push_str("EMC\n");
                 }
-                for (enabled, offset) in
-                    [(line.style.underline, -0.13), (line.style.strikeout, 0.29)]
-                {
-                    if enabled && line.width > 0.0 {
-                        let [x1, y1, x2, y2] = if spec.direction == PdfContentDirection::Vertical {
-                            let x = x + line.width - line.style.size * offset;
-                            [x, y, x, y + line.style.size]
-                        } else {
-                            let y = y + line.style.size * offset;
-                            [x, y, x + line.width, y]
-                        };
-                        writeln!(
-                            output,
-                            "{:.6} w {x1:.6} {y1:.6} m {x2:.6} {y2:.6} l S",
-                            line.style.size * 0.055,
-                        )
-                        .expect("writing a String cannot fail");
-                    }
-                }
+                content_objects::decorate_text(output, [x, y], line.style.size, line.width,
+                    spec.direction, line.style.underline, line.style.strikeout);
                 output.push_str("Q\n");
             }
         }

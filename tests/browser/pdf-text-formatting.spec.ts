@@ -144,6 +144,92 @@ test('PDF inline keyboard formatting and clear formatting affect only the retain
     { start: 5, end: 10, textStyle: { italic: true } }] })
 })
 
+test('PDF inline formatting observes live nested shortcut disable leases without disabling ribbon commands', async ({ page }) => {
+  const { workbench, input } = await setup(page, 'grid')
+  await selectRange(input, 0, 5)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const shortcuts = officeAPI.getShortcut(), first = shortcuts.disableShortcut(), second = shortcuts.disableShortcut()
+    Object.assign(window, { releasePdfShortcutFirst: () => first.dispose(), releasePdfShortcutSecond: () => second.dispose() })
+  })
+  const bold = workbench.getByRole('button', { name: '粗体', exact: true })
+  await input.press('ControlOrMeta+b')
+  await expect(bold).toHaveAttribute('aria-pressed', 'true')
+  await page.evaluate(() => (window as Window & { releasePdfShortcutFirst(): void }).releasePdfShortcutFirst())
+  await input.press('ControlOrMeta+b')
+  await expect(bold).toHaveAttribute('aria-pressed', 'true')
+  await bold.click()
+  await expect(bold).toHaveAttribute('aria-pressed', 'false')
+  await page.evaluate(() => (window as Window & { releasePdfShortcutSecond(): void }).releasePdfShortcutSecond())
+  await input.press('ControlOrMeta+b')
+  await expect(bold).toHaveAttribute('aria-pressed', 'true')
+})
+
+for (const variant of ['classic', 'grid'] as const) {
+  test(`PDF ${variant} table painter copies native theme appearance to one cell and clear restores inheritance`, async ({ page }) => {
+    await page.setViewportSize({ width: 1800, height: 1000 })
+    await page.goto('/')
+    await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+    const initial = await evaluateWorkbench(page, ({ officeAPI, studio }, variant) => {
+      officeAPI.setRibbonType(variant)
+      const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+      const table = first.insertTable({ left: 60, top: 70, width: 360, height: 180, rowCount: 2, columnCount: 2,
+        cellTexts: ['Source', 'Target', 'Keep A', 'Keep B'], styleId: 'dark', options: { firstCol: true, firstRow: false, bandRow: false },
+        defaultCellStyle: { fontSize: 18, padding: { top: 5, right: 10, bottom: 5, left: 10 } } })
+      table.getCell(0, 0).setStyle({ fontFamily: 'Courier', bold: true, underline: true })
+      table.getCell(0, 1).setStyle({ fontFamily: 'Helvetica', italic: true, strikeout: true, fill: '#f00' })
+      studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+      studio.executeCommandSync('pdf.ui.set-zoom', { unitId: pdf.getId(), zoom: 'fit-page' })
+      return { id: table.getId(), object: table.getData(), revision: pdf.getRevision() }
+    }, variant)
+    const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+    const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+    const clickCell = async (row: number, column: number, edit = false) => {
+      await expect(paper).toHaveAttribute('aria-busy', 'false')
+      const bounds = initial.object.bounds, box = (await paper.boundingBox())!
+      const position = { x: (bounds[0] + (bounds[2] - bounds[0]) * (column + .5) / 2) * box.width,
+        y: (bounds[1] + (bounds[3] - bounds[1]) * (row + .5) / 2) * box.height }
+      if (edit) await paper.dblclick({ position })
+      else await paper.click({ position })
+    }
+    const body = () => evaluateWorkbench(page, ({ officeAPI }, id) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getTables()
+      .find(table => table.getId() === id)!.getData().body, initial.id)
+    await clickCell(0, 0)
+    await workbench.getByRole('button', { name: '格式刷', exact: true }).click()
+    await expect(viewport).toHaveAttribute('aria-busy', 'false')
+    await expect(workbench.getByRole('button', { name: '格式刷', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect(paper).toHaveAttribute('aria-busy', 'false')
+    await clickCell(0, 1)
+    await expect.poll(async () => (await body()).cells[1]?.style).toMatchObject({ fontFamily: 'Courier', bold: true, underline: true,
+      italic: false, strikeout: false, fontColor: [1, 1, 1], fill: [.11, .2, .38] })
+    const painted = await body()
+    expect(painted.cells.map(cell => cell.text)).toEqual(['Source', 'Target', 'Keep A', 'Keep B'])
+    expect(painted.cells.slice(2)).toEqual(initial.object.body.cells.slice(2))
+    expect(painted.theme).toEqual(initial.object.body.theme)
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(initial.revision + 1)
+    await viewport.press('ControlOrMeta+z')
+    await expect.poll(body).toEqual(initial.object.body)
+    await viewport.press('ControlOrMeta+y')
+    await expect.poll(body).toEqual(painted)
+    await clickCell(0, 1, true)
+    const input = paper.getByRole('textbox', { name: '编辑页内文字' })
+    await input.fill('Edited target')
+    await workbench.getByRole('button', { name: '清除格式', exact: true }).click()
+    await expect(input).toBeVisible()
+    expect(await body()).toEqual(painted)
+    await input.press('ControlOrMeta+Enter')
+    await expect.poll(async () => (await body()).cells[1]).toEqual({ id: painted.cells[1]!.id, text: 'Edited target', style: undefined })
+    const cleared = await body()
+    const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
+      const bytes = await officeAPI.getActivePdf()!.exportPdf(), pdf = await officeAPI.openPdf(bytes, { makeCurrent: false })
+      try { return pdf.getPageByIndex(0)!.getTables()[0]!.getData().body }
+      finally { officeAPI.closePdf(pdf.getId()) }
+    })
+    expect(reopened).toEqual(cleared)
+    await viewport.press('ControlOrMeta+z')
+    await expect.poll(body).toEqual(painted)
+  })
+}
+
 test('PDF format painter copies the selected run into a structured target and preserves its contents through undo', async ({ page }) => {
   const { workbench, viewport, paper, input, identity } = await setup(page, 'grid')
   await input.press('Escape')

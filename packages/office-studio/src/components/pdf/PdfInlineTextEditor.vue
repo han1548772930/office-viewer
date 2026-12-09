@@ -13,14 +13,13 @@ import { hitPdfInlineCanvas, movePdfInlineCanvasCaret, pdfInlineCanvasCaret, pdf
 
 const props = defineProps<{ object: PdfContentObject; value: string; scale: number; pageRotation: number
   width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; layout?: PdfContentRecordLayout; layoutCurrent?: boolean
-  busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string; editorOwner?: string }>()
-const emit = defineEmits<{ change: [value: string]; commit: [focus: boolean]; cancel: []; composition: [active: boolean]
+  busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string; editorOwner?: string; isShortcutEnabled?: () => boolean }>()
+const emit = defineEmits<{ change: [value: string, inputType?: string]; commit: [focus: boolean]; cancel: []; composition: [active: boolean]
   selection: [start: number, end: number]
   format: [kind: 'bold' | 'italic']
   split: [start: number, end: number]; navigate: [direction: 'forward' | 'backward', start: number, end: number]
   deleteBoundary: [direction: 'forward' | 'backward', start: number, end: number] }>()
 const { token } = theme.useToken()
-const input = ref<{ focus(options?: FocusOptions): void }>()
 const host = ref<HTMLElement>()
 const canvasHost = ref<HTMLElement>()
 const surface = shallowRef<RenderSurface>()
@@ -35,6 +34,7 @@ let emittedSelection: { recordId?: string; start: number; end: number } | undefi
 let retainedRibbonFocus = false
 let pointerOwner: Element | undefined
 let pointerOwnerTimer: ReturnType<typeof setTimeout> | undefined
+let inputType: string | undefined
 let preferredAxis: number | undefined
 let press: { pointerId: number; anchor: number; recordId: string | undefined; value: string } | undefined
 const frame = computed(() => pdfInlinePlacement(props.object, props.bounds ?? [0, 0, 1, 1], props.width, props.height, props.pageRotation))
@@ -66,15 +66,16 @@ const appearance = computed<CSSProperties>(() => {
     lineHeight: `${(block?.style?.lineHeight ?? object.fontSize * 1.2) * props.scale}px`,
     padding: textBounds ? '0' : props.recordId ? cell ? `${padding.top * props.scale}px ${padding.right * props.scale}px ${padding.bottom * props.scale}px ${padding.left * props.scale}px` : '0' : undefined,
     textIndent: `${(block?.style?.firstLineIndent ?? 0) * props.scale}px`,
-    textDecoration: [(cell?.style?.underline ?? block?.textStyle?.underline) ? 'underline' : '',
-      (cell?.style?.strikeout ?? block?.textStyle?.strikeout) ? 'line-through' : ''].filter(Boolean).join(' ') || 'none',
+    textDecoration: [object.underline ? 'underline' : '', object.strikeout ? 'line-through' : ''].filter(Boolean).join(' ') || 'none',
     textAlign: object.alignment, writingMode: object.direction === 'vertical' ? 'vertical-rl' as const : 'horizontal-tb' as const }
 })
 
 function element(): HTMLTextAreaElement | null { return host.value?.querySelector('textarea') ?? null }
 function captureSelection(): void {
   const target = element()
-  if (!target) return
+  // Ant may still hold a rejected value until its controlled-value microtask.
+  // Never send that value's range back into the retained document draft.
+  if (!target || target.value !== props.value) return
   selection.value = { start: target.selectionStart, end: target.selectionEnd, backward: target.selectionDirection === 'backward' }
   caretVisible.value = true
   const offset = selection.value.backward ? selection.value.start : selection.value.end
@@ -133,7 +134,12 @@ function doubleClick(event: MouseEvent): void {
   const caret = pdfInlineCanvasCaret(native, word.end) ?? { ...hit, offset: word.end }
   select(word.start, caret)
 }
-function change(value: string): void { clearPress(); preferredAxis = undefined; activeCaret.value = undefined; emit('change', value); void nextTick(captureSelection) }
+function beforeInput(event: InputEvent): void { captureSelection(); inputType = event.inputType }
+function change(value: string): void {
+  clearPress(); preferredAxis = undefined; activeCaret.value = undefined
+  const type = inputType; inputType = undefined
+  emit('change', value, type); void nextTick(captureSelection)
+}
 function setComposition(value: boolean): void { clearPress(); composing.value = value; emit('composition', value); void nextTick(captureSelection) }
 function editorRelated(target: Element | null | undefined): boolean {
   if (!target || !props.editorOwner) return false
@@ -176,8 +182,10 @@ function blur(event: FocusEvent): void {
 }
 function keydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229 || composing.value) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && ['b', 'i'].includes(event.key.toLowerCase())) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['b', 'i'].includes(event.key.toLowerCase())) {
+    if (props.isShortcutEnabled?.() === false) return
     event.preventDefault(); event.stopPropagation()
+    if (props.busy || props.locked) return
     captureSelection()
     emit('format', event.key.toLowerCase() === 'b' ? 'bold' : 'italic')
     return
@@ -232,9 +240,11 @@ function focusInput(): void {
   const id = props.recordId, version = props.focusVersion
   void nextTick(() => {
     if (!host.value?.isConnected || id !== props.recordId || version !== props.focusVersion || composing.value) return
-    input.value?.focus({ preventScroll: true })
-    const element = host.value.querySelector('textarea')
-    if (element && props.caret !== undefined) element.setSelectionRange(props.caret, props.caret)
+    // Ant TextArea's exposed focus() discards options; the existing input bridge
+    // keeps viewport scroll stable when a record transition restores focus.
+    const target = element()
+    target?.focus({ preventScroll: true })
+    if (target && props.caret !== undefined) target.setSelectionRange(props.caret, props.caret)
     captureSelection()
   })
 }
@@ -262,6 +272,7 @@ onMounted(() => {
 watch(() => props.focusVersion, focusInput)
 watch([geometry, selection, activeCaret, focused, caretVisible, () => props.layoutCurrent, () => props.busy, () => props.scale, () => props.object.fill, token], render)
 watch([() => props.recordId, () => props.value, composing, () => props.busy], clearPress)
+watch(() => props.recordId, () => { inputType = undefined })
 watch(() => props.editorOwner, () => { retainedRibbonFocus = false; pointerOwner = undefined })
 onBeforeUnmount(() => {
   active = false; clearPress(); if (blinkTimer !== undefined) clearInterval(blinkTimer)
@@ -276,9 +287,9 @@ onBeforeUnmount(() => {
 <template>
   <div ref="host" class="pdf-inline-text" :class="{ 'pdf-inline-canvas': canvasMode }" :style="placement" :data-pdf-record-id="recordId" :data-pdf-layout-current="layoutCurrent" :aria-busy="busy"
     @pointerdown.stop="pointerDown" @pointermove.stop="pointerMove" @pointerup.stop="clearPress" @pointercancel.stop="clearPress" @lostpointercapture="clearPress"
-    @dblclick.stop="doubleClick" @keydown="keydown" @keyup="captureSelection" @select.capture="captureSelection" @beforeinput.capture="captureSelection">
+    @dblclick.stop="doubleClick" @keydown="keydown" @keyup="captureSelection" @select.capture="captureSelection" @beforeinput.capture="beforeInput">
     <div ref="canvasHost" class="pdf-inline-canvas-host" :style="{ visibility: canvasMode ? 'visible' : 'hidden' }" aria-hidden="true" />
-    <TextArea ref="input" aria-label="编辑页内文字" :value="value" :style="appearance" :dir="object.direction === 'rtl' ? 'rtl' : 'ltr'"
+    <TextArea aria-label="编辑页内文字" :value="value" :style="appearance" :dir="object.direction === 'rtl' ? 'rtl' : 'ltr'"
       :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="change"
       @compositionstart="setComposition(true)" @compositionend="setComposition(false)" @focus="captureSelection" @blur="blur" />
   </div>

@@ -37,6 +37,186 @@ function fixture() {
 }
 
 describe('PDF native record input sessions', () => {
+  it('opens a merged covered cell at its visible anchor and clears only that cell formatting in the draft', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...normalizeContentObject({ kind: 'table', bounds: [.1, .1, .7, .5], body: {
+        kind: 'table', rowCount: 1, columnCount: 2, rowSizes: [30], columnSizes: [100, 100],
+        theme: { styleId: 'dark' }, merges: [{ top: 0, left: 0, bottom: 0, right: 1 }], cells: [
+          { id: 'anchor', text: 'Visible', style: { fill: '#123', bold: true, horizontalAlignment: 'right' } },
+          { id: 'covered', text: 'Stored', style: { italic: true } },
+        ],
+      } }), id: 'object', basisRotation: 0 }
+      const opening = h.editor.start(h.object.value, undefined, { row: 0, column: 1 })
+      expect(h.editor.clearCellFormatting()).toBe(false)
+      h.requests.at(-1)!.resolve([{ id: 'anchor', bounds: [0, 0, 1, 1] }])
+      expect(await opening).toBe(true)
+      expect(h.editor.draft.value?.recordId).toBe('anchor')
+      h.editor.select(7, 7); h.editor.change('Visible input')
+      h.editor.select(2, 5)
+      expect(h.editor.clearCellFormatting()).toBe(true)
+      expect(h.editor.selection.value).toEqual({ start: 2, end: 5 })
+      expect(h.editor.draft.value?.body).toMatchObject({ rowSizes: [30], columnSizes: [100, 100], theme: { styleId: 'dark' },
+        merges: [{ top: 0, left: 0, bottom: 0, right: 1 }], cells: [
+          { id: 'anchor', text: 'Visible input', style: undefined }, { id: 'covered', text: 'Stored', style: { italic: true } },
+        ] })
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('guards cell-format clearing during IME and command locks and leaves omitted alignment intact', async () => {
+    const h = fixture()
+    try {
+      const paragraph = h.editor.start(h.object.value); h.resolve(); await paragraph
+      expect(h.editor.clearCellFormatting()).toBe(false)
+      h.editor.cancel()
+      h.object.value = { ...normalizeContentObject({ kind: 'table', bounds: [.1, .1, .7, .5], body: {
+        kind: 'table', rowCount: 1, columnCount: 1, rowSizes: [30], columnSizes: [100], merges: [],
+        cells: [{ id: 'cell', text: 'Text', style: { horizontalAlignment: 'right', bold: true } }],
+      } }), id: 'object', basisRotation: 0 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      const body = h.editor.draft.value?.body
+      expect(h.editor.formatParagraph({})).toBe(true)
+      expect(h.editor.draft.value?.body).toBe(body)
+      h.editor.composition(true)
+      expect(h.editor.clearCellFormatting()).toBe(false)
+      h.editor.composition(false)
+      h.locked.value = true; await nextTick()
+      expect(h.editor.clearCellFormatting()).toBe(false)
+      expect(h.editor.draft.value?.body).toBe(body)
+      h.locked.value = false; await nextTick()
+      expect(h.editor.clearCellFormatting()).toBe(true)
+      const cleared = h.editor.draft.value?.body
+      expect(h.editor.clearCellFormatting()).toBe(true)
+      expect(h.editor.draft.value?.body).toBe(cleared)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('rejects oversized UTF-8 cell input before changing body or selection and permits a subsequent valid edit', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...normalizeContentObject({ kind: 'table', bounds: [.1, .1, .7, .5], body: {
+        kind: 'table', rowCount: 1, columnCount: 1, rowSizes: [30], columnSizes: [100], merges: [], cells: [{ id: 'cell', text: 'Text' }],
+      } }), id: 'object', basisRotation: 0 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(0, 4)
+      const retained = h.editor.draft.value
+      h.editor.change('\u4e2d'.repeat(21846))
+      expect(h.editor.draft.value).toBe(retained)
+      expect(h.editor.selection.value).toEqual({ start: 0, end: 4 })
+      expect(h.errors).toHaveLength(1)
+      h.editor.change('Valid')
+      expect(h.editor.commit()).toBe(true)
+      expect(h.object.value.body).toMatchObject({ cells: [{ id: 'cell', text: 'Valid' }] })
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('retains pending formatting after rejected control-character input', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.formatText({ italic: true })
+      const retained = h.editor.draft.value, pending = h.editor.insertionStyle.value
+      h.editor.change('\u0000BeforeAfter')
+      expect(h.editor.draft.value).toBe(retained)
+      expect(h.editor.insertionStyle.value).toBe(pending)
+      expect(h.errors).toHaveLength(1)
+      h.editor.change('XBeforeAfter')
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ textRuns: [
+        { start: 0, end: 1, textStyle: { bold: true, italic: true } }, { start: 1, end: 12, textStyle: { bold: true } },
+      ] }] })
+    } finally { h.scope.stop() }
+  })
+
+  it.each(['deleteContentBackward', 'deleteContentForward'])('uses native %s caret direction to delete the correct repeated styled character', async inputType => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: 'aaaa', textRuns: [
+        { start: 0, end: 2, textStyle: { bold: true } }, { start: 2, end: 4, textStyle: { italic: true } },
+      ] }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(1, 1); h.editor.change('aaa', inputType)
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ textRuns: [
+        { start: 0, end: 1, textStyle: { bold: true } }, { start: 1, end: 3, textStyle: { italic: true } },
+      ] }] })
+      const caret = inputType === 'deleteContentBackward' ? 0 : 1
+      expect(h.editor.selection.value).toEqual({ start: caret, end: caret })
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('deletes a complete repeated emoji at the retained UTF-16 caret without losing the surviving style', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: '\u{1f642}\u{1f642}', textRuns: [
+        { start: 0, end: 2, textStyle: { bold: true } }, { start: 2, end: 4, textStyle: { italic: true } },
+      ] }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(2, 2); h.editor.change('\u{1f642}', 'deleteContentBackward')
+      const body = h.editor.draft.value?.body
+      if (body?.kind !== 'paragraph') throw new Error('Missing paragraph draft.')
+      expect(pdfTextRecordRuns(body.blocks[0]!)).toMatchObject([{ start: 0, end: 2, textStyle: { italic: true } }])
+      expect(h.editor.selection.value).toEqual({ start: 0, end: 0 })
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('resolves the IME bridge from the selected mixed run instead of a stale record default', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: 'ABCD',
+        textStyle: { fontFamily: 'Stale', bold: true, underline: true }, textRuns: [
+          { start: 0, end: 2, textStyle: { fontFamily: 'Courier', fontSize: 24, bold: false, underline: false, strikeout: true } },
+          { start: 2, end: 4 },
+        ],
+      }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(0, 2)
+      expect(h.editor.appearance.value).toMatchObject({ fontName: 'Courier', fontSize: 24, bold: false, underline: false, strikeout: true })
+      h.editor.select(2, 4)
+      expect(h.editor.appearance.value).toMatchObject({ fontName: h.object.value.fontName, fontSize: h.object.value.fontSize,
+        bold: h.object.value.bold, underline: h.object.value.underline, strikeout: h.object.value.strikeout })
+      h.editor.select(2, 2)
+      expect(h.editor.appearance.value?.fontName).toBe('Courier')
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('shows cleared pending typography using object defaults and applies it only to the next insertion', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: 'BeforeAfter',
+        textStyle: { fontFamily: 'Courier', fontSize: 24, bold: true, underline: true, strikeout: true, fill: '#f00' },
+      }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(6, 6)
+      const original = h.editor.draft.value?.body
+      expect(h.editor.formatText({ fontFamily: undefined, fontSize: undefined, bold: undefined, underline: undefined,
+        strikeout: undefined, fill: undefined })).toBe(true)
+      expect(h.editor.draft.value?.body).toBe(original)
+      expect(h.editor.appearance.value).toMatchObject({ fontName: h.object.value.fontName, fontSize: h.object.value.fontSize,
+        bold: h.object.value.bold, underline: h.object.value.underline, strikeout: h.object.value.strikeout, textColor: h.object.value.textColor })
+      h.editor.change('BeforeXAfter')
+      const body = h.editor.draft.value?.body
+      if (body?.kind !== 'paragraph') throw new Error('Missing paragraph draft.')
+      const runs = pdfTextRecordRuns(body.blocks[0]!)
+      expect(runs).toHaveLength(3)
+      expect(runs[0]).toMatchObject({ start: 0, end: 6, textStyle: { bold: true, underline: true } })
+      expect(runs[1]).toMatchObject({ start: 6, end: 7, textStyle: { bold: undefined, underline: undefined, strikeout: undefined } })
+      expect(runs[2]).toMatchObject({ start: 7, end: 12, textStyle: { bold: true, underline: true } })
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+
   it('formats only a live selection and its paragraph while keeping one final content update', async () => {
     const h = fixture()
     try {

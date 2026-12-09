@@ -3,6 +3,7 @@ import { pdfClipboardHtml, pdfObjectFromClipboardHtml } from '../src/components/
 import { normalizeContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { normalizePdfObjectClipboard, pdfClipboardObjectBounds } from '../src/features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../src/features/pdf/pdf-object-formatting.ts'
+import { newPdfTable } from '../src/features/pdf/pdf-structured-content.ts'
 
 test('clipboard data preserves editable content and appearance while dropping object identity', async () => {
   const original = { ...normalizeContentObject({ kind: 'text', bounds: [.2, .1, .6, .25],
@@ -77,4 +78,57 @@ test('clearing structured formatting removes local overrides while retaining tex
     expect(record.textStyle).toBeUndefined()
     expect(record.textRuns).toBeUndefined()
   }
+})
+
+test('format painter captures pending insertion style and rejects stale or split UTF-16 selections', () => {
+  const object = { ...normalizeContentObject({ kind: 'paragraph', bounds: [0, 0, 1, 1], body: { kind: 'paragraph',
+    blocks: [{ id: 'record', text: 'A😀B', textStyle: { fontFamily: 'Courier', bold: true } }] } }), id: 'source', basisRotation: 0 } as const
+  expect(pdfObjectFormatting(object, { recordId: 'record', start: 3, end: 3, insertionStyle: { bold: false, italic: true } }))
+    .toMatchObject({ textStyle: { fontFamily: 'Courier', bold: false, italic: true } })
+  expect(pdfObjectFormatting(object, { recordId: 'record', start: 1, end: 3, insertionStyle: { bold: false } }))
+    .toMatchObject({ textStyle: { bold: true } })
+  expect(() => pdfObjectFormatting(object, { recordId: 'missing' })).toThrow(/no longer exists/)
+  expect(() => pdfObjectFormatting(object, { recordId: 'record', start: 2, end: 3 })).toThrow()
+})
+
+test('table format painter uses native colors and replaces only the merged target anchor appearance', () => {
+  const body = newPdfTable(2, 2)
+  const source = { ...normalizeContentObject({ kind: 'table', bounds: [0, 0, 1, 1], fontName: 'Courier', fontSize: 18, bold: true,
+    body: { ...body, theme: { styleId: 'dark' }, merges: [{ top: 0, left: 0, bottom: 0, right: 1 }],
+      cells: body.cells.map((cell, index) => index === 0 ? { ...cell, text: 'SOURCE', style: { bold: false, underline: true,
+        padding: { top: 5, bottom: 5, left: 10, right: 10 }, borders: { bottom: { color: '#f00', width: 2 } } } } : cell) } }),
+    id: 'source', basisRotation: 0 } as const
+  const layout = [{ id: body.cells[0]!.id, bounds: [0, 0, 1, .5] as const, fill: [.11, .2, .38] as const, textColor: [1, 1, 1] as const }]
+  expect(() => pdfObjectFormatting(source, { recordId: body.cells[1]!.id })).toThrow(/native cell colors/)
+  const format = pdfObjectFormatting(source, { recordId: body.cells[1]!.id, tableLayout: layout })!
+  expect(format).toMatchObject({ group: 'table', cellStyle: { fill: [.11, .2, .38], fontColor: [1, 1, 1], fontFamily: 'Courier',
+    fontSize: 18, bold: false, underline: true, strikeout: false } })
+  const target = { ...source, id: 'target', fontSize: 12, body: { ...body, theme: { styleId: 'light' as const },
+    merges: [{ top: 1, left: 0, bottom: 1, right: 1 }], cells: body.cells.map(cell => ({ ...cell, text: 'KEEP', style: { italic: true, strikeout: true } })) } }
+  const patched = normalizeContentObject({ ...target, ...pdfFormattingPatch(format, target, body.cells[3]!.id) })
+  const before = normalizeContentObject(target)
+  if (patched.body?.kind !== 'table' || before.body?.kind !== 'table') throw new Error('Expected table')
+  expect(patched.body.cells[2]).toMatchObject({ id: body.cells[2]!.id, text: 'KEEP', style: { fontFamily: 'Courier', fontSize: 18,
+    fill: [.11, .2, .38], fontColor: [1, 1, 1], italic: false, strikeout: false, underline: true } })
+  for (const index of [0, 1, 3]) expect(patched.body.cells[index]).toEqual(before.body.cells[index])
+  expect(patched.body.theme).toEqual(target.body.theme)
+  expect(patched.body.merges).toEqual(target.body.merges)
+  expect(patched.body.rowSizes).toEqual(target.body.rowSizes)
+  expect(patched.body.columnSizes).toEqual(target.body.columnSizes)
+  expect(patched.fontSize).toBe(12)
+  expect(() => pdfFormattingPatch(format, target, 'stale')).toThrow(/no longer exists/)
+})
+
+test('clearing a table cell restores theme inheritance without erasing covered cell contents or styles', () => {
+  const body = newPdfTable(2, 2)
+  const object = { ...normalizeContentObject({ kind: 'table', bounds: [0, 0, 1, 1], fontSize: 20, body: { ...body,
+    theme: { styleId: 'dark' }, merges: [{ top: 0, left: 0, bottom: 0, right: 1 }],
+    cells: body.cells.map(cell => ({ ...cell, text: cell.id, style: { fill: '#f00', fontSize: 24, underline: true } })) } }), id: 'target', basisRotation: 0 } as const
+  const patched = normalizeContentObject({ ...object, ...pdfClearFormattingPatch(object, body.cells[1]!.id) })
+  if (patched.body?.kind !== 'table' || object.body?.kind !== 'table') throw new Error('Expected table')
+  expect(patched.body.cells[0]).toEqual({ id: body.cells[0]!.id, text: body.cells[0]!.id, style: undefined })
+  expect(patched.body.cells.slice(1)).toEqual(object.body.cells.slice(1))
+  expect(patched.body.theme).toEqual(object.body.theme)
+  expect(patched.body.merges).toEqual(object.body.merges)
+  expect(patched.fontSize).toBe(20)
 })

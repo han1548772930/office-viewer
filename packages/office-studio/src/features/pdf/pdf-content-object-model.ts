@@ -51,6 +51,8 @@ export interface PdfContentObjectInput {
   fontSize?: number
   bold?: boolean
   italic?: boolean
+  underline?: boolean
+  strikeout?: boolean
   textColor?: PdfAnnotationColor
   alignment?: PdfContentAlignment
   wrap?: boolean
@@ -63,8 +65,8 @@ export interface PdfContentObjectInput {
   chart?: PdfChartData
 }
 
-type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart'>>
-  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart'> & { readonly wordArt?: PdfWordArtStyle }
+type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart' | 'underline' | 'strikeout'>>
+  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart' | 'underline' | 'strikeout'> & { readonly wordArt?: PdfWordArtStyle }
 
 export interface PdfContentObject extends NormalizedPdfContentObject {
   readonly id: string
@@ -126,7 +128,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   }
   const {
     kind, bounds, angle = 0, lineWidth = 1, text = '', fontName = 'Helvetica', fontSize = 12,
-    bold = false, italic = false, alignment = 'left', wrap = true, direction = 'ltr', flipX = false,
+    bold = false, italic = false, underline = false, strikeout = false, alignment = 'left', wrap = true, direction = 'ltr', flipX = false,
   } = input
   const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
   const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
@@ -140,7 +142,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     || typeof text !== 'string' || text.length > 65_536 || encoder.encode(text).length > 65_536
     || typeof fontName !== 'string' || !fontName.trim() || fontName.length > 1024 || encoder.encode(fontName).length > 1024
     || !Number.isFinite(fontSize) || fontSize < 1 || fontSize > 288
-    || ![bold, italic, wrap, flipX].every(value => typeof value === 'boolean')
+    || ![bold, italic, underline, strikeout, wrap, flipX].every(value => typeof value === 'boolean')
     || !['left', 'center', 'right', 'justify'].includes(alignment) || !['ltr', 'rtl', 'vertical'].includes(direction)) {
     throw new TypeError('Invalid PDF object appearance or text.')
   }
@@ -167,7 +169,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     }
   } else if (image) throw new TypeError('PDF image data requires an image object.')
   return Object.freeze({ kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360,
-    fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, textColor, alignment, wrap, direction, flipX,
+    fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, underline, strikeout, textColor, alignment, wrap, direction, flipX,
     image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null,
     ...(dividerStyle ? { dividerStyle } : {}), ...(body ? { body } : {}), ...(wordArt ? { wordArt } : {}), ...(chart ? { chart } : {}) })
 }
