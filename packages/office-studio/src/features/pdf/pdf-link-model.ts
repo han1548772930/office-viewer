@@ -1,6 +1,7 @@
 import type { PdfPage } from './pdf-page-plan.ts'
+import { normalizePdfDestination, type PdfDestination } from './pdf-destination.ts'
 
-export type PdfLinkTarget = { kind: 'page'; pageId: string } | { kind: 'uri'; url: string }
+export type PdfLinkTarget = { kind: 'page'; pageId: string; destination?: PdfDestination } | { kind: 'uri'; url: string }
 export interface PdfRectangle { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export type PdfLinkBounds = readonly [left: number, bottom: number, right: number, top: number]
 
@@ -35,7 +36,8 @@ export function normalizedPdfUri(value: string, base?: string | null): string | 
 
 export function normalizePdfLinkTarget(value: PdfLinkTarget): PdfLinkTarget {
   if (value?.kind === 'page' && typeof value.pageId === 'string' && value.pageId.trim() && value.pageId.length <= 1024) {
-    return Object.freeze({ kind: 'page', pageId: value.pageId })
+    return Object.freeze({ kind: 'page', pageId: value.pageId,
+      ...(value.destination === undefined ? {} : { destination: normalizePdfDestination(value.destination) }) })
   }
   if (value?.kind === 'uri') {
     const url = normalizedPdfUri(value.url)

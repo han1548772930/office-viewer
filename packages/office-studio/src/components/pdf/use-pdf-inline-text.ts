@@ -25,13 +25,14 @@ export function usePdfInlineText(host: {
   let task: AbortController | undefined
   let reflowTask: AbortController | undefined
   let reflowTimer: ReturnType<typeof setTimeout> | undefined
-  function current(): boolean {
+  function owned(): boolean {
     return !!origin && !origin.studio.isDisposed && origin.pdf === host.pdf() && origin.studio === host.studio()
       && origin.pageId === host.pageId() && origin.userId === origin.studio.currentUserId
       && (!host.selectedId || host.selectedId() === origin.objectId)
       && host.allowed() && origin.pdf.can('edit') && origin.pdf.getRevision() === origin.revision
-      && !origin.studio.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, origin.pdf.getId()).length
   }
+  const locked = computed(() => !!host.studio().getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, host.pdf().getId()).length)
+  function current(): boolean { return owned() && !locked.value }
   function abortReflow(): void {
     if (reflowTimer !== undefined) clearTimeout(reflowTimer)
     reflowTimer = undefined
@@ -43,8 +44,8 @@ export function usePdfInlineText(host: {
   function commit(focus = false): boolean {
     const editing = draft.value, owner = origin
     if (!editing || !owner) { abort(); origin = undefined; return true }
-    if (!current()) { clear(); return true }
-    if (editing.composing || busy.value) return false
+    if (!owned()) { clear(); return true }
+    if (editing.composing || busy.value || locked.value) return false
     try {
       const patch = editing.body ? editing.body !== editing.initialBody
         && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!)) ? { body: editing.body } : undefined
@@ -86,7 +87,7 @@ export function usePdfInlineText(host: {
   }
   function change(value: string): void {
     const editing = draft.value
-    if (!editing || !current() || busy.value) return
+    if (!editing || !owned() || busy.value) return
     try {
       draft.value = { ...editing, value, body: editing.body && editing.recordId ? changePdfInlineRecord(editing.body, editing.recordId, value) : undefined }
       scheduleReflow()
@@ -181,11 +182,15 @@ export function usePdfInlineText(host: {
     } catch (reason) { host.report(reason) }
   }
   watch([host.pdf, host.studio, host.pageId, host.revision, () => host.studio().currentUserId, host.allowed,
-    () => host.selectedId?.()], () => { if (origin && !current()) clear() })
+    () => host.selectedId?.()], () => { if (origin && !owned()) clear() })
+  watch(locked, blocked => {
+    if (blocked) abort()
+    else if (draft.value) scheduleReflow()
+  })
   onScopeDispose(clear)
   const recordLayout = computed(() => draft.value?.records.find(record => record.id === draft.value?.recordId))
   const appearance = computed(() => draft.value && pdfInlineAppearance(draft.value.object, draft.value.body, draft.value.recordId, recordLayout.value))
   const bounds = computed(() => recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)
-  return { draft, busy, appearance, bounds, textBounds, start, commit, cancel, change, composition, split, navigate, deleteBoundary }
+  return { draft, busy, locked, appearance, bounds, textBounds, start, commit, cancel, change, composition, split, navigate, deleteBoundary }
 }

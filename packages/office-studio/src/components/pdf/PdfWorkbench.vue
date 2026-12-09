@@ -8,6 +8,7 @@ import { officeConversionFor } from '../../api/office-conversion.ts'
 import { pdfServerUnitsFor } from '../../api/pdf-server-facade.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObjectInput, type PdfPoint, type PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
+import { pdfDestinationView, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
@@ -605,6 +606,39 @@ function navigate(index: number): boolean {
   return !!page && pick(page.id)
 }
 
+function navigateDestination(page: PdfPage, destination: PdfDestination): boolean {
+  if (!prepareCurrentInput()) return false
+  const pdf = props.pdf, studio = props.studio, userId = studio.currentUserId, before = revision.value
+  const element = viewport.value
+  if (!element || !pages.value.includes(page)) return false
+  const view = pdfDestinationView(destination, page, viewportSize.value, PDF_PAGE_PADDING)
+  const paper = activePaper()?.getBoundingClientRect(), viewportBox = element.getBoundingClientRect()
+  const oldScale = selected.value ? pageSize.value.width / (selected.value.rotation % 180 ? selected.value.height : selected.value.width) : 1
+  const preservedX = paper ? (viewportBox.left + PDF_PAGE_PADDING - paper.left) / oldScale : 0
+  const preservedY = paper ? (viewportBox.top + PDF_PAGE_PADDING - paper.top) / oldScale : 0
+  if (view.zoom !== undefined && !execute(actions.setZoom, { zoom: view.zoom })) return false
+  if (props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== userId || revision.value !== before || !canView.value) return false
+  if (!pick(page.id)) return false
+  scrollRequest.value++
+  const request = scrollRequest.value, expectedZoom = zoom.value, expectedLayout = layout.value
+  void nextTick(() => {
+    if (props.pdf !== pdf || props.studio !== studio || studio.isDisposed || studio.currentUserId !== userId
+      || revision.value !== before || scrollRequest.value !== request || currentId.value !== page.id
+      || zoom.value !== expectedZoom || layout.value !== expectedLayout || viewport.value !== element
+      || !element.isConnected || modalOpen.value || !canView.value) return
+    const target = activePaper()?.getBoundingClientRect()
+    if (!target) return
+    const bounds = element.getBoundingClientRect(), scale = target.width / (page.rotation % 180 ? page.height : page.width)
+    const left = element.scrollLeft + target.left - bounds.left - PDF_PAGE_PADDING
+      + (view.x === null ? preservedX * scale : Math.max(0, Math.min(1, view.x)) * target.width)
+    const top = element.scrollTop + target.top - bounds.top - PDF_PAGE_PADDING
+      + (view.y === null ? preservedY * scale : Math.max(0, Math.min(1, view.y)) * target.height)
+    element.scrollLeft = Math.max(0, left)
+    setScrollTop(Math.max(0, top))
+  })
+  return true
+}
+
 function linkedPageNumber(id: string): number | undefined {
   const index = pages.value.findIndex(page => page.id === id)
   return index < 0 ? undefined : index + 1
@@ -616,7 +650,7 @@ function followLink(linkId: string, event: MouseEvent, pageId = currentId.value)
   try {
     const target = pdf.followLink(pageId, linkId)
     if (!target || props.pdf !== pdf || revision.value !== before || props.studio.currentUserId !== userId || !pdf.can('view')) return
-    if (target.kind === 'page') { if (execute(actions.goToPage, { pageId: target.pageId })) focus(); return }
+    if (target.kind === 'page') { if (execute(actions.goToPage, { pageId: target.pageId, destination: target.destination })) focus(); return }
     const url = new URL(target.url)
     if (['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol)) root.value?.ownerDocument.defaultView?.open(url.href, '_blank', 'noopener,noreferrer')
   } catch (reason) { report(reason) }
@@ -954,7 +988,7 @@ function selectBookmark(id: string): boolean {
   if (extensions.value?.isUIVisible('left-sidebar') === false) return false
   const entry = outline.value.find(entry => entry.id === id)
   if (!entry || entry.pageId === null && !outlineEditable.value) return false
-  if (entry.pageId !== null && !execute(actions.goToPage, { pageId: entry.pageId })) return false
+  if (entry.pageId !== null && !execute(actions.goToPage, { pageId: entry.pageId, destination: entry.destination })) return false
   outlineEdit.select(entry.id)
   return true
 }
@@ -1196,6 +1230,11 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (!replacing.value) return false
       cancelReplacement(); return true
     case actions.goToPage:
+      if (params.destination !== undefined) {
+        const page = params.pageId !== undefined ? pages.value.find(page => page.id === params.pageId)
+          : pages.value[params.index ?? (typeof params.value === 'number' ? params.value - 1 : -1)]
+        return !!page && navigateDestination(page, params.destination)
+      }
       if (params.pageId !== undefined) return pick(params.pageId)
       if (params.index !== undefined) return navigate(params.index)
       return typeof params.value === 'number' && navigate(params.value - 1)
@@ -1460,9 +1499,11 @@ const commandHost: PdfWorkbenchHost = {
     const page = currentId.value, mode = editingMode.value, filling = fillMode.value, modal = modalOpen.value
     const object = selectedObject.value?.id, textSelection = textRectangles.value
     const bookmark = selectedBookmark.value, panel = sidebar.value
+    const viewZoom = zoom.value, viewLayout = layout.value, request = scrollRequest.value
     return () => currentId.value === page && editingMode.value === mode && fillMode.value === filling && modalOpen.value === modal
       && selectedObject.value?.id === object && textRectangles.value === textSelection
       && selectedBookmark.value === bookmark && sidebar.value === panel
+      && zoom.value === viewZoom && layout.value === viewLayout && scrollRequest.value === request
   },
   run: workbenchAction,
   prepareOutput: prepareCurrentInput,
@@ -1969,7 +2010,7 @@ defineExpose({ save, saveCopy, focus })
             :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
             :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
             @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
-          <PdfPageOutline v-show="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
+          <PdfPageOutline v-show="sidebar === 'outline'" :visible="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
             :is-action-disabled="actionLocked" @close="execute(actions.outline)"
             @select="id => execute(actions.selectBookmark, { value: id })" @execute="(command, id) => execute(command, { value: id })" />
         </template>
@@ -2001,7 +2042,7 @@ defineExpose({ save, saveCopy, focus })
               @context-command="execute">
               <PdfInlineTextEditor v-if="frame.id === currentId && inlineDraft && selected"
                 :key="inlineDraft.object.id" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
-                :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value"
+                :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value" :locked="inlineText.locked.value"
                 :record-id="inlineDraft.recordId" :focus-version="inlineDraft.focusVersion" :caret="inlineDraft.caret"
                 :scale="frame.width / (selected.rotation % 180 === 0 ? selected.width : selected.height)" :page-rotation="selected.rotation"
                 @change="inlineText.change" @composition="inlineText.composition" @commit="inlineText.commit" @cancel="inlineText.cancel"

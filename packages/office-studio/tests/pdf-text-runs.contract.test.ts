@@ -54,6 +54,20 @@ describe('durable PDF UTF-16 text runs', () => {
     expect(source.text).toBe('A😀BCDEF')
   })
 
+  test('empty split and deletion inherit an unstyled run without restoring the stale paragraph default', () => {
+    const source: PdfParagraphBlock = { id: 'inherited', text: 'AB', textStyle: { bold: true, fontSize: 24 },
+      textRuns: [{ start: 0, end: 1 }, { start: 1, end: 2, textStyle: { italic: false } }] }
+    const split = splitPdfTextRecord([source], source.id, 0)
+    expect(split.records[0]?.text).toBe('')
+    expect(split.records[0]?.textStyle).toBeUndefined()
+    expect(replacePdfTextRecordRange(source, 0, 2, '').textStyle).toBeUndefined()
+    expect(replacePdfTextRecordRanges(source, [{ start: 0, end: 2, text: '' }]).textStyle).toBeUndefined()
+    const tail = { ...source, textRuns: [{ start: 0, end: 1, textStyle: { bold: false } }, { start: 1, end: 2 }] }
+    const ending = splitPdfTextRecord([tail], tail.id, 2)
+    expect(ending.records[1]?.textStyle).toBeUndefined()
+    expect(updatePdfTextRecord(ending.records[1]!, 'X').textStyle).toBeUndefined()
+  })
+
   test('ordinary editing, range formatting and whole-record formatting preserve other differences', () => {
     const source = mixed()
     const edited = updatePdfTextRecord(source, 'A😀BCDEFX')

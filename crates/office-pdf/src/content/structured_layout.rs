@@ -20,7 +20,29 @@ use crate::forms::form;
 
 const MAX_LAYOUT_LINES: usize = 65_536;
 const MAX_LAYOUT_FONTS: usize = 256;
+const MAX_RECORD_FRAGMENTS: usize = 16_384;
+const MAX_LAYOUT_FRAGMENTS: usize = 65_536;
+const MAX_RICH_GLYPHS: usize = 65_536;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+struct LayoutBudget {
+    rich_lines: usize,
+    fragments: usize,
+    bytes: usize,
+}
+
+impl LayoutBudget {
+    fn reserve(&mut self, bytes: usize) -> Result<(), PdfError> {
+        // Account for retained logical payloads, not allocator capacity or process RSS.
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .filter(|value| *value <= MAX_OUTPUT_BYTES)
+            .ok_or(PdfError::Limit)?;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -129,9 +151,11 @@ struct RunLayout {
 struct RichGlyph<'spec> {
     start: usize,
     end: usize,
+    byte_start: usize,
+    byte_end: usize,
     source: &'spec str,
     character: char,
-    display: String,
+    display: &'spec str,
     style: TextStyle<'spec>,
 }
 
@@ -148,7 +172,7 @@ impl RichGlyph<'_> {
         } else if vertical {
             self.style.size * 1.2 * if self.character == '\t' { 4.0 } else { 1.0 }
         } else {
-            form::approximate_width(&self.display) * self.style.size
+            form::approximate_width(self.display) * self.style.size
         }
     }
 }
@@ -172,13 +196,16 @@ fn rich_lines(
     extent: f64,
     first_indent: f64,
     vertical: bool,
-) -> Vec<RichLine> {
+) -> Result<Vec<RichLine>, PdfError> {
     let mut lines = Vec::new();
     let mut start = 0;
     let mut index = 0;
     let mut measured = 0.0;
     let mut break_after = None;
     while index < glyphs.len() {
+        if lines.len() > MAX_RICH_GLYPHS {
+            return Err(PdfError::Limit);
+        }
         let glyph = &glyphs[index];
         if glyph.character == '\n' {
             lines.push(RichLine {
@@ -213,12 +240,15 @@ fn rich_lines(
             break_after = Some(index);
         }
     }
+    if lines.len() > MAX_RICH_GLYPHS {
+        return Err(PdfError::Limit);
+    }
     lines.push(RichLine {
         start,
         end: glyphs.len(),
         final_line: true,
     });
-    lines
+    Ok(lines)
 }
 
 struct Layout<'spec> {
@@ -227,6 +257,7 @@ struct Layout<'spec> {
     commands: Vec<Command<'spec>>,
     texts_by_font: BTreeMap<FontStyle<'spec>, Vec<String>>,
     lines: usize,
+    budget: LayoutBudget,
     records: Vec<RecordLayout>,
 }
 
@@ -286,6 +317,12 @@ impl<'spec> Layout<'spec> {
         {
             return Err(PdfError::Limit);
         }
+        self.budget.reserve(
+            std::mem::size_of::<TextCommand<'_>>()
+                + std::mem::size_of::<String>()
+                + visual.len()
+                + original.as_ref().map_or(0, String::len),
+        )?;
         let width = form::approximate_width(&visual) * style.size
             + visual.chars().filter(|ch| *ch == ' ').count() as f64 * word_spacing;
         let strings = self.texts_by_font.entry(style.font).or_default();
@@ -304,9 +341,15 @@ impl<'spec> Layout<'spec> {
         Ok(())
     }
 
-    fn rich_glyphs(&self, block: &'spec PdfParagraphBlock) -> Vec<RichGlyph<'spec>> {
+    fn rich_glyphs(
+        &self,
+        block: &'spec PdfParagraphBlock,
+    ) -> Result<Vec<RichGlyph<'spec>>, PdfError> {
+        if block.text.len() > MAX_RICH_GLYPHS {
+            return Err(PdfError::Limit);
+        }
         let Some(runs) = &block.text_runs else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut glyphs = Vec::new();
         let mut characters = block.text.char_indices().peekable();
@@ -327,40 +370,87 @@ impl<'spec> Layout<'spec> {
                 }
                 character = '\n';
             }
+            if matches!(character, '\u{2028}' | '\u{2029}') {
+                character = '\n';
+            }
+            let source = &block.text[byte..end_byte];
             let display = match character {
-                '\t' => "    ".to_owned(),
+                '\t' => "    ",
                 '\n'
                 | '\u{200e}'
                 | '\u{200f}'
                 | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}' => String::new(),
-                _ => character.to_string(),
+                | '\u{2066}'..='\u{2069}' => "",
+                _ => source,
             };
             glyphs.push(RichGlyph {
                 start,
                 end: offset,
-                source: &block.text[byte..end_byte],
+                byte_start: byte,
+                byte_end: end_byte,
+                source,
                 character,
                 display,
                 style: self.font(runs.get(run_index).and_then(|run| run.text_style.as_ref())),
             });
         }
-        glyphs
+        Ok(glyphs)
     }
 
-    fn run_layout(
-        &self,
+    fn push_run(
+        &mut self,
+        fragments: &mut Vec<RunLayout>,
         start: usize,
         end: usize,
-        text: String,
+        text: &str,
         style: TextStyle<'spec>,
         bounds: Rect,
         clip: Rect,
-    ) -> Option<RunLayout> {
-        intersection(bounds, clip).map(|bounds| RunLayout {
+        merge_previous: bool,
+    ) -> Result<(), PdfError> {
+        let Some(bounds) = intersection(bounds, clip) else {
+            return Ok(());
+        };
+        if merge_previous
+            && fragments.last().is_some_and(|previous| {
+                previous.end == start
+                    && previous.font_name == style.font.name
+                    && previous.font_size == style.size * self.unit
+                    && previous.bold == style.font.bold
+                    && previous.italic == style.font.italic
+                    && previous.underline == style.underline
+                    && previous.strikeout == style.strikeout
+                    && previous.text_color == style.color
+            })
+        {
+            self.budget.reserve(text.len())?;
+            let previous = fragments
+                .last_mut()
+                .expect("the adjacent fragment was checked");
+            let x = previous.bounds.x.min(bounds.x);
+            let y = previous.bounds.y.min(bounds.y);
+            previous.bounds = Rect {
+                x,
+                y,
+                width: (previous.bounds.x + previous.bounds.width).max(bounds.x + bounds.width) - x,
+                height: (previous.bounds.y + previous.bounds.height).max(bounds.y + bounds.height)
+                    - y,
+            };
+            previous.end = end;
+            previous.text.push_str(text);
+            return Ok(());
+        }
+        if fragments.len() == MAX_RECORD_FRAGMENTS || self.budget.fragments == MAX_LAYOUT_FRAGMENTS
+        {
+            return Err(PdfError::Limit);
+        }
+        self.budget
+            .reserve(std::mem::size_of::<RunLayout>() + text.len() + style.font.name.len())?;
+        self.budget.fragments += 1;
+        fragments.push(RunLayout {
             start,
             end,
-            text,
+            text: text.to_owned(),
             bounds,
             font_name: style.font.name.to_owned(),
             font_size: style.size * self.unit,
@@ -369,7 +459,8 @@ impl<'spec> Layout<'spec> {
             underline: style.underline,
             strikeout: style.strikeout,
             text_color: style.color,
-        })
+        });
+        Ok(())
     }
 
     fn rich_block(
@@ -384,15 +475,18 @@ impl<'spec> Layout<'spec> {
         if frame.width <= 0.0 || frame.height <= 0.0 {
             return Ok(0.0);
         }
-        let glyphs = self.rich_glyphs(block);
-        let fallback = self.font(block.text_style.as_ref());
+        let glyphs = self.rich_glyphs(block)?;
+        let fallback = self.font(match &block.text_runs {
+            Some(runs) if !runs.is_empty() => runs.last().and_then(|run| run.text_style.as_ref()),
+            _ => block.text_style.as_ref(),
+        });
         let lines = rich_lines(
             &glyphs,
             self.spec.wrap,
             if vertical { frame.height } else { frame.width },
             first_indent,
             vertical,
-        );
+        )?;
         let sizes: Vec<f64> = lines
             .iter()
             .map(|line| {
@@ -400,6 +494,7 @@ impl<'spec> Layout<'spec> {
                     .iter()
                     .map(|glyph| glyph.style.size)
                     .reduce(f64::max)
+                    .or_else(|| glyphs.get(line.start).map(|glyph| glyph.style.size))
                     .unwrap_or(fallback.size)
             })
             .collect();
@@ -457,34 +552,50 @@ impl<'spec> Layout<'spec> {
                 } else {
                     0.0
                 };
-            let mut marked = String::new();
+            if self.budget.rich_lines == MAX_LAYOUT_LINES {
+                return Err(PdfError::Limit);
+            }
+            self.budget.rich_lines += 1;
+            if line_glyphs.is_empty() {
+                progression += steps[line_index];
+                continue;
+            }
             let logical = line_glyphs
-                .iter()
-                .map(|glyph| glyph.source)
-                .collect::<String>();
-            content_objects::actual_text(&mut marked, &logical);
+                .first()
+                .zip(line_glyphs.last())
+                .map_or("", |(first, last)| {
+                    &block.text[first.byte_start..last.byte_end]
+                });
+            self.budget.reserve(
+                logical.encode_utf16().count() * 4 + 64 + 2 * std::mem::size_of::<Command<'_>>(),
+            )?;
+            let mut marked = String::new();
+            content_objects::actual_text(&mut marked, logical);
             self.commands.push(Command::Graphics(marked));
             if vertical {
+                let column_start = fragments.len();
                 let center = frame.x + frame.width - progression - steps[line_index] / 2.0;
                 let mut top = frame.y + frame.height - indent - offset;
                 for glyph in line_glyphs {
-                    let width = form::approximate_width(&glyph.display) * glyph.style.size;
+                    let width = form::approximate_width(glyph.display) * glyph.style.size;
                     let advance = glyph.advance(true)
                         + glyph.display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
                     if !glyph.display.is_empty() {
                         let x = center - width / 2.0;
                         self.visual_text(
-                            glyph.display.clone(),
+                            glyph.display.to_owned(),
                             None,
                             glyph.style,
                             [x, top - glyph.style.size],
                             0.0,
                             bounds,
                         )?;
-                        if let Some(fragment) = self.run_layout(
+                        let merge_previous = fragments.len() > column_start;
+                        self.push_run(
+                            &mut fragments,
                             glyph.start,
                             glyph.end,
-                            glyph.source.into(),
+                            glyph.source,
                             glyph.style,
                             Rect {
                                 x,
@@ -493,9 +604,8 @@ impl<'spec> Layout<'spec> {
                                 height: advance,
                             },
                             bounds,
-                        ) {
-                            fragments.push(fragment);
-                        }
+                            merge_previous,
+                        )?;
                     }
                     top -= advance;
                 }
@@ -534,28 +644,40 @@ impl<'spec> Layout<'spec> {
                         cursor += 1;
                         continue;
                     }
-                    let mut display = first.display.clone();
-                    let mut source = first.source.to_owned();
+                    let mut display = first.display.to_owned();
+                    let mut start = first.start;
                     let mut end = first.end;
+                    let mut byte_start = first.byte_start;
+                    let mut byte_end = first.byte_end;
+                    let mut descending = None;
                     cursor += 1;
                     while cursor < order.len() {
                         let next = &line_glyphs[order[cursor]];
-                        if next.display.is_empty() || next.start != end || next.style != first.style
+                        if next.display.is_empty() || next.style != first.style {
+                            break;
+                        }
+                        let backward = next.end == start;
+                        if (next.start != end && !backward)
+                            || descending.is_some_and(|direction| direction != backward)
                         {
                             break;
                         }
-                        display.push_str(&next.display);
-                        source.push_str(next.source);
-                        end = next.end;
+                        descending = Some(backward);
+                        display.push_str(next.display);
+                        start = start.min(next.start);
+                        end = end.max(next.end);
+                        byte_start = byte_start.min(next.byte_start);
+                        byte_end = byte_end.max(next.byte_end);
                         cursor += 1;
                     }
                     let width = form::approximate_width(&display) * first.style.size
                         + display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
                     self.visual_text(display, None, first.style, [x, baseline], spacing, bounds)?;
-                    if let Some(fragment) = self.run_layout(
-                        first.start,
+                    self.push_run(
+                        &mut fragments,
+                        start,
                         end,
-                        source,
+                        &block.text[byte_start..byte_end],
                         first.style,
                         Rect {
                             x,
@@ -564,9 +686,8 @@ impl<'spec> Layout<'spec> {
                             height: first.style.size * 1.2,
                         },
                         bounds,
-                    ) {
-                        fragments.push(fragment);
-                    }
+                        false,
+                    )?;
                     x += width;
                 }
             }
@@ -1382,6 +1503,7 @@ pub fn layout_content_records(
         commands: Vec::new(),
         texts_by_font: BTreeMap::new(),
         lines: 0,
+        budget: LayoutBudget::default(),
         records: Vec::new(),
     };
     let frame = Rect {
@@ -1468,6 +1590,7 @@ pub(super) fn paint(
         commands: Vec::new(),
         texts_by_font: BTreeMap::new(),
         lines: 0,
+        budget: LayoutBudget::default(),
         records: Vec::new(),
     };
     let frame = Rect {
@@ -1550,7 +1673,7 @@ pub(super) fn paint(
 #[cfg(test)]
 mod record_tests {
     use super::layout_content_records;
-    use super::{Command, Layout, Rect};
+    use super::{Command, Layout, LayoutBudget, Rect};
     use crate::content::content_objects::PdfContentObjectSpec;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -1564,6 +1687,184 @@ mod record_tests {
             "direction": direction, "body": body
         }))
         .expect("valid native record geometry fixture")
+    }
+
+    #[test]
+    fn fragment_budgets_reject_before_an_extra_record_or_global_fragment_is_published() {
+        let spec = object(json!({"kind":"paragraph","blocks":[]}), "ltr");
+        let mut layout = Layout {
+            spec: &spec,
+            unit: 1.0,
+            commands: Vec::new(),
+            texts_by_font: BTreeMap::new(),
+            lines: 0,
+            budget: LayoutBudget::default(),
+            records: Vec::new(),
+        };
+        let style = layout.font(None);
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        for _ in 0..4 {
+            let mut fragments = Vec::new();
+            for index in 0..super::MAX_RECORD_FRAGMENTS {
+                layout
+                    .push_run(
+                        &mut fragments,
+                        index,
+                        index + 1,
+                        "x",
+                        style,
+                        bounds,
+                        bounds,
+                        false,
+                    )
+                    .expect("fragment within both protocol caps");
+            }
+            let bytes = layout.budget.bytes;
+            assert!(
+                layout
+                    .push_run(
+                        &mut fragments,
+                        16_384,
+                        16_385,
+                        "x",
+                        style,
+                        bounds,
+                        bounds,
+                        false
+                    )
+                    .is_err()
+            );
+            assert_eq!(fragments.len(), super::MAX_RECORD_FRAGMENTS);
+            assert_eq!(
+                layout.budget.bytes, bytes,
+                "record cap rejects before allocating another fragment"
+            );
+        }
+        assert_eq!(layout.budget.fragments, super::MAX_LAYOUT_FRAGMENTS);
+        let mut fifth_record = Vec::new();
+        assert!(
+            layout
+                .push_run(&mut fifth_record, 0, 1, "x", style, bounds, bounds, false)
+                .is_err()
+        );
+        assert!(fifth_record.is_empty());
+    }
+
+    #[test]
+    fn dense_mixed_layout_stops_at_the_record_fragment_protocol_limit() {
+        let text = "A\n".repeat(super::MAX_RECORD_FRAGMENTS + 1);
+        let spec = object(
+            json!({"kind":"paragraph","blocks":[{
+                "id":"dense","text":text,"style":{"lineHeight":0.001},
+                "textRuns":[{"start":0,"end":text.len(),"textStyle":{"fontSize":1}}]
+            }]}),
+            "ltr",
+        );
+        assert!(
+            layout_content_records(&spec, 240.0, 240.0).is_err(),
+            "the complete layout fails instead of publishing an oversized fragment array"
+        );
+    }
+
+    #[test]
+    fn empty_lines_use_their_run_size_and_inherited_tail_uses_object_defaults() {
+        for direction in ["ltr", "vertical"] {
+            let spec = object(
+                json!({"kind":"paragraph","blocks":[{
+                    "id":"blank","text":"\n\nA\n","textStyle":{"fontSize":9},
+                    "textRuns":[{"start":0,"end":1,"textStyle":{"fontSize":24}},
+                        {"start":1,"end":2,"textStyle":{"fontSize":18}}, {"start":2,"end":4}]
+                }]}),
+                direction,
+            );
+            let records = layout_content_records(&spec, 240.0, 240.0).expect("empty rich lines");
+            let record = &records[0];
+            let axis = usize::from(direction != "vertical");
+            assert!(
+                ((record.bounds[axis + 2] - record.bounds[axis]) * 240.0
+                    - (24.0 + 18.0 + 12.0 + 12.0) * 1.2)
+                    .abs()
+                    < 1e-8
+            );
+            let runs = record.text_runs.as_ref().expect("visible run");
+            assert_eq!(runs.len(), 1);
+            assert_eq!((runs[0].start, runs[0].end), (2, 3));
+            assert_eq!(
+                runs[0].font_size, 12.0,
+                "unstyled run ignores the stale record size"
+            );
+        }
+    }
+
+    #[test]
+    fn bidi_fragments_coalesce_visual_glyphs_but_publish_the_original_logical_slice() {
+        let text = "אבג\u{2028}ABC\u{2029}דהו";
+        let spec = object(
+            json!({"kind":"paragraph","blocks":[{"id":"bidi","text":text,
+            "textStyle":{"bold":true},"textRuns":[{"start":0,"end":text.encode_utf16().count(),"textStyle":{"bold":false}}]}]}),
+            "rtl",
+        );
+        let records = layout_content_records(&spec, 240.0, 240.0)
+            .expect("all Unicode paragraphs are laid out");
+        let runs = records[0]
+            .text_runs
+            .as_ref()
+            .expect("logical source fragments");
+        assert_eq!(
+            runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>(),
+            vec!["אבג", "ABC", "דהו"]
+        );
+        assert_eq!(
+            runs.iter()
+                .map(|run| (run.start, run.end))
+                .collect::<Vec<_>>(),
+            vec![(0, 3), (4, 7), (8, 11)]
+        );
+        assert!(runs.iter().all(|run| !run.bold));
+    }
+
+    #[test]
+    fn newline_font_and_string_budgets_are_bounded_before_output_is_built() {
+        let text = "\n".repeat(super::MAX_RICH_GLYPHS);
+        let spec = object(
+            json!({"kind":"paragraph","blocks":[{"id":"lines","text":text,
+            "textRuns":[{"start":0,"end":super::MAX_RICH_GLYPHS}]}]}),
+            "ltr",
+        );
+        let records = layout_content_records(&spec, 240.0, 240.0)
+            .expect("hidden newlines stay bounded and preserve content");
+        assert!(
+            records[0]
+                .text_runs
+                .as_ref()
+                .expect("explicit blank runs")
+                .is_empty()
+        );
+        let text = "A".repeat(super::MAX_LAYOUT_FONTS + 1);
+        let runs: Vec<Value> = (0..text.len())
+            .map(|index| {
+                json!({"start":index,"end":index+1,
+            "textStyle":{"fontFamily":format!("Font{index}"),"fontSize":1}})
+            })
+            .collect();
+        let spec = object(
+            json!({"kind":"paragraph","blocks":[{"id":"fonts","text":text,"textRuns":runs}]}),
+            "ltr",
+        );
+        assert!(
+            layout_content_records(&spec, 14_400.0, 240.0).is_err(),
+            "the 257th font plan fails before painting"
+        );
+        let mut budget = LayoutBudget::default();
+        budget
+            .reserve(super::MAX_OUTPUT_BYTES)
+            .expect("bounded accumulated payload");
+        assert!(budget.reserve(1).is_err());
     }
 
     #[test]
@@ -1589,6 +1890,7 @@ mod record_tests {
                 commands: Vec::new(),
                 texts_by_font: BTreeMap::new(),
                 lines: 0,
+                budget: LayoutBudget::default(),
                 records: Vec::new(),
             };
             super::layout_body(
@@ -1803,6 +2105,7 @@ mod record_tests {
                 commands: Vec::new(),
                 texts_by_font: BTreeMap::new(),
                 lines: 0,
+                budget: LayoutBudget::default(),
                 records: Vec::new(),
             };
             super::layout_body(
@@ -1901,6 +2204,7 @@ mod record_tests {
                             commands: Vec::new(),
                             texts_by_font: BTreeMap::new(),
                             lines: 0,
+                            budget: LayoutBudget::default(),
                             records: Vec::new(),
                         };
                         super::layout_body(
@@ -2140,6 +2444,7 @@ mod record_tests {
                 commands: Vec::new(),
                 texts_by_font: BTreeMap::new(),
                 lines: 0,
+                budget: LayoutBudget::default(),
                 records: Vec::new(),
             };
             super::layout_body(

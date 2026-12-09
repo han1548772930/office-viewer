@@ -43,3 +43,19 @@ Legacy inherited resources are copied with only verified used XObject bindings.
 Transparency groups, private author metadata, optional content and unverified
 extra Form properties remain unsupported pending their own semantic adapters.
 Copyright and license above apply; this is a data adaptation, not a UI reference.
+
+Native PDF explicit destination data adaptation
+Path: core/PdfFile/lib/xpdf/Link.cc, LinkDest constructor (lines 222-436).
+Targets: navigation/destination.rs, outline.rs, links.rs, outline_edit.rs and
+         link_write.rs under crates/office-pdf/src.
+The page reference, XYZ null components, Fit/H/V/R kinds and native coordinate
+semantics are adapted to bounded Rust DTOs normalized against the visible page
+box. Named target resolution retains the existing precedence. Writers restore
+native coordinates and retain unrelated destinations. FitB/BH/BV painted bounds
+remain unimplemented and are not substituted with CropBox bounds. Viewport,
+commands and UI integration follow the fixed Univer navigation pattern.
+The bundled source header states Copyright 1996-2003 Glyph & Cog, LLC.
+Xpdf's official licensing page (https://www.xpdfreader.com/opensource.html,
+checked 2026-12-09) offers GPL v2 or GPL v3 for derivatives. This adaptation
+uses the GPL v3 option; see LICENSE-XPDF in this directory. The checkout's
+Link.cc header and the original project notices remain the source provenance.

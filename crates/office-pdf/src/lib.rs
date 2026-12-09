@@ -68,6 +68,7 @@ pub use forms::form_design::{
     PdfFormDesignChoiceSpec, PdfFormDesignFieldSpec, PdfFormDesignKind, PdfFormDesignPlan,
     PdfFormDesignWidgetSpec, edit_pdf_form_design,
 };
+pub use navigation::destination::PdfDestination;
 pub use navigation::link_write::{PdfLinkSpec, PdfLinkTargetSpec};
 pub use navigation::links::{PdfLinkTarget, PdfNativeLink};
 pub use navigation::outline::{PdfOutlineItem, edit_pdf_outline};

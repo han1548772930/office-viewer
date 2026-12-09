@@ -123,7 +123,8 @@ export function usePdfLinkEditor(options: {
     const { pdf, pageId } = before.owner
     const link = before.dialog.link
     if ((link?.target.kind === 'uri' && target.kind === 'uri' && link.target.url === target.url)
-      || (link?.target.kind === 'page' && target.kind === 'page' && link.target.pageId === target.pageId)) {
+      || (link?.target.kind === 'page' && target.kind === 'page' && link.target.pageId === target.pageId
+        && JSON.stringify(link.target.destination) === JSON.stringify(target.destination))) {
       cancel()
       return
     }

@@ -73,12 +73,24 @@ fn merge_preserves_each_original_destination_when_inserting_between_pages() {
     assert_eq!(bookmarks, [("Main", Some(3)), ("Appendix", Some(2))]);
     assert!(
         opened.links.iter().any(|link| link.source_index == 0
-            && matches!(link.target, PdfLinkTarget::Page { source_index: 3 })),
+            && matches!(
+                link.target,
+                PdfLinkTarget::Page {
+                    source_index: 3,
+                    ..
+                }
+            )),
         "the first file resolves its own name after mutation"
     );
     assert!(
         opened.links.iter().any(|link| link.source_index == 1
-            && matches!(link.target, PdfLinkTarget::Page { source_index: 2 })),
+            && matches!(
+                link.target,
+                PdfLinkTarget::Page {
+                    source_index: 2,
+                    ..
+                }
+            )),
         "the second file resolves its own name"
     );
     assert!(

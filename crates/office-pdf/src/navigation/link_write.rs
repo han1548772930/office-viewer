@@ -5,6 +5,7 @@ use lopdf::{self, Dictionary, Document, Object, ObjectId, dictionary};
 use serde::Deserialize;
 
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
+use crate::navigation::destination::{self, PdfDestination};
 
 const MAX_PAGE_LINK_EDITS: usize = 1_024;
 const MAX_LINK_EDITS: usize = 16_000;
@@ -50,8 +51,13 @@ impl PdfLinkSpec {
 )]
 #[non_exhaustive]
 pub enum PdfLinkTargetSpec {
-    Page { page_index: usize },
-    Uri { url: String },
+    Page {
+        page_index: usize,
+        destination: Option<PdfDestination>,
+    },
+    Uri {
+        url: String,
+    },
 }
 
 fn valid_uri(url: &str) -> bool {
@@ -112,17 +118,28 @@ fn native_rectangle(bounds: [f64; 4], visible: [f64; 4]) -> Result<Vec<Object>, 
 }
 
 fn set_destination(
+    document: &Document,
     annotation: &mut Dictionary,
     page_ids: &[ObjectId],
     link: &PdfLinkSpec,
 ) -> Result<(), PdfError> {
     annotation.set("NM", lopdf::text_string(&link.id));
     match &link.target {
-        PdfLinkTargetSpec::Page { page_index } => {
+        PdfLinkTargetSpec::Page {
+            page_index,
+            destination,
+        } => {
             let target = *page_ids
                 .get(*page_index)
                 .ok_or(PdfError::Invalid("Invalid PDF link page index"))?;
-            annotation.set("Dest", vec![Object::Reference(target), Object::from("Fit")]);
+            annotation.set(
+                "Dest",
+                destination::write(
+                    document,
+                    target,
+                    destination.as_ref().unwrap_or(&PdfDestination::Fit),
+                )?,
+            );
         }
         PdfLinkTargetSpec::Uri { url } => {
             if !valid_uri(url) {
@@ -307,7 +324,7 @@ pub(crate) fn write_links(
                         replacement.set(key.clone(), value.clone());
                     }
                 }
-                set_destination(&mut replacement, page_ids, link)?;
+                set_destination(document, &mut replacement, page_ids, link)?;
                 replacements.insert(ordinal, replacement);
             } else {
                 let visible = visible.ok_or(PdfError::Invalid("Missing PDF link page box"))?;
@@ -318,7 +335,7 @@ pub(crate) fn write_links(
                     "Border" => vec![Object::Integer(0); 3],
                     "P" => page,
                 };
-                set_destination(&mut annotation, page_ids, link)?;
+                set_destination(document, &mut annotation, page_ids, link)?;
                 added.push(annotation);
             }
         }
@@ -420,9 +437,63 @@ mod tests {
 
     use super::{PdfLinkSpec, PdfLinkTargetSpec, write_links};
     use crate::document::page_tree::{self, PdfError, PdfPageSpec};
+    use crate::navigation::destination::PdfDestination;
+    use crate::navigation::links::{self, PdfLinkTarget};
 
     const WORKING_BYTES: usize = 8 * 1024 * 1024;
     const OUTPUT_BYTES: usize = 256 * 1024;
+
+    #[test]
+    fn precise_authored_link_roundtrips_after_source_page_reordering() {
+        let Source { mut document, .. } = source();
+        let mut input = Vec::new();
+        document
+            .save_to(&mut input)
+            .expect("serialize original page graph");
+        let mut source_page = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
+        source_page.links.push(PdfLinkSpec::new(
+            "office-link-exact".into(),
+            [0.1, 0.2, 0.4, 0.6],
+            PdfLinkTargetSpec::Page {
+                page_index: 0,
+                destination: Some(PdfDestination::Xyz {
+                    left: Some(0.25),
+                    top: Some(0.75),
+                    zoom: Some(1.5),
+                }),
+            },
+        ));
+        let bytes = page_tree::write_pdf(
+            Some(&input),
+            &[PdfPageSpec::new(Some(1), 200.0, 300.0, 0), source_page],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("write reordered links");
+        let opened = Document::load_mem(&bytes).expect("reopen native file");
+        let pages = page_tree::source_pages(&opened, page_tree::page_root(&opened).expect("root"))
+            .expect("native page order");
+        let links = links::read_links(&opened, &pages).expect("read destinations");
+        let link = links
+            .iter()
+            .find(|link| link.id == "office-link-exact")
+            .expect("authored link");
+        assert_eq!(link.source_index, 1);
+        assert!(
+            matches!(
+                link.target,
+                PdfLinkTarget::Page {
+                    source_index: 0,
+                    destination: Some(PdfDestination::Xyz {
+                        left: Some(0.25),
+                        top: Some(0.75),
+                        zoom: Some(1.5)
+                    })
+                }
+            ),
+            "native write must retain destination view and final page identity"
+        );
+    }
 
     fn numbers(values: &[i32]) -> Vec<Object> {
         values.iter().copied().map(Object::from).collect()
@@ -532,7 +603,10 @@ mod tests {
         rotated.links.push(PdfLinkSpec::new(
             "office-link-2".into(),
             [0.125, 0.25, 0.5, 0.75],
-            PdfLinkTargetSpec::Page { page_index: 0 },
+            PdfLinkTargetSpec::Page {
+                page_index: 0,
+                destination: None,
+            },
         ));
         let output = page_tree::write_pdf(
             Some(&input),
@@ -646,7 +720,10 @@ mod tests {
         edit.links.push(PdfLinkSpec::new(
             "office-link-1".into(),
             [0.0, 0.0, 0.5, 0.5],
-            PdfLinkTargetSpec::Page { page_index: 1 },
+            PdfLinkTargetSpec::Page {
+                page_index: 1,
+                destination: None,
+            },
         ));
         let mut invalid = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
         invalid.remove_link_ordinals.push(0);

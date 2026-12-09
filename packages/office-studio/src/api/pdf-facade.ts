@@ -23,6 +23,7 @@ import { officePluginsFor } from './office-plugins.ts'
 import { OFFICE_PLATFORM_SERVICES } from './office-platform-services.ts'
 import type { NativePdfFormDesign, NativePdfFormField, PdfFormDesignChange, PdfFormField, PdfFormValue, PdfFormValueSpec } from '../features/pdf/pdf-form-model.ts'
 import { nativePdfOutlineEdits } from '../features/pdf/pdf-outline-model.ts'
+import { normalizePdfDestination } from '../features/pdf/pdf-destination.ts'
 import type { NativePdfOutlineEdit, PdfOutlineChange } from '../features/pdf/pdf-outline-model.ts'
 import { nativePdfDownload, pdfDownloadFileType, pdfDownloadRequiresCopy } from '../features/pdf/pdf-download-model.ts'
 import type { PdfDownloadFormat, PdfDownloadSettings } from '../features/pdf/pdf-download-model.ts'
@@ -319,7 +320,7 @@ function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sour
         if (target.kind === 'uri') authored.push({ id, bounds, target, ...replacement })
         else {
           const pageIndex = targetPages.get(target.pageId)
-          if (pageIndex !== undefined) authored.push({ id, bounds, target: { kind: 'page', pageIndex }, ...replacement })
+          if (pageIndex !== undefined) authored.push({ id, bounds, target: { kind: 'page', pageIndex, ...('destination' in target ? { destination: target.destination } : {}) }, ...replacement })
           else continue
         }
         if (replaceOrdinal !== undefined) replacements.add(id)
@@ -398,8 +399,9 @@ export class FPdf {
   getOutline(): readonly PdfOutlineEntry[] {
     this.owner.assert(this.unit, 'view')
     const pages = new Map(this.unit.pages.map(({ sourceIndex, id }) => [sourceIndex, id]))
-    return this.unit.outline.map(({ id, parentId, title, sourceIndex, expanded }) => ({
+    return this.unit.outline.map(({ id, parentId, title, sourceIndex, expanded, destination }) => ({
       id, parentId, title, pageId: sourceIndex === null ? null : pages.get(sourceIndex) ?? null, expanded,
+      ...(destination === undefined ? {} : { destination: normalizePdfDestination(destination) }),
     }))
   }
   editOutline(changes: readonly PdfOutlineChange[], options: NativePdfTaskOptions = {}): Promise<boolean> {
@@ -1619,7 +1621,8 @@ export class PdfUnits {
         ? unit.pages.find(page => page.sourceIndex === target.sourceIndex)?.id
         : unit.pages[target.name === 'first' ? 0 : target.name === 'last' ? unit.pages.length - 1
           : target.name === 'next' ? Math.min(index + 1, unit.pages.length - 1) : Math.max(index - 1, 0)]?.id
-      if (pageId) result.push({ id: link.id, rectangle, target: { kind: 'page', pageId } })
+      if (pageId) result.push({ id: link.id, rectangle, target: { kind: 'page', pageId,
+        ...(target.kind === 'page' && target.destination !== undefined ? { destination: normalizePdfDestination(target.destination) } : {}) } })
     }
     for (const link of page.links ?? []) {
       const target = link.target
@@ -1660,6 +1663,7 @@ export class PdfUnits {
     const normalized = normalizePdfLinkTarget(target)
     if (normalized.kind === 'page' && !sourcePages.some(page => page.id === normalized.pageId)) throw new RangeError('PDF link target page not found.')
     if (existing.target.kind === 'page' && normalized.kind === 'page' && existing.target.pageId === normalized.pageId
+      && JSON.stringify(existing.target.destination) === JSON.stringify(normalized.destination)
       || existing.target.kind === 'uri' && normalized.kind === 'uri' && existing.target.url === normalized.url) return false
     let links = page.links?.slice() ?? []
     let removedLinks = page.removedLinks

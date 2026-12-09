@@ -1,3 +1,5 @@
+import type { PdfDestination } from './pdf-destination.ts'
+
 export type PdfZoom = number | 'fit-page' | 'fit-width'
 export type PdfPageLayout = 'single' | 'continuous'
 
@@ -167,6 +169,7 @@ export interface PdfWorkbenchActionParams {
   columns?: number
   selectionStart?: number
   selectionEnd?: number
+  destination?: PdfDestination
 }
 
 const actionIds: ReadonlySet<string> = new Set(Object.values(PDF_WORKBENCH_ACTIONS))

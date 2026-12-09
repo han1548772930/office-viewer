@@ -5,6 +5,7 @@ use lopdf::{self, Dictionary, Document, Object, ObjectId};
 use serde::Serialize;
 
 use crate::document::page_tree::{self, PdfError};
+use crate::navigation::destination::{self, PdfDestination};
 use crate::navigation::link_write;
 use crate::navigation::outline_edit::{self, PdfOutlineEdit};
 
@@ -29,6 +30,8 @@ pub struct PdfOutlineItem {
     pub title: String,
     pub source_index: Option<usize>,
     pub expanded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<PdfDestination>,
 }
 
 fn dictionary<'doc>(
@@ -438,7 +441,10 @@ impl<'doc> Destinations<'doc> {
     }
 
     // Outline.cc gives /Dest precedence over /A. Accept only local GoTo.
-    fn target(&self, bookmark: &Dictionary) -> Option<(&'static [u8], usize)> {
+    fn declaration<'source>(
+        &'source self,
+        bookmark: &'source Dictionary,
+    ) -> Option<(&'static [u8], &'source Object)> {
         let document = self.document;
         let (key, destination): (&[u8], _) = match bookmark.get_deref(b"Dest", document) {
             Ok(value) if !matches!(value, Object::Null) => (b"Dest", value),
@@ -450,8 +456,22 @@ impl<'doc> Destinations<'doc> {
                 (b"A", action.get_deref(b"D", document).ok()?)
             }
         };
-        let index = self.destination_index(destination)?;
-        Some((key, index))
+        Some((key, destination))
+    }
+
+    fn target(&self, bookmark: &Dictionary) -> Option<(&'static [u8], usize)> {
+        let (key, destination) = self.declaration(bookmark)?;
+        Some((key, self.destination_index(destination)?))
+    }
+
+    pub(crate) fn view(&self, bookmark: &Dictionary, pages: &[ObjectId]) -> Option<PdfDestination> {
+        let (_, value) = self.declaration(bookmark)?;
+        let value = match value {
+            Object::Name(_) | Object::String(_, _) => self.named(value)?,
+            value => value,
+        };
+        let page = *pages.get(self.destination_index(value)?)?;
+        destination::read(self.document, page, value.as_array().ok()?)
     }
 
     pub(crate) fn index(&self, bookmark: &Dictionary) -> Option<usize> {
@@ -673,6 +693,7 @@ pub(crate) fn read_outline(
             parent_id,
             title,
             source_index: destinations.index(node.dictionary),
+            destination: destinations.view(node.dictionary, pages),
             expanded: node
                 .dictionary
                 .get_deref(b"Count", document)
@@ -752,6 +773,7 @@ mod tests {
 
     use super::{PdfOutlineItem, clear_outline_targets, read_outline};
     use crate::document::page_tree::PdfError;
+    use crate::navigation::destination::PdfDestination;
 
     fn fit(page: impl Into<Object>) -> Object {
         Object::Array(vec![page.into(), Object::Name(b"Fit".to_vec())])
@@ -847,6 +869,47 @@ mod tests {
         );
         assert_eq!(outline[0].id, format!("outline-{}-{}", first.0, first.1));
         assert_eq!(outline[4].id, "outline-direct-4");
+    }
+
+    #[test]
+    fn named_and_action_destinations_expose_precise_view_components() {
+        let mut document = Document::new();
+        let page = document
+            .add_object(dictionary! { "Type" => "Page", "MediaBox" => vec![0, 0, 600, 800] });
+        let destination = document.add_object(Object::Array(vec![
+            page.into(),
+            Object::from("XYZ"),
+            Object::Integer(150),
+            Object::Integer(600),
+            Object::Integer(2),
+        ]));
+        let names = document.add_object(dictionary! { "Names" => vec![lopdf::text_string("position"), Object::Reference(destination)] });
+        let via_action = document
+            .add_object(dictionary! { "Title" => lopdf::text_string("Action"),
+            "A" => dictionary! { "S" => "GoTo", "D" => lopdf::text_string("position") } });
+        let first = document.add_object(dictionary! { "Title" => lopdf::text_string("Named"),
+        "Dest" => lopdf::text_string("position"), "Next" => via_action });
+        catalog(
+            &mut document,
+            dictionary! { "Names" => dictionary! { "Dests" => names } },
+            first,
+        );
+        let entries = read_outline(&document, &[page]).expect("read named view");
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            assert_eq!(entry.source_index, Some(0));
+            assert!(
+                matches!(
+                    entry.destination,
+                    Some(PdfDestination::Xyz {
+                        left: Some(0.25),
+                        top: Some(0.75),
+                        zoom: Some(2.0)
+                    })
+                ),
+                "both declarations must resolve the same explicit view"
+            );
+        }
     }
 
     #[test]

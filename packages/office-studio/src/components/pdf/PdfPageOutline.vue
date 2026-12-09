@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Empty, Tooltip, Tree, theme } from 'antdv-next'
 import type { TreeDataNode, TreeEmits } from 'antdv-next'
 import { BookmarkPlus, CornerDownRight, Move, Pencil, Trash2, X } from 'lucide-vue-next'
@@ -9,12 +9,13 @@ import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction } from '../..
 type OutlineEntry = ReturnType<FPdf['getOutline']>[number]
 type OutlineAction = 'add' | 'child' | 'edit' | 'move' | 'delete'
 const props = defineProps<{ entries: readonly OutlineEntry[]; currentId: string; selectedId?: string; editable?: boolean; busy?: boolean;
-  isActionDisabled?: (action: string) => boolean }>()
+  visible?: boolean; isActionDisabled?: (action: string) => boolean }>()
 const emit = defineEmits<{ close: []; select: [id: string]; execute: [action: PdfWorkbenchAction, id?: string] }>()
 const editActions = { add: actions.addBookmark, child: actions.addChildBookmark, edit: actions.editBookmark,
   move: actions.moveBookmark, delete: actions.removeBookmark } as const
 const { token } = theme.useToken()
 const body = ref<HTMLElement>()
+const tree = ref<{ scrollTo(options: { key: string; align: 'auto' }): void }>()
 const height = ref(340)
 const userExpanded = ref<string[]>()
 let observer: ResizeObserver | undefined
@@ -22,12 +23,18 @@ let observer: ResizeObserver | undefined
 const entriesById = computed(() => new Map(props.entries.map(entry => [entry.id, entry])))
 const shownSelection = computed(() => props.selectedId && entriesById.value.has(props.selectedId)
   ? props.selectedId : props.entries.find(entry => entry.pageId === props.currentId)?.id)
+function selectionDisabled(entry: OutlineEntry): boolean {
+  const destination = entry.destination
+  const changesZoom = destination && (destination.kind !== 'xyz' || destination.zoom !== null)
+  return !!props.isActionDisabled?.(actions.selectBookmark) || entry.pageId !== null
+    && (!!props.isActionDisabled?.(actions.goToPage) || !!changesZoom && !!props.isActionDisabled?.(actions.setZoom))
+}
 const treeData = computed(() => {
   const roots: TreeDataNode[] = []
   const nodes = new Map<string, TreeDataNode>()
   for (const entry of props.entries) {
     const node: TreeDataNode = { key: entry.id, title: entry.title, selectable: props.editable || entry.pageId !== null,
-      disabled: props.isActionDisabled?.(actions.selectBookmark) || entry.pageId !== null && props.isActionDisabled?.(actions.goToPage) }
+      disabled: selectionDisabled(entry) }
     const parent = entry.parentId === null ? undefined : nodes.get(entry.parentId)
     if (parent) (parent.children ??= []).push(node)
     else roots.push(node)
@@ -43,8 +50,7 @@ function expand(keys: readonly (string | number)[]): void { userExpanded.value =
 
 const select: TreeEmits<TreeDataNode>['select'] = (_keys, { node }) => {
   const entry = entriesById.value.get(String(node.key))
-  if (!entry || props.isActionDisabled?.(actions.selectBookmark)
-    || entry.pageId !== null && props.isActionDisabled?.(actions.goToPage)) return
+  if (!entry || selectionDisabled(entry)) return
   emit('select', entry.id)
 }
 
@@ -56,13 +62,16 @@ function edit(action: OutlineAction): void {
   if (!editDisabled(action)) emit('execute', editActions[action], action === 'add' ? undefined : shownSelection.value)
 }
 
-watch(() => props.selectedId, id => {
-  if (!id) return
+watch([shownSelection, () => props.visible], ([id, visible]) => {
+  if (!id || visible === false) return
   const path = new Set(expanded.value), visited = new Set<string>()
   let parent = entriesById.value.get(id)?.parentId
   while (parent && !visited.has(parent)) { visited.add(parent); path.add(parent); parent = entriesById.value.get(parent)?.parentId }
   userExpanded.value = [...path]
-})
+  void nextTick(() => {
+    if (body.value?.isConnected && shownSelection.value === id && props.visible !== false) tree.value?.scrollTo({ key: id, align: 'auto' })
+  })
+}, { immediate: true })
 
 onMounted(() => {
   const element = body.value
@@ -90,7 +99,7 @@ onBeforeUnmount(() => observer?.disconnect())
       <Tooltip title="删除书签"><Button type="text" size="small" danger aria-label="删除书签" :disabled="editDisabled('delete')" @click="edit('delete')"><template #icon><Trash2 :size="15" /></template></Button></Tooltip>
     </nav>
     <div ref="body" class="pdf-outline-body">
-      <Tree v-if="treeData.length" :tree-data="treeData" :expanded-keys="expanded" :selected-keys="shownSelection ? [shownSelection] : []" :height="height"
+      <Tree v-if="treeData.length" ref="tree" :tree-data="treeData" :expanded-keys="expanded" :selected-keys="shownSelection ? [shownSelection] : []" :height="height"
         block-node virtual aria-label="PDF 书签" @expand="expand" @select="select" />
       <Empty v-else description="此 PDF 没有目录" />
     </div>

@@ -4,6 +4,8 @@ import { Alert, Checkbox, Form, FormItem, Input, InputNumber, Modal, Select } fr
 import type { PdfOutlineChange } from '../../api/pdf-facade.ts'
 import type { PdfOutlineEntry } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { normalizePdfDestination, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
+import PdfDestinationFields from './PdfDestinationFields.vue'
 
 export interface PdfOutlineEditRequest {
   readonly mode: 'add' | 'edit' | 'move'
@@ -17,6 +19,7 @@ const emit = defineEmits<{ submit: [change: PdfOutlineChange]; close: []; closed
 const fieldsId = useId()
 const draft = ref({ title: '', pageId: '', parentId: '', position: 1 as number | null, expanded: false })
 const composing = ref(false), validation = ref('')
+const destination = ref<PdfDestination>()
 const title = computed(() => props.request?.mode === 'move' ? '移动书签' : props.request?.mode === 'edit' ? '编辑书签' : '添加书签')
 const pageOptions = computed(() => [{ label: '无目标', value: '' }, ...props.pages.map((page, index) => ({ label: `第 ${index + 1} 页`, value: page.id }))])
 const parentOptions = computed(() => {
@@ -46,6 +49,7 @@ watch(() => props.request, request => {
   draft.value = { title: entry?.title ?? '', pageId: entry ? entry.pageId ?? '' : request.pageId ?? '', parentId, position, expanded: entry?.expanded ?? false }
   validation.value = ''
   composing.value = false
+  destination.value = entry?.destination
 })
 
 function selectParent(value: unknown): void {
@@ -65,13 +69,19 @@ function confirm(): void {
   if (mode !== 'edit' && (value.position == null || !Number.isSafeInteger(value.position) || value.position < 1 || value.position > lastPosition.value
     || !parentOptions.value.some(option => option.value === value.parentId))) { validation.value = '请选择有效的书签位置。'; return }
   validation.value = ''
+  let view: PdfDestination | undefined
+  try { view = pageId && destination.value ? normalizePdfDestination(destination.value) : undefined }
+  catch { validation.value = '请输入有效的目标位置和区域。'; return }
   if (mode === 'edit' && entry) {
-    const patch = { ...(entry.title === value.title ? {} : { title: value.title }), ...(entry.pageId === pageId ? {} : { pageId }),
+    const changedView = pageId !== null && JSON.stringify(entry.destination) !== JSON.stringify(view)
+    const patch = { ...(entry.title === value.title ? {} : { title: value.title }),
+      ...(entry.pageId === pageId && !changedView ? {} : { pageId, ...(view ? { destination: view } : {}) }),
       ...(entry.expanded === value.expanded ? {} : { expanded: value.expanded }) }
     if (Object.keys(patch).length) emit('submit', { kind: 'update', id, ...patch })
     else emit('close')
   } else if (mode === 'move') emit('submit', { kind: 'move', id, parentId, index: (value.position ?? 1) - 1 })
-  else emit('submit', { kind: 'add', id, parentId, index: (value.position ?? 1) - 1, title: value.title, pageId, expanded: value.expanded })
+  else emit('submit', { kind: 'add', id, parentId, index: (value.position ?? 1) - 1, title: value.title, pageId, expanded: value.expanded,
+    ...(view ? { destination: view } : {}) })
 }
 </script>
 
@@ -86,6 +96,7 @@ function confirm(): void {
         <FormItem label="目标页面" :html-for="`${fieldsId}-page`"><Select :id="`${fieldsId}-page`" v-model:value="draft.pageId"
           :options="pageOptions" :virtual="pageOptions.length > 80" show-search option-filter-prop="label" /></FormItem>
         <FormItem><Checkbox v-model:checked="draft.expanded">打开时展开</Checkbox></FormItem>
+        <PdfDestinationFields v-if="draft.pageId" :value="destination" @change="destination = $event" />
       </template>
       <template v-if="request.mode !== 'edit'">
         <FormItem label="父书签" :html-for="`${fieldsId}-parent`"><Select :id="`${fieldsId}-parent`" :value="draft.parentId"

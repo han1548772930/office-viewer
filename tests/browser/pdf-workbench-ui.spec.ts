@@ -61,6 +61,20 @@ function nativePdfFixture(): Buffer {
   return encodedPdf(objects, 8)
 }
 
+function preciseDestinationFixture(): Buffer {
+  return encodedPdf([
+    '<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R /Names << /Dests << /Names [(position) [4 0 R /XYZ 150 600 2]] >> >> >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 600 800] /Resources << >> >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [9 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>',
+    '<< /Length 0 >>\nstream\n\nendstream',
+    '<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >>',
+    '<< /Title (Precise target) /Parent 7 0 R /Dest (position) >>',
+    '<< /Type /Annot /Subtype /Link /Rect [30 700 150 760] /Border [0 0 1] /Dest (position) >>',
+  ])
+}
+
 function formPdfFixture(): Buffer {
   const appearance = (content: string) => `<< /Type /XObject /Subtype /Form /BBox [0 0 24 24] /Resources << >> /Length ${content.length} >>\nstream\n${content}\nendstream`
   const body = (text: string) => {
@@ -299,6 +313,62 @@ test('PDF current-page bookmark can be edited directly from the outline and save
   await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
   await outline.getByText('First chapter updated', { exact: true }).click()
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+})
+
+test('PDF named destinations preserve coordinates, command cancellation and native author edits', async ({ page }) => {
+  await openSource(page, preciseDestinationFixture())
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
+  const outline = workbench.getByRole('complementary', { name: 'PDF 目录' })
+  const original = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, bookmark = pdf.getOutline()[0]!, link = pdf.getLinks(pdf.getPages()[0]!.id)[0]!
+    const browser = window as Window & { cancelDestination?: { dispose(): void } }
+    browser.cancelDestination = studio.addEvent(studio.Event.BeforeCommandExecute, event => {
+      if (event.id === 'pdf.ui.set-zoom') event.cancel = true
+    })
+    return { bookmark: bookmark.destination, link: link.target, revision: pdf.getRevision() }
+  })
+  expect(original.bookmark).toEqual({ kind: 'xyz', left: .25, top: .75, zoom: 2 })
+  expect(original.link).toMatchObject({ kind: 'page', destination: original.bookmark })
+  const before = await viewport.evaluate(element => ({ top: element.scrollTop, left: element.scrollLeft,
+    width: element.querySelector('.pdf-page-canvas')!.getBoundingClientRect().width }))
+  await outline.getByText('Precise target', { exact: true }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 3 页')
+  expect(await viewport.evaluate(element => ({ top: element.scrollTop, left: element.scrollLeft,
+    width: element.querySelector('.pdf-page-canvas')!.getBoundingClientRect().width }))).toEqual(before)
+  await page.evaluate(() => { (window as Window & { cancelDestination?: { dispose(): void } }).cancelDestination?.dispose() })
+  await outline.getByText('Precise target', { exact: true }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 3 页')
+  await expect.poll(() => viewport.evaluate(element => {
+    const paper = element.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!.getBoundingClientRect()
+    const viewport = element.getBoundingClientRect()
+    return Math.abs(paper.left + paper.width * .25 - viewport.left - 20) < 2
+      && Math.abs(paper.top + paper.height * .25 - viewport.top - 20) < 2 && Math.abs(paper.width - 1600) < 2
+  })).toBe(true)
+  await outline.getByRole('button', { name: '编辑书签', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑书签', exact: true })
+  await expect(dialog.getByRole('spinbutton', { name: '目标距顶部百分比', exact: true })).toHaveValue('25')
+  await dialog.getByRole('spinbutton', { name: '目标距顶部百分比', exact: true }).fill('40')
+  await dialog.getByRole('button', { name: '应用书签设置', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getOutline()[0]!.destination))
+    .toEqual({ kind: 'xyz', left: .25, top: .6, zoom: 2 })
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getOutline()[0]!.destination)).toEqual(original.bookmark)
+  await viewport.press('ControlOrMeta+y')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPages()[0]!, link = pdf.getLinks(first.id)[0]!
+    if (link.target.kind !== 'page') throw new Error('Expected native page link')
+    return pdf.updateLink(first.id, link.id, { ...link.target, destination: { kind: 'xyz', left: .3, top: .65, zoom: 1.5 } })
+  })).toBe(true)
+  await saveAndReopenPdf(page, viewport)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getOutline()[0]!.destination))
+    .toEqual({ kind: 'xyz', left: .25, top: .6, zoom: 2 })
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return pdf.getLinks(pdf.getPages()[0]!.id)[0]!.target
+  })).toMatchObject({ kind: 'page', destination: { kind: 'xyz', left: .3, top: .65, zoom: 1.5 } })
 })
 
 interface PdfPrintCapture {

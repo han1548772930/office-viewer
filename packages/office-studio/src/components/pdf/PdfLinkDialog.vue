@@ -4,6 +4,8 @@ import { Alert, Form, FormItem, Input, InputNumber, Modal, Select } from 'antdv-
 import { normalizedPdfUri, type PdfLinkTarget, type PdfRectangle } from '../../features/pdf/pdf-link-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfLinkDialogRequest } from './use-pdf-link-editor.ts'
+import { normalizePdfDestination, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
+import PdfDestinationFields from './PdfDestinationFields.vue'
 
 const props = defineProps<{ request?: PdfLinkDialogRequest; pages: readonly PdfPage[]; pageId: string; error: string }>()
 const emit = defineEmits<{ submit: [rectangle: PdfRectangle, target: PdfLinkTarget]; cancel: []; closed: [] }>()
@@ -14,6 +16,7 @@ const draft = ref({ kind: 'uri' as PdfLinkTarget['kind'], url: '', pageId: '', x
   width: 0 as number | null, height: 0 as number | null })
 const fieldError = ref('')
 const composing = ref(false)
+const destination = ref<PdfDestination>()
 const pageOptions = computed(() => props.pages.map((page, index) => ({ value: page.id, label: `第 ${index + 1} 页` })))
 const percentage = (value: number) => Math.round(value * 100_000) / 1000
 
@@ -22,6 +25,7 @@ watch(() => props.request, request => {
   composing.value = false
   if (!request) return
   const target = request.link?.target
+  destination.value = target?.kind === 'page' ? target.destination : undefined
   const { x, y, width, height } = request.rectangle
   draft.value = {
     kind: target?.kind ?? 'uri', url: target?.kind === 'uri' ? target.url : '', pageId: target?.kind === 'page' ? target.pageId : props.pageId,
@@ -42,7 +46,10 @@ function confirm(): void {
     rectangle = { x: x / 100, y: y / 100, width: width / 100, height: height / 100 }
   }
   const href = kind === 'uri' ? normalizedPdfUri(url.trim()) : null
-  const target = kind === 'page' && props.pages.some(page => page.id === pageId) ? { kind, pageId } as const
+  let view: PdfDestination | undefined
+  try { view = kind === 'page' && destination.value ? normalizePdfDestination(destination.value) : undefined }
+  catch { fieldError.value = '请输入有效的目标位置和区域。'; return }
+  const target = kind === 'page' && props.pages.some(page => page.id === pageId) ? { kind, pageId, ...(view ? { destination: view } : {}) } as const
     : kind === 'uri' && href ? { kind, url: href } as const : undefined
   if (!target) {
     fieldError.value = kind === 'page' ? '请选择本文档中的页面。' : '请输入有效的 HTTP、HTTPS、邮件或电话链接。'
@@ -66,6 +73,7 @@ function confirm(): void {
       <FormItem v-else label="目标页面" :html-for="`${fieldsId}-page`">
         <Select :id="`${fieldsId}-page`" v-model:value="draft.pageId" :options="pageOptions" :virtual="pageOptions.length > 80" show-search option-filter-prop="label" />
       </FormItem>
+      <PdfDestinationFields v-if="draft.kind === 'page'" :value="destination" @change="destination = $event" />
       <div v-if="!request.link" class="pdf-link-rectangle" role="group" aria-label="链接区域百分比">
         <FormItem v-for="axis in axes" :key="axis.id" :label="axis.label">
           <InputNumber v-model:value="draft[axis.id]" :aria-label="`${axis.label}百分比`" :min="0" :max="100" :step="1" suffix="%" />

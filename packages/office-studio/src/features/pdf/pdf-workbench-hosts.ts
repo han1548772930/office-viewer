@@ -1,5 +1,6 @@
 import type { Disposable } from '../../api/events.ts'
 import type { PdfWorkbenchAction, PdfWorkbenchActionParams } from './pdf-workbench-actions.ts'
+import { normalizePdfDestination } from './pdf-destination.ts'
 
 export interface PdfWorkbenchHost {
   current(): boolean
@@ -13,7 +14,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination } = value as PdfWorkbenchActionParams
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
     || index !== undefined && !Number.isSafeInteger(index)
     || stampName !== undefined && typeof stampName !== 'string'
@@ -28,7 +29,8 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     || selectionStart !== undefined && selectionEnd !== undefined && selectionEnd < selectionStart) {
     throw new TypeError('Invalid PDF workbench parameters.')
   }
-  return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd })
+  return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd,
+    ...(destination === undefined ? {} : { destination: normalizePdfDestination(destination) }) })
 }
 
 /** Routes view operations to a mounted workbench without storing view state in the PDF. */

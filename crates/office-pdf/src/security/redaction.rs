@@ -128,6 +128,7 @@ pub fn redact_pdf(
             id,
             target,
             page_limit,
+            output_limit.saturating_sub(rewritten_bytes),
             &mut retired,
             &mut image_budget,
         )?;
@@ -238,6 +239,7 @@ fn rewrite_page(
     id: ObjectId,
     page: &PdfRedactionPage,
     input_limit: usize,
+    output_limit: usize,
     retired: &mut BTreeSet<ObjectId>,
     image_budget: &mut ImageBudget,
 ) -> Result<RewrittenPage, PdfError> {
@@ -281,7 +283,13 @@ fn rewrite_page(
         .and_then(|resources| resources.get(b"XObject").ok())
         .map(|objects| resolved_dictionary(document, objects))
         .transpose()?;
-    let mut rewrite = PageRewrite::new(&regions, area_regions, text_regions, input_limit * 8);
+    let mut rewrite = PageRewrite::new(
+        &regions,
+        area_regions,
+        text_regions,
+        input_limit * 8,
+        output_limit,
+    );
     let streams = content_streams(document, dictionary, retired)?;
     let mut context = RewriteContext {
         document,
@@ -978,6 +986,8 @@ struct PageRewrite<'regions> {
     path: Path,
     output: Vec<u8>,
     output_limit: usize,
+    total_limit: usize,
+    resource_bytes: usize,
     marked_content: usize,
     removed_objects: BTreeMap<Vec<u8>, ObjectId>,
     retained_objects: BTreeSet<Vec<u8>>,
@@ -990,6 +1000,7 @@ impl<'regions> PageRewrite<'regions> {
         area_regions: RegionSet,
         text_regions: Vec<(RedactionRegion, bool)>,
         output_limit: usize,
+        total_limit: usize,
     ) -> Self {
         Self {
             regions,
@@ -1003,6 +1014,8 @@ impl<'regions> PageRewrite<'regions> {
             path: Path::default(),
             output: b"q\n".to_vec(),
             output_limit,
+            total_limit,
+            resource_bytes: 0,
             marked_content: 0,
             removed_objects: BTreeMap::new(),
             retained_objects: BTreeSet::new(),
@@ -1179,8 +1192,7 @@ impl<'regions> PageRewrite<'regions> {
                 self.regions,
                 context.image_budget,
             )?;
-            self.rewritten_objects
-                .insert(name.to_vec(), RewrittenXObject::Image(rewritten));
+            self.retain_object(name, RewrittenXObject::Image(rewritten))?;
         }
         self.removed_objects.insert(name.to_vec(), id);
         Ok(fully_covered)
@@ -1282,6 +1294,7 @@ impl<'regions> PageRewrite<'regions> {
             self.area_regions.clone(),
             self.text_regions.clone(),
             self.output_limit,
+            self.remaining_bytes(),
         );
         child.graphics = self.graphics.clone();
         child.graphics.ctm = ctm;
@@ -1312,8 +1325,7 @@ impl<'regions> PageRewrite<'regions> {
             replacement.set("Resources", resources);
         }
         let stream = Stream::new(replacement, child.finish_content()?);
-        self.rewritten_objects
-            .insert(name.to_vec(), RewrittenXObject::Form { stream, objects });
+        self.retain_object(name, RewrittenXObject::Form { stream, objects })?;
         self.removed_objects.insert(name.to_vec(), id);
         context.active_forms.remove(&id);
         Ok(())
@@ -1608,16 +1620,35 @@ impl<'regions> PageRewrite<'regions> {
         self.append(b"\n")
     }
 
+    fn remaining_bytes(&self) -> usize {
+        self.total_limit
+            .saturating_sub(self.resource_bytes)
+            .saturating_sub(self.output.len())
+    }
+
+    /// Sibling Forms and images share the page's remaining output budget.
+    /// Child rewrites receive only the budget still available at their call site.
+    fn retain_object(&mut self, name: &[u8], object: RewrittenXObject) -> Result<(), PdfError> {
+        let bytes = object.encoded_bytes();
+        if bytes > self.remaining_bytes() {
+            return Err(PdfError::Limit);
+        }
+        self.resource_bytes += bytes;
+        self.rewritten_objects.insert(name.to_vec(), object);
+        Ok(())
+    }
+
     fn append(&mut self, bytes: &[u8]) -> Result<(), PdfError> {
         let needed = self.output.len().saturating_add(bytes.len());
-        if needed > self.output_limit {
+        if needed > self.output_limit || bytes.len() > self.remaining_bytes() {
             return Err(PdfError::Limit);
         }
         let capacity = self.output.capacity();
         if needed > capacity {
             let capacity = needed
                 .max(capacity.saturating_mul(2))
-                .min(self.output_limit);
+                .min(self.output_limit)
+                .min(self.total_limit.saturating_sub(self.resource_bytes));
             self.output
                 .try_reserve_exact(capacity - self.output.len())
                 .map_err(|_| PdfError::Limit)?;
@@ -1899,6 +1930,77 @@ mod tests {
         assert!(
             !output.windows(6).any(|bytes| bytes == b"SECRET"),
             "source Form bytes must be absent"
+        );
+    }
+
+    #[test]
+    fn sibling_form_outputs_share_the_page_budget_before_installation() {
+        let mut input = fixture(b"/Outer Do /Other Do");
+        let (outer, _) = attach_form(
+            &mut input,
+            b"BT /F1 10 Tf 12 20 Td (SECRET) Tj 0 30 Td (PUBLIC) Tj ET",
+            false,
+        );
+        input
+            .document
+            .get_dictionary_mut(input.first)
+            .expect("page")
+            .get_mut(b"Resources")
+            .expect("resources")
+            .as_dict_mut()
+            .expect("direct resources")
+            .get_mut(b"XObject")
+            .expect("bindings")
+            .as_dict_mut()
+            .expect("direct bindings")
+            .set("Other", outer);
+        let source = serialize(&mut input.document);
+        let fonts = super::PdfDocument::from_bytes(source).expect("font reader");
+        let mut retired = std::collections::BTreeSet::new();
+        let mut images = super::ImageBudget::new(WORKING_BYTES);
+        let full = super::rewrite_page(
+            &input.document,
+            &fonts,
+            input.first,
+            &rotated_region(),
+            super::MAX_PAGE_CONTENT,
+            OUTPUT_BYTES,
+            &mut retired,
+            &mut images,
+        )
+        .expect("both aliases are rewritten without a retained original binding");
+        assert_eq!(
+            full.objects.len(),
+            2,
+            "both sibling Forms have replacements"
+        );
+        let required = full.data.len()
+            + full
+                .objects
+                .values()
+                .map(super::RewrittenXObject::encoded_bytes)
+                .sum::<usize>();
+        retired.clear();
+        let mut images = super::ImageBudget::new(WORKING_BYTES);
+        assert!(
+            matches!(
+                super::rewrite_page(
+                    &input.document,
+                    &fonts,
+                    input.first,
+                    &rotated_region(),
+                    super::MAX_PAGE_CONTENT,
+                    required - 1,
+                    &mut retired,
+                    &mut images,
+                ),
+                Err(PdfError::Limit)
+            ),
+            "combined child streams and page overlay must fit before resource installation"
+        );
+        assert!(
+            input.document.objects.contains_key(&outer),
+            "a rejected rewrite cannot mutate its source graph"
         );
     }
 

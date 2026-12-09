@@ -15,6 +15,7 @@ import { pdfStructuredBytes } from './pdf-structured-content.ts'
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentImageFormat, PdfContentObject, PdfContentObjectInput } from './pdf-content-object-model.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import type { NativePdfOutlineEdit } from './pdf-outline-model.ts'
+import { normalizePdfDestination, type PdfDestination } from './pdf-destination.ts'
 import type { NativePdfDownload } from './pdf-download-model.ts'
 import type { NativePdfOcrPage } from './pdf-ocr-model.ts'
 
@@ -26,7 +27,7 @@ type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotatio
 export interface NativePdfWritePage extends PdfRenderPage {
   blankFrameSourceIndex?: number
   links?: readonly { id: string; bounds: readonly number[]; replaceOrdinal?: number;
-    target: { kind: 'page'; pageIndex: number } | { kind: 'uri'; url: string } }[]
+    target: { kind: 'page'; pageIndex: number; destination?: PdfDestination } | { kind: 'uri'; url: string } }[]
   removeLinkOrdinals?: readonly number[]
   annotations?: readonly NativePdfAnnotationEdit[]
   removeAnnotationOrdinals?: readonly number[]
@@ -74,12 +75,13 @@ export interface PdfOutlineEntry {
   readonly title: string
   readonly pageId: string | null
   readonly expanded: boolean
+  readonly destination?: PdfDestination
 }
 export interface NativePdfOutlineEntry extends Omit<PdfOutlineEntry, 'pageId'> {
   readonly sourceIndex: number | null
 }
 export type NativePdfLinkTarget =
-  | { kind: 'page'; sourceIndex: number }
+  | { kind: 'page'; sourceIndex: number; destination?: PdfDestination }
   | { kind: 'named'; name: 'first' | 'last' | 'next' | 'previous' }
   | { kind: 'uri'; url: string; baseUrl: string | null }
 export interface NativePdfLink {
@@ -223,6 +225,10 @@ function nativeOutline(value: unknown, pageCount: number): value is NativePdfOut
       || typeof entry.title !== 'string' || entry.title.length > 16_384 || typeof entry.expanded !== 'boolean'
       || (entry.sourceIndex !== null && (typeof entry.sourceIndex !== 'number' || !Number.isSafeInteger(entry.sourceIndex)
         || entry.sourceIndex < 0 || entry.sourceIndex >= pageCount))) return false
+    if (entry.destination !== undefined) {
+      if (entry.sourceIndex === null) return false
+      try { normalizePdfDestination(entry.destination) } catch { return false }
+    }
     seen.add(entry.id)
     return true
   })
@@ -241,7 +247,11 @@ function nativeLinks(value: unknown, pageCount: number): value is NativePdfLink[
       || !(link.bounds[0] < link.bounds[2] && link.bounds[1] < link.bounds[3]) || !isWasmRecord(link.target)) return false
     const target = link.target
     seen.add(link.id)
-    if (target.kind === 'page') return isIndex(target.sourceIndex)
+    if (target.kind === 'page') {
+      if (!isIndex(target.sourceIndex)) return false
+      try { if (target.destination !== undefined) normalizePdfDestination(target.destination) } catch { return false }
+      return true
+    }
     if (target.kind === 'named') return ['first', 'last', 'next', 'previous'].some(name => name === target.name)
     return target.kind === 'uri' && validText(target.url) && (target.baseUrl === null || validText(target.baseUrl))
   })
@@ -537,6 +547,7 @@ function requestNativePdf(
           const color = (value: unknown) => Array.isArray(value) && value.length === 3
             && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1)
           let fragments = 0
+          const encoder = new TextEncoder()
           const boundary = (text: string, offset: number) => offset === 0 || offset === text.length
             || !(text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
               && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
@@ -559,8 +570,8 @@ function requestNativePdf(
                   || run.text !== source.slice(run.start, run.end) || !rectangle(run.bounds)
                   || run.bounds[0] < record.bounds[0] - 1e-8 || run.bounds[1] < record.bounds[1] - 1e-8
                   || run.bounds[2] > record.bounds[2] + 1e-8 || run.bounds[3] > record.bounds[3] + 1e-8
-                  || typeof run.fontName !== 'string' || !run.fontName || run.fontName.length > 256
-                  || /[\u0000-\u001f\u007f]/.test(run.fontName)
+                  || typeof run.fontName !== 'string' || !run.fontName.trim() || run.fontName.length > 1024
+                  || encoder.encode(run.fontName).length > 1024
                   || typeof run.fontSize !== 'number' || !Number.isFinite(run.fontSize) || run.fontSize <= 0 || run.fontSize > 4096
                   || !['bold', 'italic', 'underline', 'strikeout'].every(key => typeof run[key] === 'boolean')
                   || !color(run.textColor)) return true

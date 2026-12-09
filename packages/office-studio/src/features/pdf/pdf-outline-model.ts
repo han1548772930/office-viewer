@@ -1,17 +1,18 @@
 import type { PdfPage } from './pdf-page-plan.ts'
+import { normalizePdfDestination, type PdfDestination } from './pdf-destination.ts'
 
 export type PdfOutlineChange =
   | { readonly kind: 'add'; readonly id: string; readonly parentId: string | null;
-    readonly index: number; readonly title: string; readonly pageId: string | null; readonly expanded?: boolean }
+    readonly index: number; readonly title: string; readonly pageId: string | null; readonly expanded?: boolean; readonly destination?: PdfDestination }
   | { readonly kind: 'update'; readonly id: string; readonly title?: string;
-    readonly pageId?: string | null; readonly expanded?: boolean }
+    readonly pageId?: string | null; readonly expanded?: boolean; readonly destination?: PdfDestination }
   | { readonly kind: 'move'; readonly id: string; readonly parentId: string | null; readonly index: number }
   | { readonly kind: 'delete'; readonly id: string }
 
 export type NativePdfOutlineEdit =
   | (Omit<Extract<PdfOutlineChange, { kind: 'add' }>, 'pageId'> & { readonly pageIndex: number | null })
-  | (Omit<Extract<PdfOutlineChange, { kind: 'update' }>, 'pageId'> &
-    { readonly target?: { readonly kind: 'page'; readonly pageIndex: number } | { readonly kind: 'none' } })
+  | (Omit<Extract<PdfOutlineChange, { kind: 'update' }>, 'pageId' | 'destination'> &
+    { readonly target?: { readonly kind: 'page'; readonly pageIndex: number; readonly destination?: PdfDestination } | { readonly kind: 'none' } })
   | Extract<PdfOutlineChange, { kind: 'move' | 'delete' }>
 
 export function nativePdfOutlineEdits(changes: readonly PdfOutlineChange[], pages: readonly PdfPage[]): NativePdfOutlineEdit[] {
@@ -40,6 +41,9 @@ export function nativePdfOutlineEdits(changes: readonly PdfOutlineChange[], page
   return (changes as readonly PdfOutlineChange[]).map(change => {
     if (!change || !validId(change.id)) throw new TypeError('Invalid PDF bookmark identifier.')
     const { id, kind } = change
+    const destination = kind === 'add' || kind === 'update' ? change.destination : undefined
+    if (destination !== undefined && (!('pageId' in change) || !change.pageId)) throw new TypeError('PDF destination requires an explicit target page.')
+    const view = destination === undefined ? {} : { destination: normalizePdfDestination(destination) }
     if (kind === 'add' || kind === 'move') {
       const { parentId, index } = change
       if (parentId !== null && !validId(parentId) || !Number.isSafeInteger(index) || index < 0 || index > 4000) {
@@ -50,6 +54,7 @@ export function nativePdfOutlineEdits(changes: readonly PdfOutlineChange[], page
       const expanded = change.expanded ?? false
       if (typeof expanded !== 'boolean') throw new TypeError('Invalid PDF bookmark expansion state.')
       return { kind, id, parentId, index, title: checkedTitle(change.title), expanded,
+        ...view,
         pageIndex: change.pageId === null ? null : pageIndex(change.pageId) }
     }
     if (kind === 'update') {
@@ -58,7 +63,7 @@ export function nativePdfOutlineEdits(changes: readonly PdfOutlineChange[], page
       return { kind, id,
         ...(title === undefined ? {} : { title: checkedTitle(title) }),
         ...(expanded === undefined ? {} : { expanded }),
-        ...(pageId === undefined ? {} : { target: pageId === null ? { kind: 'none' } : { kind: 'page', pageIndex: pageIndex(pageId) } }),
+        ...(pageId === undefined ? {} : { target: pageId === null ? { kind: 'none' } : { kind: 'page', pageIndex: pageIndex(pageId), ...view } }),
       }
     }
     if (kind === 'delete') return { kind, id }

@@ -6,14 +6,14 @@ import { annotationHex } from './pdf-annotation-tools.ts'
 import { pdfInlinePlacement } from './pdf-inline-record.ts'
 
 const props = defineProps<{ object: PdfContentObject; value: string; scale: number; pageRotation: number
-  width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; busy?: boolean; focusVersion?: number; caret?: number; recordId?: string }>()
+  width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string }>()
 const emit = defineEmits<{ change: [value: string]; commit: [focus: boolean]; cancel: []; composition: [active: boolean]
   split: [start: number, end: number]; navigate: [direction: 'forward' | 'backward', start: number, end: number]
   deleteBoundary: [direction: 'forward' | 'backward', start: number, end: number] }>()
 const { token } = theme.useToken()
 const input = ref<{ focus(options?: FocusOptions): void }>()
 const host = ref<HTMLElement>()
-let composing = false
+const composing = ref(false)
 const placement = computed<CSSProperties>(() => {
   const { object, pageRotation, scale } = props
   const box = pdfInlinePlacement(object, props.bounds ?? [0, 0, 1, 1], props.width, props.height, pageRotation)
@@ -45,9 +45,9 @@ const appearance = computed<CSSProperties>(() => {
     textAlign: object.alignment, writingMode: object.direction === 'vertical' ? 'vertical-rl' as const : 'horizontal-tb' as const }
 })
 
-function setComposition(active: boolean): void { composing = active; emit('composition', active) }
+function setComposition(active: boolean): void { composing.value = active; emit('composition', active) }
 function keydown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229 || composing) return
+  if (event.isComposing || event.keyCode === 229 || composing.value) return
   if (props.busy && ['Enter', 'Tab', 'Backspace', 'Delete'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); emit('cancel') }
   else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -73,7 +73,7 @@ function keydown(event: KeyboardEvent): void {
 function focusInput(): void {
   const id = props.recordId, version = props.focusVersion
   void nextTick(() => {
-    if (!host.value?.isConnected || id !== props.recordId || version !== props.focusVersion || composing) return
+    if (!host.value?.isConnected || id !== props.recordId || version !== props.focusVersion || composing.value) return
     input.value?.focus({ preventScroll: true })
     const element = host.value.querySelector('textarea')
     if (element && props.caret !== undefined) element.setSelectionRange(props.caret, props.caret)
@@ -86,7 +86,7 @@ watch(() => props.focusVersion, focusInput)
 <template>
   <div ref="host" class="pdf-inline-text" :style="placement" :data-pdf-record-id="recordId" :aria-busy="busy" @pointerdown.stop @pointermove.stop @dblclick.stop @keydown="keydown">
     <TextArea ref="input" aria-label="编辑页内文字" :value="value" :style="appearance" :dir="object.direction === 'rtl' ? 'rtl' : 'ltr'"
-      :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy" :change-on-composing="false" @update:value="emit('change', $event)"
+      :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="emit('change', $event)"
       @compositionstart="setComposition(true)" @compositionend="setComposition(false)" @blur="emit('commit', false)" />
   </div>
 </template>

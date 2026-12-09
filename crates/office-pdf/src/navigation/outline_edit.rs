@@ -5,6 +5,7 @@ use lopdf::{self, Dictionary, Document, Object, ObjectId};
 use serde::Deserialize;
 
 use crate::document::page_tree::{self, PdfError};
+use crate::navigation::destination::{self, PdfDestination};
 use crate::navigation::link_write;
 
 const AUTHORED_ID: &[u8] = b"OfficeViewerOutlineID";
@@ -26,7 +27,10 @@ const MAX_COPY_BYTES: usize = 8 * 1024 * 1024;
 )]
 #[non_exhaustive]
 pub enum PdfOutlineTarget {
-    Page { page_index: usize },
+    Page {
+        page_index: usize,
+        destination: Option<PdfDestination>,
+    },
     None,
 }
 
@@ -47,6 +51,7 @@ pub enum PdfOutlineEdit {
         index: usize,
         title: String,
         page_index: Option<usize>,
+        destination: Option<PdfDestination>,
         #[serde(default)]
         expanded: bool,
     },
@@ -131,12 +136,15 @@ fn native_title_bytes(document: &Document, dictionary: &Dictionary) -> Result<us
 fn authored_target(
     target: PdfOutlineTarget,
     final_pages: &[ObjectId],
-) -> Result<Option<ObjectId>, PdfError> {
+) -> Result<Option<(ObjectId, Option<PdfDestination>)>, PdfError> {
     match target {
-        PdfOutlineTarget::Page { page_index } => final_pages
+        PdfOutlineTarget::Page {
+            page_index,
+            destination,
+        } => final_pages
             .get(page_index)
             .copied()
-            .map(Some)
+            .map(|page| Some((page, destination)))
             .ok_or(PdfError::Invalid("Unknown PDF bookmark target page")),
         PdfOutlineTarget::None => Ok(None),
     }
@@ -173,7 +181,7 @@ struct Bookmark<'doc> {
     deleted: bool,
     title: Option<String>,
     // None preserves the existing target. Some(None) clears it.
-    target: Option<Option<ObjectId>>,
+    target: Option<Option<(ObjectId, Option<PdfDestination>)>>,
 }
 
 struct OutlineTree<'doc> {
@@ -328,6 +336,7 @@ impl<'doc> OutlineTree<'doc> {
                 index,
                 title,
                 page_index,
+                destination,
                 expanded,
             } => {
                 if !valid_authored_id(id) || self.ids.contains_key(id) {
@@ -339,13 +348,19 @@ impl<'doc> OutlineTree<'doc> {
                     return Err(PdfError::Limit);
                 }
                 validate_title(title)?;
+                if page_index.is_none() && destination.is_some() {
+                    return Err(PdfError::Invalid("PDF destination requires a target page"));
+                }
                 let parent = self.parent(parent_id.as_deref())?;
                 if *index > self.children(parent).len() {
                     return Err(PdfError::Invalid("Invalid new PDF bookmark position"));
                 }
                 let target = authored_target(
                     page_index.map_or(PdfOutlineTarget::None, |page_index| {
-                        PdfOutlineTarget::Page { page_index }
+                        PdfOutlineTarget::Page {
+                            page_index,
+                            destination: *destination,
+                        }
                     }),
                     final_pages,
                 )?;
@@ -512,7 +527,12 @@ struct NativeOutline {
 }
 
 impl NativeOutline {
-    fn stage(tree: &OutlineTree<'_>, order: &[usize], mut maximum: u32) -> Result<Self, PdfError> {
+    fn stage(
+        document: &Document,
+        tree: &OutlineTree<'_>,
+        order: &[usize],
+        mut maximum: u32,
+    ) -> Result<Self, PdfError> {
         let root_id = tree
             .root
             .as_ref()
@@ -566,8 +586,15 @@ impl NativeOutline {
                 if let Some(title) = &bookmark.title {
                     dictionary.set("Title", lopdf::text_string(title));
                 }
-                if let Some(Some(page)) = bookmark.target {
-                    dictionary.set("Dest", vec![Object::Reference(page), Object::from("Fit")]);
+                if let Some(Some((page, destination))) = bookmark.target {
+                    dictionary.set(
+                        "Dest",
+                        destination::write(
+                            document,
+                            page,
+                            destination.as_ref().unwrap_or(&PdfDestination::Fit),
+                        )?,
+                    );
                 }
                 dictionary.set("Parent", parent.map_or(root_id, |index| object_ids[index]));
                 if position > 0 {
@@ -629,7 +656,7 @@ pub(crate) fn write_outline_edits(
     if order.is_empty() && tree.root.is_none() {
         return Ok(());
     }
-    let staged = NativeOutline::stage(&tree, &order, document.max_id)?;
+    let staged = NativeOutline::stage(document, &tree, &order, document.max_id)?;
     document.catalog_mut()?.set("Outlines", staged.root_id);
     document.max_id = staged.maximum;
     document.objects.extend(staged.objects);
@@ -642,10 +669,80 @@ mod tests {
 
     use super::{AUTHORED_ID, PdfOutlineEdit, PdfOutlineTarget, write_outline_edits};
     use crate::document::page_tree::{self, PdfError, PdfPageSpec};
+    use crate::navigation::destination::PdfDestination;
     use crate::navigation::outline;
 
     const WORKING_BYTES: usize = 16 * 1024 * 1024;
     const OUTPUT_BYTES: usize = 512 * 1024;
+
+    #[test]
+    fn authored_precise_target_survives_rename_reorder_and_native_reopen() {
+        let Fixture {
+            mut document,
+            pages,
+            child,
+            ..
+        } = fixture();
+        let id = native_id(child);
+        write_outline_edits(
+            &mut document,
+            &pages,
+            &[PdfOutlineEdit::Update {
+                id: id.clone(),
+                title: None,
+                expanded: None,
+                target: Some(PdfOutlineTarget::Page {
+                    page_index: 1,
+                    destination: Some(PdfDestination::Xyz {
+                        left: Some(0.25),
+                        top: Some(0.75),
+                        zoom: Some(2.0),
+                    }),
+                }),
+            }],
+        )
+        .expect("update exact target");
+        write_outline_edits(
+            &mut document,
+            &pages,
+            &[PdfOutlineEdit::Update {
+                id,
+                title: Some("Renamed exact target".into()),
+                expanded: None,
+                target: None,
+            }],
+        )
+        .expect("rename retains the original target data");
+        let bytes =
+            page_tree::serialize(&mut document, OUTPUT_BYTES).expect("serialize precise bookmark");
+        let specs = [
+            PdfPageSpec::new(Some(1), 200.0, 300.0, 90),
+            PdfPageSpec::new(Some(0), 200.0, 300.0, 0),
+        ];
+        let bytes = page_tree::write_pdf(Some(&bytes), &specs, WORKING_BYTES, OUTPUT_BYTES)
+            .expect("reorder without losing targets");
+        let opened = Document::load_mem(&bytes).expect("reopen PDF binary");
+        let final_pages =
+            page_tree::source_pages(&opened, page_tree::page_root(&opened).expect("page root"))
+                .expect("final pages");
+        let outline = outline::read_outline(&opened, &final_pages).expect("read exact target");
+        let entry = outline
+            .iter()
+            .find(|entry| entry.title == "Renamed exact target")
+            .expect("renamed entry");
+        assert_eq!(entry.source_index, Some(0));
+        assert!(
+            matches!(
+                entry.destination,
+                Some(PdfDestination::Xyz {
+                    left: Some(0.25),
+                    top: Some(0.75),
+                    zoom: Some(2.0)
+                })
+            ),
+            "destination coordinates and zoom survive native rewrite"
+        );
+    }
 
     fn fit(page: ObjectId) -> Vec<Object> {
         vec![Object::Reference(page), Object::from("Fit")]
@@ -754,6 +851,7 @@ mod tests {
                 index: 1,
                 title: "\u{4e66}\u{7b7e}".into(),
                 page_index: Some(1),
+                destination: None,
                 expanded: false,
             },
             PdfOutlineEdit::Move {
@@ -775,7 +873,10 @@ mod tests {
             PdfOutlineEdit::Update {
                 id: native_id(child),
                 title: None,
-                target: Some(PdfOutlineTarget::Page { page_index: 0 }),
+                target: Some(PdfOutlineTarget::Page {
+                    page_index: 0,
+                    destination: None,
+                }),
                 expanded: None,
             },
             PdfOutlineEdit::Delete {
@@ -946,6 +1047,7 @@ mod tests {
             index: 0,
             title: "Invalid".into(),
             page_index: None,
+            destination: None,
             expanded: false,
         };
         let target = PdfOutlineEdit::Update {
@@ -953,6 +1055,7 @@ mod tests {
             title: None,
             target: Some(PdfOutlineTarget::Page {
                 page_index: pages.len(),
+                destination: None,
             }),
             expanded: None,
         };
@@ -962,6 +1065,7 @@ mod tests {
             index: 0,
             title: "Candidate".into(),
             page_index: None,
+            destination: None,
             expanded: false,
         };
         let old_max = document.max_id;

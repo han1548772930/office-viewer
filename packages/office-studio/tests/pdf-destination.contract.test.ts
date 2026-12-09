@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest'
+import { normalizePdfDestination, pdfDestinationView } from '../src/features/pdf/pdf-destination.ts'
+import { normalizePdfLinkTarget } from '../src/features/pdf/pdf-link-model.ts'
+import { nativePdfOutlineEdits } from '../src/features/pdf/pdf-outline-model.ts'
+import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
+import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
+import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
+
+const page: PdfPage = { id: 'target', sourceIndex: 2, width: 600, height: 800, rotation: 0 }
+const viewport = { width: 840, height: 640 }
+
+describe('PDF precise page destinations', () => {
+  it.each([
+    { rotation: 0, point: { x: .2, y: .3 } }, { rotation: 90, point: { x: .7, y: .2 } },
+    { rotation: 180, point: { x: .8, y: .7 } }, { rotation: 270, point: { x: .3, y: .8 } },
+  ] as const)('transforms author axes at $rotation degrees without rounding the target', ({ rotation, point }) => {
+    const view = pdfDestinationView({ kind: 'xyz', left: .2, top: .7, zoom: 2 }, { ...page, rotation }, viewport, 20)
+    expect(view.x).toBeCloseTo(point.x)
+    expect(view.y).toBeCloseTo(point.y)
+    expect(view.zoom).toBe(200)
+  })
+  it('preserves null components, rotates the unchanged axis and interprets zero zoom as unchanged', () => {
+    const destination = normalizePdfDestination({ kind: 'xyz', left: null, top: .6, zoom: 0 })
+    expect(pdfDestinationView(destination, { ...page, rotation: 90 }, viewport, 20)).toEqual({ x: .6, y: null, zoom: undefined })
+    expect(pdfDestinationView({ kind: 'fit-width', top: null }, page, viewport, 20)).toEqual({ x: null, y: null, zoom: 100 })
+    expect(pdfDestinationView({ kind: 'fit-height', left: null }, page, viewport, 20)).toEqual({ x: null, y: null, zoom: 56.25 })
+    expect(pdfDestinationView({ kind: 'fit-width', top: .5 }, { ...page, rotation: 90 }, viewport, 20)).toEqual({ x: .5, y: null, zoom: 75 })
+  })
+  it('fits only the requested target page or rotated target rectangle', () => {
+    expect(pdfDestinationView({ kind: 'fit' }, page, viewport, 20)).toEqual({ x: 0, y: 0, zoom: 56.25 })
+    expect(pdfDestinationView({ kind: 'fit-rectangle', bounds: [.25, .25, .75, .75] }, { ...page, rotation: 90 }, viewport, 20))
+      .toEqual({ x: .25, y: .25, zoom: 150 })
+  })
+  it.each([null, {}, { kind: 'fit-bounds' }, { kind: 'xyz', left: 0, top: Infinity, zoom: null },
+    { kind: 'xyz', left: null, top: null, zoom: -1 }, { kind: 'fit-width', top: '2' },
+    { kind: 'fit-rectangle', bounds: [1, 0, 0, 1] }, { kind: 'fit-rectangle', bounds: [-Number.MAX_VALUE, 0, Number.MAX_VALUE, 1] }])
+  ('rejects malformed destination data %j', value => { expect(() => normalizePdfDestination(value)).toThrow(/destination/) })
+  it('snapshots destination parameters and rejects reentrant mutation before routing', () => {
+    const hosts = new PdfWorkbenchHosts(), calls: unknown[] = []
+    const host: PdfWorkbenchHost = { current: () => true, focused: () => true, capture: () => () => true,
+      run: (_action, params) => { calls.push(params.destination); return true } }
+    hosts.bind('pdf', host)
+    const input = { unitId: 'pdf', pageId: 'target', destination: { kind: 'fit-rectangle' as const, bounds: [0, .1, .8, .9] as [number, number, number, number] } }
+    const captured = hosts.capture(input), explicit = hosts.forHost(input, host)
+    input.destination.bounds[1] = .2
+    expect(() => captured.assertCurrent()).toThrow(/context changed/)
+    hosts.run(PDF_WORKBENCH_ACTIONS.goToPage, explicit)
+    expect(calls).toEqual([{ kind: 'fit-rectangle', bounds: [0, .1, .8, .9] }])
+    expect(Object.isFrozen(explicit.destination)).toBe(true)
+  })
+  it('keeps page identity and normalized destinations in authored links and outline edits', () => {
+    const destination = { kind: 'xyz' as const, left: .2, top: .8, zoom: 1.5 }
+    expect(normalizePdfLinkTarget({ kind: 'page', pageId: page.id, destination })).toEqual({ kind: 'page', pageId: page.id, destination })
+    const edits = nativePdfOutlineEdits([
+      { kind: 'add', id: 'office-outline-new', parentId: null, index: 0, title: 'Target', pageId: page.id, destination },
+      { kind: 'update', id: 'original', pageId: page.id, destination },
+      { kind: 'update', id: 'unchanged', title: 'Rename only' },
+    ], [page])
+    expect(edits[0]).toMatchObject({ pageIndex: 0, destination })
+    expect(edits[1]).toMatchObject({ target: { kind: 'page', pageIndex: 0, destination } })
+    expect(edits[2]).not.toHaveProperty('target')
+    expect(() => nativePdfOutlineEdits([{ kind: 'update', id: 'original', destination }], [page])).toThrow(/explicit target page/)
+  })
+})

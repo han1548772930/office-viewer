@@ -34,7 +34,7 @@ export function pdfTextRecordStyleAt(record: PdfParagraphBlock, offset: number, 
   return runs.find(run => run.start <= target && target < run.end)?.textStyle ?? (runs.length ? undefined : record.textStyle)
 }
 
-function withTextRuns<T extends PdfParagraphBlock>(record: T, text: string, runs: readonly PdfTextRun[], emptyStyle = record.textStyle): T {
+function withTextRuns<T extends PdfParagraphBlock>(record: T, text: string, runs: readonly PdfTextRun[], emptyStyle: PdfBlockTextStyle | undefined): T {
   if (text.length > MAX_PDF_TEXT_RECORD_BYTES || new TextEncoder().encode(text).length > MAX_PDF_TEXT_RECORD_BYTES) {
     throw new RangeError('PDF text record exceeds the text limit.')
   }
@@ -55,6 +55,7 @@ function slicedRuns(runs: readonly PdfTextRun[], start: number, end: number, shi
 export function replacePdfTextRecordRange<T extends PdfParagraphBlock>(record: T, start: number, end: number, inserted: string): T {
   validateTextSelection(record.text, start, end)
   if (typeof inserted !== 'string') throw new TypeError('Invalid PDF replacement text.')
+  if (record.text.length - (end - start) + inserted.length > MAX_PDF_TEXT_RECORD_BYTES) throw new RangeError('PDF text record exceeds the text limit.')
   const runs = pdfTextRecordRuns(record), offset = inserted.length - (end - start)
   const style = pdfTextRecordStyleAt(record, start, start === end ? 'backward' : 'forward')
   return withTextRuns(record, record.text.slice(0, start) + inserted + record.text.slice(end), [
@@ -87,8 +88,9 @@ export function replacePdfTextRecordRanges<T extends PdfParagraphBlock>(record: 
     }
   }
   const appendText = (text: string) => {
+    if (length + text.length > MAX_PDF_TEXT_RECORD_BYTES) throw new RangeError('PDF text record exceeds the text limit.')
     bytes += encoder.encode(text).length
-    if (length + text.length > MAX_PDF_TEXT_RECORD_BYTES || bytes > MAX_PDF_TEXT_RECORD_BYTES) throw new RangeError('PDF text record exceeds the text limit.')
+    if (bytes > MAX_PDF_TEXT_RECORD_BYTES) throw new RangeError('PDF text record exceeds the text limit.')
     parts.push(text)
   }
   const retain = (end: number) => {
@@ -122,6 +124,7 @@ export function replacePdfTextRecordRanges<T extends PdfParagraphBlock>(record: 
 export function updatePdfTextRecord<T extends PdfParagraphBlock>(record: T, text: string): T {
   if (record.text === text) return record
   if (typeof text !== 'string') throw new TypeError('Invalid PDF replacement text.')
+  if (text.length > MAX_PDF_TEXT_RECORD_BYTES) throw new RangeError('PDF text record exceeds the text limit.')
   let start = 0, suffix = 0
   while (start < record.text.length && start < text.length && record.text[start] === text[start]) start++
   if (start > 0 && /[\uD800-\uDBFF]/u.test(record.text[start - 1]!) && /[\uDC00-\uDFFF]/u.test(record.text[start] ?? '')) start--
@@ -150,7 +153,7 @@ export function setPdfTextRecordRangeStyle<T extends PdfParagraphBlock>(record: 
     ...slicedRuns(runs, 0, start, 0),
     ...slicedRuns(runs, start, end, 0).map(run => ({ ...run, textStyle: { ...run.textStyle, ...patch } })),
     ...slicedRuns(runs, end, record.text.length, 0),
-  ])
+  ], record.textStyle)
 }
 
 /**

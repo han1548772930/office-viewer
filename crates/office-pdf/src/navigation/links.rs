@@ -4,6 +4,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use serde::Serialize;
 
 use crate::document::page_tree::{self, PdfError};
+use crate::navigation::destination::PdfDestination;
 use crate::navigation::outline::Destinations;
 
 const MAX_LINKS: usize = 16_000;
@@ -20,6 +21,8 @@ const MAX_URL_BYTES: usize = 4096;
 pub enum PdfLinkTarget {
     Page {
         source_index: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        destination: Option<PdfDestination>,
     },
     Named {
         name: &'static str,
@@ -47,9 +50,13 @@ fn target(
     link: &Dictionary,
     destinations: &Destinations<'_>,
     base_url: Option<&str>,
+    pages: &[ObjectId],
 ) -> Option<PdfLinkTarget> {
     if let Some(source_index) = destinations.index(link) {
-        return Some(PdfLinkTarget::Page { source_index });
+        return Some(PdfLinkTarget::Page {
+            source_index,
+            destination: destinations.view(link, pages),
+        });
     }
     if link
         .get_deref(b"Dest", document)
@@ -149,8 +156,13 @@ pub(crate) fn read_links(
             if flags & (1 | 2 | 32) != 0 {
                 continue;
             }
-            let Some(target) = target(document, annotation, &destinations, base_url.as_deref())
-            else {
+            let Some(target) = target(
+                document,
+                annotation,
+                &destinations,
+                base_url.as_deref(),
+                pages,
+            ) else {
                 continue;
             };
             let Ok(rectangle) = annotation.get(b"Rect") else {

@@ -19,6 +19,7 @@ function workerHarness() {
     terminate() { this.terminated++ },
   }
   return { worker, sent, create: () => worker as unknown as Worker,
+    replyInspection: (context: WasmTaskControl, inspection: Record<string, unknown>) => worker.onmessage?.({ data: { context, ...inspection, metrics } } as MessageEvent),
     replyReplacement: (context: WasmTaskControl, replacements: unknown) => worker.onmessage?.({ data: { context, replacements, metrics } } as MessageEvent),
     reply: (context: WasmTaskControl, records: unknown) => worker.onmessage?.({ data: { context, records, metrics } } as MessageEvent) }
 }
@@ -38,13 +39,22 @@ describe('PDF content layout Worker boundary', () => {
   })
   it.each([
     { start: -1 }, { start: .5 }, { end: 6 }, { end: 0 }, { text: 'Other' }, { bounds: [0, 0, 1, .8] },
-    { fontName: '' }, { fontSize: Infinity }, { fontSize: 0 }, { bold: 'true' }, { textColor: [1, -1, 0] },
+    { fontName: '' }, { fontName: ' \t\n ' }, { fontName: 'A'.repeat(1025) }, { fontName: '字'.repeat(342) },
+    { fontSize: Infinity }, { fontSize: 0 }, { bold: 'true' }, { textColor: [1, -1, 0] },
   ])('rejects an invalid native text fragment %j', async patch => {
     const h = workerHarness()
     const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
     const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
     h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment, ...patch }] }])
     await rejected
+    expect(h.worker.terminated).toBe(1)
+  })
+  it.each(['A'.repeat(1024), `${'字'.repeat(341)}A`])('accepts font names within the public UTF-8 byte limit', async fontName => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const records = [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment, fontName }] }]
+    h.reply(await h.sent, records)
+    expect(await result).toEqual(records)
     expect(h.worker.terminated).toBe(1)
   })
   it('rejects overlapping fragments and a UTF-16 surrogate cut even when the claimed slice matches', async () => {
@@ -102,6 +112,29 @@ describe('PDF content layout Worker boundary', () => {
     controller.abort()
     await aborted
     expect(h.worker.terminated).toBe(1)
+  })
+})
+
+describe('PDF destination inspection protocol', () => {
+  it.each([
+    { kind: 'xyz', left: .25, top: .75, zoom: 2 }, { kind: 'fit-width', top: null },
+    { kind: 'xyz', left: NaN, top: 0, zoom: null }, { kind: 'fit-rectangle', bounds: [0, 0, 1, 0] },
+  ])('checks both bookmark and link views without releasing malformed data: %j', async destination => {
+    const accepted = destination.kind === 'fit-width' || destination.kind === 'xyz' && Number.isFinite(destination.left)
+    for (const useOutline of [false, true]) {
+      const h = workerHarness(), source = new Blob(['%PDF-1.7\n%%EOF\n'])
+      const result = runNativePdf(h.create, 'pdf', 4, { type: 'inspect', source }, {})
+      const inspection = { pages: [{ width: 600, height: 800, rotation: 0 }],
+        information: { version: '1.7', byteLength: source.size, title: null, subject: null, author: null, keywords: null,
+          creator: null, producer: null, creationDate: null, modificationDate: null, tagged: false, fastWebView: false, signed: false, permissions: null },
+        outline: useOutline ? [{ id: 'bookmark', parentId: null, title: 'View', expanded: false, sourceIndex: 0, destination }] : [],
+        links: useOutline ? [] : [{ id: 'link', sourceIndex: 0, ordinal: 0, bounds: [0, 0, .2, .2], target: { kind: 'page', sourceIndex: 0, destination } }],
+        annotations: [], fields: [], contentObjects: [] }
+      const checked = accepted ? expect(result).resolves.toMatchObject(inspection) : expect(result).rejects.toMatchObject({ code: 'PDF_INVALID' })
+      h.replyInspection(await h.sent, inspection)
+      await checked
+      expect(h.worker.terminated).toBe(1)
+    }
   })
 })
 

@@ -10,7 +10,7 @@ import { usePdfInlineText } from '../src/components/pdf/use-pdf-inline-text.ts'
 function fixture() {
   const body = { kind: 'paragraph' as const, blocks: [{ id: 'first', text: 'BeforeAfter', textStyle: { bold: true } }] }
   const object = shallowRef<PdfContentObject>({ ...normalizeContentObject({ kind: 'paragraph', bounds: [.1, .1, .7, .5], body }), id: 'object', basisRotation: 0 })
-  const revision = ref(0), pageId = ref('p1'), allowed = ref(true), selected = ref('object')
+  const revision = ref(0), pageId = ref('p1'), allowed = ref(true), selected = ref('object'), locked = ref(false)
   let accept = true
   const patches: unknown[] = [], errors: unknown[] = []
   const requests: { body: PdfStructuredContent; signal: AbortSignal; resolve: (records: readonly PdfContentRecordLayout[]) => void }[] = []
@@ -23,7 +23,7 @@ function fixture() {
       patches.push(patch); object.value = { ...object.value, ...patch }; revision.value++; return true
     },
   } as unknown as FPdf
-  const studio = { isDisposed: false, currentUserId: 'author', getCommandDisabledReasons: () => [] } as unknown as OfficeStudio
+  const studio = { isDisposed: false, currentUserId: 'author', getCommandDisabledReasons: () => locked.value ? [{ id: 'locked' }] : [] } as unknown as OfficeStudio
   const scope = effectScope()
   const editor = scope.run(() => usePdfInlineText({ pdf: () => pdf, studio: () => studio, pageId: () => pageId.value,
     revision: () => revision.value, selectedId: () => selected.value, allowed: () => allowed.value, focus: () => {}, report: e => errors.push(e) }))!
@@ -32,10 +32,29 @@ function fixture() {
     const records = body.kind === 'paragraph' ? body.blocks : body.kind === 'table' ? body.cells : body.items
     request.resolve(records.map((record, index) => ({ id: record.id, bounds: [0, index / records.length, 1, (index + 1) / records.length] })))
   }
-  return { editor, scope, object, revision, pageId, selected, allowed, requests, resolve, patches, errors, deny: () => { accept = false } }
+  return { editor, scope, object, revision, pageId, selected, allowed, locked, requests, resolve, patches, errors, deny: () => { accept = false } }
 }
 
 describe('PDF native record input sessions', () => {
+  it('retains a draft and IME result through a temporary command lock and commits once after release', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.change('Retained'); h.editor.composition(true)
+      h.locked.value = true; await nextTick()
+      expect(h.editor.locked.value).toBe(true)
+      expect(h.editor.commit()).toBe(false)
+      h.editor.change('Retained中文'); h.editor.composition(false)
+      expect(h.editor.commit()).toBe(false)
+      expect(h.editor.draft.value?.value).toBe('Retained中文')
+      expect(h.patches).toHaveLength(0)
+      h.locked.value = false; await nextTick()
+      expect(h.editor.commit()).toBe(true)
+      expect(h.object.value.body).toMatchObject({ blocks: [{ text: 'Retained中文' }] })
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
   it('joins split paragraphs at Backspace boundaries without publishing intermediate history', async () => {
     const h = fixture()
     try {
