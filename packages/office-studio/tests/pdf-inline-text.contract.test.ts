@@ -1,4 +1,4 @@
-import { effectScope, nextTick, ref, shallowRef } from 'vue'
+import { effectScope, nextTick, ref, shallowRef, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import type { FPdf, PdfContentObject } from '../src/api/pdf-facade.ts'
 import type { OfficeStudio } from '../src/api/office-studio.ts'
@@ -6,6 +6,7 @@ import type { PdfContentRecordLayout } from '../src/features/pdf/pdf-native-clie
 import type { PdfStructuredContent } from '../src/features/pdf/pdf-structured-content.ts'
 import { normalizeContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { usePdfInlineText } from '../src/components/pdf/use-pdf-inline-text.ts'
+import { pdfTextRecordRuns, validatePdfTextRecordSelection } from '../src/features/pdf/pdf-structured-records.ts'
 
 function fixture() {
   const body = { kind: 'paragraph' as const, blocks: [{ id: 'first', text: 'BeforeAfter', textStyle: { bold: true } }] }
@@ -36,6 +37,209 @@ function fixture() {
 }
 
 describe('PDF native record input sessions', () => {
+  it('formats only a live selection and its paragraph while keeping one final content update', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(6, 11)
+      expect(h.editor.formatText({ italic: true, bold: false })).toBe(true)
+      expect(h.editor.formatParagraph({ align: 'center' })).toBe(true)
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ id: 'first', text: 'BeforeAfter', style: { align: 'center' }, textRuns: [
+        { start: 0, end: 6, textStyle: { bold: true } }, { start: 6, end: 11, textStyle: { italic: true, bold: false } },
+      ] }] })
+      expect(h.editor.selection.value).toEqual({ start: 6, end: 11 })
+      expect(h.editor.layoutCurrent.value).toBe(false)
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('keeps collapsed formatting pending and applies it only to sequential exact insertions', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(6, 6)
+      const original = h.editor.draft.value?.body
+      expect(h.editor.formatText({ bold: false, italic: true })).toBe(true)
+      expect(h.editor.draft.value?.body).toBe(original)
+      expect(h.editor.insertionStyle.value).toMatchObject({ bold: false, italic: true })
+      expect(h.patches).toHaveLength(0)
+      h.editor.change('BeforeXAfter')
+      h.editor.change('BeforeXYAfter')
+      expect(h.editor.selection.value).toEqual({ start: 8, end: 8 })
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ textRuns: [
+        { start: 0, end: 6, textStyle: { bold: true } },
+        { start: 6, end: 8, textStyle: { bold: false, italic: true } },
+        { start: 8, end: 13, textStyle: { bold: true } },
+      ] }] })
+      h.editor.select(0, 0)
+      expect(h.editor.insertionStyle.value).toBeUndefined()
+      h.editor.change('ZBeforeXYAfter')
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ textRuns: [
+        { start: 0, end: 7, textStyle: { bold: true } },
+        { start: 7, end: 9, textStyle: { bold: false, italic: true } },
+        { start: 9, end: 14, textStyle: { bold: true } },
+      ] }] })
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('uses the retained selection to insert repeated text without moving a source style boundary', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: 'aaaa', textRuns: [
+        { start: 0, end: 2, textStyle: { bold: true } }, { start: 2, end: 4, textStyle: { italic: true } },
+      ] }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(1, 1); h.editor.change('aaaaa')
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ textRuns: [
+        { start: 0, end: 3, textStyle: { bold: true } }, { start: 3, end: 5, textStyle: { italic: true } },
+      ] }] })
+      expect(h.editor.selection.value).toEqual({ start: 2, end: 2 })
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('publishes shortened text and a valid UTF-16 selection atomically for synchronous toolbar readers', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      const observed: { text: string; start: number; end: number }[] = []
+      h.scope.run(() => watch(h.editor.draft, editing => {
+        if (!editing) return
+        const { start, end } = h.editor.selection.value
+        validatePdfTextRecordSelection(editing.value, start, end)
+        observed.push({ text: editing.value, start, end })
+      }, { flush: 'sync' }))
+      h.editor.select(0, 11); h.editor.change('A\u{1f642}')
+      expect(h.editor.selection.value).toEqual({ start: 3, end: 3 })
+      h.editor.select(1, 1); h.editor.change('\u{1f642}')
+      expect(h.editor.selection.value).toEqual({ start: 0, end: 0 })
+      expect(observed.at(-1)).toEqual({ text: '\u{1f642}', start: 0, end: 0 })
+      expect(h.errors).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('retains pending typography through an IME result and temporary command lock', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(6, 6); expect(h.editor.formatText({ italic: true })).toBe(true)
+      h.editor.composition(true)
+      expect(h.editor.formatText({ bold: false })).toBe(false)
+      expect(h.editor.formatParagraph({ align: 'right' })).toBe(false)
+      h.locked.value = true; await nextTick()
+      h.editor.change('Before\u4e2d\u6587After'); h.editor.composition(false)
+      expect(h.editor.commit()).toBe(false)
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ textRuns: [
+        { start: 0, end: 6, textStyle: { bold: true } }, { start: 6, end: 8, textStyle: { bold: true, italic: true } },
+        { start: 8, end: 13, textStyle: { bold: true } },
+      ] }] })
+      expect(h.editor.selection.value).toEqual({ start: 8, end: 8 })
+      expect(h.editor.formatText({ bold: false })).toBe(false)
+      h.locked.value = false; await nextTick()
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('carries pending formatting across Tab and Enter into an empty record without styling existing text', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(11, 11); h.editor.formatText({ italic: true, bold: false })
+      h.editor.navigate('forward', 11, 11)
+      expect(h.editor.formatText({ fontSize: 30 })).toBe(false)
+      h.editor.select(0, 0)
+      expect(h.editor.selection.value).toEqual({ start: 11, end: 11 })
+      h.resolve(); await nextTick()
+      expect(h.editor.draft.value?.value).toBe('BeforeAfter\t')
+      expect(h.editor.selection.value).toEqual({ start: 12, end: 12 })
+      h.editor.split(12, 12); h.resolve(); await nextTick()
+      expect(h.editor.draft.value?.value).toBe('')
+      expect(h.editor.insertionStyle.value).toMatchObject({ italic: true, bold: false })
+      h.editor.change('Next')
+      const body = h.editor.draft.value?.body
+      expect(body?.kind).toBe('paragraph')
+      if (body?.kind !== 'paragraph') throw new Error('Missing paragraph draft.')
+      expect(pdfTextRecordRuns(body.blocks[0]!)).toMatchObject([
+        { start: 0, end: 11, textStyle: { bold: true } }, { start: 11, end: 12, textStyle: { italic: true, bold: false } },
+      ])
+      expect(pdfTextRecordRuns(body.blocks[1]!)).toMatchObject([{ start: 0, end: 4, textStyle: { italic: true, bold: false } }])
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('maps table typography to the current cell and preserves its background and neighbors', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...normalizeContentObject({ kind: 'table', bounds: [.1, .1, .7, .5], body: {
+        kind: 'table', rowCount: 1, columnCount: 2, rowSizes: [30], columnSizes: [100, 100], merges: [], cells: [
+          { id: 'cell', text: 'First', style: { fill: '#00ff00', bold: true } }, { id: 'other', text: 'Other' },
+        ],
+      } }), id: 'object', basisRotation: 0 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(1, 3)
+      expect(h.editor.formatText({ fill: '#ff0000', bold: false })).toBe(true)
+      expect(h.editor.formatParagraph({ align: 'right' })).toBe(true)
+      expect(h.editor.formatParagraph({ firstLineIndent: 10 })).toBe(false)
+      expect(h.editor.draft.value?.body).toMatchObject({ cells: [
+        { id: 'cell', text: 'First', style: { fill: [0, 1, 0], fontColor: [1, 0, 0], bold: false, horizontalAlignment: 'right' } },
+        { id: 'other', text: 'Other' },
+      ] })
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
+  it('rejects invalid selection and format values without changing the retained draft', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: 'A\u{1f642}B' }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.select(1, 3)
+      const editing = h.editor.draft.value
+      h.editor.select(2, 2)
+      expect(h.editor.draft.value).toBe(editing)
+      expect(h.editor.formatText({ fontSize: 0 })).toBe(false)
+      expect(h.editor.draft.value).toBe(editing)
+      expect(h.editor.formatParagraph({ align: 'invalid' as 'left' })).toBe(false)
+      expect(h.editor.draft.value).toBe(editing)
+      expect(h.errors).toHaveLength(3)
+      h.editor.select(0, 0); expect(h.editor.formatText({ italic: true })).toBe(true)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+
+  it('stores an empty record style and carries a new caret style across a split before retained text', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [{ id: 'first', text: '' }] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      expect(h.editor.formatText({ fontFamily: 'Courier', bold: true })).toBe(true)
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ text: '', textStyle: { fontFamily: 'Courier', bold: true } }] })
+      h.editor.change('LeftRight'); h.editor.select(4, 4)
+      expect(h.editor.formatText({ italic: true, bold: false })).toBe(true)
+      h.editor.split(4, 4); h.resolve(); await nextTick()
+      expect(h.editor.draft.value?.value).toBe('Right')
+      h.editor.change('XRight')
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [
+        { text: 'Left', textStyle: { fontFamily: 'Courier', bold: true } },
+        { text: 'XRight', textRuns: [
+          { start: 0, end: 1, textStyle: { fontFamily: 'Courier', bold: false, italic: true } },
+          { start: 1, end: 6, textStyle: { fontFamily: 'Courier', bold: true } },
+        ] },
+      ] })
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
+
   it('retains a draft and IME result through a temporary command lock and commits once after release', async () => {
     const h = fixture()
     try {

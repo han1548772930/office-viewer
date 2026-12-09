@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, ConfigProvider, Spin, Tooltip, theme } from 'antdv-next'
 import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, ClipboardPaste, Copy, Crop, Download, Eraser, Eye, FileMinus, FileOutput, Files, FileText, FileUp, Highlighter, ImagePlus, ImageUp, Info, Keyboard, Link2, List, ListChecks, ListTree, LockKeyhole, Maximize2, MessageSquare, Minus, Palette, PanelLeft, Pencil, Plus, Printer, Redo2, ReplaceAll, RotateCcw, RotateCw, Save, ScanText, Scissors, Search, ShieldOff, Signature, Square, SquareCheck, SquarePen, Stamp, StickyNote, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Waves } from 'lucide-vue-next'
 import type { Component } from 'vue'
@@ -13,7 +13,8 @@ import { pdfDestinationView, type PdfDestination } from '../../features/pdf/pdf-
 import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
-import { navigatePdfTableCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
+import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf/pdf-form-submission.ts'
 import type { PdfPageNumberChange, PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
 import type { PdfChartData } from '../../features/pdf/pdf-chart.ts'
@@ -26,6 +27,7 @@ import WorkbenchExtensionHost from '../../platform/ribbon/WorkbenchExtensionHost
 import { INVOKE_WORKBENCH_MENU, WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
 import type { RibbonGroup, RibbonItem, RibbonTab, RibbonVariant } from '../../platform/ribbon/ribbon-schema.ts'
 import { WorkbenchThemeKey } from '../../platform/workbench-theme-colors.ts'
+import { RibbonEditorFocusScopeKey } from '../../platform/ribbon/ribbon-popup-scope.ts'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL } from '../../platform/ribbon/workbench-operations'
 import PdfInformationDialog from './PdfInformationDialog.vue'
 import PdfCertificateDialog from './PdfCertificateDialog.vue'
@@ -98,10 +100,16 @@ const emit = defineEmits<{ save: []; saveCopy: [] }>()
 const { componentLocale, direction } = provideWorkbenchRegionalSettings(() => props.studio.regionalSettings)
 const componentTheme = computed(() => props.studio.workbenchTheme.config.value)
 provide(WorkbenchThemeKey, computed(() => props.studio.workbenchTheme.currentTheme.value))
+const ribbonEditorOwner = useId()
+provide(RibbonEditorFocusScopeKey, { ownerId: ribbonEditorOwner })
 const unitId = computed(() => props.pdf.getId())
 const remotePdf = computed(() => pdfServerUnitsFor(props.studio).binding(unitId.value))
 const signatureReportOpen = ref(false)
 const versionsOpen = ref(false)
+type AuxiliaryModal = 'chart' | 'certificate' | 'history'
+const modalRestoreFocus = new Map<AuxiliaryModal, () => void>()
+const historyOwner = computed(() => ({ pdf: props.pdf, studio: props.studio, userId: props.studio.currentUserId,
+  session: remotePdf.value?.session }))
 const savingToServer = ref(false)
 const uiHost = computed(() => props.studio.isDisposed ? undefined : props.studio.workbenchUiHost(unitId.value))
 const extensions = computed(() => uiHost.value?.extensions)
@@ -123,7 +131,8 @@ const currentId = ref('')
 const revision = ref(0)
 const name = ref('')
 const canView = ref(false)
-const certificateRequest = computed(() => signatureReportOpen.value && canView.value ? { pdf: props.pdf, revision: revision.value } : undefined)
+const certificateRequest = computed(() => signatureReportOpen.value && canView.value
+  ? { pdf: props.pdf, revision: revision.value, studio: props.studio, userId: props.studio.currentUserId } : undefined)
 const canEdit = ref(false)
 const canAssemble = ref(false)
 const canAnnotate = ref(false)
@@ -151,7 +160,7 @@ const auxiliaryTab = ref<'file' | 'forms' | 'redact'>()
 const organizerOpen = ref(false)
 const pageNumberDialog = shallowRef<PdfPageNumberTarget & { revision: number; pdf: FPdf; studio: OfficeStudio; userId: string }>()
 const pageNumberError = ref('')
-const chartRequest = shallowRef<{ pdf: FPdf; revision: number; userId: string; pageId: string; objectId?: string; chart?: PdfChartData }>()
+const chartRequest = shallowRef<{ pdf: FPdf; studio: OfficeStudio; revision: number; userId: string; pageId: string; objectId?: string; chart?: PdfChartData }>()
 const chartError = ref('')
 const fullscreen = ref(false)
 const sidebar = ref<'thumbnails' | 'outline' | null>('thumbnails')
@@ -334,6 +343,18 @@ const inlineText = usePdfInlineText({ pdf: () => props.pdf, studio: () => props.
   focus, report,
 })
 const inlineDraft = inlineText.draft
+const selectedTextFormatting = computed(() => {
+  const object = selectedObject.value
+  if (!object || object.kind !== 'text' && !pdfStructuredKind(object.kind)) return undefined
+  const editing = inlineDraft.value
+  const selection = editing?.body && editing.object.id === object.id
+    ? { body: editing.body, recordId: editing.recordId, ...inlineText.selection.value }
+    : { recordId: selectedTextRecordId() }
+  const value = readPdfTextFormatting(object, selection)
+  const pending = editing?.object.id === object.id ? inlineText.insertionStyle.value : undefined
+  return pending ? { ...value, fontName: pending.fontFamily ?? value.fontName, fontSize: pending.fontSize ?? value.fontSize,
+    bold: pending.bold ?? value.bold, italic: pending.italic ?? value.italic } : value
+})
 const annotationScope = ref<'current' | 'all'>('all')
 let annotationSelectionEpoch = 0
 watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId, annotationPanelOpen, annotationScope], () => {
@@ -349,7 +370,9 @@ const panelAnnotations = computed<readonly PdfPanelAnnotation[]>(() => {
     catch { return [] }
   })
 })
-watch(canView, value => { if (!value) { versionsOpen.value = false; signatureReportOpen.value = false } })
+watch(canView, value => {
+  if (!value) { versionsOpen.value = false; signatureReportOpen.value = false; chartRequest.value = undefined; modalRestoreFocus.clear() }
+})
 const stampMovable = computed(() => canEditAnnotations.value && showAnnotations.value && !modalOpen.value && readingTool.value === 'select'
   && !formDesignActive.value && !redactionDrawing.value && !objectMode.value && !drawingLink.value && !annotationMode.value)
 const annotationTool = computed(() => annotationMode.value === 'ink' || annotationMode.value === 'text' ? annotationMode.value : undefined)
@@ -417,6 +440,10 @@ function refresh(pdf: FPdf): void {
 
 watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], ([pdf], previous, cleanup) => {
   error.value = ''
+  modalRestoreFocus.clear()
+  chartRequest.value = undefined
+  versionsOpen.value = false
+  signatureReportOpen.value = false
   if (!previous || pdf !== previous[0]) {
     currentId.value = ''
     zoom.value = 'fit-page'
@@ -428,9 +455,6 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
     auxiliaryTab.value = undefined
     organizerOpen.value = false
     pageNumberDialog.value = undefined
-    chartRequest.value = undefined
-    versionsOpen.value = false
-    signatureReportOpen.value = false
     annotationScope.value = 'all'
   }
   refresh(pdf)
@@ -796,13 +820,14 @@ function openChart(objectId?: string): void {
   const chart = objectId && contentObjects.value.find(object => object.id === objectId)?.chart
   if (objectId && !chart) return
   chartError.value = ''
-  chartRequest.value = { pdf: props.pdf, revision: revision.value, userId: props.studio.currentUserId, pageId: currentId.value,
+  modalRestoreFocus.delete('chart')
+  chartRequest.value = { pdf: props.pdf, studio: props.studio, revision: revision.value, userId: props.studio.currentUserId, pageId: currentId.value,
     objectId, chart: chart || undefined }
 }
 
 function applyChart(data: PdfChartData): void {
   const owner = chartRequest.value
-  if (!owner || props.pdf !== owner.pdf || revision.value !== owner.revision || currentId.value !== owner.pageId
+  if (!owner || props.pdf !== owner.pdf || props.studio !== owner.studio || owner.studio.isDisposed || revision.value !== owner.revision || currentId.value !== owner.pageId
     || props.studio.currentUserId !== owner.userId || !canEditContent.value
     || actionLocked(owner.objectId ? actions.editChart : actions.insertChart)) {
     chartError.value = 'PDF 页面、对象或权限已变化。'
@@ -818,7 +843,9 @@ function applyChart(data: PdfChartData): void {
       chart.setData(data)
     }
     const target = id ?? page.insertChart(data).getId()
-    chartRequest.value = undefined
+    if (chartRequest.value !== owner || props.pdf !== owner.pdf || props.studio !== owner.studio
+      || owner.studio.isDisposed || owner.studio.currentUserId !== owner.userId || currentId.value !== owner.pageId || !canEditContent.value) return
+    closeAuxiliaryModal('chart')
     formatPainter.value = undefined
     content.select(target, false)
   } catch (reason) { chartError.value = reason instanceof Error ? reason.message : '无法编辑 PDF 图表。' }
@@ -836,9 +863,14 @@ function startFormatPainter(continuous = false): void {
     focus()
     return
   }
-  if (!canFormatSelection.value || !prepareCurrentInput()) return
+  if (!canFormatSelection.value) return
+  const source = selectedObject.value, editing = inlineDraft.value
+  const format = source && pdfObjectFormatting(source, editing?.body && editing.object.id === source.id
+    ? { body: editing.body, recordId: editing.recordId, ...inlineText.selection.value } : {})
+  const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
+  if (!prepareCurrentInput() || props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== user
+    || selectedObject.value?.id !== source?.id) return
   const object = selectedObject.value
-  const format = object && pdfObjectFormatting(object)
   if (!object || !format) return
   formatPainter.value = {
     pdf: props.pdf, userId: props.studio.currentUserId, revision: revision.value, sourceId: object.id, sourcePage: currentId.value, format, continuous,
@@ -862,11 +894,23 @@ function selectCanvasObject(id: string, openPanel: boolean, cell?: PdfTableCellP
   return content.select(id, openPanel, cell)
 }
 
-function clearFormatting(): void {
-  if (!canFormatSelection.value || !prepareCurrentInput()) return
+function clearFormatting(): boolean {
+  if (!canFormatSelection.value || inlineText.busy.value || inlineDraft.value?.composing) return false
+  const editing = inlineDraft.value
+  if (editing?.body && editing.object.id === selectedObject.value?.id) {
+    const defaults = pdfClearFormattingPatch(editing.object)
+    if (!defaults) return false
+    const changed = inlineText.formatText({ fontFamily: defaults.fontName, fontSize: defaults.fontSize,
+      bold: defaults.bold, italic: defaults.italic, fill: defaults.textColor, underline: false, strikeout: false })
+    if (changed) formatPainter.value = undefined
+    return changed
+  }
+  if (!prepareCurrentInput()) return false
   const object = selectedObject.value
   const patch = object && pdfClearFormattingPatch(object)
-  if (object && patch) { formatPainter.value = undefined; content.patch(object.id, patch, revision.value, true) }
+  if (!object || !patch) return false
+  formatPainter.value = undefined
+  return content.patch(object.id, patch, revision.value, true)
 }
 
 function startStructuredTool(body: PdfStructuredContent, pageId: string): void {
@@ -968,14 +1012,41 @@ function closePageOrganizer(): boolean {
 }
 function captureWorkbenchFocus(): () => void {
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId, pageId = currentId.value, before = revision.value
+  const active = root.value?.ownerDocument.activeElement, request = scrollRequest.value
+  const panels = [annotationPanelOpen.value, contentPanelOpen.value, formProperties.value, redactionPanelOpen.value, findOpen.value]
   return () => {
+    const document = root.value?.ownerDocument, focused = document?.activeElement
+    if (focused && focused !== active && focused !== document?.body && focused !== viewport.value && focused !== root.value) return
     if (props.pdf === pdf && props.studio === studio && studio.currentUserId === user && !studio.isDisposed
-      && currentId.value === pageId && revision.value === before && !modalOpen.value && commandHost.current()) focus()
+      && currentId.value === pageId && revision.value === before && scrollRequest.value === request
+      && [annotationPanelOpen.value, contentPanelOpen.value, formProperties.value, redactionPanelOpen.value, findOpen.value].every((value, index) => value === panels[index])
+      && !modalOpen.value && commandHost.current()) focus()
   }
 }
 function pageOrganizerClosed(): void {
   const restore = organizerRestoreFocus
   organizerRestoreFocus = undefined
+  restore?.()
+}
+
+function closeAuxiliaryModal(kind: AuxiliaryModal): void {
+  if (kind === 'chart') {
+    if (!chartRequest.value) return
+    chartRequest.value = undefined
+  } else if (kind === 'certificate') {
+    if (!signatureReportOpen.value) return
+    signatureReportOpen.value = false
+  } else {
+    if (!versionsOpen.value) return
+    versionsOpen.value = false
+  }
+  modalRestoreFocus.set(kind, captureWorkbenchFocus())
+}
+
+function auxiliaryModalClosed(kind: AuxiliaryModal): void {
+  if (kind === 'chart' ? chartRequest.value : kind === 'certificate' ? signatureReportOpen.value : versionsOpen.value) return
+  const restore = modalRestoreFocus.get(kind)
+  modalRestoreFocus.delete(kind)
   restore?.()
 }
 
@@ -1369,6 +1440,14 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.editBookmark: return onBookmarkAction('edit', typeof params.value === 'string' ? params.value : undefined)
     case actions.moveBookmark: return onBookmarkAction('move', typeof params.value === 'string' ? params.value : undefined)
     case actions.removeBookmark: return onBookmarkAction('delete', typeof params.value === 'string' ? params.value : undefined)
+    case actions.clearFormatting: return clearFormatting()
+    case actions.textFont: return typeof params.value === 'string' && patchSelectedText({ fontName: params.value })
+    case actions.textSize: return typeof params.value === 'number' && patchSelectedText({ fontSize: params.value })
+    case actions.textBold: return patchSelectedText({ bold: !selectedTextFormatting.value?.bold })
+    case actions.textItalic: return patchSelectedText({ italic: !selectedTextFormatting.value?.italic })
+    case actions.textAlign:
+      return (params.value === 'left' || params.value === 'center' || params.value === 'right' || params.value === 'justify')
+        && patchSelectedText({ alignment: params.value })
   }
   // Changing tools must publish the live editor draft before its owner is reset.
   if (inputCommitActions.has(command) && !prepareCurrentInput()) return false
@@ -1401,10 +1480,12 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.quickPrint: if (prepareCurrentInput()) quickPrint(); return
       case actions.information: openInformation(); return
       case actions.inspectSignatures:
-        if (canView.value && sourceInformation.value && prepareCurrentInput()) signatureReportOpen.value = true
+        if (canView.value && sourceInformation.value && prepareCurrentInput()) { modalRestoreFocus.delete('certificate'); signatureReportOpen.value = true }
         return
       case actions.fileTools: if (canView.value) openAuxiliary('file'); return
-      case actions.versionHistory: if (remotePdf.value?.session && canView.value && prepareCurrentInput()) versionsOpen.value = true; return
+      case actions.versionHistory:
+        if (remotePdf.value?.session && canView.value && prepareCurrentInput()) { modalRestoreFocus.delete('history'); versionsOpen.value = true }
+        return
       case actions.formTools: if (formDesignEnabled.value || formFields.value.length || formActions.value.length) openAuxiliary('forms'); return
       case actions.redactionTools: if (redactEnabled.value) openAuxiliary('redact'); return
       case actions.find: openFind(); return
@@ -1476,7 +1557,6 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
         return
       case actions.formatPainter: startFormatPainter(); return
       case actions.formatPainterContinuous: startFormatPainter(true); return
-      case actions.clearFormatting: clearFormatting(); return
       case actions.annotationHighlight: startAnnotation('highlight'); return
       case actions.annotationUnderline: startAnnotation('underline'); return
       case actions.annotationStrikeout: startAnnotation('strikeout'); return
@@ -1570,15 +1650,6 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
           inlineText.deleteBoundary(params.value, params.selectionStart, params.selectionEnd)
         }
         return
-      case actions.textFont: if (typeof params.value === 'string') patchSelectedText({ fontName: params.value }); return
-      case actions.textSize: if (typeof params.value === 'number') patchSelectedText({ fontSize: params.value }); return
-      case actions.textBold: patchSelectedText({ bold: !selectedObject.value?.bold }); return
-      case actions.textItalic: patchSelectedText({ italic: !selectedObject.value?.italic }); return
-      case actions.textAlign:
-        if (params.value === 'left' || params.value === 'center' || params.value === 'right' || params.value === 'justify') {
-          patchSelectedText({ alignment: params.value })
-        }
-        return
       case actions.first: execute(actions.goToPage, { index: 0 }); return
       case actions.previous: execute(actions.goToPage, { index: selectedIndex.value - 1 }); return
       case actions.next: execute(actions.goToPage, { index: selectedIndex.value + 1 }); return
@@ -1594,9 +1665,30 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
     }
 }
 
-function patchSelectedText(patch: Partial<PdfContentObjectInput>): void {
+function selectedTextRecordId(): string | undefined {
+  const body = selectedObject.value?.body, cell = content.selectedCell.value
+  if (body?.kind !== 'table' || !cell) return undefined
+  const range = pdfTableRangeAtCell(body, cell)
+  return body.cells[range.top * body.columnCount + range.left]?.id
+}
+
+function patchSelectedText(patch: Pick<Partial<PdfContentObjectInput>, 'fontName' | 'fontSize' | 'bold' | 'italic' | 'alignment'>): boolean {
   const object = selectedObject.value
-  if (canEditContent.value && object?.kind === 'text' && prepareCurrentInput()) content.patch(object.id, patch, revision.value, true)
+  if (!canEditContent.value || !object || object.kind !== 'text' && !pdfStructuredKind(object.kind)
+    || inlineText.busy.value || inlineDraft.value?.composing || actionLocked(PDF_COMMANDS.updateContentObject)) return false
+  const style = { ...(patch.fontName !== undefined ? { fontFamily: patch.fontName } : {}),
+    ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}), ...(patch.bold !== undefined ? { bold: patch.bold } : {}),
+    ...(patch.italic !== undefined ? { italic: patch.italic } : {}) }
+  const paragraph = patch.alignment !== undefined ? { align: patch.alignment } : undefined
+  if (inlineDraft.value?.body && inlineDraft.value.object.id === object.id) {
+    return paragraph ? inlineText.formatParagraph(paragraph) : inlineText.formatText(style)
+  }
+  const pdf = props.pdf, studio = props.studio, user = studio.currentUserId, recordId = selectedTextRecordId()
+  if (!prepareCurrentInput() || props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== user
+    || !canEditContent.value || selectedObject.value?.id !== object.id || selectedTextRecordId() !== recordId) return false
+  const current = selectedObject.value
+  return content.patch(current.id, current.body ? { ...(recordId === undefined ? patch : {}),
+    body: formatPdfStructuredText(current.body, style, paragraph, recordId) } : patch, revision.value, true)
 }
 
 function navigateTableCell(direction: 'forward' | 'backward'): void {
@@ -1621,12 +1713,16 @@ const commandHost: PdfWorkbenchHost = {
     const organizer = organizerOpen.value, otherModal = otherModalOpen.value
     const annotationId = selectedAnnotation.value?.id, mark = selectedRedactionMark.value, marks = redactionMarks.value
     const panels = [annotationPanelOpen.value, contentPanelOpen.value, formProperties.value, redactionPanelOpen.value]
+    const editing = inlineDraft.value, selection = inlineText.selection.value, insertion = inlineText.insertionStyle.value
+    const cell = content.selectedCell.value
     return () => currentId.value === page && editingMode.value === mode && fillMode.value === filling && modalOpen.value === modal
       && selectedObject.value?.id === object && textRectangles.value === textSelection
       && selectedBookmark.value === bookmark && sidebar.value === panel
       && zoom.value === viewZoom && layout.value === viewLayout && scrollRequest.value === request
       && organizerOpen.value === organizer && otherModalOpen.value === otherModal
       && selectedAnnotation.value?.id === annotationId && selectedRedactionMark.value === mark && redactionMarks.value === marks
+      && inlineDraft.value === editing && inlineText.selection.value === selection && inlineText.insertionStyle.value === insertion
+      && content.selectedCell.value === cell
       && [annotationPanelOpen.value, contentPanelOpen.value, formProperties.value, redactionPanelOpen.value].every((value, index) => value === panels[index])
   },
   run: workbenchAction,
@@ -1711,30 +1807,31 @@ function placed(control: RibbonItem, row: number, column: number, rowSpan = 1): 
   return { ...control, gridLayout: { row, column, rowSpan, showLabel: control.showLabel } }
 }
 
-function numberItem(id: PdfWorkbenchAction, title: string, value: number, min: number, max: number, disabled = false, presets: number[] = []): RibbonItem {
+function numberItem(id: PdfWorkbenchAction, title: string, value: number | undefined, min: number, max: number, disabled = false, presets: number[] = []): RibbonItem {
   return { id, title, type: 'select', commandId: id, value, options: presets.map(value => ({ value, label: String(value) })),
     disabled: disabled || actionLocked(id), edit: { kind: 'number', min, max }, valueParams: value => ({ unitId: unitId.value, value }) }
 }
 
 function textFormatting(): RibbonGroup[] {
-  const object = selectedObject.value?.kind === 'text' ? selectedObject.value : undefined
+  const value = selectedTextFormatting.value
   const catalog = extensions.value?.fonts().families.map(font => typeof font === 'string' ? font : font.value) ?? []
-  const fonts = [...new Set(['Helvetica', 'Times-Roman', 'Courier', 'SimSun', 'Noto Sans CJK SC', ...catalog, ...(object ? [object.fontName] : [])])]
-  const disabled = !canEditContent.value || !object
+  const fonts = [...new Set(['Helvetica', 'Times-Roman', 'Courier', 'SimSun', 'Noto Sans CJK SC', ...catalog, ...(value?.fontName ? [value.fontName] : [])])]
+  const disabled = !canEditContent.value || !value || inlineText.busy.value || !!inlineDraft.value?.composing
   const alignments = [['left', '居左'], ['center', '居中'], ['right', '居右'], ['justify', '两端对齐']] as const
   return [
     { id: 'pdf-text-font', title: '字体', items: [
       placed({ id: actions.textFont, title: '字体名称', type: 'select', commandId: actions.textFont, width: 116, edit: { kind: 'font' },
-        value: object?.fontName ?? 'Helvetica', options: fonts.map(value => ({ value, label: value })),
+        value: value?.fontName, options: fonts.map(value => ({ value, label: value })),
         disabled: disabled || actionLocked(actions.textFont), valueParams: value => ({ unitId: unitId.value, value }) }, 1, 1),
-      placed(numberItem(actions.textSize, '字号', object?.fontSize ?? 12, 1, 288, disabled, [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 36, 48, 72]), 1, 2),
-      placed({ ...item(actions.textBold, '粗体', Bold, disabled), activated: object?.bold }, 2, 1),
-      placed({ ...item(actions.textItalic, '斜体', Italic, disabled), activated: object?.italic }, 2, 2),
+      placed(numberItem(actions.textSize, '字号', value?.fontSize, 1, 288, disabled, [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 36, 48, 72]), 1, 2),
+      placed({ ...item(actions.textBold, '粗体', Bold, disabled), activated: value?.bold }, 2, 1),
+      placed({ ...item(actions.textItalic, '斜体', Italic, disabled), activated: value?.italic }, 2, 2),
     ] },
     { id: 'pdf-text-paragraph', title: '段落', items: [
       { ...item(actions.textAlign, '水平对齐', AlignCenter, disabled, true), type: 'menu',
-        children: alignments.map(([value, title]) => ({ id: `${actions.textAlign}.${value}`, title, type: 'button', disabled,
-          activated: object?.alignment === value, commandId: actions.textAlign, params: { unitId: unitId.value, value } })) },
+        children: alignments.map(([alignment, title]) => ({ id: `${actions.textAlign}.${alignment}`, title, type: 'button',
+          disabled: disabled || actionLocked(actions.textAlign), activated: value?.alignment === alignment,
+          commandId: actions.textAlign, params: { unitId: unitId.value, value: alignment } })) },
     ] },
   ]
 }
@@ -1845,7 +1942,7 @@ const tabs = computed<RibbonTab[]>(() => {
         placed(item(actions.pageSize, '页面尺寸', Maximize2, !frameEnabled.value), 2, 2),
         placed(item(actions.remove, '删除页面', Trash2, !organizing || pages.value.length <= 1), 1, 3),
       ] },
-      ...(editing && selectedObject.value?.kind === 'text' ? textFormatting() : []),
+      ...(editing && selectedTextFormatting.value ? textFormatting() : []),
       { id: 'pdf-ocr', hidden: !ocrEnabled.value, items: [item(actions.recognizeText, '识别文字', ScanText, recognizing.value, true)] },
     ] },
     { id: 'insert', title: '插入', order: 2, groups: [
@@ -2109,7 +2206,7 @@ defineExpose({ save, saveCopy, focus })
       </header>
       <WorkbenchUIPart part="header-menu" :unit-id="unitId" />
       <WorkbenchUIPart part="toolbar" :unit-id="unitId" />
-      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :variant="ribbonVariant" :direction="direction"
+      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :variant="ribbonVariant" :direction="direction" :data-ribbon-editor-owner="ribbonEditorOwner"
         :feature-search-scope="root" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区"
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
@@ -2169,6 +2266,8 @@ defineExpose({ save, saveCopy, focus })
                 :key="inlineDraft.object.id" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
                 :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value" :locked="inlineText.locked.value"
                 :layout="inlineText.layout.value" :layout-current="inlineText.layoutCurrent.value"
+                :editor-owner="ribbonEditorOwner" @selection="inlineText.select"
+                @format="value => execute(value === 'bold' ? actions.textBold : actions.textItalic)"
                 :record-id="inlineDraft.recordId" :focus-version="inlineDraft.focusVersion" :caret="inlineDraft.caret"
                 :scale="frame.width / (selected.rotation % 180 === 0 ? selected.width : selected.height)" :page-rotation="selected.rotation"
                 @change="inlineText.change" @composition="inlineText.composition" @commit="inlineText.commit" @cancel="inlineText.cancel"
@@ -2227,16 +2326,17 @@ defineExpose({ save, saveCopy, focus })
         :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :numberable="canEditContent" :is-action-disabled="actionLocked"
         @close="execute(actions.closeOrganizer)" @closed="pageOrganizerClosed" @open-page="id => execute(actions.goToPage, { pageId: id })"
         @action="execute" />
-      <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :locale="studio.regionalSettings.locale.value"
+      <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :owner="historyOwner" :locale="studio.regionalSettings.locale.value"
         :current-revision="remotePdf.state?.serverRevision ?? 0" :can-restore="remotePdf.policy.capabilities.restore"
         :load="(before, signal) => pdfServerUnitsFor(studio).history(unitId, before, signal)"
         :preview="(revision, signal) => pdfServerUnitsFor(studio).previewVersion(unitId, revision, signal)"
         :restore="(revision, signal) => pdfServerUnitsFor(studio).restore(unitId, revision, signal)"
-        @close="versionsOpen = false" @closed="focus" />
+        @close="closeAuxiliaryModal('history')" @closed="auxiliaryModalClosed('history')" />
       <PdfCertificateDialog :request="certificateRequest"
-        @close="signatureReportOpen = false" @closed="focus" />
+        @close="closeAuxiliaryModal('certificate')" @closed="auxiliaryModalClosed('certificate')" />
       <PdfChartDialog :request="chartRequest" :error="chartError" @apply="applyChart"
-        @close="chartRequest = undefined" @closed="focus" />
+        :locked="actionLocked(chartRequest?.objectId ? actions.editChart : actions.insertChart)"
+        @close="closeAuxiliaryModal('chart')" @closed="auxiliaryModalClosed('chart')" />
       <PdfInformationDialog :open="informationOpen && canView" :name="name" :information="information" :page="selected"
         :editable="informationEditable" :busy="informationBusy" :error="informationError"
         @submit="updateInformation" @close="closeInformation()" @closed="restoreInformationFocus" />

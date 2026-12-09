@@ -8,6 +8,7 @@ import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 
 const props = defineProps<{
   open: boolean
+  owner?: object
   locale: string
   currentRevision: number
   canRestore: boolean
@@ -82,10 +83,14 @@ function restore(): Promise<void> {
   })
 }
 
-watch(() => props.open, open => {
-  if (open) { rows.value = []; hasMore.value = false; picked.value = undefined; void list() }
-  else { task?.abort(); clearPreview() }
-}, { immediate: true })
+watch([() => props.open, () => props.owner], ([open]) => {
+  task?.abort()
+  task = undefined
+  busy.value = false
+  clearPreview()
+  rows.value = []; hasMore.value = false; picked.value = undefined; error.value = ''
+  if (open) void list()
+}, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => { task?.abort(); clearPreview() })
 </script>
 

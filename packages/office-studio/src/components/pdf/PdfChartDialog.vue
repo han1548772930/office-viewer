@@ -3,7 +3,7 @@ import { Alert, Form, FormItem, Input, Modal, Select, TextArea } from 'antdv-nex
 import { ref, watch } from 'vue'
 import { pdfChartFromTsv, pdfChartTsv, type PdfChartData, type PdfChartKind } from '../../features/pdf/pdf-chart.ts'
 
-const props = defineProps<{ request?: Readonly<{ chart?: PdfChartData }>; error?: string }>()
+const props = defineProps<{ request?: Readonly<{ chart?: PdfChartData }>; error?: string; locked?: boolean }>()
 const emit = defineEmits<{ apply: [data: PdfChartData]; close: []; closed: [] }>()
 const kind = ref<PdfChartKind>('column')
 const title = ref('')
@@ -22,7 +22,7 @@ watch(() => props.request, request => {
 })
 
 function apply(): void {
-  if (composing.value || !props.request) return
+  if (composing.value || props.locked || !props.request) return
   try { emit('apply', pdfChartFromTsv(kind.value, title.value, data.value, props.request.chart?.series)) }
   catch (reason) { warning.value = reason instanceof Error ? reason.message : '图表数据无效。' }
 }
@@ -32,7 +32,7 @@ function apply(): void {
   <Modal :open="!!request" :title="request?.chart ? '编辑图表数据' : '插入图表'" :width="490"
     :focusable="{ focusTriggerAfterClose: false }" :closable="{ afterClose: () => emit('closed'), disabled: composing }"
     :ok-text="request?.chart ? '保存' : '插入'" cancel-text="取消" :keyboard="!composing" :mask="{ closable: false }"
-    :ok-button-props="{ disabled: composing }" @ok="apply" @cancel="emit('close')">
+    :ok-button-props="{ disabled: composing || locked }" @ok="apply" @cancel="emit('close')">
     <Form layout="vertical" @finish="apply" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="图表类型" name="kind"><Select v-model:value="kind" :options="types" /></FormItem>
       <FormItem label="图表标题" name="title"><Input v-model:value="title" :maxlength="256" /></FormItem>

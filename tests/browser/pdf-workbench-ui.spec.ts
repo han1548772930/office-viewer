@@ -2037,6 +2037,160 @@ test('PDF bookmarks add a child, update its target, move it and reopen after und
   expect((await authoredBookmarks(page)).find(entry => entry.id === notes.id)).toMatchObject({ title: 'Notes', parentId: null, page: 2 })
 })
 
+test('PDF chart dialog retains cancelled data, reflects native locks and reopens the accepted history', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const identity = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const chart = first.insertChart({ kind: 'column', title: 'Before', categories: ['A', 'B'], series: [{ name: 'Count', values: [1, 2] }] },
+      { left: 40, top: 80, width: 160, height: 100 })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { id: chart.getId(), revision: pdf.getRevision() }
+  })
+  const paper = viewport.locator(activePaperSelector)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const point = await evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const object = officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects().find(object => object.id === id)!
+    return { x: (object.bounds[0] + object.bounds[2]) / 2, y: (object.bounds[1] + object.bounds[3]) / 2 }
+  }, identity.id)
+  const box = (await paper.boundingBox())!
+  await paper.dblclick({ position: { x: box.width * point.x, y: box.height * point.y } })
+  const dialog = page.getByRole('dialog', { name: '编辑图表数据' })
+  const title = dialog.getByRole('textbox', { name: '图表标题' })
+  await title.fill('After')
+  await evaluateWorkbench(page, ({ studio }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'pdf.command.update-content-object') event.cancel = true })
+    Object.assign(window, { releaseChartVeto: () => veto.dispose() })
+  })
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
+  await expect(dialog.getByRole('alert')).toContainText('未提交')
+  await expect(title).toHaveValue('After')
+  await page.evaluate(() => (window as Window & { releaseChartVeto: () => void }).releaseChartVeto())
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.command.update-content-object'], { id: 'chart-lock', message: 'Locked chart' },
+      { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseChartLock: () => lock.dispose() })
+  })
+  await expect(dialog.getByRole('button', { name: /^保\s*存$/ })).toBeDisabled()
+  await expect(title).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: /^取\s*消$/ })).toBeEnabled()
+  await page.evaluate(() => (window as Window & { releaseChartLock: () => void }).releaseChartLock())
+  await dialog.getByRole('button', { name: /^保\s*存$/ }).click()
+  await expect(dialog).toBeHidden()
+  await expect(viewport).toBeFocused()
+  const chart = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getCharts()[0]!.getData())
+  await expect.poll(chart).toMatchObject({ title: 'After' })
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(chart).toMatchObject({ title: 'Before' })
+  await viewport.press('ControlOrMeta+y')
+  await saveAndReopenPdf(page, viewport)
+  expect(await chart()).toMatchObject({ title: 'After', categories: ['A', 'B'], series: [{ name: 'Count', values: [1, 2] }] })
+})
+
+test('PDF object panel close and removal preserve rejected drafts, shared locks and a single deletion history', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const id = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const id = first.addContentObject({ kind: 'text', text: 'Saved object', bounds: [.2, .5, .8, .65] })!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return id
+  })
+  const paper = viewport.locator(activePaperSelector)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const box = (await paper.boundingBox())!
+  await paper.click({ position: { x: box.width * .3, y: box.height * .56 } })
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
+  const text = panel.getByRole('textbox', { name: '对象文字' })
+  await text.fill('Unsubmitted draft')
+  await evaluateWorkbench(page, ({ studio }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.object-properties' || event.id === 'pdf.ui.remove-object') event.cancel = true
+    })
+    Object.assign(window, { releasePanelVeto: () => veto.dispose() })
+  })
+  await panel.getByRole('button', { name: '关闭对象属性' }).click()
+  await expect(text).toHaveValue('Unsubmitted draft')
+  await panel.getByRole('button', { name: '删除对象' }).click()
+  await expect(text).toHaveValue('Unsubmitted draft')
+  await page.evaluate(() => (window as Window & { releasePanelVeto: () => void }).releasePanelVeto())
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const lock = studio.acquireCommandLock(['pdf.command.update-content-object', 'pdf.command.remove-content-object', 'pdf.ui.object-properties'],
+      { id: 'panel-lock', message: 'Locked panel' }, { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releasePanelLock: () => lock.dispose() })
+  })
+  for (const name of ['应用属性', '删除对象', '关闭对象属性']) await expect(panel.getByRole('button', { name, exact: true })).toBeDisabled()
+  await expect(text).toBeEnabled()
+  await expect(text).toHaveValue('Unsubmitted draft')
+  await page.evaluate(() => (window as Window & { releasePanelLock: () => void }).releasePanelLock())
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  await panel.getByRole('button', { name: '删除对象' }).click()
+  const state = () => evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), object: pdf.getPageByIndex(0)!.getContentObjects().find(object => object.id === id) }
+  }, id)
+  await expect.poll(state).toEqual({ revision: before + 1, object: undefined })
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await state()).object?.text).toBe('Saved object')
+})
+
+test('PDF panel close does not restore stale Canvas focus after its command opens another input', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: officeAPI.getActivePdf()!.getId() }))
+  const panel = workbench.getByRole('complementary', { name: 'PDF 批注' })
+  await expect(panel).toBeVisible()
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const listener = studio.events.addEvent('CommandExecuted', event => {
+      if (event.id === 'pdf.ui.annotation-panel') studio.executeCommandSync('pdf.ui.find', { unitId: officeAPI.getActivePdf()!.getId() })
+    })
+    Object.assign(window, { releasePanelFocusListener: () => listener.dispose() })
+  })
+  await panel.getByRole('button', { name: '关闭批注' }).click()
+  await expect(panel).toBeHidden()
+  const query = workbench.getByRole('textbox', { name: '在 PDF 中查找' })
+  await expect(query).toBeFocused()
+  await query.fill('Alpha')
+  await expect(query).toHaveValue('Alpha')
+  await page.evaluate(() => (window as Window & { releasePanelFocusListener: () => void }).releasePanelFocusListener())
+})
+
+test('PDF redaction panel selection and removal share cancellation and UI locks without losing marks', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await openPdfToolTab(workbench, '脱敏')
+  await workbench.getByRole('button', { name: '标记页码范围' }).click()
+  const range = page.getByRole('dialog', { name: '标记页码范围' })
+  await range.getByRole('textbox', { name: '脱敏页码' }).fill('1-2')
+  await range.getByRole('button', { name: '标记页面' }).click()
+  const panel = workbench.getByRole('complementary', { name: 'PDF 脱敏标记' })
+  await evaluateWorkbench(page, ({ studio }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (['pdf.ui.go-to-page', 'pdf.ui.remove-redaction-mark', 'pdf.ui.redact-list'].includes(event.id)) event.cancel = true
+    })
+    Object.assign(window, { releaseMarkVeto: () => veto.dispose() })
+  })
+  await panel.getByRole('button', { name: '第 2 页 · 标记 2' }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await panel.getByRole('button', { name: '移除标记' }).first().click()
+  await panel.getByRole('button', { name: '关闭脱敏标记' }).click()
+  await expect(panel.getByRole('button', { name: '移除标记' })).toHaveCount(2)
+  await page.evaluate(() => (window as Window & { releaseMarkVeto: () => void }).releaseMarkVeto())
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.ui.select-redaction-mark', 'pdf.ui.remove-redaction-mark', 'pdf.ui.redact-list'],
+      { id: 'mark-lock', message: 'Locked marks' }, { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseMarkLock: () => lock.dispose() })
+  })
+  await expect(panel.getByRole('button', { name: '第 2 页 · 标记 2' })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: '移除标记' }).first()).toBeDisabled()
+  await expect(panel.getByRole('button', { name: '关闭脱敏标记' })).toBeDisabled()
+  await page.evaluate(() => (window as Window & { releaseMarkLock: () => void }).releaseMarkLock())
+  await panel.getByRole('button', { name: '第 2 页 · 标记 2' }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  await panel.getByRole('button', { name: '移除标记' }).last().click()
+  await expect(panel.getByRole('button', { name: '移除标记' })).toHaveCount(1)
+})
+
 test('PDF redaction keeps marks in draft, removes text next to an unrelated image and reopens through history', async ({ page }) => {
   await openSource(page, singlePagePdfFixture('Public Secret Confidential', true))
   const workbench = page.locator('.pdf-workbench')

@@ -1,7 +1,7 @@
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
-import { updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
+import { replacePdfTextRecordRange, updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
 import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
@@ -9,13 +9,22 @@ export function pdfInlineRecords(body: PdfStructuredContent) {
   return body.kind === 'paragraph' ? body.blocks : body.kind === 'list' ? body.items : body.cells
 }
 
-export function changePdfInlineRecord(body: PdfStructuredContent, id: string, text: string): PdfStructuredContent {
+export function changePdfInlineRecord(body: PdfStructuredContent, id: string, text: string, selection?: { start: number; end: number }): PdfStructuredContent {
   const records = pdfInlineRecords(body)
   if (!records.some(record => record.id === id)) throw new RangeError('PDF text record no longer exists.')
   if (records.find(record => record.id === id)!.text === text) return body
   if (body.kind === 'table') return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, text } : cell) }
-  if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(block => block.id === id ? updatePdfTextRecord(block, text) : block) }
-  return { ...body, items: body.items.map(item => item.id === id ? updatePdfTextRecord(item, text) : item) }
+  const update = <T extends { id: string; text: string }>(record: T): T => {
+    const insertedLength = selection && text.length - record.text.length + selection.end - selection.start
+    if (selection && insertedLength !== undefined && insertedLength >= 0
+      && text.slice(0, selection.start) === record.text.slice(0, selection.start)
+      && text.slice(selection.start + insertedLength) === record.text.slice(selection.end)) {
+      return replacePdfTextRecordRange(record, selection.start, selection.end, text.slice(selection.start, selection.start + insertedLength))
+    }
+    return updatePdfTextRecord(record, text)
+  }
+  if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(block => block.id === id ? update(block) : block) }
+  return { ...body, items: body.items.map(item => item.id === id ? update(item) : item) }
 }
 
 export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string, layout?: PdfContentRecordLayout): PdfContentObject {

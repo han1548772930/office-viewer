@@ -6,7 +6,7 @@ export interface PdfTextRecordSelection { readonly id: string; readonly offset: 
 export type PdfTextDeleteDirection = 'backward' | 'forward'
 export interface PdfTextRecordBoundaryResult<T extends PdfParagraphBlock> extends PdfTextRecordSelection { readonly records: readonly T[] }
 
-function validateTextSelection(text: string, start: number, end: number): void {
+export function validatePdfTextRecordSelection(text: string, start: number, end: number): void {
   const dividesSurrogate = (offset: number) => offset > 0 && offset < text.length
     && text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
     && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff
@@ -16,7 +16,7 @@ function validateTextSelection(text: string, start: number, end: number): void {
 
 function atDeleteBoundary(text: string, direction: PdfTextDeleteDirection, start: number, end: number): boolean {
   if (direction !== 'backward' && direction !== 'forward') throw new RangeError('Invalid PDF text delete direction.')
-  validateTextSelection(text, start, end)
+  validatePdfTextRecordSelection(text, start, end)
   return start === end && start === (direction === 'backward' ? 0 : text.length)
 }
 
@@ -28,7 +28,7 @@ export function pdfTextRecordRuns(record: PdfParagraphBlock): readonly PdfTextRu
 
 /** Resolves the record-local style at a UTF-16 caret; each run inherits only the object. */
 export function pdfTextRecordStyleAt(record: PdfParagraphBlock, offset: number, affinity: 'forward' | 'backward' = 'forward'): PdfBlockTextStyle | undefined {
-  validateTextSelection(record.text, offset, offset)
+  validatePdfTextRecordSelection(record.text, offset, offset)
   const runs = pdfTextRecordRuns(record)
   const target = affinity === 'backward' && offset > 0 ? offset - 1 : Math.min(offset, Math.max(0, record.text.length - 1))
   return runs.find(run => run.start <= target && target < run.end)?.textStyle ?? (runs.length ? undefined : record.textStyle)
@@ -53,7 +53,7 @@ function slicedRuns(runs: readonly PdfTextRun[], start: number, end: number, shi
 
 /** Changes a UTF-16 range and preserves untouched formatting; inserted text inherits its insertion style. */
 export function replacePdfTextRecordRange<T extends PdfParagraphBlock>(record: T, start: number, end: number, inserted: string): T {
-  validateTextSelection(record.text, start, end)
+  validatePdfTextRecordSelection(record.text, start, end)
   if (typeof inserted !== 'string') throw new TypeError('Invalid PDF replacement text.')
   if (record.text.length - (end - start) + inserted.length > MAX_PDF_TEXT_RECORD_BYTES) throw new RangeError('PDF text record exceeds the text limit.')
   const runs = pdfTextRecordRuns(record), offset = inserted.length - (end - start)
@@ -105,7 +105,7 @@ export function replacePdfTextRecordRanges<T extends PdfParagraphBlock>(record: 
     length += end - cursor
   }
   for (const edit of edits) {
-    validateTextSelection(record.text, edit.start, edit.end)
+    validatePdfTextRecordSelection(record.text, edit.start, edit.end)
     if (edit.start < cursor || typeof edit.text !== 'string') throw new RangeError('Invalid PDF text replacement ranges.')
     retain(edit.start)
     const target = edit.start === edit.end && edit.start > 0 ? edit.start - 1 : Math.min(edit.start, Math.max(0, record.text.length - 1))
@@ -143,7 +143,7 @@ export function setPdfTextRecordStyle<T extends PdfParagraphBlock>(record: T, pa
 
 /** Applies typography to a nonempty UTF-16 selection while retaining all other runs. */
 export function setPdfTextRecordRangeStyle<T extends PdfParagraphBlock>(record: T, start: number, end: number, patch: PdfBlockTextStyle): T {
-  validateTextSelection(record.text, start, end)
+  validatePdfTextRecordSelection(record.text, start, end)
   if (start === end) {
     if (record.text) throw new RangeError('Select PDF text before applying range formatting.')
     return setPdfTextRecordStyle(record, patch)
@@ -221,7 +221,7 @@ export function splitPdfTextRecord<T extends PdfParagraphBlock>(records: readonl
   prefix = 'paragraph'): { records: readonly T[]; id: string } {
   const index = pdfRecordIndex(records, id), current = records[index]!
   if (records.length >= MAX_PDF_PARAGRAPH_BLOCKS) throw new RangeError('PDF paragraph block limit exceeded.')
-  validateTextSelection(current.text, start, end)
+  validatePdfTextRecordSelection(current.text, start, end)
   const nextId = nextPdfRecordId(prefix, records)
   const runs = pdfTextRecordRuns(current)
   const first = withTextRuns(current, current.text.slice(0, start), slicedRuns(runs, 0, start), pdfTextRecordStyleAt(current, start, 'backward'))

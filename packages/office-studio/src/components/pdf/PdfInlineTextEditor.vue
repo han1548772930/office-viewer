@@ -13,8 +13,10 @@ import { hitPdfInlineCanvas, movePdfInlineCanvasCaret, pdfInlineCanvasCaret, pdf
 
 const props = defineProps<{ object: PdfContentObject; value: string; scale: number; pageRotation: number
   width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; layout?: PdfContentRecordLayout; layoutCurrent?: boolean
-  busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string }>()
+  busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string; editorOwner?: string }>()
 const emit = defineEmits<{ change: [value: string]; commit: [focus: boolean]; cancel: []; composition: [active: boolean]
+  selection: [start: number, end: number]
+  format: [kind: 'bold' | 'italic']
   split: [start: number, end: number]; navigate: [direction: 'forward' | 'backward', start: number, end: number]
   deleteBoundary: [direction: 'forward' | 'backward', start: number, end: number] }>()
 const { token } = theme.useToken()
@@ -29,6 +31,10 @@ const selection = shallowRef({ start: 0, end: 0, backward: false })
 const activeCaret = shallowRef<PdfInlineCaret>()
 let active = true
 let blinkTimer: ReturnType<typeof setInterval> | undefined
+let emittedSelection: { recordId?: string; start: number; end: number } | undefined
+let retainedRibbonFocus = false
+let pointerOwner: Element | undefined
+let pointerOwnerTimer: ReturnType<typeof setTimeout> | undefined
 let preferredAxis: number | undefined
 let press: { pointerId: number; anchor: number; recordId: string | undefined; value: string } | undefined
 const frame = computed(() => pdfInlinePlacement(props.object, props.bounds ?? [0, 0, 1, 1], props.width, props.height, props.pageRotation))
@@ -73,7 +79,12 @@ function captureSelection(): void {
   caretVisible.value = true
   const offset = selection.value.backward ? selection.value.start : selection.value.end
   if (activeCaret.value?.offset !== offset) activeCaret.value = undefined
-  focused.value = target === document.activeElement
+  focused.value = target === target.ownerDocument.activeElement
+  if (!composing.value && (!emittedSelection || emittedSelection.recordId !== props.recordId
+    || emittedSelection.start !== target.selectionStart || emittedSelection.end !== target.selectionEnd)) {
+    emittedSelection = { recordId: props.recordId, start: target.selectionStart, end: target.selectionEnd }
+    emit('selection', target.selectionStart, target.selectionEnd)
+  }
 }
 function select(anchor: number, caret: PdfInlineCaret): void {
   const target = element()
@@ -124,9 +135,53 @@ function doubleClick(event: MouseEvent): void {
 }
 function change(value: string): void { clearPress(); preferredAxis = undefined; activeCaret.value = undefined; emit('change', value); void nextTick(captureSelection) }
 function setComposition(value: boolean): void { clearPress(); composing.value = value; emit('composition', value); void nextTick(captureSelection) }
-function blur(): void { focused.value = false; clearPress(); emit('commit', false) }
+function editorRelated(target: Element | null | undefined): boolean {
+  if (!target || !props.editorOwner) return false
+  if (target.closest('[data-ribbon-editor-owner]')?.getAttribute('data-ribbon-editor-owner') === props.editorOwner) return true
+  const popup = target.closest('.ant-select-dropdown, .ant-popover, .ant-dropdown, .ant-color-picker, .ant-picker-dropdown')
+  return [...(popup?.querySelectorAll('[data-ribbon-editor-owner]') ?? [])]
+    .some(element => element.getAttribute('data-ribbon-editor-owner') === props.editorOwner)
+}
+function documentPointerDown(event: PointerEvent): void {
+  const target = event.target instanceof Element ? event.target : undefined
+  pointerOwner = editorRelated(target) ? target : undefined
+  if (host.value?.contains(target ?? null)) return
+  if (pointerOwner) {
+    retainedRibbonFocus = true
+    if (pointerOwnerTimer !== undefined) clearTimeout(pointerOwnerTimer)
+    pointerOwnerTimer = setTimeout(() => { if (pointerOwner === target) pointerOwner = undefined; pointerOwnerTimer = undefined }, 0)
+    return
+  }
+  if (retainedRibbonFocus) emit('commit', false)
+}
+function documentFocusIn(event: FocusEvent): void {
+  const target = event.target instanceof Element ? event.target : undefined
+  if (host.value?.contains(target ?? null)) { retainedRibbonFocus = false; pointerOwner = undefined; return }
+  if (editorRelated(target)) { retainedRibbonFocus = true; return }
+  if (retainedRibbonFocus) emit('commit', false)
+}
+function blur(event: FocusEvent): void {
+  captureSelection(); focused.value = false; clearPress()
+  const next = event.relatedTarget instanceof Element ? event.relatedTarget : pointerOwner
+  pointerOwner = undefined
+  if (editorRelated(next)) { retainedRibbonFocus = true; return }
+  const id = props.recordId, version = props.focusVersion, owner = props.editorOwner
+  void nextTick(() => {
+    if (!active || id !== props.recordId || version !== props.focusVersion || owner !== props.editorOwner || composing.value) return
+    const target = host.value?.ownerDocument.activeElement
+    if (host.value?.contains(target ?? null)) return
+    if (editorRelated(target)) { retainedRibbonFocus = true; return }
+    emit('commit', false)
+  })
+}
 function keydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229 || composing.value) return
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && ['b', 'i'].includes(event.key.toLowerCase())) {
+    event.preventDefault(); event.stopPropagation()
+    captureSelection()
+    emit('format', event.key.toLowerCase() === 'b' ? 'bold' : 'italic')
+    return
+  }
   if (canvasMode.value && !event.altKey && !event.ctrlKey && !event.metaKey
     && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
     event.preventDefault(); event.stopPropagation()
@@ -193,6 +248,9 @@ function render(): void {
   { background: props.object.fill ? annotationHex(props.object.fill) : '#fff', selection: interactionTint(token.value.colorPrimary, .24), caret: token.value.colorText }))
 }
 onMounted(() => {
+  const ownerDocument = host.value?.ownerDocument
+  ownerDocument?.addEventListener('pointerdown', documentPointerDown, true)
+  ownerDocument?.addEventListener('focusin', documentFocusIn, true)
   focusInput()
   blinkTimer = setInterval(() => { if (focused.value && canvasMode.value) caretVisible.value = !caretVisible.value }, 500)
   const target = canvasHost.value
@@ -204,13 +262,21 @@ onMounted(() => {
 watch(() => props.focusVersion, focusInput)
 watch([geometry, selection, activeCaret, focused, caretVisible, () => props.layoutCurrent, () => props.busy, () => props.scale, () => props.object.fill, token], render)
 watch([() => props.recordId, () => props.value, composing, () => props.busy], clearPress)
-onBeforeUnmount(() => { active = false; clearPress(); if (blinkTimer !== undefined) clearInterval(blinkTimer); surface.value?.dispose(); surface.value = undefined })
+watch(() => props.editorOwner, () => { retainedRibbonFocus = false; pointerOwner = undefined })
+onBeforeUnmount(() => {
+  active = false; clearPress(); if (blinkTimer !== undefined) clearInterval(blinkTimer)
+  if (pointerOwnerTimer !== undefined) clearTimeout(pointerOwnerTimer)
+  const ownerDocument = host.value?.ownerDocument
+  ownerDocument?.removeEventListener('pointerdown', documentPointerDown, true)
+  ownerDocument?.removeEventListener('focusin', documentFocusIn, true)
+  surface.value?.dispose(); surface.value = undefined
+})
 </script>
 
 <template>
   <div ref="host" class="pdf-inline-text" :class="{ 'pdf-inline-canvas': canvasMode }" :style="placement" :data-pdf-record-id="recordId" :data-pdf-layout-current="layoutCurrent" :aria-busy="busy"
     @pointerdown.stop="pointerDown" @pointermove.stop="pointerMove" @pointerup.stop="clearPress" @pointercancel.stop="clearPress" @lostpointercapture="clearPress"
-    @dblclick.stop="doubleClick" @keydown="keydown" @keyup="captureSelection" @select.capture="captureSelection">
+    @dblclick.stop="doubleClick" @keydown="keydown" @keyup="captureSelection" @select.capture="captureSelection" @beforeinput.capture="captureSelection">
     <div ref="canvasHost" class="pdf-inline-canvas-host" :style="{ visibility: canvasMode ? 'visible' : 'hidden' }" aria-hidden="true" />
     <TextArea ref="input" aria-label="编辑页内文字" :value="value" :style="appearance" :dir="object.direction === 'rtl' ? 'rtl' : 'ltr'"
       :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="change"

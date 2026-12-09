@@ -173,9 +173,9 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | PDF-02 | 原生打开、新建、保存和重开 | 部分实现 | 已接 PDF 单元、文件选择和拖放、原生保存、快照恢复及密码打开。保存、导出和切页提交活动输入。已连接单元可保存至服务端。复杂原生资源及独立阅读器保真待验 |
 | PDF-03 | Canvas 阅读与导航 | 部分实现 | 连续页、虚拟缩略图、缩放读点及状态页码联动。可见邻页文字有界缓存，首次手势激活页并保留绘图/对象/文字工具，pointerup/cancel 拒绝迟到手势；手形滚动更新页码，跳页被拒绝回填真实页码。新增链路、大文件、双后端和无障碍未验收 |
 | PDF-04 | 文字选取、复制、查找和替换 | 部分实现 | 已接命中、复制、大小写、全词和结果导航。查找上一/下一项、F3/Shift+F3、关闭和替换开关接统一可取消命令，跳页拒绝保留结果编号，修订重入拒绝旧结果，IME期间拒绝导航/关闭。原生替换新增原文UTF-16区间，段落/列表多处替换保留中间runs格式。复杂字体、非拉丁文字、阅读顺序及新链路未验收 |
-| PDF-05 | 编辑文字、段落、列表和表格 | 部分实现 | 原生 contentLayout 接页内 Ant 输入、旋转命中及一次草稿历史。Enter分段、列表降级/退出、Tab缩进/换格/追加行、首尾删除共用模型/Facade/UI命令；选区起止保留。临时命令锁保留输入及IME末值，解锁后继续重排/提交。段落/列表UTF-16 runs接合并/拆分/输入/整段及选区格式；Rust横竖写出/布局保留RTL原文片段，修复Unicode硬换行及空行字号继承。片段分配前限制每记录16384/总65536及16MiB逻辑保留预算，字体名统一1024 UTF-8字节。混合字号Canvas光标/命中及复杂字形待补；新WASM/浏览器/文件和实测内存未验收 |
-| PDF-06 | 图片和对象 | 部分实现 | 已接 JPEG/PNG 插入替换、移动缩放、旋转裁剪及层序。剪贴板按选择、修订与权限执行，重开可复制原生图片素材。格式刷双击连续使用、Esc 退出，成功后更新修订；工具切换提交草稿且拒绝 IME。复杂第三方对象与新链路未验收 |
-| PDF-07 | 页组织与页面尺寸 | 部分实现 | 页面网格支持连续或非连续多选、单事务旋转/删除、拖拽/按钮重排。空白页默认继承相邻页框、尺寸和旋转。跨页目标、原生复杂资源和交互矩阵待验 |
+| PDF-05 | 编辑文字、段落、列表和表格 | 部分实现 | 原生 contentLayout 导出UTF-16 glyph/caret几何，接混排WebGPU/Canvas2D覆盖层、字级命中/光标移动/单词选择和Ant输入桥；陈旧布局保留上一帧、拒绝旧几何命中。Enter分段、列表降级/退出、Tab缩进/换格/追加行、首尾删除共用模型/Facade/UI命令。五项文字工具栏已接段落/列表选区和表格单元格，混合值不回退默认，折叠选区保留待输入样式；Ctrl/Meta+B/I走同一命令。正文与合法选区原子更新，同owner Ribbon/弹层保留草稿，IME及临时锁保留末值，成功提交一次历史。Rust横竖排保留RTL片段、Unicode硬换行与空行继承；片段每记录16384/总65536，glyph总65536、caret总65537，前后端16MiB逻辑预算不等于实测内存。复杂字形、第三方文字编辑及新WASM/浏览器/文件/性能未完成或未验收 |
+| PDF-06 | 图片和对象 | 部分实现 | 已接 JPEG/PNG 插入替换、移动缩放、旋转裁剪及层序。剪贴板按选择、修订与权限执行，重开可复制原生图片素材。格式刷双击连续使用、Esc退出，结构文字按源选区取得局部样式，目标替换局部覆盖并保留文字/记录ID/列表结构；清除格式处理整对象局部样式或活动文字选区。成功后更新修订，工具切换提交草稿且拒绝IME。图表弹窗锁定提交保留输入，拒绝/重入不关闭新宿主弹窗；关闭焦点核对归属。复杂第三方对象、表格格式刷及新链路未验收或待补 |
+| PDF-07 | 页组织与页面尺寸 | 部分实现 | 页面网格的连续/离散多选、单事务旋转/删除、整体步进及拖拽重排共用UI命令和原生锁；批量pageIds复制冻结，重入与迟到拖拽拒绝。新增close-page-organizer/reorder-pages，模态仅放行组页/跳页/缩放等关联入口，跳页成功才关闭。插入/删除后同步活动页与选区锚点。页码单选默认所选页；取消、原生锁或提交拒绝保留设置，成功后按宿主恢复焦点。原生复杂资源、交互矩阵与新增历史/重开草稿未验收 |
 | PDF-08 | 合并、追加、提取、拆分和批处理 | 部分实现 | 已接多文件合并、按位置追加、页范围提取及分组拆分。原生顺序和目标已有专项证据。当前版本的批量、受保护源和大样本待验 |
 | PDF-09 | 书签、链接与目标 | 部分实现 | 多级书签及Web/页内链接接读取、编辑、跳转。书签选择/子级/编辑/移动/删除/关闭共用命令；先提交输入，IME或跳页取消保留草稿和选中项。新增命名/直接/GoTo目标的XYZ、Fit/H/V/R坐标及缩放，公开PdfDestination、Facade、Ant目标设置、Worker及Rust读写同源；同页链接位置修改可提交历史。go-to-page/set-zoom共用取消与锁，旋转映射空轴/0缩放保留原视图，迟到定位核对文档/修订/用户/请求。正文切页展开并滚动活动目录项。FitB/BH/BV真实内容边界及其他动作待补；新增原生/浏览器往返草稿未运行，未验收 |
 | PDF-10 | 原生标注与自由绘图 | 部分实现 | 已接高亮、下划线、删除线、波浪线、墨迹和便签，支持颜色、删除和原生外观。独立阅读器与复杂原有外观待验 |
@@ -217,7 +217,7 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | --- | --- | --- |
 | 常驻·开始 | 历史：撤销 `pdf.command.undo`、重做 `redo`、格式刷 `format-painter`（双击 `format-painter-continuous`）、清除格式 `clear-formatting`；剪贴板：粘贴 `paste`、复制 `copy`、剪切 `cut`；选择模式：`select-text/select-object/hand`；页面：`organize-pages/insert-after`；辅助：共享快捷键、功能搜索 | 12；撤销栈、对象/文字选区、编辑/组页/复制权限及命令锁分别控制禁用，选择模式占一个控件 |
 | 扩展·开始 | 查找：`find/replace/select-all-text`；页面调整：`rotate-left/rotate-right/crop-page/page-size/remove`；OCR：`recognize-text` | 9；页面调整组按组页/页框能力隐藏，OCR 按服务能力隐藏；最后一页不可删除 |
-| 上下文·开始文字 | 字体 `text-font`、字号 `text-size`，下一行粗体 `text-bold`、斜体 `text-italic`，段落对齐 `text-align` | 5；当前可编辑文本对象；对齐菜单4项。结构对象格式仍走属性面板，完整页内富文本工具条待补 |
+| 上下文·开始文字 | 字体 `text-font`、字号 `text-size`，下一行粗体 `text-bold`、斜体 `text-italic`，段落对齐 `text-align` | 5；可编辑文本框、段落、列表或表格选中显示；对齐菜单4项。活动结构草稿按当前record/UTF-16选区或待输入样式回显，混合字体/字号留空；表格落到所选合并锚点单元格。IME/busy及原生锁禁用，范围变化拒绝重入；保持原五个位置，新增链路未验收 |
 | 常驻·插入 | 上行跨两行文本框 `insert-text-box`、图片 `insert-image`，右侧上行段落 `insert-paragraph`、表格 `insert-table`，下行分割线 `insert-divider`、列表 `insert-content-list` | 6；编辑权限；表格尺寸网格，列表子菜单项目符号/编号2项 |
 | 扩展·插入 | 形状（矩形/椭圆/直线3子项）、艺术字 `insert-word-art`、图表 `insert-chart`、链接 `insert-link`、页面（前/后空白页/从PDF追加/页码4子项）、表单工具 `open-form-tools` | 6；形状及文字需编辑，页面按组页/追加能力，表单入口按设计或已有字段/动作可用性 |
 | 常驻·批注 | 高亮 `annotation-highlight`，右侧上/下行下划线 `annotation-underline`、删除线 `annotation-strikeout`，自由画笔 `annotation-ink` | 4；标记文字还需复制权限和文字选区，均检查批注权限 |
@@ -235,15 +235,17 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | 继续向下核对 | 生产链路与状态 |
 | --- | --- |
 | 左侧页卡/目录 | 页卡导航/重排/右键和关闭走统一命令。目录5个编辑按钮共用 `add-bookmark/add-child-bookmark/edit-bookmark/move-bookmark/remove-bookmark`；Tree走 `select-bookmark`→`go-to-page`，确认跳页才选择书签，精确目标缩放转发`set-zoom`。两个关闭按钮复用toggle命令及锁，延迟焦点核对宿主。先提交草稿、拒绝IME；正文切页/重开目录展开活动祖先并滚入虚拟树可视区。参考固定Univer `packages/docs-ui/src/views/DocSideMenu.tsx`、`SideMenu.tsx`；新增取消/锁/目标编辑/原生往返草稿待验 |
+| 组织页面/页码 | 原组页入口与新增`close-page-organizer/reorder-pages`统一UI事件，旋转/删除/整体前后移/拖拽到`change-pages`；页码到`page-numbers`。pageIds有界复制冻结，组织器模态仅放行关联动作，跳页取消保留网格；单选页码默认selection，失败保留输入。界面历史/原生重开草稿未运行 |
 | 书签/链接目标设置 | 原有目标页之后增加目标视图Select：保留默认、Fit、XYZ、FitH、FitV、FitR；XYZ按左/上/缩放排列，FitH/V各1坐标，FitR按左/上/右/下排列，使用Ant Form/InputNumber。仅本地页目标显示，空轴与空缩放保留当前值，继承Form禁用/IME守卫。字段不是新增Ribbon定义位置；命令和Facade分别复用`edit-outline`及`add-link/update-link`，统一历史/重开。PDF精确目标数据参照固定x2t `core/PdfFile/lib/xpdf/Link.cc`，来源/许可证与适配登记在PDF-PORT-NOTICE |
 | 查找栏 | 顺序为查询、结果编号、上一/下一项、大小写/全词、替换开关、关闭；展开后为替换输入、本页/全文档替换、取消及反馈。新增 `find-previous/find-next/close-find/toggle-replace/cancel-replacement`，共用UI事件/锁；不计入Ribbon106个位置。导航拒绝不更改已接受结果，搜索中修订变化使旧结果失效；IME守卫覆盖两个输入。参考固定Univer `packages/find-replace/src/commands/operations/find-replace.operation.ts`，草稿未运行 |
-| 中央内容 | `PdfPageCanvas` Canvas命中→工作台命令→Facade模型/权限→一次mutation；结构文字由 `getContentLayout`→`pdf.operation.layout-content`→Worker `contentLayout`→Rust共用写出排版。返回有界记录及文本区域，视图布局不产生内容历史；已补取消/修订/权限/命令锁草稿 |
-| 右侧属性/评论 | 对象属性/结构记录→`pdf.command.update-content-object`；页内输入先保留整对象草稿，成功提交一次历史。评论全页线程→`select/edit/remove/reply/resolve-annotation`→原生批注命令，整线程分页和筛选对照 `thread-comment-ui/src/views/ThreadCommentPanel.tsx`；提及仍待补 |
+| 中央内容 | `PdfPageCanvas` Canvas命中→工作台命令→Facade模型/权限→一次mutation；结构文字由 `getContentLayout`→`pdf.operation.layout-content`→Worker `contentLayout`→Rust共用写出排版。有界glyph/caret支持原文UTF-16、RTL视觉顺序、竖排列和裁剪缺口；Canvas覆盖层绘制混排及选区，Ant桥负责输入/IME。新格式工具栏、键盘、待输入样式和一次草稿历史参照固定`docs-ui/src/commands/commands/inline-format.command.ts`、`services/doc-menu-style.service.ts`；新增草稿未验收 |
+| 右侧属性/评论 | 属性/批注/表单/脱敏列表关闭统一toggle命令；对象属性应用、层序、换图和删除共用锁，删除不先提交未应用属性并保留一次历史。批注跨页定位走go-to-page，脱敏选择/删除新增`select-redaction-mark/remove-redaction-mark`；跳页拒绝保留原选择，迟到焦点核对宿主/请求/新输入。评论全页线程→`select/edit/remove/reply/resolve-annotation`，整线程分页和筛选对照`thread-comment-ui/src/views/ThreadCommentPanel.tsx`。新增取消/锁/删除历史及焦点草稿未运行；提及仍待补 |
+| 辅助弹窗 | 图表、签名报告与版本历史关闭按文档/Studio/用户/页/修订恢复焦点；版本列表与预览跟随owner取消旧任务并释放旧预览。图表提交锁只禁保存，拒绝保留数据，成功后重验owner。版本协作与全部弹窗焦点矩阵未验收 |
 | Canvas 上下文 | 文字/对象/图表/层序/图片、链接、批注及插件按命中显示；链接和批注侧栏/右键/键盘共用可取消命令及原生命令锁，表单侧栏/Canvas选择和Tab导航统一UI命令。段首尾删除接 `delete-text-record-boundary`，公开API同规则。完整能力矩阵待浏览器核验 |
 | 状态栏 | 跳页输入1、缩小/100%重置/滑块/放大4、页导航开关1，共6操作位。跳页取消后回填，IME不触发跳页；翻页/缩放快捷命令统一转发 `go-to-page/set-zoom`，按钮/滑块/扩展沿用对应锁及取消事件。读点、焦点和全部新链路未验收 |
 | 原生与性能 | 页、对象、批注、字段变更经现有 export Worker/Rust writer，新增结构字段及输入布局的 WASM 产物尚未重建。测试草稿已补旋转/合并/列表退出/主题/表单/文件重开；真实IME、双渲染后端、大样本与内存全未验收 |
 
-本轮只读静态检查：相对 `bb416c80` 的66个 TS/Vue/脚本文件、955个相对引用，失败0；修改过的 Rust 文件已 rustfmt。未执行类型、单元、构建、Rust/WASM、浏览器或文件验证。新增段首尾删除参照固定 Univer `packages/docs-ui/src/commands/commands/doc-delete.command.ts` 的段落连接及缩进/bullet预处理；嵌套列表按项目已接受的 Enter 降级规则适配，固定源码对应分支仍有 TODO。图片像素及Form处理依据固定 x2t 的 `core/PdfFile/SrcWriter/RedactOutputDev.cpp`，来源与适配记录在 `third_party/onlyoffice-canvas/PDF-PORT-NOTICE`，不作为UI参考。
+本轮只读静态检查：相对 `bb416c80` 的82个 TS/Vue/脚本文件、1007个相对引用，失败0；修改过的 Rust 文件已 rustfmt。未执行类型、单元、构建、Rust/WASM、浏览器或文件验证。新增段首尾删除参照固定 Univer `packages/docs-ui/src/commands/commands/doc-delete.command.ts` 的段落连接及缩进/bullet预处理；嵌套列表按项目已接受的 Enter 降级规则适配，固定源码对应分支仍有 TODO。结构文字格式刷取选区首字符/折叠前字符、替换格式不改文字与ID，依据同目录`format-painter.command.ts`。图片像素及Form处理依据固定 x2t 的 `core/PdfFile/SrcWriter/RedactOutputDev.cpp`，来源与适配记录在 `third_party/onlyoffice-canvas/PDF-PORT-NOTICE`，不作为UI参考。
 
 ### PDF 工作台历史入口记录
 
