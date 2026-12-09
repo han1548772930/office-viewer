@@ -119,6 +119,25 @@ export interface PdfTextSpan {
   readonly glyphs: readonly PdfTextGlyph[]
 }
 export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
+/** Original UTF-16 scalar and its visible geometry in normalized author coordinates. */
+export interface PdfContentTextGlyphLayout {
+  readonly start: number
+  readonly end: number
+  /** Zero-based row (horizontal text) or column (vertical text) within the record. */
+  readonly line: number
+  readonly displayText: string
+  readonly origin: readonly [number, number]
+  readonly bounds: readonly [number, number, number, number]
+  /** Caret segments retain unclipped coordinates, including RTL leading edges. */
+  readonly leading: readonly [number, number, number, number]
+  readonly trailing: readonly [number, number, number, number]
+}
+/** Native insertion position for an empty line or a non-drawing character. */
+export interface PdfContentTextCaretLayout {
+  readonly offset: number
+  readonly line: number
+  readonly bounds: readonly [number, number, number, number]
+}
 /** A visible fragment from the native writer's run layout, in author coordinates. */
 export interface PdfContentTextRunLayout {
   readonly start: number
@@ -132,6 +151,7 @@ export interface PdfContentTextRunLayout {
   readonly underline: boolean
   readonly strikeout: boolean
   readonly textColor: readonly [number, number, number]
+  readonly glyphs?: readonly PdfContentTextGlyphLayout[]
 }
 export interface PdfContentRecordLayout {
   readonly id: string
@@ -141,6 +161,7 @@ export interface PdfContentRecordLayout {
   readonly textColor?: readonly [number, number, number]
   readonly fill?: readonly [number, number, number] | null
   readonly textRuns?: readonly PdfContentTextRunLayout[]
+  readonly textCarets?: readonly PdfContentTextCaretLayout[]
 }
 interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
 interface NativePdfImageInfo { width: number; height: number }
@@ -546,21 +567,29 @@ function requestNativePdf(
             && value[0] < value[2] && value[1] < value[3]
           const color = (value: unknown) => Array.isArray(value) && value.length === 3
             && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1)
-          let fragments = 0
+          let fragments = 0, glyphs = 0, carets = 0, payloadBytes = 0
           const encoder = new TextEncoder()
+          // Logical DTO payload only; native allocation and browser object overhead are measured separately.
+          const retain = (bytes: number) => (payloadBytes += bytes) <= 16 * 1024 * 1024
+          const finiteTuple = (value: unknown, size: number): value is number[] => Array.isArray(value) && value.length === size
+            && value.every(entry => typeof entry === 'number' && Number.isFinite(entry))
+          const caretLine = (value: unknown) => finiteTuple(value, 4)
+            && (value[0] === value[2] && value[1] !== value[3] || value[1] === value[3] && value[0] !== value[2])
+          const lineNumber = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 65_536
           const boundary = (text: string, offset: number) => offset === 0 || offset === text.length
             || !(text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
               && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
           if (!Array.isArray(data.records) || data.records.length > ids.size || data.records.some(record => {
             if (!isWasmRecord(record) || typeof record.id !== 'string' || !ids.delete(record.id)
-              || !rectangle(record.bounds)) return true
+              || !rectangle(record.bounds) || !retain(128 + encoder.encode(record.id).length)) return true
+            const source = sources.get(record.id)!
+            let recordGlyphs = 0
             if (record.textBounds !== undefined && (!rectangle(record.textBounds)
               || record.textBounds[0] < record.bounds[0] - 1e-8 || record.textBounds[1] < record.bounds[1] - 1e-8
               || record.textBounds[2] > record.bounds[2] + 1e-8 || record.textBounds[3] > record.bounds[3] + 1e-8)) return true
             if (record.textRuns !== undefined) {
               if (!Array.isArray(record.textRuns) || record.textRuns.length > 16_384
                 || (fragments += record.textRuns.length) > 65_536) return true
-              const source = sources.get(record.id)!
               const intervals: [number, number][] = []
               for (const run of record.textRuns) {
                 if (!isWasmRecord(run) || typeof run.start !== 'number' || typeof run.end !== 'number'
@@ -574,11 +603,41 @@ function requestNativePdf(
                   || encoder.encode(run.fontName).length > 1024
                   || typeof run.fontSize !== 'number' || !Number.isFinite(run.fontSize) || run.fontSize <= 0 || run.fontSize > 4096
                   || !['bold', 'italic', 'underline', 'strikeout'].every(key => typeof run[key] === 'boolean')
-                  || !color(run.textColor)) return true
+                  || !color(run.textColor) || !retain(160 + encoder.encode(run.text as string).length + encoder.encode(run.fontName).length)) return true
+                if (run.glyphs !== undefined) {
+                  if (!Array.isArray(run.glyphs) || (recordGlyphs += run.glyphs.length) > 65_536
+                    || (glyphs += run.glyphs.length) > 65_536) return true
+                  const ranges: [number, number][] = []
+                  for (const glyph of run.glyphs) {
+                    if (!isWasmRecord(glyph) || typeof glyph.start !== 'number' || typeof glyph.end !== 'number'
+                      || !Number.isSafeInteger(glyph.start) || !Number.isSafeInteger(glyph.end)
+                      || glyph.start < run.start || glyph.start >= glyph.end || glyph.end > run.end || glyph.end - glyph.start > 2
+                      || !boundary(source, glyph.start) || !boundary(source, glyph.end) || !lineNumber(glyph.line)
+                      || !finiteTuple(glyph.origin, 2) || !rectangle(glyph.bounds)
+                      || glyph.bounds[0] < record.bounds[0] - 1e-8 || glyph.bounds[1] < record.bounds[1] - 1e-8
+                      || glyph.bounds[2] > record.bounds[2] + 1e-8 || glyph.bounds[3] > record.bounds[3] + 1e-8
+                      || !caretLine(glyph.leading) || !caretLine(glyph.trailing)) return true
+                    const scalar = source.slice(glyph.start, glyph.end)
+                    if ([...scalar].length !== 1 || glyph.displayText !== (scalar === '\t' ? '    ' : scalar)
+                      || !retain(160 + encoder.encode(glyph.displayText as string).length)) return true
+                    ranges.push([glyph.start, glyph.end])
+                  }
+                  ranges.sort((left, right) => left[0] - right[0])
+                  if (ranges.some((range, index) => index > 0 && range[0] < ranges[index - 1]![1])) return true
+                }
                 intervals.push([run.start, run.end])
               }
               intervals.sort((left, right) => left[0] - right[0])
               if (intervals.some((range, index) => index > 0 && range[0] < intervals[index - 1]![1])) return true
+            }
+            if (record.textCarets !== undefined) {
+              if (!Array.isArray(record.textCarets) || record.textCarets.length > 65_537
+                || (carets += record.textCarets.length) > 65_537 || !retain(48 * record.textCarets.length)) return true
+              for (const caret of record.textCarets) {
+                if (!isWasmRecord(caret) || typeof caret.offset !== 'number' || !Number.isSafeInteger(caret.offset)
+                  || caret.offset < 0 || caret.offset > source.length || !boundary(source, caret.offset)
+                  || !lineNumber(caret.line) || !caretLine(caret.bounds)) return true
+              }
             }
             return record.textColor !== undefined && !color(record.textColor)
               || record.fill !== undefined && record.fill !== null && !color(record.fill)

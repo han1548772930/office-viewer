@@ -96,6 +96,8 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   goToPage: 'pdf.ui.go-to-page',
   thumbnails: 'pdf.ui.toggle-thumbnails',
   organizePages: 'pdf.ui.organize-pages',
+  closeOrganizer: 'pdf.ui.close-page-organizer',
+  reorderPages: 'pdf.ui.reorder-pages',
   pageNumbers: 'pdf.ui.page-numbers',
   outline: 'pdf.ui.toggle-outline',
   selectBookmark: 'pdf.ui.select-bookmark',
@@ -132,6 +134,8 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   redactCurrentPage: 'pdf.ui.redact-current-page',
   redactPageRange: 'pdf.ui.redact-page-range',
   redactList: 'pdf.ui.redact-list',
+  selectRedactionMark: 'pdf.ui.select-redaction-mark',
+  removeRedactionMark: 'pdf.ui.remove-redaction-mark',
   redactClear: 'pdf.ui.redact-clear',
   redactApply: 'pdf.ui.redact-apply',
   rotateLeft: 'pdf.ui.rotate-left',
@@ -159,6 +163,8 @@ export type PdfWorkbenchAction = typeof PDF_WORKBENCH_ACTIONS[keyof typeof PDF_W
 export interface PdfWorkbenchActionParams {
   unitId: string
   pageId?: string
+  /** Selected pages for batch operations; final complete order for reorderPages. */
+  pageIds?: readonly string[]
   index?: number
   stampName?: string
   value?: string | number

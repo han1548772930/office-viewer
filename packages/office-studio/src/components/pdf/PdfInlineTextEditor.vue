@@ -1,22 +1,42 @@
 <script setup lang="ts">
 import { TextArea, theme } from 'antdv-next'
-import { computed, nextTick, onMounted, ref, watch, type CSSProperties } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties } from 'vue'
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
+import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
+import type { RenderSurface } from '../../rendering/contracts.ts'
+import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
+import { interactionTint } from '../../rendering/interaction-colors.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
 import { pdfInlinePlacement } from './pdf-inline-record.ts'
+import { hitPdfInlineCanvas, movePdfInlineCanvasCaret, pdfInlineCanvasCaret, pdfInlineCanvasGeometry,
+  pdfInlineCanvasScene, pdfInlineLocalPoint, pdfInlineWord, type PdfInlineCaret } from './pdf-inline-canvas.ts'
 
 const props = defineProps<{ object: PdfContentObject; value: string; scale: number; pageRotation: number
-  width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string }>()
+  width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; layout?: PdfContentRecordLayout; layoutCurrent?: boolean
+  busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string }>()
 const emit = defineEmits<{ change: [value: string]; commit: [focus: boolean]; cancel: []; composition: [active: boolean]
   split: [start: number, end: number]; navigate: [direction: 'forward' | 'backward', start: number, end: number]
   deleteBoundary: [direction: 'forward' | 'backward', start: number, end: number] }>()
 const { token } = theme.useToken()
 const input = ref<{ focus(options?: FocusOptions): void }>()
 const host = ref<HTMLElement>()
+const canvasHost = ref<HTMLElement>()
+const surface = shallowRef<RenderSurface>()
 const composing = ref(false)
+const focused = ref(false)
+const caretVisible = ref(true)
+const selection = shallowRef({ start: 0, end: 0, backward: false })
+const activeCaret = shallowRef<PdfInlineCaret>()
+let active = true
+let blinkTimer: ReturnType<typeof setInterval> | undefined
+let preferredAxis: number | undefined
+let press: { pointerId: number; anchor: number; recordId: string | undefined; value: string } | undefined
+const frame = computed(() => pdfInlinePlacement(props.object, props.bounds ?? [0, 0, 1, 1], props.width, props.height, props.pageRotation))
+const geometry = computed(() => pdfInlineCanvasGeometry(props.layout, frame.value.width, frame.value.height, props.object.direction))
+const canvasMode = computed(() => !!geometry.value && !!surface.value && !composing.value)
 const placement = computed<CSSProperties>(() => {
-  const { object, pageRotation, scale } = props
-  const box = pdfInlinePlacement(object, props.bounds ?? [0, 0, 1, 1], props.width, props.height, pageRotation)
+  const { object, scale } = props
+  const box = frame.value
   return { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
     transform: `rotate(${box.angle}deg)`, outlineColor: token.value.colorPrimary,
     '--pdf-inline-size': `${Math.max(.1, scale * object.fontSize)}px`,
@@ -45,9 +65,92 @@ const appearance = computed<CSSProperties>(() => {
     textAlign: object.alignment, writingMode: object.direction === 'vertical' ? 'vertical-rl' as const : 'horizontal-tb' as const }
 })
 
-function setComposition(active: boolean): void { composing.value = active; emit('composition', active) }
+function element(): HTMLTextAreaElement | null { return host.value?.querySelector('textarea') ?? null }
+function captureSelection(): void {
+  const target = element()
+  if (!target) return
+  selection.value = { start: target.selectionStart, end: target.selectionEnd, backward: target.selectionDirection === 'backward' }
+  caretVisible.value = true
+  const offset = selection.value.backward ? selection.value.start : selection.value.end
+  if (activeCaret.value?.offset !== offset) activeCaret.value = undefined
+  focused.value = target === document.activeElement
+}
+function select(anchor: number, caret: PdfInlineCaret): void {
+  const target = element()
+  if (!target || composing.value) return
+  target.focus({ preventScroll: true })
+  target.setSelectionRange(Math.min(anchor, caret.offset), Math.max(anchor, caret.offset), anchor > caret.offset ? 'backward' : 'forward')
+  activeCaret.value = caret
+  captureSelection()
+}
+function clearPress(): void {
+  const id = press?.pointerId
+  press = undefined
+  if (id !== undefined && host.value?.hasPointerCapture(id)) host.value.releasePointerCapture(id)
+}
+function pointerHit(event: MouseEvent): PdfInlineCaret | undefined {
+  if (!geometry.value || !host.value || !props.layoutCurrent) return undefined
+  const rect = host.value.getBoundingClientRect(), box = frame.value
+  const point = pdfInlineLocalPoint(event.clientX, event.clientY, rect.left + rect.width / 2, rect.top + rect.height / 2, box.width, box.height, box.angle)
+  return hitPdfInlineCanvas(geometry.value, point.x, point.y)
+}
+function pointerDown(event: PointerEvent): void {
+  if (!canvasMode.value || event.button !== 0) return
+  event.preventDefault()
+  if (props.busy || !props.layoutCurrent) return
+  const hit = pointerHit(event)
+  if (!hit) return
+  clearPress(); preferredAxis = undefined
+  const current = selection.value
+  const anchor = event.shiftKey ? current.backward ? current.end : current.start : hit.offset
+  select(anchor, hit)
+  press = { pointerId: event.pointerId, anchor, recordId: props.recordId, value: props.value }
+  host.value?.setPointerCapture(event.pointerId)
+}
+function pointerMove(event: PointerEvent): void {
+  if (!press || event.pointerId !== press.pointerId) return
+  if (press.recordId !== props.recordId || press.value !== props.value || !props.layoutCurrent || props.busy || composing.value) { clearPress(); return }
+  const hit = pointerHit(event)
+  if (hit) select(press.anchor, hit)
+}
+function doubleClick(event: MouseEvent): void {
+  if (!canvasMode.value) return
+  event.preventDefault()
+  const hit = pointerHit(event), native = geometry.value
+  if (!hit || !native || props.busy) return
+  const word = pdfInlineWord(props.value, Math.min(hit.offset, Math.max(0, props.value.length - 1)))
+  const caret = pdfInlineCanvasCaret(native, word.end) ?? { ...hit, offset: word.end }
+  select(word.start, caret)
+}
+function change(value: string): void { clearPress(); preferredAxis = undefined; activeCaret.value = undefined; emit('change', value); void nextTick(captureSelection) }
+function setComposition(value: boolean): void { clearPress(); composing.value = value; emit('composition', value); void nextTick(captureSelection) }
+function blur(): void { focused.value = false; clearPress(); emit('commit', false) }
 function keydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229 || composing.value) return
+  if (canvasMode.value && !event.altKey && !event.ctrlKey && !event.metaKey
+    && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault(); event.stopPropagation()
+    if (!props.layoutCurrent || props.busy || !geometry.value) return
+    captureSelection()
+    const range = selection.value, offset = range.backward ? range.start : range.end
+    const inlineArrow = geometry.value.vertical ? event.key === 'ArrowUp' || event.key === 'ArrowDown' : event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+    if (!event.shiftKey && range.start !== range.end && inlineArrow) {
+      const forward = (event.key === 'ArrowRight' || event.key === 'ArrowDown') !== geometry.value.rtl
+      const edge = pdfInlineCanvasCaret(geometry.value, forward ? range.end : range.start)
+      if (edge) select(edge.offset, edge)
+      preferredAxis = undefined
+      return
+    }
+    const caret = pdfInlineCanvasCaret(geometry.value, offset, activeCaret.value)
+    if (!caret) return
+    const next = movePdfInlineCanvasCaret(geometry.value, caret, event.key, preferredAxis)
+    if (next) {
+      preferredAxis = next.preferred
+      select(event.shiftKey ? range.backward ? range.end : range.start : next.caret.offset, next.caret)
+    }
+    return
+  }
+  preferredAxis = undefined
   if (props.busy && ['Enter', 'Tab', 'Backspace', 'Delete'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return }
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); emit('cancel') }
   else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -77,25 +180,52 @@ function focusInput(): void {
     input.value?.focus({ preventScroll: true })
     const element = host.value.querySelector('textarea')
     if (element && props.caret !== undefined) element.setSelectionRange(props.caret, props.caret)
+    captureSelection()
   })
 }
-onMounted(focusInput)
+function render(): void {
+  const native = geometry.value, target = surface.value
+  if (!target || !native) return
+  const range = selection.value, offset = range.backward ? range.start : range.end
+  target.resize(native.width, native.height)
+  target.render(pdfInlineCanvasScene(native, props.scale, { start: props.layoutCurrent ? range.start : 0, end: props.layoutCurrent ? range.end : 0,
+    caret: pdfInlineCanvasCaret(native, offset, activeCaret.value), visible: focused.value && caretVisible.value && !!props.layoutCurrent && !props.busy },
+  { background: props.object.fill ? annotationHex(props.object.fill) : '#fff', selection: interactionTint(token.value.colorPrimary, .24), caret: token.value.colorText }))
+}
+onMounted(() => {
+  focusInput()
+  blinkTimer = setInterval(() => { if (focused.value && canvasMode.value) caretVisible.value = !caretVisible.value }, 500)
+  const target = canvasHost.value
+  if (target) void createRenderSurface(target, { preferredBackend: 'webgpu' }).then(created => {
+    if (!active) { created.dispose(); return }
+    surface.value = created; render()
+  }).catch(() => { if (active) surface.value = undefined })
+})
 watch(() => props.focusVersion, focusInput)
+watch([geometry, selection, activeCaret, focused, caretVisible, () => props.layoutCurrent, () => props.busy, () => props.scale, () => props.object.fill, token], render)
+watch([() => props.recordId, () => props.value, composing, () => props.busy], clearPress)
+onBeforeUnmount(() => { active = false; clearPress(); if (blinkTimer !== undefined) clearInterval(blinkTimer); surface.value?.dispose(); surface.value = undefined })
 </script>
 
 <template>
-  <div ref="host" class="pdf-inline-text" :style="placement" :data-pdf-record-id="recordId" :aria-busy="busy" @pointerdown.stop @pointermove.stop @dblclick.stop @keydown="keydown">
+  <div ref="host" class="pdf-inline-text" :class="{ 'pdf-inline-canvas': canvasMode }" :style="placement" :data-pdf-record-id="recordId" :data-pdf-layout-current="layoutCurrent" :aria-busy="busy"
+    @pointerdown.stop="pointerDown" @pointermove.stop="pointerMove" @pointerup.stop="clearPress" @pointercancel.stop="clearPress" @lostpointercapture="clearPress"
+    @dblclick.stop="doubleClick" @keydown="keydown" @keyup="captureSelection" @select.capture="captureSelection">
+    <div ref="canvasHost" class="pdf-inline-canvas-host" :style="{ visibility: canvasMode ? 'visible' : 'hidden' }" aria-hidden="true" />
     <TextArea ref="input" aria-label="编辑页内文字" :value="value" :style="appearance" :dir="object.direction === 'rtl' ? 'rtl' : 'ltr'"
-      :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="emit('change', $event)"
-      @compositionstart="setComposition(true)" @compositionend="setComposition(false)" @blur="emit('commit', false)" />
+      :wrap="object.wrap ? 'soft' : 'off'" :maxlength="65536" :readonly="busy || locked && !composing" :change-on-composing="false" @update:value="change"
+      @compositionstart="setComposition(true)" @compositionend="setComposition(false)" @focus="captureSelection" @blur="blur" />
   </div>
 </template>
 
 <style scoped>
 .pdf-inline-text { position: absolute; z-index: 3; outline: 1px solid; min-width: 1px; min-height: 1px; cursor: text; background: var(--pdf-inline-fill); }
+.pdf-inline-canvas-host { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .pdf-inline-text :deep(textarea) {
   display: block; width: 100%; height: 100%; min-height: 0; padding: 2px; resize: none;
   font-size: var(--pdf-inline-size); color: var(--pdf-inline-color); background: var(--pdf-inline-fill);
   border: 0; border-radius: 0; box-shadow: none;
 }
+.pdf-inline-canvas :deep(textarea) { color: transparent; caret-color: transparent; background: transparent; -webkit-text-fill-color: transparent; }
+.pdf-inline-canvas :deep(textarea::selection) { color: transparent; background: transparent; }
 </style>

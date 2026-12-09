@@ -8,10 +8,12 @@ import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListIte
 import { navigatePdfTableCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { changePdfInlineRecord, pdfInlineAppearance, pdfInlineRecordAtPoint, pdfInlineRecords } from './pdf-inline-record.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
+import { hitPdfInlineCanvas, pdfInlineCanvasGeometry, pdfInlineLocalPoint } from './pdf-inline-canvas.ts'
+import { pdfInlinePlacement } from './pdf-inline-record.ts'
 
 interface Draft {
   object: PdfContentObject; value: string; composing: boolean; body?: PdfStructuredContent; initialBody?: PdfStructuredContent
-  recordId?: string; records: readonly PdfContentRecordLayout[]; focusVersion: number; caret?: number
+  recordId?: string; records: readonly PdfContentRecordLayout[]; layoutBody?: PdfStructuredContent; focusVersion: number; caret?: number
 }
 
 export function usePdfInlineText(host: {
@@ -80,7 +82,15 @@ export function usePdfInlineText(host: {
       if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
         throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
       }
-      draft.value = { object, body, initialBody: body, recordId: record.id, value: record.text, records, composing: false, focusVersion: 0 }
+      let caret: number | undefined
+      const layout = records.find(layout => layout.id === record.id)
+      if (point && layout) {
+        const box = pdfInlinePlacement(object, layout.bounds, w, h, page.rotation)
+        const local = pdfInlineLocalPoint(point.x * w, point.y * h, box.left + box.width / 2, box.top + box.height / 2, box.width, box.height, box.angle)
+        const geometry = pdfInlineCanvasGeometry(layout, box.width, box.height, object.direction)
+        if (geometry) caret = hitPdfInlineCanvas(geometry, local.x, local.y)?.offset
+      }
+      draft.value = { object, body, initialBody: body, layoutBody: body, recordId: record.id, value: record.text, records, composing: false, focusVersion: 0, caret }
       return true
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason); return false }
     finally { if (task === controller) { task = undefined; busy.value = false; if (!draft.value) origin = undefined } }
@@ -113,7 +123,7 @@ export function usePdfInlineText(host: {
     try {
       const records = await owner.pdf.getContentLayout(owner.pageId, editing.object.id, { body, signal: controller.signal })
       if (reflowTask !== controller || origin !== owner || !current() || draft.value?.body !== body || draft.value.composing) return
-      if (records.some(record => record.id === editing.recordId)) draft.value = { ...draft.value, records }
+      if (records.some(record => record.id === editing.recordId)) draft.value = { ...draft.value, records, layoutBody: body }
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
     finally { if (reflowTask === controller) reflowTask = undefined }
   }
@@ -131,7 +141,7 @@ export function usePdfInlineText(host: {
       if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
         throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
       }
-      draft.value = { ...editing, body, records, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret }
+      draft.value = { ...editing, body, layoutBody: body, records, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret }
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
     finally { if (task === controller) { task = undefined; busy.value = false } }
   }
@@ -189,8 +199,9 @@ export function usePdfInlineText(host: {
   })
   onScopeDispose(clear)
   const recordLayout = computed(() => draft.value?.records.find(record => record.id === draft.value?.recordId))
+  const layoutCurrent = computed(() => !!draft.value?.body && draft.value.body === draft.value.layoutBody)
   const appearance = computed(() => draft.value && pdfInlineAppearance(draft.value.object, draft.value.body, draft.value.recordId, recordLayout.value))
   const bounds = computed(() => recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)
-  return { draft, busy, locked, appearance, bounds, textBounds, start, commit, cancel, change, composition, split, navigate, deleteBoundary }
+  return { draft, busy, locked, appearance, bounds, textBounds, layout: recordLayout, layoutCurrent, start, commit, cancel, change, composition, split, navigate, deleteBoundary }
 }

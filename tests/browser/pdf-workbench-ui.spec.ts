@@ -315,6 +315,141 @@ test('PDF current-page bookmark can be edited directly from the outline and save
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
 })
 
+test('PDF page organizer honors cancelled commands and locks before one-transaction batch edits', async ({ page }) => {
+  await openSource(page, preciseDestinationFixture())
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  const organizer = page.getByRole('dialog', { name: '组织页面', exact: true })
+  await organizer.getByRole('button', { name: '第 2 页', exact: true }).click({ modifiers: ['ControlOrMeta'] })
+  await expect(organizer.getByText('已选 2 页', { exact: true })).toBeVisible()
+  const before = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (['pdf.ui.rotate-left', 'pdf.ui.rotate-right', 'pdf.ui.remove', 'pdf.ui.move-later', 'pdf.ui.insert-after',
+        'pdf.ui.page-numbers', 'pdf.ui.go-to-page', 'pdf.ui.close-page-organizer'].includes(event.id)) event.cancel = true
+    })
+    Object.assign(window, { releaseOrganizerVeto: () => veto.dispose() })
+    return { revision: pdf.getRevision(), pages: pdf.getPages().map(page => ({ id: page.id, rotation: page.rotation })) }
+  })
+  for (const name of ['向左旋转所选页', '向右旋转所选页', '后移所选页', '删除所选页', '插入空白页', '所选页页码']) {
+    await organizer.getByRole('button', { name, exact: true }).click()
+    await expect(organizer).toBeVisible()
+  }
+  await organizer.getByRole('button', { name: '第 3 页', exact: true }).dblclick()
+  await expect(organizer).toBeVisible()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 3 页')
+  await organizer.press('Escape')
+  await expect(organizer).toBeVisible()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision)
+  await page.evaluate(() => (window as Window & { releaseOrganizerVeto(): void }).releaseOrganizerVeto())
+  await organizer.getByRole('button', { name: '第 1 页', exact: true }).click()
+  await organizer.getByRole('button', { name: '第 2 页', exact: true }).click({ modifiers: ['ControlOrMeta'] })
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.ui.rotate-right', 'pdf.ui.reorder-pages'],
+      { id: 'organizer-lock', message: 'Locked organizer actions' }, { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releaseOrganizerLock: () => lock.dispose() })
+  })
+  await expect(organizer.getByRole('button', { name: '向右旋转所选页', exact: true })).toBeDisabled()
+  await expect(organizer.locator('li[draggable="true"]')).toHaveCount(0)
+  expect(await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return studio.executeCommandSync('pdf.ui.reorder-pages', { unitId: pdf.getId(), pageIds: pdf.getPages().map(page => page.id).reverse() })
+  })).toBe(false)
+  await page.evaluate(() => (window as Window & { releaseOrganizerLock(): void }).releaseOrganizerLock())
+  await organizer.getByRole('button', { name: '向右旋转所选页', exact: true }).click()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.rotation))).toEqual([90, 90, 0])
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision + 1)
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.undo())
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.rotation))).toEqual([0, 0, 0])
+  await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.redo())
+  await organizer.getByRole('button', { name: '后移所选页', exact: true }).click()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.id)))
+    .toEqual([before.pages[2]!.id, before.pages[0]!.id, before.pages[1]!.id])
+  await organizer.getByRole('button', { name: '所选页页码', exact: true }).click()
+  await expect(organizer).toBeHidden()
+  const numbers = page.getByRole('dialog', { name: /页码/ })
+  await expect(numbers).toBeVisible()
+  await numbers.getByRole('button', { name: /^取\s*消$/ }).click()
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  await organizer.getByRole('button', { name: '第 3 页', exact: true }).dblclick()
+  await expect(organizer).toBeHidden()
+  await expect(viewport).toHaveAccessibleName('PDF 第 3 页，共 3 页')
+  await expect(viewport).toBeFocused()
+  await saveAndReopenPdf(page, viewport)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.rotation))).toEqual([0, 90, 90])
+})
+
+test('PDF organizer numbers a single selected page and retains settings on native cancellation', async ({ page }) => {
+  await openSource(page, preciseDestinationFixture())
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  const organizer = page.getByRole('dialog', { name: '组织页面', exact: true })
+  await organizer.getByRole('button', { name: '第 2 页', exact: true }).click()
+  await organizer.getByRole('button', { name: '所选页页码', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'PDF 页码', exact: true })
+  await expect(dialog.getByText('已选页面', { exact: true })).toBeVisible()
+  await dialog.getByRole('spinbutton', { name: '起始页码', exact: true }).fill('7')
+  const before = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.command.page-numbers') event.cancel = true
+    })
+    Object.assign(window, { releasePageNumbersVeto: () => veto.dispose() })
+    return officeAPI.getActivePdf()!.getRevision()
+  })
+  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('spinbutton', { name: '起始页码', exact: true })).toHaveValue('7')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
+  await page.evaluate(() => (window as Window & { releasePageNumbersVeto(): void }).releasePageNumbersVeto())
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.command.page-numbers'], { id: 'page-number-lock', message: 'Locked page numbers' },
+      { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releasePageNumberLock: () => lock.dispose() })
+  })
+  await expect(dialog.getByRole('button', { name: '应用', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeEnabled()
+  await page.evaluate(() => (window as Window & { releasePageNumberLock(): void }).releasePageNumberLock())
+  await dialog.getByRole('button', { name: '应用', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  const numbers = () => evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return pdf.getPages().map(page => pdf.getContentObjects(page.id).filter(object => object.id.startsWith('office-page-number-')).map(object => object.text))
+  })
+  await expect.poll(numbers).toEqual([[], ['7'], []])
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(numbers).toEqual([[], [], []])
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(numbers).toEqual([[], ['7'], []])
+  await saveAndReopenPdf(page, viewport)
+  expect(await numbers()).toEqual([[], ['7'], []])
+})
+
+test('PDF precise navigation re-resolves its target after committing a live structured draft', async ({ page }) => {
+  await openSource(page, preciseDestinationFixture())
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const target = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const paragraph = first.insertParagraph({ left: 60, top: 100, width: 300, height: 100, text: 'Draft before navigation' })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { id: paragraph.getId(), pageId: pdf.getPages()[1]!.id, revision: pdf.getRevision() }
+  })
+  const paper = viewport.locator(activePaperSelector)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const box = (await paper.boundingBox())!
+  await paper.dblclick({ position: { x: box.width * .25, y: box.height * .16 } })
+  const input = paper.getByRole('textbox', { name: '编辑页内文字', exact: true })
+  await expect(input).toBeFocused()
+  await input.fill('Draft committed by navigation')
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }, target) => {
+    const pdf = officeAPI.getActivePdf()!
+    const moved = studio.executeCommandSync('pdf.ui.go-to-page', { unitId: pdf.getId(), pageId: target.pageId,
+      destination: { kind: 'xyz', left: .25, top: .75, zoom: 2 } })
+    return { moved, revision: pdf.getRevision(), text: pdf.getPageByIndex(0)!.getParagraphs().find(item => item.getId() === target.id)?.getBlocks()[0]?.text }
+  }, target)).toEqual({ moved: true, revision: target.revision + 1, text: 'Draft committed by navigation' })
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 3 页')
+  await expect(input).toBeHidden()
+})
+
 test('PDF named destinations preserve coordinates, command cancellation and native author edits', async ({ page }) => {
   await openSource(page, preciseDestinationFixture())
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')

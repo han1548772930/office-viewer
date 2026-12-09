@@ -3,6 +3,8 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Divider, Form, FormItem, Input, InputNumber, Select, Tooltip, theme } from 'antdv-next'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ImageUp, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
+import { PDF_COMMANDS } from '../../api/pdf-facade.ts'
+import { PDF_WORKBENCH_ACTIONS as actions } from '../../features/pdf/pdf-workbench-actions.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { normalizePdfStructuredContent, type PdfStructuredContent, type PdfTableContent } from '../../features/pdf/pdf-structured-content.ts'
 import { pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
@@ -15,6 +17,7 @@ import { annotationHex, annotationRgb } from './pdf-annotation-tools.ts'
 const props = defineProps<{
   object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
   tableCell?: PdfTableCellPosition
+  isActionDisabled?: (action: string) => boolean
   applyPatch: (id: string, value: Partial<PdfContentObjectInput>, revision: number) => boolean
 }>()
 const emit = defineEmits<{
@@ -30,6 +33,7 @@ const host = ref<HTMLElement>()
 const tableEditor = ref<{ selectedId: () => string }>()
 const error = ref('')
 const composing = ref(false)
+const blocked = (action: string) => props.isActionDisabled?.(action) === true
 const pageSize = computed(() => props.page.rotation % 180 === 0 ? { width: props.page.width, height: props.page.height } : { width: props.page.height, height: props.page.width })
 const labels: Record<PdfContentObject['kind'], string> = {
   text: '文本框', rectangle: '矩形', ellipse: '椭圆', line: '直线', divider: '分割线', image: '图片',
@@ -124,7 +128,7 @@ function resizeTable(body: PdfTableContent, axis: 'row' | 'column', extent: numb
 }
 
 function requestRemoveObject(): void {
-  if (applying) return
+  if (applying || blocked(actions.removeObject)) return
   const object = props.object, context = owner
   if (composing.value) { error.value = '请完成当前输入法组字。'; return }
   if (!props.editable || !object || !context || context.objectId !== object.id || context.pageId !== props.page.id || context.revision !== props.revision) {
@@ -150,6 +154,7 @@ function commitDraft(): boolean {
   if (composing.value) { error.value = '请完成当前输入法组字。'; return false }
   const object = props.object, value = draft.value, before = baseline, context = owner
   if (!value || !before || !hasChanges(before, value)) { error.value = ''; return true }
+  if (blocked(PDF_COMMANDS.updateContentObject)) { error.value = '当前暂时无法应用对象属性，请稍后重试。'; return false }
   if (!props.editable || !object || !context || context.objectId !== object.id || context.pageId !== props.page.id || context.revision !== props.revision) {
     error.value = '当前对象已更改或无法编辑。'
     return false
@@ -237,7 +242,7 @@ function resetCrop(): void {
 
 <template>
   <aside ref="host" class="pdf-content-properties" aria-label="PDF 对象属性">
-    <header><span>{{ object?.wordArt ? '艺术字' : object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
+    <header><span>{{ object?.wordArt ? '艺术字' : object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" :disabled="composing || blocked(actions.objectProperties)" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
     <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
@@ -272,7 +277,7 @@ function resetCrop(): void {
       <template v-if="object.image">
         <div class="pdf-image-source">
           <span>{{ object.image.width }} × {{ object.image.height }} px</span>
-          <Tooltip title="替换图片"><Button type="text" size="small" aria-label="替换图片" @click="emit('replaceImage')"><template #icon><ImageUp :size="16" /></template></Button></Tooltip>
+          <Tooltip title="替换图片"><Button type="text" size="small" aria-label="替换图片" :disabled="composing || blocked(actions.replaceImage)" @click="emit('replaceImage')"><template #icon><ImageUp :size="16" /></template></Button></Tooltip>
         </div>
         <div class="pdf-object-number-grid">
           <FormItem v-for="(label, index) in cropLabels" :key="label" :label="label">
@@ -296,14 +301,14 @@ function resetCrop(): void {
         <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />
-      <Button type="primary" size="small" block :disabled="composing || !editable" @click="commitDraft">应用属性</Button>
+      <Button type="primary" size="small" block :disabled="composing || !editable || blocked(PDF_COMMANDS.updateContentObject)" @click="commitDraft">应用属性</Button>
       <Divider />
       <div class="pdf-object-layer">
-        <Tooltip title="置于顶层"><Button type="text" aria-label="置于顶层" :disabled="index >= count - 1" @click="emit('layer', 'front')"><template #icon><ArrowUpToLine :size="16" /></template></Button></Tooltip>
-        <Tooltip title="上移一层"><Button type="text" aria-label="上移一层" :disabled="index >= count - 1" @click="emit('layer', 'forward')"><template #icon><ArrowUp :size="16" /></template></Button></Tooltip>
-        <Tooltip title="下移一层"><Button type="text" aria-label="下移一层" :disabled="index <= 0" @click="emit('layer', 'backward')"><template #icon><ArrowDown :size="16" /></template></Button></Tooltip>
-        <Tooltip title="置于底层"><Button type="text" aria-label="置于底层" :disabled="index <= 0" @click="emit('layer', 'back')"><template #icon><ArrowDownToLine :size="16" /></template></Button></Tooltip>
-        <Tooltip title="删除对象"><Button type="text" danger aria-label="删除对象" :disabled="composing || !editable" @click="requestRemoveObject"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
+        <Tooltip title="置于顶层"><Button type="text" aria-label="置于顶层" :disabled="composing || index >= count - 1 || blocked(actions.objectFront)" @click="emit('layer', 'front')"><template #icon><ArrowUpToLine :size="16" /></template></Button></Tooltip>
+        <Tooltip title="上移一层"><Button type="text" aria-label="上移一层" :disabled="composing || index >= count - 1 || blocked(actions.objectForward)" @click="emit('layer', 'forward')"><template #icon><ArrowUp :size="16" /></template></Button></Tooltip>
+        <Tooltip title="下移一层"><Button type="text" aria-label="下移一层" :disabled="composing || index <= 0 || blocked(actions.objectBackward)" @click="emit('layer', 'backward')"><template #icon><ArrowDown :size="16" /></template></Button></Tooltip>
+        <Tooltip title="置于底层"><Button type="text" aria-label="置于底层" :disabled="composing || index <= 0 || blocked(actions.objectBack)" @click="emit('layer', 'back')"><template #icon><ArrowDownToLine :size="16" /></template></Button></Tooltip>
+        <Tooltip title="删除对象"><Button type="text" danger aria-label="删除对象" :disabled="composing || !editable || blocked(actions.removeObject)" @click="requestRemoveObject"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
       </div>
     </Form>
   </aside>

@@ -105,6 +105,7 @@ describe('PDF native record input sessions', () => {
     try {
       const opening = h.editor.start(h.object.value); h.resolve(); await opening
       h.editor.change('One'); h.editor.change('Two')
+      expect(h.editor.layoutCurrent.value).toBe(false)
       await vi.advanceTimersByTimeAsync(100)
       expect(h.requests).toHaveLength(2)
       expect(h.editor.busy.value).toBe(false)
@@ -113,9 +114,12 @@ describe('PDF native record input sessions', () => {
       expect(pending.signal.aborted).toBe(true)
       h.resolve(1); await nextTick()
       expect(h.editor.draft.value?.value).toBe('Latest')
+      expect(h.editor.layoutCurrent.value).toBe(false)
       await vi.advanceTimersByTimeAsync(100)
       h.requests[2]!.resolve([{ id: 'first', bounds: [0, 0, 1, .3], textBounds: [0, .1, 1, .3] }]); await nextTick()
       expect(h.editor.textBounds.value).toEqual([0, .1, 1, .3])
+      expect(h.editor.layoutCurrent.value).toBe(true)
+      expect(h.editor.layout.value?.id).toBe('first')
       expect(h.editor.commit()).toBe(true)
       expect(h.patches).toHaveLength(1)
     } finally { h.scope.stop(); vi.useRealTimers() }

@@ -5,7 +5,8 @@ import { Trash2, X } from 'lucide-vue-next'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRedactionMark } from './use-pdf-redactions.ts'
 
-const props = defineProps<{ marks: readonly PdfRedactionMark[]; pages: readonly PdfPage[]; selected?: number; busy: boolean }>()
+const props = defineProps<{ marks: readonly PdfRedactionMark[]; pages: readonly PdfPage[]; selected?: number; busy: boolean
+  closeDisabled?: boolean; selectDisabled?: boolean; removeDisabled?: boolean }>()
 const emit = defineEmits<{ select: [mark: PdfRedactionMark]; remove: [id: number]; close: [] }>()
 const { token } = theme.useToken()
 const size = 15
@@ -13,21 +14,25 @@ const page = ref(1)
 const numbers = computed(() => new Map(props.pages.map(({ id }, index) => [id, index + 1])))
 const visible = computed(() => props.marks.slice((page.value - 1) * size, page.value * size))
 watch(() => props.marks.length, count => { page.value = Math.max(1, Math.min(page.value, Math.ceil(count / size))) })
+watch([() => props.selected, () => props.marks], ([selected, marks]) => {
+  const index = marks.findIndex(mark => mark.id === selected)
+  if (index >= 0) page.value = Math.floor(index / size) + 1
+})
 </script>
 
 <template>
   <aside class="pdf-redaction-panel" aria-label="PDF 脱敏标记">
     <header><span>脱敏标记 {{ marks.length }}</span>
-      <Tooltip title="关闭脱敏标记"><Button size="small" type="text" aria-label="关闭脱敏标记" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
+      <Tooltip title="关闭脱敏标记"><Button size="small" type="text" aria-label="关闭脱敏标记" :disabled="closeDisabled" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
     </header>
     <div class="pdf-redaction-rows">
       <Empty v-if="!marks.length" description="没有脱敏标记" />
       <ul v-else>
         <li v-for="(mark, index) in visible" :key="mark.id">
-          <Button size="small" type="text" :aria-pressed="selected === mark.id" @click="emit('select', mark)">
+          <Button size="small" type="text" :disabled="busy || selectDisabled" :aria-pressed="selected === mark.id" @click="emit('select', mark)">
             第 {{ numbers.get(mark.pageId) }} 页 · 标记 {{ (page - 1) * size + index + 1 }}
           </Button>
-          <Tooltip title="移除标记"><Button size="small" type="text" danger :disabled="busy" aria-label="移除标记" @click="emit('remove', mark.id)"><template #icon><Trash2 :size="14" /></template></Button></Tooltip>
+          <Tooltip title="移除标记"><Button size="small" type="text" danger :disabled="busy || removeDisabled" aria-label="移除标记" @click="emit('remove', mark.id)"><template #icon><Trash2 :size="14" /></template></Button></Tooltip>
         </li>
       </ul>
     </div>

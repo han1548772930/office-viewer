@@ -36,7 +36,8 @@ pub use content::structured_content::{
     PdfTableVerticalAlign, PdfTextRun,
 };
 pub use content::structured_layout::{
-    PdfContentRecordLayout, PdfContentTextRunLayout, layout_content_records,
+    PdfContentRecordLayout, PdfContentTextCaretLayout, PdfContentTextGlyphLayout,
+    PdfContentTextRunLayout, layout_content_records,
 };
 pub use content::text_edit::PdfTextEdit;
 pub use content::text_layer::{PdfTextGlyph, PdfTextSpan, read_pdf_text};

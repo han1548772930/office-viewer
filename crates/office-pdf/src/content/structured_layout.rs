@@ -23,12 +23,15 @@ const MAX_LAYOUT_FONTS: usize = 256;
 const MAX_RECORD_FRAGMENTS: usize = 16_384;
 const MAX_LAYOUT_FRAGMENTS: usize = 65_536;
 const MAX_RICH_GLYPHS: usize = 65_536;
+const MAX_LAYOUT_CARETS: usize = 65_537;
 const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 struct LayoutBudget {
     rich_lines: usize,
     fragments: usize,
+    glyphs: usize,
+    carets: usize,
     bytes: usize,
 }
 
@@ -132,6 +135,7 @@ struct RecordLayout {
     text_color: Option<[f64; 3]>,
     fill: Option<[f64; 3]>,
     text_runs: Option<Vec<RunLayout>>,
+    text_carets: Option<Vec<PdfContentTextCaretLayout>>,
 }
 
 struct RunLayout {
@@ -146,6 +150,18 @@ struct RunLayout {
     underline: bool,
     strikeout: bool,
     text_color: [f64; 3],
+    glyphs: Vec<GlyphLayout>,
+}
+
+struct GlyphLayout {
+    start: usize,
+    end: usize,
+    line: usize,
+    display_text: String,
+    origin: [f64; 2],
+    bounds: Rect,
+    leading: [f64; 4],
+    trailing: [f64; 4],
 }
 
 struct RichGlyph<'spec> {
@@ -406,6 +422,7 @@ impl<'spec> Layout<'spec> {
         style: TextStyle<'spec>,
         bounds: Rect,
         clip: Rect,
+        glyphs: Vec<GlyphLayout>,
         merge_previous: bool,
     ) -> Result<(), PdfError> {
         let Some(bounds) = intersection(bounds, clip) else {
@@ -438,6 +455,7 @@ impl<'spec> Layout<'spec> {
             };
             previous.end = end;
             previous.text.push_str(text);
+            previous.glyphs.extend(glyphs);
             return Ok(());
         }
         if fragments.len() == MAX_RECORD_FRAGMENTS || self.budget.fragments == MAX_LAYOUT_FRAGMENTS
@@ -459,6 +477,65 @@ impl<'spec> Layout<'spec> {
             underline: style.underline,
             strikeout: style.strikeout,
             text_color: style.color,
+            glyphs,
+        });
+        Ok(())
+    }
+
+    fn glyph_layout(
+        &mut self,
+        glyph: &RichGlyph<'_>,
+        line: usize,
+        origin: [f64; 2],
+        rect: Rect,
+        leading: [f64; 4],
+        trailing: [f64; 4],
+        clip: Rect,
+    ) -> Result<Option<GlyphLayout>, PdfError> {
+        let Some(bounds) = intersection(rect, clip) else {
+            return Ok(None);
+        };
+        if self.budget.glyphs == MAX_RICH_GLYPHS {
+            return Err(PdfError::Limit);
+        }
+        self.budget
+            .reserve(std::mem::size_of::<GlyphLayout>() + glyph.display.len())?;
+        self.budget.glyphs += 1;
+        Ok(Some(GlyphLayout {
+            start: glyph.start,
+            end: glyph.end,
+            line,
+            display_text: glyph.display.to_owned(),
+            origin,
+            bounds,
+            leading,
+            trailing,
+        }))
+    }
+
+    fn push_caret(
+        &mut self,
+        carets: &mut Vec<PdfContentTextCaretLayout>,
+        offset: usize,
+        line: usize,
+        bounds: [f64; 4],
+    ) -> Result<(), PdfError> {
+        if carets
+            .last()
+            .is_some_and(|last| last.offset == offset && last.line == line && last.bounds == bounds)
+        {
+            return Ok(());
+        }
+        if self.budget.carets == MAX_LAYOUT_CARETS {
+            return Err(PdfError::Limit);
+        }
+        self.budget
+            .reserve(std::mem::size_of::<PdfContentTextCaretLayout>())?;
+        self.budget.carets += 1;
+        carets.push(PdfContentTextCaretLayout {
+            offset,
+            line,
+            bounds,
         });
         Ok(())
     }
@@ -519,6 +596,7 @@ impl<'spec> Layout<'spec> {
             }
         };
         let mut fragments = Vec::new();
+        let mut carets = Vec::new();
         let mut progression = 0.0;
         for (line_index, line) in lines.iter().enumerate() {
             if progression >= if vertical { frame.width } else { frame.height } {
@@ -557,6 +635,33 @@ impl<'spec> Layout<'spec> {
             }
             self.budget.rich_lines += 1;
             if line_glyphs.is_empty() {
+                let offset = glyphs.get(line.start).map_or_else(
+                    || glyphs.last().map_or(0, |glyph| glyph.end),
+                    |glyph| glyph.start,
+                );
+                let size = sizes[line_index];
+                let bounds = if vertical {
+                    let center = frame.x + frame.width - progression - steps[line_index] / 2.0;
+                    let top = frame.y + frame.height
+                        - indent
+                        - match alignment {
+                            PdfContentAlignment::Center => available.max(0.0) / 2.0,
+                            PdfContentAlignment::Right => available.max(0.0),
+                            _ => 0.0,
+                        };
+                    [center - size / 2.0, top, center + size / 2.0, top]
+                } else {
+                    let x = frame.x
+                        + indent
+                        + match alignment {
+                            PdfContentAlignment::Center => available / 2.0,
+                            PdfContentAlignment::Right => available,
+                            _ => 0.0,
+                        };
+                    let top = frame.y + frame.height - progression;
+                    [x, top, x, top - size * 1.2]
+                };
+                self.push_caret(&mut carets, offset, line_index, bounds)?;
                 progression += steps[line_index];
                 continue;
             }
@@ -582,6 +687,30 @@ impl<'spec> Layout<'spec> {
                         + glyph.display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
                     if !glyph.display.is_empty() {
                         let x = center - width / 2.0;
+                        let glyph_layout = self.glyph_layout(
+                            glyph,
+                            line_index,
+                            [x, top - glyph.style.size],
+                            Rect {
+                                x,
+                                y: top - advance,
+                                width,
+                                height: advance,
+                            },
+                            [
+                                center - glyph.style.size / 2.0,
+                                top,
+                                center + glyph.style.size / 2.0,
+                                top,
+                            ],
+                            [
+                                center - glyph.style.size / 2.0,
+                                top - advance,
+                                center + glyph.style.size / 2.0,
+                                top - advance,
+                            ],
+                            bounds,
+                        )?;
                         self.visual_text(
                             glyph.display.to_owned(),
                             None,
@@ -604,8 +733,18 @@ impl<'spec> Layout<'spec> {
                                 height: advance,
                             },
                             bounds,
+                            glyph_layout.into_iter().collect(),
                             merge_previous,
                         )?;
+                    } else {
+                        let line = [
+                            center - glyph.style.size / 2.0,
+                            top,
+                            center + glyph.style.size / 2.0,
+                            top,
+                        ];
+                        self.push_caret(&mut carets, glyph.start, line_index, line)?;
+                        self.push_caret(&mut carets, glyph.end, line_index, line)?;
                     }
                     top -= advance;
                 }
@@ -626,24 +765,32 @@ impl<'spec> Layout<'spec> {
                     Level::ltr()
                 };
                 let info = BidiInfo::new(&bidi_text, Some(level));
-                let order = info
+                let levels = info
                     .paragraphs
                     .first()
                     .map(|paragraph| {
-                        BidiInfo::reorder_visual(
-                            &info.reordered_levels_per_char(paragraph, paragraph.range.clone()),
-                        )
+                        info.reordered_levels_per_char(paragraph, paragraph.range.clone())
                     })
                     .unwrap_or_default();
+                let order = BidiInfo::reorder_visual(&levels);
                 let mut x = frame.x + indent + offset;
                 let baseline = frame.y + frame.height - progression - sizes[line_index] * 0.85;
                 let mut cursor = 0;
                 while cursor < order.len() {
                     let first = &line_glyphs[order[cursor]];
                     if first.display.is_empty() {
+                        let line = [
+                            x,
+                            baseline + first.style.size * 0.85,
+                            x,
+                            baseline - first.style.size * 0.35,
+                        ];
+                        self.push_caret(&mut carets, first.start, line_index, line)?;
+                        self.push_caret(&mut carets, first.end, line_index, line)?;
                         cursor += 1;
                         continue;
                     }
+                    let group_start = cursor;
                     let mut display = first.display.to_owned();
                     let mut start = first.start;
                     let mut end = first.end;
@@ -672,6 +819,40 @@ impl<'spec> Layout<'spec> {
                     }
                     let width = form::approximate_width(&display) * first.style.size
                         + display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
+                    let mut glyph_layouts = Vec::new();
+                    let mut glyph_x = x;
+                    for &index in &order[group_start..cursor] {
+                        let glyph = &line_glyphs[index];
+                        let advance = glyph.advance(false)
+                            + glyph.display.chars().filter(|ch| *ch == ' ').count() as f64
+                                * spacing;
+                        let top = baseline + glyph.style.size * 0.85;
+                        let bottom = baseline - glyph.style.size * 0.35;
+                        let left = [glyph_x, top, glyph_x, bottom];
+                        let right = [glyph_x + advance, top, glyph_x + advance, bottom];
+                        let (leading, trailing) = if levels[index].is_rtl() {
+                            (right, left)
+                        } else {
+                            (left, right)
+                        };
+                        if let Some(layout) = self.glyph_layout(
+                            glyph,
+                            line_index,
+                            [glyph_x, baseline],
+                            Rect {
+                                x: glyph_x,
+                                y: bottom,
+                                width: advance,
+                                height: glyph.style.size * 1.2,
+                            },
+                            leading,
+                            trailing,
+                            bounds,
+                        )? {
+                            glyph_layouts.push(layout);
+                        }
+                        glyph_x += advance;
+                    }
                     self.visual_text(display, None, first.style, [x, baseline], spacing, bounds)?;
                     self.push_run(
                         &mut fragments,
@@ -686,6 +867,7 @@ impl<'spec> Layout<'spec> {
                             height: first.style.size * 1.2,
                         },
                         bounds,
+                        glyph_layouts,
                         false,
                     )?;
                     x += width;
@@ -701,6 +883,7 @@ impl<'spec> Layout<'spec> {
             text_color: None,
             fill: None,
             text_runs: Some(fragments),
+            text_carets: Some(carets),
         });
         Ok(used)
     }
@@ -883,6 +1066,7 @@ impl<'spec> Layout<'spec> {
                     text_color: None,
                     fill: None,
                     text_runs: None,
+                    text_carets: None,
                 });
                 self.lines(
                     lines,
@@ -992,6 +1176,7 @@ impl<'spec> Layout<'spec> {
                 text_color: None,
                 fill: None,
                 text_runs: None,
+                text_carets: None,
             });
             self.vertical_lines(&columns, style, vertical, 0.0)?;
             width -= columns.len().max(1) as f64 * column_step
@@ -1024,6 +1209,7 @@ impl<'spec> Layout<'spec> {
             text_bounds: None,
             text_color: Some(style.color),
             text_runs: None,
+            text_carets: None,
             fill: Some(fill),
         };
         let padding = local
@@ -1416,6 +1602,42 @@ fn table<'spec>(
     Ok(())
 }
 
+/// One visible scalar's placement from the native writer, before object/page rotation.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfContentTextGlyphLayout {
+    /// Inclusive original UTF-16 offset.
+    pub start: usize,
+    /// Exclusive original UTF-16 offset; never splits a surrogate pair.
+    pub end: usize,
+    /// Zero-based line, or right-to-left column for vertical text, within this record.
+    pub line: usize,
+    /// Original scalar, or four spaces for a tab.
+    pub display_text: String,
+    /// Normalized baseline origin; may extend beyond the visible bounds.
+    pub origin: [f64; 2],
+    /// Clipped visible rectangle in normalized authored coordinates.
+    pub bounds: [f64; 4],
+    /// Normalized caret segment before the scalar in logical source order.
+    pub leading: [f64; 4],
+    /// Normalized caret segment after the scalar in logical source order.
+    pub trailing: [f64; 4],
+}
+
+/// Empty-line or invisible-character caret placement from the native writer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfContentTextCaretLayout {
+    /// Original UTF-16 boundary; an empty record has offset zero.
+    pub offset: usize,
+    /// Zero-based native line or column in this record.
+    pub line: usize,
+    /// Normalized caret segment, not a positive-area rectangle.
+    pub bounds: [f64; 4],
+}
+
 /// A visible fragment of one durable UTF-16 text run, using the native writer's geometry.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1443,6 +1665,8 @@ pub struct PdfContentTextRunLayout {
     pub strikeout: bool,
     /// Resolved RGB ink.
     pub text_color: [f64; 3],
+    /// Per-scalar geometry from the same commands as native PDF writing.
+    pub glyphs: Vec<PdfContentTextGlyphLayout>,
 }
 
 /// An editable record's rectangle in the unrotated, authored object frame.
@@ -1467,6 +1691,18 @@ pub struct PdfContentRecordLayout {
     /// Bidirectional fragments are emitted in visual order; source intervals never overlap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_runs: Option<Vec<PdfContentTextRunLayout>>,
+    /// Supplemental native caret segments for empty lines and invisible controls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_carets: Option<Vec<PdfContentTextCaretLayout>>,
+}
+
+fn normalized_segment([x1, y1, x2, y2]: [f64; 4], width: f64, height: f64) -> [f64; 4] {
+    [
+        x1 / width,
+        (height - y1) / height,
+        x2 / width,
+        (height - y2) / height,
+    ]
 }
 
 fn normalized_bounds(rect: Rect, width: f64, height: f64) -> Option<[f64; 4]> {
@@ -1541,8 +1777,46 @@ pub fn layout_content_records(
                                     underline: run.underline,
                                     strikeout: run.strikeout,
                                     text_color: run.text_color,
+                                    glyphs: run
+                                        .glyphs
+                                        .into_iter()
+                                        .filter_map(|glyph| {
+                                            normalized_bounds(glyph.bounds, width, height).map(
+                                                |bounds| PdfContentTextGlyphLayout {
+                                                    start: glyph.start,
+                                                    end: glyph.end,
+                                                    line: glyph.line,
+                                                    display_text: glyph.display_text,
+                                                    origin: [
+                                                        glyph.origin[0] / width,
+                                                        (height - glyph.origin[1]) / height,
+                                                    ],
+                                                    bounds,
+                                                    leading: normalized_segment(
+                                                        glyph.leading,
+                                                        width,
+                                                        height,
+                                                    ),
+                                                    trailing: normalized_segment(
+                                                        glyph.trailing,
+                                                        width,
+                                                        height,
+                                                    ),
+                                                },
+                                            )
+                                        })
+                                        .collect(),
                                 }
                             })
+                        })
+                        .collect()
+                }),
+                text_carets: record.text_carets.map(|carets| {
+                    carets
+                        .into_iter()
+                        .map(|caret| PdfContentTextCaretLayout {
+                            bounds: normalized_segment(caret.bounds, width, height),
+                            ..caret
                         })
                         .collect()
                 }),
@@ -1690,6 +1964,171 @@ mod record_tests {
     }
 
     #[test]
+    fn native_scalar_geometry_preserves_utf16_tabs_rtl_edges_and_wrapped_line_identity() {
+        let text = "A😀\tאב\n\nZ";
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        for direction in ["ltr", "rtl", "vertical"] {
+            let spec = object(
+                json!({"kind":"paragraph","blocks":[{
+                    "id":"mixed","text":text,"textRuns":[
+                        {"start":0,"end":1,"textStyle":{"fontSize":12}},
+                        {"start":1,"end":4,"textStyle":{"fontSize":24}},
+                        {"start":4,"end":9,"textStyle":{"fontSize":18}}
+                    ]
+                }]}),
+                direction,
+            );
+            let records =
+                layout_content_records(&spec, 360.0, 360.0).expect("native scalar geometry");
+            let record = &records[0];
+            let runs = record.text_runs.as_ref().expect("explicit runs");
+            let glyphs: Vec<_> = runs.iter().flat_map(|run| &run.glyphs).collect();
+            assert_eq!(
+                glyphs.len(),
+                6,
+                "hard line separators have caret-only geometry"
+            );
+            for glyph in &glyphs {
+                let original = String::from_utf16(&utf16[glyph.start..glyph.end])
+                    .expect("whole source scalar");
+                assert_eq!(
+                    glyph.display_text,
+                    if original == "\t" { "    " } else { &original }
+                );
+                assert!(
+                    glyph.bounds[0] < glyph.bounds[2] && glyph.bounds[1] < glyph.bounds[3],
+                    "visible glyph rectangles have area"
+                );
+                assert!(
+                    glyph
+                        .origin
+                        .iter()
+                        .chain(&glyph.leading)
+                        .chain(&glyph.trailing)
+                        .all(|value| value.is_finite()),
+                    "native coordinates stay finite"
+                );
+                if direction == "vertical" {
+                    assert_eq!(glyph.leading[1], glyph.leading[3]);
+                    assert!(
+                        glyph.leading[1] < glyph.trailing[1],
+                        "vertical logical advance runs down the column"
+                    );
+                } else {
+                    assert_eq!(glyph.leading[0], glyph.leading[2]);
+                    if original == "א" || original == "ב" {
+                        assert!(
+                            glyph.leading[0] > glyph.trailing[0],
+                            "RTL source leading edge is the visual right edge"
+                        );
+                    }
+                }
+            }
+            let emoji = glyphs
+                .iter()
+                .find(|glyph| glyph.display_text == "😀")
+                .expect("emoji glyph");
+            assert_eq!(
+                (emoji.start, emoji.end),
+                (1, 3),
+                "caret offsets never split the surrogate pair"
+            );
+            assert_eq!(
+                glyphs
+                    .iter()
+                    .find(|glyph| glyph.display_text == "Z")
+                    .expect("last glyph")
+                    .line,
+                2
+            );
+            assert!(
+                record
+                    .text_carets
+                    .as_ref()
+                    .expect("empty line carets")
+                    .iter()
+                    .any(|caret| caret.offset == 7 && caret.line == 1),
+                "the intermediate blank line retains its UTF-16 boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_records_and_bidi_controls_have_native_carets_without_empty_glyphs() {
+        for direction in ["ltr", "vertical"] {
+            let spec = object(
+                json!({"kind":"paragraph","blocks":[
+                    {"id":"empty","text":"","textRuns":[]},
+                    {"id":"controls","text":"A\u{200e}B","textRuns":[{"start":0,"end":3}]}
+                ]}),
+                direction,
+            );
+            let records =
+                layout_content_records(&spec, 240.0, 240.0).expect("native caret-only geometry");
+            let empty = &records[0];
+            assert!(
+                empty
+                    .text_runs
+                    .as_ref()
+                    .expect("empty explicit runs")
+                    .is_empty()
+            );
+            let carets = empty.text_carets.as_ref().expect("empty record caret");
+            assert_eq!(carets.len(), 1);
+            assert_eq!((carets[0].offset, carets[0].line), (0, 0));
+            let controls = &records[1];
+            assert_eq!(
+                controls
+                    .text_runs
+                    .as_ref()
+                    .expect("visible fragments")
+                    .iter()
+                    .map(|run| run.glyphs.len())
+                    .sum::<usize>(),
+                2
+            );
+            let carets = controls
+                .text_carets
+                .as_ref()
+                .expect("invisible source boundaries");
+            assert!(
+                carets.iter().any(|caret| caret.offset == 1)
+                    && carets.iter().any(|caret| caret.offset == 2),
+                "both source boundaries of the bidi control remain addressable"
+            );
+        }
+    }
+
+    #[test]
+    fn native_caret_budget_rejects_before_retaining_another_segment() {
+        let spec = object(json!({"kind":"paragraph","blocks":[]}), "ltr");
+        let mut layout = Layout {
+            spec: &spec,
+            unit: 1.0,
+            commands: Vec::new(),
+            texts_by_font: BTreeMap::new(),
+            lines: 0,
+            budget: LayoutBudget {
+                carets: super::MAX_LAYOUT_CARETS,
+                ..LayoutBudget::default()
+            },
+            records: Vec::new(),
+        };
+        let mut carets = Vec::new();
+        assert!(
+            layout
+                .push_caret(&mut carets, 0, 0, [0.0, 1.0, 0.0, 0.0])
+                .is_err(),
+            "caret count is enforced before allocation"
+        );
+        assert!(carets.is_empty(), "failed caret publication is atomic");
+        assert_eq!(
+            layout.budget.bytes, 0,
+            "failed count reservation does not charge retained bytes"
+        );
+    }
+
+    #[test]
     fn fragment_budgets_reject_before_an_extra_record_or_global_fragment_is_published() {
         let spec = object(json!({"kind":"paragraph","blocks":[]}), "ltr");
         let mut layout = Layout {
@@ -1720,6 +2159,7 @@ mod record_tests {
                         style,
                         bounds,
                         bounds,
+                        Vec::new(),
                         false,
                     )
                     .expect("fragment within both protocol caps");
@@ -1735,6 +2175,7 @@ mod record_tests {
                         style,
                         bounds,
                         bounds,
+                        Vec::new(),
                         false
                     )
                     .is_err()
@@ -1749,7 +2190,17 @@ mod record_tests {
         let mut fifth_record = Vec::new();
         assert!(
             layout
-                .push_run(&mut fifth_record, 0, 1, "x", style, bounds, bounds, false)
+                .push_run(
+                    &mut fifth_record,
+                    0,
+                    1,
+                    "x",
+                    style,
+                    bounds,
+                    bounds,
+                    Vec::new(),
+                    false
+                )
                 .is_err()
         );
         assert!(fifth_record.is_empty());

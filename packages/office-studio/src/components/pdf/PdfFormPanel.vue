@@ -4,7 +4,8 @@ import { Button, Form, FormItem, Select, Tooltip, theme } from 'antdv-next'
 import { X } from 'lucide-vue-next'
 import type { PdfFormField } from '../../api/pdf-facade.ts'
 
-const props = defineProps<{ fields: readonly PdfFormField[]; selected?: PdfFormField; pageNumber: (id: string) => number | undefined }>()
+const props = defineProps<{ fields: readonly PdfFormField[]; selected?: PdfFormField; pageNumber: (id: string) => number | undefined
+  closeDisabled?: boolean; selectDisabled?: boolean }>()
 const emit = defineEmits<{ select: [id: string]; close: [] }>()
 const { token } = theme.useToken()
 const fieldSelectId = useId()
@@ -15,9 +16,9 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id,
 
 <template>
   <aside class="pdf-form-panel" aria-label="PDF 表单属性">
-    <header><span>表单属性</span><Tooltip title="关闭表单属性"><Button type="text" size="small" aria-label="关闭表单属性" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
+    <header><span>表单属性</span><Tooltip title="关闭表单属性"><Button type="text" size="small" aria-label="关闭表单属性" :disabled="closeDisabled" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
     <Form class="pdf-form-properties" layout="vertical">
-      <FormItem label="表单字段" :html-for="fieldSelectId"><Select :id="fieldSelectId" :value="selected?.id" :options="choices" :virtual="choices.length > 80" placeholder="选择字段" show-search option-filter-prop="label" @update:value="value => emit('select', String(value))" /></FormItem>
+      <FormItem label="表单字段" :html-for="fieldSelectId"><Select :id="fieldSelectId" :value="selected?.id" :options="choices" :disabled="selectDisabled" :virtual="choices.length > 80" placeholder="选择字段" show-search option-filter-prop="label" @update:value="value => emit('select', String(value))" /></FormItem>
     </Form>
     <dl v-if="selected" class="pdf-field-details">
       <dt>名称</dt><dd>{{ selected.name || '—' }}</dd>

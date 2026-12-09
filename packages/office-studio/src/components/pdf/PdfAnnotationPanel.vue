@@ -7,7 +7,7 @@ import { annotationHex, PDF_ANNOTATION_LABELS } from './pdf-annotation-tools.ts'
 import { pdfStampLabel } from './pdf-stamp-tools.ts'
 
 const props = defineProps<{ annotations: readonly PdfPanelAnnotation[]; selected?: string; pageId: string; scope: 'current' | 'all'; editable: boolean; resolvable: boolean
-  updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean }>()
+  updateDisabled?: boolean; removeDisabled?: boolean; replyDisabled?: boolean; closeDisabled?: boolean; selectDisabled?: boolean; scopeDisabled?: boolean }>()
 const emit = defineEmits<{ select: [annotation: PdfPanelAnnotation]; edit: [annotation: PdfPanelAnnotation]; remove: [annotation: PdfPanelAnnotation]; reply: [annotation: PdfPanelAnnotation];
   resolve: [annotation: PdfPanelAnnotation]; scope: [scope: 'current' | 'all']; close: [] }>()
 const { token } = theme.useToken()
@@ -34,12 +34,12 @@ watch([() => props.selected, () => props.pageId, filtered], ([id, pageId, items]
   <aside class="pdf-annotation-panel" aria-label="PDF 批注">
     <header class="pdf-annotation-header">
       <span>批注</span>
-      <Tooltip title="关闭批注"><Button type="text" size="small" aria-label="关闭批注" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
+      <Tooltip title="关闭批注"><Button type="text" size="small" aria-label="关闭批注" :disabled="closeDisabled" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
     </header>
     <Form class="pdf-annotation-filter" layout="inline">
       <FormItem label="范围" :html-for="scopeId">
         <Select :id="scopeId" :value="scope" :options="[{ value: 'current', label: '当前页' }, { value: 'all', label: '全部页面' }]"
-          :virtual="false" size="small" @update:value="value => emit('scope', value as 'current' | 'all')" />
+          :virtual="false" :disabled="scopeDisabled" size="small" @update:value="value => emit('scope', value as 'current' | 'all')" />
       </FormItem>
       <FormItem label="状态" :html-for="filterId">
         <Select :id="filterId" v-model:value="filter" :options="filterOptions" :virtual="false" size="small" />
@@ -50,7 +50,7 @@ watch([() => props.selected, () => props.pageId, filtered], ([id, pageId, items]
       <section v-for="thread in visible" :key="thread.key" class="pdf-comment-thread">
       <article v-for="annotation in [thread.root, ...thread.replies]" :key="annotation.id" class="pdf-annotation-item"
         :class="{ 'is-selected': selected === annotation.id && pageId === annotation.pageId, 'is-reply': annotation !== thread.root }">
-        <Button type="text" block class="pdf-annotation-select" :aria-pressed="selected === annotation.id && pageId === annotation.pageId" @click="emit('select', annotation)">
+        <Button type="text" block class="pdf-annotation-select" :disabled="selectDisabled" :aria-pressed="selected === annotation.id && pageId === annotation.pageId" @click="emit('select', annotation)">
           <span class="pdf-annotation-swatch" :style="{ background: annotationHex(annotation.color) }" aria-hidden="true" />
           <span>{{ annotation.kind === 'stamp' ? pdfStampLabel(annotation) : PDF_ANNOTATION_LABELS[annotation.kind] }}{{ annotation.parentId ? ' · 回复' : '' }}</span>
           <span v-if="annotation.resolved" class="pdf-annotation-resolved">已解决</span>

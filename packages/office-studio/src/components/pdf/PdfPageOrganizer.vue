@@ -3,7 +3,8 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { Button, Modal, theme } from 'antdv-next'
 import { ArrowLeft, ArrowRight, Plus, RotateCcw, RotateCw, Trash2 } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
-import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
+import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction, type PdfWorkbenchActionParams } from '../../features/pdf/pdf-workbench-actions.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 
@@ -15,15 +16,14 @@ const props = defineProps<{
   revision: number
   editable: boolean
   numberable?: boolean
+  isActionDisabled?: (action: string) => boolean
   queue: PdfRasterQueue
 }>()
 const emit = defineEmits<{
   close: []
   closed: []
   openPage: [id: string]
-  insert: [id: string]
-  numberPages: [pageIds: readonly string[]]
-  change: [change: PdfPageChange]
+  action: [action: PdfWorkbenchAction, params: Omit<PdfWorkbenchActionParams, 'unitId'>]
 }>()
 const { token } = theme.useToken()
 const grid = ref<HTMLElement>()
@@ -51,6 +51,8 @@ const tiles = computed(() => {
 const selectedIds = computed(() => props.pages.flatMap(page => selected.value.has(page.id) ? [page.id] : []))
 const selectedFirst = computed(() => props.pages.findIndex(page => page.id === selectedIds.value[0]))
 const selectedLast = computed(() => props.pages.findIndex(page => page.id === selectedIds.value.at(-1)))
+const blocked = (action: string) => props.isActionDisabled?.(action) === true
+const reorderable = computed(() => props.open && props.editable && !blocked(actions.reorderPages))
 
 function measure(): void {
   const element = grid.value
@@ -86,9 +88,17 @@ watch(() => props.pages, pages => {
   const retained = pages.filter(page => selected.value.has(page.id)).map(page => page.id)
   selected.value = new Set(retained.length ? retained : pages.filter(page => page.id === props.activeId).map(page => page.id))
   resetDrag()
+  if (rangeAnchor && !pages.some(page => page.id === rangeAnchor)) rangeAnchor = selected.value.values().next().value
 })
+watch(reorderable, enabled => { if (!enabled) resetDrag() })
+watch(() => props.activeId, id => {
+  if (!props.open || !props.pages.some(page => page.id === id)) return
+  if (!selected.value.has(id)) { selected.value = new Set([id]); rangeAnchor = id }
+  reveal(props.pages.findIndex(page => page.id === id))
+}, { flush: 'post' })
 
 function choose(id: string, event: MouseEvent | KeyboardEvent): void {
+  if (!props.open || !props.pages.some(page => page.id === id)) return
   if (event.shiftKey && rangeAnchor) {
     const from = props.pages.findIndex(page => page.id === rangeAnchor)
     const to = props.pages.findIndex(page => page.id === id)
@@ -111,7 +121,12 @@ function focusPage(index: number, event: KeyboardEvent): void {
   if (!page) return
   choose(page.id, event)
   reveal(index)
-  void nextTick(() => grid.value?.querySelector<HTMLElement>(`[data-page-index="${index}"]`)?.focus({ preventScroll: true }))
+  const pdf = props.pdf, revision = props.revision, element = grid.value
+  void nextTick(() => {
+    if (props.open && props.pdf === pdf && props.revision === revision && grid.value === element && props.pages[index]?.id === page.id) {
+      element?.querySelector<HTMLElement>(`[data-page-index="${index}"]`)?.focus({ preventScroll: true })
+    }
+  })
 }
 
 function pageKey(index: number, id: string, event: KeyboardEvent): void {
@@ -124,38 +139,44 @@ function pageKey(index: number, id: string, event: KeyboardEvent): void {
     focusPage(Math.max(0, Math.min(props.pages.length - 1, index + step)), event)
   } else if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
     event.preventDefault()
-    emit('openPage', id)
+    openPage(id)
   }
 }
 
 function rotate(degrees: -90 | 90): void {
-  if (props.editable && selectedIds.value.length) emit('change', { type: 'rotate-many', pageIds: selectedIds.value, degrees })
+  const action = degrees < 0 ? actions.rotateLeft : actions.rotateRight
+  if (props.open && props.editable && !blocked(action) && selectedIds.value.length) emit('action', action, { pageIds: selectedIds.value })
 }
 
 function remove(): void {
   const ids = selectedIds.value
-  if (props.editable && ids.length && ids.length < props.pages.length) emit('change', { type: 'delete-many', pageIds: ids })
+  if (props.open && props.editable && !blocked(actions.remove) && ids.length && ids.length < props.pages.length) emit('action', actions.remove, { pageIds: ids })
 }
 
 function move(targetId: string, after: boolean): void {
   const ids = selectedIds.value
-  if (!props.editable || !ids.length || selected.value.has(targetId)) return
+  if (!reorderable.value || !ids.length || selected.value.has(targetId)) return
   const remaining = props.pages.flatMap(page => selected.value.has(page.id) ? [] : [page.id])
   const position = remaining.indexOf(targetId)
   if (position < 0) return
   remaining.splice(position + Number(after), 0, ...ids)
-  emit('change', { type: 'reorder', pageIds: remaining })
+  emit('action', actions.reorderPages, { pageIds: remaining })
 }
 
 function step(direction: -1 | 1): void {
+  const action = direction < 0 ? actions.moveEarlier : actions.moveLater
   const adjacent = props.pages[(direction < 0 ? selectedFirst.value : selectedLast.value) + direction]
-  if (adjacent) move(adjacent.id, direction > 0)
+  if (props.open && props.editable && !blocked(action) && selectedIds.value.length && adjacent) emit('action', action, { pageIds: selectedIds.value })
+}
+
+function openPage(id: string): void {
+  if (props.open && !blocked(actions.goToPage)) emit('openPage', id)
 }
 
 function resetDrag(): void { dragged.value = target.value = undefined }
 
 function startDrag(id: string, event: DragEvent): void {
-  if (!props.editable || !event.dataTransfer) { event.preventDefault(); return }
+  if (!reorderable.value || !event.dataTransfer) { event.preventDefault(); return }
   if (!selected.value.has(id)) selected.value = new Set([id])
   dragged.value = id
   event.dataTransfer.effectAllowed = 'move'
@@ -163,14 +184,14 @@ function startDrag(id: string, event: DragEvent): void {
 }
 
 function dragOver(id: string, event: DragEvent): void {
-  if (!dragged.value || !props.editable || selected.value.has(id)) return
+  if (!dragged.value || !reorderable.value || selected.value.has(id)) return
   event.preventDefault()
   target.value = id
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
 }
 
 function drop(id: string, event: DragEvent): void {
-  if (!dragged.value || !props.editable || !(event.currentTarget instanceof HTMLElement)) return
+  if (!dragged.value || !reorderable.value || !(event.currentTarget instanceof HTMLElement)) { resetDrag(); return }
   event.preventDefault()
   const box = event.currentTarget.getBoundingClientRect()
   const rightHalf = event.clientX > box.x + box.width / 2
@@ -181,29 +202,30 @@ function drop(id: string, event: DragEvent): void {
 
 <template>
   <Modal :open="open" title="组织页面" :width="1040" :footer="null" :destroy-on-hidden="true"
-    :closable="{ afterClose: () => emit('closed') }" @cancel="emit('close')">
+    :focusable="{ focusTriggerAfterClose: false }" :keyboard="!blocked(actions.closeOrganizer)"
+    :closable="{ disabled: blocked(actions.closeOrganizer), afterClose: () => emit('closed') }" @cancel="emit('close')">
     <div class="organizer-toolbar">
       <span role="status">共 {{ pages.length }} 页</span>
       <span class="organizer-selection" v-if="selectedIds.length > 1">已选 {{ selectedIds.length }} 页</span>
-      <Button size="small" :disabled="!editable || pages.length >= 4000" @click="emit('insert', selectedIds.at(-1) ?? activeId)">
+      <Button size="small" :disabled="!editable || blocked(actions.insertAfter) || pages.length >= 4000" @click="emit('action', actions.insertAfter, { pageId: selectedIds.at(-1) ?? activeId })">
         <template #icon><Plus :size="16" /></template>插入空白页
       </Button>
-      <Button size="small" aria-label="向左旋转所选页" title="向左旋转所选页" :disabled="!editable || !selectedIds.length" @click="rotate(-90)"><template #icon><RotateCcw :size="16" /></template></Button>
-      <Button size="small" aria-label="向右旋转所选页" title="向右旋转所选页" :disabled="!editable || !selectedIds.length" @click="rotate(90)"><template #icon><RotateCw :size="16" /></template></Button>
-      <Button size="small" aria-label="前移所选页" title="前移所选页" :disabled="!editable || selectedFirst <= 0" @click="step(-1)"><template #icon><ArrowLeft :size="16" /></template></Button>
-      <Button size="small" aria-label="后移所选页" title="后移所选页" :disabled="!editable || selectedLast < 0 || selectedLast >= pages.length - 1" @click="step(1)"><template #icon><ArrowRight :size="16" /></template></Button>
-      <Button v-if="numberable" size="small" :disabled="!selectedIds.length" @click="emit('numberPages', selectedIds)">所选页页码</Button>
-      <Button size="small" danger aria-label="删除所选页" title="删除所选页" :disabled="!editable || !selectedIds.length || selectedIds.length === pages.length" @click="remove"><template #icon><Trash2 :size="16" /></template></Button>
+      <Button size="small" aria-label="向左旋转所选页" title="向左旋转所选页" :disabled="!editable || blocked(actions.rotateLeft) || !selectedIds.length" @click="rotate(-90)"><template #icon><RotateCcw :size="16" /></template></Button>
+      <Button size="small" aria-label="向右旋转所选页" title="向右旋转所选页" :disabled="!editable || blocked(actions.rotateRight) || !selectedIds.length" @click="rotate(90)"><template #icon><RotateCw :size="16" /></template></Button>
+      <Button size="small" aria-label="前移所选页" title="前移所选页" :disabled="!editable || blocked(actions.moveEarlier) || !selectedIds.length || selectedFirst <= 0" @click="step(-1)"><template #icon><ArrowLeft :size="16" /></template></Button>
+      <Button size="small" aria-label="后移所选页" title="后移所选页" :disabled="!editable || blocked(actions.moveLater) || !selectedIds.length || selectedLast < 0 || selectedLast >= pages.length - 1" @click="step(1)"><template #icon><ArrowRight :size="16" /></template></Button>
+      <Button v-if="numberable" size="small" :disabled="blocked(actions.pageNumbers) || !selectedIds.length" @click="emit('action', actions.pageNumbers, { pageIds: selectedIds })">所选页页码</Button>
+      <Button size="small" danger aria-label="删除所选页" title="删除所选页" :disabled="!editable || blocked(actions.remove) || !selectedIds.length || selectedIds.length === pages.length" @click="remove"><template #icon><Trash2 :size="16" /></template></Button>
     </div>
     <div ref="grid" class="organizer-scroll" role="region" aria-label="页面网格" @scroll.passive="measure">
       <div class="organizer-extent" :style="{ height: `${totalRows * rowHeight}px` }">
         <ol class="organizer-grid" :style="{ top: `${firstRow * rowHeight}px`, gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }">
           <li v-for="tile in tiles" :key="tile.page.id" :style="{ height: `${rowHeight}px` }" :class="{ 'is-drop-target': target === tile.page.id }"
-            :aria-posinset="tile.index + 1" :aria-setsize="pages.length" :draggable="editable"
+            :aria-posinset="tile.index + 1" :aria-setsize="pages.length" :draggable="reorderable"
             @dragstart="event => startDrag(tile.page.id, event)" @dragover="event => dragOver(tile.page.id, event)"
             @drop="event => drop(tile.page.id, event)" @dragend="resetDrag">
             <Button class="organizer-page" type="text" :data-page-index="tile.index" :aria-pressed="selected.has(tile.page.id)" :aria-label="`第 ${tile.index + 1} 页`"
-              @click="event => choose(tile.page.id, event)" @dblclick="emit('openPage', tile.page.id)"
+              @click="event => choose(tile.page.id, event)" @dblclick="openPage(tile.page.id)"
               @keydown="(event: KeyboardEvent) => pageKey(tile.index, tile.page.id, event)">
               <span class="organizer-paper" aria-hidden="true"><PdfPageCanvas :pdf="pdf" :page="tile.page" :revision="revision" :queue="queue" :width="tile.width" :height="tile.height" thumbnail /></span>
               <span>{{ tile.index + 1 }}</span>

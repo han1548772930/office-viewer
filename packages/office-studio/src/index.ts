@@ -78,7 +78,8 @@ export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browse
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
 export type { NativePdfTaskOptions, PdfDocumentInformation, PdfOutlineEntry, PdfRenderedPage, PdfSearchMatch,
-  PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan, PdfContentRecordLayout, PdfContentTextRunLayout } from './features/pdf/pdf-native-client.ts'
+  PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan, PdfContentRecordLayout, PdfContentTextRunLayout,
+  PdfContentTextGlyphLayout, PdfContentTextCaretLayout } from './features/pdf/pdf-native-client.ts'
 export type { PdfPrintOptions } from './features/pdf/pdf-print.ts'
 export type { PdfPage, PdfPageChange } from './features/pdf/pdf-page-plan.ts'
 export { FMenu, FSubmenu, type IFacadeMenuItem, type IFacadeSubmenuItem } from './api/menu-facade'

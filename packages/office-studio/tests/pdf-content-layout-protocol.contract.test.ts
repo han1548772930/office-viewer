@@ -27,6 +27,63 @@ function workerHarness() {
 describe('PDF content layout Worker boundary', () => {
   const fragment = { start: 0, end: 5, text: 'First', bounds: [0, 0, .6, .2], fontName: 'Courier', fontSize: 12,
     bold: true, italic: false, underline: true, strikeout: false, textColor: [1, 0, 0] }
+  const glyph = { start: 0, end: 1, line: 0, displayText: 'F', origin: [0, .15], bounds: [0, 0, .1, .2],
+    leading: [0, 0, 0, .2], trailing: [.1, 0, .1, .2] }
+  it('preserves clipped glyphs, RTL visual order and unclipped native caret segments', async () => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const records = [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment, glyphs: [
+      { ...glyph, start: 2, end: 3, displayText: 'r', origin: [-2, 3], leading: [.5, -2, .5, 3] },
+      { ...glyph, start: 1, end: 2, displayText: 'i', trailing: [2, .2, -1, .2] },
+    ] }], textCarets: [{ offset: 5, line: 1, bounds: [0, .3, 0, .5] }] }]
+    h.reply(await h.sent, records)
+    expect(await result).toEqual(records)
+  })
+  it.each([
+    { start: -1 }, { end: 2, displayText: 'Fi' }, { end: 6 }, { displayText: 'Other' }, { line: 65_537 },
+    { origin: [NaN, 0] }, { bounds: [0, 0, 0, .2] }, { bounds: [0, 0, .1, .6] },
+    { leading: [0, 0, .1, .2] }, { trailing: [0, 0, 0, 0] },
+  ])('rejects invalid glyph geometry or source mapping %j', async patch => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment, glyphs: [{ ...glyph, ...patch }] }] }])
+    await rejected
+    expect(h.worker.terminated).toBe(1)
+  })
+  it('accepts scalar surrogate pairs and tabs while refusing a cut surrogate or overlapping glyph', async () => {
+    const input = { ...object, body: { kind: 'paragraph' as const, blocks: [{ id: 'first', text: '😀\t' }] } }
+    const valid = [{ ...glyph, start: 0, end: 2, displayText: '😀' }, { ...glyph, start: 2, end: 3, displayText: '    ' }]
+    for (const glyphs of [valid, [{ ...valid[0], end: 1, displayText: '\ud83d' }], [valid[0], valid[0]]]) {
+      const h = workerHarness()
+      const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object: input, width: 200, height: 80 } }, {})
+      const records = [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment, end: 3, text: '😀\t', glyphs }] }]
+      const checked = glyphs === valid ? expect(result).resolves.toEqual(records) : expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+      h.reply(await h.sent, records)
+      await checked
+    }
+  })
+  it.each([
+    { offset: -1 }, { offset: 6 }, { line: -.5 }, { line: 65_537 }, { bounds: [0, 0, Infinity, 0] }, { bounds: [0, 0, .1, .1] },
+  ])('rejects malformed empty-line caret %j', async patch => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textCarets: [{ offset: 0, line: 0, bounds: [0, 0, 0, .2], ...patch }] }])
+    await rejected
+  })
+  it('bounds glyph and caret result arrays before iterating them', async () => {
+    for (const record of [
+      { textRuns: [{ ...fragment, glyphs: Array(65_537).fill(glyph) }] },
+      { textCarets: Array(65_538).fill({ offset: 0, line: 0, bounds: [0, 0, 0, .2] }) },
+    ]) {
+      const h = workerHarness()
+      const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+      const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+      h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], ...record }])
+      await rejected
+    }
+  })
   it('preserves styled native fragments in visual order while allowing clipped text gaps', async () => {
     const h = workerHarness()
     const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})

@@ -4,7 +4,7 @@ import { computed, reactive, ref, useId, watch } from 'vue'
 import { DEFAULT_PDF_PAGE_NUMBER_SETTINGS, selectPdfPageNumberIds, type PdfPageNumberChange, type PdfPageNumberScope,
   type PdfPageNumberSettings, type PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
 
-const props = defineProps<{ request?: PdfPageNumberTarget; busy?: boolean; error?: string }>()
+const props = defineProps<{ request?: PdfPageNumberTarget; busy?: boolean; locked?: boolean; error?: string }>()
 const emit = defineEmits<{ change: [change: PdfPageNumberChange]; close: []; closed: [] }>()
 const fieldId = useId()
 const draft = reactive<{
@@ -39,11 +39,11 @@ const formats = [
   { label: 'A, B, C', value: 'upperLetter' },
   { label: 'a, b, c', value: 'lowerLetter' },
 ]
-const disabled = computed(() => !!props.busy || composing.value || !props.request?.pages.length)
+const disabled = computed(() => !!props.busy || props.locked || composing.value || !props.request?.pages.length)
 
 watch(() => props.request, request => {
   Object.assign(draft, DEFAULT_PDF_PAGE_NUMBER_SETTINGS, {
-    scope: (request?.selectedPageIds?.length ?? 0) > 1 ? 'selection' : 'all', ranges: '',
+    scope: request?.selectedPageIds?.length ? 'selection' : 'all', ranges: '',
   })
   validation.value = ''
   composing.value = false

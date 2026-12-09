@@ -41,6 +41,25 @@ describe('PDF page viewport', () => {
 })
 
 describe('PDF workbench command ownership', () => {
+  it('copies batch page selections and rejects mutation during command callbacks', () => {
+    const routing = new PdfWorkbenchHosts(), received: Readonly<{ pageIds?: readonly string[] }>[] = []
+    const host: PdfWorkbenchHost = { current: () => true, focused: () => true, capture: () => () => true,
+      run: (_action, params) => { received.push(params); return true } }
+    routing.bind('doc', host)
+    const input = { unitId: 'doc', pageIds: ['second', 'first'] }
+    const explicit = routing.forHost(input, host)
+    input.pageIds.reverse()
+    routing.run(PDF_WORKBENCH_ACTIONS.reorderPages, explicit)
+    expect(received[0]?.pageIds).toEqual(['second', 'first'])
+    expect(Object.isFrozen(received[0]?.pageIds)).toBe(true)
+    const captured = routing.capture(input)
+    input.pageIds.push('third')
+    expect(() => captured.assertCurrent()).toThrow(/context changed/)
+    for (const pageIds of [[], ['one', 'one'], [' '], [1], Array.from({ length: 4001 }, (_, index) => String(index))]) {
+      expect(() => routing.run(PDF_WORKBENCH_ACTIONS.reorderPages, { unitId: 'doc', pageIds })).toThrow(/parameters/)
+    }
+  })
+
   it('preserves UTF-16 editor selections through explicit and public command routing', () => {
     const routing = new PdfWorkbenchHosts()
     const calls: unknown[] = []
