@@ -437,7 +437,19 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const corners = ([[0, 0], [geometry.width, 0], [geometry.width, geometry.height], [0, geometry.height]] as const)
       .map(([cx, cy]) => drawingAffinePoint(geometry.matrix, cx, cy))
     commands.push(...editorOutlineCommands(corners.map(point => ({ x: x(point.x), y: y(point.y) })), primaryColor, 1))
-    if (handles) for (const handle of documentShapeCanvasHandles({ geometry }, viewport.zoom)) appendEditorHandle(handle.x, handle.y, 4, primaryColor)
+    if (handles) for (const handle of documentShapeCanvasHandles({ geometry }, viewport.zoom)) {
+      if (handle.kind !== 'rotate') { appendEditorHandle(handle.x, handle.y, 4, primaryColor); continue }
+      const cx = x(handle.x), cy = y(handle.y)
+      const ring = (radius: number, fill: string) => commands.push({ kind: 'polygon', fill,
+        points: Array.from({ length: 24 }, (_, i) => ({ x: cx + radius * Math.cos(i * Math.PI / 12), y: cy + radius * Math.sin(i * Math.PI / 12) })) })
+      ring(9, primaryColor); ring(8, handleColor)
+      const arc = Array.from({ length: 13 }, (_, i) => {
+        const angle = (45 + i * 22.5) * Math.PI / 180
+        return { x: cx + 4 * Math.cos(angle), y: cy + 4 * Math.sin(angle) }
+      })
+      arc.forEach((p, i) => { if (i) commands.push({ kind: 'line', x1: arc[i-1]!.x, y1: arc[i-1]!.y, x2: p.x, y2: p.y, width: 1.25, color: primaryColor }) })
+      commands.push({ kind: 'polygon', fill: primaryColor, points: [{ x: cx+4, y: cy }, { x: cx, y: cy-2 }, { x: cx+4, y: cy-5 }] })
+    }
   }
   if (editor?.shapeSelection) {
     const selected = editor.shapeSelection

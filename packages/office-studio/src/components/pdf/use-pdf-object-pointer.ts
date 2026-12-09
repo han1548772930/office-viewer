@@ -27,8 +27,9 @@ export function usePdfObjectPointer(options: {
   const cursor = shallowRef<string>()
   let gesture: Gesture | undefined
 
-  function cancel(): void {
+  function cancel(pointerId?: number): void {
     const before = gesture
+    if (pointerId !== undefined && before?.pointerId !== pointerId) return
     cursor.value = undefined
     gesture = undefined
     preview.value = undefined
@@ -99,8 +100,8 @@ export function usePdfObjectPointer(options: {
     const final = project(owner)
     cancel()
     if (owner.object) {
-      if (final) options.transform(owner.object.id, final.bounds, owner.revision)
-      const cell = !final && !owner.handle
+      if (final) { options.transform(owner.object.id, final.bounds, owner.revision); return true }
+      const cell = !owner.handle
         ? tableCellAtPoint(owner.object, owner.origin, owner.width, owner.height, options.rotation())
         : undefined
       options.select(owner.object.id, false, cell)

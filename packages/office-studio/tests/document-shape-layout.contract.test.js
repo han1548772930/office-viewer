@@ -7,12 +7,23 @@ import {executeDocumentCommand} from '../src/features/document/commands/document
 import {layoutDocument} from '../src/features/document/layout/document-layout.ts'
 import {documentLayoutShapes,documentShapeLayoutContext} from '../src/features/document/layout/document-shape-layout.ts'
 import {drawingAffineBounds,drawingAffinePoint} from '../src/domain/drawing-affine.ts'
-import {captureDocumentShapeCanvasTarget,documentShapeCanvasTargetCurrent,documentShapeCanvasCommandMatchesTarget,documentShapeGestureGeometry,documentShapeGestureCommand,documentShapeCanvasHandles} from '../src/features/document/controllers/document-shape-canvas.ts'
+import {captureDocumentShapeCanvasTarget,documentShapeCanvasTargetCurrent,documentShapeCanvasCommandMatchesTarget,documentShapeGestureGeometry,documentShapeGestureCommand,documentShapeCanvasHandles,documentShapeCanvasHandleAt} from '../src/features/document/controllers/document-shape-canvas.ts'
 import {layoutSheetSmartArt} from '../src/features/sheet-shapes/sheet-smart-art.ts'
 import {shapeFixture,insertShape,measurer} from './document-shape-fixture.js'
 import {documentFreehandStrokeCommand,documentFreehandTouches} from '../src/features/document/controllers/document-freehand.ts'
 import {documentDrawingAtPoint,documentDrawingCanvasObjects,documentDrawingHandleCursor} from '../src/features/document/controllers/document-drawing-canvas.ts'
 import {isFreehandGeometry} from '../src/features/drawing-groups/freehand-stroke.ts'
+test('rotation feedback and picking use the same bottom control at every zoom', () => {
+  const shape = {geometry:{width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:20,f:30}}}
+  for (const zoom of [50,100,200]) {
+    const scale = zoom / 100, handle = documentShapeCanvasHandles(shape, zoom).find(point => point.kind === 'rotate')
+    assert.equal(handle.x, 60)
+    assert.equal((handle.y - 70) * scale, 41)
+    assert.equal(documentShapeCanvasHandleAt(shape, handle.x + 8 / scale, handle.y, zoom), 'rotate')
+    assert.equal(documentShapeCanvasHandleAt(shape, handle.x + 10 / scale, handle.y, zoom), undefined)
+  }
+})
+
 test('drawing transform handles follow rotated and mirrored axes, not the text cursor', () => {
   const frame = (a,b,c,d) => ({width:60,height:20,matrix:{a,b,c,d,e:100,f:200}})
   assert.equal(documentDrawingHandleCursor(frame(1,0,0,1),'nw'), 'nwse-resize')

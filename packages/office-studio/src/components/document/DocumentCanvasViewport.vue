@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { DocumentSpellingMatch } from '../../features/document/spelling/document-spelling-model'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, Popover, theme , TextArea } from 'antdv-next'
+import { Alert, Button, Popover, Tooltip, theme, TextArea } from 'antdv-next'
 import type { DocumentModel } from '../../domain/model'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { ComputeClientOptions } from '../../compute/client'
@@ -170,7 +170,10 @@ const emit = defineEmits<{
 }>()
 const { token } = theme.useToken()
 const workbenchColors = useWorkbenchThemeColorTokens()
-const documentChartTheme = computed(() => ({ tokenColors: workbenchColors.value }))
+const documentChartTheme = computed(() => ({
+  tokenColors: workbenchColors.value, backgroundColor: token.value.colorBgContainer, textColor: token.value.colorText,
+  axisColor: token.value.colorTextSecondary, splitLineColor: token.value.colorBorderSecondary,
+}))
 const viewportStyle = computed(() => ({ '--document-viewport-background': token.value.colorBgLayout }))
 const interactionTheme = computed<DocumentSceneInteractionTheme>(() => ({
   background: token.value.colorBgLayout,
@@ -347,6 +350,16 @@ function drawingGroup(){try{drawingDispatch(documentDrawingGroupCommand(editingM
 function drawingUngroup(){try{drawingDispatch(documentDrawingUngroupCommand(editingModel.value,layout.value,drawingObjects.value,props.selectedDrawingRefs??[]))}catch(error){emit('notify',error instanceof Error?error.message:String(error))}}
 function cancelDrawingGesture(){drawingCursor.value=undefined;const gesture=drawingGesture.value;drawingGesture.value=undefined;drawingGeometryPreview.value=undefined;if(gesture&&scrollRef.value?.hasPointerCapture(gesture.pointerId))scrollRef.value.releasePointerCapture(gesture.pointerId);requestDraw()}
 const drawingCursor = ref<string>()
+const chartHover = shallowRef<{ id: string; x: number; y: number }>()
+const chartHoverText = computed(() => {
+  const hit = chartHover.value
+  // Prepared sources are filtered for visibility and view permission by the render owner.
+  if (!hit || !chartRender.sources.value.has(hit.id)) return ''
+  const chart = props.model.charts?.find(item => item.id === hit.id)
+  if (!chart) return ''
+  return [chart.title || chart.name || chart.type, chart.description || chart.subtitle].filter(Boolean).join('\n')
+})
+watch([() => props.model, () => props.host, () => props.zoom, layout, () => props.freehandTool], () => { chartHover.value = undefined })
 function drawingHit(point: { x: number; y: number } | undefined, behind: boolean) {
   if (!point || !active || disposed || composing.value || storyComposing.value || legacyStoryActive.value) return
   const selected = selectedDrawings.value.length === 1 ? selectedDrawings.value[0] : undefined
@@ -997,6 +1010,7 @@ watch(() => props.zoom, (zoom) => {
 
 onActivated(() => { active = true; contentControlActive.value = true; void nextTick(() => { resize(); relayout() }) })
 onDeactivated(() => {
+  chartHover.value = undefined
   clearHyperlinkHover()
   active = false
   lastWheelTime = Number.NEGATIVE_INFINITY
@@ -1297,6 +1311,7 @@ function closeAuthorWatermarkError() {
 }
 
 function onScroll() {
+  chartHover.value = undefined
   drawingCursor.value = undefined
   if (!scrollRef.value || viewport.value.scrollLeft === scrollRef.value.scrollLeft
     && viewport.value.scrollTop === scrollRef.value.scrollTop) return
@@ -1461,6 +1476,7 @@ function storyAt(pos: { x: number; y: number } | undefined): StoryLocation | und
 }
 
 function pointerDown(event: PointerEvent) {
+  chartHover.value = undefined
   clearContentControlHover()
   if (!active || disposed || event.button !== 0 || composing.value || storyComposing.value) return
   lastDragSelection = undefined
@@ -1696,7 +1712,12 @@ function pointerMove(event: PointerEvent) {
     return
   }
   const coordinates = coordinatesFromEvent(event)
-  if (updateDrawingCursor(drawingHit(coordinates, event.altKey))) {
+  const drawing = drawingHit(coordinates, event.altKey)
+  if (!drawing?.handle && drawing?.object.ref.kind === 'chart' && !event.buttons && scrollRef.value) {
+    const local = officeEmbedClientPoint(scrollRef.value, event.clientX, event.clientY)
+    chartHover.value = { id: drawing.object.ref.id, x: local.x, y: local.y }
+  } else chartHover.value = undefined
+  if (updateDrawingCursor(drawing)) {
     clearContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); clearNoteHover(); hoverTable.value = undefined
     return
   }
@@ -2440,9 +2461,13 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 <template>
   <div ref="viewportRootRef" class="document-canvas-viewport" :style="viewportStyle" @wheel="onWheel">
     <div ref="hostRef" class="document-surface" aria-hidden="true" />
-    <div ref="scrollRef" class="document-scroll" :style="{ cursor: freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="doubleClick" @contextmenu="contextMenu">
+    <div ref="scrollRef" class="document-scroll" :style="{ cursor: freehandMode ? undefined : drawingCursor }" :class="{ 'document-freehand-active': freehandMode }" role="region" :aria-label="readOnly ? '文档历史预览' : '文档画布编辑区'" tabindex="-1" @scroll="onScroll" @pointerdown="event => { if (pasteOptionsMode) emit('dismiss-paste-options'); pointerDown(event) }" @pointermove="pointerMove" @pointerleave="() => { chartHover = undefined; drawingCursor = undefined; leaveContentControlHover(); clearHyperlinkHover(); emit('hyperlink-hover-end'); hoverTable = undefined; deferNoteHoverHide() }" @pointerup="pointerUp" @pointercancel="pointerUp" @lostpointercapture="onLostCapture" @dblclick="doubleClick" @contextmenu="contextMenu">
       <div class="document-scroll-spacer" :style="spacerStyle" />
     </div>
+    <Tooltip v-if="chartHover && chartHoverText" :open="true" :trigger="[]" :title="chartHoverText" placement="top" :arrow="false" fresh
+      :styles="{ root: { pointerEvents: 'none' }, container: { whiteSpace: 'pre-line' } }">
+      <span aria-hidden="true" class="document-chart-hover-anchor" :style="{ left: chartHover.x + 'px', top: chartHover.y + 'px' }" />
+    </Tooltip>
     <DocumentContentControlOverlay ref="contentControlOverlay" :source="model" :model="displayEditingModel" :layout="layout" :geometries="contentControlGeometries"
       :selection="displaySelection" :viewport="viewport" :value-target="contentControlValueTarget" :value-selected="!!selectedContentControlHighlight" :active-control-id="activeContentControl?.id" :popup-mode="activeContentControlPopupMode" :host="host" :permission="permissionContext"
       :capture-input-session="captureInputSession" :inactive="legacyStoryActive || !contentControlActive" :disabled="contentControlReadOnly || composing || storyComposing"
@@ -2507,6 +2532,7 @@ defineExpose({ focus, focusStory, revealStory, storyRange, cancelInput, cancelCo
 .document-canvas-viewport { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--document-viewport-background); }
 .document-surface { position: absolute; inset: 0; pointer-events: none; }
 .document-scroll { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; touch-action: none; direction: ltr; cursor: text; outline: none; }
+.document-chart-hover-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .document-scroll.document-freehand-active { cursor: crosshair; }
 .document-scroll-spacer { pointer-events: none; }
 .document-note-preview-anchor { position: absolute; pointer-events: none; }

@@ -306,15 +306,18 @@ function updateDrag(current: NonNullable<typeof drag>, event: PointerEvent): voi
   }
 }
 
+function updateHover(event: PointerEvent): void {
+  if (event.pointerType === 'touch' || !event.isPrimary || !(event.currentTarget instanceof HTMLElement)) { clearHover(); return }
+  const point = pointAt(event, event.currentTarget)
+  if (!point || point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) { clearHover(); return }
+  hoverPoint.value = point
+  hoverLink.value = !props.drawingRegion && !props.annotationTool && !props.markingText && !props.filling && !props.objectTool && !!linkAt(event)
+}
+
 function onPointerMove(event: PointerEvent): void {
   if (objectPointer.move(event)) return
   const current = drag
-  if (!current) {
-    hoverPoint.value = (props.objectTool === 'select-object' || props.stampMovable || props.filling) && event.currentTarget instanceof HTMLElement && event.pointerType !== 'touch'
-      ? pointAt(event, event.currentTarget) : undefined
-    hoverLink.value = !props.drawingRegion && !props.annotationTool && !props.markingText && !props.filling && !props.objectTool && !!linkAt(event)
-    return
-  }
+  if (!current) { if (event.isPrimary) updateHover(event); return }
   if (event.pointerId !== current.pointerId) return
   updateDrag(current, event)
   if (current.frame !== undefined) return
@@ -329,7 +332,7 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
-  if (objectPointer.end(event)) return
+  if (objectPointer.end(event)) { updateHover(event); return }
   const current = drag
   if (!current || event.pointerId !== current.pointerId) return
   updateDrag(current, event)
@@ -359,7 +362,7 @@ function cancelPointer(pointerId?: number): void {
   draggedRegion.value = undefined
   inkPreview.value = undefined
   stampPreview.value = undefined
-  objectPointer.cancel()
+  objectPointer.cancel(pointerId)
   const current = drag
   drag = undefined
   if (!current) return
