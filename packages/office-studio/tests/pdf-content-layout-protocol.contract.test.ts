@@ -19,10 +19,47 @@ function workerHarness() {
     terminate() { this.terminated++ },
   }
   return { worker, sent, create: () => worker as unknown as Worker,
+    replyReplacement: (context: WasmTaskControl, replacements: unknown) => worker.onmessage?.({ data: { context, replacements, metrics } } as MessageEvent),
     reply: (context: WasmTaskControl, records: unknown) => worker.onmessage?.({ data: { context, records, metrics } } as MessageEvent) }
 }
 
 describe('PDF content layout Worker boundary', () => {
+  const fragment = { start: 0, end: 5, text: 'First', bounds: [0, 0, .6, .2], fontName: 'Courier', fontSize: 12,
+    bold: true, italic: false, underline: true, strikeout: false, textColor: [1, 0, 0] }
+  it('preserves styled native fragments in visual order while allowing clipped text gaps', async () => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const records = [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [
+      { ...fragment, start: 3, end: 5, text: 'st', italic: true }, { ...fragment, end: 2, text: 'Fi' },
+    ] }]
+    h.reply(await h.sent, records)
+    expect(await result).toEqual(records)
+    expect(h.worker.terminated).toBe(1)
+  })
+  it.each([
+    { start: -1 }, { start: .5 }, { end: 6 }, { end: 0 }, { text: 'Other' }, { bounds: [0, 0, 1, .8] },
+    { fontName: '' }, { fontSize: Infinity }, { fontSize: 0 }, { bold: 'true' }, { textColor: [1, -1, 0] },
+  ])('rejects an invalid native text fragment %j', async patch => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})
+    const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textRuns: [{ ...fragment, ...patch }] }])
+    await rejected
+    expect(h.worker.terminated).toBe(1)
+  })
+  it('rejects overlapping fragments and a UTF-16 surrogate cut even when the claimed slice matches', async () => {
+    for (const surrogate of [false, true]) {
+      const h = workerHarness()
+      const input = surrogate ? { ...object, body: { kind: 'paragraph' as const, blocks: [{ id: 'first', text: 'A😀B' }] } } : object
+      const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object: input, width: 200, height: 80 } }, {})
+      const rejected = expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+      const textRuns = surrogate ? [{ ...fragment, start: 1, end: 2, text: '\ud83d' }]
+        : [fragment, { ...fragment, start: 1, end: 3, text: 'ir' }]
+      h.reply(await h.sent, [{ id: 'first', bounds: [0, 0, 1, .5], textRuns }])
+      await rejected
+      expect(h.worker.terminated).toBe(1)
+    }
+  })
   it('accepts bounded visible records without binary copies and releases its Worker', async () => {
     const h = workerHarness(), reported: unknown[] = []
     const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } },
@@ -64,6 +101,28 @@ describe('PDF content layout Worker boundary', () => {
     await h.sent
     controller.abort()
     await aborted
+    expect(h.worker.terminated).toBe(1)
+  })
+})
+
+describe('PDF structured replacement Worker boundary', () => {
+  const source = '😀a middle a'
+  const edits = [{ start: 2, end: 3, text: 'Z' }, { start: 11, end: 12, text: 'Z' }]
+  it.each([
+    { label: 'exact disjoint UTF16 ranges', edits, text: '😀Z middle Z', accepted: true },
+    { label: 'overlapping ranges', edits: [edits[0], { start: 2, end: 3, text: 'Z' }], text: '😀Z middle Z', accepted: false },
+    { label: 'out of bounds', edits: [edits[0], { start: 11, end: 13, text: 'Z' }], text: '😀Z middle Z', accepted: false },
+    { label: 'surrogate cut', edits: [{ start: 1, end: 3, text: 'Z' }, edits[1]], text: '\ud83dZ middle Z', accepted: false },
+    { label: 'mismatched replay', edits, text: '😀Z changed Z', accepted: false },
+    { label: 'mismatched inserted text', edits: [edits[0], { start: 11, end: 12, text: 'Q' }], text: '😀Z middle Q', accepted: false },
+  ])('$label', async ({ edits, text, accepted }) => {
+    const h = workerHarness()
+    const result = runNativePdf(h.create, 'pdf', 4, { type: 'replace', source: null, pages: [{ sourceIndex: null,
+      edits: [{ query: 'a', replacement: 'Z', matchCase: true, wholeWord: false }], objects: [{ id: '1', text: source }] }] }, {})
+    const response = [{ count: 0, objects: [{ id: '1', text, count: 2, edits }] }]
+    const checked = accepted ? expect(result).resolves.toEqual(response) : expect(result).rejects.toMatchObject({ code: 'WASM_PROTOCOL_MISMATCH' })
+    h.replyReplacement(await h.sent, response)
+    await checked
     expect(h.worker.terminated).toBe(1)
   })
 })

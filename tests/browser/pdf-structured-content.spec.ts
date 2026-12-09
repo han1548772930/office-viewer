@@ -413,6 +413,185 @@ for (const direction of ['ltr', 'vertical'] as const) {
   })
 }
 
+test('PDF paragraph boundary Backspace and Delete keep the UTF-16 join and publish one property transaction', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const paper = viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '段落', exact: true }).click()
+  await dragRegion(page, paper, [.12, .08], [.75, .4])
+  const original = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), body: pdf.getPageByIndex(0)!.getParagraphs()[0]!.getData().body }
+  })
+  const text = panel.getByRole('textbox', { name: '段落文字', exact: true })
+  await text.fill('First😀Second')
+  await text.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(7, 7))
+  await text.press('Enter')
+  await expect(text).toHaveValue('Second')
+  await text.dispatchEvent('compositionstart')
+  await text.dispatchEvent('keydown', { key: 'Backspace', code: 'Backspace', isComposing: true })
+  await text.dispatchEvent('compositionend')
+  await expect(text).toHaveValue('Second')
+  await text.press('Home')
+  await text.press('Backspace')
+  await expect(text).toHaveValue('First😀Second')
+  await expect.poll(() => text.evaluate(element => (element as HTMLTextAreaElement).selectionStart)).toBe(7)
+  await text.press('Enter')
+  await expect(text).toHaveValue('Second')
+  await panel.getByRole('combobox', { name: '段落', exact: true }).click()
+  await page.getByRole('option', { name: '段落 1 · First😀', exact: true }).click()
+  await text.press('End')
+  await text.press('Delete')
+  await expect(text).toHaveValue('First😀Second')
+  await expect.poll(() => text.evaluate(element => (element as HTMLTextAreaElement).selectionStart)).toBe(7)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(original.revision)
+  await panel.getByRole('button', { name: '应用属性', exact: true }).click()
+  const body = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getParagraphs()[0]!.getData().body)
+  await expect.poll(body).toMatchObject({ blocks: [{ id: original.body.blocks[0]!.id, text: 'First😀Second' }] })
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(original.revision + 1)
+  const saved = await body()
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(body).toEqual(original.body)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(body).toEqual(saved)
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = await officeAPI.openPdf(await officeAPI.getActivePdf()!.exportPdf(), { makeCurrent: false })
+    try { return pdf.getPageByIndex(0)!.getParagraphs()[0]!.getData().body }
+    finally { officeAPI.closePdf(pdf.getId()) }
+  })
+  expect(reopened).toEqual(saved)
+})
+
+test('PDF list boundary Backspace lowers and exits nonempty items before joining their text', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const paper = viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '列表', exact: true }).click()
+  await dragRegion(page, paper, [.12, .08], [.75, .48])
+  const original = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), body: pdf.getPageByIndex(0)!.getLists()[0]!.getData().body }
+  })
+  const item = panel.getByRole('textbox', { name: '列表项文字', exact: true })
+  await item.fill('Parent')
+  await item.press('End')
+  await item.press('Enter')
+  await item.fill('Child')
+  await item.press('Home')
+  await item.press('Tab')
+  await expect(panel.getByRole('spinbutton', { name: '列表层级', exact: true })).toHaveValue('1')
+  await item.press('End')
+  await item.press('Enter')
+  await item.fill('Grandchild')
+  await item.press('Home')
+  await item.press('Tab')
+  await expect(panel.getByRole('spinbutton', { name: '列表层级', exact: true })).toHaveValue('2')
+  await panel.getByRole('combobox', { name: '列表项', exact: true }).click()
+  await page.getByRole('option', { name: '列表项 2 · Child', exact: true }).click()
+  await item.press('Home')
+  await item.press('Backspace')
+  await expect(panel.getByRole('spinbutton', { name: '列表层级', exact: true })).toHaveValue('0')
+  await item.press('Backspace')
+  await expect(panel.getByRole('checkbox', { name: '普通段落', exact: true })).toBeChecked()
+  const paragraph = panel.getByRole('textbox', { name: '段落文字', exact: true })
+  await expect(paragraph).toHaveValue('Child')
+  await paragraph.press('Backspace')
+  await expect(item).toHaveValue('ParentChild')
+  await expect.poll(() => item.evaluate(element => (element as HTMLTextAreaElement).selectionStart)).toBe(6)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(original.revision)
+  await panel.getByRole('button', { name: '应用属性', exact: true }).click()
+  const body = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getLists()[0]!.getData().body)
+  await expect.poll(body).toMatchObject({ items: [
+    { id: original.body.items[0]!.id, text: 'ParentChild', level: 0 }, { text: 'Grandchild', level: 0 },
+  ] })
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(original.revision + 1)
+  const saved = await body()
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(body).toEqual(original.body)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(body).toEqual(saved)
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = await officeAPI.openPdf(await officeAPI.getActivePdf()!.exportPdf(), { makeCurrent: false })
+    try { return pdf.getPageByIndex(0)!.getLists()[0]!.getData().body }
+    finally { officeAPI.closePdf(pdf.getId()) }
+  })
+  expect(reopened).toEqual(saved)
+})
+
+test('PDF property boundary deletion preserves mixed local runs through editing, history and native reopen', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const workbench = page.locator('.pdf-workbench')
+  const paper = workbench.locator('[data-pdf-current-page="true"] .pdf-page-canvas')
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '段落', exact: true }).click()
+  await dragRegion(page, paper, [.12, .08], [.75, .4])
+  const original = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, paragraph = pdf.getPageByIndex(0)!.getParagraphs()[0]!
+    const id = paragraph.getBlocks()[0]!.id
+    paragraph.setBlockText(id, 'Bold').setBlockTextStyle(id, { bold: true })
+    paragraph.appendBlock({ id: 'plain', text: 'Plain', textStyle: { bold: false } })
+    return { revision: pdf.getRevision(), body: paragraph.getData().body }
+  })
+  await panel.getByRole('combobox', { name: '段落', exact: true }).click()
+  await page.getByRole('option', { name: '段落 2 · Plain', exact: true }).click()
+  const text = panel.getByRole('textbox', { name: '段落文字', exact: true })
+  await text.fill('Uncommitted plain')
+  await text.press('Home')
+  await text.press('Backspace')
+  await expect(text).toHaveValue('BoldUncommitted plain')
+  await expect.poll(() => text.evaluate(element => (element as HTMLTextAreaElement).selectionStart)).toBe(4)
+  await text.press('End')
+  await text.press('!')
+  await panel.getByRole('button', { name: '段落格式', exact: true }).click()
+  await text.evaluate(element => {
+    const input = element as HTMLTextAreaElement
+    input.setSelectionRange(4, 15)
+    input.dispatchEvent(new Event('select', { bubbles: true }))
+  })
+  await panel.getByRole('checkbox', { name: '下划线', exact: true }).check()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), body: pdf.getPageByIndex(0)!.getParagraphs()[0]!.getData().body }
+  })).toEqual(original)
+  await panel.getByRole('button', { name: '应用属性', exact: true }).click()
+  const saved = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), blocks: pdf.getPageByIndex(0)!.getParagraphs()[0]!.getBlocks() }
+  })
+  expect(saved.revision).toBe(original.revision + 1)
+  expect(saved.blocks).toMatchObject([{ text: 'BoldUncommitted plain!', textRuns: [
+    { start: 0, end: 4, textStyle: { bold: true } },
+    { start: 4, end: 15, textStyle: { bold: false, underline: true } },
+    { start: 15, end: 22, textStyle: { bold: false } },
+  ] }])
+  const body = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getParagraphs()[0]!.getData().body)
+  const savedBody = await body()
+  await workbench.locator('.pdf-viewport').press('ControlOrMeta+z')
+  await expect.poll(body).toEqual(original.body)
+  await workbench.locator('.pdf-viewport').press('ControlOrMeta+y')
+  await expect.poll(body).toEqual(savedBody)
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = await officeAPI.openPdf(await officeAPI.getActivePdf()!.exportPdf(), { makeCurrent: false })
+    try {
+      const first = pdf.getPageByIndex(0)!, paragraph = first.getParagraphs()[0]!
+      return { body: paragraph.getData().body, layout: await pdf.getContentLayout(first.getId(), paragraph.getId()) }
+    } finally { officeAPI.closePdf(pdf.getId()) }
+  })
+  expect(reopened.body).toEqual(savedBody)
+  expect(reopened.layout[0]?.textRuns).toEqual(expect.arrayContaining([
+    expect.objectContaining({ start: 0, end: 4, text: 'Bold', bold: true }),
+    expect.objectContaining({ start: 4, end: 15, text: 'Uncommitted', bold: false, underline: true }),
+  ]))
+})
+
 test('PDF cell font properties apply in one history entry, inherit explicit false values, and survive native reopen', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()

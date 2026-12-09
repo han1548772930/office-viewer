@@ -4,25 +4,30 @@ import { Button, Empty, Tooltip, Tree, theme } from 'antdv-next'
 import type { TreeDataNode, TreeEmits } from 'antdv-next'
 import { BookmarkPlus, CornerDownRight, Move, Pencil, Trash2, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
+import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction } from '../../features/pdf/pdf-workbench-actions.ts'
 
 type OutlineEntry = ReturnType<FPdf['getOutline']>[number]
 type OutlineAction = 'add' | 'child' | 'edit' | 'move' | 'delete'
-const props = defineProps<{ entries: readonly OutlineEntry[]; currentId: string; selectedId?: string; editable?: boolean; busy?: boolean }>()
-const emit = defineEmits<{ close: []; navigate: [pageId: string]; select: [id: string | undefined]; edit: [action: OutlineAction] }>()
+const props = defineProps<{ entries: readonly OutlineEntry[]; currentId: string; selectedId?: string; editable?: boolean; busy?: boolean;
+  isActionDisabled?: (action: string) => boolean }>()
+const emit = defineEmits<{ close: []; select: [id: string]; execute: [action: PdfWorkbenchAction, id?: string] }>()
+const editActions = { add: actions.addBookmark, child: actions.addChildBookmark, edit: actions.editBookmark,
+  move: actions.moveBookmark, delete: actions.removeBookmark } as const
 const { token } = theme.useToken()
 const body = ref<HTMLElement>()
 const height = ref(340)
 const userExpanded = ref<string[]>()
-const selected = ref<string>()
 let observer: ResizeObserver | undefined
 
 const entriesById = computed(() => new Map(props.entries.map(entry => [entry.id, entry])))
-const shownSelection = computed(() => props.selectedId && entriesById.value.has(props.selectedId) ? props.selectedId : selected.value)
+const shownSelection = computed(() => props.selectedId && entriesById.value.has(props.selectedId)
+  ? props.selectedId : props.entries.find(entry => entry.pageId === props.currentId)?.id)
 const treeData = computed(() => {
   const roots: TreeDataNode[] = []
   const nodes = new Map<string, TreeDataNode>()
   for (const entry of props.entries) {
-    const node: TreeDataNode = { key: entry.id, title: entry.title, selectable: props.editable || entry.pageId !== null }
+    const node: TreeDataNode = { key: entry.id, title: entry.title, selectable: props.editable || entry.pageId !== null,
+      disabled: props.isActionDisabled?.(actions.selectBookmark) || entry.pageId !== null && props.isActionDisabled?.(actions.goToPage) }
     const parent = entry.parentId === null ? undefined : nodes.get(entry.parentId)
     if (parent) (parent.children ??= []).push(node)
     else roots.push(node)
@@ -34,25 +39,21 @@ const treeData = computed(() => {
 const expanded = computed(() => userExpanded.value?.filter(id => entriesById.value.has(id))
   ?? props.entries.filter(entry => entry.expanded).map(entry => entry.id))
 
-watch([() => props.entries, () => props.currentId], () => {
-  if (selected.value && entriesById.value.get(selected.value)?.pageId === props.currentId) return
-  selected.value = props.entries.find(entry => entry.pageId === props.currentId)?.id
-}, { immediate: true })
-
 function expand(keys: readonly (string | number)[]): void { userExpanded.value = keys.map(String) }
 
 const select: TreeEmits<TreeDataNode>['select'] = (_keys, { node }) => {
   const entry = entriesById.value.get(String(node.key))
-  if (!entry) return
-  selected.value = entry.id
+  if (!entry || props.isActionDisabled?.(actions.selectBookmark)
+    || entry.pageId !== null && props.isActionDisabled?.(actions.goToPage)) return
   emit('select', entry.id)
-  if (entry.pageId) emit('navigate', entry.pageId)
+}
+
+function editDisabled(action: OutlineAction): boolean {
+  return !props.editable || !!props.busy || action !== 'add' && !shownSelection.value || !!props.isActionDisabled?.(editActions[action])
 }
 
 function edit(action: OutlineAction): void {
-  if (!props.editable || props.busy || action !== 'add' && !shownSelection.value) return
-  if (action !== 'add') emit('select', shownSelection.value)
-  emit('edit', action)
+  if (!editDisabled(action)) emit('execute', editActions[action], action === 'add' ? undefined : shownSelection.value)
 }
 
 watch(() => props.selectedId, id => {
@@ -79,14 +80,14 @@ onBeforeUnmount(() => observer?.disconnect())
   <aside class="pdf-outline" aria-label="PDF 目录">
     <header class="pdf-outline-header">
       <span>目录</span>
-      <Tooltip title="关闭目录"><Button size="small" type="text" aria-label="关闭目录" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
+      <Tooltip title="关闭目录"><Button size="small" type="text" aria-label="关闭目录" :disabled="isActionDisabled?.(actions.outline)" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
     </header>
     <nav v-if="editable" class="pdf-outline-actions" aria-label="编辑 PDF 书签">
-      <Tooltip title="添加书签"><Button type="text" size="small" aria-label="添加书签" :disabled="busy" @click="edit('add')"><template #icon><BookmarkPlus :size="15" /></template></Button></Tooltip>
-      <Tooltip title="添加子书签"><Button type="text" size="small" aria-label="添加子书签" :disabled="busy || !shownSelection" @click="edit('child')"><template #icon><CornerDownRight :size="15" /></template></Button></Tooltip>
-      <Tooltip title="编辑书签"><Button type="text" size="small" aria-label="编辑书签" :disabled="busy || !shownSelection" @click="edit('edit')"><template #icon><Pencil :size="15" /></template></Button></Tooltip>
-      <Tooltip title="移动书签"><Button type="text" size="small" aria-label="移动书签" :disabled="busy || !shownSelection" @click="edit('move')"><template #icon><Move :size="15" /></template></Button></Tooltip>
-      <Tooltip title="删除书签"><Button type="text" size="small" danger aria-label="删除书签" :disabled="busy || !shownSelection" @click="edit('delete')"><template #icon><Trash2 :size="15" /></template></Button></Tooltip>
+      <Tooltip title="添加书签"><Button type="text" size="small" aria-label="添加书签" :disabled="editDisabled('add')" @click="edit('add')"><template #icon><BookmarkPlus :size="15" /></template></Button></Tooltip>
+      <Tooltip title="添加子书签"><Button type="text" size="small" aria-label="添加子书签" :disabled="editDisabled('child')" @click="edit('child')"><template #icon><CornerDownRight :size="15" /></template></Button></Tooltip>
+      <Tooltip title="编辑书签"><Button type="text" size="small" aria-label="编辑书签" :disabled="editDisabled('edit')" @click="edit('edit')"><template #icon><Pencil :size="15" /></template></Button></Tooltip>
+      <Tooltip title="移动书签"><Button type="text" size="small" aria-label="移动书签" :disabled="editDisabled('move')" @click="edit('move')"><template #icon><Move :size="15" /></template></Button></Tooltip>
+      <Tooltip title="删除书签"><Button type="text" size="small" danger aria-label="删除书签" :disabled="editDisabled('delete')" @click="edit('delete')"><template #icon><Trash2 :size="15" /></template></Button></Tooltip>
     </nav>
     <div ref="body" class="pdf-outline-body">
       <Tree v-if="treeData.length" :tree-data="treeData" :expanded-keys="expanded" :selected-keys="shownSelection ? [shownSelection] : []" :height="height"

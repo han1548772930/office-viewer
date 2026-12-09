@@ -160,7 +160,7 @@ onBeforeUnmount(() => observer?.disconnect())
       <Button type="primary" size="small" aria-label="新建页面" :disabled="!editable || pages.length >= 4000 || isActionDisabled?.(actions.insertAfter, currentId)"
         @click="emit('insert')"><template #icon><Plus :size="14" /></template>新建</Button>
       <Tooltip title="关闭缩略图">
-        <Button size="small" type="text" aria-label="关闭缩略图" @click="emit('close')"><template #icon><X :size="15" /></template></Button>
+        <Button size="small" type="text" aria-label="关闭缩略图" :disabled="isActionDisabled?.(actions.thumbnails, currentId)" @click="emit('close')"><template #icon><X :size="15" /></template></Button>
       </Tooltip>
     </header>
     <div ref="scroller" class="pdf-thumbnails-scroll" @scroll.passive="updateScroll">
@@ -172,6 +172,7 @@ onBeforeUnmount(() => observer?.disconnect())
           <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
             :menu="{ items: menuItems(item.index, item.page.id), onClick: ({ key }) => executeAction(String(key), item.page.id) }">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
+              :disabled="isActionDisabled?.(actions.goToPage, item.page.id)"
               :aria-label="`第 ${item.index + 1} 页`" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"

@@ -33,9 +33,11 @@ pub use content::structured_content::{
     PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
     PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
     PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions,
-    PdfTableVerticalAlign,
+    PdfTableVerticalAlign, PdfTextRun,
 };
-pub use content::structured_layout::{PdfContentRecordLayout, layout_content_records};
+pub use content::structured_layout::{
+    PdfContentRecordLayout, PdfContentTextRunLayout, layout_content_records,
+};
 pub use content::text_edit::PdfTextEdit;
 pub use content::text_layer::{PdfTextGlyph, PdfTextSpan, read_pdf_text};
 pub use content::word_art::{

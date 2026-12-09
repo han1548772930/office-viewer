@@ -4,6 +4,7 @@ export type PdfStructuredKind = 'paragraph' | 'table' | 'list'
 export type PdfBlockAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfTextFill = string | readonly number[]
 export const MAX_PDF_TEXT_RECORD_BYTES = 65_536
+export const MAX_PDF_TEXT_RUNS = 4_096
 
 export interface PdfParagraphStyle {
   readonly align?: PdfBlockAlignment
@@ -25,11 +26,20 @@ export interface PdfBlockTextStyle {
   readonly strikeout?: boolean
 }
 
+/** UTF-16 half-open text range. Its style inherits the object, independently of the record default. */
+export interface PdfTextRun {
+  readonly start: number
+  readonly end: number
+  readonly textStyle?: PdfBlockTextStyle
+}
+
 export interface PdfParagraphBlockInput {
   readonly id?: string
   readonly text: string
   readonly style?: PdfParagraphStyle
   readonly textStyle?: PdfBlockTextStyle
+  /** When present, runs continuously cover the complete nonempty text. */
+  readonly textRuns?: readonly PdfTextRun[]
 }
 
 export interface PdfParagraphBlock extends PdfParagraphBlockInput {
@@ -53,6 +63,7 @@ export interface PdfListItemInput {
   readonly paragraph?: boolean
   readonly style?: PdfParagraphStyle
   readonly textStyle?: PdfBlockTextStyle
+  readonly textRuns?: readonly PdfTextRun[]
 }
 export interface PdfListItem extends PdfParagraphBlock {
   readonly level: number
@@ -155,6 +166,29 @@ function normalizeTextStyle(style: PdfBlockTextStyle): PdfBlockTextStyle {
   return Object.freeze({ fontFamily, fontSize, fill: fill === undefined ? undefined : pdfStructuredRgb(fill), bold, italic, underline, strikeout })
 }
 
+/** Validates full text coverage and canonicalizes adjacent equivalent style ranges. */
+export function normalizePdfTextRuns(text: string, runs: readonly PdfTextRun[] | undefined): readonly PdfTextRun[] | undefined {
+  if (runs === undefined) return undefined
+  if (!Array.isArray(runs) || runs.length > MAX_PDF_TEXT_RUNS) throw new RangeError('Invalid PDF text run count.')
+  let end = 0
+  const normalized: PdfTextRun[] = []
+  for (const run of runs) {
+    if (!run || !Number.isSafeInteger(run.start) || !Number.isSafeInteger(run.end) || run.start !== end
+      || run.end <= run.start || run.end > text.length
+      || run.end < text.length && /[\uD800-\uDBFF]/u.test(text[run.end - 1]!) && /[\uDC00-\uDFFF]/u.test(text[run.end]!)) {
+      throw new RangeError('Invalid PDF text run range.')
+    }
+    const textStyle = run.textStyle === undefined ? undefined : normalizeTextStyle(run.textStyle)
+    const previous = normalized[normalized.length - 1]
+    if (previous && JSON.stringify(previous.textStyle ?? {}) === JSON.stringify(textStyle ?? {})) {
+      normalized[normalized.length - 1] = Object.freeze({ ...previous, end: run.end })
+    } else normalized.push(Object.freeze({ start: run.start, end: run.end, textStyle }))
+    end = run.end
+  }
+  if (end !== text.length) throw new RangeError('PDF text runs must cover the complete text.')
+  return text ? Object.freeze(normalized) : undefined
+}
+
 function validateRecord(entry: { readonly id: string; readonly text: string }, ids: Set<string>): void {
   if (!entry || !label(entry.id, 256) || !entry.id.trim() || ids.has(entry.id) || !label(entry.text, MAX_PDF_TEXT_RECORD_BYTES)
     || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u.test(entry.text)) throw new TypeError('Invalid PDF text record.')
@@ -164,7 +198,8 @@ function validateRecord(entry: { readonly id: string; readonly text: string }, i
 function normalizeBlock(block: PdfParagraphBlock, ids: Set<string>): PdfParagraphBlock {
   validateRecord(block, ids)
   return Object.freeze({ id: block.id, text: block.text, style: block.style && normalizeBlockStyle(block.style),
-    textStyle: block.textStyle && normalizeTextStyle(block.textStyle) })
+    textStyle: block.textStyle && normalizeTextStyle(block.textStyle),
+    ...(block.textRuns === undefined ? {} : { textRuns: normalizePdfTextRuns(block.text, block.textRuns) }) })
 }
 
 function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {

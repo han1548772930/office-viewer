@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-vue-next'
 import { MAX_PDF_PARAGRAPH_BLOCKS, PDF_LIST_PRESETS, nextPdfRecordId, pdfStructuredRgb,
   type PdfBlockAlignment, type PdfBlockTextStyle, type PdfListContent, type PdfListPreset, type PdfParagraphBlock,
   type PdfParagraphContent, type PdfParagraphStyle } from '../../features/pdf/pdf-structured-content.ts'
 import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, pdfListItemLevelRange, pdfListSibling, pdfListSubtreeEnd,
-  removePdfListItem, setPdfListItemLevel, setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
+  pdfTextRecordStyleAt, removePdfListItem, setPdfListItemLevel, setPdfListItemParagraph, setPdfTextRecordRangeStyle,
+  setPdfTextRecordStyle, splitPdfTextRecord, updatePdfRecord, updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
 
 const props = defineProps<{
@@ -23,6 +24,20 @@ const editor = ref<{ nativeElement?: HTMLElement }>()
 const records = computed(() => props.body.kind === 'paragraph' ? props.body.blocks : props.body.items)
 const recordIndex = computed(() => Math.max(0, records.value.findIndex(record => record.id === activeId.value)))
 const selected = computed(() => records.value[recordIndex.value])
+const textSelection = ref<{ id: string; start: number; end: number }>()
+watch(() => selected.value?.id, () => { textSelection.value = undefined })
+watch(() => selected.value?.text, () => { textSelection.value = undefined })
+const selectedTextRange = computed(() => {
+  const selection = textSelection.value, record = selected.value
+  if (!record || selection?.id !== record.id || selection.end > record.text.length) return undefined
+  try {
+    pdfTextRecordStyleAt(record, selection.start)
+    pdfTextRecordStyleAt(record, selection.end)
+    return selection
+  } catch { return undefined }
+})
+const activeTextStyle = computed(() => selected.value
+  ? pdfTextRecordStyleAt(selected.value, selectedTextRange.value?.start ?? 0) : undefined)
 const plainParagraph = computed(() => props.body.kind === 'paragraph' || !!props.body.items[recordIndex.value]?.paragraph)
 const recordName = computed(() => plainParagraph.value ? '段落' : '列表项')
 const recordOptions = computed(() => records.value.map((record, index) => ({
@@ -89,9 +104,8 @@ function recordKeydown(event: KeyboardEvent): void {
         emit('update', { ...body, items: next.records })
         restoreRecordCaret(next.id, next.offset)
       }
-    } catch (error) {
-      emit('reject', error instanceof Error && error.message.includes('different local text styles')
-        ? '局部文字格式不同，暂不能合并；原内容已保留。' : '无法合并段落，请检查文字长度和列表层级。')
+    } catch {
+      emit('reject', '无法合并段落，请检查文字长度、格式数量和列表层级。')
     }
     return
   }
@@ -131,6 +145,7 @@ function restoreRecordCaret(id: string, offset: number): void {
     input?.focus()
     if (input instanceof HTMLTextAreaElement) input.setSelectionRange(offset, offset)
   })
+}
 
 function remove(): void {
   const record = selected.value
@@ -167,7 +182,33 @@ function updateRecord(change: Partial<Omit<PdfParagraphBlock, 'id'>>): void {
 }
 
 function updateStyle(change: Partial<PdfParagraphStyle>): void { updateRecord({ style: { ...selected.value?.style, ...change } }) }
-function updateTextStyle(change: Partial<PdfBlockTextStyle>): void { updateRecord({ textStyle: { ...selected.value?.textStyle, ...change } }) }
+function captureTextSelection(event: Event): void {
+  if (props.composing || !selected.value || !(event.target instanceof HTMLTextAreaElement)) return
+  const start = event.target.selectionStart, end = event.target.selectionEnd
+  try {
+    pdfTextRecordStyleAt(selected.value, start)
+    pdfTextRecordStyleAt(selected.value, end)
+    textSelection.value = { id: selected.value.id, start, end }
+  } catch { textSelection.value = undefined }
+}
+function updateText(text: string): void {
+  if (!selected.value || !props.editable) return
+  textSelection.value = undefined
+  try {
+    const next = updatePdfTextRecord(selected.value, text)
+    updateRecord({ text: next.text, textStyle: next.textStyle, textRuns: next.textRuns })
+  } catch { emit('reject', '无法更新文字，请检查文字长度和格式范围。') }
+}
+function updateTextStyle(change: Partial<PdfBlockTextStyle>): void {
+  if (!selected.value || !props.editable || props.composing) return
+  try {
+    const range = selectedTextRange.value
+    const next = range && range.start < range.end
+      ? setPdfTextRecordRangeStyle(selected.value, range.start, range.end, change)
+      : setPdfTextRecordStyle(selected.value, change)
+    updateRecord({ textStyle: next.textStyle, textRuns: next.textRuns })
+  } catch { emit('reject', '无法更新文字格式，请重新选择完整文字。') }
+}
 
 function updatePreset(value: unknown): void {
   if (!props.editable || props.composing || props.body.kind !== 'list' || typeof value !== 'string' || !PDF_LIST_PRESETS.includes(value as PdfListPreset)) return
@@ -224,7 +265,8 @@ function updateStart(value: unknown): void {
     </FormItem>
     <FormItem :label="recordName + '文字'" :html-for="fieldsId + '-text'">
       <Input.TextArea :id="fieldsId + '-text'" :key="selected.id" ref="editor" :value="selected.text" :rows="4" :maxlength="65536"
-        :change-on-composing="false" :aria-label="recordName + '文字'" @update:value="text => updateRecord({ text })" @keydown="recordKeydown" />
+        :change-on-composing="false" :aria-label="recordName + '文字'" @update:value="updateText" @keydown="recordKeydown"
+        @select="captureTextSelection" @keyup="captureTextSelection" @mouseup="captureTextSelection" />
     </FormItem>
     <Collapse :items="[{ key: 'style', label: recordName + '格式' }]" ghost size="small">
       <template #contentRender>
@@ -239,27 +281,28 @@ function updateStart(value: unknown): void {
           </FormItem>
         </div>
         <FormItem label="字体" :html-for="fieldsId + '-font'">
-          <Input :id="fieldsId + '-font'" :value="selected.textStyle?.fontFamily" allow-clear placeholder="继承对象" :maxlength="1024" size="small"
+          <Input :id="fieldsId + '-font'" :value="activeTextStyle?.fontFamily" allow-clear placeholder="继承对象" :maxlength="1024" size="small"
             @update:value="fontFamily => updateTextStyle({ fontFamily: fontFamily.trim() ? fontFamily : undefined })" />
         </FormItem>
         <div class="pdf-structured-field-grid">
           <FormItem label="字号">
-            <InputNumber :value="selected.textStyle?.fontSize" :min="1" :max="288" suffix="pt" size="small" aria-label="局部字号"
+            <InputNumber :value="activeTextStyle?.fontSize" :min="1" :max="288" suffix="pt" size="small" aria-label="局部字号"
               @update:value="value => updateTextStyle({ fontSize: typeof value === 'number' ? value : undefined })" />
           </FormItem>
           <FormItem label="文字颜色">
-            <ColorPicker :value="selected.textStyle?.fill ? annotationHex(pdfStructuredRgb(selected.textStyle.fill)) : undefined" value-format="hex" disabled-alpha allow-clear size="small" aria-label="局部文字颜色"
+            <ColorPicker :value="activeTextStyle?.fill ? annotationHex(pdfStructuredRgb(activeTextStyle.fill)) : undefined" value-format="hex" disabled-alpha allow-clear size="small" aria-label="局部文字颜色"
               @update:value="value => updateTextStyle({ fill: typeof value === 'string' && value ? value : undefined })"
               @clear="updateTextStyle({ fill: undefined })" />
           </FormItem>
         </div>
         <div class="pdf-structured-record-actions">
-          <Checkbox :checked="selected.textStyle?.bold ?? bold" @update:checked="value => updateTextStyle({ bold: value })">粗体</Checkbox>
-          <Checkbox :checked="selected.textStyle?.italic ?? italic" @update:checked="value => updateTextStyle({ italic: value })">斜体</Checkbox>
-          <Checkbox :checked="selected.textStyle?.underline ?? false" @update:checked="value => updateTextStyle({ underline: value })">下划线</Checkbox>
-          <Checkbox :checked="selected.textStyle?.strikeout ?? false" @update:checked="value => updateTextStyle({ strikeout: value })">删除线</Checkbox>
+          <Checkbox :checked="activeTextStyle?.bold ?? bold" :disabled="composing" @update:checked="value => updateTextStyle({ bold: value })">粗体</Checkbox>
+          <Checkbox :checked="activeTextStyle?.italic ?? italic" :disabled="composing" @update:checked="value => updateTextStyle({ italic: value })">斜体</Checkbox>
+          <Checkbox :checked="activeTextStyle?.underline ?? false" :disabled="composing" @update:checked="value => updateTextStyle({ underline: value })">下划线</Checkbox>
+          <Checkbox :checked="activeTextStyle?.strikeout ?? false" :disabled="composing" @update:checked="value => updateTextStyle({ strikeout: value })">删除线</Checkbox>
         </div>
-        <Button size="small" type="text" :disabled="!selected.style && !selected.textStyle" @click="updateRecord({ style: undefined, textStyle: undefined })">清除局部格式</Button>
+        <span v-if="selectedTextRange && selectedTextRange.start < selectedTextRange.end">文字格式应用到当前选中的文字。</span>
+        <Button size="small" type="text" :disabled="composing || (!selected.style && !selected.textStyle && !selected.textRuns)" @click="updateRecord({ style: undefined, textStyle: undefined, textRuns: undefined })">清除局部格式</Button>
       </template>
     </Collapse>
   </template>

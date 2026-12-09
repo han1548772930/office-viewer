@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use lopdf::{Dictionary, Document, ObjectId};
 use serde::Serialize;
+use unicode_bidi::{BidiInfo, Level};
 
 use crate::content::content_objects::{
     self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentDirection,
@@ -51,7 +52,7 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct TextStyle<'spec> {
     font: FontStyle<'spec>,
     size: f64,
@@ -108,6 +109,116 @@ struct RecordLayout {
     text_bounds: Option<Rect>,
     text_color: Option<[f64; 3]>,
     fill: Option<[f64; 3]>,
+    text_runs: Option<Vec<RunLayout>>,
+}
+
+struct RunLayout {
+    start: usize,
+    end: usize,
+    text: String,
+    bounds: Rect,
+    font_name: String,
+    font_size: f64,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikeout: bool,
+    text_color: [f64; 3],
+}
+
+struct RichGlyph<'spec> {
+    start: usize,
+    end: usize,
+    source: &'spec str,
+    character: char,
+    display: String,
+    style: TextStyle<'spec>,
+}
+
+struct RichLine {
+    start: usize,
+    end: usize,
+    final_line: bool,
+}
+
+impl RichGlyph<'_> {
+    fn advance(&self, vertical: bool) -> f64 {
+        if self.display.is_empty() {
+            0.0
+        } else if vertical {
+            self.style.size * 1.2 * if self.character == '\t' { 4.0 } else { 1.0 }
+        } else {
+            form::approximate_width(&self.display) * self.style.size
+        }
+    }
+}
+
+fn intersection(first: Rect, second: Rect) -> Option<Rect> {
+    let x = first.x.max(second.x);
+    let y = first.y.max(second.y);
+    let width = (first.x + first.width).min(second.x + second.width) - x;
+    let height = (first.y + first.height).min(second.y + second.height) - y;
+    (width > 0.0 && height > 0.0).then_some(Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn rich_lines(
+    glyphs: &[RichGlyph<'_>],
+    wrap: bool,
+    extent: f64,
+    first_indent: f64,
+    vertical: bool,
+) -> Vec<RichLine> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    let mut measured = 0.0;
+    let mut break_after = None;
+    while index < glyphs.len() {
+        let glyph = &glyphs[index];
+        if glyph.character == '\n' {
+            lines.push(RichLine {
+                start,
+                end: index,
+                final_line: true,
+            });
+            index += 1;
+            start = index;
+            measured = 0.0;
+            break_after = None;
+            continue;
+        }
+        let available = extent - if lines.is_empty() { first_indent } else { 0.0 };
+        let advance = glyph.advance(vertical);
+        if wrap && index > start && measured + advance > available {
+            let end = break_after.filter(|end| *end > start).unwrap_or(index);
+            lines.push(RichLine {
+                start,
+                end,
+                final_line: false,
+            });
+            start = end;
+            index = end;
+            measured = 0.0;
+            break_after = None;
+            continue;
+        }
+        measured += advance;
+        index += 1;
+        if vertical || glyph.character.is_whitespace() {
+            break_after = Some(index);
+        }
+    }
+    lines.push(RichLine {
+        start,
+        end: glyphs.len(),
+        final_line: true,
+    });
+    lines
 }
 
 struct Layout<'spec> {
@@ -152,7 +263,21 @@ impl<'spec> Layout<'spec> {
         word_spacing: f64,
         clip: Rect,
     ) -> Result<(), PdfError> {
-        if line.is_empty() {
+        let visual = content_objects::visual_line(&line, self.spec.direction);
+        let original = (line != visual).then_some(line);
+        self.visual_text(visual, original, style, position, word_spacing, clip)
+    }
+
+    fn visual_text(
+        &mut self,
+        visual: String,
+        original: Option<String>,
+        style: TextStyle<'spec>,
+        position: [f64; 2],
+        word_spacing: f64,
+        clip: Rect,
+    ) -> Result<(), PdfError> {
+        if visual.is_empty() {
             return Ok(());
         }
         if self.lines == MAX_LAYOUT_LINES
@@ -161,12 +286,10 @@ impl<'spec> Layout<'spec> {
         {
             return Err(PdfError::Limit);
         }
-        let visual = content_objects::visual_line(&line, self.spec.direction);
         let width = form::approximate_width(&visual) * style.size
             + visual.chars().filter(|ch| *ch == ' ').count() as f64 * word_spacing;
         let strings = self.texts_by_font.entry(style.font).or_default();
         let encoding_index = strings.len();
-        let original = (line != visual).then_some(line);
         strings.push(visual);
         self.commands.push(Command::Text(TextCommand {
             style,
@@ -179,6 +302,286 @@ impl<'spec> Layout<'spec> {
         }));
         self.lines += 1;
         Ok(())
+    }
+
+    fn rich_glyphs(&self, block: &'spec PdfParagraphBlock) -> Vec<RichGlyph<'spec>> {
+        let Some(runs) = &block.text_runs else {
+            return Vec::new();
+        };
+        let mut glyphs = Vec::new();
+        let mut characters = block.text.char_indices().peekable();
+        let mut offset = 0;
+        let mut run_index = 0;
+        while let Some((byte, mut character)) = characters.next() {
+            while run_index + 1 < runs.len() && runs[run_index].end <= offset {
+                run_index += 1;
+            }
+            let start = offset;
+            offset += character.len_utf16();
+            let mut end_byte = byte + character.len_utf8();
+            if character == '\r' {
+                if characters.peek().is_some_and(|(_, next)| *next == '\n') {
+                    characters.next();
+                    offset += 1;
+                    end_byte += 1;
+                }
+                character = '\n';
+            }
+            let display = match character {
+                '\t' => "    ".to_owned(),
+                '\n'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}' => String::new(),
+                _ => character.to_string(),
+            };
+            glyphs.push(RichGlyph {
+                start,
+                end: offset,
+                source: &block.text[byte..end_byte],
+                character,
+                display,
+                style: self.font(runs.get(run_index).and_then(|run| run.text_style.as_ref())),
+            });
+        }
+        glyphs
+    }
+
+    fn run_layout(
+        &self,
+        start: usize,
+        end: usize,
+        text: String,
+        style: TextStyle<'spec>,
+        bounds: Rect,
+        clip: Rect,
+    ) -> Option<RunLayout> {
+        intersection(bounds, clip).map(|bounds| RunLayout {
+            start,
+            end,
+            text,
+            bounds,
+            font_name: style.font.name.to_owned(),
+            font_size: style.size * self.unit,
+            bold: style.font.bold,
+            italic: style.font.italic,
+            underline: style.underline,
+            strikeout: style.strikeout,
+            text_color: style.color,
+        })
+    }
+
+    fn rich_block(
+        &mut self,
+        block: &'spec PdfParagraphBlock,
+        frame: Rect,
+        first_indent: f64,
+        alignment: PdfContentAlignment,
+        explicit_step: Option<f64>,
+        vertical: bool,
+    ) -> Result<f64, PdfError> {
+        if frame.width <= 0.0 || frame.height <= 0.0 {
+            return Ok(0.0);
+        }
+        let glyphs = self.rich_glyphs(block);
+        let fallback = self.font(block.text_style.as_ref());
+        let lines = rich_lines(
+            &glyphs,
+            self.spec.wrap,
+            if vertical { frame.height } else { frame.width },
+            first_indent,
+            vertical,
+        );
+        let sizes: Vec<f64> = lines
+            .iter()
+            .map(|line| {
+                glyphs[line.start..line.end]
+                    .iter()
+                    .map(|glyph| glyph.style.size)
+                    .reduce(f64::max)
+                    .unwrap_or(fallback.size)
+            })
+            .collect();
+        let steps: Vec<f64> = sizes
+            .iter()
+            .map(|size| explicit_step.unwrap_or(size * 1.2))
+            .collect();
+        let used = steps.iter().sum::<f64>();
+        let bounds = if vertical {
+            let width = used.min(frame.width);
+            Rect {
+                x: frame.x + frame.width - width,
+                width,
+                ..frame
+            }
+        } else {
+            let height = used.min(frame.height);
+            Rect {
+                y: frame.y + frame.height - height,
+                height,
+                ..frame
+            }
+        };
+        let mut fragments = Vec::new();
+        let mut progression = 0.0;
+        for (line_index, line) in lines.iter().enumerate() {
+            if progression >= if vertical { frame.width } else { frame.height } {
+                break;
+            }
+            let line_glyphs = &glyphs[line.start..line.end];
+            let indent = if line_index == 0 { first_indent } else { 0.0 };
+            let measured = line_glyphs
+                .iter()
+                .map(|glyph| glyph.advance(vertical))
+                .sum::<f64>();
+            let available = (if vertical { frame.height } else { frame.width }) - indent;
+            let remaining = available - measured;
+            let aligned_remaining = if vertical {
+                remaining.max(0.0)
+            } else {
+                remaining
+            };
+            let offset = match alignment {
+                PdfContentAlignment::Center => aligned_remaining / 2.0,
+                PdfContentAlignment::Right => aligned_remaining,
+                _ => 0.0,
+            };
+            let spaces = line_glyphs
+                .iter()
+                .map(|glyph| glyph.display.chars().filter(|ch| *ch == ' ').count())
+                .sum::<usize>();
+            let spacing =
+                if alignment == PdfContentAlignment::Justify && !line.final_line && spaces > 0 {
+                    remaining.max(0.0) / spaces as f64
+                } else {
+                    0.0
+                };
+            let mut marked = String::new();
+            let logical = line_glyphs
+                .iter()
+                .map(|glyph| glyph.source)
+                .collect::<String>();
+            content_objects::actual_text(&mut marked, &logical);
+            self.commands.push(Command::Graphics(marked));
+            if vertical {
+                let center = frame.x + frame.width - progression - steps[line_index] / 2.0;
+                let mut top = frame.y + frame.height - indent - offset;
+                for glyph in line_glyphs {
+                    let width = form::approximate_width(&glyph.display) * glyph.style.size;
+                    let advance = glyph.advance(true)
+                        + glyph.display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
+                    if !glyph.display.is_empty() {
+                        let x = center - width / 2.0;
+                        self.visual_text(
+                            glyph.display.clone(),
+                            None,
+                            glyph.style,
+                            [x, top - glyph.style.size],
+                            0.0,
+                            bounds,
+                        )?;
+                        if let Some(fragment) = self.run_layout(
+                            glyph.start,
+                            glyph.end,
+                            glyph.source.into(),
+                            glyph.style,
+                            Rect {
+                                x,
+                                y: top - advance,
+                                width,
+                                height: advance,
+                            },
+                            bounds,
+                        ) {
+                            fragments.push(fragment);
+                        }
+                    }
+                    top -= advance;
+                }
+            } else {
+                let bidi_text = line_glyphs
+                    .iter()
+                    .map(|glyph| {
+                        if glyph.character == '\t' {
+                            ' '
+                        } else {
+                            glyph.character
+                        }
+                    })
+                    .collect::<String>();
+                let level = if self.spec.direction == PdfContentDirection::Rtl {
+                    Level::rtl()
+                } else {
+                    Level::ltr()
+                };
+                let info = BidiInfo::new(&bidi_text, Some(level));
+                let order = info
+                    .paragraphs
+                    .first()
+                    .map(|paragraph| {
+                        BidiInfo::reorder_visual(
+                            &info.reordered_levels_per_char(paragraph, paragraph.range.clone()),
+                        )
+                    })
+                    .unwrap_or_default();
+                let mut x = frame.x + indent + offset;
+                let baseline = frame.y + frame.height - progression - sizes[line_index] * 0.85;
+                let mut cursor = 0;
+                while cursor < order.len() {
+                    let first = &line_glyphs[order[cursor]];
+                    if first.display.is_empty() {
+                        cursor += 1;
+                        continue;
+                    }
+                    let mut display = first.display.clone();
+                    let mut source = first.source.to_owned();
+                    let mut end = first.end;
+                    cursor += 1;
+                    while cursor < order.len() {
+                        let next = &line_glyphs[order[cursor]];
+                        if next.display.is_empty() || next.start != end || next.style != first.style
+                        {
+                            break;
+                        }
+                        display.push_str(&next.display);
+                        source.push_str(next.source);
+                        end = next.end;
+                        cursor += 1;
+                    }
+                    let width = form::approximate_width(&display) * first.style.size
+                        + display.chars().filter(|ch| *ch == ' ').count() as f64 * spacing;
+                    self.visual_text(display, None, first.style, [x, baseline], spacing, bounds)?;
+                    if let Some(fragment) = self.run_layout(
+                        first.start,
+                        end,
+                        source,
+                        first.style,
+                        Rect {
+                            x,
+                            y: baseline - first.style.size * 0.35,
+                            width,
+                            height: first.style.size * 1.2,
+                        },
+                        bounds,
+                    ) {
+                        fragments.push(fragment);
+                    }
+                    x += width;
+                }
+            }
+            self.commands.push(Command::Graphics("EMC\n".into()));
+            progression += steps[line_index];
+        }
+        self.records.push(RecordLayout {
+            id: block.id.clone(),
+            bounds,
+            text_bounds: None,
+            text_color: None,
+            fill: None,
+            text_runs: Some(fragments),
+        });
+        Ok(used)
     }
 
     fn lines(
@@ -291,7 +694,10 @@ impl<'spec> Layout<'spec> {
             if bottom <= frame.y {
                 break;
             }
-            let style = self.font(block.text_style.as_ref());
+            let style = self.font(match &block.text_runs {
+                Some(runs) if !runs.is_empty() => runs[0].text_style.as_ref(),
+                _ => block.text_style.as_ref(),
+            });
             let defaults = PdfParagraphStyle::default();
             let paragraph = block.style.as_ref().unwrap_or(&defaults);
             let level = block.level.unwrap_or(0);
@@ -324,6 +730,18 @@ impl<'spec> Layout<'spec> {
                 ..frame
             };
             if content.width > 0.0 && content.height > 0.0 {
+                if block.text_runs.is_some() {
+                    bottom -= self.rich_block(
+                        block,
+                        content,
+                        first_indent,
+                        paragraph.align.unwrap_or(self.spec.alignment),
+                        paragraph.line_height.map(|height| height / self.unit),
+                        false,
+                    )?;
+                    bottom -= paragraph.spacing_after.unwrap_or(0.0) / self.unit;
+                    continue;
+                }
                 let lines = content_objects::text_lines_with_indent(
                     &block.text,
                     self.spec.wrap,
@@ -343,6 +761,7 @@ impl<'spec> Layout<'spec> {
                     text_bounds: None,
                     text_color: None,
                     fill: None,
+                    text_runs: None,
                 });
                 self.lines(
                     lines,
@@ -374,7 +793,10 @@ impl<'spec> Layout<'spec> {
             counters[0] = start - 1;
         }
         for block in blocks {
-            let style = self.font(block.text_style.as_ref());
+            let style = self.font(match &block.text_runs {
+                Some(runs) if !runs.is_empty() => runs[0].text_style.as_ref(),
+                _ => block.text_style.as_ref(),
+            });
             let defaults = PdfParagraphStyle::default();
             let paragraph = block.style.as_ref().unwrap_or(&defaults);
             width -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
@@ -426,6 +848,17 @@ impl<'spec> Layout<'spec> {
                 alignment: paragraph.align.unwrap_or(self.spec.alignment),
             };
             let columns = vertical.columns(&block.text, self.spec.wrap, style.size);
+            if block.text_runs.is_some() {
+                width -= self.rich_block(
+                    block,
+                    vertical.rect,
+                    vertical.first_indent,
+                    vertical.alignment,
+                    paragraph.line_height.map(|height| height / self.unit),
+                    true,
+                )? + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
+                continue;
+            }
             let used = (columns.len().max(1) as f64 * column_step).min(vertical.rect.width);
             self.records.push(RecordLayout {
                 id: block.id.clone(),
@@ -437,6 +870,7 @@ impl<'spec> Layout<'spec> {
                 text_bounds: None,
                 text_color: None,
                 fill: None,
+                text_runs: None,
             });
             self.vertical_lines(&columns, style, vertical, 0.0)?;
             width -= columns.len().max(1) as f64 * column_step
@@ -468,6 +902,7 @@ impl<'spec> Layout<'spec> {
             bounds: rect,
             text_bounds: None,
             text_color: Some(style.color),
+            text_runs: None,
             fill: Some(fill),
         };
         let padding = local
@@ -860,6 +1295,35 @@ fn table<'spec>(
     Ok(())
 }
 
+/// A visible fragment of one durable UTF-16 text run, using the native writer's geometry.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfContentTextRunLayout {
+    /// Inclusive source UTF-16 offset.
+    pub start: usize,
+    /// Exclusive source UTF-16 offset.
+    pub end: usize,
+    /// Unmodified source substring, including original tabs.
+    pub text: String,
+    /// Visible normalized rectangle in the unrotated authored object frame.
+    pub bounds: [f64; 4],
+    /// Resolved family used by the native font plan.
+    pub font_name: String,
+    /// Resolved physical size in points.
+    pub font_size: f64,
+    /// Resolved font weight.
+    pub bold: bool,
+    /// Resolved italic style.
+    pub italic: bool,
+    /// Whether this fragment is underlined.
+    pub underline: bool,
+    /// Whether this fragment is struck through.
+    pub strikeout: bool,
+    /// Resolved RGB ink.
+    pub text_color: [f64; 3],
+}
+
 /// An editable record's rectangle in the unrotated, authored object frame.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -878,6 +1342,10 @@ pub struct PdfContentRecordLayout {
     /// Final cell background after applying the table theme and local overrides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 3]>,
+    /// Visible fragments, present only for records with explicit durable runs.
+    /// Bidirectional fragments are emitted in visual order; source intervals never overlap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_runs: Option<Vec<PdfContentTextRunLayout>>,
 }
 
 fn normalized_bounds(rect: Rect, width: f64, height: f64) -> Option<[f64; 4]> {
@@ -935,6 +1403,27 @@ pub fn layout_content_records(
                     .and_then(|rect| normalized_bounds(rect, width, height)),
                 text_color: record.text_color,
                 fill: record.fill,
+                text_runs: record.text_runs.map(|runs| {
+                    runs.into_iter()
+                        .filter_map(|run| {
+                            normalized_bounds(run.bounds, width, height).map(|bounds| {
+                                PdfContentTextRunLayout {
+                                    start: run.start,
+                                    end: run.end,
+                                    text: run.text,
+                                    bounds,
+                                    font_name: run.font_name,
+                                    font_size: run.font_size,
+                                    bold: run.bold,
+                                    italic: run.italic,
+                                    underline: run.underline,
+                                    strikeout: run.strikeout,
+                                    text_color: run.text_color,
+                                }
+                            })
+                        })
+                        .collect()
+                }),
             })
         })
         .collect())
@@ -1075,6 +1564,144 @@ mod record_tests {
             "direction": direction, "body": body
         }))
         .expect("valid native record geometry fixture")
+    }
+
+    #[test]
+    fn mixed_runs_drive_native_fonts_colors_decorations_and_visible_source_fragments() {
+        let text = "AB אב\tC😀";
+        for direction in ["ltr", "rtl", "vertical"] {
+            let mut spec = object(
+                json!({"kind":"paragraph","blocks":[{
+                    "id":"mixed","text":text,"textStyle":{"fontSize":9,"bold":false},
+                    "textRuns":[
+                        {"start":0,"end":3,"textStyle":{"fontFamily":"Courier","fontSize":24,"bold":false,"italic":false,"underline":true}},
+                        {"start":3,"end":6},
+                        {"start":6,"end":9,"textStyle":{"fontFamily":"Times-Roman","fontSize":18,"strikeout":true,"fill":[0.2,0.3,0.4]}}
+                    ]
+                }]}),
+                direction,
+            );
+            spec.bold = true;
+            spec.italic = true;
+            let mut layout = Layout {
+                spec: &spec,
+                unit: 1.0,
+                commands: Vec::new(),
+                texts_by_font: BTreeMap::new(),
+                lines: 0,
+                records: Vec::new(),
+            };
+            super::layout_body(
+                &mut layout,
+                spec.body.as_ref().expect("body"),
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 360.0,
+                    height: 360.0,
+                },
+            )
+            .expect("native mixed layout");
+            let mut fonts = BTreeMap::new();
+            for command in &layout.commands {
+                if let Command::Text(command) = command {
+                    fonts.insert(command.style.font.name, command.style);
+                }
+            }
+            let courier = fonts["Courier"];
+            assert_eq!(courier.size, 24.0);
+            assert!(!courier.font.bold && !courier.font.italic && courier.underline);
+            let inherited = fonts["Helvetica"];
+            assert_eq!(
+                inherited.size, 12.0,
+                "an unstyled run inherits the object, not the old paragraph style"
+            );
+            assert!(inherited.font.bold && inherited.font.italic);
+            assert_eq!(fonts["Times-Roman"].color, [0.2, 0.3, 0.4]);
+            assert!(fonts["Times-Roman"].strikeout);
+            assert!(layout.commands.iter().any(|command| matches!(command, Command::Graphics(value) if value.contains("/ActualText"))));
+
+            let records =
+                layout_content_records(&spec, 360.0, 360.0).expect("shared native geometry");
+            let record = &records[0];
+            let runs = record
+                .text_runs
+                .as_ref()
+                .expect("explicit runs have fragments");
+            assert!(!runs.is_empty());
+            let utf16 = text.encode_utf16().collect::<Vec<_>>();
+            let mut intervals = Vec::new();
+            for run in runs {
+                assert_eq!(
+                    run.text,
+                    String::from_utf16(&utf16[run.start..run.end]).expect("whole scalars")
+                );
+                assert!(
+                    run.bounds[0] >= record.bounds[0]
+                        && run.bounds[1] >= record.bounds[1]
+                        && run.bounds[2] <= record.bounds[2]
+                        && run.bounds[3] <= record.bounds[3]
+                );
+                intervals.push((run.start, run.end));
+                if run.start >= 6 {
+                    assert!(run.strikeout);
+                    assert_eq!(run.font_size, 18.0);
+                } else if run.start >= 3 {
+                    assert_eq!(run.font_name, "Helvetica");
+                    assert!(run.bold);
+                } else {
+                    assert_eq!(run.font_name, "Courier");
+                    assert!(!run.bold && run.underline);
+                }
+            }
+            intervals.sort_unstable();
+            assert!(
+                intervals.windows(2).all(|pair| pair[0].1 <= pair[1].0),
+                "visual ordering never duplicates source intervals"
+            );
+            assert_eq!(intervals.first().expect("first").0, 0);
+            assert_eq!(intervals.last().expect("last").1, 9);
+        }
+    }
+
+    #[test]
+    fn mixed_run_wrap_and_clipping_preserve_original_utf16_offsets_through_crlf_and_tabs() {
+        let text = "ab cd\r\n😀 ef\tgh";
+        let length = text.encode_utf16().count();
+        for direction in ["ltr", "vertical"] {
+            let spec = object(
+                json!({"kind":"paragraph","blocks":[{
+                "id":"wrapped","text":text,"style":{"firstLineIndent":5,"spacingAfter":4},
+                "textRuns":[{"start":0,"end":2,"textStyle":{"fontSize":24}},
+                    {"start":2,"end":length,"textStyle":{"fontSize":12,"bold":true}}]
+            }, {"id":"legacy","text":"Tail"}]}),
+                direction,
+            );
+            let records = layout_content_records(&spec, 90.0, 120.0).expect("wrapped run geometry");
+            let runs = records[0].text_runs.as_ref().expect("wrapped fragments");
+            let utf16 = text.encode_utf16().collect::<Vec<_>>();
+            for run in runs {
+                assert_eq!(
+                    run.text,
+                    String::from_utf16(&utf16[run.start..run.end])
+                        .expect("valid UTF16 source slice")
+                );
+                assert!(
+                    !run.text.contains('\r') && !run.text.contains('\n'),
+                    "newlines advance layout without a visible duplicate"
+                );
+            }
+            assert!(
+                runs.iter().any(|run| run.start >= 7),
+                "text after CRLF retains source offsets"
+            );
+            assert!(
+                records
+                    .iter()
+                    .filter(|record| record.id == "legacy")
+                    .all(|record| record.text_runs.is_none())
+            );
+        }
     }
 
     #[test]

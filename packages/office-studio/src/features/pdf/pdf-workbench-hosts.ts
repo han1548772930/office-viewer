@@ -13,7 +13,7 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, index, stampName, zoom, layout, value: setting, at, rows, columns } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd } = value as PdfWorkbenchActionParams
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
     || index !== undefined && !Number.isSafeInteger(index)
     || stampName !== undefined && typeof stampName !== 'string'
@@ -22,10 +22,13 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     || layout !== undefined && layout !== 'single' && layout !== 'continuous'
     || at !== undefined && (!Array.isArray(at) || at.length !== 2 || !at.every(point => Number.isFinite(point) && point >= 0 && point <= 1))
     || rows !== undefined && (!Number.isSafeInteger(rows) || rows < 1)
-    || columns !== undefined && (!Number.isSafeInteger(columns) || columns < 1)) {
+    || columns !== undefined && (!Number.isSafeInteger(columns) || columns < 1)
+    || selectionStart !== undefined && (!Number.isSafeInteger(selectionStart) || selectionStart < 0)
+    || selectionEnd !== undefined && (!Number.isSafeInteger(selectionEnd) || selectionEnd < 0)
+    || selectionStart !== undefined && selectionEnd !== undefined && selectionEnd < selectionStart) {
     throw new TypeError('Invalid PDF workbench parameters.')
   }
-  return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns })
+  return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd })
 }
 
 /** Routes view operations to a mounted workbench without storing view state in the PDF. */

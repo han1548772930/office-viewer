@@ -425,6 +425,17 @@ pub(crate) struct ObjectTextReplacement {
     id: String,
     text: String,
     count: usize,
+    edits: Vec<ObjectTextEdit>,
+}
+
+/// UTF-16 ranges in the original record; adjacent matches remain separate so
+/// text between matches retains its author formatting in the domain model.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObjectTextEdit {
+    start: usize,
+    end: usize,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -453,6 +464,8 @@ fn replace_object_text(
     let mut text = String::new();
     let mut count = 0;
     let mut start = 0;
+    let mut utf16 = 0;
+    let mut edits = Vec::new();
     for hit in pattern.find_iter(&object.text) {
         if hit.as_str() == edit.replacement {
             continue;
@@ -465,6 +478,18 @@ fn replace_object_text(
         if required > MAX_EDIT_BYTES || count > MAX_REPLACEMENTS {
             return Err(PdfError::Limit);
         }
+        let range_start = utf16 + object.text[start..hit.start()].encode_utf16().count();
+        utf16 = range_start + hit.as_str().encode_utf16().count();
+        *remaining = remaining
+            .checked_sub(
+                std::mem::size_of::<ObjectTextEdit>().saturating_add(edit.replacement.len()),
+            )
+            .ok_or(PdfError::Limit)?;
+        edits.push(ObjectTextEdit {
+            start: range_start,
+            end: utf16,
+            text: edit.replacement.clone(),
+        });
         text.push_str(&object.text[start..hit.start()]);
         text.push_str(&edit.replacement);
         start = hit.end();
@@ -481,6 +506,7 @@ fn replace_object_text(
         id: object.id.clone(),
         text,
         count,
+        edits,
     }))
 }
 
@@ -570,6 +596,60 @@ mod tests {
     use super::{PdfTextEdit, apply_text_edits};
 
     const MEMORY: usize = 32 * 1024 * 1024;
+
+    #[test]
+    fn authored_replacements_report_original_utf16_ranges_for_separate_matches() {
+        let source = super::ObjectText {
+            id: "record".into(),
+            text: "😀a middle a".into(),
+        };
+        let edit = PdfTextEdit::new("a".into(), "Z".into(), true, false);
+        let mut budget = MEMORY;
+        let result = super::replace_object_text(
+            &source,
+            &edit,
+            &edit.pattern().expect("pattern"),
+            &mut budget,
+        )
+        .expect("replace author text")
+        .expect("two changed matches");
+        assert_eq!(result.text, "😀Z middle Z");
+        assert_eq!(result.count, 2);
+        let ranges: Vec<_> = result
+            .edits
+            .iter()
+            .map(|edit| (edit.start, edit.end, edit.text.as_str()))
+            .collect();
+        assert_eq!(
+            ranges,
+            [(2, 3, "Z"), (11, 12, "Z")],
+            "ranges address the original UTF-16 record and preserve the middle run"
+        );
+        assert_eq!(
+            source.text, "😀a middle a",
+            "validation cannot mutate the input record"
+        );
+    }
+
+    #[test]
+    fn authored_replacement_range_payload_is_charged_to_the_shared_budget() {
+        let source = super::ObjectText {
+            id: "record".into(),
+            text: "a a a".into(),
+        };
+        let edit = PdfTextEdit::new("a".into(), "LONG".into(), true, false);
+        let mut budget = source.id.len() + source.text.len() + 16;
+        assert!(
+            super::replace_object_text(
+                &source,
+                &edit,
+                &edit.pattern().expect("pattern"),
+                &mut budget
+            )
+            .is_err(),
+            "range payloads cannot bypass the replacement memory budget"
+        );
+    }
 
     fn fixture() -> (Document, ObjectId, ObjectId) {
         let mut document = Document::with_version("1.7");

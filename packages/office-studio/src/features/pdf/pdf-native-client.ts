@@ -117,6 +117,20 @@ export interface PdfTextSpan {
   readonly glyphs: readonly PdfTextGlyph[]
 }
 export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
+/** A visible fragment from the native writer's run layout, in author coordinates. */
+export interface PdfContentTextRunLayout {
+  readonly start: number
+  readonly end: number
+  readonly text: string
+  readonly bounds: readonly [number, number, number, number]
+  readonly fontName: string
+  readonly fontSize: number
+  readonly bold: boolean
+  readonly italic: boolean
+  readonly underline: boolean
+  readonly strikeout: boolean
+  readonly textColor: readonly [number, number, number]
+}
 export interface PdfContentRecordLayout {
   readonly id: string
   readonly bounds: readonly [number, number, number, number]
@@ -124,6 +138,7 @@ export interface PdfContentRecordLayout {
   readonly textBounds?: readonly [number, number, number, number]
   readonly textColor?: readonly [number, number, number]
   readonly fill?: readonly [number, number, number] | null
+  readonly textRuns?: readonly PdfContentTextRunLayout[]
 }
 interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
 interface NativePdfImageInfo { width: number; height: number }
@@ -134,7 +149,7 @@ export type NativePdfPageFrameEdit =
 export type PdfMetadataPatch = Partial<Readonly<Record<'title' | 'subject' | 'author' | 'keywords', string | null>>>
 interface PdfNativeTextReplacement {
   count: number
-  objects: { id: string; text: string; count: number }[]
+  objects: { id: string; text: string; count: number; edits?: readonly { start: number; end: number; text: string }[] }[]
 }
 export type NativePdfRequest = (
   | { type: 'contentLayout'; source: null; input: { object: PdfContentObject; width: number; height: number } }
@@ -512,19 +527,48 @@ function requestNativePdf(
           result = data.search
         } else if (request.type === 'contentLayout') {
           const body = request.input.object.body
-          const ids = new Set(body?.kind === 'table' ? body.cells.map(cell => cell.id)
-            : body?.kind === 'paragraph' ? body.blocks.map(block => block.id) : body?.kind === 'list' ? body.items.map(item => item.id) : [])
+          const sourceRecords = body?.kind === 'table' ? body.cells
+            : body?.kind === 'paragraph' ? body.blocks : body?.kind === 'list' ? body.items : []
+          const sources = new Map(sourceRecords.map(record => [record.id, record.text]))
+          const ids = new Set(sources.keys())
           const rectangle = (value: unknown): value is [number, number, number, number] => Array.isArray(value) && value.length === 4
             && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= -1e-8 && entry <= 1 + 1e-8)
             && value[0] < value[2] && value[1] < value[3]
           const color = (value: unknown) => Array.isArray(value) && value.length === 3
             && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1)
+          let fragments = 0
+          const boundary = (text: string, offset: number) => offset === 0 || offset === text.length
+            || !(text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
+              && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
           if (!Array.isArray(data.records) || data.records.length > ids.size || data.records.some(record => {
             if (!isWasmRecord(record) || typeof record.id !== 'string' || !ids.delete(record.id)
               || !rectangle(record.bounds)) return true
             if (record.textBounds !== undefined && (!rectangle(record.textBounds)
               || record.textBounds[0] < record.bounds[0] - 1e-8 || record.textBounds[1] < record.bounds[1] - 1e-8
               || record.textBounds[2] > record.bounds[2] + 1e-8 || record.textBounds[3] > record.bounds[3] + 1e-8)) return true
+            if (record.textRuns !== undefined) {
+              if (!Array.isArray(record.textRuns) || record.textRuns.length > 16_384
+                || (fragments += record.textRuns.length) > 65_536) return true
+              const source = sources.get(record.id)!
+              const intervals: [number, number][] = []
+              for (const run of record.textRuns) {
+                if (!isWasmRecord(run) || typeof run.start !== 'number' || typeof run.end !== 'number'
+                  || !Number.isSafeInteger(run.start) || !Number.isSafeInteger(run.end)
+                  || run.start < 0 || run.start >= run.end || run.end > source.length
+                  || !boundary(source, run.start) || !boundary(source, run.end)
+                  || run.text !== source.slice(run.start, run.end) || !rectangle(run.bounds)
+                  || run.bounds[0] < record.bounds[0] - 1e-8 || run.bounds[1] < record.bounds[1] - 1e-8
+                  || run.bounds[2] > record.bounds[2] + 1e-8 || run.bounds[3] > record.bounds[3] + 1e-8
+                  || typeof run.fontName !== 'string' || !run.fontName || run.fontName.length > 256
+                  || /[\u0000-\u001f\u007f]/.test(run.fontName)
+                  || typeof run.fontSize !== 'number' || !Number.isFinite(run.fontSize) || run.fontSize <= 0 || run.fontSize > 4096
+                  || !['bold', 'italic', 'underline', 'strikeout'].every(key => typeof run[key] === 'boolean')
+                  || !color(run.textColor)) return true
+                intervals.push([run.start, run.end])
+              }
+              intervals.sort((left, right) => left[0] - right[0])
+              if (intervals.some((range, index) => index > 0 && range[0] < intervals[index - 1]![1])) return true
+            }
             return record.textColor !== undefined && !color(record.textColor)
               || record.fill !== undefined && record.fill !== null && !color(record.fill)
           })) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF content record layout.')
@@ -539,11 +583,35 @@ function requestNativePdf(
           if (!Array.isArray(response) || response.length !== request.pages.length
             || !response.every((entry, index) => {
               if (!isWasmRecord(entry) || !validCount(entry.count) || !Array.isArray(entry.objects) || entry.objects.length > MAX_PDF_TEXT_REPLACEMENT_TARGETS) return false
-              const ids = new Set(request.pages[index]?.objects?.map(object => object.id))
+              const sources = new Map(request.pages[index]?.objects?.map(object => [object.id, object.text]))
+              const ids = new Set(sources.keys())
               return entry.objects.every(object => {
                 if (!isWasmRecord(object) || typeof object.id !== 'string' || !ids.delete(object.id)
                   || !validCount(object.count) || !object.count || typeof object.text !== 'string') return false
-                return object.text.length <= 65_536 && new TextEncoder().encode(object.text).length <= 65_536
+                if (object.text.length > 65_536 || new TextEncoder().encode(object.text).length > 65_536) return false
+                if (object.edits !== undefined) {
+                  if (!Array.isArray(object.edits) || object.edits.length !== object.count) return false
+                  const source = sources.get(object.id)!
+                  let end = 0, length = 0
+                  const pieces: string[] = []
+                  const boundary = (offset: number) => offset === 0 || offset === source.length
+                    || !(source.charCodeAt(offset - 1) >= 0xd800 && source.charCodeAt(offset - 1) <= 0xdbff
+                      && source.charCodeAt(offset) >= 0xdc00 && source.charCodeAt(offset) <= 0xdfff)
+                  for (const edit of object.edits) {
+                    if (!isWasmRecord(edit) || typeof edit.start !== 'number' || typeof edit.end !== 'number'
+                      || !Number.isSafeInteger(edit.start) || !Number.isSafeInteger(edit.end)
+                      || edit.start < end || edit.start >= edit.end || edit.end > source.length
+                      || !boundary(edit.start) || !boundary(edit.end) || typeof edit.text !== 'string'
+                      || edit.text !== request.pages[index]!.edits.at(-1)!.replacement) return false
+                    length += edit.start - end + edit.text.length
+                    if (length > 65_536) return false
+                    pieces.push(source.slice(end, edit.start), edit.text)
+                    end = edit.end
+                  }
+                  pieces.push(source.slice(end))
+                  if (pieces.join('') !== object.text) return false
+                }
+                return true
               })
             })) {
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text replacement counts.')

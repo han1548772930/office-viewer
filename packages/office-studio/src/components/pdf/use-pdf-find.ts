@@ -23,7 +23,7 @@ export function firstPdfFindHit(
 
 export function usePdfFind(
   document: () => FPdf, revision: Ref<number>, canView: Ref<boolean>, currentUser: () => string,
-  currentId: Ref<string>, queue: PdfRasterQueue, navigate: (id: string) => void, canEdit: Ref<boolean>,
+  currentId: Ref<string>, queue: PdfRasterQueue, navigate: (id: string) => boolean, canEdit: Ref<boolean>,
 ) {
   const open = ref(false)
   const replaceOpen = ref(false)
@@ -58,11 +58,14 @@ export function usePdfFind(
     error.value = ''
   }
 
-  function choose(position: number): void {
-    const next = outcome.value?.matches[position]
-    if (!next || !canView.value || !document().can('view')) return
+  function choose(position: number): boolean {
+    const result = outcome.value, next = result?.matches[position]
+    if (!next || !canView.value || !document().can('view')) return false
+    const pdf = document(), fromRevision = revision.value, user = currentUser()
+    if (!navigate(next.pageId) || outcome.value !== result || pdf !== document() || fromRevision !== revision.value
+      || user !== currentUser() || !canView.value || !pdf.can('view')) return false
     index.value = position
-    navigate(next.pageId)
+    return true
   }
 
   async function run(direction: 1 | -1 = 1): Promise<void> {
@@ -90,11 +93,13 @@ export function usePdfFind(
     }
   }
 
-  function step(direction: 1 | -1): void {
-    if (busy.value || replacing.value || !open.value) return
+  function step(direction: 1 | -1): boolean {
+    if (busy.value || replacing.value || !open.value) return false
     const total = outcome.value?.matches.length ?? 0
-    if (total) choose((index.value + direction + total) % total)
-    else if (timer !== undefined || !outcome.value) void run(direction)
+    if (total) return choose(index.value < 0 ? firstPdfFindHit(outcome.value!.matches, document().getPages(), currentId.value, direction)
+      : (index.value + direction + total) % total)
+    if (timer !== undefined || !outcome.value) { void run(direction); return true }
+    return false
   }
 
   function schedule(): void {

@@ -87,8 +87,10 @@ export function usePdfInlineText(host: {
   function change(value: string): void {
     const editing = draft.value
     if (!editing || !current() || busy.value) return
-    draft.value = { ...editing, value, body: editing.body && editing.recordId ? changePdfInlineRecord(editing.body, editing.recordId, value) : undefined }
-    scheduleReflow()
+    try {
+      draft.value = { ...editing, value, body: editing.body && editing.recordId ? changePdfInlineRecord(editing.body, editing.recordId, value) : undefined }
+      scheduleReflow()
+    } catch (reason) { host.report(reason) }
   }
   function composition(composing: boolean): void {
     if (!draft.value || draft.value.composing === composing) return

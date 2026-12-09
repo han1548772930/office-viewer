@@ -5,9 +5,10 @@ import { newPdfTable, nextPdfRecordId, pdfStructuredRgb,
   type PdfBlockTextStyle, type PdfListContent, type PdfListItem, type PdfListItemInput, type PdfListKind, type PdfListPreset,
   type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
   type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableCellTextStyle, type PdfTableContent, type PdfTableRange,
-  type PdfTableTheme, type PdfTextFill } from '../features/pdf/pdf-structured-content.ts'
+  type PdfTableTheme, type PdfTextFill, type PdfTextRun } from '../features/pdf/pdf-structured-content.ts'
 import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel,
-  setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord, type PdfTextDeleteDirection, type PdfTextRecordSelection } from '../features/pdf/pdf-structured-records.ts'
+  setPdfListItemParagraph, setPdfTextRecordRangeStyle, setPdfTextRecordStyle, splitPdfTextRecord, updatePdfRecord, updatePdfTextRecord,
+  type PdfTextDeleteDirection, type PdfTextRecordSelection } from '../features/pdf/pdf-structured-records.ts'
 import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
 
 export interface PdfPageElementPlacement extends PdfContentObjectInsertion {
@@ -142,9 +143,14 @@ export class FPdfParagraph extends FPdfStructuredElement<PdfParagraphContent> {
     return Object.freeze({ id: next.id, offset: next.offset })
   }
   moveBlock(id: string, index: number): this { return this.change({ body: { kind: 'paragraph', blocks: movePdfRecord(this.getBlocks(), id, index) } }) }
-  setBlockText(id: string, text: string): this { return this.updateBlock(id, block => ({ ...block, text })) }
+  setBlockText(id: string, text: string): this { return this.updateBlock(id, block => updatePdfTextRecord(block, text)) }
   setBlockStyle(id: string, style: PdfParagraphStyle): this { return this.updateBlock(id, block => ({ ...block, style: { ...block.style, ...style } })) }
-  setBlockTextStyle(id: string, textStyle: PdfBlockTextStyle): this { return this.updateBlock(id, block => ({ ...block, textStyle: { ...block.textStyle, ...textStyle } })) }
+  setBlockTextStyle(id: string, textStyle: PdfBlockTextStyle): this { return this.updateBlock(id, block => setPdfTextRecordStyle(block, textStyle)) }
+  /** Replaces full UTF-16 run coverage, or restores the record's uniform default when omitted. */
+  setBlockTextRuns(id: string, textRuns: readonly PdfTextRun[] | undefined): this { return this.updateBlock(id, block => ({ ...block, textRuns })) }
+  setBlockTextRangeStyle(id: string, start: number, end: number, style: PdfBlockTextStyle): this {
+    return this.updateBlock(id, block => setPdfTextRecordRangeStyle(block, start, end, style))
+  }
   private updateBlock(id: string, update: (block: PdfParagraphBlock) => PdfParagraphBlock | undefined): this {
     return this.change({ body: { kind: 'paragraph', blocks: updatePdfRecord(this.getBlocks(), id, update) } })
   }
@@ -196,9 +202,13 @@ export class FPdfList extends FPdfStructuredElement<PdfListContent> {
     const body = this.getData().body
     return this.change({ body: { ...body, items: movePdfListItem(body.items, id, direction === 'up' ? -1 : 1) } })
   }
-  setItemText(id: string, text: string): this { return this.updateItem(id, item => ({ ...item, text })) }
+  setItemText(id: string, text: string): this { return this.updateItem(id, item => updatePdfTextRecord(item, text)) }
   setItemStyle(id: string, style: PdfParagraphStyle): this { return this.updateItem(id, item => ({ ...item, style: { ...item.style, ...style } })) }
-  setItemTextStyle(id: string, textStyle: PdfBlockTextStyle): this { return this.updateItem(id, item => ({ ...item, textStyle: { ...item.textStyle, ...textStyle } })) }
+  setItemTextStyle(id: string, textStyle: PdfBlockTextStyle): this { return this.updateItem(id, item => setPdfTextRecordStyle(item, textStyle)) }
+  setItemTextRuns(id: string, textRuns: readonly PdfTextRun[] | undefined): this { return this.updateItem(id, item => ({ ...item, textRuns })) }
+  setItemTextRangeStyle(id: string, start: number, end: number, style: PdfBlockTextStyle): this {
+    return this.updateItem(id, item => setPdfTextRecordRangeStyle(item, start, end, style))
+  }
   changeItemLevel(id: string, level: number): this {
     const body = this.getData().body
     return this.change({ body: { ...body, items: setPdfListItemLevel(body.items, id, level) } })

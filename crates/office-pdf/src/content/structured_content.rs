@@ -9,6 +9,7 @@ use crate::document::page_tree::PdfError;
 const MAX_BLOCKS: usize = 1_024;
 const MAX_CELLS: usize = 10_000;
 const MAX_TEXT_BYTES: usize = 65_536;
+const MAX_TEXT_RUNS: usize = 4_096;
 const MAX_POINTS: f64 = 14_400.0;
 pub(super) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
@@ -54,6 +55,17 @@ pub struct PdfBlockTextStyle {
     pub strikeout: Option<bool>,
 }
 
+/// One UTF-16 half-open range whose style inherits directly from its page object.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTextRun {
+    pub start: usize,
+    pub end: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<PdfBlockTextStyle>,
+}
+
 /// One stable paragraph or list item in reading order.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -65,6 +77,9 @@ pub struct PdfParagraphBlock {
     pub style: Option<PdfParagraphStyle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_style: Option<PdfBlockTextStyle>,
+    /// Present ranges continuously cover the full text without splitting a surrogate pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_runs: Option<Vec<PdfTextRun>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<usize>,
     /// Ordinary, unnumbered paragraph within a list; absent in legacy snapshots.
@@ -310,7 +325,7 @@ fn record<'a>(
     Ok(())
 }
 
-fn block_style(block: &PdfParagraphBlock) -> Result<(), PdfError> {
+fn block_style(block: &PdfParagraphBlock, remaining: &mut usize) -> Result<(), PdfError> {
     if let Some(style) = &block.style {
         let distances = [
             style.indent,
@@ -331,10 +346,52 @@ fn block_style(block: &PdfParagraphBlock) -> Result<(), PdfError> {
         }
     }
     if let Some(style) = &block.text_style {
-        text_font(style.font_family.as_deref(), style.font_size)?;
-        if !style.fill.is_none_or(rgb) {
-            return Err(PdfError::Invalid("Invalid PDF paragraph text style"));
+        text_style(style)?;
+    }
+    if let Some(runs) = &block.text_runs {
+        if runs.len() > MAX_TEXT_RUNS {
+            return Err(PdfError::Limit);
         }
+        let mut boundaries = vec![false; block.text.encode_utf16().count() + 1];
+        boundaries[0] = true;
+        let mut length = 0;
+        for character in block.text.chars() {
+            length += character.len_utf16();
+            boundaries[length] = true;
+        }
+        let mut end = 0;
+        for run in runs {
+            if run.start != end
+                || run.end <= run.start
+                || !boundaries.get(run.end).copied().unwrap_or(false)
+            {
+                return Err(PdfError::Invalid("Invalid PDF text run range"));
+            }
+            if let Some(style) = &run.text_style {
+                text_style(style)?;
+            }
+            let bytes = std::mem::size_of::<PdfTextRun>()
+                + run
+                    .text_style
+                    .as_ref()
+                    .and_then(|style| style.font_family.as_ref())
+                    .map_or(0, String::len);
+            *remaining = remaining.checked_sub(bytes).ok_or(PdfError::Limit)?;
+            end = run.end;
+        }
+        if end != length {
+            return Err(PdfError::Invalid(
+                "PDF text runs must cover the complete text",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn text_style(style: &PdfBlockTextStyle) -> Result<(), PdfError> {
+    text_font(style.font_family.as_deref(), style.font_size)?;
+    if !style.fill.is_none_or(rgb) {
+        return Err(PdfError::Invalid("Invalid PDF paragraph text style"));
     }
     Ok(())
 }
@@ -472,7 +529,7 @@ impl PdfStructuredContent {
         }
         for block in blocks {
             record(&block.id, &block.text, &mut ids, remaining)?;
-            block_style(block)?;
+            block_style(block, remaining)?;
         }
         Ok(())
     }
@@ -489,6 +546,49 @@ mod paragraph_tests {
             "startNumber": 7, "items": items
         }))
         .expect("valid list control DTO")
+    }
+
+    #[test]
+    fn durable_text_runs_validate_utf16_coverage_and_preserve_explicit_false() {
+        let item = json!({"id":"mixed","text":"A😀B","level":0,"textStyle":{"bold":true},
+            "textRuns":[{"start":0,"end":3,"textStyle":{"bold":false,"fontFamily":"Courier","fontSize":24}},
+                {"start":3,"end":4}]});
+        let body = list(json!([item.clone()]));
+        body.validate(&mut 2_097_152)
+            .expect("complete UTF-16 ranges");
+        assert_eq!(
+            serde_json::to_value(&body).expect("serialize runs")["items"][0],
+            item
+        );
+        assert!(
+            body.validate(&mut 64).is_err(),
+            "run metadata participates in the shared budget"
+        );
+        for invalid in [
+            json!([]),
+            json!([{"start":1,"end":4}]),
+            json!([{"start":0,"end":3}]),
+            json!([{"start":0,"end":2},{"start":2,"end":4}]),
+            json!([{"start":0,"end":3},{"start":2,"end":4}]),
+            json!([{"start":0,"end":4,"textStyle":{"fontSize":289}}]),
+        ] {
+            let mut invalid_item = item.clone();
+            invalid_item["textRuns"] = invalid;
+            assert!(
+                list(json!([invalid_item]))
+                    .validate(&mut 2_097_152)
+                    .is_err()
+            );
+        }
+        let runs: Vec<Value> = (0..=super::MAX_TEXT_RUNS)
+            .map(|index| json!({"start":index,"end":index+1}))
+            .collect();
+        assert!(
+            list(json!([{"id":"over","text":"x".repeat(runs.len()),"level":0,"textRuns":runs}]))
+                .validate(&mut 2_097_152)
+                .is_err(),
+            "input run count is bounded even before coalescing"
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@
 use std::io::Cursor;
 
 use jpeg_decoder::{Decoder as JpegDecoder, PixelFormat};
-use lopdf::{DecompressError, Dictionary, Document, Object, Stream, dictionary};
+use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use pdf_oxide::redaction::{DEFAULT_EDGE_PADDING, RegionSet};
 
 use crate::document::page_tree::PdfError;
@@ -42,6 +42,20 @@ struct Samples {
     black: [u8; 4],
     dictionary: Dictionary,
     bytes: Vec<u8>,
+}
+
+pub(crate) struct RedactedImage {
+    pub(crate) image: Stream,
+    pub(crate) mask: Option<(ObjectId, Stream)>,
+}
+
+impl RedactedImage {
+    pub(crate) fn encoded_bytes(&self) -> usize {
+        self.image
+            .content
+            .len()
+            .saturating_add(self.mask.as_ref().map_or(0, |(_, mask)| mask.content.len()))
+    }
 }
 
 fn dimension(document: &Document, stream: &Stream, key: &[u8]) -> Result<usize, PdfError> {
@@ -123,6 +137,7 @@ fn samples(
                 | b"Interpolate"
                 | b"Intent"
                 | b"Name"
+                | b"SMask"
         )
     }) || stream
         .dict
@@ -319,9 +334,7 @@ fn pixel_intersects(quad: &Quad, x: usize, y: usize) -> bool {
     true
 }
 
-/// Erase touched samples and emit a fresh lossless stream; the caller retires
-/// the original object and rejects any surviving references before export.
-pub(crate) fn redact_image(
+fn redact_image(
     document: &Document,
     stream: &Stream,
     ctm: [f64; 6],
@@ -377,6 +390,33 @@ pub(crate) fn redact_image(
     Ok(output)
 }
 
+/// Erase both color and soft-mask samples in their own pixel grids. The caller
+/// binds fresh object IDs and proves all source resources unreachable on export.
+pub(crate) fn rewrite_image(
+    document: &Document,
+    stream: &Stream,
+    ctm: [f64; 6],
+    regions: &RegionSet,
+    budget: &mut ImageBudget,
+) -> Result<RedactedImage, PdfError> {
+    let mask = if stream.dict.has(b"SMask") {
+        let id = stream.dict.get(b"SMask")?.as_reference()?;
+        let mask = document.get_object(id)?.as_stream()?;
+        if mask.dict.get_deref(b"Subtype", document)?.as_name()? != b"Image"
+            || mask.dict.get_deref(b"ColorSpace", document)?.as_name()? != b"DeviceGray"
+            || mask.dict.has(b"SMask")
+            || mask.dict.has(b"Matte")
+        {
+            return Err(PdfError::Invalid("Unsupported PDF redaction soft mask"));
+        }
+        Some((id, redact_image(document, mask, ctm, regions, budget)?))
+    } else {
+        None
+    };
+    let image = redact_image(document, stream, ctm, regions, budget)?;
+    Ok(RedactedImage { image, mask })
+}
+
 #[cfg(test)]
 mod tests {
     use image::ExtendedColorType;
@@ -384,7 +424,7 @@ mod tests {
     use lopdf::{Document, Object, Stream, dictionary};
     use pdf_oxide::redaction::{RedactionRegion, RegionSet};
 
-    use super::{ImageBudget, image_quad, pixel_intersects, redact_image};
+    use super::{ImageBudget, image_quad, pixel_intersects, redact_image, rewrite_image};
     use crate::document::page_tree::PdfError;
 
     fn image(channels: usize) -> Stream {
@@ -509,7 +549,9 @@ mod tests {
     fn jpeg_rewrite_emits_lossless_samples_and_removes_the_encoded_payload() {
         let document = Document::with_version("1.7");
         let mut source = image(3);
-        for value in &mut source.content { *value *= 10; }
+        for value in &mut source.content {
+            *value *= 10;
+        }
         let mut encoded = Vec::new();
         JpegEncoder::new_with_quality(&mut encoded, 90)
             .encode(&source.content, 4, 4, ExtendedColorType::Rgb8)
@@ -548,7 +590,6 @@ mod tests {
         let ctm = [40.0, 0.0, 0.0, 40.0, 0.0, 0.0];
         let regions = region([12.0, 22.0, 18.0, 28.0]);
         for (key, value) in [
-            ("SMask", Object::Null),
             ("Metadata", Object::Null),
             ("Width", 5.into()),
             ("BitsPerComponent", 4.into()),
@@ -591,6 +632,69 @@ mod tests {
                 Err(PdfError::Limit)
             ),
             "polygon scanning has an independent task budget"
+        );
+    }
+
+    #[test]
+    fn soft_mask_uses_its_own_resolution_and_retires_both_encoded_sources() {
+        let mut document = Document::with_version("1.7");
+        let mut mask = image(1);
+        mask.dict.set("Width", 2);
+        mask.dict.set("Height", 2);
+        mask.set_content(vec![32, 64, 128, 255]);
+        let id = document.add_object(mask);
+        let mut source = image(3);
+        source.dict.set("SMask", id);
+        let output = rewrite_image(
+            &document,
+            &source,
+            [40.0, 0.0, 0.0, 40.0, 0.0, 0.0],
+            &region([12.0, 22.0, 18.0, 28.0]),
+            &mut ImageBudget::new(1_048_576),
+        )
+        .expect("rewrite the color and mask pixel grids");
+        let (original_mask, rewritten_mask) =
+            output.mask.expect("preserve a separate native soft mask");
+        assert_eq!(
+            original_mask, id,
+            "caller must retire the original alpha payload"
+        );
+        assert_eq!(
+            rewritten_mask
+                .get_plain_content_with_limit(16)
+                .expect("new alpha samples"),
+            vec![0, 64, 128, 255],
+            "only the alpha pixel intersecting the region changes"
+        );
+        assert!(
+            !output.image.dict.has(b"SMask"),
+            "original mask reference must not enter the replacement dictionary"
+        );
+        let colors = output
+            .image
+            .get_plain_content_with_limit(64)
+            .expect("new color samples");
+        assert_eq!(
+            &colors[15..18],
+            &[0, 0, 0],
+            "alpha erasure alone cannot leave hidden original colors"
+        );
+        let Object::Stream(source_mask) = document.get_object_mut(id).expect("source mask") else {
+            panic!("the soft-mask fixture must remain a stream");
+        };
+        source_mask
+            .dict
+            .set("Matte", vec![0.into(), 0.into(), 0.into()]);
+        assert!(
+            rewrite_image(
+                &document,
+                &source,
+                [40.0, 0.0, 0.0, 40.0, 0.0, 0.0],
+                &region([12.0, 22.0, 18.0, 28.0]),
+                &mut ImageBudget::new(1_048_576)
+            )
+            .is_err(),
+            "premultiplied matte semantics require a separate supported rewrite"
         );
     }
 }

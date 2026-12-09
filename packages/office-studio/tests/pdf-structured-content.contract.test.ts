@@ -89,12 +89,16 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(updates()).toBe(before + 1)
     paragraph.appendBlock({ id: 'styled', text: 'Styled', textStyle: { bold: true } })
     const accepted = updates()
-    expect(() => paragraph.deleteBlockBoundary('styled', 'backward', 0)).toThrow(/different local text styles/)
-    expect(updates()).toBe(accepted)
+    expect(paragraph.deleteBlockBoundary('styled', 'backward', 0)).toEqual({ id: left, offset: 4 })
+    expect(paragraph.getBlocks()[0]).toMatchObject({ text: 'A😀BStyled', textRuns: [
+      { start: 0, end: 4 }, { start: 4, end: 10, textStyle: { bold: true } },
+    ] })
+    expect(updates()).toBe(accepted + 1)
     paragraph.setBlockTextStyle(left, { bold: true })
+    paragraph.appendBlock({ id: 'tail', text: 'Tail' })
     const saved = paragraph.getBlocks(), revision = updates()
     lock()
-    expect(() => paragraph.deleteBlockBoundary(left, 'forward', 4)).toThrow(/not accepted/)
+    expect(() => paragraph.deleteBlockBoundary(left, 'forward', 10)).toThrow(/not accepted/)
     expect(paragraph.getBlocks()).toEqual(saved)
     expect(updates()).toBe(revision)
   })
@@ -119,6 +123,34 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(() => list.deleteItemBoundary('deep', 'backward', 0)).toThrow(/not accepted/)
     expect(list.getItems()).toEqual(saved)
     expect(updates()).toBe(revision + 3)
+  })
+
+  test('public paragraph and list range formatting persist runs through owning commands and permission guards', () => {
+    const { page, lock, updates } = fixture()
+    const paragraph = insertPdfParagraph(page, { text: 'A😀BC' })
+    const id = paragraph.getBlocks()[0]!.id
+    paragraph.setBlockTextRuns(id, [{ start: 0, end: 3, textStyle: { bold: true } }, { start: 3, end: 5, textStyle: { italic: false } }])
+    paragraph.setBlockTextRangeStyle(id, 3, 4, { underline: true }).setBlockTextStyle(id, { fontSize: 18 })
+    paragraph.setBlockText(id, 'A😀BC!')
+    expect(paragraph.getBlocks()[0]).toMatchObject({ text: 'A😀BC!', textRuns: [
+      { start: 0, end: 3, textStyle: { bold: true, fontSize: 18 } },
+      { start: 3, end: 4, textStyle: { italic: false, underline: true, fontSize: 18 } },
+      { start: 4, end: 6, textStyle: { italic: false, fontSize: 18 } },
+    ] })
+    const list = insertPdfList(page, { text: 'XY', kind: 'ordered' }), itemId = list.getItems()[0]!.id
+    list.setItemTextRuns(itemId, [{ start: 0, end: 1, textStyle: { bold: false } }, { start: 1, end: 2 }])
+    list.setItemTextRangeStyle(itemId, 1, 2, { italic: true }).setItemText(itemId, 'XYZ')
+    expect(list.getItems()[0]).toMatchObject({ textRuns: [
+      { start: 0, end: 1, textStyle: { bold: false } }, { start: 1, end: 3, textStyle: { italic: true } },
+    ] })
+    const revision = updates(), saved = paragraph.getBlocks(), savedItems = list.getItems()
+    expect(() => paragraph.setBlockTextRangeStyle(id, 2, 3, { bold: true })).toThrow(/selection/)
+    lock()
+    expect(() => paragraph.setBlockTextRuns(id, undefined)).toThrow(/not accepted/)
+    expect(() => list.setItemTextRangeStyle(itemId, 0, 1, { bold: true })).toThrow(/not accepted/)
+    expect(updates()).toBe(revision)
+    expect(paragraph.getBlocks()).toEqual(saved)
+    expect(list.getItems()).toEqual(savedItems)
   })
 
   test('shared table operations retain cell identity, merge coverage, and physical track dimensions', () => {

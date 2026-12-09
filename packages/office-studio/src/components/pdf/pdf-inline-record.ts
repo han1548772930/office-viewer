@@ -1,6 +1,7 @@
 import type { PdfContentObject } from '../../api/pdf-facade.ts'
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
+import { updatePdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
 import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
@@ -13,8 +14,8 @@ export function changePdfInlineRecord(body: PdfStructuredContent, id: string, te
   if (!records.some(record => record.id === id)) throw new RangeError('PDF text record no longer exists.')
   if (records.find(record => record.id === id)!.text === text) return body
   if (body.kind === 'table') return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, text } : cell) }
-  if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(block => block.id === id ? { ...block, text } : block) }
-  return { ...body, items: body.items.map(item => item.id === id ? { ...item, text } : item) }
+  if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(block => block.id === id ? updatePdfTextRecord(block, text) : block) }
+  return { ...body, items: body.items.map(item => item.id === id ? updatePdfTextRecord(item, text) : item) }
 }
 
 export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string, layout?: PdfContentRecordLayout): PdfContentObject {

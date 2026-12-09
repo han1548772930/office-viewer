@@ -174,11 +174,13 @@ const pageLinks = computed(() => {
   if (!canView.value || !currentId.value) return []
   try { return props.pdf.getLinks(currentId.value) } catch { return [] }
 })
-const findBar = ref<{ focus(): void }>()
+const findBar = ref<{ focus(): void; isComposing(): boolean }>()
+const canSearch = computed(() => canView.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.search, unitId.value).length)
 const { open: findOpen, query: findQuery, wholeWord: findWholeWord, matchCase: findMatchCase, outcome: findOutcome,
   index: findIndex, busy: findBusy, error: findError, rectangles: findRectangles, step: stepFind,
   replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement } = usePdfFind(
-  () => props.pdf, revision, canView, () => props.studio.currentUserId, currentId, queue, pick, canEditContent,
+  () => props.pdf, revision, canSearch, () => props.studio.currentUserId, currentId, queue,
+  id => execute(actions.goToPage, { pageId: id }), canEditContent,
 )
 const { request: printDialog, busy: printing, error: printError, open: openPrintDialog,
   cancel: cancelPrint, closed: restorePrintFocus, print, quickPrint } = usePdfPrint(
@@ -262,10 +264,10 @@ const nativeExportEnabled = computed(() => canExport.value && !props.studio.getC
 const nativeDownloadEnabled = computed(() => canExport.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.downloadAs, unitId.value).length)
 const downloadRequest = computed(() => pageFileDialog.value?.mode === 'download'
   ? { pages: pageFileDialog.value.pages, pageId: pageFileDialog.value.reference } : undefined)
-const outlineEditable = computed(() => canOrganizePages.value && canView.value && (['global', 'unit', 'left-sidebar'] as const).every(part => extensions.value?.isUIVisible(part) !== false)
-  && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.editOutline, unitId.value).length)
+const outlineEditable = computed(() => canOrganizePages.value && canView.value && (['global', 'unit', 'left-sidebar'] as const).every(part => extensions.value?.isUIVisible(part) !== false))
+const outlineEditEnabled = computed(() => outlineEditable.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.editOutline, unitId.value).length)
 const outlineEdit = usePdfOutlineEdit({
-  pdf: () => props.pdf, studio: () => props.studio, revision, queue, enabled: outlineEditable, entries: () => outline.value,
+  pdf: () => props.pdf, studio: () => props.studio, revision, queue, enabled: outlineEditEnabled, entries: () => outline.value,
   pageId: currentId, focus, report,
 })
 const { request: outlineDialog, selected: selectedBookmark, busy: outlineBusy, error: outlineError } = outlineEdit
@@ -598,9 +600,9 @@ function pick(id: string, completeForm = true, scroll = true): boolean {
   return true
 }
 
-function navigate(index: number): void {
+function navigate(index: number): boolean {
   const page = pages.value[index]
-  if (page) pick(page.id)
+  return !!page && pick(page.id)
 }
 
 function linkedPageNumber(id: string): number | undefined {
@@ -614,7 +616,7 @@ function followLink(linkId: string, event: MouseEvent, pageId = currentId.value)
   try {
     const target = pdf.followLink(pageId, linkId)
     if (!target || props.pdf !== pdf || revision.value !== before || props.studio.currentUserId !== userId || !pdf.can('view')) return
-    if (target.kind === 'page') { pick(target.pageId); focus(); return }
+    if (target.kind === 'page') { if (execute(actions.goToPage, { pageId: target.pageId })) focus(); return }
     const url = new URL(target.url)
     if (['https:', 'http:', 'mailto:', 'tel:'].includes(url.protocol)) root.value?.ownerDocument.defaultView?.open(url.href, '_blank', 'noopener,noreferrer')
   } catch (reason) { report(reason) }
@@ -663,10 +665,17 @@ function openReplace(): void {
 }
 
 function runReplacement(scope: 'page' | 'document'): void {
-  if (props.studio.getCommandDisabledReasons(PDF_COMMANDS.replaceText, unitId.value).length === 0) void replace(scope)
+  if (!findBar.value?.isComposing() && props.studio.getCommandDisabledReasons(PDF_COMMANDS.replaceText, unitId.value).length === 0) void replace(scope)
 }
 
-function closeFind(): void { findOpen.value = false; void nextTick(focus) }
+function closeFind(): void {
+  findOpen.value = false
+  const pdf = props.pdf, studio = props.studio, user = studio.currentUserId, before = revision.value
+  void nextTick(() => {
+    if (props.pdf === pdf && props.studio === studio && studio.currentUserId === user && revision.value === before
+      && !findOpen.value && !modalOpen.value && !inlineDraft.value && commandHost.current()) focus()
+  })
+}
 
 function setZoom(value: unknown): void {
   if (value === 'fit-page' || value === 'fit-width') zoom.value = value
@@ -924,14 +933,30 @@ function applyPageNumbers(change: PdfPageNumberChange): void {
 
 function onThumbnailAction(action: string, pageId: string): void { execute(action, { pageId }) }
 
-function onBookmarkAction(action: 'add' | 'child' | 'edit' | 'move' | 'delete'): void {
-  if (!outlineEditable.value || modalOpen.value) return
-  if (action === 'delete') { outlineEdit.remove(); return }
+function onBookmarkAction(action: 'add' | 'child' | 'edit' | 'move' | 'delete', id?: string): boolean {
+  if (!outlineEditable.value || outlineBusy.value || modalOpen.value || actionLocked(PDF_COMMANDS.editOutline)) return false
+  const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
+  const selected = id ?? selectedBookmark.value ?? outline.value.find(entry => entry.pageId === currentId.value)?.id
+  if (action !== 'add' && !outline.value.some(entry => entry.id === selected)) return false
+  if (!prepareCurrentInput() || props.pdf !== pdf || props.studio !== studio || studio.currentUserId !== user
+    || !outlineEditable.value || actionLocked(PDF_COMMANDS.editOutline)) return false
+  if (action !== 'add') outlineEdit.select(selected)
+  if (action === 'delete') { outlineEdit.remove(); return true }
   sidebar.value = 'outline'
   if (drawingLink.value) cancelLink(false)
   formDesign.stop(); content.stop(); annotation.stop()
   if (action === 'child') outlineEdit.open('add', true)
   else outlineEdit.open(action)
+  return !!outlineDialog.value
+}
+
+function selectBookmark(id: string): boolean {
+  if (extensions.value?.isUIVisible('left-sidebar') === false) return false
+  const entry = outline.value.find(entry => entry.id === id)
+  if (!entry || entry.pageId === null && !outlineEditable.value) return false
+  if (entry.pageId !== null && !execute(actions.goToPage, { pageId: entry.pageId })) return false
+  outlineEdit.select(entry.id)
+  return true
 }
 
 function onMove(pageId: string, index: number): void { execute(actions.movePage, { pageId, index }) }
@@ -1135,14 +1160,14 @@ function openOcr(): void {
   ocr.open()
 }
 
-function execute(command: string, input?: unknown): void {
+function execute(command: string, input?: unknown): boolean {
   try {
     const params = { ...(input && typeof input === 'object' ? input : {}), unitId: unitId.value }
     if (command === INVOKE_WORKBENCH_MENU) {
       void extensions.value?.execute(input, unitId.value).catch(report)
     } else if (isPdfWorkbenchAction(command)) {
       const owner = pdfUnitsFor(props.studio)
-      props.studio.executeCommandSync(command, owner.workbench.forHost(params, commandHost))
+      return props.studio.executeCommandSync(command, owner.workbench.forHost(params, commandHost)) === true
     } else if (command === PDF_COMMANDS.undo) {
       if (!modalOpen.value && prepareCurrentInput() && props.pdf.canUndo()) props.pdf.undo()
     } else if (command === PDF_COMMANDS.redo) {
@@ -1151,11 +1176,36 @@ function execute(command: string, input?: unknown): void {
       void props.studio.executeCommand(command, input === undefined || command.startsWith('pdf.') ? params : input).catch(report)
     }
   } catch (reason) { report(reason) }
+  return false
 }
 
 function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenchActionParams>): boolean {
   if (modalOpen.value || actionLocked(command)) return false
   if (params.pageId !== undefined && !pages.value.some(page => page.id === params.pageId)) return false
+  switch (command) {
+    case actions.findPrevious:
+    case actions.findNext:
+      return canSearch.value && !findBar.value?.isComposing() && prepareCurrentInput() && stepFind(command === actions.findNext ? 1 : -1)
+    case actions.closeFind:
+      if (!findOpen.value || findBar.value?.isComposing()) return false
+      closeFind(); return true
+    case actions.toggleReplace:
+      if (!findOpen.value || !canEditContent.value || findBar.value?.isComposing()) return false
+      replaceOpen.value = !replaceOpen.value; return true
+    case actions.cancelReplacement:
+      if (!replacing.value) return false
+      cancelReplacement(); return true
+    case actions.goToPage:
+      if (params.pageId !== undefined) return pick(params.pageId)
+      if (params.index !== undefined) return navigate(params.index)
+      return typeof params.value === 'number' && navigate(params.value - 1)
+    case actions.selectBookmark: return typeof params.value === 'string' && selectBookmark(params.value)
+    case actions.addBookmark: return onBookmarkAction('add')
+    case actions.addChildBookmark: return onBookmarkAction('child', typeof params.value === 'string' ? params.value : undefined)
+    case actions.editBookmark: return onBookmarkAction('edit', typeof params.value === 'string' ? params.value : undefined)
+    case actions.moveBookmark: return onBookmarkAction('move', typeof params.value === 'string' ? params.value : undefined)
+    case actions.removeBookmark: return onBookmarkAction('delete', typeof params.value === 'string' ? params.value : undefined)
+  }
   // Changing tools must publish the live editor draft before its owner is reset.
   if (inputCommitActions.has(command) && !prepareCurrentInput()) return false
   performAction(command, params)
@@ -1213,7 +1263,6 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.extractPages: openPageFiles('extract', pageID); return
       case actions.splitPdf: openPageFiles('split', pageID); return
       case actions.downloadFormats: openPageFiles('download', pageID); return
-      case actions.addBookmark: onBookmarkAction('add'); return
       case actions.cropPage:
       case actions.pageSize: openPageFrame(command, pageID); return
       case actions.protect: openProtection('protect'); return
@@ -1368,11 +1417,6 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.previous: execute(actions.goToPage, { index: selectedIndex.value - 1 }); return
       case actions.next: execute(actions.goToPage, { index: selectedIndex.value + 1 }); return
       case actions.last: execute(actions.goToPage, { index: pages.value.length - 1 }); return
-      case actions.goToPage:
-        if (params.pageId !== undefined) pick(params.pageId)
-        else if (params.index !== undefined) navigate(params.index)
-        else if (typeof params.value === 'number') navigate(params.value - 1)
-        return
       case actions.thumbnails: toggleSidebar('thumbnails'); return
       case actions.organizePages: organizerOpen.value = canView.value && prepareCurrentInput(); return
       case actions.pageNumbers: openPageNumbers(); return
@@ -1415,8 +1459,10 @@ const commandHost: PdfWorkbenchHost = {
   capture: () => {
     const page = currentId.value, mode = editingMode.value, filling = fillMode.value, modal = modalOpen.value
     const object = selectedObject.value?.id, textSelection = textRectangles.value
+    const bookmark = selectedBookmark.value, panel = sidebar.value
     return () => currentId.value === page && editingMode.value === mode && fillMode.value === filling && modalOpen.value === modal
       && selectedObject.value?.id === object && textRectangles.value === textSelection
+      && selectedBookmark.value === bookmark && sidebar.value === panel
   },
   run: workbenchAction,
   prepareOutput: prepareCurrentInput,
@@ -1443,6 +1489,8 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.replace]: PDF_COMMANDS.replaceText, [actions.replaceSelection]: PDF_COMMANDS.replaceText,
   [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
   [actions.find]: PDF_COMMANDS.search, [actions.selectAllText]: PDF_COMMANDS.readText, [actions.copyText]: PDF_COMMANDS.readText,
+  [actions.findNext]: actions.goToPage, [actions.findPrevious]: actions.goToPage,
+  [actions.toggleReplace]: PDF_COMMANDS.replaceText,
   [actions.cut]: PDF_COMMANDS.removeContentObject, [actions.paste]: PDF_COMMANDS.pasteContentObject,
   [actions.formatPainter]: PDF_COMMANDS.updateContentObject, [actions.clearFormatting]: PDF_COMMANDS.updateContentObject,
   [actions.formatPainterContinuous]: PDF_COMMANDS.updateContentObject,
@@ -1457,6 +1505,8 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.cropPage]: PDF_COMMANDS.changePageFrame, [actions.pageSize]: PDF_COMMANDS.changePageFrame,
   [actions.insertLink]: PDF_COMMANDS.addLink, [actions.editLink]: PDF_COMMANDS.updateLink, [actions.removeLink]: PDF_COMMANDS.removeLink,
   [actions.addBookmark]: PDF_COMMANDS.editOutline,
+  [actions.addChildBookmark]: PDF_COMMANDS.editOutline, [actions.editBookmark]: PDF_COMMANDS.editOutline,
+  [actions.moveBookmark]: PDF_COMMANDS.editOutline, [actions.removeBookmark]: PDF_COMMANDS.editOutline,
   [actions.appendPdf]: PDF_COMMANDS.appendPages, [actions.appendBefore]: PDF_COMMANDS.appendPages, [actions.appendAfter]: PDF_COMMANDS.appendPages,
   [actions.extractPages]: PDF_COMMANDS.export, [actions.splitPdf]: PDF_COMMANDS.export,
   [actions.downloadFormats]: PDF_COMMANDS.downloadAs,
@@ -1749,6 +1799,7 @@ const shortcuts = [
   { title: '撤销', shortcut: 'Ctrl+Z' }, { title: '重做', shortcut: 'Ctrl+Y' },
   { title: '复制', shortcut: 'Ctrl+C' }, { title: '剪切', shortcut: 'Ctrl+X' }, { title: '粘贴', shortcut: 'Ctrl+V' },
   { title: '查找', shortcut: 'Ctrl+F' },
+  { title: '下一个查找结果', shortcut: 'F3' }, { title: '上一个查找结果', shortcut: 'Shift+F3' },
   { title: '替换', shortcut: 'Ctrl+H' },
   { title: '上一页', shortcut: 'Page Up' }, { title: '下一页', shortcut: 'Page Down' },
 ]
@@ -1810,6 +1861,7 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
   let command: string | undefined
+  if (!modifier && !event.altKey && key === 'f3') command = event.shiftKey ? actions.findPrevious : actions.findNext
   if (modifier && !event.altKey) {
     if (key === 's' && !event.shiftKey) command = actions.save
     if (key === 'p' && !event.shiftKey) command = actions.print
@@ -1865,8 +1917,15 @@ watch([root, () => extensions.value?.shortcuts, unitId], ([element, shortcuts, i
   cleanup(() => binding.dispose())
 }, { flush: 'post' })
 
-function toggleSidebar(panel: NonNullable<typeof sidebar.value>): void { sidebar.value = sidebar.value === panel ? null : panel }
-function closeSidebar(): void { sidebar.value = null; void nextTick(focus) }
+function toggleSidebar(panel: NonNullable<typeof sidebar.value>): void {
+  sidebar.value = sidebar.value === panel ? null : panel
+  if (sidebar.value) return
+  const pdf = props.pdf, studio = props.studio, user = studio.currentUserId, before = revision.value
+  void nextTick(() => {
+    if (props.pdf === pdf && props.studio === studio && studio.currentUserId === user && revision.value === before
+      && !sidebar.value && !modalOpen.value && !inlineDraft.value && commandHost.current()) focus()
+  })
+}
 
 defineExpose({ save, saveCopy, focus })
 </script>
@@ -1889,9 +1948,11 @@ defineExpose({ save, saveCopy, focus })
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
         :index="findIndex" :count="findOutcome?.matches.length ?? 0" :truncated="findOutcome?.truncated" :searched="!!findOutcome"
-        :busy="findBusy" :error="findError" :editable="canEditContent" :replacing="replacing" :replaced="replaced" :replace-error="replaceError"
-        v-model:replace-open="replaceOpen" v-model:replacement="replacement"
-        @step="stepFind" @close="closeFind" @cancel-replacement="cancelReplacement"
+        :busy="findBusy" :error="findError" :editable="canEditContent" :replacing="replacing" :replaced="replaced" :replace-error="replaceError" :search-disabled="!canSearch"
+        :replace-open="replaceOpen" v-model:replacement="replacement" :is-action-disabled="actionLocked"
+        @update:replace-open="execute(actions.toggleReplace)"
+        @step="direction => execute(direction === 1 ? actions.findNext : actions.findPrevious)"
+        @close="execute(actions.closeFind)" @cancel-replacement="execute(actions.cancelReplacement)"
         @replace="scope => execute(scope === 'page' ? actions.replacePage : actions.replaceDocument)" />
       <Alert v-if="error" type="error" :title="error" :closable="true" show-icon @close="error = ''" />
       <div v-if="imageBusy && !imageRequest" class="pdf-image-progress" role="status" aria-live="polite">
@@ -1906,10 +1967,11 @@ defineExpose({ save, saveCopy, focus })
         <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
           <PdfPageThumbnails v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
             :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
-            :is-action-disabled="actionLocked" @close="closeSidebar" @insert="execute(actions.insertAfter)"
+            :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
             @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
           <PdfPageOutline v-show="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
-            @close="closeSidebar" @navigate="id => execute(actions.goToPage, { pageId: id })" @select="outlineEdit.select" @edit="onBookmarkAction" />
+            :is-action-disabled="actionLocked" @close="execute(actions.outline)"
+            @select="id => execute(actions.selectBookmark, { value: id })" @execute="(command, id) => execute(command, { value: id })" />
         </template>
         <div ref="viewport" class="pdf-viewport" :class="{ 'is-hand-mode': handEnabled(), 'is-grabbing': grabbing, 'is-format-painter': !!formatPainter }" tabindex="0" role="region"
           :aria-label="`PDF 第 ${selectedIndex + 1} 页，共 ${pages.length} 页`"

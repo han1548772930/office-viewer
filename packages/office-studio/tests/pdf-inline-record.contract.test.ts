@@ -36,4 +36,14 @@ describe('native PDF record input geometry and retained text', () => {
     expect(pdfInlineRecordAtPoint(source, records, { x: (box.left + box.width / 2) / 600, y: box.top / 800 }, 600, 800, 0)).toBe('next')
     expect(pdfInlineRecordAtPoint(source, [], { x: .2, y: .3 }, 600, 800, 0)).toBeUndefined()
   })
+  it('keeps mixed styles and untouched IDs when editing a structured record', () => {
+    const body = { kind: 'paragraph' as const, blocks: [{ id: 'styled', text: 'BoldItalic', textRuns: [
+      { start: 0, end: 4, textStyle: { bold: true } }, { start: 4, end: 10, textStyle: { italic: true } },
+    ] }, { id: 'retained', text: 'Other' }] }
+    const next = changePdfInlineRecord(body, 'styled', 'BoldItalic!')
+    expect(next).toMatchObject({ blocks: [{ id: 'styled', text: 'BoldItalic!', textRuns: [
+      { start: 0, end: 4, textStyle: { bold: true } }, { start: 4, end: 11, textStyle: { italic: true } },
+    ] }, body.blocks[1]] })
+    expect(body.blocks[0]!.text).toBe('BoldItalic')
+  })
 })

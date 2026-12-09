@@ -25,6 +25,21 @@ buffers, inverse affine transforms, conservative pixel-area intersection, bounde
 lopdf 0.48.0 / jpeg-decoder 0.3.2 decoding, and a fresh lossless Image XObject.
 The original resource is retired and surviving aliases reject the atomic rewrite.
 Current sample paths cover 8-bit DeviceGray/RGB/CMYK with supported lossless
-filters and Gray/RGB JPEG. Masks, indexed/ICC spaces, reused placements and
+filters and Gray/RGB JPEG. An 8-bit DeviceGray soft mask is rewritten on its own
+pixel grid; both original color and alpha resources must become unreachable.
+Hard masks, premultiplied Matte, indexed/ICC spaces, reused placements and
 unverified alternate content remain explicit unsupported cases. No C++ runtime,
 external SDK or UI behavior is imported. Copyright and license above apply.
+
+Native Form XObject redaction data adaptation
+Path: core/PdfFile/SrcWriter/RedactOutputDev.cpp, drawForm (line 1272 onward).
+Targets: security/redaction.rs and security/redaction_xobjects.rs.
+The replacement keeps the Form BBox and Matrix, recursively rewrites verified
+content in local coordinates with the inherited page CTM, and preserves each
+resource/font scope. Page overlays are applied only by the page writer. Decode,
+operation, glyph and Form-visit budgets are shared across the target page;
+cycles, excess depth and surviving source aliases reject the atomic rewrite.
+Legacy inherited resources are copied with only verified used XObject bindings.
+Transparency groups, private author metadata, optional content and unverified
+extra Form properties remain unsupported pending their own semantic adapters.
+Copyright and license above apply; this is a data adaptation, not a UI reference.

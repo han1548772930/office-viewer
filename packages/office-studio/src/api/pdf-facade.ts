@@ -2796,7 +2796,7 @@ export class PdfUnits {
         if (!changed) return page
         const { candidate, result } = changed
         if (!result.count && !result.objects.length) return page
-        const objects = new Map(result.objects.map(object => [object.id, object.text]))
+        const objects = new Map(result.objects.map(object => [object.id, object]))
         return { ...page,
           ...(result.count ? { textEdits: Object.freeze([...(page.textEdits ?? []), Object.freeze({ ...edit, expectedCount: result.count })]) } : {}),
           ...(objects.size ? { contentObjects: applyPdfObjectReplacements(candidate.objects, objects) } : {}),

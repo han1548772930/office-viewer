@@ -1,5 +1,7 @@
-import { expect, test } from 'vitest'
-import { firstPdfFindHit } from '../src/components/pdf/use-pdf-find.ts'
+import { effectScope, ref } from 'vue'
+import { expect, test, vi } from 'vitest'
+import type { FPdf } from '../src/api/pdf-facade.ts'
+import { firstPdfFindHit, usePdfFind } from '../src/components/pdf/use-pdf-find.ts'
 
 test('PDF find starts at the current page or the next page in the requested direction', () => {
   const pages = ['page-4', 'page-1', 'page-3', 'page-2', 'last'].map(id => ({ id }))
@@ -10,4 +12,40 @@ test('PDF find starts at the current page or the next page in the requested dire
   expect(firstPdfFindHit(matches, pages, 'page-2', -1)).toBe(3)
   expect(firstPdfFindHit(matches, pages, 'page-4', -1)).toBe(3)
   expect(firstPdfFindHit(matches, pages, 'last', 1)).toBe(0)
+})
+
+test('PDF find commits the hit index only after accepted navigation and rejects reentrant results', async () => {
+  vi.useFakeTimers()
+  const scope = effectScope(), revision = ref(0), currentId = ref('one'), canView = ref(true)
+  let accept = false, reenter = false
+  const calls: string[] = []
+  const pdf = { can: () => true, getPages: () => [{ id: 'one' }, { id: 'two' }],
+    search: async () => ({ truncated: false, matches: ['one', 'two', 'two'].map(pageId => ({ pageId, text: 'hit', rectangles: [] })) }),
+  } as unknown as FPdf
+  const find = scope.run(() => usePdfFind(() => pdf, revision, canView, () => 'author', currentId,
+    { run: operation => operation() }, id => {
+      calls.push(id)
+      if (reenter) revision.value++
+      if (accept) currentId.value = id
+      return accept
+    }, ref(true)))!
+  try {
+    find.open.value = true; find.query.value = 'hit'
+    await vi.advanceTimersByTimeAsync(200)
+    expect(find.outcome.value?.matches).toHaveLength(3)
+    expect(find.index.value).toBe(-1)
+    // Starting backwards after a cancelled automatic choice still chooses the
+    // last result on or before the current page, rather than skipping a hit.
+    currentId.value = 'two'; accept = true
+    expect(find.step(-1)).toBe(true)
+    expect(find.index.value).toBe(2)
+    accept = false
+    expect(find.step(-1)).toBe(false)
+    expect(find.index.value).toBe(2)
+    accept = true; reenter = true
+    expect(find.step(-1)).toBe(false)
+    expect(find.outcome.value).toBeUndefined()
+    expect(find.index.value).toBe(-1)
+    expect(calls).toEqual(['one', 'two', 'two', 'two'])
+  } finally { find.open.value = false; scope.stop(); vi.useRealTimers() }
 })

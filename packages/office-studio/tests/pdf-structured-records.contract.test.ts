@@ -67,7 +67,7 @@ describe('PDF record boundary deletion', () => {
     const forward = deletePdfTextRecordBoundary(records, 'left', 'forward', 3)!
     expect(backward).toEqual(forward)
     expect(backward).toMatchObject({ id: 'left', offset: 3, records: [
-      { id: 'left', text: 'A😀B', style: { spacingAfter: 6 }, textStyle: { bold: false, fill: '#369' } },
+      { id: 'left', text: 'A😀B', style: { spacingAfter: 6 }, textStyle: { bold: false, fill: [.2, .4, .6] } },
       { id: 'tail', text: 'Tail' },
     ] })
     expect(backward.records[1]).toBe(records[2])
@@ -92,12 +92,16 @@ describe('PDF record boundary deletion', () => {
     expect(() => deletePdfTextRecordBoundary(records, 'left', 'left' as 'backward', 0)).toThrow(/direction/)
   })
 
-  test('incompatible nonempty styles and UTF-8 overflow reject without altering either record', () => {
+  test('distinct nonempty styles become durable runs while UTF-8 overflow leaves both records intact', () => {
     const records = [{ id: 'left', text: 'First', textStyle: { bold: true } }, { id: 'right', text: 'Second', textStyle: { bold: false } }]
-    expect(() => deletePdfTextRecordBoundary(records, 'right', 'backward', 0)).toThrow(/different local text styles/)
+    expect(deletePdfTextRecordBoundary(records, 'right', 'backward', 0)?.records[0]).toMatchObject({ text: 'FirstSecond', textRuns: [
+      { start: 0, end: 5, textStyle: { bold: true } }, { start: 5, end: 11, textStyle: { bold: false } },
+    ] })
     expect(records.map(record => record.text)).toEqual(['First', 'Second'])
     const inherited = [{ id: 'left', text: 'First' }, { id: 'right', text: 'Second', textStyle: { bold: false } }]
-    expect(() => deletePdfTextRecordBoundary(inherited, 'left', 'forward', 5)).toThrow(/different local text styles/)
+    expect(deletePdfTextRecordBoundary(inherited, 'left', 'forward', 5)?.records[0]).toMatchObject({ textRuns: [
+      { start: 0, end: 5, textStyle: undefined }, { start: 5, end: 11, textStyle: { bold: false } },
+    ] })
     const oversized = [{ id: 'left', text: '字'.repeat(11_000) }, { id: 'right', text: '字'.repeat(11_000) }]
     expect(() => deletePdfTextRecordBoundary(oversized, 'right', 'backward', 0)).toThrow(/text limit/)
     expect(oversized).toHaveLength(2)

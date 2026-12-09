@@ -57,7 +57,7 @@ describe('PDF native record input sessions', () => {
       expect(h.object.value.body).toMatchObject({ blocks: [{ id: 'first', text: 'BeforeSecond', textStyle: { bold: true } }] })
     } finally { h.scope.stop() }
   })
-  it('preserves the draft when a boundary merge would discard different local text styles', async () => {
+  it('merges different local styles into retained runs and publishes only the accepted draft', async () => {
     const h = fixture()
     try {
       h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [
@@ -65,11 +65,19 @@ describe('PDF native record input sessions', () => {
       ] } }
       const opening = h.editor.start(h.object.value); h.resolve(); await opening
       h.editor.deleteBoundary('forward', 4)
-      expect(h.errors).toHaveLength(1)
-      expect(h.editor.draft.value?.body).toEqual(h.object.value.body)
-      expect(h.editor.draft.value?.value).toBe('Bold')
-      expect(h.editor.commit()).toBe(true)
+      h.resolve(); await nextTick()
+      expect(h.errors).toHaveLength(0)
+      expect(h.editor.draft.value?.value).toBe('BoldItalic')
+      expect(h.editor.draft.value?.body).toMatchObject({ blocks: [{ id: 'first', textRuns: [
+        { start: 0, end: 4, textStyle: { bold: true } }, { start: 4, end: 10, textStyle: { italic: true } },
+      ] }] })
       expect(h.patches).toHaveLength(0)
+      h.editor.change('BoldItalic!')
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+      expect(h.object.value.body).toMatchObject({ blocks: [{ text: 'BoldItalic!', textRuns: [
+        { start: 0, end: 4, textStyle: { bold: true } }, { start: 4, end: 11, textStyle: { italic: true } },
+      ] }] })
     } finally { h.scope.stop() }
   })
   it('coalesces typing layout, rejects stale results, and leaves input and commit available', async () => {

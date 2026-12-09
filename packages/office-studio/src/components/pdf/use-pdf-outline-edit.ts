@@ -103,6 +103,9 @@ export function usePdfOutlineEdit(options: {
     if (selected.value && !options.entries().some(entry => entry.id === selected.value)) selected.value = undefined
   })
   watch(options.pdf, () => { selected.value = undefined })
+  watch(options.pageId, pageId => {
+    if (options.entries().find(entry => entry.id === selected.value)?.pageId !== pageId) selected.value = undefined
+  }, { flush: 'sync' })
   onBeforeUnmount(() => close(false))
   return { request, selected, busy, error, open, select, apply, remove, close, closed }
 }

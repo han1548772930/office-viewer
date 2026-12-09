@@ -306,6 +306,151 @@ interface PdfPrintCapture {
   pages: Array<{ width: string; height: string; loaded: boolean; imageBox?: string[] }>
 }
 
+test('PDF outline navigation and editing preserve selection when UI commands are cancelled', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
+  const outline = workbench.getByRole('complementary', { name: 'PDF 目录' })
+  await evaluateWorkbench(page, ({ studio }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (['pdf.ui.go-to-page', 'pdf.ui.add-bookmark', 'pdf.ui.add-child-bookmark', 'pdf.ui.edit-bookmark',
+        'pdf.ui.move-bookmark', 'pdf.ui.remove-bookmark', 'pdf.ui.toggle-outline'].includes(event.id)) event.cancel = true
+    })
+    Object.assign(window, { releasePdfOutlineVeto: () => veto.dispose() })
+  })
+  await outline.getByText('Second chapter', { exact: true }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await expect(outline.locator('.ant-tree-node-selected')).toHaveText('First chapter')
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  for (const name of ['添加书签', '添加子书签', '编辑书签', '移动书签', '删除书签']) {
+    await outline.getByRole('button', { name, exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  await outline.getByRole('button', { name: '关闭目录', exact: true }).click()
+  await expect(outline).toBeVisible()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
+  await page.evaluate(() => (window as Window & { releasePdfOutlineVeto?: () => void }).releasePdfOutlineVeto?.())
+  await outline.getByRole('button', { name: '编辑书签', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑书签', exact: true })
+  await expect(dialog.getByRole('textbox', { name: '书签标题', exact: true })).toHaveValue('First chapter')
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  await outline.getByText('Second chapter', { exact: true }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  await viewport.press('ControlOrMeta+Home')
+  await expect(outline.locator('.ant-tree-node-selected')).toHaveText('First chapter')
+})
+
+test('PDF find keeps the accepted hit on cancelled navigation and shares locks, F3 and IME guards', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await viewport.press('ControlOrMeta+f')
+  const find = workbench.getByRole('search', { name: 'PDF 查找' })
+  await find.getByRole('checkbox', { name: '区分大小写' }).check()
+  const query = find.getByRole('textbox', { name: '在 PDF 中查找' })
+  await query.fill('Alpha')
+  await expect(find.getByText('1 / 2', { exact: true })).toBeVisible()
+  await evaluateWorkbench(page, ({ studio }) => {
+    const veto = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.go-to-page' || event.id === 'pdf.ui.close-find') event.cancel = true
+    })
+    Object.assign(window, { releasePdfFindVeto: () => veto.dispose() })
+  })
+  await find.getByRole('button', { name: '下一个结果', exact: true }).click()
+  await expect(find.getByText('1 / 2', { exact: true })).toBeVisible()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+  await query.press('Escape')
+  await expect(find).toBeVisible()
+  await page.evaluate(() => (window as Window & { releasePdfFindVeto?: () => void }).releasePdfFindVeto?.())
+  await query.press('F3')
+  await expect(find.getByText('2 / 2', { exact: true })).toBeVisible()
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  await query.press('Shift+F3')
+  await expect(find.getByText('1 / 2', { exact: true })).toBeVisible()
+  await find.getByRole('button', { name: '查找和替换', exact: true }).click()
+  const replacement = find.getByRole('textbox', { name: '替换为', exact: true })
+  await replacement.dispatchEvent('compositionstart')
+  await expect(find.getByRole('button', { name: '下一个结果', exact: true })).toBeDisabled()
+  expect(await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.close-find',
+    { unitId: officeAPI.getActivePdf()!.getId() }))).toBe(false)
+  await expect(find).toBeVisible()
+  await replacement.dispatchEvent('compositionend')
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    studio.acquireCommandLock(['pdf.ui.find-next', 'pdf.ui.find-previous', 'pdf.command.replace-text'],
+      { id: 'pdf-find-test', message: '查找替换已锁定' }, { unitId: officeAPI.getActivePdf()!.getId() })
+  })
+  await expect(find.getByRole('button', { name: '下一个结果', exact: true })).toBeDisabled()
+  await expect(find.getByRole('button', { name: '上一个结果', exact: true })).toBeDisabled()
+  await expect(find.getByRole('button', { name: '替换全文档', exact: true })).toBeDisabled()
+  await find.getByRole('button', { name: '关闭查找', exact: true }).click()
+  await expect(find).toBeHidden()
+  await expect(viewport).toBeFocused()
+})
+
+test('PDF outline and thumbnail controls display shared native and UI command locks', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
+  const outline = workbench.getByRole('complementary', { name: 'PDF 目录' })
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const lock = studio.acquireCommandLock(['pdf.command.edit-outline', 'pdf.ui.go-to-page', 'pdf.ui.toggle-outline', 'pdf.ui.toggle-thumbnails'],
+      { id: 'pdf-navigation-test', message: '导航编辑已锁定' }, { unitId: officeAPI.getActivePdf()!.getId() })
+    Object.assign(window, { releasePdfNavigationLock: () => lock.dispose() })
+  })
+  for (const name of ['添加书签', '添加子书签', '编辑书签', '移动书签', '删除书签', '关闭目录']) {
+    await expect(outline.getByRole('button', { name, exact: true })).toBeDisabled()
+  }
+  await expect(workbench.getByRole('button', { name: '目录导航', exact: true })).toBeDisabled()
+  await page.evaluate(() => (window as Window & { releasePdfNavigationLock?: () => void }).releasePdfNavigationLock?.())
+  await expect(outline.getByRole('button', { name: '编辑书签', exact: true })).toBeEnabled()
+  await outline.getByRole('button', { name: '关闭目录', exact: true }).click()
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.toggle-thumbnails', { unitId: officeAPI.getActivePdf()!.getId() }))
+  const thumbnails = workbench.getByRole('complementary', { name: '页面缩略图' })
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    studio.acquireCommandLock(['pdf.ui.go-to-page', 'pdf.ui.toggle-thumbnails'],
+      { id: 'pdf-thumbnails-test', message: '缩略图导航已锁定' }, { unitId: officeAPI.getActivePdf()!.getId() })
+  })
+  await expect(thumbnails.getByRole('button', { name: '第 2 页', exact: true })).toBeDisabled()
+  await expect(thumbnails.getByRole('button', { name: '关闭缩略图', exact: true })).toBeDisabled()
+})
+
+test('PDF bookmark deletion commits the active text draft, refuses IME and keeps separate undo entries', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const identity = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const object = target.addContentObject({ kind: 'text', text: 'Before', bounds: [.2, .5, .8, .65] })!
+    studio.executeCommandSync('pdf.ui.toggle-outline', { unitId: pdf.getId() })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { object, bookmark: pdf.getOutline().find(entry => entry.title === 'First chapter')!.id }
+  })
+  const paper = viewport.locator(activePaperSelector)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const size = (await paper.boundingBox())!
+  await paper.dblclick({ position: { x: size.width * .3, y: size.height * .56 } })
+  const input = paper.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(input).toBeFocused()
+  await input.fill('After')
+  await input.dispatchEvent('compositionstart')
+  const remove = () => evaluateWorkbench(page, ({ studio, officeAPI }, id) => studio.executeCommandSync('pdf.ui.remove-bookmark',
+    { unitId: officeAPI.getActivePdf()!.getId(), value: id }), identity.bookmark)
+  expect(await remove()).toBe(false)
+  await expect(input).toHaveValue('After')
+  await input.dispatchEvent('compositionend', { data: 'After' })
+  expect(await remove()).toBe(true)
+  const snapshot = () => evaluateWorkbench(page, ({ officeAPI }, identity) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { text: pdf.getPageByIndex(0)!.getContentObjects().find(item => item.id === identity.object)?.text,
+      bookmark: pdf.getOutline().some(entry => entry.id === identity.bookmark) }
+  }, identity)
+  await expect.poll(snapshot).toEqual({ text: 'After', bookmark: false })
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(snapshot).toEqual({ text: 'After', bookmark: true })
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(snapshot).toEqual({ text: 'Before', bookmark: true })
+})
+
 async function interceptPrint(page: Page, inspectLayout = false): Promise<void> {
   await page.evaluate(inspectLayout => {
     const capture = window as Window & { pdfPrintCaptures?: PdfPrintCapture[] }
@@ -1756,15 +1901,19 @@ test('PDF redaction retains page range marks and the original document when nati
   await expect(marks.getByRole('button', { name: '移除标记' })).toHaveCount(0)
 })
 
-test('PDF partial image redaction changes native samples, preserves the surrounding image and reopens after undo and redo', async ({ page }) => {
+for (const inForm of [false, true]) for (const softMask of [false, true]) {
+test(`PDF partial ${softMask ? 'soft-masked' : 'opaque'} image redaction ${inForm ? 'inside a transformed Form' : 'on the page'} preserves surrounding samples, history and native reopening`, async ({ page }) => {
   const image = 'FF0000'.repeat(100) + '>'
-  const content = 'q 160 0 0 160 20 20 cm /Photo Do Q'
+  const content = inForm ? '/Frame Do' : 'q 160 0 0 160 20 20 cm /Photo Do Q'
+  const binding = inForm ? `/Frame ${softMask ? 7 : 6} 0 R` : '/Photo 5 0 R'
   await openSource(page, encodedPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>',
-    '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Photo 5 0 R >> >> >>',
+    `<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << ${binding} >> >> >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 ${softMask ? '/SMask 6 0 R ' : ''}/Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+    ...(softMask ? [`<< /Type /XObject /Subtype /Image /Width 5 /Height 5 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 51 >>\nstream\n${'FF'.repeat(25)}>\nendstream`] : []),
+    ...(inForm ? ['<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 1 1] /Matrix [160 0 0 160 20 20] /Resources << /XObject << /Photo 5 0 R >> >> /Length 9 >>\nstream\n/Photo Do\nendstream'] : []),
   ]))
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
   const paper = viewport.locator(activePaperSelector)
@@ -1790,6 +1939,7 @@ test('PDF partial image redaction changes native samples, preserves the surround
   await saveAndReopenPdf(page, viewport)
   expect(await samples()).toMatchObject({ inside: [0, 0, 0], outside: [255, 0, 0] })
 })
+}
 
 async function pdfDownload(download: Download) {
   const path = await download.path()

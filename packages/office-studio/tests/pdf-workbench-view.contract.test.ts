@@ -41,6 +41,28 @@ describe('PDF page viewport', () => {
 })
 
 describe('PDF workbench command ownership', () => {
+  it('preserves UTF-16 editor selections through explicit and public command routing', () => {
+    const routing = new PdfWorkbenchHosts()
+    const calls: unknown[] = []
+    const host: PdfWorkbenchHost = {
+      current: () => true, focused: () => true, capture: () => () => true,
+      run: (action, params) => { calls.push([action, params.selectionStart, params.selectionEnd]); return true },
+    }
+    routing.bind('doc', host)
+    const params = { unitId: 'doc', selectionStart: 2, selectionEnd: 7 }
+    routing.run(PDF_WORKBENCH_ACTIONS.splitTextRecord, routing.forHost(params, host))
+    routing.run(PDF_WORKBENCH_ACTIONS.deleteTextRecordBoundary, { ...params, value: 'backward' })
+    expect(calls).toEqual([
+      [PDF_WORKBENCH_ACTIONS.splitTextRecord, 2, 7], [PDF_WORKBENCH_ACTIONS.deleteTextRecordBoundary, 2, 7],
+    ])
+    const captured = routing.capture(params)
+    params.selectionEnd = 8
+    expect(() => captured.assertCurrent()).toThrow(/context changed/)
+    for (const invalid of [{ selectionStart: -1 }, { selectionEnd: 1.5 }, { selectionStart: 8, selectionEnd: 2 }]) {
+      expect(() => routing.run(PDF_WORKBENCH_ACTIONS.splitTextRecord, { unitId: 'doc', ...invalid })).toThrow(/parameters/)
+    }
+  })
+
   it('uses the focused view for public operations and honors the explicit source view for toolbar calls', () => {
     const routing = new PdfWorkbenchHosts()
     const calls: string[] = []
