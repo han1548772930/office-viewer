@@ -22,6 +22,7 @@ pub use content::content_objects::{
     PdfContentAlignment, PdfContentDirection, PdfContentObjectKind, PdfContentObjectSpec,
     PdfNativeContentObject,
 };
+pub use content::divider::{PdfDividerLineCap, PdfDividerLineJoin, PdfDividerStrokeStyle};
 pub use content::ocr::{PdfOcrPage, PdfOcrSpan, apply_pdf_ocr};
 pub use content::search::{
     PdfSearch, PdfSearchMatch, PdfSearchOutcome, PdfSearchPage, PdfSearchRectangle,

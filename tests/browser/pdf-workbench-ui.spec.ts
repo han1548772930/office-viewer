@@ -4,6 +4,27 @@ import { evaluateWorkbench } from './helpers/workbench-runtime'
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] })
 
+const activePaperSelector = '[data-pdf-current-page="true"] .pdf-page-canvas'
+
+async function openPdfToolTab(workbench: Locator, name: '文件' | '表单' | '脱敏'): Promise<void> {
+  const tab = workbench.getByRole('tab', { name, exact: true })
+  if (await tab.isVisible()) { await tab.click(); return }
+  const tools = { 文件: ['视图', '文件工具'], 表单: ['插入', '表单工具'], 脱敏: ['批注', '脱敏工具'] } as const
+  const [parent, trigger] = tools[name]
+  await workbench.getByRole('tab', { name: parent, exact: true }).click()
+  await workbench.getByRole('button', { name: trigger, exact: true }).click()
+  await expect(tab).toHaveAttribute('aria-selected', 'true')
+}
+
+async function zoomPdf(page: Page, workbench: Locator, value: string): Promise<void> {
+  const active = await workbench.locator('[role="tab"][aria-selected="true"]').textContent()
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
+  await workbench.getByRole('button', { name: '缩放', exact: true }).click()
+  await page.getByRole('menuitem', { name: value, exact: true }).click()
+  if (active && active !== '视图') await workbench.getByRole('tab', { name: active, exact: true }).click()
+}
+
+
 function encodedPdf(objects: readonly string[], infoObject?: number): Buffer {
   let pdf = '%PDF-1.7\n'
   const xref = ['0000000000 65535 f \n']
@@ -83,8 +104,8 @@ async function openSource(page: Page, source = nativePdfFixture()): Promise<void
   await page.locator('.file-picker-host input[type=file]').setInputFiles({
     name: 'workbench.pdf', mimeType: 'application/pdf', buffer: source,
   })
-  await expect(page.locator('.pdf-workbench .pdf-viewport canvas[data-render-backend]')).toBeVisible()
-  await expect(page.locator('.pdf-workbench .pdf-viewport .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.locator('.pdf-workbench .pdf-viewport [data-pdf-current-page="true"] canvas[data-render-backend]')).toBeVisible()
+  await expect(page.locator('.pdf-workbench .pdf-viewport [data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
 }
 
 async function saveAndReopenPdf(page: Page, viewport: Locator, artifactPath?: string): Promise<void> {
@@ -102,7 +123,7 @@ async function saveAndReopenPdf(page: Page, viewport: Locator, artifactPath?: st
     const currentId = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()?.getId())
     return !!currentId && currentId !== previousId
   }).toBe(true)
-  await expect(viewport.locator('.pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+  await expect(viewport.locator(activePaperSelector)).toHaveAttribute('aria-busy', 'false')
 }
 
 test('PDF thumbnail navigation, page edit, undo and native download use the same page model', async ({ page }) => {
@@ -119,15 +140,17 @@ test('PDF thumbnail navigation, page edit, undo and native download use the same
   await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
   await viewport.press('ControlOrMeta+y')
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
-  const zoom = workbench.getByRole('combobox', { name: 'PDF 缩放' })
-  await zoom.click()
-  await page.getByRole('option', { name: '100%', exact: true }).click()
-  await expect(viewport.locator('.pdf-page-canvas')).toHaveCSS('width', '480px')
+  await zoomPdf(page, workbench, '100%')
+  await expect(viewport.locator(activePaperSelector)).toHaveCSS('width', '480px')
 
   await saveAndReopenPdf(page, viewport)
-  await expect(workbench.locator('.pdf-status-zoom').getByText('适合页面', { exact: true })).toBeVisible()
+  await expect.poll(() => viewport.evaluate(element => {
+    const scale = Math.min((element.clientWidth - 40) / 360, (element.clientHeight - 40) / 320)
+    const paper = element.querySelector('[data-pdf-current-page="true"] .pdf-page-canvas')!
+    return Math.abs(paper.getBoundingClientRect().width - 360 * scale) < 2
+  })).toBe(true)
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '文档信息', exact: true }).click()
   const information = page.getByRole('dialog', { name: '文档信息' })
   await expect(information.getByText('Workbench fixture', { exact: true })).toBeVisible()
@@ -236,6 +259,7 @@ test('PDF outline navigates by the source page identity after reordering and rem
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
   await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
   const outline = workbench.getByLabel('PDF 目录', { exact: true })
   const second = outline.getByText('Second chapter', { exact: true })
@@ -258,6 +282,7 @@ test('PDF current-page bookmark can be edited directly from the outline and save
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
   await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
   const outline = workbench.getByRole('complementary', { name: 'PDF 目录' })
   await outline.getByRole('button', { name: '编辑书签', exact: true }).click()
@@ -270,6 +295,7 @@ test('PDF current-page bookmark can be edited directly from the outline and save
   await expect(outline.getByText('First chapter updated', { exact: true })).toBeVisible()
   await expect(viewport).toBeFocused()
   await saveAndReopenPdf(page, viewport)
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
   await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
   await outline.getByText('First chapter updated', { exact: true }).click()
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
@@ -406,7 +432,7 @@ test('PDF print cancel restores focus and revoked permission closes the dialog b
 test('native PDF link hit-testing and keyboard activation respect the cancellable link command', async ({ page }) => {
   await openSource(page)
   const viewport = page.locator('.pdf-workbench').getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   const bounds = await paper.boundingBox()
   if (!bounds) throw new Error('Expected the main page canvas')
   await evaluateWorkbench(page, ({ officeAPI }) => {
@@ -450,7 +476,7 @@ test('PDF link drawing on a rotated page, target editing and deletion share the 
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   await workbench.getByRole('button', { name: '向右旋转', exact: true }).click()
   await expect(paper).toHaveAttribute('aria-busy', 'false')
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
@@ -530,7 +556,7 @@ test('PDF link keyboard rectangle rejects invalid geometry and discards a draft 
   const insertLink = workbench.getByRole('button', { name: '插入链接', exact: true })
   await insertLink.click()
   await viewport.press('Escape')
-  await expect(viewport.locator('.pdf-page-canvas')).not.toHaveClass(/is-drawing-link/)
+  await expect(viewport.locator(activePaperSelector)).not.toHaveClass(/is-drawing-link/)
   await insertLink.click()
   await viewport.press('Enter')
   const dialog = page.getByRole('dialog', { name: '插入链接' })
@@ -552,7 +578,7 @@ test('PDF native glyph drag and clipboard respect selection, rotation and copy p
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   const selectAll = workbench.getByRole('button', { name: '选择本页文字' })
   const copy = workbench.getByRole('button', { name: '复制文字' })
   await expect(selectAll).toBeEnabled()
@@ -598,12 +624,11 @@ test('PDF Hand tool pans the current page and leaves native text selection to Se
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
-  const zoom = workbench.getByRole('combobox', { name: 'PDF 缩放' })
-  await zoom.click()
-  await page.getByRole('option', { name: '300%', exact: true }).click()
+  const paper = viewport.locator(activePaperSelector)
+  await zoomPdf(page, workbench, '300%')
   await expect(paper).toHaveCSS('height', '1280px')
-  await workbench.getByRole('button', { name: '手形工具' }).click()
+  await workbench.getByRole('combobox', { name: '选择模式' }).click()
+  await page.getByRole('option', { name: '手形工具', exact: true }).click()
   const bounds = await viewport.boundingBox()
   if (!bounds) throw new Error('Expected a scrollable PDF viewport')
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
@@ -612,7 +637,8 @@ test('PDF Hand tool pans the current page and leaves native text selection to Se
   await page.mouse.up()
   await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBeGreaterThan(100)
   await expect(workbench.getByRole('button', { name: '选择本页文字' })).toBeDisabled()
-  await workbench.getByRole('button', { name: '选择文字' }).click()
+  await workbench.getByRole('combobox', { name: '选择模式' }).click()
+  await page.getByRole('option', { name: '选择文字', exact: true }).click()
   await expect(workbench.getByRole('button', { name: '选择本页文字' })).toBeEnabled()
   await viewport.press('ControlOrMeta+a')
   await expect(paper).toHaveAttribute('data-pdf-text-selection', /[1-9]/)
@@ -631,7 +657,7 @@ test('PDF comment tools create rotated text markup and native ink using persiste
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   await workbench.getByRole('button', { name: '向右旋转', exact: true }).click()
   const selectAll = workbench.getByRole('button', { name: '选择本页文字' })
   await expect(selectAll).toBeEnabled()
@@ -649,7 +675,7 @@ test('PDF comment tools create rotated text markup and native ink using persiste
   await viewport.press('ControlOrMeta+y')
   expect((await pageAnnotations(page))[0]!.id).toBe(underline.id)
 
-  await workbench.getByRole('button', { name: '自由绘图' }).click()
+  await workbench.getByRole('button', { name: '自由画笔' }).click()
   await workbench.getByRole('button', { name: '批注样式' }).click()
   const style = page.getByRole('dialog', { name: '自由绘图样式' })
   await style.getByRole('spinbutton', { name: '批注不透明度' }).fill('58')
@@ -745,7 +771,7 @@ test('PDF stamp presets place on a rotated page, move with one history entry and
   await openSource(page, singlePagePdfFixture('Stamp review'))
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   await workbench.getByRole('button', { name: '向右旋转', exact: true }).click()
   await workbench.getByRole('tab', { name: '批注', exact: true }).click()
   const stamp = workbench.getByRole('button', { name: '图章', exact: true })
@@ -862,7 +888,7 @@ test('PDF AcroForm fill mode commits text, checkboxes, cross-page radio groups a
   await openSource(page, formPdfFixture())
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await workbench.getByRole('tab', { name: '表单', exact: true }).click()
+  await openPdfToolTab(workbench, '表单')
   await workbench.getByRole('button', { name: '开始填写' }).click()
   const editor = viewport.locator('.pdf-form-editor')
   const name = editor.getByRole('textbox', { name: 'Name' })
@@ -916,7 +942,7 @@ test('PDF AcroForm fill mode commits text, checkboxes, cross-page radio groups a
 test('PDF AcroForm revokes the active input bridge and discards its uncommitted draft', async ({ page }) => {
   await openSource(page, formPdfFixture())
   const workbench = page.locator('.pdf-workbench')
-  await workbench.getByRole('tab', { name: '表单', exact: true }).click()
+  await openPdfToolTab(workbench, '表单')
   await workbench.getByRole('button', { name: '开始填写' }).click()
   const name = workbench.locator('.pdf-form-editor').getByRole('textbox', { name: 'Name' })
   await name.fill('Uncommitted')
@@ -946,11 +972,55 @@ async function dragPageRegion(page: Page, paper: Locator, from: [number, number]
   await page.mouse.up()
 }
 
+test('PDF export and print commit the current text draft once and wait for linked IME input', async ({ page }) => {
+  await openSource(page)
+  await interceptPrint(page)
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入文本框' }).click()
+  await dragPageRegion(page, viewport.locator(activePaperSelector), [.15, .42], [.6, .60])
+  const text = workbench.getByRole('complementary', { name: 'PDF 对象属性' }).getByRole('textbox', { name: '对象文字' })
+  await text.fill('Current export draft')
+  const revision = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  expect((await pdfContentObjects(page))[0]!.text).toBe('')
+
+  await text.dispatchEvent('compositionstart', { data: '文' })
+  const blocked = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    try { return !await officeAPI.exportPdfAsync(pdf.getId()) }
+    catch (reason) { return reason instanceof DOMException && reason.name === 'AbortError' }
+  })
+  expect(blocked).toBe(true)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+  await expect(text).toHaveValue('Current export draft')
+  await text.dispatchEvent('compositionend', { data: '' })
+
+  const reopenedText = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const file = await officeAPI.exportPdfAsync(pdf.getId())
+    if (!file) throw new Error('The open PDF must export after composition ends')
+    const reopened = await officeAPI.openPdf(file, { makeCurrent: false })
+    return reopened.getContentObjects(reopened.getPages()[0]!.id)[0]!.text
+  })
+  expect(reopenedText).toBe('Current export draft')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision + 1)
+
+  await text.fill('Current print draft')
+  await viewport.press('ControlOrMeta+p')
+  const dialog = page.getByRole('dialog', { name: '打印 PDF' })
+  await expect(dialog).toBeVisible()
+  expect((await pdfContentObjects(page))[0]!.text).toBe('Current print draft')
+  await dialog.getByRole('button', { name: /^打\s*印$/ }).click()
+  await expect.poll(async () => (await printCaptures(page)).length).toBe(1)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision + 2)
+})
+
 test('PDF content text boxes accept native content and properties, move and resize through the canvas, and reopen', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '插入文本框' }).click()
   await dragPageRegion(page, paper, [.15, .42], [.6, .60])
@@ -989,11 +1059,13 @@ test('PDF overlapping shapes use native layer order, object deletion and history
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
-  await workbench.getByRole('button', { name: '矩形', exact: true }).click()
+  await workbench.getByRole('button', { name: '形状', exact: true }).click()
+  await page.getByRole('menuitem', { name: '矩形', exact: true }).click()
   await dragPageRegion(page, paper, [.2, .42], [.62, .7])
-  await workbench.getByRole('button', { name: '椭圆', exact: true }).click()
+  await workbench.getByRole('button', { name: '形状', exact: true }).click()
+  await page.getByRole('menuitem', { name: '椭圆', exact: true }).click()
   await dragPageRegion(page, paper, [.35, .48], [.7, .66])
   const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
   expect((await pdfContentObjects(page)).map(object => object.kind)).toEqual(['rectangle', 'ellipse'])
@@ -1043,8 +1115,7 @@ test('PDF page insertion from the thumbnail context menu preserves file order, h
 test('PDF page extraction uses output ranges and a split streams one independently downloadable file at a time', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
-  const fileTab = workbench.getByRole('tab', { name: '文件', exact: true })
-  await fileTab.click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '提取页面', exact: true }).click()
   const extract = page.getByRole('dialog', { name: '提取 PDF 页面' })
   await extract.getByRole('combobox', { name: '页码范围', exact: true }).click()
@@ -1170,7 +1241,7 @@ test('PDF image insertion, crop and replacement keep the native object geometry 
   const source = await pngPdfFixture(page, 12, 8), replacement = await pngPdfFixture(page, 8, 12)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
+  const paper = viewport.locator(activePaperSelector)
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
   await workbench.getByRole('button', { name: '插入图片', exact: true }).click()
   const insert = page.getByRole('dialog', { name: '插入 PDF 图片' })
@@ -1223,7 +1294,7 @@ test('PDF cleanup downloads a copy with selected metadata and forms removed and 
   expect(before.fields).toContain('Name')
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '清理 PDF 副本' }).click()
   const dialog = page.getByRole('dialog', { name: '清理 PDF 副本' })
   const confirm = dialog.getByRole('button', { name: '清理并下载' })
@@ -1246,7 +1317,7 @@ test('PDF cleanup downloads a copy with selected metadata and forms removed and 
 test('PDF cleanup permission loss closes its dialog', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   const clean = workbench.getByRole('button', { name: '清理 PDF 副本' })
   await clean.click()
   const dialog = page.getByRole('dialog', { name: '清理 PDF 副本' })
@@ -1307,7 +1378,7 @@ test('PDF document properties edit title and clear author through native history
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '文档信息', exact: true }).click()
   const info = page.getByRole('dialog', { name: '文档信息' })
   await expect(info.getByText('Workbench fixture', { exact: true })).toBeVisible()
@@ -1341,8 +1412,8 @@ test('PDF form design places one radio group across pages, shares its default an
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
-  await workbench.getByRole('tab', { name: '表单' }).click()
+  const paper = viewport.locator(activePaperSelector)
+  await openPdfToolTab(workbench, '表单')
   await workbench.getByRole('button', { name: '添加单选组' }).click()
   await dragPageRegion(page, paper, [.25, .55], [.34, .64])
   const dialog = page.getByRole('dialog', { name: '添加单选组' })
@@ -1375,8 +1446,8 @@ test('PDF form design saves a character-comb field and validates its filled valu
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
-  await workbench.getByRole('tab', { name: '表单' }).click()
+  const paper = viewport.locator(activePaperSelector)
+  await openPdfToolTab(workbench, '表单')
   await workbench.getByRole('button', { name: '添加文本字段' }).click()
   await dragPageRegion(page, paper, [.25, .55], [.64, .64])
   const dialog = page.getByRole('dialog', { name: '添加文本字段' })
@@ -1406,7 +1477,7 @@ test('PDF format downloads honor page scope, image dimensions and copy permissio
   const workbench = page.locator('.pdf-workbench')
   const toolbar = workbench.getByRole('region', { name: 'PDF 功能区' })
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await toolbar.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(toolbar, '文件')
   const open = toolbar.getByRole('button', { name: '下载内容', exact: true })
   const dialog = page.getByRole('dialog', { name: '下载 PDF 内容' })
   const confirm = dialog.getByRole('button', { name: '导出并下载' })
@@ -1474,7 +1545,7 @@ test('PDF DOCX download reopens the chosen page as text and follows copy permiss
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const toolbar = workbench.getByRole('region', { name: 'PDF 功能区' })
-  await toolbar.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(toolbar, '文件')
   const open = toolbar.getByRole('button', { name: '下载内容', exact: true })
   const dialog = page.getByRole('dialog', { name: '下载 PDF 内容' })
   const format = dialog.getByRole('combobox', { name: '文件格式' })
@@ -1521,7 +1592,7 @@ test('PDF DOCX download reopens the chosen page as text and follows copy permiss
 test('PDF/A-2b download writes the selected archival page and reopens its paper size', async ({ page }, testInfo) => {
   await openSource(page)
   const toolbar = page.getByRole('region', { name: 'PDF 功能区' })
-  await toolbar.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(toolbar, '文件')
   await toolbar.getByRole('button', { name: '下载内容', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '下载 PDF 内容' })
   await dialog.getByRole('combobox', { name: '文件格式' }).click()
@@ -1555,6 +1626,7 @@ test('PDF bookmarks add a child, update its target, move it and reopen after und
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('tab', { name: '视图', exact: true }).click()
   await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
   const sidebar = workbench.getByRole('complementary', { name: 'PDF 目录' })
   const add = page.getByRole('dialog', { name: '添加书签' })
@@ -1597,8 +1669,8 @@ test('PDF redaction keeps marks in draft, removes text next to an unrelated imag
   await openSource(page, singlePagePdfFixture('Public Secret Confidential', true))
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  const paper = viewport.locator('.pdf-page-canvas')
-  await workbench.getByRole('tab', { name: '脱敏', exact: true }).click()
+  const paper = viewport.locator(activePaperSelector)
+  await openPdfToolTab(workbench, '脱敏')
   await workbench.getByRole('button', { name: '标记区域' }).click()
   await dragPageRegion(page, paper, [.22, .55], [.48, .73])
   await expect(paper).toHaveAttribute('data-pdf-redaction-marks', '1')
@@ -1641,7 +1713,7 @@ test('PDF redaction retains page range marks and the original document when nati
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await workbench.getByRole('tab', { name: '脱敏', exact: true }).click()
+  await openPdfToolTab(workbench, '脱敏')
   await workbench.getByRole('button', { name: '标记页码范围' }).click()
   const range = page.getByRole('dialog', { name: '标记页码范围' })
   await range.getByRole('textbox', { name: '脱敏页码' }).fill('1-2')
@@ -1688,7 +1760,7 @@ async function reopenPdfDownload(page: Page, download: Download, password?: stri
     const currentId = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()?.getId())
     return !!currentId && currentId !== previousId
   }).toBe(true)
-  await expect(page.locator('.pdf-workbench .pdf-viewport .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.locator('.pdf-workbench .pdf-viewport [data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
 }
 
 async function fillPdfProtection(dialog: Locator, opening: string, owner: string): Promise<void> {
@@ -1710,7 +1782,7 @@ test('PDF protection opens with reader and owner credentials, retains reader per
   await openSource(page, singlePagePdfFixture('Protected contents'))
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '设置 PDF 保护' }).click()
   const create = page.getByRole('dialog', { name: '设置 PDF 保护' })
   const confirm = create.getByRole('button', { name: '加密并下载' })
@@ -1730,7 +1802,7 @@ test('PDF protection opens with reader and owner credentials, retains reader per
   expect((await pdfPermissions(page)).permissions).toBeNull()
 
   await reopenPdfDownload(page, protectedFile, 'Reader-first', true)
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await expect(workbench.getByRole('button', { name: '更改 PDF 保护' })).toBeDisabled()
   await expect(workbench.getByRole('button', { name: '解除 PDF 保护' })).toBeDisabled()
   await expect(workbench.getByRole('button', { name: '打印 PDF' })).toBeDisabled()
@@ -1739,7 +1811,7 @@ test('PDF protection opens with reader and owner credentials, retains reader per
   expect(await pdfPermissions(page)).toMatchObject({ permissions: { owner: false, copy: false, print: false }, copy: false, save: true })
 
   await reopenPdfDownload(page, protectedFile, 'Owner-first')
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '更改 PDF 保护' }).click()
   const change = page.getByRole('dialog', { name: '更改 PDF 保护' })
   await expect(change.getByRole('checkbox', { name: '复制和导出内容' })).not.toBeChecked()
@@ -1751,7 +1823,7 @@ test('PDF protection opens with reader and owner credentials, retains reader per
   await expect(change).toBeHidden()
   await reopenPdfDownload(page, changed, 'Owner-next')
   expect(await pdfPermissions(page)).toMatchObject({ permissions: { owner: true, copy: true, print: true }, readers: { copy: false, print: false } })
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '解除 PDF 保护' }).click()
   const remove = page.getByRole('dialog', { name: '解除 PDF 保护' })
   const removing = page.waitForEvent('download')
@@ -1767,7 +1839,7 @@ test('PDF reader can fill and annotate without content editing or copying, then 
   await openSource(page, formPdfFixture())
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
-  await workbench.getByRole('tab', { name: '文件', exact: true }).click()
+  await openPdfToolTab(workbench, '文件')
   await workbench.getByRole('button', { name: '设置 PDF 保护' }).click()
   const create = page.getByRole('dialog', { name: '设置 PDF 保护' })
   await fillPdfProtection(create, 'reader', 'owner')
@@ -1781,7 +1853,7 @@ test('PDF reader can fill and annotate without content editing or copying, then 
     permissions: { owner: false, modify: false, assemble: false, annotate: true, fill: true }, edit: false, copy: false, save: true,
   })
   await expect(workbench.getByRole('tab', { name: '插入', exact: true })).toBeHidden()
-  await workbench.getByRole('tab', { name: '表单', exact: true }).click()
+  await openPdfToolTab(workbench, '表单')
   await expect(workbench.getByRole('button', { name: '设计表单' })).toBeHidden()
   await workbench.getByRole('button', { name: '开始填写' }).click()
   const name = viewport.locator('.pdf-form-editor').getByRole('textbox', { name: 'Name' })

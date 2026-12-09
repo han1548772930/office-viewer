@@ -56,7 +56,6 @@ function confirm(): void {
     :closable="{ afterClose: () => emit('closed'), disabled: composing }" :keyboard="!composing" :mask="{ closable: false }"
     :ok-button-props="{ loading: busy, disabled: composing }" :cancel-button-props="{ disabled: composing }"
     ok-text="导出并下载" :cancel-text="busy ? '取消导出' : '取消'" destroy-on-hidden @ok="confirm" @cancel="() => { if (!composing) emit('close') }">
-    <!-- ONLYOFFICE web-apps f79972a4 FileMenuPanels.js exposes PDF/A, DOCX, RTF and TXT alongside image formats. -->
     <Form v-if="request" :model="draft" layout="vertical" :disabled="busy" @submit.prevent="confirm" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem label="文件格式" :html-for="`${id}-format`"><Select :id="`${id}-format`" v-model:value="draft.format" :options="formats" :virtual="false" /></FormItem>
       <FormItem label="页码范围" :html-for="`${id}-scope`"><Select :id="`${id}-scope`" v-model:value="draft.scope" :options="scopes" :virtual="false" /></FormItem>

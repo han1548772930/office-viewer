@@ -40,7 +40,7 @@ test('native PDF pages persist edits, selected order and independent unit permis
       reopened: reopened.getPages().map(({ width, height, rotation }) => [width, height, rotation]),
       extracted: extractedReopen.getPages().map(({ width, height, rotation }) => [width, height, rotation]),
       restored: restored.getPages().map(page => page.id),
-      defaultPaper: [inserted.width, inserted.height],
+      defaultPaper: [inserted.width, inserted.height, inserted.rotation],
       didUndo, didRedo, countAfterUndo, viewAllowed, exportAllowed, exportDenied, oldTask,
     }
   })
@@ -51,10 +51,47 @@ test('native PDF pages persist edits, selected order and independent unit permis
     reopened: [[720, 360, 90], [360, 540, 0]],
     extracted: [[360, 540, 0], [720, 360, 90]],
     restored: ['page-2', 'page-1'],
-    defaultPaper: [360, 540],
+    defaultPaper: [720, 360, 90],
     didUndo: true, didRedo: true, countAfterUndo: 3, viewAllowed: true,
     exportAllowed: false, exportDenied: true, oldTask: 'AbortError',
   })
+})
+
+test('native bulk page changes and adjacent blank paper survive snapshot and PDF reopening', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const source = officeAPI.createPdf({ name: 'Mixed paper', width: 360, height: 540 })
+    source.insertPage(1, { width: 500, height: 350 })
+    source.insertPage(2, { width: 720, height: 360 })
+    const pdf = await officeAPI.openPdf(await source.exportPdf())
+    const [one, two, three] = pdf.getPages().map(({ id }) => id) as [string, string, string]
+    const shape = (unit: typeof pdf) => unit.getPages().map(({ width, height, rotation }) => [width, height, rotation])
+    const revisions = [pdf.getRevision()]
+    pdf.changePages({ type: 'rotate-many', pageIds: [one, three], degrees: 90 })
+    revisions.push(pdf.getRevision())
+    pdf.changePages({ type: 'reorder', pageIds: [three, two, one] })
+    revisions.push(pdf.getRevision())
+    pdf.changePages({ type: 'delete-many', pageIds: [one, three] })
+    revisions.push(pdf.getRevision())
+    const deleted = shape(pdf)
+    const undone = pdf.undo()
+    const orderAfterUndo = pdf.getPages().map(({ id }) => id)
+    const blank = pdf.insertPage(0)!
+    const snapshot = pdf.save()
+    const pendingPaper = snapshot.pages.find(({ id }) => id === blank.getId())
+    officeAPI.closePdf(pdf.getId())
+    const restored = await officeAPI.restorePdf(snapshot)
+    const reopened = await officeAPI.openPdf(await restored.exportPdf(), { makeCurrent: false })
+    return { revisions: revisions.map(revision => revision - revisions[0]!), deleted, undone, orderAfterUndo, expectedOrder: [three, two, one],
+      pendingFrame: pendingPaper?.blankFrameSourceIndex, restored: shape(restored), reopened: shape(reopened) }
+  })
+  expect(result.revisions).toEqual([0, 1, 2, 3])
+  expect(result.deleted).toEqual([[500, 350, 0]])
+  expect(result.undone).toBe(true)
+  expect(result.orderAfterUndo).toEqual(result.expectedOrder)
+  expect(result.pendingFrame).toBe(2)
+  expect(result.restored).toEqual([[720, 360, 90], [720, 360, 90], [500, 350, 0], [360, 540, 90]])
+  expect(result.reopened).toEqual(result.restored)
 })
 
 test('native PDF links survive snapshot export, editing, undo and independently parsed reopening', async ({ page }) => {

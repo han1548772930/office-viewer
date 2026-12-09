@@ -6,10 +6,12 @@ import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-faca
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { annotationHex, annotationRgb } from './pdf-annotation-tools.ts'
 
-const props = defineProps<{ object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number }>()
+const props = defineProps<{
+  object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
+  applyPatch: (id: string, value: Partial<PdfContentObjectInput>, revision: number) => boolean
+}>()
 const emit = defineEmits<{
   close: []
-  patch: [id: string, value: Partial<PdfContentObjectInput>, revision: number]
   remove: []
   layer: [direction: 'front' | 'back' | 'forward' | 'backward']
   replaceImage: []
@@ -20,7 +22,8 @@ const host = ref<HTMLElement>()
 const error = ref('')
 const composing = ref(false)
 const pageSize = computed(() => props.page.rotation % 180 === 0 ? { width: props.page.width, height: props.page.height } : { width: props.page.height, height: props.page.width })
-const labels: Record<PdfContentObject['kind'], string> = { text: '文本框', rectangle: '矩形', ellipse: '椭圆', line: '直线', image: '图片' }
+const labels: Record<PdfContentObject['kind'], string> = { text: '文本框', rectangle: '矩形', ellipse: '椭圆', line: '直线', divider: '分割线', image: '图片' }
+const hasTextAndFill = computed(() => props.object?.kind === 'text' || props.object?.kind === 'rectangle' || props.object?.kind === 'ellipse')
 const cropLabels = ['左侧裁剪', '顶部裁剪', '右侧裁剪', '底部裁剪']
 const alignmentOptions = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
 const directionOptions = [{ value: 'ltr', label: '从左到右' }, { value: 'rtl', label: '从右到左' }, { value: 'vertical', label: '竖排' }]
@@ -35,12 +38,22 @@ interface Draft {
 }
 
 const draft = ref<Draft>()
-let baseline: Draft | undefined, draftRevision = 0
+let baseline: Draft | undefined
+let owner: { pageId: string; objectId: string; revision: number } | undefined
+let applying = false
 const rounded = (value: number) => Math.round(value * 1000) / 1000
-watch([() => props.object, () => props.revision], ([object, revision]) => {
+
+function hasChanges(before: Draft, value: Draft): boolean {
+  const keys = Object.keys(before) as Array<keyof Draft>
+  return keys.some(key => key === 'crop' ? before.crop.some((edge, index) => !Object.is(edge, value.crop[index])) : !Object.is(before[key], value[key]))
+}
+
+watch([() => props.object, () => props.revision, () => props.page.id], ([object, revision, pageId]) => {
+  if (object && owner?.objectId === object.id && owner.pageId === pageId
+    && (composing.value || baseline && draft.value && hasChanges(baseline, draft.value))) return
   error.value = ''
   composing.value = false
-  if (!object) { draft.value = undefined; baseline = undefined; return }
+  if (!object) { draft.value = undefined; baseline = undefined; owner = undefined; return }
   const [left, top, right, bottom] = object.bounds, { width, height } = pageSize.value
   const crop = object.image?.crop ?? [0, 0, 1, 1]
   baseline = {
@@ -51,28 +64,35 @@ watch([() => props.object, () => props.revision], ([object, revision]) => {
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
   }
   draft.value = { ...baseline, crop: [...baseline.crop] }
-  draftRevision = revision
+  owner = { pageId, objectId: object.id, revision }
 }, { immediate: true })
 
 watch(() => props.focusText, value => {
   if (value && props.object?.kind === 'text') void nextTick(() => host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true }))
 }, { immediate: true, flush: 'post' })
 
-function confirm(): void {
-  const object = props.object, value = draft.value, before = baseline
-  if (!object || !value || !before || composing.value || draftRevision !== props.revision) return
+function commitDraft(): boolean {
+  if (applying) return false
+  if (composing.value) { error.value = '请完成当前输入法组字。'; return false }
+  const object = props.object, value = draft.value, before = baseline, context = owner
+  if (!value || !before || !hasChanges(before, value)) { error.value = ''; return true }
+  if (!props.editable || !object || !context || context.objectId !== object.id || context.pageId !== props.page.id || context.revision !== props.revision) {
+    error.value = '当前对象已更改或无法编辑。'
+    return false
+  }
   const { width: pageWidth, height: pageHeight } = pageSize.value
   const { x, y, width, height, angle, fontSize, lineWidth } = value
   const geometryChanged = value.x !== before.x || value.y !== before.y || value.width !== before.width || value.height !== before.height
   const fill = value.fillEnabled ? annotationRgb(value.fill) : null, stroke = value.strokeEnabled ? annotationRgb(value.stroke) : null
   const textColor = annotationRgb(value.textColor)
   if (x == null || y == null || width == null || height == null || angle == null || fontSize == null || lineWidth == null
-    || ![x, y, width, height, angle, fontSize, lineWidth].every(Number.isFinite) || x < 0 || y < 0
+    || ![x, y, width, height, angle, fontSize, lineWidth].every(Number.isFinite)
     || (object.kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0)
-    || (geometryChanged && (x + width > pageWidth + .001 || y + height > pageHeight + .001)) || fontSize < 1 || fontSize > 288 || lineWidth < 0 || lineWidth > 72
+    || (geometryChanged && (x < 0 || y < 0 || x + width > pageWidth + .001 || y + height > pageHeight + .001)) || fontSize < 1 || fontSize > 288
+    || lineWidth < 0 || lineWidth > 72 || object.kind === 'divider' && lineWidth === 0
     || fill === undefined || stroke === undefined || !textColor || !value.fontName.trim()) {
     error.value = '请输入页面内的有效尺寸、位置及格式。'
-    return
+    return false
   }
   const patch: Partial<PdfContentObjectInput> = {}
   if (geometryChanged) patch.bounds = [x / pageWidth, y / pageHeight, Math.min(1, (x + width) / pageWidth), Math.min(1, (y + height) / pageHeight)]
@@ -93,24 +113,33 @@ function confirm(): void {
   if (object.image && value.crop.some((edge, index) => before.crop[index] !== edge)) {
     const [left, top, right, bottom] = value.crop
     if (left == null || top == null || right == null || bottom == null || ![left, top, right, bottom].every(edge => Number.isFinite(edge) && edge >= 0)
-      || left + right >= 100 || top + bottom >= 100) { error.value = '裁剪后必须保留有效的图片区域。'; return }
+      || left + right >= 100 || top + bottom >= 100) { error.value = '裁剪后必须保留有效的图片区域。'; return false }
     patch.image = { ...object.image, crop: [left / 100, top / 100, 1 - right / 100, 1 - bottom / 100] }
   }
   error.value = ''
-  if (Object.keys(patch).length) emit('patch', object.id, patch, draftRevision)
+  applying = true
+  try {
+    if (Object.keys(patch).length && !props.applyPatch(object.id, patch, context.revision)) {
+      error.value = '对象属性未能提交。'
+      return false
+    }
+    baseline = { ...value, crop: [...value.crop] }
+    return true
+  } finally { applying = false }
 }
+defineExpose({ commitDraft })
 
 function resetCrop(): void {
   if (!draft.value) return
   draft.value.crop = [0, 0, 0, 0]
-  confirm()
+  commitDraft()
 }
 </script>
 
 <template>
   <aside ref="host" class="pdf-content-properties" aria-label="PDF 对象属性">
     <header><span>{{ object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
-    <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" @submit.prevent="confirm"
+    <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
       <div class="pdf-object-number-grid">
         <FormItem v-for="entry in ([['x', '水平位置'], ['y', '垂直位置'], ['width', '宽度'], ['height', '高度']] as const)" :key="entry[0]" :label="entry[1]">
@@ -121,15 +150,15 @@ function resetCrop(): void {
       <FormItem v-if="object.kind === 'line'"><Checkbox v-model:checked="draft.flipX">反向斜线</Checkbox></FormItem>
 
       <Divider />
-      <div v-if="object.kind !== 'line' && object.kind !== 'image'" class="pdf-object-color-row">
+      <div v-if="hasTextAndFill" class="pdf-object-color-row">
         <FormItem><Checkbox v-model:checked="draft.fillEnabled">填充</Checkbox></FormItem>
         <FormItem><ColorPicker v-model:value="draft.fill" value-format="hex" disabled-alpha :disabled="!draft.fillEnabled" aria-label="对象填充色" size="small" /></FormItem>
       </div>
       <div v-if="object.kind !== 'image'" class="pdf-object-color-row">
-        <FormItem><Checkbox v-model:checked="draft.strokeEnabled">描边</Checkbox></FormItem>
+        <FormItem v-if="object.kind !== 'divider'"><Checkbox v-model:checked="draft.strokeEnabled">描边</Checkbox></FormItem>
         <FormItem><ColorPicker v-model:value="draft.stroke" value-format="hex" disabled-alpha :disabled="!draft.strokeEnabled" aria-label="对象描边色" size="small" /></FormItem>
       </div>
-      <FormItem v-if="object.kind !== 'image'" label="描边宽度"><InputNumber v-model:value="draft.lineWidth" :min="0" :max="72" :step="0.5" suffix="pt" :disabled="!draft.strokeEnabled" aria-label="对象描边宽度" size="small" /></FormItem>
+      <FormItem v-if="object.kind !== 'image'" label="描边宽度"><InputNumber v-model:value="draft.lineWidth" :min="object.kind === 'divider' ? .1 : 0" :max="72" :step="0.5" suffix="pt" :disabled="!draft.strokeEnabled" aria-label="对象描边宽度" size="small" /></FormItem>
 
       <template v-if="object.image">
         <div class="pdf-image-source">
@@ -144,7 +173,7 @@ function resetCrop(): void {
         <Button type="text" size="small" :disabled="draft.crop.every(edge => edge === 0)" @click="resetCrop"><template #icon><RotateCcw :size="14" /></template>恢复整图</Button>
       </template>
 
-      <template v-if="object.kind !== 'line' && object.kind !== 'image'">
+      <template v-if="hasTextAndFill">
         <Divider />
         <FormItem label="文字"><Input.TextArea v-model:value="draft.text" :rows="4" :maxlength="65536" aria-label="对象文字" /></FormItem>
         <FormItem label="字体" :html-for="`${fieldsId}-font`"><AutoComplete :id="`${fieldsId}-font`" v-model:value="draft.fontName" :options="fontOptions" :virtual="false" size="small" /></FormItem>
@@ -157,7 +186,7 @@ function resetCrop(): void {
         <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />
-      <Button type="primary" size="small" block :disabled="composing" @click="confirm">应用属性</Button>
+      <Button type="primary" size="small" block :disabled="composing || !editable" @click="commitDraft">应用属性</Button>
       <Divider />
       <div class="pdf-object-layer">
         <Tooltip title="置于顶层"><Button type="text" aria-label="置于顶层" :disabled="index >= count - 1" @click="emit('layer', 'front')"><template #icon><ArrowUpToLine :size="16" /></template></Button></Tooltip>

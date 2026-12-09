@@ -1,28 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
-import { Button, Form, FormItem, InputNumber, Select, theme } from 'antdv-next'
-import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-vue-next'
-import type { PdfZoom } from '../../features/pdf/pdf-workbench-actions.ts'
+import { ref, watch } from 'vue'
+import { Button, Form, FormItem, InputNumber, Slider, Tooltip, theme } from 'antdv-next'
+import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
-const props = defineProps<{ index: number; count: number; zoom: PdfZoom; percentage: number }>()
-const emit = defineEmits<{ navigate: [index: number]; zoom: [value: unknown]; zoomStep: [delta: number] }>()
+const props = defineProps<{ index: number; count: number; percentage: number; zoomDisabled?: boolean; navigationDisabled?: boolean; sidebarOpen: boolean; sidebarVisible: boolean }>()
+const emit = defineEmits<{ navigate: [index: number]; zoom: [value: number]; zoomStep: [delta: number]; sidebar: [] }>()
 const { token } = theme.useToken()
-const zoomId = useId()
 const number = ref<number | string | null>(1)
 watch(() => props.index, index => { number.value = index + 1 }, { immediate: true })
-
-const presets = [
-  { value: 'fit-page', label: '适合页面' }, { value: 'fit-width', label: '适合宽度' },
-  ...[25, 50, 75, 100, 125, 150, 200, 300, 400].map(value => ({ value, label: `${value}%` })),
-]
-const options = computed(() => typeof props.zoom === 'number' && !presets.some(option => option.value === props.zoom)
-  ? [...presets, { value: props.zoom, label: `${props.zoom}%` }] : presets)
 
 function commit(event?: KeyboardEvent): void {
   if (event?.isComposing || event?.keyCode === 229) return
   event?.preventDefault()
   const index = Number(number.value) - 1
-  if (Number.isInteger(index) && index >= 0 && index < props.count) emit('navigate', index)
+  if (!props.navigationDisabled && Number.isInteger(index) && index >= 0 && index < props.count) emit('navigate', index)
   else number.value = props.index + 1
 }
 </script>
@@ -30,19 +21,22 @@ function commit(event?: KeyboardEvent): void {
 <template>
   <footer class="pdf-status" aria-label="PDF 状态栏">
     <Form layout="inline" class="pdf-status-pages" @finish="commit()">
-      <Button type="text" size="small" title="上一页" aria-label="上一页" :disabled="index <= 0" @click="emit('navigate', index - 1)"><template #icon><ChevronLeft :size="16" /></template></Button>
       <FormItem><InputNumber v-model:value="number" size="small" :controls="false" :min="1" :max="count" :precision="0"
-        aria-label="跳转页码" @press-enter="commit" @blur="commit()" /></FormItem>
+        aria-label="跳转页码" :disabled="navigationDisabled" @press-enter="commit" @blur="commit()" /></FormItem>
       <span class="pdf-count">/ {{ count }}</span>
-      <Button type="text" size="small" title="下一页" aria-label="下一页" :disabled="index >= count - 1" @click="emit('navigate', index + 1)"><template #icon><ChevronRight :size="16" /></template></Button>
     </Form>
     <Form layout="inline" class="pdf-status-zoom">
-      <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="percentage <= 10" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
-      <FormItem>
-        <label :for="zoomId" class="pdf-zoom-label">PDF 缩放</label>
-        <Select :id="zoomId" :value="zoom" size="small" :options="options" :virtual="false" @change="emit('zoom', $event)" />
-      </FormItem>
-      <Button type="text" size="small" title="放大" aria-label="放大" :disabled="percentage >= 400" @click="emit('zoomStep', 10)"><template #icon><Plus :size="15" /></template></Button>
+      <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || percentage <= 10" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
+      <Tooltip title="重置缩放">
+        <Button type="text" size="small" aria-label="重置缩放" :disabled="zoomDisabled" @click="emit('zoom', 100)">{{ percentage }}%</Button>
+      </Tooltip>
+      <FormItem><Slider class="pdf-zoom-slider" :min="10" :max="400" :step="1" :value="percentage" :disabled="zoomDisabled"
+        aria-label-for-handle="PDF 缩放" :tooltip="{ formatter: (value?: number) => `${value}%` }"
+        @change="value => { if (typeof value === 'number') emit('zoom', value) }" /></FormItem>
+      <Button type="text" size="small" title="放大" aria-label="放大" :disabled="zoomDisabled || percentage >= 400" @click="emit('zoomStep', 10)"><template #icon><Plus :size="15" /></template></Button>
+      <Tooltip v-if="sidebarVisible" :title="sidebarOpen ? '隐藏页面导航' : '打开页面导航'">
+        <Button type="text" size="small" aria-label="页面导航" :aria-pressed="sidebarOpen" @click="emit('sidebar')"><template #icon><PanelLeft :size="15" /></template></Button>
+      </Tooltip>
     </Form>
   </footer>
 </template>
@@ -52,7 +46,6 @@ function commit(event?: KeyboardEvent): void {
 .pdf-status-pages, .pdf-status-zoom { align-items: center; gap: 4px; }
 .pdf-status :deep(.ant-form-item) { margin: 0; }
 .pdf-status-pages :deep(.ant-input-number) { width: 60px; }
-.pdf-status-zoom :deep(.ant-select) { width: 106px; }
-.pdf-zoom-label { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pdf-zoom-slider { width: clamp(60px, 12vw, 126px); }
 .pdf-count { color: v-bind('token.colorTextSecondary'); font-size: 12px; white-space: nowrap; }
 </style>

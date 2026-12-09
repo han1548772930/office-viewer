@@ -36,8 +36,8 @@ const previewIndex = ref(1)
 const previewHost = ref<HTMLElement>()
 const previewWidth = ref(242)
 
-// ONLYOFFICE web-apps f79972a4, PDF Print.js:118 and :572 select the pages
-// before rendering the preview and handing the print job to the platform.
+// Univer PDF Print materializes the current document before opening the system
+// print dialog. Preview and printer layout share the same physical page plan.
 const plan = computed(() => {
   const request = props.request
   if (!request) return undefined

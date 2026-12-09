@@ -18,7 +18,7 @@ import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
   featureSearchScope?: HTMLElement | null; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
-  leadingGroups?: RibbonGroup[]; shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
+  shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
 const emit = defineEmits<{
   'update:modelValue': [id: string]; execute: [commandId: string, params?: unknown]; contextCommand: [key: string, commandId: string, params?: unknown]; shortcutPanel: [open: boolean]
 }>()
@@ -29,21 +29,7 @@ const direction = computed(() => props.direction ?? workspaceDirection.value)
 const popupScope = provideRibbonPopupScope(direction)
 const themeStyle = useRibbonTheme()
 const resolvedVariant = computed(() => props.uiHost?.extensions?.ribbonType.value ?? props.variant)
-const leadingGroupIds = computed(() => new Set((props.leadingGroups ?? []).map(group => group.id)))
-const searchTabs = computed(() => {
-  // Keep shared groups at their original Home extension paths and include them
-  // only once in feature search, including in the simple ribbon.
-  const tabs = leadingGroupIds.value.size ? props.tabs.map(tab => tab.id === 'home'
-    ? { ...tab, groups: [...props.leadingGroups ?? [], ...tab.groups] } : tab) : props.tabs
-  return props.uiHost?.extensions?.decorateTabs(tabs, props.uiHost.menuUnitId) ?? tabs
-})
-const resolvedTabs = computed(() => leadingGroupIds.value.size ? searchTabs.value.map(tab => tab.id === 'home'
-  ? { ...tab, groups: tab.groups.filter(group => !leadingGroupIds.value.has(group.id)) } : tab) : searchTabs.value)
-const leadingGroups = computed(() => {
-  const home = searchTabs.value.find(tab => tab.id === 'home')
-  const groups = home?.groups.filter(group => leadingGroupIds.value.has(group.id)) ?? []
-  return visibleRibbonTabs([{ id: 'leading', title: '', groups }])[0]?.groups ?? []
-})
+const resolvedTabs = computed(() => props.uiHost?.extensions?.decorateTabs(props.tabs, props.uiHost.menuUnitId) ?? props.tabs)
 const menuError = computed(() => props.uiHost?.extensions?.error.value ?? '')
 const ribbonStyle = computed(() => ({
   '--ribbon-tab-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabHeight}px`,
@@ -59,10 +45,7 @@ const selectedId = ref(props.modelValue)
 const previousRegular = ref<string>()
 const tabs = computed(() => visibleRibbonTabs(resolvedTabs.value))
 const activeId = computed(() => resolveRibbonTab(resolvedTabs.value, props.modelValue ?? selectedId.value, previousRegular.value))
-const activeTab = computed(() => {
-  const tab = resolvedVariant.value === 'simple' ? simpleRibbonTab(tabs.value) : tabs.value.find(tab => tab.id === activeId.value)
-  return tab && { ...tab, groups: [...leadingGroups.value, ...tab.groups] }
-})
+const activeTab = computed(() => resolvedVariant.value === 'simple' ? simpleRibbonTab(tabs.value) : tabs.value.find(tab => tab.id === activeId.value))
 const singleRow = computed(() => resolvedVariant.value === 'simple' || resolvedVariant.value === 'collapsed')
 const selector = ref<HTMLElement>()
 const selectorOpen = ref(false)
@@ -309,7 +292,7 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
         </span>
       </template>
     </div>
-    <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="searchTabs" :context-groups="contextGroups" @execute="executeSearchResult" />
+    <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="resolvedTabs" :context-groups="contextGroups" @execute="executeSearchResult" />
     <ShortcutPanel v-model:open="shortcutPanelOpen" :tabs="resolvedTabs" :shortcuts="shortcuts" @keydown="onWorkbenchUiShortcut" />
   </section>
 </template>

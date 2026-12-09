@@ -1,11 +1,27 @@
 import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-annotation-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 
-export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image'
+export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider'
 export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfContentDirection = 'ltr' | 'rtl' | 'vertical'
 export type PdfContentImageFormat = 'jpeg' | 'png'
 export type PdfVisualSignatureMethod = 'drawn' | 'typed' | 'image'
+
+export interface PdfContentObjectInsertion {
+  readonly id?: string
+  readonly index?: number
+}
+
+export interface PdfDividerStrokeStyle {
+  readonly opacity: number
+  readonly dash: readonly number[]
+  readonly dashPhase: number
+  readonly lineCap: 'butt' | 'round' | 'square'
+  readonly lineJoin: 'miter' | 'round' | 'bevel'
+  readonly miterLimit: number
+}
+
+const DEFAULT_DIVIDER_COLOR: PdfAnnotationColor = Object.freeze([205 / 255, 208 / 255, 216 / 255])
 
 export interface PdfContentImage {
   readonly assetId: string
@@ -39,9 +55,12 @@ export interface PdfContentObjectInput {
   direction?: PdfContentDirection
   flipX?: boolean
   image?: PdfContentImage | null
+  dividerStyle?: PdfDividerStrokeStyle
 }
 
-export interface PdfContentObject extends Required<PdfContentObjectInput> {
+type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle'>> & Pick<PdfContentObjectInput, 'dividerStyle'>
+
+export interface PdfContentObject extends NormalizedPdfContentObject {
   readonly id: string
   readonly basisRotation: PdfPage['rotation']
 }
@@ -68,12 +87,33 @@ function color(value: unknown, nullable: boolean): PdfAnnotationColor | null {
   return Object.freeze([value[0], value[1], value[2]])
 }
 
+export function pdfDividerStrokeColor(value?: string | readonly number[]): PdfAnnotationColor {
+  if (value === undefined) return DEFAULT_DIVIDER_COLOR
+  if (typeof value !== 'string') return color(value, false)!
+  if (!/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) throw new TypeError('Invalid PDF divider stroke color.')
+  const hex = value.length === 4 ? Array.from(value.slice(1), digit => digit + digit).join('') : value.slice(1)
+  return Object.freeze([0, 2, 4].map(offset => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255) as [number, number, number])
+}
+
+export function normalizePdfDividerStyle(value: Partial<PdfDividerStrokeStyle> = {}): PdfDividerStrokeStyle {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid PDF divider stroke style.')
+  const { opacity = 1, dash = [], dashPhase = 0, lineCap = 'butt', lineJoin = 'miter', miterLimit = 10 } = value
+  if (!normalizedPoint(opacity) || !Array.isArray(dash) || dash.length > 32 || !Number.isFinite(dashPhase) || dashPhase < 0 || dashPhase > 1e6
+    || !['butt', 'round', 'square'].includes(lineCap) || !['miter', 'round', 'bevel'].includes(lineJoin)
+    || !Number.isFinite(miterLimit) || miterLimit < 1 || miterLimit > 1e6) throw new TypeError('Invalid PDF divider stroke style.')
+  const pattern = [...dash]
+  if (pattern.some(value => !Number.isFinite(value) || value < 0 || value > 1e6) || pattern.length > 0 && pattern.every(value => value === 0)) {
+    throw new TypeError('Invalid PDF divider dash pattern.')
+  }
+  return Object.freeze({ opacity, dash: Object.freeze(pattern), dashPhase, lineCap, lineJoin, miterLimit })
+}
+
 export function contentObjectId(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && value.length <= 256 && encoder.encode(value).length <= 256
 }
 
-export function normalizeContentObject(input: PdfContentObjectInput): Required<PdfContentObjectInput> {
-  if (!input || !['text', 'rectangle', 'ellipse', 'line', 'image'].includes(input.kind)
+export function normalizeContentObject(input: PdfContentObjectInput): NormalizedPdfContentObject {
+  if (!input || !['text', 'rectangle', 'ellipse', 'line', 'image', 'divider'].includes(input.kind)
     || !Array.isArray(input.bounds) || input.bounds.length !== 4
     || !input.bounds.every(point => Number.isFinite(point) && Math.abs(point) <= 1e6)) {
     throw new TypeError('Invalid PDF object bounds or type.')
@@ -83,7 +123,8 @@ export function normalizeContentObject(input: PdfContentObjectInput): Required<P
     bold = false, italic = false, alignment = 'left', wrap = true, direction = 'ltr', flipX = false,
   } = input
   const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
-  const stroke = color(input.stroke === undefined ? kind === 'text' || kind === 'image' ? null : [0.2, 0.3, 0.5] : input.stroke, true)
+  const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
+    : color(input.stroke === undefined ? kind === 'text' || kind === 'image' ? null : [0.2, 0.3, 0.5] : input.stroke, true)
   const textColor = color(input.textColor ?? [0, 0, 0], false)!
   const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1]
   if (kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
@@ -98,6 +139,10 @@ export function normalizeContentObject(input: PdfContentObjectInput): Required<P
     throw new TypeError('Invalid PDF object appearance or text.')
   }
   const image = input.image ?? null
+  const dividerStyle = kind === 'divider' ? normalizePdfDividerStyle(input.dividerStyle) : undefined
+  if (kind === 'divider' && (!stroke || fill || lineWidth <= 0 || text) || kind !== 'divider' && input.dividerStyle !== undefined) {
+    throw new TypeError('A PDF divider requires an unfilled vector stroke.')
+  }
   if (kind === 'image') {
     if (!image || !contentObjectId(image.assetId) || !Number.isSafeInteger(image.width) || !Number.isSafeInteger(image.height)
       || image.width < 1 || image.height < 1 || image.width * image.height > 8_000_000
@@ -109,7 +154,8 @@ export function normalizeContentObject(input: PdfContentObjectInput): Required<P
   } else if (image) throw new TypeError('PDF image data requires an image object.')
   return Object.freeze({ kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360,
     fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, textColor, alignment, wrap, direction, flipX,
-    image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null })
+    image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null,
+    ...(dividerStyle ? { dividerStyle } : {}) })
 }
 
 export function rotateContentBounds(bounds: PdfAnnotationBounds, from: PdfPage['rotation'], to: PdfPage['rotation']): PdfAnnotationBounds {

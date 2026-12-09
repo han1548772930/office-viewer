@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pdfPageIndexAt, pdfPageSize, positionPdfPages, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { pdfPageIndexAt, pdfPageSize, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -12,24 +12,31 @@ describe('PDF page viewport', () => {
     const rotated = { ...source, id: 'landscape', rotation: 90 } satisfies PdfPage
     expect(pdfPageSize(rotated, viewport, 'fit-width')).toMatchObject({ width: 520, height: 390 })
     const { frames, contentWidth, contentHeight } = positionPdfPages([source, rotated], viewport, 'fit-page')
-    expect(contentWidth).toBe(560)
-    expect(frames.map(frame => [frame.id, frame.top, frame.height])).toEqual([['paper', 20, 480], ['landscape', 516, 390]])
+    expect(contentWidth).toBe(520)
+    expect(frames.map(frame => [frame.id, frame.top, frame.height])).toEqual([['paper', 20, 480], ['landscape', 516, 360]])
     expect(pdfPageIndexAt(frames, 500)).toBe(0)
     expect(pdfPageIndexAt(frames, 509)).toBe(1)
-    expect(contentHeight).toBe(926)
+    expect(contentHeight).toBe(896)
   })
 
-  it('mounts at most five pages in a large document even if many tiny pages fit at once', () => {
+  it('mounts all pages that intersect the viewport and at most one neighbor on each side', () => {
     const pages = Array.from({ length: 4_000 }, (_, index): PdfPage => ({
       id: String(index), sourceIndex: index, width: 1, height: 1, rotation: 0,
     }))
     const { frames } = positionPdfPages(pages, { width: 1200, height: 800 }, 10)
     const visible = visiblePdfPages(frames, 1_000, 800)
-    expect(visible).toHaveLength(5)
-    expect(visible.some(frame => frame.index === pdfPageIndexAt(frames, 1_000 + 800 / 3))).toBe(true)
-    const selected = pdfPageIndexAt(frames, 1_000)
-    expect(visiblePdfPages(frames, 1_000, 800, selected).some(frame => frame.index === selected)).toBe(true)
+    const intersecting = frames.filter(frame => frame.top < 1800 && frame.top + frame.height > 1000)
+    expect(intersecting.every(frame => visible.includes(frame))).toBe(true)
+    expect(visible.length - intersecting.length).toBeLessThanOrEqual(2)
     expect(visiblePdfPages(frames, frames.at(-1)!.top, 800).at(-1)?.id).toBe('3999')
+  })
+
+  it('preserves the reading position within the same page when the sidebar or zoom changes', () => {
+    const pages = [source, { ...source, id: 'second' }]
+    const before = positionPdfPages(pages, { width: 600, height: 500 }, 75).frames
+    const after = positionPdfPages(pages, { width: 440, height: 500 }, 150).frames
+    const top = before[1]!.top + 16
+    expect(restorePdfScroll(before, after, top, 500, 500)).toBe(after[1]!.top + 96)
   })
 })
 

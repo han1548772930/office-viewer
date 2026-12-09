@@ -62,7 +62,7 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
     const object = objects[index]!
     const [left, top, right, bottom] = object.bounds
     const local = rotatedPoint(point, object.bounds, -object.angle, width, height)
-    const tolerance = object.kind === 'line' ? 5 : 2
+    const tolerance = object.kind === 'line' || object.kind === 'divider' ? 5 : 2
     if (local.x < left - tolerance / width || local.x > right + tolerance / width || local.y < top - tolerance / height || local.y > bottom + tolerance / height) continue
     if (object.kind === 'ellipse') {
       const x = (local.x - (left + right) / 2) / ((right - left) / 2 + tolerance / width)
@@ -76,6 +76,11 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
       const px = (local.x - startX) * width, py = (local.y - top) * height
       const length = dx * dx + dy * dy, t = length ? clamp((px * dx + py * dy) / length) : 0
       if (Math.hypot(px - dx * t, py - dy * t) > tolerance) continue
+    }
+    if (object.kind === 'divider') {
+      const vertical = Math.abs(pageRotation - object.basisRotation) % 180 === 90
+      const distance = vertical ? Math.abs(local.x - (left + right) / 2) * width : Math.abs(local.y - (top + bottom) / 2) * height
+      if (distance > tolerance) continue
     }
     return object
   }
@@ -98,6 +103,7 @@ export function objectDraftCommands(bounds: PdfObjectBounds, kind: PdfContentObj
   const [left, top, right, bottom] = bounds
   const x = left * width, y = top * height, w = (right - left) * width, h = (bottom - top) * height
   if (kind === 'line') return [{ kind: 'line', x1: flipX ? x + w : x, y1: y, x2: flipX ? x : x + w, y2: y + h, color, width: 2 }]
+  if (kind === 'divider') return [{ kind: 'line', x1: x, y1: y + h / 2, x2: x + w, y2: y + h / 2, color, width: 1 }]
   if (kind !== 'ellipse') return [{ kind: 'rect', x, y, width: w, height: h, fill, stroke: color, strokeWidth: 2 }]
   const points = Array.from({ length: 48 }, (_, step) => {
     const angle = step * 2 * Math.PI / 48

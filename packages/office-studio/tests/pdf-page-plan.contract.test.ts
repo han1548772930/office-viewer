@@ -6,12 +6,20 @@ const second: PdfPage = Object.freeze({ id: 'b', sourceIndex: 5, width: 420, hei
 const third: PdfPage = Object.freeze({ id: 'c', sourceIndex: 8, width: 720, height: 360, rotation: 270 })
 const source = Object.freeze([first, second, third])
 
-test('PDF blank pages insert at either end and default to the unrotated first paper size', () => {
+test('PDF blank pages inherit adjacent size, rotation and frame across insertion positions', () => {
   const before = changePdfPages(source, { type: 'insert', index: 0, id: 'blank' })
-  expect(before[0]).toEqual({ id: 'blank', sourceIndex: null, width: 612, height: 792, rotation: 0 })
+  expect(before[0]).toEqual({ id: 'blank', sourceIndex: null, width: 612, height: 792, rotation: 90, blankFrameSourceIndex: 3 })
   expect(before[1]).toBe(first)
   expect(before[2]).toBe(second)
   expect(before[3]).toBe(third)
+
+  const appended = changePdfPages(source, { type: 'insert', index: 3, id: 'last' })
+  expect(appended[3]).toEqual({ id: 'last', sourceIndex: null, width: 720, height: 360, rotation: 270, blankFrameSourceIndex: 8 })
+  const explicitlyAdjacent = changePdfPages(source, { type: 'insert', index: 1, id: 'after-first', inheritFromPageId: 'a' })
+  expect(explicitlyAdjacent[1]).toEqual({ id: 'after-first', sourceIndex: null, width: 612, height: 792, rotation: 90, blankFrameSourceIndex: 3 })
+  const inheritedAgain = changePdfPages(explicitlyAdjacent, { type: 'insert', index: 1, id: 'blank-neighbor' })
+  expect(inheritedAgain[1]).toEqual({ ...explicitlyAdjacent[1], id: 'blank-neighbor' })
+  expect(() => changePdfPages(source, { type: 'insert', index: 1, id: 'distant', inheritFromPageId: 'c' })).toThrow(/adjacent page/)
 
   const after = changePdfPages(source, { type: 'insert', index: 3, id: 'custom', width: 301.5 })
   expect(after[3]).toEqual({ id: 'custom', sourceIndex: null, width: 301.5, height: 792, rotation: 0 })
@@ -50,6 +58,27 @@ test('PDF deletion retains the other pages and rejects removal of the last page'
   const one = changePdfPages(two, { type: 'delete', pageId: 'a' })
   expect(one).toEqual([third])
   expect(() => changePdfPages(one, { type: 'delete', pageId: 'c' })).toThrow(/last PDF page/)
+})
+
+test('PDF bulk page operations preserve stable page identities and make a single candidate plan', () => {
+  const rotated = changePdfPages(source, { type: 'rotate-many', pageIds: ['a', 'c'], degrees: -90 })
+  expect(rotated).toEqual([{ ...first, rotation: 0 }, second, { ...third, rotation: 180 }])
+  expect(rotated[1]).toBe(second)
+  const reordered = changePdfPages(rotated, { type: 'reorder', pageIds: ['c', 'b', 'a'] })
+  expect(reordered).toEqual([rotated[2], rotated[1], rotated[0]])
+  expect(changePdfPages(reordered, { type: 'reorder', pageIds: ['c', 'b', 'a'] })).toBe(reordered)
+  expect(changePdfPages(reordered, { type: 'delete-many', pageIds: ['a', 'b'] })).toEqual([rotated[2]])
+  expect(source).toEqual([first, second, third])
+})
+
+test('PDF bulk page operations reject duplicate, missing, and invalid IDs before changing a page', () => {
+  expect(() => changePdfPages(source, { type: 'delete-many', pageIds: [] })).toThrow(/selection/)
+  expect(() => changePdfPages(source, { type: 'delete-many', pageIds: ['a', 'b', 'c'] })).toThrow(/last PDF page/)
+  expect(() => changePdfPages(source, { type: 'rotate-many', pageIds: ['b', 'b'], degrees: 90 })).toThrow(/Duplicate/)
+  expect(() => changePdfPages(source, { type: 'rotate-many', pageIds: ['missing', 'c'], degrees: 90 })).toThrow(/does not exist/)
+  expect(() => changePdfPages(source, { type: 'reorder', pageIds: ['a', 'c'] })).toThrow(/must include every page/)
+  expect(() => changePdfPages(source, { type: 'reorder', pageIds: ['a', 'b', ''] })).toThrow(/Invalid PDF page ID/)
+  expect(source).toEqual([first, second, third])
 })
 
 test('PDF page edits reject invalid IDs, indices, dimensions, and rotations', () => {

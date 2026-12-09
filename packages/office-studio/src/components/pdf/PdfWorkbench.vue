@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, provide, ref, shallowRef, watch } from 'vue'
-import { Alert, Button, ConfigProvider, Spin, Tooltip, theme } from 'antdv-next'
-import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Copy, Crop, Download, Eraser, Eye, FileMinus, FileOutput, Files, FileText, FileUp, Hand, Highlighter, ImagePlus, ImageUp, Info, Link2, ListChecks, ListTree, LockKeyhole, Maximize2, MessageSquare, Minus, MousePointer2, Palette, PanelLeft, Pencil, Plus, Printer, Redo2, ReplaceAll, RotateCcw, RotateCw, Save, ScanText, Scissors, Search, ShieldOff, Signature, Square, SquareCheck, SquarePen, Stamp, StickyNote, Strikethrough, Trash2, Type, Underline, Undo2, Waves } from 'lucide-vue-next'
+import { Alert, Button, ConfigProvider, Spin, theme } from 'antdv-next'
+import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, BookmarkPlus, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Copy, Crop, Download, Eraser, Eye, FileMinus, FileOutput, Files, FileText, FileUp, Highlighter, ImagePlus, ImageUp, Info, Link2, ListChecks, ListTree, LockKeyhole, Maximize2, MessageSquare, Minus, Palette, PanelLeft, Pencil, Plus, Printer, Redo2, ReplaceAll, RotateCcw, RotateCw, Save, ScanText, Scissors, Search, ShieldOff, Signature, Square, SquareCheck, SquarePen, Stamp, StickyNote, Strikethrough, Trash2, Type, Underline, Undo2, Waves } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObjectInput, type PdfPoint, type PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
-import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, positionPdfPages, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
+import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import type { PdfAnnotationKind } from '../../features/pdf/pdf-annotation-model.ts'
 import { PDF_BUILTIN_STAMPS } from '../../features/pdf/pdf-stamps.ts'
 import { provideWorkbenchRegionalSettings } from '../../i18n/office-i18n.ts'
@@ -32,6 +32,7 @@ import PdfPageCanvas from './PdfPageCanvas.vue'
 import PdfPageFilesDialog from './PdfPageFilesDialog.vue'
 import PdfPageFrameDialog from './PdfPageFrameDialog.vue'
 import PdfPageOutline from './PdfPageOutline.vue'
+import PdfPageOrganizer from './PdfPageOrganizer.vue'
 import PdfOutlineEditDialog from './PdfOutlineEditDialog.vue'
 import PdfPageThumbnails from './PdfPageThumbnails.vue'
 import PdfPrintDialog from './PdfPrintDialog.vue'
@@ -111,16 +112,20 @@ const canUndo = ref(false)
 const canRedo = ref(false)
 const error = ref('')
 const tab = ref('home')
+const auxiliaryTab = ref<'file' | 'forms' | 'redact'>()
+const organizerOpen = ref(false)
+const fullscreen = ref(false)
 const sidebar = ref<'thumbnails' | 'outline' | null>('thumbnails')
 const shortcutPanelOpen = ref(false)
 const zoom = ref<PdfZoom>('fit-page')
-const layout = ref<PdfPageLayout>('single')
+const layout = ref<PdfPageLayout>('continuous')
 const editingMode = ref(true)
 const readingTool = ref<'select' | 'hand'>('select')
 const annotationMode = ref<PdfAnnotationKind | null>(null)
 const objectMode = ref<PdfObjectTool | null>(null)
 const fillMode = ref(false)
 const formDesignActive = ref(false)
+const contentProperties = ref<{ commitDraft(): boolean }>()
 const redactionDrawing = ref(false)
 const canEditContent = computed(() => canEdit.value && editingMode.value && !fillMode.value)
 const canOrganizePages = computed(() => canAssemble.value && editingMode.value && !fillMode.value)
@@ -263,7 +268,7 @@ const signature = usePdfSignature({
 })
 const { request: signatureDialog, enabled: signatureEnabled, busy: signatureBusy, error: signatureError } = signature
 const signatureFonts = computed(() => extensions.value?.fonts().families)
-const modalOpen = computed(() => !!(informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
+const modalOpen = computed(() => !!(organizerOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
   || pageFileDialog.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || designOpen.value
   || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value))
 const stampMovable = computed(() => canEditAnnotations.value && showAnnotations.value && !modalOpen.value && readingTool.value === 'select'
@@ -321,10 +326,13 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
   if (!previous || pdf !== previous[0]) {
     currentId.value = ''
     zoom.value = 'fit-page'
-    layout.value = 'single'
+    layout.value = 'continuous'
     editingMode.value = true
     readingTool.value = 'select'
     sidebar.value = 'thumbnails'
+    tab.value = 'home'
+    auxiliaryTab.value = undefined
+    organizerOpen.value = false
   }
   refresh(pdf)
   let release: ReturnType<FPdf['subscribe']> | undefined
@@ -345,10 +353,36 @@ watch(viewport, (element, _, cleanup) => {
   cleanup(() => observer.disconnect())
 }, { flush: 'post' })
 
-const pageSize = computed(() => selected.value ? pdfPageSize(selected.value, viewportSize.value, zoom.value) : { width: 1, height: 1, percentage: 100 })
+watch(root, (element, _, cleanup) => {
+  const document = element?.ownerDocument
+  if (!document) return
+  const change = () => { fullscreen.value = document.fullscreenElement === element }
+  document.addEventListener('fullscreenchange', change)
+  cleanup(() => document.removeEventListener('fullscreenchange', change))
+  change()
+}, { flush: 'post' })
+
+watch(tab, name => { if (auxiliaryTab.value !== name) auxiliaryTab.value = undefined })
+
+function openAuxiliary(name: NonNullable<typeof auxiliaryTab.value>): void {
+  auxiliaryTab.value = name
+  tab.value = name
+}
+
+async function toggleFullscreen(): Promise<void> {
+  const element = root.value
+  if (!element) return
+  try {
+    if (element.ownerDocument.fullscreenElement === element) await element.ownerDocument.exitFullscreen()
+    else await element.requestFullscreen()
+  } catch (reason) { report(reason) }
+}
+
 const continuous = computed(() => layout.value === 'continuous' ? positionPdfPages(pages.value, viewportSize.value, zoom.value) : undefined)
+const pageSize = computed(() => continuous.value?.frames[selectedIndex.value]
+  ?? (selected.value ? pdfPageSize(selected.value, viewportSize.value, zoom.value) : { width: 1, height: 1, percentage: 100 }))
 const mountedPages = computed(() => continuous.value
-  ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height, selectedIndex.value)
+  ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height)
   : selected.value ? [{ ...pageSize.value, id: selected.value.id, top: 0, index: selectedIndex.value }] : [])
 const canvasContextItems = computed(() => {
   const position = objectMode.value === 'select-object' ? 'contextMenu.drawing' : 'contextMenu.mainArea'
@@ -370,18 +404,25 @@ const activeCanvasTools = computed(() => ({
   contextItems: modalOpen.value ? undefined : canvasContextItems.value,
 }))
 
-function scrollToPage(): void {
+function setScrollTop(top: number, resetLeft = false): void {
   const element = viewport.value
   if (!element) return
-  const top = continuous.value?.frames[selectedIndex.value]?.top
   const previous = element.scrollTop
-  element.scrollTo({ top: top === undefined ? 0 : Math.max(0, top - PDF_PAGE_PADDING), ...(top === undefined ? { left: 0 } : {}) })
+  element.scrollTo({ top, ...(resetLeft ? { left: 0 } : {}) })
   scrollTop.value = element.scrollTop
-  controlledScrollTop = previous === element.scrollTop ? undefined : element.scrollTop
+  if (previous !== element.scrollTop) controlledScrollTop = element.scrollTop
 }
 
-watch([layout, scrollRequest], scrollToPage, { flush: 'post' })
-watch(zoom, () => { if (continuous.value) scrollToPage() }, { flush: 'post' })
+watch([continuous, viewportSize], ([next, size], [previous, oldSize]) => {
+  if (!previous || !next) return
+  const top = restorePdfScroll(previous.frames, next.frames, scrollTop.value, oldSize.height, size.height)
+  if (top !== undefined) setScrollTop(top)
+}, { flush: 'post' })
+
+watch([layout, scrollRequest], () => {
+  const frame = continuous.value?.frames[selectedIndex.value]
+  setScrollTop(frame ? Math.max(0, frame.top - PDF_PAGE_PADDING) : 0, !frame)
+}, { flush: 'post' })
 
 function onScroll(): void {
   const element = viewport.value
@@ -390,9 +431,12 @@ function onScroll(): void {
   const controlled = controlledScrollTop === element.scrollTop
   controlledScrollTop = undefined
   if (controlled || !continuous.value || grabbing.value || modalOpen.value) return
-  const index = pdfPageIndexAt(continuous.value.frames, element.scrollTop + Math.min(64, element.clientHeight / 3))
+  const index = pdfPageIndexAt(continuous.value.frames, pdfReadingPosition(element.scrollTop, element.clientHeight))
   const page = pages.value[index]
-  if (page) pick(page.id, true, false)
+  if (page && !pick(page.id, true, false)) {
+    const active = continuous.value.frames[selectedIndex.value]
+    if (active) setScrollTop(Math.max(0, active.top - PDF_PAGE_PADDING))
+  }
 }
 
 function activePaper(): HTMLElement | null | undefined {
@@ -401,13 +445,14 @@ function activePaper(): HTMLElement | null | undefined {
 
 function focus(): void { (viewport.value ?? root.value)?.focus({ preventScroll: true }) }
 
-function pick(id: string, completeForm = true, scroll = true): void {
-  if (!props.pdf.can('view') || !pages.value.some(page => page.id === id)) return
+function pick(id: string, completeForm = true, scroll = true): boolean {
+  if (!props.pdf.can('view') || !pages.value.some(page => page.id === id)) return false
   if (id !== currentId.value) {
-    if (completeForm && fillMode.value && !form.commit()) return
+    if (completeForm && !prepareCurrentInput()) return false
     currentId.value = id
-  } else if (!continuous.value) return
+  } else if (!continuous.value) return true
   if (scroll) scrollRequest.value++
+  return true
 }
 
 function navigate(index: number): void {
@@ -487,8 +532,12 @@ function setZoom(value: unknown): void {
 
 function stepZoom(step: number): void { setZoom(Math.round((pageSize.value.percentage + step) / 10) * 10) }
 
+function prepareCurrentInput(): boolean {
+  return (!fillMode.value || form.commit()) && (contentProperties.value?.commitDraft() ?? true)
+}
+
 function saveCurrent(): void {
-  if (fillMode.value && !form.commit()) return
+  if (!prepareCurrentInput()) return
   if (props.pdf.can('save') && props.studio.getCommandDisabledReasons(actions.save, unitId.value).length === 0) emit('save')
 }
 function save(): void { execute(actions.save) }
@@ -509,7 +558,7 @@ function editPage(action: string, id = currentId.value): void {
     if (pages.value.length >= 4000) return
     let newId = `blank-${++nextBlankId}`
     while (pages.value.some(page => page.id === newId)) newId = `blank-${++nextBlankId}`
-    edit({ type: 'insert', index: index + (action === actions.insertAfter ? 1 : 0), id: newId }, newId)
+    edit({ type: 'insert', index: index + (action === actions.insertAfter ? 1 : 0), id: newId, inheritFromPageId: id }, newId)
   } else if (action === actions.rotateLeft || action === actions.rotateRight) {
     edit({ type: 'rotate', pageId: id, degrees: action === actions.rotateLeft ? -90 : 90 }, id)
   } else if (action === actions.moveEarlier || action === actions.moveLater) {
@@ -731,11 +780,14 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
     switch (command) {
       case actions.save: saveCurrent(); return
       case actions.saveCopy:
-        if (props.pdf.can('export') && (!fillMode.value || form.commit())) emit('saveCopy')
+        if (props.pdf.can('export') && prepareCurrentInput()) emit('saveCopy')
         return
-      case actions.print: if (!fillMode.value || form.commit()) openPrintDialog(); return
-      case actions.quickPrint: if (!fillMode.value || form.commit()) quickPrint(); return
+      case actions.print: if (prepareCurrentInput()) openPrintDialog(); return
+      case actions.quickPrint: if (prepareCurrentInput()) quickPrint(); return
       case actions.information: openInformation(); return
+      case actions.fileTools: if (canView.value) openAuxiliary('file'); return
+      case actions.formTools: if (formDesignEnabled.value || formFields.value.length) openAuxiliary('forms'); return
+      case actions.redactionTools: if (redactEnabled.value) openAuxiliary('redact'); return
       case actions.find: openFind(); return
       case actions.replace: openReplace(); return
       case actions.replacePage: runReplacement('page'); return
@@ -814,6 +866,7 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.removeFormField: formDesign.remove(); return
       case actions.selectObject: content.activate('select-object'); return
       case actions.insertTextBox: content.activate('text'); return
+      case actions.insertDivider: content.insertDivider(); return
       case actions.insertRectangle: content.activate('rectangle'); return
       case actions.insertEllipse: content.activate('ellipse'); return
       case actions.insertLine: content.activate('line'); return
@@ -848,11 +901,13 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
         else if (typeof params.value === 'number') navigate(params.value - 1)
         return
       case actions.thumbnails: toggleSidebar('thumbnails'); return
+      case actions.organizePages: organizerOpen.value = canView.value && prepareCurrentInput(); return
       case actions.outline: toggleSidebar('outline'); return
       case actions.fitPage: setZoom('fit-page'); return
       case actions.fitWidth: setZoom('fit-width'); return
       case actions.zoomIn: stepZoom(10); return
       case actions.zoomOut: stepZoom(-10); return
+      case actions.fullscreen: void toggleFullscreen(); return
       case actions.setZoom: setZoom(params.zoom ?? params.value); return
       case actions.setPageLayout: if (params.layout) layout.value = params.layout; return
       case actions.movePage:
@@ -880,6 +935,7 @@ const commandHost: PdfWorkbenchHost = {
       && selectedObject.value?.id === object && textRectangles.value === textSelection
   },
   run: workbenchAction,
+  prepareOutput: prepareCurrentInput,
 }
 
 watch([() => props.studio, unitId], ([studio, id], _previous, cleanup) => {
@@ -911,7 +967,7 @@ const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
   [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
   [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
   [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
-  [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertRectangle]: PDF_COMMANDS.addContentObject,
+  [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertRectangle]: PDF_COMMANDS.addContentObject, [actions.insertDivider]: PDF_COMMANDS.addContentObject,
   [actions.insertEllipse]: PDF_COMMANDS.addContentObject, [actions.insertLine]: PDF_COMMANDS.addContentObject,
   [actions.insertImage]: PDF_COMMANDS.addImage, [actions.replaceImage]: PDF_COMMANDS.replaceImage,
   [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
@@ -939,35 +995,6 @@ function numberItem(id: PdfWorkbenchAction, title: string, value: number, min: n
   return { id, title, type: 'select', commandId: id, value, options: presets.map(value => ({ value, label: String(value) })),
     disabled: disabled || actionLocked(id), edit: { kind: 'number', min, max }, valueParams: value => ({ unitId: unitId.value, value }) }
 }
-
-// ONLYOFFICE web-apps f79972a4 Toolbar.template, panel.static. The shared
-// Univer ribbon owns classic/grid placement, tab selection and More.
-const leadingGroups = computed<RibbonGroup[]>(() => [
-  { id: 'pdf-quick-file', title: '文件快捷操作', items: [
-    placed(item(actions.save, '快速保存', Save, !canSave.value), 1, 1),
-    placed(item(actions.quickPrint, '快速打印', Printer, !canPrint.value || printing.value), 2, 1),
-  ] },
-  { id: 'pdf-history', title: '剪贴板和历史', items: [
-    placed(item(actions.copyText, '复制文字', Copy, !canCopy.value || !textRectangles.value.length), 1, 1),
-    placed(item(actions.selectAllText, '选择本页文字', ScanText, !textReady.value), 1, 2),
-    placed(item(PDF_COMMANDS.undo, '撤销', Undo2, !canUndo.value), 2, 1),
-    placed(item(PDF_COMMANDS.redo, '重做', Redo2, !canRedo.value), 2, 2),
-  ] },
-  { id: 'pdf-editor-mode', title: '文档模式', hidden: !canEdit.value && !canAssemble.value, items: [
-    placed({ ...item(actions.toggleEditMode, editingMode.value ? '编辑模式' : '阅读模式', SquarePen, false, true),
-      activated: editingMode.value && !fillMode.value }, 1, 1, 2),
-  ] },
-  { id: 'pdf-reading', title: '阅读工具', items: [
-    placed({ ...item(actions.hand, '手形工具', Hand, !canView.value, true),
-      activated: readingTool.value === 'hand' && !drawingLink.value && !annotationMode.value && !objectMode.value && !fillMode.value }, 1, 1, 2),
-    placed({ ...item(actions.selectText, '选择文字', MousePointer2, !canView.value, true),
-      activated: readingTool.value === 'select' && !drawingLink.value && !annotationMode.value && !objectMode.value && !fillMode.value }, 1, 2, 2),
-  ] },
-  { id: 'pdf-find', title: '查找和替换', items: [
-    placed({ ...item(actions.find, '查找', Search, !canView.value), activated: findOpen.value }, 1, 1),
-    placed({ ...item(actions.replace, '替换', ReplaceAll, !canEditContent.value), activated: replaceOpen.value }, 2, 1),
-  ] },
-])
 
 function textFormatting(): RibbonGroup[] {
   const object = selectedObject.value?.kind === 'text' ? selectedObject.value : undefined
@@ -1012,12 +1039,14 @@ function stampItem(disabled: boolean): RibbonItem {
   }
 }
 
+// Main groups and grid positions follow Univer's Chinese PDF demo.
+// https://univer.ai/zh-CN/demo/pdf
 const tabs = computed<RibbonTab[]>(() => {
   const index = selectedIndex.value
   const editing = canEditContent.value && index >= 0
   const organizing = canOrganizePages.value && index >= 0
   const annotating = canEditAnnotations.value && index >= 0
-  const editorMode = canEditContent.value || canOrganizePages.value
+  const formToolsAvailable = formDesignEnabled.value || formFields.value.length > 0
   const beforePage = item(actions.insertBefore, '在前面插入空白页', Plus, !organizing || pages.value.length >= 4000, true)
   const afterPage = item(actions.insertAfter, '在后面插入空白页', Plus, !organizing || pages.value.length >= 4000, true)
   const appendPage = item(actions.appendAfter, '从 PDF 插入页面', FileUp, !nativeAppendEnabled.value, true)
@@ -1033,14 +1062,14 @@ const tabs = computed<RibbonTab[]>(() => {
     placed({ ...item(actions.fitWidth, '适合宽度', PanelLeft, !canView.value, true), activated: zoom.value === 'fit-width' }, 2, 1),
   ]
   return [
-    { id: 'file', title: '文件', order: 0, groups: [
+    { id: 'file', title: '文件', order: 5, hidden: auxiliaryTab.value !== 'file', contextual: true, groups: [
       { id: 'pdf-file-output', title: '保存与打印', items: [
         item(actions.save, '保存 PDF', Save, !canSave.value, true),
         item(actions.saveCopy, '下载 PDF 副本', Download, !nativeExportEnabled.value, true),
         item(actions.downloadFormats, '下载内容', Download, !nativeDownloadEnabled.value, true),
         item(actions.print, '打印 PDF', Printer, !printEnabled.value || printing.value, true),
+        item(actions.quickPrint, '快速打印', Printer, !printEnabled.value || printing.value, true),
       ] },
-      // ONLYOFFICE web-apps f79972a4 FileMenuPanels.js ProtectDoc presents Add / Change and Remove according to file state.
       { id: 'pdf-file-protection', title: '文档保护', items: [
         item(actions.protect, sourceEncrypted.value ? '更改 PDF 保护' : '设置 PDF 保护', LockKeyhole, !canProtect.value, true),
         { ...item(actions.removeProtection, '解除 PDF 保护', ShieldOff, !canRemoveProtection.value, true), hidden: !sourceEncrypted.value },
@@ -1053,68 +1082,69 @@ const tabs = computed<RibbonTab[]>(() => {
         item(actions.extractPages, '提取页面', FileOutput, !nativeExportEnabled.value, true), item(actions.splitPdf, '拆分 PDF', Scissors, !nativeExportEnabled.value, true)] },
     ] },
     { id: 'home', title: '开始', order: 1, groups: [
-      ...(canEditContent.value ? textFormatting() : []),
-      { id: 'pdf-text-editing', title: '正文编辑', hidden: !canEditContent.value, items: [
-        item(actions.editTextBox, '编辑文本框', SquarePen, !editing, true),
-        { ...item(actions.selectObject, '选择对象', Square, !editing, true), activated: objectMode.value === 'select-object' },
+      { id: 'pdf-history', title: '历史', items: [
+        placed(item(PDF_COMMANDS.undo, '撤销', Undo2, !canUndo.value), 1, 1),
+        placed(item(PDF_COMMANDS.redo, '重做', Redo2, !canRedo.value), 2, 1),
       ] },
-      { id: 'pdf-page-edit', title: '页面编辑', hidden: !canOrganizePages.value, items: [
-        { ...item(actions.insertAfter, '插入页面', Plus, afterPage.disabled, true), id: 'pdf-insert-page-menu', type: 'menu',
-          children: [beforePage, afterPage, appendPage] },
-        item(actions.rotateLeft, '向左旋转', RotateCcw, !organizing),
-        item(actions.rotateRight, '向右旋转', RotateCw, !organizing),
-        item(actions.remove, '删除页面', Trash2, !organizing || pages.value.length <= 1),
-        item(actions.moveEarlier, '向前移动', ArrowUp, !organizing || index <= 0),
-        item(actions.moveLater, '向后移动', ArrowDown, !organizing || index >= pages.value.length - 1),
+      { id: 'pdf-clipboard', title: '剪贴板', items: [
+        placed(item(actions.copyText, '复制文字', Copy, !canCopy.value || !textRectangles.value.length, true), 1, 1),
+        placed(item(actions.selectAllText, '选择本页文字', ScanText, !textReady.value), 2, 1),
       ] },
-      { id: 'pdf-home-insert', title: '插入对象', hidden: !canEditContent.value, items: [
-        textBox, image,
-        { ...item(actions.insertRectangle, '形状', Square, !editing, true), id: 'pdf-insert-shape-menu', type: 'menu', children: shapeItems },
+      { id: 'pdf-reading', title: '选择模式', items: [
+        placed({ id: 'pdf-selection-mode', title: '选择模式', type: 'select', width: 112,
+          value: objectMode.value === 'select-object' ? 'object' : readingTool.value,
+          options: [
+            { value: 'select', label: '选择文字', commandId: actions.selectText, params: { unitId: unitId.value } },
+            { value: 'object', label: '选择对象', commandId: actions.selectObject, params: { unitId: unitId.value }, disabled: !editing },
+            { value: 'hand', label: '手形工具', commandId: actions.hand, params: { unitId: unitId.value } },
+          ] }, 1, 1, 2),
       ] },
-      { id: 'pdf-page-frame', hidden: !canEditContent.value, items: [item(actions.cropPage, '裁剪页面', Crop, !editing || !frameEnabled.value),
-        item(actions.pageSize, '页面尺寸', Maximize2, !editing || !frameEnabled.value)] },
-      { id: 'pdf-navigation', title: '页面导航', hidden: editorMode, items: [
-        placed(numberItem(actions.goToPage, '转到页码', index + 1, 1, Math.max(pages.value.length, 1), index < 0), 1, 1),
-        placed(item(actions.first, '首页', ChevronLeft, index <= 0), 2, 1),
-        placed(item(actions.previous, '上一页', ChevronLeft, index <= 0), 2, 2),
-        placed(item(actions.next, '下一页', ChevronRight, index < 0 || index >= pages.value.length - 1), 2, 3),
-        placed(item(actions.last, '末页', ChevronRight, index < 0 || index >= pages.value.length - 1), 2, 4),
+      { id: 'pdf-page-organization', title: '页面', items: [
+        placed(item(actions.organizePages, '组织页面', Files, !canView.value, true), 1, 1, 2),
+        placed({ ...afterPage, id: 'pdf-insert-blank-page', title: '插入空白页' }, 1, 2, 2),
       ] },
-      { id: 'pdf-home-zoom', title: '页面适配', hidden: editorMode, items: fitItems },
-      // ONLYOFFICE's PDF AI plugin makes OCR available in edit mode and inserts the result on the source page.
+      { id: 'pdf-find', title: '查找和替换', items: [
+        placed({ ...item(actions.find, '查找', Search, !canView.value), activated: findOpen.value }, 1, 1),
+        placed({ ...item(actions.replace, '替换', ReplaceAll, !editing), activated: replaceOpen.value }, 2, 1),
+      ] },
+      { id: 'pdf-page-edit', title: '页面调整', hidden: !organizing && !frameEnabled.value, items: [
+        placed(item(actions.rotateLeft, '向左旋转', RotateCcw, !organizing), 1, 1),
+        placed(item(actions.rotateRight, '向右旋转', RotateCw, !organizing), 2, 1),
+        placed(item(actions.cropPage, '裁剪页面', Crop, !frameEnabled.value), 1, 2),
+        placed(item(actions.pageSize, '页面尺寸', Maximize2, !frameEnabled.value), 2, 2),
+        placed(item(actions.remove, '删除页面', Trash2, !organizing || pages.value.length <= 1), 1, 3),
+      ] },
+      ...(editing && selectedObject.value?.kind === 'text' ? textFormatting() : []),
       { id: 'pdf-ocr', hidden: !ocrEnabled.value, items: [item(actions.recognizeText, '识别文字', ScanText, recognizing.value, true)] },
     ] },
-    { id: 'insert', title: '插入', order: 2, hidden: !editorMode, groups: [
-      { id: 'pdf-insert-page', hidden: !canOrganizePages.value, items: [
-        beforePage, afterPage,
+    { id: 'insert', title: '插入', order: 2, groups: [
+      { id: 'pdf-insert-objects', items: [
+        placed(textBox, 1, 1, 2), placed(image, 1, 2, 2),
+        placed(item(actions.insertDivider, '分割线', Minus, !editing), 2, 3),
       ] },
-      { id: 'pdf-insert-page-files', hidden: !canOrganizePages.value, items: [appendPage] },
-      // web-apps f79972a4 InsTab.js onInsertText/onInsertShape activate the canvas rectangle tool.
-      { id: 'pdf-insert-objects', hidden: !canEdit.value, items: [
-        textBox, image, ...shapeItems,
+      { id: 'pdf-insert-supplemental', items: [
+        { ...item(actions.insertRectangle, '形状', Square, !editing, true), id: 'pdf-insert-shape-menu', type: 'menu', children: shapeItems },
+        { ...item(actions.insertLink, '插入链接', Link2, !editing, true), activated: drawingLink.value },
+        { ...item(actions.insertAfter, '页面', Plus, !organizing), id: 'pdf-insert-page-menu', type: 'menu', children: [beforePage, afterPage, appendPage] },
+        { ...item(actions.formTools, '表单工具', ListChecks, !formToolsAvailable, true), hidden: !formToolsAvailable },
       ] },
-      // web-apps f79972a4 controller/InsTab.js enables the annotation rectangle tool before showing link settings.
-      { id: 'pdf-insert-link', hidden: !canEdit.value, items: [{ ...item(actions.insertLink, '插入链接', Link2, !editing
-        || props.studio.getCommandDisabledReasons(PDF_COMMANDS.addLink, unitId.value).length > 0, true), activated: drawingLink.value }] },
     ] },
-    // web-apps f79972a4 Toolbar.template:156 and Toolbar.js marker/Draw controller keep comments and free drawing together.
-    { id: 'comment', title: '批注', order: 5, hidden: fillMode.value, groups: [
-      { id: 'pdf-comments', items: [annotationItem(actions.annotationText, '添加便签', StickyNote, 'text', !annotating),
-        { ...item(actions.annotationPanel, '批注列表', MessageSquare, !canView.value, true), activated: annotationPanelOpen.value }] },
+    { id: 'comment', title: '批注', order: 3, groups: [
       { id: 'pdf-markers', items: [
-        annotationItem(actions.annotationHighlight, '高亮', Highlighter, 'highlight', !annotating || !canCopy.value),
-        annotationItem(actions.annotationStrikeout, '删除线', Strikethrough, 'strikeout', !annotating || !canCopy.value),
-        annotationItem(actions.annotationUnderline, '下划线', Underline, 'underline', !annotating || !canCopy.value),
-        annotationItem(actions.annotationSquiggly, '波浪线', Waves, 'squiggly', !annotating || !canCopy.value),
+        placed(annotationItem(actions.annotationHighlight, '高亮', Highlighter, 'highlight', !annotating || !canCopy.value), 1, 1, 2),
+        placed(annotationItem(actions.annotationUnderline, '下划线', Underline, 'underline', !annotating || !canCopy.value), 1, 2),
+        placed(annotationItem(actions.annotationStrikeout, '删除线', Strikethrough, 'strikeout', !annotating || !canCopy.value), 2, 2),
       ] },
-      { id: 'pdf-draw', items: [annotationItem(actions.annotationInk, '自由绘图', Pencil, 'ink', !annotating),
+      { id: 'pdf-draw', items: [placed(annotationItem(actions.annotationInk, '自由画笔', Pencil, 'ink', !annotating), 1, 1, 2),
         item(actions.annotationSettings, '批注样式', Palette, !annotating, true)] },
-      // web-apps f79972a4 Toolbar.js uses the last preset as the split button's primary action.
+      { id: 'pdf-comments', items: [annotationItem(actions.annotationText, '添加便签', StickyNote, 'text', !annotating),
+        { ...item(actions.annotationPanel, '批注列表', MessageSquare, !canView.value, true), activated: annotationPanelOpen.value },
+        annotationItem(actions.annotationSquiggly, '波浪线', Waves, 'squiggly', !annotating || !canCopy.value)] },
       { id: 'pdf-stamps', items: [item(actions.visualSignature, '插入签名', Signature, !signatureEnabled.value, true), stampItem(!annotating)] },
-      { id: 'pdf-annotation-visibility', items: [{ ...item(actions.toggleAnnotations, '显示批注', Eye, !canView.value, true), activated: showAnnotations.value }] },
+      { id: 'pdf-redaction-entry', hidden: !redactEnabled.value, items: [item(actions.redactionTools, '脱敏工具', Eraser, false, true)] },
     ] },
-    // web-apps f79972a4 FormsTab.js onGoTo/onClearClick/onPreviewClick share native form navigation and fill mode.
-    { id: 'forms', title: '表单', order: 3, hidden: !formFields.value.length && !formDesignEnabled.value, groups: [
+    { id: 'forms', title: '表单', order: 6, contextual: true, hidden: !formToolsAvailable
+      || auxiliaryTab.value !== 'forms' && !fillMode.value && !formDesignActive.value, groups: [
       { id: 'pdf-form-design', hidden: !formDesignEnabled.value, items: [
         item(actions.insertFormText, '添加文本字段', Type, designBusy.value, true),
         item(actions.insertDropdown, '添加下拉框', ChevronDown, designBusy.value, true),
@@ -1128,8 +1158,7 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-form-values', items: [item(actions.clearFields, '清空表单', Eraser, !fillMode.value || fieldComposing.value, true), item(actions.resetFields, '恢复默认值', RotateCcw, !fillMode.value || fieldComposing.value, true)] },
       { id: 'pdf-form-properties', items: [{ ...item(actions.formProperties, '字段属性', Info, !fillMode.value, true), activated: formProperties.value && fillMode.value }] },
     ] },
-    // ONLYOFFICE web-apps f79972a4 RedactTab.js separates selection and page marking from the native Apply operation.
-    { id: 'redact', title: '脱敏', order: 4, hidden: !redactEnabled.value, groups: [
+    { id: 'redact', title: '脱敏', order: 7, contextual: true, hidden: !redactEnabled.value || auxiliaryTab.value !== 'redact', groups: [
       { id: 'pdf-redact-hidden-data', items: [item(actions.sanitizePdf, '清理 PDF 副本', FileMinus, !sanitizeEnabled.value, true)] },
       { id: 'pdf-redact-mark', items: [{ ...item(actions.redactRegion, '标记区域', Crop, redactionBusy.value, true), activated: redactionDrawing.value },
         item(actions.redactSelectedText, '标记选中文字', ScanText, !textRectangles.value.length, true),
@@ -1152,19 +1181,34 @@ const tabs = computed<RibbonTab[]>(() => {
         item(actions.objectBack, '置于底层', ArrowDownToLine, !editing || selectedObjectIndex.value <= 0, true),
         item(actions.removeObject, '删除对象', Trash2, !editing, true)] },
     ] },
-    { id: 'view', title: '视图', order: 7, groups: [{ id: 'pdf-view', title: '导航', items: [
-      { ...item(actions.outline, '目录导航', ListTree, !canView.value, true), activated: sidebar.value === 'outline' },
-      { ...item(actions.thumbnails, '页面缩略图', PanelLeft, !canView.value, true), activated: sidebar.value === 'thumbnails' },
-      item(actions.addBookmark, '添加当前页书签', BookmarkPlus, !outlineEditable.value, true),
-    ] }, { id: 'pdf-view-zoom', title: '缩放', items: [
-      numberItem(actions.setZoom, '缩放百分比', pageSize.value.percentage, 10, 400, !canView.value, [25, 50, 75, 100, 125, 150, 200, 300, 400]),
-      ...fitItems.map(control => ({ ...control, gridLayout: control.gridLayout && { ...control.gridLayout, column: 2 } })),
-    ] }, { id: 'pdf-view-page-layout', title: '页面布局', items: [
-      { ...item(actions.setPageLayout, '单页', FileText, !canView.value, true), id: 'pdf-page-layout-single', activated: layout.value === 'single',
-        params: { unitId: unitId.value, layout: 'single' } },
-      { ...item(actions.setPageLayout, '连续滚动', Files, !canView.value, true), id: 'pdf-page-layout-continuous', activated: layout.value === 'continuous',
-        params: { unitId: unitId.value, layout: 'continuous' } },
-    ] }] },
+    { id: 'view', title: '视图', order: 4, groups: [
+      { id: 'pdf-view-zoom', title: '缩放', items: [
+        placed({ ...item(actions.setZoom, '缩放', Maximize2, !canView.value, true), id: 'pdf-view-zoom-menu', type: 'menu',
+          children: [
+            ...fitItems,
+            ...[50, 75, 100, 125, 150, 200, 300, 400].map(value => ({ ...item(actions.setZoom, `${value}%`, Maximize2),
+              id: `${actions.setZoom}.${value}`, activated: zoom.value === value, params: { unitId: unitId.value, zoom: value } })),
+          ] }, 1, 1, 2),
+        placed({ ...item(actions.fullscreen, fullscreen.value ? '退出全屏' : '全屏', Maximize2,
+          !root.value?.ownerDocument.fullscreenEnabled, true), activated: fullscreen.value }, 1, 2, 2),
+      ] },
+      { id: 'pdf-view-page-layout', title: '显示', items: [
+        placed({ ...item(actions.toggleAnnotations, '显示批注', Eye, !canView.value, true), activated: showAnnotations.value }, 1, 1),
+        placed({ ...item(actions.setPageLayout, '连续滚动', Files, !canView.value, true), id: 'pdf-page-layout-continuous',
+          activated: layout.value === 'continuous', params: { unitId: unitId.value, layout: layout.value === 'continuous' ? 'single' : 'continuous' } }, 2, 1),
+      ] },
+      { id: 'pdf-file-attributes', items: [placed(item(actions.information, '属性', Info, !canView.value, true), 1, 1, 2)] },
+      { id: 'pdf-view', title: '导航', items: [
+        { ...item(actions.thumbnails, '页面缩略图', PanelLeft, !canView.value, true), activated: sidebar.value === 'thumbnails' },
+        { ...item(actions.outline, '目录导航', ListTree, !canView.value, true), activated: sidebar.value === 'outline' },
+        item(actions.addBookmark, '添加当前页书签', BookmarkPlus, !outlineEditable.value, true),
+      ] },
+      { id: 'pdf-view-tools', items: [
+        item(actions.fileTools, '文件工具', FileText, !canView.value, true),
+        { ...item(actions.toggleEditMode, editingMode.value ? '编辑模式' : '阅读模式', SquarePen, false, true),
+          hidden: !canEdit.value && !canAssemble.value, activated: editingMode.value && !fillMode.value },
+      ] },
+    ] },
   ]
 })
 
@@ -1296,7 +1340,7 @@ defineExpose({ save, saveCopy, focus })
       </header>
       <WorkbenchUIPart part="header-menu" :unit-id="unitId" />
       <WorkbenchUIPart part="toolbar" :unit-id="unitId" />
-      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :leading-groups="leadingGroups" :variant="ribbonVariant" :direction="direction"
+      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :variant="ribbonVariant" :direction="direction"
         :feature-search-scope="root" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区"
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
@@ -1315,13 +1359,10 @@ defineExpose({ save, saveCopy, focus })
         <WorkbenchUIPart part="custom-left" :unit-id="unitId" />
         <WorkbenchUIPart part="left-sidebar" :unit-id="unitId" />
         <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
-          <nav class="pdf-sidebar-rail" aria-label="PDF 导航视图">
-            <Tooltip title="页面缩略图"><Button type="text" size="small" aria-label="页面缩略图" :aria-pressed="sidebar === 'thumbnails'" @click="execute(actions.thumbnails)"><template #icon><PanelLeft :size="16" /></template></Button></Tooltip>
-            <Tooltip title="目录导航"><Button type="text" size="small" aria-label="目录导航" :aria-pressed="sidebar === 'outline'" @click="execute(actions.outline)"><template #icon><ListTree :size="16" /></template></Button></Tooltip>
-          </nav>
           <PdfPageThumbnails v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
             :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
-            :is-action-disabled="actionLocked" @close="closeSidebar" @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
+            :is-action-disabled="actionLocked" @close="closeSidebar" @insert="execute(actions.insertAfter)"
+            @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
           <PdfPageOutline v-show="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
             @close="closeSidebar" @navigate="pick" @select="outlineEdit.select" @edit="onBookmarkAction" />
         </template>
@@ -1358,17 +1399,23 @@ defineExpose({ save, saveCopy, focus })
           :selected="selectedRedactionMark?.id" :busy="redactionBusy" @select="selectRedactionMark" @remove="redactions.remove" @close="redactionPanelOpen = false; focus()" />
         <PdfFormPanel v-if="fillMode && formProperties" :fields="formFields" :selected="activeField" :page-number="linkedPageNumber"
           @select="form.select" @close="formProperties = false; focus()" />
-        <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" :object="selectedObject" :page="selected" :revision="revision"
+        <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
           :index="selectedObjectIndex" :count="contentObjects.length" :focus-text="contentFocusText"
-          @patch="content.patch" @layer="content.layer" @remove="content.remove" @replace-image="execute(actions.replaceImage)" @close="contentPanelOpen = false; focus()" />
+          :editable="canEditContent" :apply-patch="content.patch" @layer="content.layer" @remove="content.remove" @replace-image="execute(actions.replaceImage)" @close="contentPanelOpen = false; focus()" />
         <WorkbenchUIPart part="custom-right" :unit-id="unitId" />
       </main>
       <WorkbenchUIPart part="floating" :unit-id="unitId" />
       <WorkbenchUIPart part="footer" :unit-id="unitId" />
       <PdfStatusBar v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
-        :zoom="zoom" :percentage="pageSize.percentage" @navigate="index => execute(actions.goToPage, { index })"
+        :percentage="pageSize.percentage" :navigation-disabled="actionLocked(actions.goToPage)" :zoom-disabled="actionLocked(actions.setZoom)"
+        :sidebar-open="sidebar !== null" :sidebar-visible="extensions?.isUIVisible('left-sidebar') !== false"
+        @navigate="index => execute(actions.goToPage, { index })" @sidebar="execute(sidebar === 'outline' ? actions.outline : actions.thumbnails)"
         @zoom="zoom => execute(actions.setZoom, { zoom })" @zoom-step="delta => execute(delta < 0 ? actions.zoomOut : actions.zoomIn)" />
       <WorkbenchUIPart part="custom-footer" :unit-id="unitId" />
+      <PdfPageOrganizer :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
+        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)"
+        @close="organizerOpen = false" @closed="focus" @open-page="id => { organizerOpen = false; pick(id) }"
+        @insert="id => editPage(actions.insertAfter, id)" @change="change => { if (canOrganizePages) edit(change) }" />
       <PdfInformationDialog :open="informationOpen && canView" :name="name" :information="information" :page="selected"
         :editable="informationEditable" :busy="informationBusy" :error="informationError"
         @submit="updateInformation" @close="closeInformation()" @closed="restoreInformationFocus" />
@@ -1412,8 +1459,6 @@ defineExpose({ save, saveCopy, focus })
 .pdf-titlebar > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
 .pdf-content { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
 .pdf-image-progress { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px; }
-.pdf-sidebar-rail { display: flex; flex-direction: column; gap: 3px; flex: 0 0 33px; align-items: center; padding-block-start: 6px; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); }
-.pdf-sidebar-rail button[aria-pressed='true'] { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
 .pdf-viewport { flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto; outline: none; background: v-bind('token.colorFillSecondary'); scrollbar-gutter: stable; }
 .pdf-viewport:focus-visible { box-shadow: inset 0 0 0 2px v-bind('token.colorPrimary'); }
 .pdf-viewport.is-hand-mode { cursor: grab; touch-action: none; user-select: none; }

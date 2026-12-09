@@ -12,6 +12,7 @@ use crate::content::content_images::{
     self, ImageAssets, NativeImage, PdfContentImageAssetSpec, PdfContentImageSpec,
     PdfVisualSignatureMethod,
 };
+use crate::content::divider::PdfDividerStrokeStyle;
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::forms::form;
@@ -36,6 +37,7 @@ pub enum PdfContentObjectKind {
     Ellipse,
     Line,
     Image,
+    Divider,
 }
 
 impl PdfContentObjectKind {
@@ -46,6 +48,7 @@ impl PdfContentObjectKind {
             Self::Ellipse => "Ellipse",
             Self::Line => "Line",
             Self::Image => "Image",
+            Self::Divider => "Divider",
         }
     }
 
@@ -56,6 +59,7 @@ impl PdfContentObjectKind {
             b"Ellipse" => Some(Self::Ellipse),
             b"Line" => Some(Self::Line),
             b"Image" => Some(Self::Image),
+            b"Divider" => Some(Self::Divider),
             _ => None,
         }
     }
@@ -147,6 +151,8 @@ pub struct PdfContentObjectSpec {
     pub basis_rotation: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<PdfContentImageSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub divider_style: Option<PdfDividerStrokeStyle>,
 }
 
 /// The authoring record and current physical page identity. Its native Form
@@ -204,6 +210,22 @@ fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Result<(), PdfEr
     }
     if spec.kind == PdfContentObjectKind::Line && spec.stroke.is_none() {
         return Err(PdfError::Invalid("PDF line object requires a stroke"));
+    }
+    if spec.kind == PdfContentObjectKind::Divider {
+        if spec.stroke.is_none()
+            || spec.fill.is_some()
+            || spec.line_width <= 0.0
+            || !spec.text.is_empty()
+        {
+            return Err(PdfError::Invalid(
+                "PDF divider requires an unfilled vector stroke",
+            ));
+        }
+        if let Some(style) = &spec.divider_style {
+            style.validate()?;
+        }
+    } else if spec.divider_style.is_some() {
+        return Err(PdfError::Invalid("PDF divider style requires a divider"));
     }
     match (spec.kind, &spec.image) {
         (PdfContentObjectKind::Image, Some(image)) => content_images::validate_spec(image)?,
@@ -487,6 +509,7 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         flip_x: boolean(b"FlipX")?,
         basis_rotation: Some(rotation),
         image,
+        divider_style: PdfDividerStrokeStyle::read(document, owner)?,
     })
 }
 
@@ -517,6 +540,9 @@ fn write_spec(spec: &PdfContentObjectSpec, basis_rotation: i32, object: ObjectId
     }
     if let Some(stroke) = spec.stroke {
         metadata.set("Stroke", numbers(stroke));
+    }
+    if let Some(style) = &spec.divider_style {
+        metadata.set("DividerStyle", style.metadata());
     }
     if let Some(image) = &spec.image {
         metadata.set("ImageID", lopdf::text_string(&image.asset_id));
@@ -1108,7 +1134,23 @@ fn object_form(
     }
     let mut output = String::from("q\n");
     let mut resources = Dictionary::new();
-    paint_shape(&mut output, spec, placement);
+    if spec.kind == PdfContentObjectKind::Divider {
+        let color = spec
+            .stroke
+            .ok_or(PdfError::Invalid("Missing PDF divider color"))?;
+        paint_color(&mut output, color, true);
+        let default_style = PdfDividerStrokeStyle::default();
+        spec.divider_style.as_ref().unwrap_or(&default_style).paint(
+            &mut output,
+            &mut resources,
+            [w, h],
+            line_width,
+            placement.user_unit,
+            spec.flip_x,
+        );
+    } else {
+        paint_shape(&mut output, spec, placement);
+    }
     if let (Some(spec), Some(image)) = (&spec.image, image) {
         content_images::draw_image(&mut output, spec, image, w, h);
         resources.set("XObject", dictionary! { "Image" => image.id });
@@ -1298,6 +1340,13 @@ fn build_layer(
     let mut records = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
         let placement = ObjectPlacement::new(document, page, spec)?;
+        if spec
+            .divider_style
+            .as_ref()
+            .is_some_and(|style| style.opacity < 1.0)
+        {
+            changes.minimum_pdf_version = changes.minimum_pdf_version.max(Some((1, 4)));
+        }
         let image = spec
             .image
             .as_ref()
@@ -1582,6 +1631,7 @@ mod tests {
         PdfContentImageAssetSpec, PdfContentImageFormat, PdfContentImageSpec,
         PdfVisualSignatureMethod, rgba_png_fixture,
     };
+    use crate::content::divider::{PdfDividerLineCap, PdfDividerStrokeStyle};
     use crate::document::page_tree::{self, PdfError, PdfImageInputs, PdfPageSpec};
 
     const WORKING_BYTES: usize = 16 * 1024 * 1024;
@@ -1660,6 +1710,7 @@ mod tests {
             flip_x: false,
             basis_rotation: None,
             image: None,
+            divider_style: None,
         }
     }
 
@@ -1685,6 +1736,89 @@ mod tests {
             .get_plain_content()
             .expect("decode native content stream");
         Content::decode(&bytes).expect("parse standard PDF operations")
+    }
+
+    #[test]
+    fn divider_round_trips_its_vector_stroke_in_a_rotated_page() {
+        let Fixture {
+            mut document,
+            pages,
+            ..
+        } = fixture();
+        document.version = "1.3".into();
+        let source = bytes(&mut document);
+        let mut divider = spec("divider", PdfContentObjectKind::Divider);
+        divider.bounds = [0.125, 0.25, 0.75, 0.255];
+        divider.stroke = Some([0.1, 0.2, 0.3]);
+        divider.fill = None;
+        divider.line_width = 2.0;
+        let style = PdfDividerStrokeStyle {
+            opacity: 0.75,
+            dash: vec![4.0, 2.0],
+            dash_phase: 0.5,
+            line_cap: PdfDividerLineCap::Square,
+            ..PdfDividerStrokeStyle::default()
+        };
+        divider.divider_style = Some(style.clone());
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(vec![divider]);
+        let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+        let output =
+            page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES)
+                .expect("write a divider as a native vector path");
+        let reopened = Document::load_mem(&output).expect("reopen native PDF divider");
+        assert!(
+            reopened.version.parse::<f32>().expect("PDF version") >= 1.4,
+            "transparency requires PDF 1.4 or later"
+        );
+        let objects =
+            read_content_objects(&reopened, &pages).expect("recover editable divider state");
+        let divider = &objects[0].object;
+        assert_eq!(divider.id, "divider");
+        assert_eq!(divider.kind, PdfContentObjectKind::Divider);
+        assert_eq!(divider.divider_style.as_ref(), Some(&style));
+        assert_eq!(divider.basis_rotation, Some(90));
+        let objects = layer(&reopened, pages[0])
+            .get_deref(b"Objects", &reopened)
+            .and_then(Object::as_array)
+            .expect("native layer contains editable object records");
+        let stream = objects[0]
+            .as_dict()
+            .expect("divider metadata")
+            .get_deref(b"Form", &reopened)
+            .and_then(Object::as_stream)
+            .expect("paint divider in a native Form XObject");
+        let content = content_operations(stream);
+        let operation = |name: &str| {
+            content
+                .operations
+                .iter()
+                .find(|op| op.operator == name)
+                .expect("required divider operator")
+        };
+        let from = operation("m");
+        let to = operation("l");
+        assert_eq!(
+            from.operands[1], to.operands[1],
+            "the vector lies at one vertical position"
+        );
+        assert!(
+            to.operands[0].as_float_f64().expect("finite end") > 0.0,
+            "the vector has a positive length"
+        );
+        assert_eq!(operation("J").operands[0], Object::Integer(2));
+        assert_eq!(
+            operation("d").operands[0]
+                .as_array()
+                .expect("native dash pattern")
+                .len(),
+            2
+        );
+        assert_eq!(operation("gs").operands[0], Object::Name(b"GS0".to_vec()));
+        assert!(
+            operation("S").operands.is_empty(),
+            "the path uses native stroke semantics"
+        );
     }
 
     #[test]

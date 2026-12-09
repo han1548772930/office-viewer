@@ -67,8 +67,6 @@ function yesNo(value: boolean | null | undefined): string | undefined {
   if (typeof value === 'boolean') return value ? '是' : '否'
 }
 
-// The File/Document Information panel in ONLYOFFICE web-apps f79972a4
-// uses the native PDF's read-only properties (FileMenuPanels.js:1179 and :1684).
 const rows = computed(() => {
   const source = props.information?.source
   const reader = source?.readerPermissions

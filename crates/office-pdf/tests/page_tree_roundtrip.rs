@@ -294,6 +294,67 @@ fn native_page_edits_preserve_inherited_content_and_annotations_on_reopen() {
 }
 
 #[test]
+fn blank_page_can_inherit_a_source_frame_without_importing_its_objects() {
+    let mut document =
+        Document::load_mem(&nested_source_pdf()).expect("read inherited page fixture");
+    let pages = document.get_pages();
+    let template = pages[&1];
+    let original_contents = document.get_page_contents(template);
+    let page = document
+        .get_dictionary_mut(template)
+        .expect("template page");
+    page.set("UserUnit", Object::Real(1.25));
+    page.set("TrimBox", rectangle([35, 45, 480, 680]));
+    page.set("BleedBox", rectangle([32, 42, 490, 690]));
+    page.set("ArtBox", rectangle([40, 50, 470, 670]));
+    let mut bytes = Vec::new();
+    document
+        .save_to(&mut bytes)
+        .expect("write the mixed-box fixture");
+
+    let mut blank = PdfPageSpec::new(None, 587.5, 825.0, 270);
+    blank.blank_frame_source_index = Some(0);
+    let result = write_pdf(Some(&bytes), &[blank.clone()], WORKING_BYTES, OUTPUT_BYTES)
+        .expect("materialize only the inserted blank page");
+    assert_eq!(geometries(&result), [(587.5, 825.0, 270)]);
+    let reopened = Document::load_mem(&result).expect("reopen exported page");
+    let id = reopened.get_pages()[&1];
+    let page = reopened.get_dictionary(id).expect("find the blank page");
+    for (name, expected) in [
+        (b"MediaBox".as_slice(), [0.0, 0.0, 610.0, 810.0]),
+        (b"CropBox".as_slice(), [30.0, 40.0, 500.0, 700.0]),
+        (b"TrimBox".as_slice(), [35.0, 45.0, 480.0, 680.0]),
+        (b"BleedBox".as_slice(), [32.0, 42.0, 490.0, 690.0]),
+        (b"ArtBox".as_slice(), [40.0, 50.0, 470.0, 670.0]),
+    ] {
+        assert_eq!(box_coordinates(&reopened, page, name), expected);
+    }
+    assert!(
+        !page.has(b"Contents") && !page.has(b"Annots"),
+        "the new leaf contains only the source frame"
+    );
+    assert!(
+        entry(&reopened, page, b"Resources")
+            .as_dict()
+            .expect("blank resources")
+            .is_empty(),
+        "the new page must not import the source resources"
+    );
+    assert!(
+        original_contents
+            .iter()
+            .all(|id| !reopened.objects.contains_key(id)),
+        "writing the template geometry does not retain its content streams"
+    );
+
+    blank.width += 1.0;
+    assert!(
+        write_pdf(Some(&bytes), &[blank], WORKING_BYTES, OUTPUT_BYTES).is_err(),
+        "inherited frames cannot silently replace a conflicting planned page size"
+    );
+}
+
+#[test]
 fn unchanged_native_page_plan_returns_original_pdf_bytes() {
     let source = nested_source_pdf();
     let plan: Vec<_> = geometries(&source)

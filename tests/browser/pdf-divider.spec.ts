@@ -1,0 +1,52 @@
+import { expect, test, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
+
+function dividers(page: Page) {
+  return evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getDividers().map(divider => ({
+    id: divider.getId(), stroke: divider.getStroke(), transform: divider.getTransform(),
+  })))
+}
+
+test('PDF divider is inserted with one Ribbon action and reopens as an editable vector element', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台' }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.locator('.pdf-viewport')
+  await expect(viewport.locator('[data-render-backend]').first()).toBeVisible()
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '分割线', exact: true }).click()
+  await expect.poll(async () => (await dividers(page)).length).toBe(1)
+  const [added] = await dividers(page)
+  expect(added!.transform.width).toBeGreaterThan(0)
+  await expect(viewport.locator('.pdf-page-canvas').first()).toHaveAttribute('data-pdf-selected-object', added!.id)
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const target = officeAPI.getActivePdf()!.getPageByIndex(0)!.getDividers()[0]!
+    target.setStroke({ width: 3, color: '#3366ff', dash: [4, 2], dashPhase: 1, opacity: .75 })
+  })
+  const [styled] = await dividers(page)
+  expect(styled!.transform).toEqual(added!.transform)
+  expect(styled!.stroke).toMatchObject({ width: 3, color: [.2, .4, 1], dash: [4, 2], opacity: .75 })
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(() => dividers(page)).toEqual([added])
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(() => dividers(page)).toEqual([styled])
+
+  const downloading = page.waitForEvent('download')
+  await viewport.press('ControlOrMeta+s')
+  const download = await downloading
+  const path = await download.path()
+  if (!path) throw new Error('Missing native divider PDF download')
+  const bytes = await readFile(path)
+  expect(bytes.subarray(0, 5).toString()).toBe('%PDF-')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }, data) => {
+    const reopened = await officeAPI.openPdf(new File([new Uint8Array(data)], 'Divider.pdf', { type: 'application/pdf' }), { makeCurrent: false })
+    try {
+      const divider = reopened.getPageByIndex(0)!.getDividers()[0]!
+      return { id: divider.getId(), stroke: divider.getStroke(), transform: divider.getTransform() }
+    } finally { officeAPI.closePdf(reopened.getId()) }
+  }, Array.from(bytes))
+  expect(result.id).toBe(styled!.id)
+  expect(result.stroke).toMatchObject({ width: 3, dash: [4, 2], dashPhase: 1, opacity: .75 })
+  expect(result.transform.width).toBeCloseTo(styled!.transform.width)
+})

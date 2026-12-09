@@ -6,6 +6,7 @@ export interface PdfWorkbenchHost {
   focused(): boolean
   capture(): () => boolean
   run(action: PdfWorkbenchAction, params: Readonly<PdfWorkbenchActionParams>): boolean
+  prepareOutput?(): boolean
 }
 
 function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
@@ -68,6 +69,10 @@ export class PdfWorkbenchHosts {
   run(action: PdfWorkbenchAction, input: unknown): boolean {
     const params = actionParams(input)
     return this.resolve(params.unitId, input as object)?.run(action, params) ?? false
+  }
+
+  prepareOutput(unitId: string): boolean {
+    return this.resolve(unitId, {})?.prepareOutput?.() ?? true
   }
 
   close(unitId: string): void { this.units.delete(unitId) }

@@ -1,5 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfContentObjectInput } from '../../api/pdf-facade.ts'
+import { insertPdfDivider } from '../../api/pdf-divider.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { movedObjectBounds, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
@@ -113,6 +114,24 @@ export function usePdfContentObjects(options: {
     } catch (reason) { options.report(reason) }
   }
 
+  function insertDivider(): void {
+    const owner = capture()
+    const geometry = options.page()
+    if (!owner || !geometry || !owns(owner)
+      || owner.studio.getCommandDisabledReasons(PDF_COMMANDS.addContentObject, owner.pdf.getId()).length) return
+    const page = owner.pdf.getPageById(owner.pageId)
+    if (!page) return
+    const [width, height] = geometry.rotation % 180 === 0 ? [geometry.width, geometry.height] : [geometry.height, geometry.width]
+    const dividerWidth = Math.min(200, width * .8)
+    try {
+      const divider = insertPdfDivider(page, { left: (width - dividerWidth) / 2, top: height / 2, width: dividerWidth })
+      if (!sameView(owner)) return
+      cancelImage()
+      options.stopOtherTools()
+      select(divider.getId())
+    } catch (reason) { options.report(reason) }
+  }
+
   function chooseImage(replace = false): void {
     const owner = capture(), target = replace ? selected.value : undefined
     if (!owner || !owns(owner) || imageBusy.value || imageRequest.value || replace && target?.kind !== 'image') return
@@ -213,6 +232,6 @@ export function usePdfContentObjects(options: {
   })
   watch(mode, value => { if (!value) { selectedId.value = ''; panelOpen.value = false } })
   onBeforeUnmount(cancelImage)
-  return { mode, objects, selected, panelOpen, focusText, activate, select, create, patch, transform, remove, layer, nudge, stop,
+  return { mode, objects, selected, panelOpen, focusText, activate, select, create, insertDivider, patch, transform, remove, layer, nudge, stop,
     imageRequest, imageBusy, imageError, chooseImage, confirmImage, cancelImage, imageDialogClosed }
 }

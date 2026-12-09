@@ -18,6 +18,7 @@ import type { NativePdfOcrPage } from './pdf-ocr-model.ts'
 export type PdfGeometry = Pick<PdfPage, 'width' | 'height' | 'rotation'>
 type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotation'>
 export interface NativePdfWritePage extends PdfRenderPage {
+  blankFrameSourceIndex?: number
   links?: readonly { id: string; bounds: readonly number[]; replaceOrdinal?: number;
     target: { kind: 'page'; pageIndex: number } | { kind: 'uri'; url: string } }[]
   removeLinkOrdinals?: readonly number[]

@@ -73,6 +73,9 @@ pub struct PdfPageGeometry {
 #[non_exhaustive]
 pub struct PdfPageSpec {
     pub source_index: Option<usize>,
+    /// Page in the original source used only as a blank leaf's physical frame.
+    #[serde(default)]
+    pub blank_frame_source_index: Option<usize>,
     pub width: f64,
     pub height: f64,
     pub rotation: i32,
@@ -96,6 +99,7 @@ impl PdfPageSpec {
     pub fn new(source_index: Option<usize>, width: f64, height: f64, rotation: i32) -> Self {
         Self {
             source_index,
+            blank_frame_source_index: None,
             width,
             height,
             rotation,
@@ -381,6 +385,64 @@ pub(crate) struct PdfImageInputs<'a> {
     pub bytes: &'a [u8],
 }
 
+fn blank_page(
+    document: &mut Document,
+    root: ObjectId,
+    original: &[ObjectId],
+    page: &PdfPageSpec,
+) -> Result<ObjectId, PdfError> {
+    let mut leaf = dictionary! {
+        "Type" => "Page", "Parent" => root, "Resources" => Dictionary::new(), "Rotate" => page.rotation,
+    };
+    if let Some(index) = page.blank_frame_source_index {
+        let basis = *original
+            .get(index)
+            .ok_or(PdfError::Invalid("Unknown PDF blank frame source page"))?;
+        let geometry = page_geometry(document, basis)?;
+        if geometry.width != page.width || geometry.height != page.height {
+            return Err(PdfError::Invalid(
+                "Blank PDF page size differs from its source frame",
+            ));
+        }
+        let source = document.get_dictionary(basis)?;
+        for (name, value) in [
+            (
+                b"MediaBox".as_slice(),
+                inherited(document, basis, b"MediaBox")?,
+            ),
+            (
+                b"CropBox".as_slice(),
+                inherited(document, basis, b"CropBox")?,
+            ),
+            (b"BleedBox".as_slice(), source.get(b"BleedBox").ok()),
+            (b"TrimBox".as_slice(), source.get(b"TrimBox").ok()),
+            (b"ArtBox".as_slice(), source.get(b"ArtBox").ok()),
+        ] {
+            if let Some(value) = value
+                && let Ok(bounds) = box_coordinates(document, value)
+            {
+                leaf.set(
+                    name,
+                    bounds.into_iter().map(Object::Real).collect::<Vec<_>>(),
+                );
+            }
+        }
+        if let Ok(value) = source.get_deref(b"UserUnit", document) {
+            leaf.set("UserUnit", Object::Real(value.as_float_f64()?));
+        }
+    } else {
+        let bounds = vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Real(page.width),
+            Object::Real(page.height),
+        ];
+        leaf.set("MediaBox", bounds.clone());
+        leaf.set("CropBox", bounds);
+    }
+    Ok(document.try_add_object(leaf)?)
+}
+
 pub(crate) fn write_pdf_with_images(
     source: Option<&[u8]>,
     pages: &[PdfPageSpec],
@@ -444,6 +506,11 @@ pub(crate) fn write_pdf_with_images(
             ));
         }
         if let Some(index) = page.source_index {
+            if page.blank_frame_source_index.is_some() {
+                return Err(PdfError::Invalid(
+                    "Only a blank PDF page can inherit a source frame",
+                ));
+            }
             let id = *original
                 .get(index)
                 .ok_or(PdfError::Invalid("Unknown source page"))?;
@@ -513,20 +580,7 @@ pub(crate) fn write_pdf_with_images(
             leaf.set("Rotate", page.rotation);
             id
         } else {
-            let bounds = vec![
-                Object::Integer(0),
-                Object::Integer(0),
-                Object::Real(page.width),
-                Object::Real(page.height),
-            ];
-            document.add_object(dictionary! {
-                "Type" => "Page",
-                "Parent" => root,
-                "MediaBox" => bounds.clone(),
-                "CropBox" => bounds,
-                "Resources" => Dictionary::new(),
-                "Rotate" => page.rotation,
-            })
+            blank_page(&mut document, root, &original, page)?
         };
         children.push(id);
     }

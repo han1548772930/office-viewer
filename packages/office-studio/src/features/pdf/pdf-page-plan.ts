@@ -10,6 +10,8 @@ export interface PdfPage {
   readonly id: string
   /** Zero-based page index in the source file, or null for an inserted blank page. */
   readonly sourceIndex: number | null
+  /** Original PDF page whose physical boxes should be inherited by a blank page. */
+  readonly blankFrameSourceIndex?: number
   /** Unrotated page width in PDF points. */
   readonly width: number
   /** Unrotated page height in PDF points. */
@@ -64,10 +66,13 @@ export function validatePdfTextEdits(pages: readonly PdfPage[]): void {
 }
 
 export type PdfPageChange =
-  | { type: 'insert'; index: number; id: string; width?: number; height?: number }
+  | { type: 'insert'; index: number; id: string; width?: number; height?: number; inheritFromPageId?: string }
   | { type: 'delete'; pageId: string }
+  | { type: 'delete-many'; pageIds: readonly string[] }
   | { type: 'move'; pageId: string; index: number }
+  | { type: 'reorder'; pageIds: readonly string[] }
   | { type: 'rotate'; pageId: string; degrees: 90 | -90 | 180 }
+  | { type: 'rotate-many'; pageIds: readonly string[]; degrees: 90 | -90 | 180 }
 
 function assertPageId(id: string): void {
   if (typeof id !== 'string' || !id.trim()) throw new TypeError('Invalid PDF page ID')
@@ -85,10 +90,17 @@ function assertPageSize(width: number, height: number): void {
   }
 }
 
+function assertRotationStep(degrees: number): void {
+  if (degrees !== 90 && degrees !== -90 && degrees !== 180) throw new RangeError('Invalid PDF page rotation step')
+}
+
+function rotatedPage(page: PdfPage, degrees: number): PdfPage {
+  return { ...page, rotation: ((page.rotation + degrees + 360) % 360) as PdfPage['rotation'] }
+}
+
 /**
- * Apply one edit to a populated page plan. A move index is the page's final position.
- * Based on ONLYOFFICE x2t 17bd0351dd86be42e98382086938e18969a4e7ab,
- * core/PdfFile/PdfEditor.cpp:3307 and core/PdfFile/SrcWriter/Document.cpp:1837.
+ * Apply an atomic page organization operation. The move index and the order
+ * passed to reorder describe the final page positions.
  */
 export function changePdfPages(pages: readonly PdfPage[], change: PdfPageChange): readonly PdfPage[] {
   const firstPage = pages[0]
@@ -96,15 +108,17 @@ export function changePdfPages(pages: readonly PdfPage[], change: PdfPageChange)
     throw new RangeError('A PDF page plan must contain 1 to 4000 pages')
   }
 
-  const ids = new Set<string>()
+  const byId = new Map<string, PdfPage>()
   for (const page of pages) {
     if (!page) throw new TypeError('Missing PDF page')
     assertPageId(page.id)
-    if (ids.has(page.id)) throw new TypeError('Duplicate PDF page ID')
-    ids.add(page.id)
+    if (byId.has(page.id)) throw new TypeError('Duplicate PDF page ID')
+    byId.set(page.id, page)
     if (page.sourceIndex !== null && (!Number.isSafeInteger(page.sourceIndex) || page.sourceIndex < 0)) {
       throw new RangeError('Invalid PDF source page index')
     }
+    if (page.blankFrameSourceIndex !== undefined && (page.sourceIndex !== null || !Number.isSafeInteger(page.blankFrameSourceIndex)
+      || page.blankFrameSourceIndex < 0)) throw new RangeError('Invalid blank PDF frame source')
     assertPageSize(page.width, page.height)
     if (!PAGE_ROTATIONS.includes(page.rotation)) throw new RangeError('Invalid PDF page rotation')
   }
@@ -113,12 +127,47 @@ export function changePdfPages(pages: readonly PdfPage[], change: PdfPageChange)
     if (pages.length === MAX_PDF_PAGES) throw new RangeError('PDF page limit reached')
     assertPageIndex(change.index, pages.length)
     assertPageId(change.id)
-    if (ids.has(change.id)) throw new TypeError('Duplicate PDF page ID')
-    const { width = firstPage.width, height = firstPage.height } = change
+    if (byId.has(change.id)) throw new TypeError('Duplicate PDF page ID')
+    const before = pages[change.index - 1]
+    const after = pages[change.index]
+    if (change.inheritFromPageId !== undefined && change.inheritFromPageId !== before?.id && change.inheritFromPageId !== after?.id) {
+      throw new RangeError('PDF frame must come from an adjacent page')
+    }
+    // Univer FPdf.insertPage inherits the adjacent page. A caller naming a
+    // reference page can choose either neighbor at the insertion boundary.
+    const adjacent = before && change.inheritFromPageId === before.id ? before : after ?? before ?? firstPage
+    const custom = change.width !== undefined || change.height !== undefined
+    const basis = custom ? firstPage : adjacent
+    const { width = basis.width, height = basis.height } = change
     assertPageSize(width, height)
+    const blankFrameSourceIndex = custom ? undefined : adjacent.sourceIndex ?? adjacent.blankFrameSourceIndex
     const next = pages.slice()
-    next.splice(change.index, 0, { id: change.id, sourceIndex: null, width, height, rotation: 0 })
+    next.splice(change.index, 0, { id: change.id, sourceIndex: null, width, height, rotation: custom ? 0 : adjacent.rotation,
+      ...(blankFrameSourceIndex === undefined ? {} : { blankFrameSourceIndex }) })
     return next
+  }
+
+  if (change.type === 'delete-many' || change.type === 'rotate-many' || change.type === 'reorder') {
+    if (!Array.isArray(change.pageIds) || !change.pageIds.length || change.pageIds.length > pages.length) {
+      throw new RangeError('Invalid PDF page selection')
+    }
+    const selection = new Set(change.pageIds)
+    if (selection.size !== change.pageIds.length) throw new TypeError('Duplicate PDF page ID')
+    for (const id of selection) {
+      assertPageId(id)
+      if (!byId.has(id)) throw new RangeError('PDF page does not exist')
+    }
+    if (change.type === 'delete-many') {
+      if (selection.size === pages.length) throw new RangeError('Cannot delete the last PDF page')
+      return pages.filter(page => !selection.has(page.id))
+    }
+    if (change.type === 'rotate-many') {
+      assertRotationStep(change.degrees)
+      return pages.map(page => selection.has(page.id) ? rotatedPage(page, change.degrees) : page)
+    }
+    if (selection.size !== pages.length) throw new RangeError('PDF page order must include every page')
+    if (pages.every((page, index) => page.id === change.pageIds[index])) return pages
+    return change.pageIds.map(id => byId.get(id)!)
   }
 
   assertPageId(change.pageId)
@@ -142,12 +191,9 @@ export function changePdfPages(pages: readonly PdfPage[], change: PdfPageChange)
       return next
     }
     case 'rotate': {
-      if (change.degrees !== 90 && change.degrees !== -90 && change.degrees !== 180) {
-        throw new RangeError('Invalid PDF page rotation step')
-      }
-      const rotation = ((page.rotation + change.degrees + 360) % 360) as PdfPage['rotation']
+      assertRotationStep(change.degrees)
       const next = pages.slice()
-      next[index] = { ...page, rotation }
+      next[index] = rotatedPage(page, change.degrees)
       return next
     }
     default:

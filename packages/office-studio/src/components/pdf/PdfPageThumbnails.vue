@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
-import { X } from 'lucide-vue-next'
+import { Plus, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
@@ -22,14 +22,16 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  insert: []
   select: [pageId: string]
   execute: [action: string, pageId: string]
   move: [pageId: string, finalIndex: number]
 }>()
 
-const ROW_HEIGHT = 146
-const PREVIEW_WIDTH = 96
-const PREVIEW_HEIGHT = 108
+// The Univer PDF demo uses its own 210px thumbnail rows and an independent scroll area.
+const ROW_HEIGHT = 210
+const PREVIEW_WIDTH = 122
+const PREVIEW_HEIGHT = 158
 const MAX_PREVIEWS = 18
 const { token } = theme.useToken()
 const scroller = ref<HTMLElement>()
@@ -154,7 +156,8 @@ onBeforeUnmount(() => observer?.disconnect())
 <template>
   <aside class="pdf-thumbnails" aria-label="页面缩略图">
     <header class="pdf-thumbnails-header">
-      <span>页面</span>
+      <Button type="primary" size="small" aria-label="新建页面" :disabled="!editable || pages.length >= 4000 || isActionDisabled?.(actions.insertAfter, currentId)"
+        @click="emit('insert')"><template #icon><Plus :size="14" /></template>新建</Button>
       <Tooltip title="关闭缩略图">
         <Button size="small" type="text" aria-label="关闭缩略图" @click="emit('close')"><template #icon><X :size="15" /></template></Button>
       </Tooltip>
@@ -183,18 +186,18 @@ onBeforeUnmount(() => observer?.disconnect())
 </template>
 
 <style scoped>
-.pdf-thumbnails { flex: 0 0 clamp(110px, 15vw, 160px); width: clamp(110px, 15vw, 160px); display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
-.pdf-thumbnails-header { height: 34px; flex: none; display: flex; align-items: center; justify-content: space-between; padding-inline: 10px 6px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); color: v-bind('token.colorTextSecondary'); font-size: 12px; }
-.pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
+.pdf-thumbnails { flex: 0 0 clamp(104px, 24vw, 220px); width: clamp(104px, 24vw, 220px); display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
+.pdf-thumbnails-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
+.pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .pdf-thumbnail-list { position: relative; margin: 0; padding: 0; list-style: none; }
 .pdf-thumbnail-item { position: absolute; inset-inline: 4px; display: grid; place-items: center; }
 .pdf-drop-before::before, .pdf-drop-after::after { content: ''; position: absolute; z-index: 1; inset-inline: 4px; height: 2px; background: v-bind('token.colorPrimary'); pointer-events: none; }
 .pdf-drop-before::before { inset-block-start: 0; }
 .pdf-drop-after::after { inset-block-end: 0; }
-.pdf-thumbnail { width: 100%; height: 132px; padding: 4px 0; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pdf-thumbnail { width: 100%; height: 194px; padding: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; }
 .pdf-thumbnail-current { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
-.pdf-thumbnail-paper { width: 100%; height: 108px; display: grid; place-items: center; min-width: 0; }
-.pdf-thumbnail-paper :deep(.pdf-page-canvas) { box-shadow: v-bind('token.boxShadowTertiary'); }
+.pdf-thumbnail-paper { width: 100%; height: 158px; display: grid; place-items: center; min-width: 0; }
+.pdf-thumbnail-paper :deep(.pdf-page-canvas) { max-width: 100%; box-shadow: v-bind('token.boxShadowTertiary'); }
 .pdf-thumbnail-number { border-radius: v-bind('`${token.borderRadiusSM}px`'); padding: 0 6px; font-size: 12px; line-height: 16px; }
 .pdf-thumbnail-current .pdf-thumbnail-number { background: v-bind('token.colorPrimary'); color: v-bind('token.colorTextLightSolid'); }
 </style>
