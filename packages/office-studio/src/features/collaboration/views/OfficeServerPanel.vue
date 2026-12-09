@@ -157,6 +157,14 @@ function disconnect(): void {
   if (pdfMode.value) { pdfServer.value.disconnect(props.unitId); boundPdfs.delete(props.unitId) }
   else plugin.value?.disconnect(props.unitId)
 }
+async function disconnectPdfSafely(): Promise<void> {
+  const id = props.unitId, binding = pdfBinding.value
+  if (!binding?.session) return
+  await pdfServer.value.flush(id)
+  if (props.unitId !== id || pdfBinding.value !== binding) return
+  if (!binding.session.state.durable) throw new Error('待同步的 PDF 编辑还未写入本地日志。')
+  disconnect()
+}
 function disconnectAll(): void {
   historyTarget.value = undefined
   clearTimeout(refreshTimer)
@@ -168,8 +176,10 @@ function disconnectAll(): void {
   emit('connection', undefined)
 }
 async function replacePermissions(unitId: string, generation: number, grants: OfficeServerGrant[]): Promise<void> {
+  if (unitId !== props.unitId) throw new Error('共享权限的文档已切换。')
+  if (pdfMode.value) return pdfServer.value.replacePermissions(unitId, generation, grants)
   const current = plugin.value
-  if (!current || unitId !== props.unitId) throw new Error('共享权限的文档已切换。')
+  if (!current) throw new Error('共享权限的文档已切换。')
   await current.replacePermissions(unitId, generation, grants)
 }
 function historyCurrent(): boolean {
@@ -286,10 +296,25 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
         <Button :disabled="busy" @click="run(async () => { await pdfBinding?.session?.flush() })">立即同步</Button>
         <Button v-if="state.status === 'offline' || state.status === 'error'" :disabled="busy" @click="run(async () => { await pdfBinding?.session?.retry() })">重试连接</Button>
         <Button :disabled="busy || !policy?.capabilities.view" @click="run(copyPdfLink)">{{ linkCopied ? '链接已复制' : '复制共享链接' }}</Button>
-        <Button :disabled="busy" @click="disconnect">断开当前文档</Button>
+        <Button :disabled="busy" @click="run(disconnectPdfSafely)">断开当前文档</Button>
         <Button v-if="state.status === 'conflict'" :disabled="busy" @click="conflictChoice = 'remote'">采用服务版本</Button>
         <Button v-if="state.status === 'conflict'" :disabled="busy || !policy?.capabilities.edit" @click="conflictChoice = 'local'">以当前内容合并</Button>
       </Space>
+      <template v-if="policy?.capabilities.view && pdfBinding?.members?.length">
+        <Divider title-placement="start">在线协作者</Divider>
+        <Space wrap>
+          <Tag v-for="member in pdfBinding.members" :key="presenceKey(member)">{{ member.displayName }}</Tag>
+        </Space>
+      </template>
+      <template v-if="policy?.canManage">
+        <Divider title-placement="start">共享权限</Divider>
+        <OfficeServerPermissions :policy="policy" :sheets="[]" :replace="replacePermissions" />
+      </template>
+      <template v-if="open && policy?.capabilities.view && policy.capabilities.chat && pdfBinding?.session">
+        <Divider title-placement="start">协作聊天</Divider>
+        <OfficeServerChat :key="unitId + ':pdf-chat'" :studio="studio" :connect="() => pdfServer.chat(unitId)" :chat-state="pdfBinding.chatState"
+          :can-chat="policy.capabilities.chat" :unit-id="unitId" :locale="studio.regionalSettings.locale.value" :visible="open" />
+      </template>
     </template>
     <template v-else>
       <Form layout="vertical"><FormItem label="共享文档标识"><Input :value="unitId" readonly /></FormItem></Form>

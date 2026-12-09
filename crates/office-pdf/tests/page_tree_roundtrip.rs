@@ -644,6 +644,93 @@ fn reordered_native_pdf_retains_prefix_and_source_label_numbers() {
 }
 
 #[test]
+fn searchable_page_number_preserves_the_extracted_pages_native_label() {
+    let mut document = Document::load_mem(&nested_source_pdf()).expect("read the source fixture");
+    let prefix = lopdf::text_string("附录-");
+    let indirect_prefix = document.add_object(prefix.clone());
+    let label = document.add_object(dictionary! { "S" => "A", "P" => indirect_prefix, "St" => 27 });
+    let leaf =
+        document.add_object(dictionary! { "Nums" => vec![0.into(), Object::Reference(label)] });
+    document.catalog_mut().expect("source catalog").set(
+        "PageLabels",
+        dictionary! { "Kids" => vec![Object::Reference(leaf)] },
+    );
+    let mut source = Vec::new();
+    document
+        .save_to(&mut source)
+        .expect("save the native labels");
+
+    let identity = "office-page-number-12345678-1234-5678-9234-123456789abc";
+    let mut page = PdfPageSpec::new(Some(1), 400.0, 650.0, 90);
+    page.content_objects = Some(vec![
+        serde_json::from_value(serde_json::json!({
+            "id": identity, "kind": "text", "text": "XLII", "angle": 0,
+            "bounds": [577.0 / 650.0, 366.5 / 400.0, 632.0 / 650.0, 382.0 / 400.0],
+            "fill": null, "stroke": null, "lineWidth": 0, "fontName": "Helvetica",
+            "fontSize": 10, "bold": false, "italic": false, "textColor": [0, 0, 0],
+            "alignment": "right", "wrap": false, "direction": "ltr", "basisRotation": 90
+        }))
+        .expect("build a native field using its displayed CropBox dimensions"),
+    ]);
+    let edited = write_pdf(Some(&source), &[page], WORKING_BYTES, OUTPUT_BYTES)
+        .expect("save a numbered extract of the rotated native page");
+
+    let inspected = inspect_pdf_document(&edited, WORKING_BYTES).expect("reopen authored objects");
+    let [number] = inspected.content_objects.as_slice() else {
+        panic!("expected the native page number");
+    };
+    assert_eq!(number.object.id, identity);
+    assert_eq!(number.object.basis_rotation, Some(90));
+    assert!(
+        (number.object.bounds[2] - 632.0 / 650.0).abs() < 1e-6,
+        "right inset survives"
+    );
+    assert!(
+        (number.object.bounds[3] - 382.0 / 400.0).abs() < 1e-6,
+        "bottom inset survives"
+    );
+
+    let reopened = Document::load_mem(&edited).expect("read saved native page labels");
+    let labels = entry(
+        &reopened,
+        reopened.catalog().expect("output catalog"),
+        b"PageLabels",
+    )
+    .as_dict()
+    .expect("read the native number tree");
+    let anchored = entry(&reopened, labels, b"Nums")
+        .as_array()
+        .expect("read label runs");
+    let [first, dictionary] = anchored.as_slice() else {
+        panic!("expected one label at the extract's first page");
+    };
+    assert_eq!(first.as_i64().expect("read first index"), 0);
+    let dictionary = dictionary
+        .as_dict()
+        .expect("read preserved label dictionary");
+    assert_eq!(
+        entry(&reopened, dictionary, b"S")
+            .as_name()
+            .expect("read style"),
+        b"A"
+    );
+    assert_eq!(entry(&reopened, dictionary, b"P"), &prefix);
+    assert_eq!(
+        entry(&reopened, dictionary, b"St")
+            .as_i64()
+            .expect("read start"),
+        28
+    );
+
+    let mut search = PdfSearch::new(edited, "XLII", true, true, WORKING_BYTES, OUTPUT_BYTES)
+        .expect("create a native field text query");
+    search
+        .scan_page(PdfSearchPage::new(0, 90))
+        .expect("search the rotated extract");
+    assert_eq!(search.finish().matches.len(), 1);
+}
+
+#[test]
 fn native_search_and_raster_use_the_same_moved_page_geometry() {
     let source = nested_source_pdf();
     let mut search = PdfSearch::new(

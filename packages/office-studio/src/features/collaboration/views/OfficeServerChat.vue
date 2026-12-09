@@ -2,23 +2,33 @@
 import { Alert, Avatar, Button, Empty, Form, FormItem, Input, Listy, Space, theme } from 'antdv-next'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { OfficeServerPlugin } from '../office-server-plugin'
-import type { OfficeChatSession } from '../office-chat-session'
+import type { OfficeStudio } from '../../../api/office-studio.ts'
+import type { OfficeChatSession, OfficeChatState } from '../office-chat-session'
 import { officePresenceColor } from '../office-presence-style'
 
-const props = defineProps<{ plugin: OfficeServerPlugin; unitId: string; locale: string; visible?: boolean }>()
+const props = defineProps<{ plugin?: OfficeServerPlugin; studio?: OfficeStudio; connect?: () => OfficeChatSession | undefined;
+  chatState?: OfficeChatState; canChat?: boolean; unitId: string; locale: string; visible?: boolean }>()
 const { token } = theme.useToken()
 const draft = ref(''), localError = ref(''), composing = ref(false)
 const messagesHost = ref<HTMLElement>(), following = ref(true)
-const state = computed(() => props.plugin.state.chat[props.unitId])
+const state = computed(() => props.plugin?.state.chat[props.unitId] ?? props.chatState)
 const messages = computed(() => [...(state.value?.messages ?? [])])
 const isVisible = () => props.visible !== false
 const clock = computed(() => new Intl.DateTimeFormat(props.locale, { dateStyle: 'short', timeStyle: 'short' }))
-const disabled = computed(() => !props.plugin.policy(props.unitId)?.capabilities.view || !props.plugin.policy(props.unitId)?.capabilities.chat || state.value?.sending === true)
+const disabled = computed(() => {
+  const policy = props.plugin?.policy(props.unitId)
+  const allowed = props.plugin ? policy?.capabilities.view && policy.capabilities.chat : props.canChat
+  return !allowed || state.value?.sending === true
+})
+function execute(id: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  const studio = props.plugin?.studio ?? props.studio
+  return studio?.executeCommand(id, { unitId: props.unitId, ...params }) ?? Promise.resolve(false)
+}
 let session: OfficeChatSession | undefined, generation = 0
 watch(() => [props.plugin, props.unitId] as const, () => {
   generation++; session = undefined; draft.value = ''; localError.value = ''
   following.value = true
-  try { session = props.plugin.chat(props.unitId); void session.refresh().catch(() => {}) }
+  try { session = props.plugin?.chat(props.unitId) ?? props.connect?.(); void session?.refresh().catch(() => {}) }
   catch (error) { localError.value = error instanceof Error ? error.message : '聊天连接不可用。' }
 }, { immediate: true })
 async function send(): Promise<void> {
@@ -28,7 +38,7 @@ async function send(): Promise<void> {
   localError.value = ''
   following.value = true
   try {
-    const sent = await props.plugin.studio.executeCommand('office.operation.send-chat', { unitId: props.unitId, text })
+    const sent = await execute('office.operation.send-chat', { text })
     if (sent !== true) return
     if (owner === session && version === generation && draft.value === text) draft.value = ''
   } catch (error) {
@@ -40,13 +50,13 @@ function keydown(event: KeyboardEvent): void {
     event.preventDefault(); void send()
   }
 }
-function loadEarlier(): void { following.value = false; void props.plugin.studio.executeCommand('office.operation.chat-earlier', { unitId: props.unitId }).catch(error => { localError.value = String(error) }) }
-function refresh(): void { following.value = true; void props.plugin.studio.executeCommand('office.operation.refresh-chat', { unitId: props.unitId }).catch(error => { localError.value = String(error) }) }
+function loadEarlier(): void { following.value = false; void execute('office.operation.chat-earlier').catch(error => { localError.value = String(error) }) }
+function refresh(): void { following.value = true; void execute('office.operation.refresh-chat').catch(error => { localError.value = String(error) }) }
 function markVisibleRead(): void {
   if (!isVisible() || !following.value || !messagesHost.value?.clientHeight) return
   const sequence = state.value?.messages.at(-1)?.sequence
   if (sequence === undefined || !state.value?.unreadCount) return
-  void props.plugin.studio.executeCommand('office.operation.mark-chat-read', { unitId: props.unitId, sequence }).catch(() => {})
+  void execute('office.operation.mark-chat-read', { sequence }).catch(() => {})
 }
 function scrolled(): void {
   const host = messagesHost.value; if (!host) return

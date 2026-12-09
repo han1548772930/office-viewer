@@ -36,6 +36,7 @@ use crate::rendering::render;
 use crate::security::protection::{self, PdfAccess, PdfPermissionSettings, UnlockedPdf};
 use crate::security::redaction::{self, PdfRedactionPage};
 use crate::security::sanitize::{self, PdfMetadataPatch, PdfSanitizeOptions};
+use crate::security::signatures::{self, PdfSignatureRecord};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,6 +239,53 @@ pub async fn inspect_native_pdf(
         content_objects: Some(&inspection.content_objects),
         transfer: &stats,
     })
+}
+
+#[wasm_bindgen]
+pub async fn inspect_native_pdf_signatures(
+    control: JsValue,
+    source: Uint8Array,
+    password: Option<Uint8Array>,
+) -> Result<JsValue, JsValue> {
+    #[derive(Serialize)]
+    struct SignatureResult<'a> {
+        context: &'a TaskControl,
+        signatures: &'a [PdfSignatureRecord],
+        transfer: &'a BoundaryCopyStats,
+    }
+
+    let context = validate_control(control, TaskKind::Parse)?;
+    let mut stats = BoundaryCopyStats {
+        control_dto_conversions: 2,
+        ..Default::default()
+    };
+    let source = bridge::copy_bytes_in(&source, input_limit(&context), &mut stats)?;
+    let password = copy_password(password, &mut stats)?;
+    bridge::yield_to_browser().await?;
+    let result = signatures::inspect_pdf_signatures(
+        source.as_slice(),
+        password
+            .as_deref()
+            .map(|password| password_text(password))
+            .transpose()?,
+        context.budget.max_working_bytes as usize,
+        context.budget.max_output_bytes as usize,
+    )
+    .map_err(pdf_error)?;
+    let bytes = if result.bytes.is_empty() {
+        None
+    } else {
+        Some(bridge::copy_bytes_out(&result.bytes, &mut stats)?)
+    };
+    let value = bridge::to_control(&SignatureResult {
+        context: &context,
+        signatures: &result.signatures,
+        transfer: &stats,
+    })?;
+    if let Some(bytes) = bytes {
+        Reflect::set(&value, &JsValue::from_str("bytes"), bytes.as_ref())?;
+    }
+    Ok(value)
 }
 
 #[wasm_bindgen]

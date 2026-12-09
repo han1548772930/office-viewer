@@ -1,4 +1,5 @@
 //! Page objects, images, text editing, extraction, search, and OCR text layers.
+pub(crate) mod chart;
 
 pub(crate) mod content_image_extract;
 pub(crate) mod content_images;
@@ -10,3 +11,4 @@ pub(crate) mod structured_content;
 mod structured_layout;
 pub(crate) mod text_edit;
 pub(crate) mod text_layer;
+pub(crate) mod word_art;

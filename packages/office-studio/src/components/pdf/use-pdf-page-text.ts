@@ -85,11 +85,15 @@ export function usePdfPageText(options: {
     return true
   }
 
-  function copy(browser: Window | null | undefined, event?: ClipboardEvent): boolean {
+  function selectedText(): string {
     const text = layer.value, range = selection.value
-    if (!text || !range || !current(text)) return false
-    const plain = pdfSelectionText(text.spans, range)
-    if (!plain || !current(text)) return false
+    return text && range && current(text) ? pdfSelectionText(text.spans, range) : ''
+  }
+
+  function copy(browser: Window | null | undefined, event?: ClipboardEvent): boolean {
+    const text = layer.value
+    const plain = selectedText()
+    if (!text || !plain || !current(text)) return false
     if (event?.clipboardData) {
       event.clipboardData.setData('text/plain', plain)
       event.preventDefault()
@@ -109,7 +113,7 @@ export function usePdfPageText(options: {
       const text = layer.value, range = selection.value
       return text && range && current(text) ? pdfSelectionRectangles(text.spans, range) : []
     }),
-    start, move, selectAll, step, copy,
+    start, move, selectAll, step, copy, selectedText,
     clear: () => { selection.value = undefined },
   }
 }

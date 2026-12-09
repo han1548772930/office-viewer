@@ -38,6 +38,7 @@ const props = defineProps<{
   selectedRedaction?: PdfRectangle
   editableLinks?: boolean
   textSelection?: readonly PdfRectangle[]
+  replaceTextSelection?: boolean
   startText?: (point: PdfPagePoint, extend: boolean) => boolean
   markingText?: boolean
   annotationTool?: 'ink' | 'text'
@@ -113,9 +114,11 @@ const contextMenu = computed(() => {
 const menuItems = computed<MenuItemType[]>(() => {
   const items: MenuItemType[] = []
   if (pageMenu.value?.copy) items.push({ key: 'copy', label: '复制文字' })
+  if (pageMenu.value?.copy && props.replaceTextSelection) items.push({ key: 'replace-text-selection', label: '查找或替换选中文字' })
   if (pageMenu.value?.object) items.push({ key: 'copy-object', label: '复制', disabled: !props.copyObject },
     { key: 'cut-object', label: '剪切', disabled: !props.cutObject })
   if (pageMenu.value?.object?.kind === 'text') items.push({ key: 'edit-text', label: '编辑文字' })
+  if (pageMenu.value?.object?.chart) items.push({ key: 'edit-chart', label: '编辑图表数据' })
   if (props.pasteObject) items.push({ key: 'paste-object', label: '粘贴' })
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接' }, { key: 'remove', label: '删除链接', danger: true })
   if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注' }, { key: 'remove-annotation', label: '删除批注', danger: true })
@@ -335,7 +338,7 @@ function editTextObject(event: MouseEvent): void {
   if (!event.isTrusted || props.objectTool !== 'select-object' || !(event.currentTarget instanceof HTMLElement)) return
   const point = pointAt(event, event.currentTarget)
   const object = point && hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
-  if (object?.kind === 'text') { event.preventDefault(); emit('editObject', object.id) }
+  if (object?.kind === 'text' || object?.chart) { event.preventDefault(); emit('editObject', object.id) }
 }
 
 function openLinkMenu(link: PdfPageLink, event: KeyboardEvent): void {
@@ -361,6 +364,10 @@ function runPageMenu(action: string | number): void {
   }
   if (menu?.object && props.objectTool === 'select-object') { emit('objectAction', menu.object.id, String(action)); return }
   if (action === 'copy' && menu?.copy) { emit('copyText'); return }
+  if (action === 'replace-text-selection' && menu?.copy && props.replaceTextSelection) {
+    emit('contextCommand', PDF_WORKBENCH_ACTIONS.replaceSelection, { pageId: props.page.id })
+    return
+  }
   if (menu?.annotation && props.editableAnnotations) {
     if (action === 'edit-annotation') { emit('editAnnotation', menu.annotation); return }
     if (action === 'remove-annotation') { emit('removeAnnotation', menu.annotation); return }

@@ -19,8 +19,8 @@ export const sameMaterialBytes = (left: Uint8Array, right: Uint8Array) => left.l
 export const ecdsaCoordinateBytes = (certificate: LocatedOfficeCertificate) =>
   curves[certificate.material.info.namedCurve ?? '']?.bytes
 
-function keyAlgorithm(certificate: LocatedOfficeCertificate, algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm): RsaHashedImportParams | EcKeyImportParams {
-  const info = certificate.material.info
+type OfficeSignatureKeyInfo = Pick<OfficeCertificateMaterial['info'], 'namedCurve' | 'publicKeyAlgorithm'>
+function keyAlgorithm(info: OfficeSignatureKeyInfo, algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm): RsaHashedImportParams | EcKeyImportParams {
   if (algorithm.hash === 'SHA-224') throw new OfficeSignatureError('SIGNATURE_UNSUPPORTED_ALGORITHM', '浏览器无法校验 SHA-224 签名。')
   if (algorithm.name === 'ECDSA') {
     const curve = info.namedCurve && curves[info.namedCurve]
@@ -39,7 +39,12 @@ function operationAlgorithm(algorithm: OfficeSignatureAlgorithm | OfficeCertific
 }
 export async function verifyOfficeSignatureValue(crypto: SubtleCrypto, certificate: LocatedOfficeCertificate,
   algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm, value: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<boolean> {
-  const key = await crypto.importKey('spki', signatureMaterialBytes(certificate.bytes, certificate.material.publicKey), keyAlgorithm(certificate, algorithm), false, ['verify'])
+  return verifyOfficeSignatureKey(crypto, certificate.material.info, algorithm, signatureMaterialBytes(certificate.bytes, certificate.material.publicKey), value, data)
+}
+export async function verifyOfficeSignatureKey(crypto: SubtleCrypto, info: OfficeSignatureKeyInfo,
+  algorithm: OfficeSignatureAlgorithm | OfficeCertificateVerificationAlgorithm, publicKey: Uint8Array<ArrayBuffer>,
+  value: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>): Promise<boolean> {
+  const key = await crypto.importKey('spki', publicKey, keyAlgorithm(info, algorithm), false, ['verify'])
   return crypto.verify(operationAlgorithm(algorithm), key, value, data)
 }
 export async function verifyCertificate(crypto: SubtleCrypto, child: LocatedOfficeCertificate, parent: LocatedOfficeCertificate): Promise<boolean> {
@@ -203,7 +208,7 @@ export async function signOfficeSignatureMaterial(crypto: SubtleCrypto, input: C
   algorithm: OfficeSignatureAlgorithm, material: OfficeSignatureMaterial, bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   const first = material.certificates[0]
   if (!first) throw new OfficeSignatureError('SIGNATURE_INVALID_CERTIFICATE', '缺少签名证书。')
-  const certificate = { material: first, bytes }, parameters = keyAlgorithm(certificate, algorithm)
+  const certificate = { material: first, bytes }, parameters = keyAlgorithm(first.info, algorithm)
   let key: CryptoKey
   if (input instanceof Uint8Array) {
     try { key = await crypto.importKey('pkcs8', new Uint8Array(input.buffer as ArrayBuffer, input.byteOffset, input.byteLength), parameters, false, ['sign']) }

@@ -13,7 +13,7 @@ use crate::navigation::link_write;
 
 const MAX_FIELD_NODES: usize = 32_000;
 const MAX_FIELD_DEPTH: usize = 64;
-const MAX_WIDGETS: usize = 16_000;
+pub(super) const MAX_WIDGETS: usize = 16_000;
 const MAX_PAGE_WIDGETS: usize = 1024;
 pub(super) const MAX_PAGE_ANNOTATIONS: usize = 131_072;
 const MAX_OPTIONS: usize = 1024;

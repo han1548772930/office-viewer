@@ -3,11 +3,13 @@ import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
+import { officeConversionFor } from '../../api/office-conversion.ts'
 
 export interface PdfOcrSelection {
   readonly pageIds: readonly string[]
   readonly languages: readonly string[]
   readonly dpi: number
+  readonly mode?: 'searchable' | 'editable'
 }
 interface Context {
   readonly pdf: FPdf
@@ -36,12 +38,16 @@ export function usePdfOcr(options: {
   let task: AbortController | undefined
   let restore: Context | undefined
 
-  const enabled = computed(() => {
+  const modes = computed(() => {
     void options.revision.value
     const pdf = options.pdf(), studio = options.studio()
-    return !studio.isDisposed && options.visible() && options.canEdit.value && !!options.pages.value.length && pdf.canRecognizeText()
-      && !studio.getCommandDisabledReasons(PDF_COMMANDS.recognizeText, pdf.getId()).length
+    if (studio.isDisposed || !options.visible() || !options.pages.value.length) return { searchable: false, editable: false }
+    return {
+      searchable: options.canEdit.value && pdf.canRecognizeText() && !studio.getCommandDisabledReasons(PDF_COMMANDS.recognizeText, pdf.getId()).length,
+      editable: pdf.canExportEditableOcr() && !studio.getCommandDisabledReasons(PDF_COMMANDS.exportEditableOcr, pdf.getId()).length,
+    }
   })
+  const enabled = computed(() => modes.value.searchable || modes.value.editable)
 
   function sameView(context: Context): boolean {
     return options.visible() && !context.studio.isDisposed && context.studio === options.studio() && context.pdf === options.pdf()
@@ -49,8 +55,7 @@ export function usePdfOcr(options: {
   }
 
   function allowed(context: Context): boolean {
-    return sameView(context) && enabled.value && context.pdf.canRecognizeText()
-      && !context.studio.getCommandDisabledReasons(PDF_COMMANDS.recognizeText, context.pdf.getId()).length
+    return sameView(context) && enabled.value
   }
 
   function current(context: Context): boolean {
@@ -87,21 +92,24 @@ export function usePdfOcr(options: {
 
   async function recognize(selection: PdfOcrSelection): Promise<void> {
     const context = request.value
-    if (!context || !current(context) || task) return
+    const { mode = 'searchable', ...settings } = selection
+    if (!context || !current(context) || !modes.value[mode] || task) return
     const execution = new AbortController(), { signal } = execution
     task = execution
     busy.value = true
     error.value = ''
     progress.value = { completed: 0, total: selection.pageIds.length }
     try {
-      const changed = await options.queue.run(() => {
+      const output = await options.queue.run<boolean | File | null>(() => {
         if (!current(context)) throw new DOMException('PDF 文字识别任务已过期。', 'AbortError')
-        return context.pdf.recognizeText({ ...selection, mode: 'searchable', signal,
-          onProgress(completed, total) { if (task === execution && current(context)) progress.value = { completed, total } },
-        })
+        const options = { ...settings, signal,
+          onProgress(completed: number, total: number) { if (task === execution && current(context)) progress.value = { completed, total } },
+        }
+        return mode === 'editable' ? context.pdf.exportEditableOcrAsync(options) : context.pdf.recognizeText(options)
       }, signal, false)
-      if (task !== execution || !allowed(context)) return
-      if (!changed) { error.value = '所选页面未生成新的文字层。'; return }
+      if (task !== execution || !allowed(context) || !modes.value[mode]) return
+      if (!output) { error.value = '所选页面未识别到可用文字。'; return }
+      if (output instanceof File) officeConversionFor(context.studio).downloadFile(output, output.name, 'pdf')
       close()
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
@@ -122,5 +130,5 @@ export function usePdfOcr(options: {
     if (context && (!allowed(context) || !task && !current(context))) close(false)
   })
   onBeforeUnmount(() => close(false))
-  return { enabled, request, busy, error, progress, open, close, closed, recognize }
+  return { enabled, modes, request, busy, error, progress, open, close, closed, recognize }
 }

@@ -36,6 +36,10 @@ pub use content::structured_content::{
 };
 pub use content::text_edit::PdfTextEdit;
 pub use content::text_layer::{PdfTextGlyph, PdfTextSpan, read_pdf_text};
+pub use content::word_art::{
+    PdfWordArtGlow, PdfWordArtGradient, PdfWordArtOutline, PdfWordArtPreset, PdfWordArtShadow,
+    PdfWordArtStyle,
+};
 pub use document::document_info::{
     PdfDocumentInfo, PdfInspection, inspect_pdf_document, inspect_pdf_document_with_password,
 };
@@ -70,3 +74,8 @@ pub use security::redaction::{PdfRedactionPage, PdfRedactionRect, redact_pdf};
 pub use security::sanitize::{
     PdfMetadataPatch, PdfSanitizeOptions, edit_pdf_metadata, sanitize_pdf,
 };
+pub use security::signatures::{
+    PdfSignatureByteSpan, PdfSignatureInspection, PdfSignatureProof, PdfSignatureRecord,
+    PdfSignatureStatus, inspect_pdf_signatures,
+};
+pub use content::chart::{PdfChartKind, PdfChartSeries, PdfChartSpec};

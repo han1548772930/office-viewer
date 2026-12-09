@@ -6,6 +6,20 @@ import { assertSyncPolicyAction, assertSyncPolicyPath, syncMutationPermissionPat
 
 const annotationCollections = ['annotations', 'removedAnnotations'] as const
 
+export function officePdfFormFieldAllowed(policy: OfficeServerPolicy, userId: string, fieldId: string, pageIds: readonly string[]): boolean {
+  if (!pageIds.length) return false
+  const model: SyncRecord = { id: policy.unitId, kind: 'pdf' }
+  try {
+    assertSyncPolicyAction(policy, 'view')
+    for (const pageId of pageIds) {
+      const path: SyncPath = [{ kind: 'key', value: 'pages' }, { kind: 'id', value: pageId },
+        { kind: 'key', value: 'formValues' }, { kind: 'id', value: fieldId }]
+      assertSyncPolicyPath(policy, userId, 'edit', model, model, path)
+    }
+    return true
+  } catch { return false }
+}
+
 /** Match the persisted mutation targets without hashing or reading binary PDF data. */
 export function assertOfficePdfPolicyChange(policy: OfficeServerPolicy, userId: string, before: PdfSnapshot, after: PdfSnapshot): void {
   if (policy.unitId !== before.id || after.id !== before.id) {

@@ -16,6 +16,8 @@ use crate::content::content_images::{
 use crate::content::divider::PdfDividerStrokeStyle;
 use crate::content::structured_content::{MAX_BODY_BYTES, PdfStructuredContent};
 use crate::content::structured_layout;
+use crate::content::word_art::{self, PdfWordArtStyle};
+use crate::content::chart::{self, PdfChartSpec};
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::forms::form;
@@ -169,6 +171,11 @@ pub struct PdfContentObjectSpec {
     /// Paragraph, list, or table data with its own editable records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<PdfStructuredContent>,
+    /// Native text fill, outline, effects and DrawingML warp selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_art: Option<PdfWordArtStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<PdfChartSpec>,
 }
 
 /// The authoring record and current physical page identity. Its native Form
@@ -270,6 +277,29 @@ fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Result<(), PdfEr
             return Err(PdfError::Invalid("Invalid PDF image object data"));
         }
         _ => {}
+    }
+    if let Some(style) = &spec.word_art {
+        if spec.kind != PdfContentObjectKind::Text {
+            return Err(PdfError::Invalid("PDF WordArt requires a text object"));
+        }
+        style.validate()?;
+        let bytes = serde_json::to_vec(style)
+            .map_err(|_| PdfError::Invalid("Invalid PDF WordArt style"))?;
+        if bytes.len() > word_art::MAX_STYLE_BYTES {
+            return Err(PdfError::Limit);
+        }
+        charge(budget, bytes.len())?;
+    }
+    if let Some(chart) = &spec.chart {
+        if spec.kind != PdfContentObjectKind::Rectangle || !spec.text.is_empty() {
+            return Err(PdfError::Invalid("Editable PDF charts require a rectangle object"));
+        }
+        chart.validate()?;
+        let bytes = serde_json::to_vec(chart).map_err(|_| PdfError::Invalid("Invalid PDF chart data"))?;
+        if bytes.len() > chart::MAX_CHART_BYTES {
+            return Err(PdfError::Limit);
+        }
+        charge(budget, bytes.len())?;
     }
     charge(
         budget,
@@ -559,6 +589,27 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         } else {
             None
         },
+        word_art: if owner.has(b"WordArt") {
+            let bytes = owner.get_deref(b"WordArt", document)?.as_str()?;
+            if bytes.len() > word_art::MAX_STYLE_BYTES {
+                return Err(PdfError::Limit);
+            }
+            Some(
+                serde_json::from_slice(bytes)
+                    .map_err(|_| PdfError::Invalid("Invalid authored PDF WordArt"))?,
+            )
+        } else {
+            None
+        },
+        chart: if owner.has(b"Chart") {
+            let bytes = owner.get_deref(b"Chart", document)?.as_str()?;
+            if bytes.len() > chart::MAX_CHART_BYTES {
+                return Err(PdfError::Limit);
+            }
+            Some(serde_json::from_slice(bytes).map_err(|_| PdfError::Invalid("Invalid authored PDF chart data"))?)
+        } else {
+            None
+        },
     })
 }
 
@@ -661,6 +712,20 @@ fn write_spec(
             "StructuredBody",
             Object::String(encoded, lopdf::StringFormat::Hexadecimal),
         );
+    }
+    if let Some(style) = &spec.word_art {
+        let bytes = serde_json::to_vec(style)
+            .map_err(|_| PdfError::Invalid("Invalid PDF WordArt style"))?;
+        charge(budget, bytes.len())?;
+        metadata.set(
+            "WordArt",
+            Object::String(bytes, lopdf::StringFormat::Hexadecimal),
+        );
+    }
+    if let Some(chart) = &spec.chart {
+        let bytes = serde_json::to_vec(chart).map_err(|_| PdfError::Invalid("Invalid PDF chart data"))?;
+        charge(budget, bytes.len())?;
+        metadata.set("Chart", Object::String(bytes, lopdf::StringFormat::Hexadecimal));
     }
     if let Some(image) = &spec.image {
         metadata.set("ImageID", lopdf::text_string(&image.asset_id));
@@ -968,8 +1033,8 @@ fn base14(spec: FontStyle<'_>) -> &'static str {
 pub(super) struct FontPlan {
     pub(super) font: Object,
     pub(super) encoded: Vec<Vec<u8>>,
-    synthetic_bold: bool,
-    synthetic_italic: bool,
+    pub(super) synthetic_bold: bool,
+    pub(super) synthetic_italic: bool,
 }
 
 pub(super) fn choose_font(
@@ -1227,20 +1292,33 @@ pub(super) fn vertical_columns(
     first_rows: usize,
     standard_rows: usize,
     max_columns: usize,
-) -> Vec<String> {
+) -> Vec<TextLine> {
     if max_columns == 0 {
         return Vec::new();
     }
-    let mut columns = vec![String::new()];
+    let mut columns = vec![TextLine {
+        logical: String::new(),
+        final_line: true,
+    }];
     let mut rows = first_rows;
     let mut row = 0;
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ");
     for character in normalized.chars() {
         if character == '\n' || wrap && row >= rows {
+            columns
+                .last_mut()
+                .expect("vertical layout starts with a column")
+                .final_line = character == '\n';
             if columns.len() == max_columns {
                 break;
             }
-            columns.push(String::new());
+            columns.push(TextLine {
+                logical: String::new(),
+                final_line: true,
+            });
             rows = standard_rows;
             row = 0;
         }
@@ -1248,7 +1326,11 @@ pub(super) fn vertical_columns(
             continue;
         }
         if row < rows {
-            columns.last_mut().expect("vertical layout starts with a column").push(character);
+            columns
+                .last_mut()
+                .expect("vertical layout starts with a column")
+                .logical
+                .push(character);
         }
         row += 1;
     }
@@ -1272,7 +1354,7 @@ fn vertical_text(
     let mut positions = Vec::new();
     let columns = vertical_columns(&spec.text, spec.wrap, rows, rows, max_columns);
     for (column, text) in columns.iter().enumerate() {
-        for (row, character) in text.chars().enumerate() {
+        for (row, character) in text.logical.chars().enumerate() {
             glyphs.push(character.to_string());
             positions.push((column, row));
         }
@@ -1345,6 +1427,23 @@ fn object_form(
             &mut output,
             copy_budget,
         )?;
+        resources.set("Font", fonts);
+        output.push_str("Q\n");
+    } else if let Some(style) = &spec.word_art {
+        if !spec.text.is_empty() {
+            resources = word_art::paint(
+                document,
+                page,
+                spec,
+                placement,
+                style,
+                &mut output,
+                copy_budget,
+            )?;
+        }
+    } else if let Some(chart) = &spec.chart {
+        writeln!(&mut output, "q 0 0 {w:.6} {h:.6} re W n").expect("writing a String cannot fail");
+        let fonts = chart::paint(document, page, spec, chart, [w, h], &mut output, copy_budget)?;
         resources.set("Font", fonts);
         output.push_str("Q\n");
     } else if spec.kind == PdfContentObjectKind::Text && !spec.text.is_empty() {
@@ -1533,10 +1632,11 @@ fn build_layer(
     let mut records = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
         let placement = ObjectPlacement::new(document, page, spec)?;
-        if spec
-            .divider_style
-            .as_ref()
-            .is_some_and(|style| style.opacity < 1.0)
+        if spec.word_art.is_some()
+            || spec
+                .divider_style
+                .as_ref()
+                .is_some_and(|style| style.opacity < 1.0)
         {
             changes.minimum_pdf_version = changes.minimum_pdf_version.max(Some((1, 4)));
         }
@@ -1911,6 +2011,8 @@ mod tests {
             image: None,
             divider_style: None,
             body: None,
+            word_art: None,
+            chart: None,
         }
     }
 
@@ -2108,6 +2210,150 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&objects[2].object.body).expect("serialize rotated table"),
             expected[2]
+        );
+    }
+
+    #[test]
+    fn structured_vertical_objects_write_upright_glyph_columns_and_keep_their_direction() {
+        let Fixture {
+            mut document,
+            pages,
+            ..
+        } = fixture();
+        let source = bytes(&mut document);
+        let bodies = [
+            (
+                PdfContentObjectKind::Paragraph,
+                "para",
+                serde_json::json!({
+                    "kind": "paragraph", "blocks": [{ "id": "text", "text": "AAAAB" }]
+                }),
+            ),
+            (
+                PdfContentObjectKind::List,
+                "list",
+                serde_json::json!({
+                    "kind": "list", "listKind": "ordered", "preset": "orderedDecimalDot", "startNumber": 4,
+                    "items": [{ "id": "item", "text": "Go", "level": 0 }]
+                }),
+            ),
+            (
+                PdfContentObjectKind::Table,
+                "table",
+                serde_json::json!({
+                    "kind": "table", "rowCount": 1, "columnCount": 1, "rowSizes": [1], "columnSizes": [1],
+                    "cells": [{ "id": "cell", "text": "AA", "style": { "verticalAlign": "middle" } }], "merges": []
+                }),
+            ),
+        ];
+        let objects = bodies
+            .into_iter()
+            .enumerate()
+            .map(|(index, (kind, id, json))| {
+                let mut object = spec(id, kind);
+                let top = 0.07 + index as f64 * 0.25;
+                object.bounds = [0.1, top, 0.72, top + 0.2];
+                object.font_name = "Helvetica".into();
+                object.bold = false;
+                object.stroke = None;
+                object.fill = None;
+                object.direction = PdfContentDirection::Vertical;
+                object.alignment = PdfContentAlignment::Left;
+                object.body = Some(serde_json::from_value(json).expect("valid structured content"));
+                object
+            })
+            .collect();
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(objects);
+        let output = page_tree::write_pdf(
+            Some(&source),
+            &[first, PdfPageSpec::new(Some(1), 400.0, 600.0, 0)],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("write vertical native text and tables");
+        let reopened = Document::load_mem(&output).expect("reopen the vertically authored objects");
+        let objects =
+            read_content_objects(&reopened, &pages).expect("recover the authoring records");
+        assert!(
+            objects
+                .iter()
+                .all(|object| object.object.direction == PdfContentDirection::Vertical),
+            "the authoring direction remains editable after reopening"
+        );
+        let records = layer(&reopened, pages[0])
+            .get_deref(b"Objects", &reopened)
+            .and_then(Object::as_array)
+            .expect("native authored Form references");
+        let operations = |index: usize| {
+            let stream = records[index]
+                .as_dict()
+                .expect("authored record")
+                .get_deref(b"Form", &reopened)
+                .and_then(Object::as_stream)
+                .expect("standard PDF Form XObject");
+            content_operations(stream).operations
+        };
+        let paragraph = operations(0);
+        let positions: Vec<_> = paragraph
+            .iter()
+            .filter(|operation| operation.operator == "Tm")
+            .map(|operation| {
+                assert_eq!(
+                    operation.operands[1].as_float_f64().expect("font matrix"),
+                    0.0
+                );
+                assert_eq!(
+                    operation.operands[2].as_float_f64().expect("font matrix"),
+                    0.0
+                );
+                [4, 5].map(|index| {
+                    operation.operands[index]
+                        .as_float_f64()
+                        .expect("glyph position")
+                })
+            })
+            .collect();
+        assert_eq!(positions.len(), 5);
+        assert_eq!(
+            positions[0][0], positions[1][0],
+            "upright glyphs share the first column"
+        );
+        assert!(
+            positions[0][1] > positions[1][1],
+            "glyphs progress toward the bottom"
+        );
+        assert!(
+            positions[3][0] < positions[0][0],
+            "a wrapped column lies to the left"
+        );
+        assert!(
+            paragraph
+                .iter()
+                .any(|operation| operation.operator == "BDC"),
+            "vertical columns carry logical reading text"
+        );
+        let glyphs = |index| {
+            operations(index)
+                .iter()
+                .filter(|operation| operation.operator == "Tj")
+                .flat_map(|operation| {
+                    operation.operands[0]
+                        .as_str()
+                        .expect("encoded native glyph")
+                        .to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            glyphs(1),
+            b"4.Go",
+            "the ordered marker remains native editable text"
+        );
+        assert_eq!(
+            glyphs(2),
+            b"AA",
+            "the table cell writes native text within its clipped region"
         );
     }
 

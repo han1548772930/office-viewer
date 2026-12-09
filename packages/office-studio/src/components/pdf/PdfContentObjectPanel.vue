@@ -6,8 +6,10 @@ import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-faca
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import { normalizePdfStructuredContent, type PdfStructuredContent, type PdfTableContent } from '../../features/pdf/pdf-structured-content.ts'
 import { pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { normalizePdfWordArt, type PdfWordArtStyle } from '../../features/pdf/pdf-word-art.ts'
 import PdfStructuredContentFields from './PdfStructuredContentFields.vue'
 import PdfTableContentFields from './PdfTableContentFields.vue'
+import PdfWordArtFields from './PdfWordArtFields.vue'
 import { annotationHex, annotationRgb } from './pdf-annotation-tools.ts'
 
 const props = defineProps<{
@@ -47,6 +49,7 @@ interface Draft {
   alignment: PdfContentObject['alignment']; direction: PdfContentObject['direction']; wrap: boolean; flipX: boolean
   crop: [number | null, number | null, number | null, number | null]
   body?: PdfStructuredContent
+  wordArt?: PdfWordArtStyle
 }
 
 const draft = ref<Draft>()
@@ -75,6 +78,7 @@ watch([() => props.object, () => props.revision, () => props.page.id], ([object,
     textColor: annotationHex(object.textColor), alignment: object.alignment, direction: object.direction, wrap: object.wrap, flipX: object.flipX,
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
     body: object.body,
+    wordArt: object.wordArt,
   }
   draft.value = { ...baseline, crop: [...baseline.crop] }
   owner = { pageId, objectId: object.id, revision }
@@ -82,7 +86,7 @@ watch([() => props.object, () => props.revision, () => props.page.id], ([object,
 
 watch(() => props.focusText, value => {
   if (value && (props.object?.kind === 'text' || props.object?.body)) {
-    void nextTick(() => host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object?.body }))
+    void nextTick(() => host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object?.body && !props.object?.wordArt }))
   }
 }, { immediate: true, flush: 'post' })
 
@@ -154,6 +158,15 @@ function commitDraft(): boolean {
   if (value.alignment !== before.alignment) patch.alignment = value.alignment
   if (value.direction !== before.direction) patch.direction = value.direction
   if (value.flipX !== before.flipX) patch.flipX = value.flipX
+  if (value.wordArt && value.wordArt !== before.wordArt) {
+    try {
+      const wordArt = normalizePdfWordArt(value.wordArt)
+      if (JSON.stringify(wordArt) !== JSON.stringify(before.wordArt)) patch.wordArt = wordArt
+    } catch {
+      error.value = '请检查艺术字变形及外观参数。'
+      return false
+    }
+  }
   if (value.body && value.body !== before.body) {
     try {
       const body = normalizePdfStructuredContent(value.body)
@@ -196,7 +209,7 @@ function resetCrop(): void {
 
 <template>
   <aside ref="host" class="pdf-content-properties" aria-label="PDF 对象属性">
-    <header><span>{{ object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
+    <header><span>{{ object?.wordArt ? '艺术字' : object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
     <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
@@ -242,7 +255,8 @@ function resetCrop(): void {
 
       <template v-if="hasTextAndFill || draft.body">
         <Divider />
-        <FormItem v-if="hasTextAndFill" label="文字"><Input.TextArea v-model:value="draft.text" :rows="4" :maxlength="65536" aria-label="对象文字" /></FormItem>
+        <FormItem v-if="hasTextAndFill" label="文字"><Input.TextArea v-model:value="draft.text" :rows="4" :maxlength="65536" :aria-label="draft.wordArt ? '艺术字文字' : '对象文字'" /></FormItem>
+        <PdfWordArtFields v-if="draft.wordArt" :appearance="draft.wordArt" @update="draft.wordArt = $event" />
         <FormItem label="字体" :html-for="`${fieldsId}-font`"><AutoComplete :id="`${fieldsId}-font`" v-model:value="draft.fontName" :options="fontOptions" :virtual="false" size="small" /></FormItem>
         <div class="pdf-object-number-grid">
           <FormItem label="字号"><InputNumber v-model:value="draft.fontSize" :min="1" :max="288" suffix="pt" aria-label="对象字号" size="small" /></FormItem>
@@ -250,7 +264,7 @@ function resetCrop(): void {
         </div>
         <div class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.bold">粗体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.italic">斜体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.wrap">自动换行</Checkbox></FormItem></div>
         <FormItem label="对齐" :html-for="`${fieldsId}-alignment`"><Select :id="`${fieldsId}-alignment`" v-model:value="draft.alignment" :options="alignmentOptions" :virtual="false" size="small" /></FormItem>
-        <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="draft.body ? directionOptions.slice(0, 2) : directionOptions" :virtual="false" size="small" /></FormItem>
+        <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />
       <Button type="primary" size="small" block :disabled="composing || !editable" @click="commitDraft">应用属性</Button>

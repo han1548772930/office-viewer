@@ -3,12 +3,15 @@ import type { OfficeStudio } from './office-studio.ts'
 import { pdfUnitsFor, type FPdf, type PdfExportOptions, type PdfOpenOptions, type PdfSnapshot } from './pdf-facade.ts'
 import { OfficeServerPdfTransport } from '../features/collaboration/pdf-server-document.ts'
 import type { OfficeServerClient } from '../features/collaboration/office-server-client.ts'
-import { OfficeServerError, type OfficeServerAction, type OfficeServerPolicy, type SyncSnapshot } from '../features/collaboration/office-server-protocol.ts'
+import { OfficeServerError, type OfficeServerAction, type OfficeServerGrant, type OfficeServerPolicy, type SyncSnapshot, type SyncValue } from '../features/collaboration/office-server-protocol.ts'
 import { IndexedDbSyncJournal, type SyncJournal } from '../features/collaboration/sync-journal.ts'
 import { connectOfficeServerPdf, invalidateOfflineOfficeServerPdf, isPdfOfflineTransportFailure, readOfflineOfficeServerPdf,
   type OfficeServerOfflinePdf, type OfficeServerPdfSession } from '../features/collaboration/pdf-server-sync.ts'
 import type { SyncConnectionState } from '../features/collaboration/sync-unit-session.ts'
-import { assertOfficePdfPolicyChange } from '../features/collaboration/pdf-server-permissions.ts'
+import { assertOfficePdfPolicyChange, officePdfFormFieldAllowed } from '../features/collaboration/pdf-server-permissions.ts'
+import { OfficeChatSession, type OfficeChatState } from '../features/collaboration/office-chat-session.ts'
+import { OfficePresenceSession } from '../features/collaboration/office-presence-session.ts'
+import type { OfficePresenceMember } from '../features/collaboration/office-presence-value.ts'
 
 export interface PdfServerOptions {
   server: OfficeServerPdfTransport | OfficeServerClient
@@ -39,6 +42,15 @@ interface PdfServerBinding {
   policy: OfficeServerPolicy
   session?: OfficeServerPdfSession
   state?: SyncConnectionState
+  chat?: OfficeChatSession
+  chatState?: OfficeChatState
+  members?: readonly OfficePresenceMember[]
+}
+
+function pdfServerEventType(value: SyncValue): SyncValue | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const event = value.event
+  if (event && typeof event === 'object' && !Array.isArray(event)) return event.type
 }
 
 const serverUnits = new WeakMap<OfficeStudio, PdfServerUnits>()
@@ -191,14 +203,19 @@ class PdfServerUnits {
       if (this.studio.currentUserId !== userId || !captured.current()) throw new DOMException('PDF synchronization owner changed.', 'AbortError')
     }
     const binding = shallowReactive<PdfServerBinding>({ transport, current, policy: initialPolicy, password: options.password })
+    const presence = new OfficePresenceSession(transport.client, unitId, userId, members => { binding.members = members })
+    const clearChat = () => { binding.chat?.dispose(); binding.chat = undefined; binding.chatState = undefined }
     let released = false
     const release = () => {
       if (released) return
       released = true
       controller.abort()
+      clearChat()
+      void presence.close().catch(() => {})
       stopUserWatch()
       onClose.dispose()
       writeGuard.dispose()
+      formGuard.dispose()
       permission.dispose()
       if (this.bindings.get(unitId) === binding) this.bindings.delete(unitId)
       const session = binding.session
@@ -215,6 +232,10 @@ class PdfServerUnits {
       return action === 'edit' ? hasPdfAction(policy, userId, 'edit') : policy.capabilities[action]
     })
     const writeGuard = captured.guardWrite((before, after) => { current(); assertOfficePdfPolicyChange(binding.policy, userId, before, after) })
+    const formGuard = captured.guardFormField((fieldId, pageIds) => {
+      current()
+      return officePdfFormFieldAllowed(binding.policy, userId, fieldId, pageIds)
+    })
     const stopUserWatch = watch(() => this.studio.currentUserId, value => { if (value !== userId) units.close(unitId) }, { flush: 'sync' })
     const onClose = captured.onClose(release)
     this.bindings.set(unitId, binding)
@@ -222,10 +243,21 @@ class PdfServerUnits {
       const session = await connectOfficeServerPdf(pdf, transport, { journal, userId, assertCurrent: current,
         readSnapshot: captured.read,
         applySnapshot: (snapshot, revision, signal, sameSource) => captured.apply(snapshot, revision, { signal, password: options.password }, sameSource),
-        onState: state => { binding.state = state },
+        onState: state => {
+          binding.state = state
+          presence.update(binding.policy.capabilities.view && (state.status === 'ready' || state.status === 'syncing')
+            ? { version: 1, revision: state.serverRevision } : undefined)
+        },
+        onEvents: (events, resync) => {
+          const types = new Set(events.map(pdfServerEventType))
+          if (resync || types.has('presence') || types.has('permissions')) presence.refresh()
+          if (resync || types.has('chat')) void binding.chat?.refresh().catch(() => {})
+        },
         onViewRejected: () => {
           const policy = binding.policy
           binding.policy = { ...policy, capabilities: { ...policy.capabilities, view: false } }
+          clearChat()
+          presence.update(undefined)
           if (captured.current()) units.refreshPermission(unitId)
         },
         onPolicy: policy => {
@@ -233,6 +265,8 @@ class PdfServerUnits {
           if (policy.unitId !== unitId) throw new OfficeServerError('PROTOCOL_INVALID', 'PDF 权限属于另一文档。')
           const previous = binding.policy
           binding.policy = policy
+          if (!policy.capabilities.view || !policy.capabilities.chat) clearChat()
+          if (!policy.capabilities.view) presence.update(undefined)
           if (previous.generation !== policy.generation || previous.validUntil !== policy.validUntil
             || Object.keys(policy.capabilities).some(key => policy.capabilities[key as keyof typeof policy.capabilities]
               !== previous.capabilities[key as keyof typeof policy.capabilities])) units.refreshPermission(unitId)
@@ -248,8 +282,41 @@ class PdfServerUnits {
 
   binding(unitId: string): Readonly<PdfServerBinding> | undefined { return this.bindings.get(unitId) }
 
+  flush(unitId: string): Promise<void> {
+    const binding = this.requireBinding(unitId)
+    return binding.session!.flush().then(() => { binding.current() })
+  }
+
   disconnect(unitId: string): void {
     if (this.bindings.has(unitId)) pdfUnitsFor(this.studio).close(unitId)
+  }
+
+  chat(unitId: string): OfficeChatSession | undefined {
+    const binding = this.bindings.get(unitId)
+    if (!binding?.session) return
+    const userId = this.studio.currentUserId
+    const current = () => {
+      binding.current()
+      if (!binding.policy.capabilities.view || !binding.policy.capabilities.chat
+        || (binding.policy.validUntil ?? Infinity) <= Date.now() || this.studio.currentUserId !== userId) {
+        throw new OfficeServerError('PERMISSION_DENIED', '当前用户无权访问 PDF 聊天。', 403)
+      }
+    }
+    current()
+    return binding.chat ??= new OfficeChatSession(binding.transport.client, unitId, userId, current, state => { binding.chatState = state })
+  }
+
+  async replacePermissions(unitId: string, generation: number, grants: OfficeServerGrant[]): Promise<void> {
+    const binding = this.requireBinding(unitId)
+    if (!binding.policy.canManage || binding.policy.generation !== generation) {
+      throw new OfficeServerError('PERMISSION_DENIED', '当前用户无权修改这些 PDF 权限。', 403)
+    }
+    const policy = await binding.transport.client.setPermissions(unitId, generation, grants, { signal: this.lifetime.signal })
+    binding.current()
+    if (policy.unitId !== unitId || policy.generation <= generation) throw new OfficeServerError('PROTOCOL_INVALID', 'PDF 权限确认无效。')
+    if (policy.generation < binding.policy.generation) return
+    binding.policy = policy
+    pdfUnitsFor(this.studio).refreshPermission(unitId)
   }
 
   export(unitId: string, options: PdfConfirmedExportOptions = {}): Promise<File> {

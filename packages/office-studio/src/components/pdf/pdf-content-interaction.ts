@@ -1,5 +1,6 @@
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import { pdfTableCellAtOffset, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { hitPdfWordArt } from '../../features/pdf/pdf-word-art.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
@@ -113,6 +114,12 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
     const local = rotatedPoint(point, object.bounds, -object.angle, width, height)
     const tolerance = object.kind === 'line' || object.kind === 'divider' ? 5 : 2
     if (local.x < left - tolerance / width || local.x > right + tolerance / width || local.y < top - tolerance / height || local.y > bottom + tolerance / height) continue
+    if (object.wordArt && object.text.trim() && !object.fill && !object.stroke) {
+      const horizontal = (pageRotation - object.basisRotation) % 180 === 0
+      const w = (right - left) * width, h = (bottom - top) * height
+      const authored = rotateFraction({ x: (local.x - left) / (right - left), y: (local.y - top) / (bottom - top) }, object.basisRotation - pageRotation)
+      if (!hitPdfWordArt(object.wordArt, [authored.x, authored.y], horizontal ? w : h, horizontal ? h : w, tolerance)) continue
+    }
     if (object.kind === 'ellipse') {
       const x = (local.x - (left + right) / 2) / ((right - left) / 2 + tolerance / width)
       const y = (local.y - (top + bottom) / 2) / ((bottom - top) / 2 + tolerance / height)

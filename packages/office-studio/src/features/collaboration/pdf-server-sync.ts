@@ -1,7 +1,7 @@
 import type { Disposable } from '../../api/events.ts'
 import type { FPdf, PdfSnapshot } from '../../api/pdf-facade.ts'
 import type { OfficeServerRequestOptions } from './office-server-client.ts'
-import { decodeOfficeServerPolicy, OfficeServerError, syncIdentity, syncRecord, type OfficeServerPolicy, type SyncRecord, type SyncRequest, type SyncSnapshot } from './office-server-protocol.ts'
+import { decodeOfficeServerPolicy, OfficeServerError, syncIdentity, syncRecord, type OfficeServerPolicy, type SyncRecord, type SyncRequest, type SyncSnapshot, type SyncValue } from './office-server-protocol.ts'
 import { officePdfMedia, type OfficePdfResourceCache, type OfficeServerPdfTransport } from './pdf-server-document.ts'
 import type { SyncJournal } from './sync-journal.ts'
 import { applySyncMutations, syncEquivalent } from './sync-mutations.ts'
@@ -14,6 +14,7 @@ export interface OfficeServerPdfConnectOptions {
   readSnapshot(): PdfSnapshot
   applySnapshot(snapshot: PdfSnapshot, localRevision: number, signal?: AbortSignal, sameSource?: boolean): Promise<boolean>
   onState?: (state: SyncConnectionState) => void
+  onEvents?: (events: readonly SyncValue[], resyncRequired: boolean) => void
   onPolicy?: (policy: OfficeServerPolicy) => void
   onViewRejected?: () => void
   signal?: AbortSignal
@@ -164,6 +165,7 @@ export class OfficeServerPdfSession implements Disposable {
         this.options.onState?.(this.state)
       },
       onPolicyGeneration: async generation => { if (generation > this.policyGeneration) await this.refreshPolicy() },
+      onEvents: options.onEvents,
       onViewRejected: () => this.viewRejected(),
       onWriteForbidden: () => this.recheckReadAfterWriteDenial(),
     })

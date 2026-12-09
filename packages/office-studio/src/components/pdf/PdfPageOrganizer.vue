@@ -14,6 +14,7 @@ const props = defineProps<{
   activeId: string
   revision: number
   editable: boolean
+  numberable?: boolean
   queue: PdfRasterQueue
 }>()
 const emit = defineEmits<{
@@ -21,6 +22,7 @@ const emit = defineEmits<{
   closed: []
   openPage: [id: string]
   insert: [id: string]
+  numberPages: [pageIds: readonly string[]]
   change: [change: PdfPageChange]
 }>()
 const { token } = theme.useToken()
@@ -190,6 +192,7 @@ function drop(id: string, event: DragEvent): void {
       <Button size="small" aria-label="向右旋转所选页" title="向右旋转所选页" :disabled="!editable || !selectedIds.length" @click="rotate(90)"><template #icon><RotateCw :size="16" /></template></Button>
       <Button size="small" aria-label="前移所选页" title="前移所选页" :disabled="!editable || selectedFirst <= 0" @click="step(-1)"><template #icon><ArrowLeft :size="16" /></template></Button>
       <Button size="small" aria-label="后移所选页" title="后移所选页" :disabled="!editable || selectedLast < 0 || selectedLast >= pages.length - 1" @click="step(1)"><template #icon><ArrowRight :size="16" /></template></Button>
+      <Button v-if="numberable" size="small" :disabled="!selectedIds.length" @click="emit('numberPages', selectedIds)">所选页页码</Button>
       <Button size="small" danger aria-label="删除所选页" title="删除所选页" :disabled="!editable || !selectedIds.length || selectedIds.length === pages.length" @click="remove"><template #icon><Trash2 :size="16" /></template></Button>
     </div>
     <div ref="grid" class="organizer-scroll" role="region" aria-label="页面网格" @scroll.passive="measure">

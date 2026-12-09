@@ -5,7 +5,8 @@ use std::fmt::Write;
 use lopdf::{Dictionary, Document, ObjectId};
 
 use crate::content::content_objects::{
-    self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentObjectSpec, TextLine,
+    self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentDirection,
+    PdfContentObjectSpec, TextLine,
 };
 use crate::content::structured_content::{
     PdfBlockTextStyle, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent,
@@ -56,6 +57,33 @@ struct TextStyle<'spec> {
     color: [f64; 3],
     underline: bool,
     strikeout: bool,
+}
+
+#[derive(Clone, Copy)]
+struct VerticalFrame {
+    rect: Rect,
+    alignment: PdfContentAlignment,
+    column_step: f64,
+    first_indent: f64,
+}
+
+impl VerticalFrame {
+    fn columns(self, text: &str, wrap: bool, size: f64) -> Vec<TextLine> {
+        if self.rect.width <= 0.0 || self.rect.height <= 0.0 {
+            return Vec::new();
+        }
+        let glyph_step = size * 1.2;
+        let rows = (self.rect.height / glyph_step).floor().max(1.0) as usize;
+        let first_rows = if self.first_indent == 0.0 {
+            rows
+        } else {
+            ((self.rect.height - self.first_indent) / glyph_step)
+                .floor()
+                .max(0.0) as usize
+        };
+        let maximum = (self.rect.width / self.column_step).ceil().max(1.0) as usize;
+        content_objects::vertical_columns(text, wrap, first_rows, rows, maximum)
+    }
 }
 
 struct TextCommand<'spec> {
@@ -185,12 +213,65 @@ impl<'spec> Layout<'spec> {
         Ok(())
     }
 
+    fn vertical_lines(
+        &mut self,
+        columns: &[TextLine],
+        style: TextStyle<'spec>,
+        frame: VerticalFrame,
+        right_offset: f64,
+    ) -> Result<(), PdfError> {
+        let glyph_step = style.size * 1.2;
+        let rect = frame.rect;
+        for (index, column) in columns.iter().enumerate() {
+            if column.logical.is_empty() {
+                continue;
+            }
+            let x = rect.x + rect.width - right_offset - (index as f64 + 0.5) * frame.column_step;
+            let indent = if index == 0 { frame.first_indent } else { 0.0 };
+            let height = column.logical.chars().count() as f64 * glyph_step;
+            let remaining = (rect.height - indent - height).max(0.0);
+            let offset = match frame.alignment {
+                PdfContentAlignment::Center => remaining / 2.0,
+                PdfContentAlignment::Right => remaining,
+                _ => 0.0,
+            };
+            let spaces = column
+                .logical
+                .chars()
+                .filter(|character| *character == ' ')
+                .count();
+            let justify = if frame.alignment == PdfContentAlignment::Justify
+                && !column.final_line
+                && spaces != 0
+            {
+                remaining / spaces as f64
+            } else {
+                0.0
+            };
+            let mut y = rect.y + rect.height - indent - offset - style.size;
+            let mut marked = String::new();
+            content_objects::actual_text(&mut marked, &column.logical);
+            self.commands.push(Command::Graphics(marked));
+            for character in column.logical.chars() {
+                let glyph = character.to_string();
+                let glyph_width = form::approximate_width(&glyph) * style.size;
+                self.text(glyph, style, [x - glyph_width / 2.0, y], 0.0, rect)?;
+                y -= glyph_step + if character == ' ' { justify } else { 0.0 };
+            }
+            self.commands.push(Command::Graphics("EMC\n".into()));
+        }
+        Ok(())
+    }
+
     fn blocks(
         &mut self,
         blocks: &'spec [PdfParagraphBlock],
         frame: Rect,
         list: Option<(PdfListPreset, usize)>,
     ) -> Result<(), PdfError> {
+        if self.spec.direction == PdfContentDirection::Vertical {
+            return self.vertical_blocks(blocks, frame, list);
+        }
         let mut bottom = frame.y + frame.height;
         let mut counters = [0; 9];
         if let Some((_, start)) = list {
@@ -213,12 +294,9 @@ impl<'spec> Layout<'spec> {
             bottom -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
             if let Some((preset, _)) = list {
                 indent += f64::from(level as u8) * 18.0 / self.unit;
-                counters[level] += 1;
-                counters[level + 1..].fill(0);
                 let x = frame.x + indent;
                 let y = bottom - style.size * 0.85;
-                if preset.ordered() {
-                    let mark = ordinal_label(preset, &counters[..=level]);
+                if let Some(mark) = next_marker(preset, &mut counters, level) {
                     indent += (form::approximate_width(&mark) + 0.6) * style.size;
                     self.text(mark, style, [x, y], 0.0, frame)?;
                 } else {
@@ -260,6 +338,75 @@ impl<'spec> Layout<'spec> {
         Ok(())
     }
 
+    fn vertical_blocks(
+        &mut self,
+        blocks: &'spec [PdfParagraphBlock],
+        frame: Rect,
+        list: Option<(PdfListPreset, usize)>,
+    ) -> Result<(), PdfError> {
+        let mut width = frame.width;
+        let mut counters = [0; 9];
+        if let Some((_, start)) = list {
+            counters[0] = start - 1;
+        }
+        for block in blocks {
+            let style = self.font(block.text_style.as_ref());
+            let defaults = PdfParagraphStyle::default();
+            let paragraph = block.style.as_ref().unwrap_or(&defaults);
+            width -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
+            if width <= 0.0 {
+                break;
+            }
+            let level = block.level.unwrap_or(0);
+            let mut top = paragraph.indent.unwrap_or(0.0) / self.unit;
+            let bottom = paragraph.right_indent.unwrap_or(0.0) / self.unit;
+            let column_step = paragraph
+                .line_height
+                .map_or(style.size * 1.2, |step| step / self.unit);
+            if let Some((preset, _)) = list {
+                top += level as f64 * 18.0 / self.unit;
+                let prefix = Rect {
+                    width,
+                    height: frame.height - top,
+                    ..frame
+                };
+                if let Some(mark) = next_marker(preset, &mut counters, level) {
+                    let marker = VerticalFrame {
+                        rect: prefix,
+                        column_step,
+                        alignment: PdfContentAlignment::Left,
+                        first_indent: 0.0,
+                    };
+                    let columns = marker.columns(&mark, false, style.size);
+                    self.vertical_lines(&columns, style, marker, 0.0)?;
+                    top += (mark.chars().count() as f64 + 0.5) * style.size * 1.2;
+                } else {
+                    let x = frame.x + width - column_step / 2.0 - style.size * 0.3;
+                    let y = frame.y + prefix.height - style.size;
+                    self.commands
+                        .push(Command::Graphics(vector_marker(preset, x, y, style)));
+                    top += style.size * 1.4;
+                }
+            }
+            let vertical = VerticalFrame {
+                rect: Rect {
+                    y: frame.y + bottom,
+                    height: frame.height - top - bottom,
+                    width,
+                    ..frame
+                },
+                column_step,
+                first_indent: paragraph.first_line_indent.unwrap_or(0.0) / self.unit,
+                alignment: paragraph.align.unwrap_or(self.spec.alignment),
+            };
+            let columns = vertical.columns(&block.text, self.spec.wrap, style.size);
+            self.vertical_lines(&columns, style, vertical, 0.0)?;
+            width -= columns.len().max(1) as f64 * column_step
+                + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
+        }
+        Ok(())
+    }
+
     fn cell_text(
         &mut self,
         cell: &PdfTableCell,
@@ -286,6 +433,29 @@ impl<'spec> Layout<'spec> {
         if content.width <= 0.0 || content.height <= 0.0 {
             return Ok(());
         }
+        let alignment = local
+            .and_then(|style| style.horizontal_alignment)
+            .unwrap_or(self.spec.alignment);
+        let vertical_align = local
+            .and_then(|style| style.vertical_align)
+            .unwrap_or_default();
+        let line_height = style.size * 1.2;
+        if self.spec.direction == PdfContentDirection::Vertical {
+            let frame = VerticalFrame {
+                rect: content,
+                alignment,
+                column_step: line_height,
+                first_indent: 0.0,
+            };
+            let columns = frame.columns(&cell.text, self.spec.wrap, style.size);
+            let remaining = (content.width - columns.len() as f64 * line_height).max(0.0);
+            return self.vertical_lines(
+                &columns,
+                style,
+                frame,
+                block_offset(vertical_align, remaining),
+            );
+        }
         let lines = content_objects::text_lines_with_indent(
             &cell.text,
             self.spec.wrap,
@@ -293,28 +463,33 @@ impl<'spec> Layout<'spec> {
             style.size,
             0.0,
         );
-        let line_height = style.size * 1.2;
         let remaining = (content.height - lines.len() as f64 * line_height).max(0.0);
-        let offset = match local
-            .and_then(|style| style.vertical_align)
-            .unwrap_or_default()
-        {
-            PdfTableVerticalAlign::Top => 0.0,
-            PdfTableVerticalAlign::Middle => remaining / 2.0,
-            PdfTableVerticalAlign::Bottom => remaining,
-        };
         self.lines(
             lines,
             style,
             content,
             line_height,
             0.0,
-            local
-                .and_then(|style| style.horizontal_alignment)
-                .unwrap_or(self.spec.alignment),
-            offset,
+            alignment,
+            block_offset(vertical_align, remaining),
         )
     }
+}
+
+fn block_offset(alignment: PdfTableVerticalAlign, remaining: f64) -> f64 {
+    match alignment {
+        PdfTableVerticalAlign::Top => 0.0,
+        PdfTableVerticalAlign::Middle => remaining / 2.0,
+        PdfTableVerticalAlign::Bottom => remaining,
+    }
+}
+
+fn next_marker(preset: PdfListPreset, counters: &mut [usize; 9], level: usize) -> Option<String> {
+    counters[level] += 1;
+    counters[level + 1..].fill(0);
+    preset
+        .ordered()
+        .then(|| ordinal_label(preset, &counters[..=level]))
 }
 
 fn alpha(mut ordinal: usize) -> String {
@@ -682,12 +857,17 @@ pub(super) fn paint(
                     [(line.style.underline, -0.13), (line.style.strikeout, 0.29)]
                 {
                     if enabled && line.width > 0.0 {
-                        let y = y + line.style.size * offset;
+                        let [x1, y1, x2, y2] = if spec.direction == PdfContentDirection::Vertical {
+                            let x = x + line.width - line.style.size * offset;
+                            [x, y, x, y + line.style.size]
+                        } else {
+                            let y = y + line.style.size * offset;
+                            [x, y, x + line.width, y]
+                        };
                         writeln!(
                             output,
-                            "{:.6} w {x:.6} {y:.6} m {:.6} {y:.6} l S",
+                            "{:.6} w {x1:.6} {y1:.6} m {x2:.6} {y2:.6} l S",
                             line.style.size * 0.055,
-                            x + line.width
                         )
                         .expect("writing a String cannot fail");
                     }

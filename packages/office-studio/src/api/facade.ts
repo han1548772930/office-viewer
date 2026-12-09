@@ -602,6 +602,12 @@ export class FOffice {
   savePdfToServerAsync(unitId: string, options: PdfServerOpenOptions): Promise<void> {
     return pdfServerUnitsFor(this.studio).persist(unitId, options)
   }
+  getPdfSyncState(unitId: string) {
+    return pdfServerUnitsFor(this.studio).binding(unitId)?.state ?? null
+  }
+  flushPdfAsync(unitId: string): Promise<void> {
+    return pdfServerUnitsFor(this.studio).flush(unitId)
+  }
   exportPdfBySnapshotAsync(snapshot: PdfSnapshot, options?: PdfExportOptions): Promise<File> {
     return pdfUnitsFor(this.studio).exportSnapshot(snapshot, options)
   }
@@ -610,6 +616,9 @@ export class FOffice {
   }
   getPdfVersionHistoryAsync(unitId: string, beforeRevision?: number, signal?: AbortSignal) {
     return pdfServerUnitsFor(this.studio).history(unitId, beforeRevision, signal)
+  }
+  previewPdfVersionAsync(unitId: string, sourceRevision: number, signal?: AbortSignal): Promise<{ pdf: FPdf; dispose(): void }> {
+    return pdfServerUnitsFor(this.studio).previewVersion(unitId, sourceRevision, signal)
   }
   restorePdfVersionAsync(unitId: string, sourceRevision: number, signal?: AbortSignal): Promise<number> {
     return pdfServerUnitsFor(this.studio).restore(unitId, sourceRevision, signal)

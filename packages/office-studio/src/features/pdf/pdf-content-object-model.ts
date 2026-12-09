@@ -1,6 +1,7 @@
 import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-annotation-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
 import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfStructuredKind } from './pdf-structured-content.ts'
+import { normalizePdfWordArt, type PdfWordArtStyle } from './pdf-word-art.ts'
 
 export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider' | PdfStructuredKind
 export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
@@ -58,9 +59,12 @@ export interface PdfContentObjectInput {
   image?: PdfContentImage | null
   dividerStyle?: PdfDividerStrokeStyle
   body?: PdfStructuredContent
+  wordArt?: Partial<PdfWordArtStyle>
+  chart?: PdfChartData
 }
 
-type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body'>> & Pick<PdfContentObjectInput, 'dividerStyle' | 'body'>
+type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart'>>
+  & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart'> & { readonly wordArt?: PdfWordArtStyle }
 
 export interface PdfContentObject extends NormalizedPdfContentObject {
   readonly id: string
@@ -145,6 +149,10 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     throw new TypeError('Structured PDF content must match the page object kind.')
   }
   const body = input.body === undefined ? undefined : normalizePdfStructuredContent(input.body)
+  if (input.wordArt !== undefined && kind !== 'text') throw new TypeError('PDF WordArt requires a text object.')
+  const wordArt = input.wordArt === undefined ? undefined : normalizePdfWordArt(input.wordArt)
+  if (input.chart !== undefined && (kind !== 'rectangle' || text)) throw new TypeError('PDF chart data requires a rectangle object.')
+  const chart = input.chart === undefined ? undefined : normalizePdfChart(input.chart)
   const dividerStyle = kind === 'divider' ? normalizePdfDividerStyle(input.dividerStyle) : undefined
   if (kind === 'divider' && (!stroke || fill || lineWidth <= 0 || text) || kind !== 'divider' && input.dividerStyle !== undefined) {
     throw new TypeError('A PDF divider requires an unfilled vector stroke.')
@@ -161,7 +169,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   return Object.freeze({ kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360,
     fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, textColor, alignment, wrap, direction, flipX,
     image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null,
-    ...(dividerStyle ? { dividerStyle } : {}), ...(body ? { body } : {}) })
+    ...(dividerStyle ? { dividerStyle } : {}), ...(body ? { body } : {}), ...(wordArt ? { wordArt } : {}), ...(chart ? { chart } : {}) })
 }
 
 export function rotateContentBounds(bounds: PdfAnnotationBounds, from: PdfPage['rotation'], to: PdfPage['rotation']): PdfAnnotationBounds {
@@ -195,6 +203,8 @@ export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
     for (const object of objects) {
       bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
       if (object.body) bytes += pdfStructuredBytes(object.body)
+      if (object.wordArt) bytes += encoder.encode(JSON.stringify(object.wordArt)).length
+      if (object.chart) bytes += encoder.encode(JSON.stringify(object.chart)).length
     }
     if (bytes > MAX_PDF_CONTENT_TEXT) throw new RangeError('PDF content object text budget exceeded.')
   }
@@ -216,3 +226,4 @@ export function contentImageAssets(pages: readonly Pick<PdfPage, 'contentObjects
   }
   return [...selected.values()]
 }
+import { normalizePdfChart, type PdfChartData } from './pdf-chart.ts'

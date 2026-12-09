@@ -38,21 +38,21 @@ export interface PdfTableInsertOptions extends PdfPageElementPlacement, PdfTable
 
 type StructuredPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'moveContentObject' | 'removeContentObject'>
 
-function pageSize(page: StructuredPage): readonly [number, number] {
+export function pdfElementPageSize(page: Pick<FPdfPage, 'getGeometry'>): readonly [number, number] {
   const { width, height, rotation } = page.getGeometry()
   return rotation % 180 === 0 ? [width, height] : [height, width]
 }
 
-function projectedPlacement(page: StructuredPage, options: PdfPageElementPlacement, defaultHeight: number): PdfAnnotationBounds {
-  const [pageWidth, pageHeight] = pageSize(page)
+export function projectedPdfElementBounds(page: Pick<FPdfPage, 'getGeometry'>, options: PdfPageElementPlacement, defaultHeight: number): PdfAnnotationBounds {
+  const [pageWidth, pageHeight] = pdfElementPageSize(page)
   const { left = 0, top = 0, width = Math.min(280, pageWidth), height = Math.min(defaultHeight, pageHeight) } = options
-  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) throw new RangeError('Invalid structured PDF element placement.')
+  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) throw new RangeError('Invalid PDF element placement.')
   return [left / pageWidth, top / pageHeight, (left + width) / pageWidth, (top + height) / pageHeight]
 }
 
 function insert(page: StructuredPage, options: PdfPageElementPlacement, body: PdfStructuredContent, height: number, text?: TextOptions): string {
   const { id, index, rotation } = options
-  const inserted = page.addContentObject({ kind: body.kind, body, bounds: projectedPlacement(page, options, height), angle: rotation,
+  const inserted = page.addContentObject({ kind: body.kind, body, bounds: projectedPdfElementBounds(page, options, height), angle: rotation,
     fontName: text?.fontFamily, fontSize: text?.fontSize, textColor: text?.fill === undefined ? undefined : pdfStructuredRgb(text.fill) }, { id, index })
   if (!inserted) throw new Error('PDF content insertion was not accepted.')
   return inserted
@@ -75,13 +75,14 @@ abstract class FPdfStructuredElement<Body extends PdfStructuredContent> {
 
   getTransform(): Readonly<{ left: number; top: number; width: number; height: number; rotation: number }> {
     const { bounds: [left, top, right, bottom], angle } = this.getData()
-    const [width, height] = pageSize(this.page)
+    const [width, height] = pdfElementPageSize(this.page)
     return Object.freeze({ left: left * width, top: top * height, width: (right - left) * width, height: (bottom - top) * height, rotation: angle })
   }
 
-  setPosition(left: number, top: number): this { return this.change({ bounds: projectedPlacement(this.page, { ...this.getTransform(), left, top }, 1) }) }
-  setSize(width: number, height: number): this { return this.change({ bounds: projectedPlacement(this.page, { ...this.getTransform(), width, height }, 1) }) }
+  setPosition(left: number, top: number): this { return this.change({ bounds: projectedPdfElementBounds(this.page, { ...this.getTransform(), left, top }, 1) }) }
+  setSize(width: number, height: number): this { return this.change({ bounds: projectedPdfElementBounds(this.page, { ...this.getTransform(), width, height }, 1) }) }
   setRotation(angle: number): this { return this.change({ angle }) }
+  setDirection(direction: PdfContentObject['direction']): this { return this.change({ direction }) }
   bringForward(): this { return this.move((index, count) => Math.min(index + 1, count - 1)) }
   bringToFront(): this { return this.move((_index, count) => count - 1) }
   sendBackward(): this { return this.move(index => Math.max(index - 1, 0)) }
@@ -222,7 +223,7 @@ export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
     const dimension = (axis === 'rowSizes') !== odd ? 'height' : 'width'
     const { sizes, extent } = setPdfTableAxisSize(body[axis], index, size, placement[dimension])
     const next = { ...placement, [dimension]: extent }
-    return this.change({ body: { ...body, [axis]: sizes }, bounds: projectedPlacement(this.page, next, 1) })
+    return this.change({ body: { ...body, [axis]: sizes }, bounds: projectedPdfElementBounds(this.page, next, 1) })
   }
 }
 

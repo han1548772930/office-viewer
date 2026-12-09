@@ -23,6 +23,7 @@ pub const TIMESTAMP_RESPONSE_LIMIT: usize = TIMESTAMP_BYTE_LIMIT + 8 * 1024;
 pub const TIMESTAMP_NONCE_BYTES: usize = 16;
 pub const TIMESTAMP_INPUT_LIMIT: usize = 1024 * 1024;
 const CMS_SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+const CMS_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
 const TST_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.1.4");
 const CONTENT_TYPE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.3");
 const MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
@@ -422,13 +423,15 @@ fn certificate_ids<'data>(
 
 fn signed_attributes<'data>(
     value: AnyRef<'data>,
-    content: &[u8],
-    algorithm: DigestAlgorithm,
-) -> Result<Vec<Vec<CertificateId<'data>>>, String> {
+    content_type: ObjectIdentifier,
+    expected_digest: &[u8],
+    require_certificate_binding: bool,
+) -> Result<(Vec<Vec<CertificateId<'data>>>, bool), String> {
     let mut attributes = reader(value, context(TagNumber::N0, true))?;
     let mut seen = BTreeSet::new();
     let mut previous: &[u8] = &[];
     let mut ids = Vec::new();
+    let mut digest_valid = false;
     while !attributes.is_finished() {
         let bytes = attributes.tlv_bytes().map_err(|_| invalid())?;
         if previous >= bytes || seen.len() >= 32 {
@@ -448,24 +451,28 @@ fn signed_attributes<'data>(
             return Err(invalid());
         }
         match oid {
-            CONTENT_TYPE if one::<ObjectIdentifier>(values, Tag::Set)? != TST_INFO => {
+            CONTENT_TYPE if one::<ObjectIdentifier>(values, Tag::Set)? != content_type => {
                 return Err(invalid());
             }
-            MESSAGE_DIGEST
-                if one::<OctetStringRef<'_>>(values, Tag::Set)?.as_bytes()
-                    != algorithm.digest(content) =>
-            {
-                return Err(invalid());
+            MESSAGE_DIGEST => {
+                let recorded = one::<OctetStringRef<'_>>(values, Tag::Set)?.as_bytes();
+                if recorded.len() != expected_digest.len() {
+                    return Err(invalid());
+                }
+                digest_valid = recorded == expected_digest;
             }
             ESS_V1 | ESS_V2 => ids.push(certificate_ids(one(values, Tag::Set)?, oid)?),
             _ => {}
         }
         attr.finish(()).map_err(|_| invalid())?;
     }
-    if !seen.contains(&CONTENT_TYPE) || !seen.contains(&MESSAGE_DIGEST) || ids.is_empty() {
+    if !seen.contains(&CONTENT_TYPE)
+        || !seen.contains(&MESSAGE_DIGEST)
+        || require_certificate_binding && ids.is_empty()
+    {
         return Err(invalid());
     }
-    Ok(ids)
+    Ok((ids, digest_valid))
 }
 
 #[derive(PartialEq, Eq)]
@@ -495,6 +502,22 @@ fn signer_id(value: AnyRef<'_>, version: u32) -> Result<SignerId<'_>, String> {
         issuer: issuer.to_der().map_err(|_| invalid())?,
         serial: serial.as_bytes(),
     })
+}
+
+impl SignerId<'_> {
+    fn matches(&self, certificate: &CertificateInfo) -> bool {
+        match self {
+            Self::Certificate { issuer, serial } => {
+                certificate.issuer_der == *issuer
+                    && serial_equal(&certificate.serial_number, serial)
+            }
+            Self::SubjectKey(key) => certificate
+                .extensions
+                .subject_key_id
+                .as_deref()
+                .is_some_and(|present| present == opc_signature_certificate::hex(key)),
+        }
+    }
 }
 
 fn serial_equal(left: &str, right: &[u8]) -> bool {
@@ -606,7 +629,7 @@ struct CmsPayload<'data> {
     content: &'data [u8],
 }
 
-fn cms_payload(input: &[u8]) -> Result<CmsPayload<'_>, String> {
+fn signed_data(input: &[u8]) -> Result<SliceReader<'_>, String> {
     let mut wrapper = reader(
         AnyRef::from_der(input).map_err(|_| invalid())?,
         Tag::Sequence,
@@ -616,7 +639,11 @@ fn cms_payload(input: &[u8]) -> Result<CmsPayload<'_>, String> {
     }
     let content: AnyRef<'_> = one(decode(&mut wrapper)?, context(TagNumber::N0, true))?;
     wrapper.finish(()).map_err(|_| invalid())?;
-    let mut data = reader(content, Tag::Sequence)?;
+    reader(content, Tag::Sequence)
+}
+
+fn cms_payload(input: &[u8]) -> Result<CmsPayload<'_>, String> {
+    let mut data = signed_data(input)?;
     if decode::<u32>(&mut data)? != 3 {
         return Err(unsupported("CMS SignedData version"));
     }
@@ -633,6 +660,161 @@ fn cms_payload(input: &[u8]) -> Result<CmsPayload<'_>, String> {
         hash,
         digest_name,
         content: content.as_bytes(),
+    })
+}
+
+fn embedded_certificates(data: &mut SliceReader<'_>) -> Result<Vec<CertificateInfo>, String> {
+    let mut certificates = Vec::new();
+    if let Some(values) = optional(data, context(TagNumber::N0, true))? {
+        let mut set = reader(values, context(TagNumber::N0, true))?;
+        while !set.is_finished() {
+            if certificates.len() >= 32 {
+                return Err(invalid());
+            }
+            let der = set.tlv_bytes().map_err(|_| invalid())?;
+            certificates.push(opc_signature_certificate::parse_certificate(der)?);
+        }
+    }
+    Ok(certificates)
+}
+
+fn signed_attributes_der(attributes: AnyRef<'_>) -> Result<Vec<u8>, String> {
+    AnyRef::new(Tag::Set, attributes.value())
+        .and_then(|set| set.to_der())
+        .map_err(|_| invalid())
+}
+
+/// The largest CMS reservation accepted for a detached PDF signature.
+pub const DETACHED_CMS_BYTE_LIMIT: usize = 1024 * 1024;
+
+/// Result of validating the DER envelope and its unsigned document digest.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DetachedCmsError {
+    Invalid,
+    Unsupported,
+    Budget,
+}
+
+impl From<String> for DetachedCmsError {
+    fn from(value: String) -> Self {
+        if value.starts_with("SIGNATURE_UNSUPPORTED_") {
+            Self::Unsupported
+        } else {
+            Self::Invalid
+        }
+    }
+}
+
+/// Verified attribute bindings and public material for the signer-key check.
+/// This stage leaves cryptographic proof and certificate trust to the caller.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct DetachedCmsMaterial {
+    pub digest_valid: bool,
+    pub algorithm: CertificateSignatureAlgorithm,
+    pub signed_attributes: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub signer: CertificateInfo,
+}
+
+/// Validate a single-signer detached CMS over ordered byte slices. The input
+/// may include trailing zero bytes from a reserved PDF Contents field.
+pub fn inspect_detached_cms(
+    input: &[u8],
+    signed_parts: &[&[u8]],
+    require_certificate_binding: bool,
+    working_budget: usize,
+) -> Result<DetachedCmsMaterial, DetachedCmsError> {
+    if input.is_empty()
+        || input.len() > DETACHED_CMS_BYTE_LIMIT
+        || input.len().saturating_mul(24).saturating_add(65_536) > working_budget
+    {
+        return Err(DetachedCmsError::Budget);
+    }
+    let mut envelope = SliceReader::new(input).map_err(|_| DetachedCmsError::Invalid)?;
+    let der = envelope
+        .tlv_bytes()
+        .map_err(|_| DetachedCmsError::Invalid)?;
+    if input[der.len()..].iter().any(|byte| *byte != 0) {
+        return Err(DetachedCmsError::Invalid);
+    }
+    let mut data = signed_data(der)?;
+    if !matches!(decode::<u32>(&mut data)?, 1 | 3) {
+        return Err(DetachedCmsError::Unsupported);
+    }
+    let mut digest_set = reader(decode(&mut data)?, Tag::Set)?;
+    let digest_identifier: AlgorithmIdentifierRef<'_> = decode(&mut digest_set)?;
+    if !digest_set.is_finished() {
+        return Err(DetachedCmsError::Unsupported);
+    }
+    let (hash, digest_name) = digest(digest_identifier)?;
+    let mut payload = reader(decode(&mut data)?, Tag::Sequence)?;
+    if decode::<ObjectIdentifier>(&mut payload)? != CMS_DATA || !payload.is_finished() {
+        return Err(DetachedCmsError::Unsupported);
+    }
+    let certificates = embedded_certificates(&mut data)?;
+    optional(&mut data, context(TagNumber::N1, true))?;
+    let mut signers = reader(decode(&mut data)?, Tag::Set)?;
+    data.finish(()).map_err(|_| DetachedCmsError::Invalid)?;
+    let mut signer = reader(decode(&mut signers)?, Tag::Sequence)?;
+    if !signers.is_finished() {
+        return Err(DetachedCmsError::Unsupported);
+    }
+    let version = decode(&mut signer)?;
+    let id = signer_id(decode(&mut signer)?, version)?;
+    let signer_digest: AlgorithmIdentifierRef<'_> = decode(&mut signer)?;
+    if digest(signer_digest)?.0 != hash {
+        return Err(DetachedCmsError::Invalid);
+    }
+    let attributes = optional(&mut signer, context(TagNumber::N0, true))?
+        .ok_or(DetachedCmsError::Unsupported)?;
+    if attributes.value().len() > 64 * 1024 {
+        return Err(DetachedCmsError::Budget);
+    }
+    let computed = hash.digest_parts(|hash| {
+        for part in signed_parts {
+            hash(part);
+        }
+        Ok(())
+    })?;
+    let (identities, digest_valid) =
+        signed_attributes(attributes, CMS_DATA, &computed, require_certificate_binding)?;
+    let algorithm = signature_algorithm(decode(&mut signer)?, digest_name)?;
+    let signature: OctetStringRef<'_> = decode(&mut signer)?;
+    optional(&mut signer, context(TagNumber::N1, true))?;
+    signer.finish(()).map_err(|_| DetachedCmsError::Invalid)?;
+    if !(1..=16 * 1024).contains(&signature.as_bytes().len()) {
+        return Err(DetachedCmsError::Invalid);
+    }
+    let mut matching = certificates.into_iter().filter(|certificate| {
+        id.matches(certificate)
+            && identities
+                .iter()
+                .all(|ids| certificate_id_matches(certificate, &ids[0]))
+    });
+    let signer = matching.next().ok_or(DetachedCmsError::Invalid)?;
+    if matching.any(|candidate| candidate.fingerprint_sha256 != signer.fingerprint_sha256) {
+        return Err(DetachedCmsError::Invalid);
+    }
+    let signature = signature.as_bytes();
+    let signature = if algorithm.name == "ECDSA" {
+        let coordinates = match signer.named_curve.as_deref() {
+            Some("1.2.840.10045.3.1.7") => 32,
+            Some("1.3.132.0.34") => 48,
+            Some("1.3.132.0.35") => 66,
+            _ => return Err(DetachedCmsError::Unsupported),
+        };
+        opc_signature_certificate::ecdsa_der_to_raw(signature, coordinates)?
+    } else {
+        signature.to_vec()
+    };
+    Ok(DetachedCmsMaterial {
+        digest_valid,
+        algorithm,
+        signed_attributes: signed_attributes_der(attributes)?,
+        signature,
+        signer,
     })
 }
 
@@ -656,17 +838,7 @@ fn inspect_material(
     } = cms_payload(input)?;
     let stamp = tst_info(content, valid_imprint)?;
 
-    let mut certificates = Vec::new();
-    if let Some(values) = optional(&mut data, context(TagNumber::N0, true))? {
-        let mut set = reader(values, context(TagNumber::N0, true))?;
-        while !set.is_finished() {
-            if certificates.len() >= 32 {
-                return Err(invalid());
-            }
-            let der = set.tlv_bytes().map_err(|_| invalid())?;
-            certificates.push(opc_signature_certificate::parse_certificate(der)?);
-        }
-    }
+    let mut certificates = embedded_certificates(&mut data)?;
     let embedded_certificate_count = certificates.len();
     if !supplemental.is_empty() {
         let mut seen = certificates
@@ -719,7 +891,11 @@ fn inspect_material(
         return Err(invalid());
     }
     let attributes = decode(&mut signer)?;
-    let certificate_ids = signed_attributes(attributes, content, hash)?;
+    let (certificate_ids, digest_valid) =
+        signed_attributes(attributes, TST_INFO, &hash.digest(content), true)?;
+    if !digest_valid {
+        return Err(invalid());
+    }
     let algorithm = signature_algorithm(decode(&mut signer)?, digest_name)?;
     let signature: OctetStringRef<'_> = decode(&mut signer)?;
     optional(&mut signer, context(TagNumber::N1, true))?;
@@ -730,18 +906,7 @@ fn inspect_material(
     let signer_index = certificates
         .iter()
         .position(|certificate| {
-            let identity = match &id {
-                SignerId::Certificate { issuer, serial } => {
-                    certificate.issuer_der == *issuer
-                        && serial_equal(&certificate.serial_number, serial)
-                }
-                SignerId::SubjectKey(key) => certificate
-                    .extensions
-                    .subject_key_id
-                    .as_deref()
-                    .is_some_and(|present| present == opc_signature_certificate::hex(key)),
-            };
-            identity
+            id.matches(certificate)
                 && certificate_ids
                     .iter()
                     .all(|ids| certificate_id_matches(certificate, &ids[0]))
@@ -756,9 +921,7 @@ fn inspect_material(
     if certificate_ids.iter().any(|ids| ids.len() > 1) {
         return Err(unsupported("additional ESS certificate path constraints"));
     }
-    let signed_attributes = AnyRef::new(Tag::Set, attributes.value())
-        .and_then(|set| set.to_der())
-        .map_err(|_| invalid())?;
+    let signed_attributes = signed_attributes_der(attributes)?;
     Ok(TimestampMaterial {
         generated_at_ms: stamp.generated_at_ms,
         signed_attributes,
@@ -787,8 +950,10 @@ mod tests {
 
     const SIGNATURE: &[u8] =
         br#"<SignatureValue xmlns="http://www.w3.org/2000/09/xmldsig#">YWJj</SignatureValue>"#;
-    const OPENSSL_QUERY: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/request.tsq");
-    const OPENSSL_RESPONSE: &[u8] = include_bytes!("../../tests/fixtures/office-signatures/response.tsr");
+    const OPENSSL_QUERY: &[u8] =
+        include_bytes!("../../tests/fixtures/office-signatures/request.tsq");
+    const OPENSSL_RESPONSE: &[u8] =
+        include_bytes!("../../tests/fixtures/office-signatures/response.tsr");
     const NONCE: [u8; 16] = [
         0, 0, 0, 0, 0, 0, 0, 0, 0xe3, 0xeb, 0x68, 0xe2, 0x1d, 0x5f, 0x41, 0x1a,
     ];

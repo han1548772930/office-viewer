@@ -13,6 +13,8 @@ import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type 
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf/pdf-form-submission.ts'
+import type { PdfPageNumberChange, PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
+import type { PdfChartData } from '../../features/pdf/pdf-chart.ts'
 import type { PdfAnnotationKind } from '../../features/pdf/pdf-annotation-model.ts'
 import { PDF_BUILTIN_STAMPS } from '../../features/pdf/pdf-stamps.ts'
 import { provideWorkbenchRegionalSettings } from '../../i18n/office-i18n.ts'
@@ -24,6 +26,8 @@ import type { RibbonGroup, RibbonItem, RibbonTab, RibbonVariant } from '../../pl
 import { WorkbenchThemeKey } from '../../platform/workbench-theme-colors.ts'
 import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL } from '../../platform/ribbon/workbench-operations'
 import PdfInformationDialog from './PdfInformationDialog.vue'
+import PdfCertificateDialog from './PdfCertificateDialog.vue'
+import PdfChartDialog from './PdfChartDialog.vue'
 import PdfHistoryDialog from './PdfHistoryDialog.vue'
 import PdfInlineTextEditor from './PdfInlineTextEditor.vue'
 import PdfImageDialog from './PdfImageDialog.vue'
@@ -40,6 +44,7 @@ import PdfOcrDialog, { type PdfOcrLanguage } from './PdfOcrDialog.vue'
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import PdfPageFilesDialog from './PdfPageFilesDialog.vue'
 import PdfPageFrameDialog from './PdfPageFrameDialog.vue'
+import PdfPageNumberDialog from './PdfPageNumberDialog.vue'
 import PdfPageOutline from './PdfPageOutline.vue'
 import PdfPageOrganizer from './PdfPageOrganizer.vue'
 import PdfOutlineEditDialog from './PdfOutlineEditDialog.vue'
@@ -92,6 +97,7 @@ const componentTheme = computed(() => props.studio.workbenchTheme.config.value)
 provide(WorkbenchThemeKey, computed(() => props.studio.workbenchTheme.currentTheme.value))
 const unitId = computed(() => props.pdf.getId())
 const remotePdf = computed(() => pdfServerUnitsFor(props.studio).binding(unitId.value))
+const signatureReportOpen = ref(false)
 const versionsOpen = ref(false)
 const savingToServer = ref(false)
 const uiHost = computed(() => props.studio.isDisposed ? undefined : props.studio.workbenchUiHost(unitId.value))
@@ -113,6 +119,7 @@ const currentId = ref('')
 const revision = ref(0)
 const name = ref('')
 const canView = ref(false)
+const certificateRequest = computed(() => signatureReportOpen.value && canView.value ? { pdf: props.pdf, revision: revision.value } : undefined)
 const canEdit = ref(false)
 const canAssemble = ref(false)
 const canAnnotate = ref(false)
@@ -138,6 +145,10 @@ const error = ref('')
 const tab = ref('home')
 const auxiliaryTab = ref<'file' | 'forms' | 'redact'>()
 const organizerOpen = ref(false)
+const pageNumberDialog = shallowRef<PdfPageNumberTarget & { revision: number; pdf: FPdf; userId: string }>()
+const pageNumberError = ref('')
+const chartRequest = shallowRef<{ pdf: FPdf; revision: number; userId: string; pageId: string; objectId?: string; chart?: PdfChartData }>()
+const chartError = ref('')
 const fullscreen = ref(false)
 const sidebar = ref<'thumbnails' | 'outline' | null>('thumbnails')
 const shortcutPanelOpen = ref(false)
@@ -304,16 +315,16 @@ const signature = usePdfSignature({
 })
 const { request: signatureDialog, enabled: signatureEnabled, busy: signatureBusy, error: signatureError } = signature
 const signatureFonts = computed(() => extensions.value?.fonts().families)
-const modalOpen = computed(() => !!(organizerOpen.value || versionsOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
-  || pageFileDialog.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || designOpen.value
-  || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value))
+const modalOpen = computed(() => !!(organizerOpen.value || versionsOpen.value || signatureReportOpen.value || informationOpen.value || shortcutPanelOpen.value || printDialog.value || linkDialog.value || annotationDialog.value
+  || pageFileDialog.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
+  || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value || chartRequest.value))
 const inlineText = usePdfInlineText({ pdf: () => props.pdf, studio: () => props.studio, pageId: () => currentId.value, revision: () => revision.value,
   allowed: () => canEditContent.value && canView.value && objectMode.value === 'select-object'
     && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
   focus, report,
 })
 const inlineDraft = inlineText.draft
-watch(canView, value => { if (!value) versionsOpen.value = false })
+watch(canView, value => { if (!value) { versionsOpen.value = false; signatureReportOpen.value = false } })
 const stampMovable = computed(() => canEditAnnotations.value && showAnnotations.value && !modalOpen.value && readingTool.value === 'select'
   && !formDesignActive.value && !redactionDrawing.value && !objectMode.value && !drawingLink.value && !annotationMode.value)
 const annotationTool = computed(() => annotationMode.value === 'ink' || annotationMode.value === 'text' ? annotationMode.value : undefined)
@@ -391,7 +402,10 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
     tab.value = 'home'
     auxiliaryTab.value = undefined
     organizerOpen.value = false
+    pageNumberDialog.value = undefined
+    chartRequest.value = undefined
     versionsOpen.value = false
+    signatureReportOpen.value = false
   }
   refresh(pdf)
   let release: ReturnType<FPdf['subscribe']> | undefined
@@ -452,6 +466,7 @@ const activeCanvasTools = computed(() => ({
   drawingRegion: redactionDrawing.value ? 'redact' as const : drawingLink.value ? 'link' as const : designDrawing.value ? 'form' as const : undefined,
   selectionRegion: linkDialog.value?.rectangle, editableLinks: canEditContent.value,
   redactionMarks: pageRedactions.value, selectedRedaction: selectedRedactionMark.value?.region, textSelection: textRectangles.value,
+  replaceTextSelection: canEditContent.value && !modalOpen.value && !actionLocked(actions.replaceSelection),
   startText: textReady.value && !drawingLink.value && !linkDialog.value && !annotationDialog.value && !annotationTool.value && !objectMode.value
     && readingTool.value === 'select' ? text.start : undefined,
   markingText: isPdfMarker(annotationMode.value), annotationTool: annotationDialog.value ? undefined : annotationTool.value, annotationStyle: annotationStyle.value,
@@ -581,20 +596,20 @@ function scrollBoundsIntoView([left, top, right, bottom]: readonly [number, numb
 watch(selectedAnnotation, selected => { if (selected) scrollBoundsIntoView(selected.bounds) }, { flush: 'post' })
 watch(activeField, field => { if (field) scrollBoundsIntoView(field.bounds) }, { flush: 'post' })
 
-function openFind(): void {
-  if (!props.pdf.can('view')) return
-  if (fillMode.value && !form.stop(true)) return
+function openFind(): boolean {
+  if (!props.pdf.can('view') || !prepareCurrentInput()) return false
+  if (fillMode.value && !form.stop(true)) return false
   formDesign.stop()
   redactions.stopDrawing()
   content.stop()
   findOpen.value = true
   void nextTick(() => findBar.value?.focus())
+  return true
 }
 
 function openReplace(): void {
   if (fillMode.value || !props.pdf.can('view') || !props.pdf.can('edit') || props.studio.getCommandDisabledReasons(PDF_COMMANDS.replaceText, unitId.value).length) return
-  openFind()
-  replaceOpen.value = true
+  if (openFind()) replaceOpen.value = true
 }
 
 function runReplacement(scope: 'page' | 'document'): void {
@@ -651,8 +666,43 @@ function submitForm(actionId: string): void {
 function openInlineText(id: string): void {
   if (modalOpen.value || !prepareCurrentInput()) return
   const object = contentObjects.value.find(candidate => candidate.id === id)
+  if (object?.chart) { openChart(object.id); return }
   if (!object || object.kind !== 'text' || !content.select(id, false)) return
+  if (object.wordArt) { contentPanelOpen.value = true; return }
   if (inlineText.start(object)) contentPanelOpen.value = false
+}
+
+function openChart(objectId?: string): void {
+  if (!selected.value || !canEditContent.value || actionLocked(objectId ? actions.editChart : actions.insertChart) || !prepareCurrentInput()) return
+  const chart = objectId && contentObjects.value.find(object => object.id === objectId)?.chart
+  if (objectId && !chart) return
+  chartError.value = ''
+  chartRequest.value = { pdf: props.pdf, revision: revision.value, userId: props.studio.currentUserId, pageId: currentId.value,
+    objectId, chart: chart || undefined }
+}
+
+function applyChart(data: PdfChartData): void {
+  const owner = chartRequest.value
+  if (!owner || props.pdf !== owner.pdf || revision.value !== owner.revision || currentId.value !== owner.pageId
+    || props.studio.currentUserId !== owner.userId || !canEditContent.value
+    || actionLocked(owner.objectId ? actions.editChart : actions.insertChart)) {
+    chartError.value = 'PDF 页面、对象或权限已变化。'
+    return
+  }
+  try {
+    const page = owner.pdf.getPageById(owner.pageId)
+    if (!page) return
+    const id = owner.objectId
+    if (id) {
+      const chart = page.getCharts().find(item => item.getId() === id)
+      if (!chart) throw new Error('PDF 图表已不存在。')
+      chart.setData(data)
+    }
+    const target = id ?? page.insertChart(data).getId()
+    chartRequest.value = undefined
+    formatPainter.value = undefined
+    content.select(target, false)
+  } catch (reason) { chartError.value = reason instanceof Error ? reason.message : '无法编辑 PDF 图表。' }
 }
 
 function transformCanvasObject(id: string, bounds: Parameters<typeof content.transform>[1], sourceRevision: number): void {
@@ -787,6 +837,27 @@ function openPageFrame(action: string, pageId: string): void {
   pageFrame.open(action === actions.cropPage ? 'crop' : 'resize', pageId)
 }
 
+function openPageNumbers(selectedPageIds?: readonly string[]): void {
+  if (!canEditContent.value || actionLocked(actions.pageNumbers) || !prepareCurrentInput()) return
+  organizerOpen.value = false
+  pageNumberError.value = ''
+  pageNumberDialog.value = { pages: pages.value, currentPageId: currentId.value, selectedPageIds,
+    revision: revision.value, pdf: props.pdf, userId: props.studio.currentUserId }
+}
+
+function applyPageNumbers(change: PdfPageNumberChange): void {
+  const owner = pageNumberDialog.value
+  if (!owner || owner.pdf !== props.pdf || owner.userId !== props.studio.currentUserId || owner.revision !== revision.value
+    || !canEditContent.value || actionLocked(actions.pageNumbers)) {
+    pageNumberError.value = '页面或权限已变化，请重新打开页码设置。'
+    return
+  }
+  try {
+    owner.pdf.changePageNumbers(change)
+    pageNumberDialog.value = undefined
+  } catch (reason) { pageNumberError.value = reason instanceof Error ? reason.message : '无法设置 PDF 页码。' }
+}
+
 function onThumbnailAction(action: string, pageId: string): void { execute(action, { pageId }) }
 
 function onBookmarkAction(action: 'add' | 'child' | 'edit' | 'move' | 'delete'): void {
@@ -918,6 +989,7 @@ function objectMenu(id: string, action: string): void {
   if (!content.select(id, false)) return
   if (action === 'properties') contentPanelOpen.value = true
   else if (action === 'edit-text') openInlineText(id)
+  else if (action === 'edit-chart') execute(actions.editChart)
   else if (action === 'copy-object') execute(actions.copy)
   else if (action === 'cut-object') execute(actions.cut)
   else if (action === 'replace-image') execute(actions.replaceImage)
@@ -955,7 +1027,7 @@ function openProtection(mode: PdfProtectionMode): void {
 }
 
 function openOcr(): void {
-  if (modalOpen.value || !ocrEnabled.value) return
+  if (modalOpen.value || !ocrEnabled.value || !prepareCurrentInput()) return
   redactions.stopDrawing()
   formDesign.stop()
   content.stop()
@@ -997,12 +1069,25 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.print: if (prepareCurrentInput()) openPrintDialog(); return
       case actions.quickPrint: if (prepareCurrentInput()) quickPrint(); return
       case actions.information: openInformation(); return
+      case actions.inspectSignatures:
+        if (canView.value && sourceInformation.value && prepareCurrentInput()) signatureReportOpen.value = true
+        return
       case actions.fileTools: if (canView.value) openAuxiliary('file'); return
       case actions.versionHistory: if (remotePdf.value?.session && canView.value && prepareCurrentInput()) versionsOpen.value = true; return
       case actions.formTools: if (formDesignEnabled.value || formFields.value.length || formActions.value.length) openAuxiliary('forms'); return
       case actions.redactionTools: if (redactEnabled.value) openAuxiliary('redact'); return
       case actions.find: openFind(); return
       case actions.replace: openReplace(); return
+      case actions.replaceSelection: {
+        const selected = text.selectedText()
+        if (pageID === currentId.value && selected && canEditContent.value && openFind()) {
+          findQuery.value = selected
+          findMatchCase.value = true
+          findWholeWord.value = false
+          replaceOpen.value = true
+        }
+        return
+      }
       case actions.replacePage: runReplacement('page'); return
       case actions.replaceDocument: runReplacement('document'); return
       case actions.recognizeText: openOcr(); return
@@ -1087,6 +1172,17 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.removeFormField: formDesign.remove(); return
       case actions.selectObject: content.activate('select-object'); return
       case actions.insertTextBox: content.activate('text'); return
+      case actions.insertChart: openChart(); return
+      case actions.editChart: if (selectedObject.value?.chart) openChart(selectedObject.value.id); return
+      case actions.insertWordArt: {
+        if (!canEditContent.value || pageID !== currentId.value || !prepareCurrentInput()) return
+        const page = props.pdf.getPageById(pageID)
+        if (!page) return
+        formatPainter.value = undefined
+        const art = page.insertWordArt({ text: '艺术字', preset: 'textArchUp' })
+        content.select(art.getId(), true)
+        return
+      }
       case actions.insertParagraph: startStructuredTool(defaultPdfStructuredContent('paragraph'), pageID); return
       case actions.insertContentList: {
         const ordered = params.value === 'ordered'
@@ -1137,6 +1233,7 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
         return
       case actions.thumbnails: toggleSidebar('thumbnails'); return
       case actions.organizePages: organizerOpen.value = canView.value && prepareCurrentInput(); return
+      case actions.pageNumbers: openPageNumbers(); return
       case actions.outline: toggleSidebar('outline'); return
       case actions.fitPage: setZoom('fit-page'); return
       case actions.fitWidth: setZoom('fit-width'); return
@@ -1185,25 +1282,30 @@ function item(id: string, title: string, icon: Component, disabled = false, show
 
 const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
   [actions.save]: PDF_COMMANDS.export, [actions.saveCopy]: PDF_COMMANDS.export,
+  [actions.inspectSignatures]: PDF_COMMANDS.inspectSignatures,
   [actions.print]: PDF_COMMANDS.print, [actions.quickPrint]: PDF_COMMANDS.print,
-  [actions.replace]: PDF_COMMANDS.replaceText, [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
+  [actions.replace]: PDF_COMMANDS.replaceText, [actions.replaceSelection]: PDF_COMMANDS.replaceText,
+  [actions.replacePage]: PDF_COMMANDS.replaceText, [actions.replaceDocument]: PDF_COMMANDS.replaceText,
   [actions.find]: PDF_COMMANDS.search, [actions.selectAllText]: PDF_COMMANDS.readText, [actions.copyText]: PDF_COMMANDS.readText,
   [actions.cut]: PDF_COMMANDS.removeContentObject, [actions.paste]: PDF_COMMANDS.pasteContentObject,
   [actions.formatPainter]: PDF_COMMANDS.updateContentObject, [actions.clearFormatting]: PDF_COMMANDS.updateContentObject,
   [actions.insertBefore]: PDF_COMMANDS.changePages, [actions.insertAfter]: PDF_COMMANDS.changePages,
   [actions.rotateLeft]: PDF_COMMANDS.changePages, [actions.rotateRight]: PDF_COMMANDS.changePages, [actions.remove]: PDF_COMMANDS.changePages,
   [actions.moveEarlier]: PDF_COMMANDS.changePages, [actions.moveLater]: PDF_COMMANDS.changePages, [actions.movePage]: PDF_COMMANDS.changePages,
+  [actions.pageNumbers]: PDF_COMMANDS.pageNumbers,
   [actions.cropPage]: PDF_COMMANDS.changePageFrame, [actions.pageSize]: PDF_COMMANDS.changePageFrame,
   [actions.insertLink]: PDF_COMMANDS.addLink, [actions.addBookmark]: PDF_COMMANDS.editOutline,
   [actions.appendPdf]: PDF_COMMANDS.appendPages, [actions.appendBefore]: PDF_COMMANDS.appendPages, [actions.appendAfter]: PDF_COMMANDS.appendPages,
   [actions.extractPages]: PDF_COMMANDS.export, [actions.splitPdf]: PDF_COMMANDS.export,
-  [actions.downloadFormats]: PDF_COMMANDS.downloadAs, [actions.recognizeText]: PDF_COMMANDS.recognizeText,
+  [actions.downloadFormats]: PDF_COMMANDS.downloadAs,
   [actions.protect]: PDF_COMMANDS.protect, [actions.removeProtection]: PDF_COMMANDS.removeProtection, [actions.sanitizePdf]: PDF_COMMANDS.sanitize,
   [actions.annotationHighlight]: PDF_COMMANDS.addAnnotation, [actions.annotationUnderline]: PDF_COMMANDS.addAnnotation,
   [actions.annotationStrikeout]: PDF_COMMANDS.addAnnotation, [actions.annotationSquiggly]: PDF_COMMANDS.addAnnotation,
   [actions.annotationInk]: PDF_COMMANDS.addAnnotation, [actions.annotationText]: PDF_COMMANDS.addAnnotation,
   [actions.annotationStamp]: PDF_COMMANDS.addAnnotation, [actions.visualSignature]: PDF_COMMANDS.addVisualSignature,
   [actions.insertTextBox]: PDF_COMMANDS.addContentObject, [actions.insertParagraph]: PDF_COMMANDS.addContentObject,
+  [actions.insertWordArt]: PDF_COMMANDS.addContentObject,
+  [actions.insertChart]: PDF_COMMANDS.addContentObject, [actions.editChart]: PDF_COMMANDS.updateContentObject,
   [actions.insertTable]: PDF_COMMANDS.addContentObject, [actions.insertContentList]: PDF_COMMANDS.addContentObject,
   [actions.insertRectangle]: PDF_COMMANDS.addContentObject, [actions.insertDivider]: PDF_COMMANDS.addContentObject,
   [actions.insertEllipse]: PDF_COMMANDS.addContentObject, [actions.insertLine]: PDF_COMMANDS.addContentObject,
@@ -1312,6 +1414,7 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-file-protection', title: '文档保护', items: [
         item(actions.protect, sourceEncrypted.value ? '更改 PDF 保护' : '设置 PDF 保护', LockKeyhole, !canProtect.value, true),
         { ...item(actions.removeProtection, '解除 PDF 保护', ShieldOff, !canRemoveProtection.value, true), hidden: !sourceEncrypted.value },
+        { ...item(actions.inspectSignatures, '查看数字签名', Signature, !canView.value, true), hidden: !sourceInformation.value },
       ] },
       { id: 'pdf-file-information', title: '文件属性', items: [
         item(actions.information, '文档信息', Info, !canView.value, true),
@@ -1381,8 +1484,11 @@ const tabs = computed<RibbonTab[]>(() => {
       ] },
       { id: 'pdf-insert-supplemental', items: [
         { ...item(actions.insertRectangle, '形状', Square, !editing, true), id: 'pdf-insert-shape-menu', type: 'menu', children: shapeItems },
+        item(actions.insertWordArt, '艺术字', Type, !editing, true),
+        item(actions.insertChart, '图表', Table2, !editing, true),
         { ...item(actions.insertLink, '插入链接', Link2, !editing, true), activated: drawingLink.value },
-        { ...item(actions.insertAfter, '页面', Plus, !organizing), id: 'pdf-insert-page-menu', type: 'menu', children: [beforePage, afterPage, appendPage] },
+        { ...item(actions.insertAfter, '页面', Plus, !organizing && !editing), id: 'pdf-insert-page-menu', type: 'menu',
+          children: [beforePage, afterPage, appendPage, item(actions.pageNumbers, '页码', FileText, !editing, true)] },
         { ...item(actions.formTools, '表单工具', ListChecks, !formToolsAvailable, true), hidden: !formToolsAvailable },
       ] },
     ] },
@@ -1436,6 +1542,7 @@ const tabs = computed<RibbonTab[]>(() => {
     ] },
     { id: 'object', title: '对象', order: 8, hidden: !selectedObject.value, contextual: true, groups: [
       { id: 'pdf-object-inspector', items: [{ ...item(actions.objectProperties, '对象属性', Info, !editing, true), activated: contentPanelOpen.value },
+        { ...item(actions.editChart, '编辑图表数据', Table2, !editing, true), hidden: !selectedObject.value?.chart },
         { ...item(actions.replaceImage, '替换图片', ImageUp, !editing || imageBusy.value, true), hidden: selectedObject.value?.kind !== 'image' }] },
       { id: 'pdf-object-arrange', items: [item(actions.objectFront, '置于顶层', ArrowUpToLine, !editing || selectedObjectIndex.value >= contentObjects.value.length - 1, true),
         item(actions.objectForward, '上移一层', ArrowUp, !editing || selectedObjectIndex.value >= contentObjects.value.length - 1, true),
@@ -1509,6 +1616,7 @@ function onKeydown(event: KeyboardEvent): void {
     if (objectMode.value === 'select-object' && selectedObject.value) {
       if (key === 'delete') { event.preventDefault(); execute(actions.removeObject); return }
       if (key === 'enter' && selectedObject.value.kind === 'text') { event.preventDefault(); execute(actions.editTextBox); return }
+      if (key === 'enter' && selectedObject.value.chart) { event.preventDefault(); execute(actions.editChart); return }
       const delta = event.shiftKey ? 10 : 1
       if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) {
         event.preventDefault(); content.nudge(key === 'arrowleft' ? -delta : key === 'arrowright' ? delta : 0, key === 'arrowup' ? -delta : key === 'arrowdown' ? delta : 0); return
@@ -1697,8 +1805,9 @@ defineExpose({ save, saveCopy, focus })
         @zoom="zoom => execute(actions.setZoom, { zoom })" @zoom-step="delta => execute(delta < 0 ? actions.zoomOut : actions.zoomIn)" />
       <WorkbenchUIPart part="custom-footer" :unit-id="unitId" />
       <PdfPageOrganizer :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
-        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)"
-        @close="organizerOpen = false" @closed="focus" @open-page="id => { organizerOpen = false; pick(id) }"
+        :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :numberable="canEditContent && !actionLocked(actions.pageNumbers)"
+        @close="organizerOpen = false" @closed="() => { if (!pageNumberDialog) focus() }" @open-page="id => { organizerOpen = false; pick(id) }"
+        @number-pages="openPageNumbers"
         @insert="id => editPage(actions.insertAfter, id)" @change="change => { if (canOrganizePages) edit(change) }" />
       <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :locale="studio.regionalSettings.locale.value"
         :current-revision="remotePdf.state?.serverRevision ?? 0" :can-restore="remotePdf.policy.capabilities.restore"
@@ -1706,6 +1815,10 @@ defineExpose({ save, saveCopy, focus })
         :preview="(revision, signal) => pdfServerUnitsFor(studio).previewVersion(unitId, revision, signal)"
         :restore="(revision, signal) => pdfServerUnitsFor(studio).restore(unitId, revision, signal)"
         @close="versionsOpen = false" @closed="focus" />
+      <PdfCertificateDialog :request="certificateRequest"
+        @close="signatureReportOpen = false" @closed="focus" />
+      <PdfChartDialog :request="chartRequest" :error="chartError" @apply="applyChart"
+        @close="chartRequest = undefined" @closed="focus" />
       <PdfInformationDialog :open="informationOpen && canView" :name="name" :information="information" :page="selected"
         :editable="informationEditable" :busy="informationBusy" :error="informationError"
         @submit="updateInformation" @close="closeInformation()" @closed="restoreInformationFocus" />
@@ -1727,10 +1840,12 @@ defineExpose({ save, saveCopy, focus })
         :busy="protectionBusy" :error="protectionError" @submit="protection.submit" @close="protection.close()" @closed="protection.closed" />
       <PdfSignatureDialog :open="!!signatureDialog" :busy="signatureBusy" :error="signatureError" :fonts="signatureFonts"
         @submit="signature.submit" @close="signature.close()" @closed="signature.closed" />
-      <PdfOcrDialog :request="ocrDialog" :languages="ocrLanguages" :busy="recognizing" :progress="ocrProgress" :error="ocrError"
+      <PdfOcrDialog :request="ocrDialog" :languages="ocrLanguages" :modes="ocr.modes.value" :busy="recognizing" :progress="ocrProgress" :error="ocrError"
         @recognize="ocr.recognize" @close="ocr.close()" @closed="ocr.closed" />
       <PdfPageFrameDialog :request="pageFrameDialog" :busy="pageFrameBusy" :error="pageFrameError" :queue="queue"
         @submit="pageFrame.submit" @close="pageFrame.close()" @closed="pageFrame.closed" />
+      <PdfPageNumberDialog :request="pageNumberDialog" :error="pageNumberError" @change="applyPageNumbers"
+        @close="pageNumberDialog = undefined" @closed="focus" />
       <PdfFormDesignDialog :draft="designDraft" :open="designOpen" :busy="designBusy" :error="designError"
         @submit="formDesign.submit" @add-placement="formDesign.addPlacement" @close="formDesign.close" @closed="formDesign.closed" />
       <PdfOutlineEditDialog :request="outlineDialog" :entries="outline" :pages="pages" :busy="outlineBusy" :error="outlineError"

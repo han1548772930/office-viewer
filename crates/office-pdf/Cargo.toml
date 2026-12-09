@@ -14,6 +14,7 @@ getrandom = "=0.4.4"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 jpeg-decoder = { version = "=0.3.2", default-features = false }
 lopdf = { version = "=0.48.0", default-features = false }
+office-io-common = { path = "../office-io-common" }
 pdf_oxide = { version = "=0.3.78", default-features = false, features = ["rendering", "icc-qcms", "cjk-render-fallback"] }
 png = "=0.18.1"
 regex = "1"

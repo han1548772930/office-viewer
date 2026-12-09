@@ -388,6 +388,8 @@ fn button_exports(
     tree: &FieldTree,
     id: ObjectId,
     field: &FieldData,
+    budget: &mut usize,
+    remaining: &mut usize,
 ) -> Result<(Vec<PdfSubmissionButtonExport>, Option<String>), PdfError> {
     if !field.kind.is_button() {
         return Ok((Vec::new(), None));
@@ -395,12 +397,17 @@ fn button_exports(
     let mut exports = Vec::new();
     let mut selected = None;
     for (index, &widget) in tree.widgets.get(&id).into_iter().flatten().enumerate() {
+        form::charge(remaining, 1)?;
         let widget = document.get_dictionary(widget)?;
         let raw = form::widget_on_state(document, widget, field.kind, index)?;
         let state = form::name_bytes(&raw);
         let option = form::button_export(document, tree, id, index)?;
         let fdf_name = option.is_none().then(|| fdf_name(&raw)).flatten();
         let value = option.unwrap_or_else(|| state.clone());
+        form::charge(
+            budget,
+            24 + state.len() + value.len() + fdf_name.as_ref().map_or(0, String::len),
+        )?;
         if selected.is_none()
             && matches!(&field.value, PdfFormValue::Button { name: Some(name) } if *name == state)
             && widget
@@ -408,6 +415,7 @@ fn button_exports(
                 .and_then(Object::as_name)
                 .is_ok_and(|name| name == raw.as_slice())
         {
+            form::charge(budget, value.len())?;
             selected = Some(value.clone());
         }
         exports.push(PdfSubmissionButtonExport {
@@ -422,10 +430,16 @@ fn button_exports(
             .inherited(document, id, b"V")
             .and_then(|value| value.as_name().ok())
     {
+        form::charge(remaining, 1)?;
+        let fdf_name = fdf_name(raw);
+        form::charge(
+            budget,
+            24 + state.len() * 2 + fdf_name.as_ref().map_or(0, String::len),
+        )?;
         exports.push(PdfSubmissionButtonExport {
             state: state.clone(),
             value: state.clone(),
-            fdf_name: fdf_name(raw),
+            fdf_name,
         });
     }
     Ok((exports, selected))
@@ -468,6 +482,7 @@ pub(super) fn inspect(
         })
         .collect();
     let mut fields = Vec::new();
+    let mut exports_left = form::MAX_WIDGETS;
     for &id in &tree.order {
         if tree
             .widget_fields
@@ -500,25 +515,16 @@ pub(super) fn inspect(
             ancestor_ids.push(form::field_name(ancestor));
             parent = tree.parents.get(&ancestor).copied().flatten();
         }
-        let (button_exports, selected_export_value) = button_exports(document, tree, id, field)?;
         form::charge(
             &mut budget,
             128 + field.name.len()
                 + field.label.len()
                 + field.value.text_bytes()
                 + source_indices.len() * 8
-                + ancestor_ids.iter().map(String::len).sum::<usize>()
-                + selected_export_value.as_ref().map_or(0, String::len)
-                + button_exports
-                    .iter()
-                    .map(|entry| {
-                        entry.state.len()
-                            + entry.value.len()
-                            + 24
-                            + entry.fdf_name.as_ref().map_or(0, String::len)
-                    })
-                    .sum::<usize>(),
+                + ancestor_ids.iter().map(String::len).sum::<usize>(),
         )?;
+        let (button_exports, selected_export_value) =
+            button_exports(document, tree, id, field, &mut budget, &mut exports_left)?;
         fields.push(PdfNativeSubmissionField {
             field_id: form::field_name(id),
             name: field.name.clone(),

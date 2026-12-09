@@ -18,6 +18,9 @@ import type { NativePdfOutlineEdit } from './pdf-outline-model.ts'
 import type { NativePdfDownload } from './pdf-download-model.ts'
 import type { NativePdfOcrPage } from './pdf-ocr-model.ts'
 
+import { isPdfNativeSignatureReports, type PdfNativeSignatureReport } from './pdf-signature-verification.ts'
+export type { PdfNativeSignatureReport } from './pdf-signature-verification.ts'
+
 export type PdfGeometry = Pick<PdfPage, 'width' | 'height' | 'rotation'>
 type PdfRenderPage = Pick<PdfPage, 'sourceIndex' | 'width' | 'height' | 'rotation'>
 export interface NativePdfWritePage extends PdfRenderPage {
@@ -127,6 +130,7 @@ interface PdfNativeTextReplacement {
 }
 export type NativePdfRequest = (
   | { type: 'inspect'; source: Blob }
+  | { type: 'signatures'; source: Blob }
   | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
   | { type: 'readObjectImage'; source: Blob; sourceIndex: number; objectId: string }
   | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
@@ -315,6 +319,8 @@ function nativeContentObjects(value: unknown, pageCount: number): value is Nativ
       const normalized = normalizeContentObject(object as unknown as PdfContentObjectInput)
       bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
       if (normalized.body) bytes += pdfStructuredBytes(normalized.body)
+      if (normalized.wordArt) bytes += encoder.encode(JSON.stringify(normalized.wordArt)).length
+      if (normalized.chart) bytes += encoder.encode(JSON.stringify(normalized.chart)).length
       return count <= MAX_PAGE_CONTENT_OBJECTS && bytes <= MAX_PDF_CONTENT_TEXT
     } catch { return false }
   })
@@ -369,6 +375,10 @@ export function runNativePdf(
 ): Promise<PdfInspection>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'signatures' }>, options: NativePdfTaskOptions,
+): Promise<readonly PdfNativeSignatureReport[]>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'inspectImage' }>, options: NativePdfTaskOptions,
 ): Promise<NativePdfImageInfo>
 export function runNativePdf(
@@ -412,7 +422,7 @@ export async function runNativePdf(
 }
 
 type NativePdfResult = PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
-  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[]
+  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[]
 
 function requestNativePdf(
   createWorker: () => Worker,
@@ -422,7 +432,7 @@ function requestNativePdf(
   options: NativePdfTaskOptions,
 ): Promise<NativePdfResult> {
   options.signal?.throwIfAborted()
-  const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' || request.type === 'readObjectImage' ? 'parse'
+  const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' || request.type === 'readObjectImage' || request.type === 'signatures' ? 'parse'
     : ['write', 'merge', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
     : request.type === 'search' || request.type === 'text' || request.type === 'replace' ? 'documentSearch' : 'layout',
     `pdf-${++taskSequence}`, unitId, baseRevision, options.budget)
@@ -470,6 +480,11 @@ function requestNativePdf(
           result = { pages: data.pages, information: data.information, outline: data.outline, links: data.links,
             annotations: data.annotations, fields: data.fields, formSubmission: normalizeNativePdfFormSubmission(data.formSubmission, data.pages.length),
             contentObjects: data.contentObjects }
+        } else if (request.type === 'signatures') {
+          if (!isPdfNativeSignatureReports(data.signatures, request.source.size)) {
+            throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF signature report.')
+          }
+          result = data.signatures
         } else if (request.type === 'inspectImage') {
           const { width, height } = data
           if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1

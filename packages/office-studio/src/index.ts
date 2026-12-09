@@ -38,11 +38,18 @@ export * from './features/history/unit-comparison-types'
 export { FUnitComparison } from './api/facade'
 export { FPdf, FPdfPage, PDF_COMMANDS } from './api/pdf-facade.ts'
 export type { PdfObjectClipboardData } from './features/pdf/pdf-object-clipboard.ts'
+export type { PdfNativeSignatureReport } from './features/pdf/pdf-native-client.ts'
+export { DEFAULT_PDF_PAGE_NUMBER_SETTINGS, isPdfPageNumberObject, type PdfPageNumberChange, type PdfPageNumberSettings } from './features/pdf/pdf-page-numbering.ts'
 export type { PdfServerOptions, PdfServerOpenOptions, PdfConfirmedExportOptions } from './api/pdf-server-facade.ts'
 export { OfficeServerPdfTransport, type ConfirmedOfficePdf, type OfficePdfRevisionOptions } from './features/collaboration/pdf-server-document.ts'
 export { FPdfDivider, type PdfDividerInsertOptions, type PdfDividerStroke, type PdfDividerTransform } from './api/pdf-divider.ts'
 export { FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
   type PdfParagraphInsertOptions, type PdfListInsertOptions, type PdfTableInsertOptions } from './api/pdf-structured-content.ts'
+export { FPdfWordArt, type PdfWordArtInsertOptions } from './api/pdf-word-art.ts'
+export { FPdfChart } from './api/pdf-chart.ts'
+export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/pdf-chart.ts'
+export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
+  type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'
 export { PDF_LIST_PRESETS, PDF_TABLE_THEMES } from './features/pdf/pdf-structured-content.ts'
 export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfParagraphBlockInput, PdfParagraphStyle,
   PdfBlockTextStyle, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
@@ -58,7 +65,7 @@ export type { PdfAppendOptions, PdfAppendOutcome, PdfMetadataPatch, PdfPageFrame
 export type { PdfOutlineChange } from './api/pdf-facade.ts'
 export type { PdfDownloadFormat, PdfDownloadOptions } from './api/pdf-facade.ts'
 export type { PdfFilePermissions, PdfFilePermissionSettings, PdfProtectionOptions, PdfProtectionOutputOptions, PdfRedactionSelection } from './api/pdf-facade.ts'
-export type { PdfOcrOptions, PdfOcrSelection, PdfOcrService, PdfOcrServiceFactory, PdfOcrSpan } from './features/pdf/pdf-ocr-model.ts'
+export type { PdfEditableOcrOptions, PdfOcrOptions, PdfOcrSelection, PdfOcrService, PdfOcrServiceFactory, PdfOcrSpan } from './features/pdf/pdf-ocr-model.ts'
 export type { PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from './api/pdf-facade.ts'
 export type { PdfFormAction, PdfFormSubmissionDiagnosticCode, PdfFormSubmissionField, PdfFormSubmissionFormat, PdfFormSubmissionOptions,
   PdfFormSubmissionRequest, PdfFormSubmissionResult, PdfFormSubmissionService } from './features/pdf/pdf-form-submission.ts'

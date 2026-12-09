@@ -24,7 +24,11 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
   const passwordRequest = shallowRef<PdfPasswordRequest>()
   const activePdf = computed(() => selectedId.value ? sessions.get(selectedId.value)?.pdf : undefined)
   const canView = computed(() => { void stateVersion.value; return activePdf.value?.can('view') ?? false })
-  const canSave = computed(() => { void stateVersion.value; return activePdf.value?.can('save') ?? false })
+  const canSave = computed(() => {
+    void stateVersion.value
+    const pdf = activePdf.value
+    return pdf?.can(officeAPI.getPdfSyncState(pdf.getId()) ? 'view' : 'save') ?? false
+  })
   const canExport = computed(() => { void stateVersion.value; return activePdf.value?.can('export') ?? false })
   function readableName(pdf: FPdf | undefined): string {
     try { return pdf?.getName() ?? 'PDF' } catch { return 'PDF' }
@@ -36,6 +40,8 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
   })
 
   function isModified(session: PdfSession): boolean {
+    const sync = officeAPI.getPdfSyncState(session.pdf.getId())
+    if (sync) return !sync.durable || sync.pendingCount > 0
     try { return session.pdf.getPages() !== session.savedPages } catch { return true }
   }
 

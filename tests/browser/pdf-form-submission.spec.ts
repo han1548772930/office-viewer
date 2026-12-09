@@ -1,0 +1,80 @@
+import { readFile } from 'node:fs/promises'
+import { expect, test } from '@playwright/test'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
+
+function submissionFixture(): Buffer {
+  const art = 'BT /F1 12 Tf 30 260 Td (Native AcroForm submission) Tj ET'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /URI << /Base (https://forms.example.test/) >> >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 320] /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R] /Resources << /Font << /F1 9 0 R >> >> >>',
+    '<< /Fields [6 0 R 7 0 R 8 0 R] /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 9 0 R >> >> >>',
+    `<< /Length ${art.length} >>\nstream\n${art}\nendstream`,
+    '<< /Subtype /Widget /FT /Tx /P 3 0 R /T (Name) /Ff 2 /Rect [30 195 205 220] /V () >>',
+    '<< /Subtype /Widget /FT /Tx /P 3 0 R /T (Private) /F 2 /Ff 4 /Rect [30 155 205 180] /V (keep local) >>',
+    '<< /Subtype /Widget /FT /Btn /P 3 0 R /T (Send) /Ff 65536 /Rect [30 100 120 130] /MK << /CA (Send application) >> /A 10 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    '<< /S /SubmitForm /F << /Type /Filespec /FS /URL /F (receive?form=application) >> /Fields [6 0 R 7 0 R] /Flags 12 >>',
+  ]
+  let pdf = '%PDF-1.7\n'
+  const xref = ['0000000000 65535 f \n']
+  for (const [index, body] of objects.entries()) {
+    xref.push(String(pdf.length).padStart(10, '0') + ' 00000 n \n')
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`
+  }
+  const start = pdf.length
+  pdf += `xref\n0 ${xref.length}\n${xref.join('')}trailer\n<< /Size ${xref.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`
+  return Buffer.from(pdf, 'latin1')
+}
+
+test('a native PDF button submits current required fields after explicit activation and survives saving', async ({ page }) => {
+  const requests: string[] = []
+  await page.route('https://forms.example.test/receive**', async route => {
+    requests.push(route.request().url())
+    await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.goto('/')
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({
+    name: 'Submit.pdf', mimeType: 'application/pdf', buffer: submissionFixture(),
+  })
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.locator('.pdf-viewport')
+  await expect(viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+  expect(requests).toHaveLength(0)
+
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '表单工具', exact: true }).click()
+  await workbench.getByRole('button', { name: '开始填写', exact: true }).click()
+  const name = viewport.getByRole('textbox', { name: 'Name' })
+  const send = viewport.getByRole('button', { name: '向 forms.example.test 提交表单' })
+  await expect(name).toHaveAttribute('aria-required', 'true')
+  await expect(send).toBeVisible()
+  expect(requests).toHaveLength(0)
+  await send.click()
+  await expect(workbench.getByText('请填写要求提交的必填字段。', { exact: false })).toBeVisible()
+  expect(requests).toHaveLength(0)
+
+  await name.fill('Alice & Bob')
+  await send.click()
+  await expect(workbench.getByText('表单已提交', { exact: true })).toBeVisible()
+  expect(requests).toHaveLength(1)
+  const request = new URL(requests[0]!)
+  expect(request.searchParams.get('form')).toBe('application')
+  expect(request.searchParams.get('Name')).toBe('Alice & Bob')
+  expect(request.searchParams.has('Private')).toBe(false)
+
+  const download = page.waitForEvent('download')
+  await viewport.press('ControlOrMeta+s')
+  const path = await (await download).path()
+  if (!path) throw new Error('Missing filled PDF download')
+  const bytes = await readFile(path)
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI }, input) => {
+    const pdf = await officeAPI.openPdf(new File([new Uint8Array(input)], 'Reopened.pdf', { type: 'application/pdf' }), { makeCurrent: false })
+    try { return { actions: pdf.getFormActions(), fields: pdf.getFormFields() } }
+    finally { officeAPI.closePdf(pdf.getId()) }
+  }, Array.from(bytes))
+  expect(reopened.actions).toMatchObject([{ label: 'Send application', target: 'https://forms.example.test/receive?form=application',
+    method: 'GET', format: 'urlEncoded', diagnostic: null }])
+  expect(reopened.fields).toContainEqual(expect.objectContaining({ name: 'Name', required: true, value: { kind: 'text', text: 'Alice & Bob' } }))
+  expect(requests).toHaveLength(1)
+})

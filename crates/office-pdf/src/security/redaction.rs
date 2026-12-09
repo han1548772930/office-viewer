@@ -126,14 +126,17 @@ pub fn redact_pdf(
             &mut retired,
         )?;
         rewritten_bytes = rewritten_bytes
-            .checked_add(output.len())
+            .checked_add(output.data.len())
             .ok_or(PdfError::Limit)?;
         if rewritten_bytes > output_limit {
             return Err(PdfError::Limit);
         }
-        let stream = document.try_add_object(Stream::new(Dictionary::new(), output))?;
+        let stream = document.try_add_object(Stream::new(Dictionary::new(), output.data))?;
         let page = document.get_dictionary_mut(id)?;
         page.set("Contents", Object::Reference(stream));
+        if let Some(resources) = output.resources {
+            page.set("Resources", resources);
+        }
         page.remove(b"Thumb");
     }
     drop(font_document);
@@ -196,6 +199,11 @@ fn validate_catalog(document: &Document) -> Result<(), PdfError> {
     Ok(())
 }
 
+struct RewrittenPage {
+    data: Vec<u8>,
+    resources: Option<Dictionary>,
+}
+
 fn rewrite_page(
     document: &Document,
     font_document: &PdfDocument,
@@ -203,7 +211,7 @@ fn rewrite_page(
     page: &PdfRedactionPage,
     input_limit: usize,
     retired: &mut BTreeSet<ObjectId>,
-) -> Result<Vec<u8>, PdfError> {
+) -> Result<RewrittenPage, PdfError> {
     let dictionary = document.get_dictionary(id)?;
     if dictionary.has(b"StructParents")
         || dictionary.has(b"StructParent")
@@ -258,7 +266,39 @@ fn rewrite_page(
         let content = Content::decode_strict(&body)?;
         rewrite.add_operations(content.operations, document, fonts, xobjects, font_document)?;
     }
-    rewrite.finish()
+    let resources = if rewrite.removed_images.is_empty() {
+        None
+    } else {
+        if rewrite
+            .removed_images
+            .keys()
+            .any(|name| rewrite.retained_images.contains(name))
+        {
+            return Err(PdfError::Invalid(
+                "PDF redaction cannot remove an image reused outside the region",
+            ));
+        }
+        let mut resources = resources
+            .ok_or(PdfError::Invalid("Missing PDF redaction image resources"))?
+            .clone();
+        let mut xobjects = xobjects
+            .ok_or(PdfError::Invalid("Missing PDF redaction image resources"))?
+            .clone();
+        for (name, id) in &rewrite.removed_images {
+            xobjects.remove(name.as_slice());
+            retired.insert(*id);
+        }
+        if xobjects.is_empty() {
+            resources.remove(b"XObject");
+        } else {
+            resources.set("XObject", xobjects);
+        }
+        Some(resources)
+    };
+    Ok(RewrittenPage {
+        data: rewrite.finish()?,
+        resources,
+    })
 }
 
 fn native_region(
@@ -870,6 +910,8 @@ struct PageRewrite<'regions> {
     operators: usize,
     glyphs: usize,
     marked_content: usize,
+    removed_images: BTreeMap<Vec<u8>, ObjectId>,
+    retained_images: BTreeSet<Vec<u8>>,
 }
 
 impl<'regions> PageRewrite<'regions> {
@@ -893,6 +935,8 @@ impl<'regions> PageRewrite<'regions> {
             operators: 0,
             glyphs: 0,
             marked_content: 0,
+            removed_images: BTreeMap::new(),
+            retained_images: BTreeSet::new(),
         }
     }
 
@@ -971,7 +1015,11 @@ impl<'regions> PageRewrite<'regions> {
                     continue;
                 }
                 "BMC" | "EMC" | "MP" => self.marked_content(&operation)?,
-                "Do" => self.retain_image(&operation, document, xobjects)?,
+                "Do" => {
+                    if self.remove_image(&operation, document, xobjects)? {
+                        continue;
+                    }
+                }
                 _ => {
                     return Err(PdfError::Invalid(
                         "PDF redaction cannot verify a page content operator",
@@ -983,19 +1031,20 @@ impl<'regions> PageRewrite<'regions> {
         Ok(())
     }
 
-    fn retain_image(
-        &self,
+    fn remove_image(
+        &mut self,
         operation: &Operation,
         document: &Document,
         xobjects: Option<&Dictionary>,
-    ) -> Result<(), PdfError> {
+    ) -> Result<bool, PdfError> {
         const UNSUPPORTED: PdfError =
             PdfError::Invalid("PDF redaction cannot verify a non-image XObject");
         if self.text.is_some() {
             return Err(UNSUPPORTED);
         }
         let name = name_operand(&operation.operands)?;
-        let object = xobjects.ok_or(UNSUPPORTED)?.get_deref(name, document)?;
+        let reference = xobjects.ok_or(UNSUPPORTED)?.get(name)?;
+        let object = document.dereference(reference)?.1;
         let image = &object.as_stream()?.dict;
         if image.get_deref(b"Subtype", document)?.as_name()? != b"Image"
             || image.has(b"OPI")
@@ -1003,20 +1052,37 @@ impl<'regions> PageRewrite<'regions> {
         {
             return Err(UNSUPPORTED);
         }
-        // ONLYOFFICE 17bd0351 RedactOutputDev.cpp uses the current CTM to map
-        // regions into an image. Preserve only images with no intersecting region.
+        // ONLYOFFICE 17bd0351 RedactOutputDev.cpp maps regions using the current CTM.
         let mut bounds = None;
         for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
             include(&mut bounds, self.graphics.ctm.point(x, y))?;
         }
         let bounds = bounds.ok_or(UNSUPPORTED)?;
-        if self
+        let candidate = rect(bounds, 0.0);
+        if !self
             .regions
-            .any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING)
+            .any_intersects(&candidate, DEFAULT_EDGE_PADDING)
+        {
+            self.retained_images.insert(name.to_vec());
+            return Ok(false);
+        }
+        let fully_covered = self.area_regions.regions.iter().any(|region| {
+            let [left, bottom, right, top] = region.bbox;
+            candidate.x >= left
+                && candidate.y >= bottom
+                && candidate.right() <= right
+                && candidate.top() <= top
+        });
+        if !fully_covered
+            || [b"SMask".as_slice(), b"Mask", b"ImageMask"]
+                .iter()
+                .any(|key| image.has(key))
         {
             return Err(PdfError::Invalid("PDF redaction intersects an image"));
         }
-        Ok(())
+        let (id, _) = referenced_object(document, reference)?;
+        self.removed_images.insert(name.to_vec(), id);
+        Ok(true)
     }
 
     fn graphics_state(&mut self, operation: &Operation) -> Result<(), PdfError> {
@@ -1429,6 +1495,63 @@ mod tests {
     fn rotated_region() -> PdfRedactionPage {
         // On the rotated CropBox this is x=101..192 and y=159..188 in PDF user space.
         PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.58, 0.17, 0.12, 0.30)])
+    }
+
+    #[test]
+    fn full_opaque_image_removal_retires_the_source_object_and_rejects_shared_references() {
+        let mut input = fixture(b"q 20 0 0 10 135 170 cm /Im0 Do Q");
+        let image = input.document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            },
+            vec![106, 157, 231],
+        ));
+        input
+            .document
+            .get_dictionary_mut(input.first)
+            .expect("source page")
+            .set(
+                "Resources",
+                dictionary! { "XObject" => dictionary! { "Im0" => image } },
+            );
+        let source = serialize(&mut input.document);
+        let result = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES)
+            .expect("remove the entire opaque image");
+        let saved = Document::load_mem(&result).expect("reopen the redacted PDF");
+        assert!(
+            !saved.objects.contains_key(&image),
+            "complete coverage must retire the source image bytes"
+        );
+        assert!(
+            !saved
+                .get_dictionary(input.first)
+                .expect("redacted page")
+                .get(b"Resources")
+                .and_then(Object::as_dict)
+                .expect("redacted page resources")
+                .has(b"XObject"),
+            "the removed image must have no exported resource binding"
+        );
+
+        input
+            .document
+            .get_dictionary_mut(input.second)
+            .expect("retained page")
+            .set(
+                "Resources",
+                dictionary! { "XObject" => dictionary! { "Shared" => image } },
+            );
+        let shared = serialize(&mut input.document);
+        assert!(
+            matches!(
+                redact_pdf(&shared, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES),
+                Err(PdfError::Invalid(
+                    "PDF redaction content is referenced elsewhere"
+                ))
+            ),
+            "the operation must fail when source image bytes remain reachable"
+        );
     }
 
     #[test]

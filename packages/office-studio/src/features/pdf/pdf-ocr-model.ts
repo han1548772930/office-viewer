@@ -21,6 +21,8 @@ export interface PdfOcrOptions extends NativePdfTaskOptions {
   onProgress?(completedPages: number, totalPages: number): void
 }
 
+export interface PdfEditableOcrOptions extends Omit<PdfOcrOptions, 'mode'> { readonly fileName?: string }
+
 /** A per-job recognizer. Coordinates describe the displayed, cropped and rotated page. */
 export interface PdfOcrService {
   recognize(png: Blob, signal: AbortSignal): Promise<readonly PdfOcrSpan[]>
