@@ -236,16 +236,13 @@ fn rewrite_page(
     let resources = page_tree::inherited(document, id, b"Resources")?
         .map(|resources| resolved_dictionary(document, resources))
         .transpose()?;
-    if let Some(xobjects) = resources.and_then(|resources| resources.get(b"XObject").ok())
-        && !resolved_dictionary(document, xobjects)?.is_empty()
-    {
-        return Err(PdfError::Invalid(
-            "PDF redaction cannot verify a page with images or Form XObjects",
-        ));
-    }
     let fonts = resources
         .and_then(|resources| resources.get(b"Font").ok())
         .map(|fonts| resolved_dictionary(document, fonts))
+        .transpose()?;
+    let xobjects = resources
+        .and_then(|resources| resources.get(b"XObject").ok())
+        .map(|objects| resolved_dictionary(document, objects))
         .transpose()?;
     let mut rewrite = PageRewrite::new(&regions, area_regions, text_regions, input_limit * 8);
     let mut decoded_bytes = 0;
@@ -259,7 +256,7 @@ fn rewrite_page(
         let body = decode_content(stream, remaining)?;
         decoded_bytes += body.len();
         let content = Content::decode_strict(&body)?;
-        rewrite.add_operations(content.operations, document, fonts, font_document)?;
+        rewrite.add_operations(content.operations, document, fonts, xobjects, font_document)?;
     }
     rewrite.finish()
 }
@@ -904,6 +901,7 @@ impl<'regions> PageRewrite<'regions> {
         operations: Vec<Operation>,
         document: &Document,
         fonts: Option<&Dictionary>,
+        xobjects: Option<&Dictionary>,
         font_document: &PdfDocument,
     ) -> Result<(), PdfError> {
         self.operators += operations.len();
@@ -973,6 +971,7 @@ impl<'regions> PageRewrite<'regions> {
                     continue;
                 }
                 "BMC" | "EMC" | "MP" => self.marked_content(&operation)?,
+                "Do" => self.retain_image(&operation, document, xobjects)?,
                 _ => {
                     return Err(PdfError::Invalid(
                         "PDF redaction cannot verify a page content operator",
@@ -980,6 +979,42 @@ impl<'regions> PageRewrite<'regions> {
                 }
             }
             self.emit(operation)?;
+        }
+        Ok(())
+    }
+
+    fn retain_image(
+        &self,
+        operation: &Operation,
+        document: &Document,
+        xobjects: Option<&Dictionary>,
+    ) -> Result<(), PdfError> {
+        const UNSUPPORTED: PdfError =
+            PdfError::Invalid("PDF redaction cannot verify a non-image XObject");
+        if self.text.is_some() {
+            return Err(UNSUPPORTED);
+        }
+        let name = name_operand(&operation.operands)?;
+        let object = xobjects.ok_or(UNSUPPORTED)?.get_deref(name, document)?;
+        let image = &object.as_stream()?.dict;
+        if image.get_deref(b"Subtype", document)?.as_name()? != b"Image"
+            || image.has(b"OPI")
+            || image.has(b"Alternates")
+        {
+            return Err(UNSUPPORTED);
+        }
+        // ONLYOFFICE 17bd0351 RedactOutputDev.cpp uses the current CTM to map
+        // regions into an image. Preserve only images with no intersecting region.
+        let mut bounds = None;
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            include(&mut bounds, self.graphics.ctm.point(x, y))?;
+        }
+        let bounds = bounds.ok_or(UNSUPPORTED)?;
+        if self
+            .regions
+            .any_intersects(&rect(bounds, 0.0), DEFAULT_EDGE_PADDING)
+        {
+            return Err(PdfError::Invalid("PDF redaction intersects an image"));
         }
         Ok(())
     }
@@ -1394,6 +1429,77 @@ mod tests {
     fn rotated_region() -> PdfRedactionPage {
         // On the rotated CropBox this is x=101..192 and y=159..188 in PDF user space.
         PdfRedactionPage::new(0, 90, vec![PdfRedactionRect::new(0.58, 0.17, 0.12, 0.30)])
+    }
+
+    #[test]
+    fn retains_images_outside_a_region_and_rejects_images_touching_it() {
+        for (translation, intersects) in [("240 200", false), ("135 170", true)] {
+            let body = format!(
+                "q 25 0 0 30 {translation} cm /Im0 Do Q\nBT /F1 10 Tf 125 176 Td (REMOVE) Tj ET"
+            );
+            let mut fixture = fixture(body.as_bytes());
+            let sample = vec![255, 0, 0];
+            let image = fixture.document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+                    "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+                },
+                sample.clone(),
+            ));
+            let pages = fixture
+                .document
+                .get_dictionary(fixture.first)
+                .expect("image source page")
+                .get(b"Parent")
+                .and_then(Object::as_reference)
+                .expect("source page tree");
+            fixture
+                .document
+                .get_dictionary_mut(pages)
+                .expect("source page tree")
+                .get_mut(b"Resources")
+                .and_then(Object::as_dict_mut)
+                .expect("inherited page resources")
+                .set("XObject", dictionary! { "Im0" => image });
+            let source = serialize(&mut fixture.document);
+            let result = redact_pdf(&source, &[rotated_region()], WORKING_BYTES, OUTPUT_BYTES);
+            if intersects {
+                assert!(
+                    matches!(
+                        result,
+                        Err(PdfError::Invalid("PDF redaction intersects an image"))
+                    ),
+                    "redacting overlapping image pixels requires a supported image rewrite"
+                );
+            } else {
+                let output = result.expect("redact text while retaining a disjoint image");
+                let saved = Document::load_mem(&output).expect("read the redacted PDF");
+                let image = saved
+                    .get_object(image)
+                    .and_then(Object::as_stream)
+                    .expect("preserve image stream");
+                assert_eq!(image.content, sample);
+                let content = saved
+                    .get_dictionary(fixture.first)
+                    .expect("redacted page")
+                    .get_deref(b"Contents", &saved)
+                    .and_then(Object::as_stream)
+                    .expect("new content stream");
+                let content =
+                    Content::decode_strict(&content.content).expect("native redacted content");
+                assert!(
+                    content.operations.iter().any(|op| op.operator == "Do"),
+                    "the disjoint image still draws"
+                );
+                assert!(
+                    content
+                        .operations
+                        .iter()
+                        .all(|op| op.operator != "Tj" && op.operator != "TJ"),
+                    "the requested text was removed"
+                );
+            }
+        }
     }
 
     #[test]

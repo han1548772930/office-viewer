@@ -42,7 +42,10 @@ function confirm(): void {
   validation.value = ''
   if (request.mode === 'crop') {
     const rectangle = area.value
-    if (!rectangle) { validation.value = '裁剪后必须保留有效的页面区域。'; return }
+    if (!rectangle || rectangle.width * pageSize.value.width < 1 || rectangle.height * pageSize.value.height < 1) {
+      validation.value = '裁剪后的宽度和高度都必须至少为 1 pt。'
+      return
+    }
     emit('submit', { type: 'crop', pageId, bounds: [rectangle.x, rectangle.y, Math.min(1, rectangle.x + rectangle.width), Math.min(1, rectangle.y + rectangle.height)] })
     return
   }

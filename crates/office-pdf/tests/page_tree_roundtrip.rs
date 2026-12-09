@@ -361,6 +361,219 @@ fn native_file_inspection_reads_unicode_properties_and_local_link_geometry() {
 }
 
 #[test]
+fn native_page_organization_preserves_destination_identity_and_releases_omitted_pages() {
+    let mut document = Document::load_mem(&nested_source_pdf()).expect("read the source fixture");
+    let pages = document.get_pages();
+    let omitted = pages[&2];
+    let omitted_streams = document.get_page_contents(omitted);
+    let fit = |page: Object| vec![page, Object::from("Fit")];
+    let fit_h = document.add_object(Object::from("FitH"));
+    let local_action = document.add_object(Object::from("GoTo"));
+    let shared_destination = document.add_object(vec![2.into(), fit_h.into(), 570.into()]);
+    let remote_action = document.add_object(dictionary! {
+        "S" => "GoToR", "D" => shared_destination, "F" => Object::string_literal("other.pdf")
+    });
+    let explicit = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Explicit"),
+        "A" => dictionary! { "S" => local_action, "D" => shared_destination },
+    });
+    let named = document.add_object(dictionary! {
+        "Title" => Object::string_literal("Named"), "Dest" => "chapter", "Next" => explicit,
+    });
+    let edge = document.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Link", "Rect" => rectangle([40, 60, 80, 96]),
+        "Dest" => vec![Object::Reference(omitted), Object::from("Fit")], "A" => remote_action,
+    });
+    let first = document
+        .get_dictionary_mut(pages[&1])
+        .expect("read the first page");
+    first
+        .get_mut(b"Annots")
+        .expect("read page annotations")
+        .as_array_mut()
+        .expect("annotation list")
+        .push(edge.into());
+    let named_values = document.add_object(dictionary! {
+        "Names" => vec![Object::string_literal("omitted"), Object::Array(fit(omitted.into()))]
+    });
+    let catalog = document.catalog_mut().expect("read the document catalog");
+    catalog.set("Outlines", dictionary! { "First" => named });
+    catalog.set(
+        "Dests",
+        dictionary! { "chapter" => dictionary! {
+            "D" => fit(2.into()), "Extension" => Object::string_literal("Retained value")
+        } },
+    );
+    catalog.set(
+        "Names",
+        dictionary! {
+            "Dests" => dictionary! { "Kids" => vec![Object::Reference(named_values)] },
+            "EmbeddedFiles" => dictionary! { "Names" => Vec::<Object>::new() },
+        },
+    );
+    catalog.set("OpenAction", fit(0.into()));
+    let mut source = Vec::new();
+    document
+        .save_to(&mut source)
+        .expect("write the native destination fixture");
+    assert!(
+        inspect_pdf_document(&source, WORKING_BYTES)
+            .expect("inspect original PDF")
+            .outline
+            .iter()
+            .all(|item| item.source_index == Some(2)),
+        "both bookmarks initially address the last page"
+    );
+
+    let edited = write_pdf(
+        Some(&source),
+        &[
+            PdfPageSpec::new(Some(2), 590.0, 770.0, 180),
+            PdfPageSpec::new(Some(0), 470.0, 660.0, 270),
+        ],
+        WORKING_BYTES,
+        OUTPUT_BYTES,
+    )
+    .expect("extract two source pages in reversed order");
+    let info = inspect_pdf_document(&edited, WORKING_BYTES).expect("reopen the extracted PDF");
+    assert!(
+        info.outline.iter().all(|item| item.source_index == Some(0)),
+        "both bookmarks follow the moved page by its original identity"
+    );
+    assert!(
+        info.links.is_empty(),
+        "an omitted local target must not activate the shadowed action"
+    );
+
+    let edited = Document::load_mem(&edited).expect("read the extracted native objects");
+    let catalog = edited.catalog().expect("read the reopened catalog");
+    assert_eq!(
+        entry(&edited, catalog, b"OpenAction")
+            .as_array()
+            .expect("read the local open action"),
+        &fit(pages[&1].into())
+    );
+    let destinations = entry(&edited, catalog, b"Dests")
+        .as_dict()
+        .expect("read the original destination names");
+    let declaration = entry(&edited, destinations, b"chapter")
+        .as_dict()
+        .expect("lookup the original chapter name");
+    assert_eq!(
+        entry(&edited, declaration, b"D")
+            .as_array()
+            .expect("read chapter destination"),
+        &fit(pages[&3].into())
+    );
+    assert_eq!(
+        entry(&edited, declaration, b"Extension").as_str().ok(),
+        Some(b"Retained value".as_slice())
+    );
+    assert_eq!(
+        entry(
+            &edited,
+            edited
+                .get_dictionary(named)
+                .expect("read the original named bookmark"),
+            b"Dest"
+        )
+        .as_name()
+        .ok(),
+        Some(b"chapter".as_slice())
+    );
+    let explicit = edited
+        .get_dictionary(explicit)
+        .expect("read the reordered local action");
+    let action = entry(&edited, explicit, b"A")
+        .as_dict()
+        .expect("read local GoTo");
+    assert_eq!(
+        entry(&edited, action, b"D")
+            .as_array()
+            .expect("read local FitH destination"),
+        &vec![pages[&3].into(), fit_h.into(), 570.into()]
+    );
+    let action = edited
+        .get_dictionary(remote_action)
+        .expect("read the retained separate remote action");
+    assert_eq!(
+        entry(&edited, action, b"D")
+            .as_array()
+            .expect("read untouched remote destination"),
+        &vec![2.into(), fit_h.into(), 570.into()]
+    );
+    let names = entry(&edited, catalog, b"Names")
+        .as_dict()
+        .expect("read the other name tree categories");
+    assert!(
+        names.has(b"EmbeddedFiles"),
+        "other categories must survive destination rewriting"
+    );
+    assert!(
+        !edited.objects.contains_key(&omitted),
+        "the named destination must not retain the omitted native page"
+    );
+    assert!(
+        omitted_streams
+            .iter()
+            .all(|id| !edited.objects.contains_key(id)),
+        "no content stream owned only by the omitted page is written out"
+    );
+}
+
+#[test]
+fn reordered_native_pdf_retains_prefix_and_source_label_numbers() {
+    let mut document = Document::load_mem(&nested_source_pdf()).expect("read the source fixture");
+    let leaf = document.add_object(dictionary! {
+        "Nums" => vec![0.into(), Object::Dictionary(dictionary! { "S" => "r", "P" => Object::string_literal("front-") }),
+            2.into(), Object::Dictionary(dictionary! { "P" => Object::string_literal("cover") })]
+    });
+    document.catalog_mut().expect("source catalog").set(
+        "PageLabels",
+        dictionary! { "Kids" => vec![Object::Reference(leaf)] },
+    );
+    let mut source = Vec::new();
+    document
+        .save_to(&mut source)
+        .expect("save the labeled source");
+    let edited = write_pdf(
+        Some(&source),
+        &[
+            PdfPageSpec::new(Some(2), 590.0, 770.0, 180),
+            PdfPageSpec::new(Some(1), 400.0, 650.0, 90),
+            PdfPageSpec::new(None, 200.0, 300.0, 0),
+        ],
+        WORKING_BYTES,
+        OUTPUT_BYTES,
+    )
+    .expect("reorder, extract and insert a blank page");
+    let reopened = Document::load_mem(&edited).expect("reopen the labeled file");
+    let labels = entry(
+        &reopened,
+        reopened.catalog().expect("output catalog"),
+        b"PageLabels",
+    )
+    .as_dict()
+    .expect("native label tree");
+    assert_eq!(
+        entry(&reopened, labels, b"Nums")
+            .as_array()
+            .expect("label ranges"),
+        &vec![
+            0.into(),
+            Object::Dictionary(dictionary! { "P" => Object::string_literal("cover") }),
+            1.into(),
+            Object::Dictionary(
+                dictionary! { "S" => "r", "P" => Object::string_literal("front-"), "St" => 2 }
+            ),
+            2.into(),
+            Object::Dictionary(dictionary! { "S" => "D", "St" => 3 }),
+        ],
+        "PDF page labels follow original page identity, and the blank page receives its physical number"
+    );
+}
+
+#[test]
 fn native_search_and_raster_use_the_same_moved_page_geometry() {
     let source = nested_source_pdf();
     let mut search = PdfSearch::new(

@@ -1,6 +1,7 @@
 import { shallowRef, type Component, type ComputedRef, type InjectionKey } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio'
 import type { Disposable } from '../../api/events'
+import { pdfUnitsFor } from '../../api/pdf-facade.ts'
 import { WorkbenchFontCatalog, type OfficeFontCatalogInput } from './workbench-font-catalog'
 import type { OfficeFontList } from './ribbon-fonts'
 import { FShortcut } from './workbench-shortcuts'
@@ -23,7 +24,7 @@ export interface WorkbenchMenuOverride {
 }
 export type WorkbenchMenuConfig = Record<string, WorkbenchMenuOverride>
 interface MenuMount { path: string[]; items: WorkbenchMenuItem[]; owners: Map<string, Array<{ token: symbol; item: WorkbenchMenuItem }>> }
-interface MenuInvocation { path: string[]; itemIds: string[] }
+interface MenuInvocation { path: string[]; itemIds: string[]; unitId?: string }
 export const WorkbenchMenuRegistryKey: InjectionKey<ComputedRef<WorkbenchMenuRegistry | undefined>> = Symbol('WorkbenchMenuRegistry')
 
 const tabAliases: Record<string, string> = { home: 'start' }
@@ -38,7 +39,7 @@ const samePath = (a: readonly string[], b: readonly string[]) => a.length === b.
 function invocationInput(value: unknown): MenuInvocation {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new TypeError('菜单调用目标无效。')
   const descriptors = Object.getOwnPropertyDescriptors(value)
-  if (Object.getOwnPropertySymbols(value).length || Object.keys(descriptors).some(key => key !== 'path' && key !== 'itemIds')) throw new TypeError('菜单调用目标无效。')
+  if (Object.getOwnPropertySymbols(value).length || Object.keys(descriptors).some(key => key !== 'path' && key !== 'itemIds' && key !== 'unitId')) throw new TypeError('菜单调用目标无效。')
   const read = (key: 'path' | 'itemIds'): string[] => {
     const descriptor = descriptors[key]
     if (!descriptor?.enumerable || !('value' in descriptor) || !Array.isArray(descriptor.value) || !descriptor.value.length || descriptor.value.length > 128) throw new TypeError('菜单调用目标无效。')
@@ -50,7 +51,11 @@ function invocationInput(value: unknown): MenuInvocation {
     }
     return result
   }
-  return { path: read('path'), itemIds: read('itemIds') }
+  const unit = descriptors.unitId
+  if (unit && (!unit.enumerable || !('value' in unit) || typeof unit.value !== 'string' || !unit.value.trim())) {
+    throw new TypeError('菜单工作台无效。')
+  }
+  return { path: read('path'), itemIds: read('itemIds'), ...(unit ? { unitId: unit.value } : {}) }
 }
 
 /** Registry belongs to OfficeStudio, so UI extensions follow every mounted unit
@@ -150,52 +155,52 @@ export class WorkbenchMenuRegistry {
     return config ? { ...config } : undefined
   }
   private itemOverride(item: WorkbenchMenuItem): WorkbenchMenuItem & WorkbenchMenuOverride { return { ...item, ...this.overrides.get(item.id) } }
-  private commandState(item: RibbonItem, commandId = item.commandId ?? item.popupCommandId): RibbonItem {
-    const reasons = [...item.disabledReasons ?? [], ...(commandId ? this.api.getCommandDisabledReasons(commandId) : [])]
+  private commandState(item: RibbonItem, commandId = item.commandId ?? item.popupCommandId, unitId?: string): RibbonItem {
+    const reasons = [...item.disabledReasons ?? [], ...(commandId ? this.api.getCommandDisabledReasons(commandId, unitId) : [])]
     if (item.disabled) reasons.unshift({ id: 'editor-context', message: item.disabledReason ?? '当前编辑上下文不可执行此操作' })
     const unique = [...new Map(reasons.map(reason => [JSON.stringify([reason.id, reason.message]), reason])).values()]
     return { ...item, disabled: item.disabled || unique.length > 0,
       ...(unique.length ? { disabledReasons: unique, disabledReason: [...new Set(unique.map(reason => reason.message))].join('；') } : {}),
       ...(item.options ? { options: item.options.map(option => ({ ...option, disabled: option.disabled
-        || this.api.getCommandDisabledReasons(option.commandId ?? commandId ?? '').length > 0 })) } : {}) }
+        || this.api.getCommandDisabledReasons(option.commandId ?? commandId ?? '', unitId).length > 0 })) } : {}) }
   }
-  private item(item: WorkbenchMenuItem, path: string[], ancestors: string[] = [], depth = 0): RibbonItem {
+  private item(item: WorkbenchMenuItem, path: string[], ancestors: string[] = [], depth = 0, unitId?: string): RibbonItem {
     if (depth > 64) throw new RangeError('菜单嵌套过深或存在循环挂载。')
     const configured = this.itemOverride(item), itemIds = [...ancestors, item.id]
     const declared = item.groups?.flatMap((group, index) => {
       const visible = sorted(group.map(child => this.itemOverride(child))).filter(child => !child.hidden)
       return [...(index && visible.length ? [{ id: `${item.id}-group-${index}`, title: '', type: 'button' as const, separator: true }] : []),
-        ...visible.map(child => this.item(child, path, itemIds, depth + 1))]
+        ...visible.map(child => this.item(child, path, itemIds, depth + 1, unitId))]
     })
-    const mounted = this.items([[...path, ...itemIds]], true, depth + 1)
+    const mounted = this.items([[...path, ...itemIds]], true, depth + 1, unitId)
     const children = declared || mounted.length ? [...(declared ?? []), ...mounted] : undefined
     return this.commandState({ id: item.id, title: configured.title, tooltip: configured.tooltip, type: item.groups ? 'menu' : 'button',
       icon: configured.icon ? this.getComponent(configured.icon) : undefined, order: configured.order, gridLayout: configured.gridLayout,
       hidden: configured.hidden, disabled: configured.disabled, activated: configured.activated,
       ...(children ? { type: 'menu' as const, children } : { commandId: INVOKE_WORKBENCH_MENU, params: { path: [...path], itemIds } satisfies MenuInvocation }) },
-      configured.commandId ?? (typeof configured.action === 'string' ? configured.action : INVOKE_WORKBENCH_MENU))
+      configured.commandId ?? (typeof configured.action === 'string' ? configured.action : INVOKE_WORKBENCH_MENU), unitId)
   }
   private matching(paths: readonly string[][]): MenuMount[] {
     return this.mounts.filter(mount => paths.some(path => mount.path.length <= path.length
       && samePath(mount.path, path.slice(path.length - mount.path.length))))
   }
-  private items(paths: readonly string[][], nested = false, depth = 0): RibbonItem[] {
+  private items(paths: readonly string[][], nested = false, depth = 0, unitId?: string): RibbonItem[] {
     return this.matching(paths).filter(mount => !nested || mount.path.length > 1 || !mount.path[0]?.startsWith('ribbon.'))
-      .flatMap(mount => sorted(mount.items.map(item => this.itemOverride(item))).map(item => this.item(item, mount.path, [], depth)))
+      .flatMap(mount => sorted(mount.items.map(item => this.itemOverride(item))).map(item => this.item(item, mount.path, [], depth, unitId)))
   }
-  private overrideItem(item: RibbonItem, path: string[] = []): RibbonItem {
+  private overrideItem(item: RibbonItem, path: string[] = [], unitId?: string): RibbonItem {
     const config = this.overrides.get(item.id)
-    const childPath = [...path, item.id], mounted = path.length ? this.items([childPath], true) : []
-    const children = item.children?.map(child => this.overrideItem(child, childPath))
+    const childPath = [...path, item.id], mounted = path.length ? this.items([childPath], true, 0, unitId) : []
+    const children = item.children?.map(child => this.overrideItem(child, childPath, unitId))
     const reasons = [...item.disabledReasons ?? []]
     if (item.disabled) reasons.push({ id: 'editor-context', message: item.disabledReason ?? '当前编辑上下文不可执行此操作' })
     if (config?.disabled) reasons.push({ id: 'menu-configuration', message: config.description ?? '菜单配置已禁用此操作' })
     return this.commandState({ ...item, ...(config ? { ...config, icon: config.icon ? this.getComponent(config.icon) : item.icon } : {}),
       disabled: Boolean(item.disabled || config?.disabled), disabledReasons: reasons,
-      ...(children || mounted.length ? { type: item.type === 'button' ? 'menu' as const : item.type, children: [...(children ?? []), ...mounted] } : {}) })
+      ...(children || mounted.length ? { type: item.type === 'button' ? 'menu' as const : item.type, children: [...(children ?? []), ...mounted] } : {}) }, undefined, unitId)
   }
-  decorateItems(items: readonly RibbonItem[]): RibbonItem[] { void this.version.value; return items.map(item => this.overrideItem(item)) }
-  decorateTabs(tabs: readonly RibbonTab[]): RibbonTab[] {
+  decorateItems(items: readonly RibbonItem[], unitId?: string): RibbonItem[] { void this.version.value; return items.map(item => this.overrideItem(item, [], unitId)) }
+  decorateTabs(tabs: readonly RibbonTab[], unitId?: string): RibbonTab[] {
     void this.version.value
     const result = tabs.map(tab => {
       const canonicalTab = `ribbon.${tabAliases[tab.id] ?? tab.id}`
@@ -204,10 +209,10 @@ export class WorkbenchMenuRegistry {
       const groups: RibbonGroup[] = tab.groups.map(group => {
         const canonical = `${canonicalTab}.${groupAliases[group.id] ?? group.id}`
         const groupConfig = this.overrides.get(canonical) ?? this.overrides.get(group.id)
-        const extensions = injectedGroups.has(canonical) ? [] : this.items([[canonicalTab, canonical], ['ribbon', canonicalTab, canonical]])
+        const extensions = injectedGroups.has(canonical) ? [] : this.items([[canonicalTab, canonical], ['ribbon', canonicalTab, canonical]], false, 0, unitId)
         injectedGroups.add(canonical)
         return { ...group, ...(groupConfig ? { hidden: groupConfig.hidden ?? group.hidden, order: groupConfig.order ?? group.order, title: groupConfig.title ?? group.title } : {}),
-          items: [...group.items.map(item => this.overrideItem(item, ['ribbon', canonicalTab, canonical])), ...extensions] }
+          items: [...group.items.map(item => this.overrideItem(item, ['ribbon', canonicalTab, canonical], unitId)), ...extensions] }
       })
       // Public groups may be added before an editor has an item in that group.
       for (const mount of this.mounts) {
@@ -216,7 +221,7 @@ export class WorkbenchMenuRegistry {
         if (!end.startsWith(`${canonicalTab}.`) || groups.some(group => group.id === end || `${canonicalTab}.${groupAliases[group.id] ?? group.id}` === end)) continue
         const config = this.overrides.get(end)
         groups.push({ id: end, title: config?.title ?? '扩展', hidden: config?.hidden, order: config?.order ?? 100,
-          items: this.items([[canonicalTab, end], ['ribbon', canonicalTab, end]]) })
+          items: this.items([[canonicalTab, end], ['ribbon', canonicalTab, end]], false, 0, unitId) })
       }
       return { ...tab, ...(tabConfig ? { title: tabConfig.title ?? tab.title, hidden: tabConfig.hidden ?? tab.hidden, order: tabConfig.order ?? tab.order } : {}), groups }
     })
@@ -227,11 +232,11 @@ export class WorkbenchMenuRegistry {
       const groupIds = [...new Set(this.mounts.map(entry => entry.path.at(-1)!).filter(key => key.startsWith(`${canonicalTab}.`)))]
       result.push({ id, title: config?.title ?? '扩展', hidden: config?.hidden, order: config?.order ?? 100,
         groups: groupIds.map(key => ({ id: key, title: this.overrides.get(key)?.title, hidden: this.overrides.get(key)?.hidden,
-          order: this.overrides.get(key)?.order, items: this.items([[canonicalTab, key], ['ribbon', canonicalTab, key]]) })) })
+          order: this.overrides.get(key)?.order, items: this.items([[canonicalTab, key], ['ribbon', canonicalTab, key]], false, 0, unitId) })) })
     }
     return result
   }
-  contextGroups(position: string): RibbonGroup[] {
+  contextGroups(position: string, unitId?: string): RibbonGroup[] {
     void this.version.value
     const positionsOnly = new Set(['contextMenu.mainArea', 'contextMenu.colHeader', 'contextMenu.rowHeader', 'contextMenu.footerTabs', 'contextMenu.footerMenu', 'contextMenu.paragraph', 'contextMenu.drawing'])
     const mounts = this.matching(this.mounts.filter(mount => mount.path.at(-1)?.startsWith('contextMenu.')
@@ -239,15 +244,15 @@ export class WorkbenchMenuRegistry {
       .map(mount => ['contextMenu', position, mount.path.at(-1)!]))
     const positions = [...new Set(mounts.map(mount => mount.path.at(-1)!))]
     return positions.map(id => ({ id, title: this.overrides.get(id)?.title, hidden: this.overrides.get(id)?.hidden,
-      order: this.overrides.get(id)?.order, items: this.items([[position, id], ['contextMenu', position, id]]) }))
+      order: this.overrides.get(id)?.order, items: this.items([[position, id], ['contextMenu', position, id]], false, 0, unitId) }))
   }
-  execute(params: unknown): Promise<unknown> {
+  execute(params: unknown, unitId?: string): Promise<unknown> {
     this.alive()
-    return this.api.executeCommand(INVOKE_WORKBENCH_MENU, params)
+    return this.api.executeCommand(INVOKE_WORKBENCH_MENU, unitId ? { ...invocationInput(params), unitId } : params)
   }
   private async invoke(params: unknown): Promise<unknown> {
     this.alive()
-    const { path, itemIds } = invocationInput(params)
+    const { path, itemIds, unitId } = invocationInput(params)
     const mount = this.mounts.find(entry => samePath(entry.path, path))
     let siblings = mount?.items, selected: WorkbenchMenuItem | undefined
     for (const id of itemIds) {
@@ -262,13 +267,25 @@ export class WorkbenchMenuRegistry {
     const config = this.itemOverride(selected), action = config.commandId ?? selected.action
     if (typeof action === 'function') { await action(); return true }
     if (typeof action !== 'string') return false
-    const commandParams = typeof config.params === 'function' ? config.params() : config.params
+    const configuredParams = typeof config.params === 'function' ? config.params() : config.params
+    const commandParams = unitId && action.startsWith('pdf.') ? { ...configuredParams, unitId } : configuredParams
     return this.api.executeCommand(action, commandParams)
   }
   reportError(error: unknown): void { this.error.value = error instanceof Error ? error.message : String(error) }
   captureInvocation(params: unknown): { unitId: string; assertCurrent(): void } {
     this.alive()
-    invocationInput(params)
+    const invocation = invocationInput(params)
+    if (invocation.unitId) {
+      const context = pdfUnitsFor(this.api).captureView(invocation.unitId)
+      const registrationVersion = this.version.value, signature = JSON.stringify(invocation)
+      return { unitId: invocation.unitId, assertCurrent: () => {
+        this.alive()
+        context.assertCurrent()
+        if (registrationVersion !== this.version.value || signature !== JSON.stringify(invocationInput(params))) {
+          throw new Error('菜单的工作台、参数、内容或权限已更改。')
+        }
+      } }
+    }
     const kind = this.api.editor.state.activeKind, unitId = kind === 'workbook' ? this.api.activeWorkbookId : this.api.activeDocumentId,
       owner = kind === 'workbook' ? this.api.getWorkbookModel(unitId) : this.api.getDocumentModel(unitId),
       revision = kind === 'workbook' ? this.api.getWorkbookRevision(unitId) : this.api.getDocumentRevision(unitId),

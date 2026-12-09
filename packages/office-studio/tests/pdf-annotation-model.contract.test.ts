@@ -37,4 +37,19 @@ describe('native PDF annotation model', () => {
     expect(() => normalizeAnnotation({ kind: 'text', bounds: [0, 0, 1, 1], opacity: 2 })).toThrow()
     expect(() => validateAnnotationEdits([{ ...page, annotations: Array.from({ length: 1025 }, (_, index) => note(String(index))) }])).toThrow()
   })
+
+  it('projects only the parent status of review replies and keeps those replies in thread deletion', () => {
+    const root = note('root')
+    const reply = note('reply', 'root')
+    const completed = { ...note('completed', 'root'), reviewState: 'completed' as const }
+    const reopened = { ...note('reopened', 'root'), reviewState: 'none' as const }
+    const imported: NativePdfAnnotation = { ...root, sourceIndex: 0, ordinal: 0, resolved: true }
+    expect(visibleAnnotations(page, [imported])[0]?.resolved).toBe(true)
+    expect(visibleAnnotations({ ...page, annotations: [root, reply, completed] }, [])).toEqual([{ ...root, resolved: true }, reply].map(({ rotation: _, ...value }) => value))
+    const visible = visibleAnnotations({ ...page, annotations: [root, reply, completed, reopened] }, [])
+    expect(visible.find(annotation => annotation.id === 'root')?.resolved).toBe(false)
+    expect(visible.map(annotation => annotation.id)).toEqual(['root', 'reply'])
+    expect(annotationThread([...visible, completed, reopened], 'root')).toEqual(new Set(['root', 'reply', 'completed', 'reopened']))
+    expect(() => normalizeAnnotation({ ...root, reviewState: 'completed' })).toThrow()
+  })
 })

@@ -26,6 +26,7 @@ const props = defineProps<{
   chrome: WorkbenchChrome
   zoom: WorkbenchZoom
   pdfDocuments: readonly { id: string; label: string; selected: boolean }[]
+  pdfCanSave: boolean
   pdfCanExport: boolean
 }>()
 const emit = defineEmits<{
@@ -58,7 +59,7 @@ const selectedPdfKeys = computed(() => activePdf.value ? [`pdf-unit:${activePdf.
 const fileSubmenuIcon = () => h('span', { class: 'ant-dropdown-menu-submenu-arrow', 'aria-hidden': 'true' }, [
   h(props.direction === 'rtl' ? ChevronLeft : ChevronRight, { size: 12 }),
 ])
-const saveDisabled = computed(() => Boolean(props.exportTask) || pdfActive.value && !props.pdfCanExport)
+const saveDisabled = computed(() => Boolean(props.exportTask) || pdfActive.value && !props.pdfCanSave)
 const { token } = theme.useToken()
 const headerTheme = computed(() => ({ '--shell-accent': token.value.colorPrimary, '--shell-text': token.value.colorText, '--shell-muted': token.value.colorTextSecondary, '--shell-bg': token.value.colorBgContainer, '--shell-hover': token.value.colorFillQuaternary, '--shell-active-background': token.value.colorPrimaryBg, '--shell-border': token.value.colorBorderSecondary }))
 const languageLabels: Record<OfficeLocale, string> = {
@@ -120,7 +121,7 @@ const menuItems = computed<MenuProps['items']>(() => [
     children: props.pdfDocuments.map(pdf => ({ key: `pdf-unit:${pdf.id}`, label: pdf.label })) }] : []),
   ...(pdfActive.value ? [
     { key: 'save', label: t('workspace.save-pdf', '保存 PDF'), disabled: saveDisabled.value },
-    { key: 'export', label: t('workspace.download-pdf', '下载 PDF 副本'), disabled: saveDisabled.value },
+    { key: 'export', label: t('workspace.download-pdf', '下载 PDF 副本'), disabled: Boolean(props.exportTask) || !props.pdfCanExport },
     { key: 'close-pdf', label: t('workspace.close-pdf', '关闭 PDF'), disabled: !activePdf.value },
   ] : [
     { key: 'rename', label: t('workspace.rename') },

@@ -11,6 +11,7 @@ export type WorkbenchUiOperationHandler = (id: WorkbenchUiOperation) => boolean
 export interface WorkbenchUiHost {
   extensions?: WorkbenchMenuRegistry
   contextPosition?: string
+  menuUnitId?: string
   bind: (run: WorkbenchUiOperationHandler) => Disposable
   execute: WorkbenchUiOperationHandler
 }

@@ -199,10 +199,10 @@ export function usePdfPageFiles(options: {
     finally { settle(task) }
   }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.canAssemble, options.canExport, options.visible, options.revision], () => {
+  watch([() => request.value && owner && permitted(owner, request.value.mode), options.revision], ([allowed]) => {
     const context = owner, input = request.value
     if (!context || !input) return
-    if (!permitted(context, input.mode) || (options.revision.value !== context.revision && !(input.mode === 'append' && busy.value))) close(false)
+    if (!allowed || (options.revision.value !== context.revision && !(input.mode === 'append' && busy.value))) close(false)
   })
   watch(options.canCopy, value => { if (!value && copyingText) cancel() })
   onBeforeUnmount(() => close(false))

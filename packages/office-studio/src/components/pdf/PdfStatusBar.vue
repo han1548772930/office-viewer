@@ -2,7 +2,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import { Button, Form, FormItem, InputNumber, Select, theme } from 'antdv-next'
 import { ChevronLeft, ChevronRight, Minus, Plus } from 'lucide-vue-next'
-import type { PdfZoom } from './pdf-workbench-actions.ts'
+import type { PdfZoom } from '../../features/pdf/pdf-workbench-actions.ts'
 
 const props = defineProps<{ index: number; count: number; zoom: PdfZoom; percentage: number }>()
 const emit = defineEmits<{ navigate: [index: number]; zoom: [value: unknown]; zoomStep: [delta: number] }>()

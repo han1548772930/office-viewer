@@ -22,12 +22,15 @@ export function usePdfPageText(options: {
   }>()
   const selection = shallowRef<PdfTextSelection>()
 
-  const allowed = () => options.permitted() && options.pdf().can('view') && options.pdf().can('copy')
-  function current(owner: NonNullable<typeof layer.value>, checkRevision = false): boolean {
+  const allowed = () => {
+    const pdf = options.pdf(), studio = options.studio()
+    return !studio.isDisposed && options.permitted() && pdf.can('view') && pdf.can('copy')
+      && !studio.getCommandDisabledReasons(PDF_COMMANDS.readText, pdf.getId()).length
+  }
+  function current(owner: NonNullable<typeof layer.value>): boolean {
     return owner.pdf === options.pdf() && owner.studio === options.studio() && owner.page === options.page()
       && owner.studio.currentUserId === owner.userId && options.revision.value === owner.revision && allowed()
-      && (!checkRevision || (owner.pdf.getRevision() === owner.revision
-        && owner.studio.getCommandDisabledReasons(PDF_COMMANDS.readText, owner.pdf.getId()).length === 0))
+      && owner.pdf.getRevision() === owner.revision
   }
 
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.page, options.revision, allowed],
@@ -42,7 +45,7 @@ export function usePdfPageText(options: {
       void options.queue.run(() => pdf.getPageText(page.id, { signal }), signal, true).then(spans => {
         if (!signal.aborted && current(owner)) layer.value = { ...owner, spans }
       }).catch(reason => {
-        if (!signal.aborted && current(owner, true)) options.report(reason)
+        if (!signal.aborted && current(owner)) options.report(reason)
       })
     }, { immediate: true, flush: 'post' },
   )
@@ -84,9 +87,9 @@ export function usePdfPageText(options: {
 
   function copy(browser: Window | null | undefined, event?: ClipboardEvent): boolean {
     const text = layer.value, range = selection.value
-    if (!text || !range || !current(text, true)) return false
+    if (!text || !range || !current(text)) return false
     const plain = pdfSelectionText(text.spans, range)
-    if (!plain || !current(text, true)) return false
+    if (!plain || !current(text)) return false
     if (event?.clipboardData) {
       event.clipboardData.setData('text/plain', plain)
       event.preventDefault()
@@ -101,7 +104,7 @@ export function usePdfPageText(options: {
   }
 
   return {
-    ready: computed(() => !!layer.value),
+    ready: computed(() => !!layer.value?.spans.length && current(layer.value)),
     rectangles: computed(() => {
       const text = layer.value, range = selection.value
       return text && range && current(text) ? pdfSelectionRectangles(text.spans, range) : []

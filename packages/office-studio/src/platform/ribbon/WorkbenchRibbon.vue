@@ -18,7 +18,7 @@ import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
   featureSearchScope?: HTMLElement | null; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
-  shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
+  leadingGroups?: RibbonGroup[]; shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
 const emit = defineEmits<{
   'update:modelValue': [id: string]; execute: [commandId: string, params?: unknown]; contextCommand: [key: string, commandId: string, params?: unknown]; shortcutPanel: [open: boolean]
 }>()
@@ -29,7 +29,12 @@ const direction = computed(() => props.direction ?? workspaceDirection.value)
 const popupScope = provideRibbonPopupScope(direction)
 const themeStyle = useRibbonTheme()
 const resolvedVariant = computed(() => props.uiHost?.extensions?.ribbonType.value ?? props.variant)
-const resolvedTabs = computed(() => props.uiHost?.extensions?.decorateTabs(props.tabs) ?? props.tabs)
+const resolvedTabs = computed(() => props.uiHost?.extensions?.decorateTabs(props.tabs, props.uiHost.menuUnitId) ?? props.tabs)
+const leadingGroups = computed(() => visibleRibbonTabs([{ id: 'leading', title: '', groups: (props.leadingGroups ?? []).map(group => {
+  const extensions = props.uiHost?.extensions, config = extensions?.getMenuConfig(group.id)
+  return { ...group, hidden: config?.hidden ?? group.hidden, title: config?.title ?? group.title, order: config?.order ?? group.order,
+    items: extensions?.decorateItems(group.items, props.uiHost?.menuUnitId) ?? group.items }
+}) }])[0]?.groups ?? [])
 const menuError = computed(() => props.uiHost?.extensions?.error.value ?? '')
 const ribbonStyle = computed(() => ({
   '--ribbon-tab-height': `${resolvedVariant.value === 'grid' ? GRID_RIBBON.tabHeight : CLASSIC_RIBBON.tabHeight}px`,
@@ -45,7 +50,12 @@ const selectedId = ref(props.modelValue)
 const previousRegular = ref<string>()
 const tabs = computed(() => visibleRibbonTabs(resolvedTabs.value))
 const activeId = computed(() => resolveRibbonTab(resolvedTabs.value, props.modelValue ?? selectedId.value, previousRegular.value))
-const activeTab = computed(() => resolvedVariant.value === 'simple' ? simpleRibbonTab(tabs.value) : tabs.value.find((tab) => tab.id === activeId.value))
+const activeTab = computed(() => {
+  const tab = resolvedVariant.value === 'simple' ? simpleRibbonTab(tabs.value) : tabs.value.find(tab => tab.id === activeId.value)
+  return tab && { ...tab, groups: [...leadingGroups.value, ...tab.groups] }
+})
+const searchTabs = computed(() => resolvedTabs.value.map(tab => tab.id === 'home'
+  ? { ...tab, groups: [...leadingGroups.value, ...tab.groups] } : tab))
 const singleRow = computed(() => resolvedVariant.value === 'simple' || resolvedVariant.value === 'collapsed')
 const selector = ref<HTMLElement>()
 const selectorOpen = ref(false)
@@ -69,8 +79,8 @@ watch(shortcutPanelOpen, open => emit('shortcutPanel', open))
 const contextGroups = computed(() => {
   if (!featureSearchOpen.value) return undefined
   const extensions = props.uiHost?.extensions, groups = props.featureSearchContext?.() ?? []
-  return [...groups.map(group => ({ ...group, items: extensions?.decorateItems(group.items) ?? group.items })),
-    ...(extensions?.contextGroups(props.uiHost?.contextPosition ?? 'contextMenu.mainArea') ?? [])]
+  return [...groups.map(group => ({ ...group, items: extensions?.decorateItems(group.items, props.uiHost?.menuUnitId) ?? group.items })),
+    ...(extensions?.contextGroups(props.uiHost?.contextPosition ?? 'contextMenu.mainArea', props.uiHost?.menuUnitId) ?? [])]
 })
 let hostActive = true
 let observer: ResizeObserver | undefined
@@ -142,7 +152,7 @@ function openWorkbenchUi(id: WorkbenchUiOperation): boolean {
 function execute(commandId: string, params?: unknown) {
   const extensions = props.uiHost?.extensions
   if (commandId === INVOKE_WORKBENCH_MENU && extensions) {
-    void extensions.execute(params).catch(error => extensions.reportError(error))
+    void extensions.execute(params, props.uiHost?.menuUnitId).catch(error => extensions.reportError(error))
     return
   }
   if (isWorkbenchUiOperation(commandId)) {
@@ -292,7 +302,7 @@ onDeactivated(() => { hostActive = featureSearchOpen.value = shortcutPanelOpen.v
         </span>
       </template>
     </div>
-    <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="resolvedTabs" :context-groups="contextGroups" @execute="executeSearchResult" />
+    <FeatureSearchDialog v-model:open="featureSearchOpen" :tabs="searchTabs" :context-groups="contextGroups" @execute="executeSearchResult" />
     <ShortcutPanel v-model:open="shortcutPanelOpen" :tabs="resolvedTabs" :shortcuts="shortcuts" @keydown="onWorkbenchUiShortcut" />
   </section>
 </template>

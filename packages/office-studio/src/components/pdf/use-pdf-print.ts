@@ -36,7 +36,7 @@ export function usePdfPrint(
 
   function open(): void {
     const owner = pdf()
-    if (request.value || busy.value || !owner.can('print')) return
+    if (request.value || busy.value || !canPrint.value || !owner.can('print')) return
     const sourceRevision = owner.getRevision()
     request.value = { pdf: owner, pages: owner.getPages(), currentPageId: currentPage.value, revision: sourceRevision }
     restoreFocus = captureFocus(owner, user(), sourceRevision)
@@ -61,7 +61,7 @@ export function usePdfPrint(
 
   async function start(options: PdfPrintOptions, configured: boolean): Promise<void> {
     const owner = pdf(), ownerUser = user(), sourceRevision = revision.value
-    if (busy.value || !owner.can('print')) return
+    if (busy.value || !canPrint.value || !owner.can('print')) return
     if (configured ? request.value?.pdf !== owner || request.value.revision !== sourceRevision : request.value !== null) return
     const restoreQuickFocus = configured ? undefined : captureFocus(owner, ownerUser, sourceRevision)
     controller?.abort()
@@ -73,7 +73,10 @@ export function usePdfPrint(
     const current = () => controller === task && owner === pdf() && ownerUser === user() && sourceRevision === revision.value
     let printStarted = false
     try {
-      printStarted = await queue.run(() => owner.print({ ...options, signal }), signal, false)
+      printStarted = await queue.run(() => {
+        if (!current() || !canPrint.value || !owner.can('print')) throw new DOMException('PDF 打印请求已过期。', 'AbortError')
+        return owner.print({ ...options, signal })
+      }, signal, false)
       if (current() && configured && printStarted) request.value = null
     } catch (reason) {
       if (current() && !(reason instanceof DOMException && reason.name === 'AbortError')) {

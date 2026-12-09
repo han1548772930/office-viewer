@@ -51,6 +51,7 @@ export function usePdfFormFill(options: {
     return canFill() && !context.studio.isDisposed && context.pdf === options.pdf() && context.studio === options.studio()
       && context.userId === context.studio.currentUserId && context.revision === options.revision.value
       && context.pdf.getRevision() === context.revision && context.widgetId === selectedId.value
+      && selected.value?.pageId === options.pageId.value
   }
 
   function discard(): void {

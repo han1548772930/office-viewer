@@ -90,7 +90,10 @@ export class FShortcut {
       event.preventDefault(); event.stopPropagation()
       // Common command observers and capability guards still decide whether the
       // operation is permitted. Re-evaluate owner/context after each callback.
-      void this.api.executeCommand(selected.definition.commandId, selected.definition.params).catch(this.report)
+      const { commandId, params } = selected.definition
+      const targetParams = root.classList.contains('pdf-workbench') && commandId.startsWith('pdf.')
+        ? { ...(params && typeof params === 'object' ? params : {}), unitId } : params
+      void this.api.executeCommand(commandId, targetParams).catch(this.report)
     }
     const handle = (event: KeyboardEvent) => { try { capture(event) } catch (error) { this.report(error) } }
     root.addEventListener('keydown', handle, true)

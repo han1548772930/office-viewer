@@ -59,21 +59,22 @@ function formPdfFixture(): Buffer {
     '<< /FT /Btn /Ff 32768 /T (Option) /TU (Option) /V /A /DV /A /Kids [12 0 R 13 0 R] >>', // 11
     '<< /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [60 150 84 174] /P 3 0 R /AS /A /AP << /N << /Off 16 0 R /A 17 0 R >> >> >>', // 12
     '<< /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [24 190 48 214] /P 4 0 R /AS /Off /AP << /N << /Off 16 0 R /B 17 0 R >> >> >>', // 13
-    '<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (City) /TU (City) /V (a) /DV (a) /Opt [[(a) (Alpha city)] [(b) (Beta city)]] /Rect [56 190 210 216] /P 4 0 R /DA (/F1 10 Tf 0 g) >>', // 14
+    '<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (City) /TU (City) /V (a) /DV (a) /Opt [[(a) (Alpha city)] [(b) (Beta city)] [() (Unspecified city)]] /Rect [56 190 210 216] /P 4 0 R /DA (/F1 10 Tf 0 g) >>', // 14
     '<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 1 /T (Locked) /TU (Locked) /V (Read only) /Rect [24 140 210 170] /P 4 0 R /DA (/F1 10 Tf 0 g) >>', // 15
     appearance('0 G 1 w 1 1 22 22 re S'), appearance('0 G 1 w 1 1 22 22 re S 4 4 m 20 20 l 20 4 m 4 20 l S'), // 16, 17
     '<< /Title (AcroForm sample) /Author (PDF Author) >>', // 18
   ], 18)
 }
 
-function singlePagePdfFixture(text: string): Buffer {
-  const content = `BT /F1 14 Tf 24 240 Td (${text}) Tj ET`
+function singlePagePdfFixture(text: string, includeImage = false): Buffer {
+  const content = `BT /F1 14 Tf 24 240 Td (${text}) Tj ET${includeImage ? '\nq 28 0 0 28 184 24 cm /Sample Do Q' : ''}`
   return encodedPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 240 320] /Resources << /Font << /F1 4 0 R >> >> >>',
+    `<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 240 320] /Resources << /Font << /F1 4 0 R >> ${includeImage ? '/XObject << /Sample 6 0 R >> ' : ''}>> >>`,
     '<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    ...(includeImage ? ['<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 7 >>\nstream\nFF0000>\nendstream'] : []),
   ])
 }
 
@@ -136,6 +137,43 @@ test('PDF thumbnail navigation, page edit, undo and native download use the same
   await expect(viewport).toBeFocused()
 })
 
+test('PDF thumbnail page edits and drag reorder follow the shared command lock', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  const thumbnails = workbench.getByRole('complementary', { name: '页面缩略图' })
+  const second = thumbnails.getByRole('button', { name: '第 2 页', exact: true })
+  const items = thumbnails.getByRole('listitem')
+  await expect(items.nth(1)).toHaveAttribute('draggable', 'true')
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const browser = window as Window & { pdfThumbnailLock?: { dispose(): void } }
+    browser.pdfThumbnailLock = officeAPI.acquireCommandLock(['pdf.command.change-pages'],
+      { id: 'thumbnail-mutation-test', message: '页面编辑正在锁定' }, { unitId: pdf.getId() })
+    return { revision: pdf.getRevision(), pages: pdf.getPages().map(page => page.id) }
+  })
+  await expect(items.nth(1)).toHaveAttribute('draggable', 'false')
+  await second.click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: '向前移动', exact: true })).toBeDisabled()
+  await expect(page.getByRole('menuitem', { name: '向右旋转', exact: true })).toBeDisabled()
+  await expect(page.getByRole('menuitem', { name: '提取页面', exact: true })).toBeEnabled()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), pages: pdf.getPages().map(page => page.id) }
+  })).toEqual(before)
+
+  await page.evaluate(() => {
+    const browser = window as Window & { pdfThumbnailLock?: { dispose(): void } }
+    browser.pdfThumbnailLock?.dispose()
+    delete browser.pdfThumbnailLock
+  })
+  await expect(items.nth(1)).toHaveAttribute('draggable', 'true')
+  await page.getByRole('menuitem', { name: '向前移动', exact: true }).click()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { revision: pdf.getRevision(), pages: pdf.getPages().map(page => page.id) }
+  })).toEqual({ revision: before.revision + 1, pages: before.pages.slice().reverse() })
+})
+
 test('PDF case-sensitive whole-word search follows hits to each native page and clears the active highlight', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -161,6 +199,39 @@ test('PDF case-sensitive whole-word search follows hits to each native page and 
   await expect(viewport).toBeFocused()
 })
 
+test('PDF search and copy geometry use the edited crop through history and native reopening', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  const pageText = () => evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const spans = await pdf.getPageText(pdf.getPages()[0]!.id)
+    return spans.map(span => span.text)
+  })
+  expect((await pageText()).join(' ')).toContain('Alpha')
+  await workbench.getByRole('button', { name: '裁剪页面', exact: true }).click()
+  const crop = page.getByRole('dialog', { name: '裁剪页面' })
+  await crop.getByRole('spinbutton', { name: '左边裁剪' }).fill('60')
+  await crop.getByRole('button', { name: '应用设置' }).click()
+  await expect(crop).toBeHidden()
+  await expect.poll(pageText).toEqual([])
+  await viewport.press('ControlOrMeta+f')
+  const find = workbench.getByRole('search', { name: 'PDF 查找' })
+  const query = find.getByRole('textbox', { name: '在 PDF 中查找' })
+  await find.getByRole('checkbox', { name: '区分大小写' }).check()
+  await find.getByRole('checkbox', { name: '全词匹配' }).check()
+  await query.fill('Alpha')
+  await expect(find.getByText('1 / 1', { exact: true })).toBeVisible()
+  await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
+  await query.press('Escape')
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await pageText()).join(' ')).toContain('Alpha')
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(pageText).toEqual([])
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(pageText).toEqual([])
+})
+
 test('PDF outline navigates by the source page identity after reordering and removal', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -183,13 +254,34 @@ test('PDF outline navigates by the source page identity after reordering and rem
   await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 1 页')
 })
 
+test('PDF current-page bookmark can be edited directly from the outline and saved natively', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
+  const outline = workbench.getByRole('complementary', { name: 'PDF 目录' })
+  await outline.getByRole('button', { name: '编辑书签', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑书签', exact: true })
+  const title = dialog.getByRole('textbox', { name: '书签标题', exact: true })
+  await expect(title).toHaveValue('First chapter')
+  await title.fill('First chapter updated')
+  await dialog.getByRole('button', { name: '应用书签设置', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(outline.getByText('First chapter updated', { exact: true })).toBeVisible()
+  await expect(viewport).toBeFocused()
+  await saveAndReopenPdf(page, viewport)
+  await workbench.getByRole('button', { name: '目录导航', exact: true }).click()
+  await outline.getByText('First chapter updated', { exact: true }).click()
+  await expect(viewport).toHaveAccessibleName('PDF 第 1 页，共 2 页')
+})
+
 interface PdfPrintCapture {
   title: string
-  pages: Array<{ width: string; height: string; loaded: boolean }>
+  pages: Array<{ width: string; height: string; loaded: boolean; imageBox?: string[] }>
 }
 
-async function interceptPrint(page: Page): Promise<void> {
-  await page.evaluate(() => {
+async function interceptPrint(page: Page, inspectLayout = false): Promise<void> {
+  await page.evaluate(inspectLayout => {
     const capture = window as Window & { pdfPrintCaptures?: PdfPrintCapture[] }
     capture.pdfPrintCaptures = []
     const observer = new MutationObserver(records => {
@@ -199,8 +291,11 @@ async function interceptPrint(page: Page): Promise<void> {
         if (!host) continue
         host.print = () => {
           const sections = Array.from(node.contentDocument?.querySelectorAll('section') ?? [])
-          const pages = sections.map(section => ({ width: section.style.width, height: section.style.height,
-            loaded: (section.querySelector('img')?.naturalWidth ?? 0) > 0 }))
+          const pages = sections.map(section => {
+            const image = section.querySelector('img')
+            return { width: section.style.width, height: section.style.height, loaded: (image?.naturalWidth ?? 0) > 0,
+              ...(inspectLayout && image ? { imageBox: [image.style.left, image.style.top, image.style.width, image.style.height] } : {}) }
+          })
           capture.pdfPrintCaptures?.push({ title: node.contentDocument?.title ?? '', pages })
           host.dispatchEvent(new Event('afterprint'))
         }
@@ -208,7 +303,7 @@ async function interceptPrint(page: Page): Promise<void> {
     })
     observer.observe(document.body, { childList: true })
     window.addEventListener('pagehide', () => observer.disconnect(), { once: true })
-  })
+  }, inspectLayout)
 }
 
 function printCaptures(page: Page): Promise<PdfPrintCapture[]> {
@@ -245,6 +340,44 @@ test('PDF print dialog validates open-ended ranges and prints the same planned p
   await expect(dialog).toBeHidden()
   await expect(viewport).toBeFocused()
   await expect(page.locator('iframe[title="workbench.pdf"]')).toHaveCount(0)
+})
+
+test('PDF print preview and printer frame share the selected paper, orientation and margins', async ({ page }) => {
+  await openSource(page)
+  await interceptPrint(page, true)
+  const viewport = page.locator('.pdf-workbench').getByRole('region', { name: /^PDF 第/ })
+  await viewport.press('ControlOrMeta+p')
+  const dialog = page.getByRole('dialog', { name: '打印 PDF' })
+  await dialog.getByRole('combobox', { name: '打印范围', exact: true }).click()
+  await page.getByRole('option', { name: '当前页面（第 1 页）', exact: true }).click()
+  await dialog.getByRole('combobox', { name: '纸张大小', exact: true }).click()
+  await page.getByRole('option', { name: 'Letter', exact: true }).click()
+  await dialog.getByRole('combobox', { name: '纸张方向', exact: true }).click()
+  await page.getByRole('option', { name: '横向', exact: true }).click()
+  await dialog.getByRole('spinbutton', { name: '左边距', exact: true }).fill('24')
+  await dialog.getByRole('spinbutton', { name: '上边距', exact: true }).fill('700')
+  await dialog.getByRole('button', { name: /^打\s*印$/ }).click()
+  await expect(dialog.getByRole('alert')).toContainText('页边距必须为内容保留空间')
+  expect(await printCaptures(page)).toEqual([])
+  await dialog.getByRole('spinbutton', { name: '上边距', exact: true }).fill('36')
+  const sheet = dialog.locator('.pdf-print-preview-sheet')
+  await expect(sheet.locator('canvas')).toBeVisible()
+  const preview = await sheet.evaluate(element => {
+    const paper = element.getBoundingClientRect(), image = element.querySelector('.pdf-page-canvas')!.getBoundingClientRect()
+    return { aspect: paper.width / paper.height, left: (image.left - paper.left) / paper.width,
+      top: (image.top - paper.top) / paper.height, width: image.width / paper.width, height: image.height / paper.height }
+  })
+  expect(preview.aspect).toBeCloseTo(792 / 612)
+  expect(preview.left).toBeCloseTo(192 / 792)
+  expect(preview.top).toBeCloseTo(36 / 612)
+  expect(preview.width).toBeCloseTo(432 / 792)
+  expect(preview.height).toBeCloseTo(576 / 612)
+  await dialog.getByRole('button', { name: /^打\s*印$/ }).click()
+  await expect.poll(() => printCaptures(page)).toEqual([{ title: 'workbench.pdf', pages: [
+    { width: '792pt', height: '612pt', loaded: true, imageBox: ['192pt', '36pt', '432pt', '576pt'] },
+  ] }])
+  await expect(dialog).toBeHidden()
+  await expect(viewport).toBeFocused()
 })
 
 test('PDF print cancel restores focus and revoked permission closes the dialog before any printer frame', async ({ page }) => {
@@ -364,6 +497,11 @@ test('PDF link drawing on a rotated page, target editing and deletion share the 
   await expect(edit).toBeHidden()
   const updated = { ...created, target: { kind: 'uri', url: 'https://office.test/updated' } }
   expect((await firstPagePdfLinks(page)).links.find(link => link.id === created!.id)).toEqual(updated)
+  await clickLink('right')
+  await page.getByRole('menuitem', { name: '编辑链接' }).click()
+  await edit.getByRole('button', { name: /^应\s*用$/ }).click()
+  await expect(edit).toBeHidden()
+  await expect(viewport).toBeFocused()
   await viewport.press('ControlOrMeta+z')
   expect((await firstPagePdfLinks(page)).links.find(link => link.id === created!.id)).toEqual(created)
   await viewport.press('ControlOrMeta+y')
@@ -570,6 +708,22 @@ test('PDF note list edits and replies, deletes the annotation thread, and restor
   await expect(panel.getByText('Addressed.', { exact: true })).toBeVisible()
   const response = (await pageAnnotations(page)).find(annotation => annotation.content === 'Addressed.')!
   expect(response.parentId).toBe(original.id)
+  await edited.getByRole('button', { name: '解决批注', exact: true }).click()
+  await expect(edited.getByRole('button', { name: '重新打开批注' })).toBeVisible()
+  await expect.poll(async () => (await pageAnnotations(page)).map(annotation => annotation.content).sort()).toEqual(['Addressed.', 'Review updated.'])
+  await viewport.press('ControlOrMeta+z')
+  await expect(edited.getByRole('button', { name: '解决批注', exact: true })).toBeVisible()
+  await viewport.press('ControlOrMeta+y')
+  await expect(edited.getByRole('button', { name: '重新打开批注' })).toBeVisible()
+  const filter = panel.getByRole('combobox', { name: '状态' })
+  await filter.click()
+  await page.getByRole('option', { name: '未解决', exact: true }).click()
+  await expect(edited).toBeHidden()
+  await expect(panel.getByText('Addressed.', { exact: true })).toBeHidden()
+  await filter.click()
+  await page.getByRole('option', { name: '已解决', exact: true }).click()
+  await expect(edited).toBeVisible()
+  await expect(panel.getByText('Addressed.', { exact: true })).toBeVisible()
   await edited.getByRole('button', { name: '删除批注' }).click()
   await expect.poll(async () => (await pageAnnotations(page)).length).toBe(0)
   await viewport.press('ControlOrMeta+z')
@@ -580,6 +734,7 @@ test('PDF note list edits and replies, deletes the annotation thread, and restor
   await expect.poll(async () => (await pageAnnotations(page)).map(annotation => annotation.content).sort()).toEqual(['Addressed.', 'Review updated.'])
   const reopened = await pageAnnotations(page)
   expect(reopened.find(annotation => annotation.content === 'Addressed.')?.parentId).toBe(reopened.find(annotation => annotation.content === 'Review updated.')?.id)
+  expect(reopened.find(annotation => annotation.content === 'Review updated.')?.resolved).toBe(true)
 })
 
 async function pdfStamps(page: Page) {
@@ -726,6 +881,9 @@ test('PDF AcroForm fill mode commits text, checkboxes, cross-page radio groups a
   await editor.getByRole('radio', { name: 'Option' }).click()
   await workbench.getByRole('button', { name: '下一个字段' }).click()
   const city = editor.getByRole('combobox', { name: 'City' })
+  await city.click()
+  await page.getByRole('option', { name: 'Unspecified city' }).click()
+  await expect.poll(async () => (await fieldValues(page)).City).toEqual({ kind: 'choice', values: [''] })
   await city.click()
   await page.getByRole('option', { name: 'Beta city' }).click()
   const filled = { Name: { kind: 'text', text: 'Edited' }, Agree: { kind: 'button', name: 'Yes' }, Option: { kind: 'button', name: 'B' },
@@ -1213,6 +1371,36 @@ test('PDF form design places one radio group across pages, shares its default an
   await expect.poll(() => authoredRadioWidgets(page)).toEqual(widgets)
 })
 
+test('PDF form design saves a character-comb field and validates its filled value through reopening', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
+  const paper = viewport.locator('.pdf-page-canvas')
+  await workbench.getByRole('tab', { name: '表单' }).click()
+  await workbench.getByRole('button', { name: '添加文本字段' }).click()
+  await dragPageRegion(page, paper, [.25, .55], [.64, .64])
+  const dialog = page.getByRole('dialog', { name: '添加文本字段' })
+  await dialog.getByRole('textbox', { name: '字段名' }).fill('Postal code')
+  await dialog.getByRole('checkbox', { name: '按字符分格' }).check()
+  await dialog.getByRole('button', { name: '创建字段' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('需要设置最大字符数')
+  await dialog.getByRole('spinbutton', { name: '最大字符数' }).fill('5')
+  await dialog.getByRole('textbox', { name: '默认值' }).fill('123')
+  await dialog.getByRole('button', { name: '创建字段' }).click()
+  await expect(dialog).toBeHidden()
+  await workbench.getByRole('button', { name: '开始填写' }).click()
+  const field = viewport.getByRole('textbox', { name: 'Postal code' })
+  await expect(field).toHaveValue('123')
+  await field.fill('45678')
+  await field.press('Enter')
+  await expect.poll(async () => (await fieldValues(page))['Postal code']).toEqual({ kind: 'text', text: '45678' })
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => {
+    const value = officeAPI.getActivePdf()!.getFormFields().find(field => field.name === 'Postal code')
+    return value && { maxLength: value.maxLength, comb: value.comb, value: value.value }
+  })).toEqual({ maxLength: 5, comb: true, value: { kind: 'text', text: '45678' } })
+})
+
 test('PDF format downloads honor page scope, image dimensions and copy permission', async ({ page }, testInfo) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -1405,8 +1593,8 @@ test('PDF bookmarks add a child, update its target, move it and reopen after und
   expect((await authoredBookmarks(page)).find(entry => entry.id === notes.id)).toMatchObject({ title: 'Notes', parentId: null, page: 2 })
 })
 
-test('PDF redaction keeps search and rectangle marks in draft until apply, then deletes text through undo and reopening', async ({ page }) => {
-  await openSource(page, singlePagePdfFixture('Public Secret Confidential'))
+test('PDF redaction keeps marks in draft, removes text next to an unrelated image and reopens through history', async ({ page }) => {
+  await openSource(page, singlePagePdfFixture('Public Secret Confidential', true))
   const workbench = page.locator('.pdf-workbench')
   const viewport = workbench.getByRole('region', { name: /^PDF 第/ })
   const paper = viewport.locator('.pdf-page-canvas')

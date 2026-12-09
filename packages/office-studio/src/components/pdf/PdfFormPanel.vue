@@ -27,6 +27,7 @@ const choices = computed(() => props.fields.map(field => ({ value: field.id,
       <template v-if="selected.kind === 'text'">
         <dt>最多字符数</dt><dd>{{ selected.maxLength ?? '不限' }}</dd>
         <dt>多行</dt><dd>{{ selected.multiline ? '是' : '否' }}</dd>
+        <dt>按字符分格</dt><dd>{{ selected.comb ? '是' : '否' }}</dd>
         <dt>密码字段</dt><dd>{{ selected.password ? '是' : '否' }}</dd>
       </template>
       <template v-if="selected.kind === 'dropdown' || selected.kind === 'list'">

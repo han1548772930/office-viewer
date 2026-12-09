@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
 
+use crate::document::page_labels;
 use crate::document::page_tree::{self, PdfError};
 use crate::navigation::link_write;
 use crate::navigation::outline;
@@ -405,9 +406,6 @@ fn merge_catalog(
             }
         }
     }
-    if incoming.has(b"PageLabels") {
-        warnings.push("MERGE_PAGE_LABELS_REQUIRE_REVIEW".into());
-    }
     Ok(())
 }
 
@@ -440,6 +438,18 @@ pub fn merge_pdf(
     }
     outline::materialize_local_targets(&mut document, &pages)?;
     flatten(&mut document, root, &pages)?;
+    let mut label_budget = working_bytes / 8;
+    let target_page_count = pages.len();
+    let target_labels = page_labels::read_ranges(&document, target_page_count, &mut label_budget)?;
+    let mut have_labels = !target_labels.is_empty();
+    let mut label_numbers = Vec::new();
+    page_labels::append_numbers(
+        &mut label_numbers,
+        &target_labels,
+        0,
+        (0..index).map(Some),
+        &mut label_budget,
+    )?;
     let mut insertion = index;
     let mut warnings = Vec::new();
     let mut object_budget = working_bytes / 2;
@@ -470,6 +480,15 @@ pub fn merge_pdf(
             .ok_or(PdfError::Limit)?;
         source.renumber_objects_with(start);
         let ids = page_tree::source_pages(&source, page_tree::page_root(&source)?)?;
+        let labels = page_labels::read_ranges(&source, ids.len(), &mut label_budget)?;
+        have_labels |= !labels.is_empty();
+        page_labels::append_numbers(
+            &mut label_numbers,
+            &labels,
+            insertion,
+            (0..ids.len()).map(Some),
+            &mut label_budget,
+        )?;
         let catalog = source.catalog()?.clone();
         document.max_id = source.max_id;
         if source.version > document.version {
@@ -484,6 +503,16 @@ pub fn merge_pdf(
         merge_catalog(&mut document, &catalog, sequence + 2, &mut warnings)?;
     }
     set_page_tree(&mut document, root, &pages)?;
+    if have_labels {
+        page_labels::append_numbers(
+            &mut label_numbers,
+            &target_labels,
+            insertion,
+            (index..target_page_count).map(Some),
+            &mut label_budget,
+        )?;
+        page_labels::write_numbers(&mut document, label_numbers)?;
+    }
     document.prune_objects();
     warnings.sort_unstable();
     warnings.dedup();

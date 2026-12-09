@@ -3,4 +3,5 @@
 pub(crate) mod document_info;
 pub(crate) mod merge;
 pub(crate) mod page_boxes;
+pub(crate) mod page_labels;
 pub(crate) mod page_tree;

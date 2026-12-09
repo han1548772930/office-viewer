@@ -39,7 +39,8 @@ watch([() => props.field.id, () => props.focusRequest], () => {
 
 function updateText(value: unknown): void { emit('change', { kind: 'text', text: String(value ?? '') }) }
 function updateChoice(value: unknown, immediate = true): void {
-  const values = Array.isArray(value) ? value.map(String) : value == null || value === '' ? [] : [String(value)]
+  const emptyOption = value === '' && props.field.options.some(option => option.value === '')
+  const values = Array.isArray(value) ? value.map(String) : value == null || (value === '' && !emptyOption) ? [] : [String(value)]
   emit('change', { kind: 'choice', values }, immediate)
 }
 

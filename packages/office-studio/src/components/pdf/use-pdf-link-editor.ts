@@ -54,6 +54,10 @@ export function usePdfLinkEditor(options: {
     return owner.studio.getCommandDisabledReasons(command, owner.pdf.getId()).length === 0
   }
 
+  function canContinue({ owner, dialog }: Session): boolean {
+    return owns(owner) && commandEnabled(owner, dialog?.link ? PDF_COMMANDS.updateLink : PDF_COMMANDS.addLink)
+  }
+
   function restore(owner: LinkEditorContext | undefined): void {
     if (owner && !session.value && sameView(owner) && owner.revision === options.revision.value) options.focus()
   }
@@ -90,20 +94,27 @@ export function usePdfLinkEditor(options: {
 
   function place(rectangle: PdfRectangle): void {
     const before = session.value
-    if (!before || before.dialog || !owns(before.owner)) return
+    if (!before || before.dialog || !canContinue(before)) return
     openDialog(before.owner, { rectangle })
   }
 
   function edit(link: PdfPageLink): void {
     const owner = context()
-    if (owns(owner) && commandEnabled(owner, PDF_COMMANDS.updateLink)) openDialog(owner, { rectangle: link.rectangle, link })
+    if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.updateLink)) return
+    const current = owner.pdf.getLinks(owner.pageId).find(candidate => candidate.id === link.id)
+    if (current) openDialog(owner, { rectangle: current.rectangle, link: current })
   }
 
   function submit(rectangle: PdfRectangle, target: PdfLinkTarget): void {
     const before = session.value
-    if (!before?.dialog || !owns(before.owner)) { cancel(false); return }
+    if (!before?.dialog || !canContinue(before)) { cancel(false); return }
     const { pdf, pageId } = before.owner
     const link = before.dialog.link
+    if ((link?.target.kind === 'uri' && target.kind === 'uri' && link.target.url === target.url)
+      || (link?.target.kind === 'page' && target.kind === 'page' && link.target.pageId === target.pageId)) {
+      cancel()
+      return
+    }
     try {
       const changed = link ? pdf.updateLink(pageId, link.id, target) : pdf.addLink(pageId, rectangle, target)
       if (changed) cancel()
@@ -115,7 +126,7 @@ export function usePdfLinkEditor(options: {
 
   function remove(link: PdfPageLink): void {
     const owner = context()
-    if (!owns(owner)) return
+    if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.removeLink)) return
     try {
       const removed = owner.pdf.removeLink(owner.pageId, link.id)
       if (removed && sameView(owner)) {
@@ -125,8 +136,8 @@ export function usePdfLinkEditor(options: {
     } catch (reason) { options.report(reason) }
   }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.pageId, options.revision, options.editable, options.visible], () => {
-    if (session.value && !owns(session.value.owner)) cancel(false)
+  watch(() => session.value && canContinue(session.value), allowed => {
+    if (allowed === false && session.value) cancel(sameView(session.value.owner))
   })
 
   return {

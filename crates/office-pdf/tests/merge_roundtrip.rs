@@ -89,3 +89,63 @@ fn merge_preserves_each_original_destination_when_inserting_between_pages() {
         "duplicate names reported at the merge boundary"
     );
 }
+
+#[test]
+fn merge_keeps_label_ranges_from_each_document_at_the_written_positions() {
+    let mut base = Document::load_mem(&source("Main", 200)).expect("read main source");
+    let with_label = |document: &mut Document, prefix: &str, style: &str, start: i64| {
+        let ranges = vec![
+            0.into(),
+            Object::Dictionary(dictionary! {
+                "S" => Object::Name(style.as_bytes().to_vec()), "P" => Object::string_literal(prefix), "St" => start
+            }),
+        ];
+        let labels = document.add_object(dictionary! { "Nums" => ranges });
+        document
+            .catalog_mut()
+            .expect("source catalog")
+            .set("PageLabels", labels);
+        let mut bytes = Vec::new();
+        document
+            .save_to(&mut bytes)
+            .expect("save the labeled source");
+        bytes
+    };
+    let main = with_label(&mut base, "Ch-", "R", 1);
+    let mut addition = Document::load_mem(&source("Appendix", 400)).expect("read labeled addition");
+    let addition = with_label(&mut addition, "Ap-", "D", 4);
+    let plain = source("Notes", 180);
+    let merged = merge_pdf(&main, &[&addition, &plain], 1, WORKING, OUTPUT)
+        .expect("merge two files between the base pages");
+    let reopened = Document::load_mem(&merged.bytes).expect("open merged native PDF");
+    let ranges = reopened
+        .catalog()
+        .expect("merged catalog")
+        .get_deref(b"PageLabels", &reopened)
+        .and_then(Object::as_dict)
+        .expect("read combined native label tree");
+    let actual = ranges
+        .get_deref(b"Nums", &reopened)
+        .and_then(Object::as_array)
+        .expect("read combined label ranges");
+    assert_eq!(
+        actual,
+        &vec![
+            0.into(),
+            Object::Dictionary(
+                dictionary! { "S" => "R", "P" => Object::string_literal("Ch-"), "St" => 1 }
+            ),
+            1.into(),
+            Object::Dictionary(
+                dictionary! { "S" => "D", "P" => Object::string_literal("Ap-"), "St" => 4 }
+            ),
+            3.into(),
+            Object::Dictionary(dictionary! { "S" => "D", "St" => 4 }),
+            5.into(),
+            Object::Dictionary(
+                dictionary! { "S" => "R", "P" => Object::string_literal("Ch-"), "St" => 2 }
+            ),
+        ],
+        "base and appendix labels remain stable while unlabeled pages receive physical numbers"
+    );
+}

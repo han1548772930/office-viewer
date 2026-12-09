@@ -89,6 +89,7 @@ const rows = computed(() => {
     { title: '修改时间', value: source?.modificationDate },
     { title: '含结构标签', value: yesNo(source?.tagged) },
     { title: '快速网页查看', value: yesNo(source?.fastWebView) },
+    { title: '含数字签名', value: yesNo(source?.signed) },
     { title: '密码保护', value: source?.permissions ? '已加密' : props.information && '未加密' },
     { title: '当前凭据', value: source?.permissions && (source.permissions.owner ? '所有者' : '读者') },
     { title: '读者权限', value: allowed && (allowed.join('、') || '仅查看') },

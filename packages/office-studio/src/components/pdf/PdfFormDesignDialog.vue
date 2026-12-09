@@ -11,7 +11,7 @@ const id = useId()
 const labels: Record<PdfFormKind, string> = { text: '文本字段', checkbox: '复选框', radio: '单选组', dropdown: '下拉框', list: '列表框' }
 const kind = computed(() => props.draft?.kind)
 const choice = computed(() => kind.value === 'dropdown' || kind.value === 'list')
-const defaults = () => ({ name: '', label: '', required: false, readOnly: false, multiline: false, maxLength: null as number | null,
+const defaults = () => ({ name: '', label: '', required: false, readOnly: false, multiline: false, comb: false, maxLength: null as number | null,
   editable: false, multiSelect: false, noToggleToOff: false, text: '', checked: false, onValue: 'Yes', radio: undefined as string | undefined,
   options: '', choices: [] as string[] })
 const fields = ref(defaults())
@@ -37,6 +37,7 @@ function confirm(): void {
   let widgets = design.widgets, defaultValue: PdfFormValue | undefined
   let options: PdfFormDesignField['options']
   if (design.kind === 'text') {
+    if (draft.comb && draft.maxLength === null) { validation.value = '按字符分格需要设置最大字符数。'; return }
     if (draft.maxLength !== null && (!Number.isSafeInteger(draft.maxLength) || draft.maxLength < 1 || draft.maxLength > 65536
       || Array.from(draft.text).length > draft.maxLength)) { validation.value = '文本默认值必须符合最大字符数。'; return }
     defaultValue = { kind: 'text', text: draft.text }
@@ -57,7 +58,7 @@ function confirm(): void {
   }
   emit('submit', { id: design.id, name, label: draft.label.trim() || name, widgets, kind: design.kind,
     required: draft.required, readOnly: draft.readOnly, defaultValue,
-    ...(design.kind === 'text' ? { multiline: draft.multiline, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
+    ...(design.kind === 'text' ? { multiline: draft.multiline, comb: draft.comb, ...(draft.maxLength === null ? {} : { maxLength: draft.maxLength }) } : {}),
     ...(design.kind === 'radio' ? { noToggleToOff: draft.noToggleToOff } : {}),
     ...(design.kind === 'dropdown' ? { editable: draft.editable } : {}), ...(design.kind === 'list' ? { multiSelect: draft.multiSelect } : {}),
     ...(options ? { options } : {}) })
@@ -73,8 +74,9 @@ function confirm(): void {
       <FormItem label="显示名称"><Input v-model:value="fields.label" aria-label="显示名称" :maxlength="1024" /></FormItem>
       <Space wrap><FormItem><Checkbox v-model:checked="fields.required">必填</Checkbox></FormItem><FormItem><Checkbox v-model:checked="fields.readOnly">只读</Checkbox></FormItem></Space>
       <template v-if="kind === 'text'">
-        <FormItem><Checkbox v-model:checked="fields.multiline">多行</Checkbox></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.multiline" :disabled="fields.comb">多行</Checkbox></FormItem>
         <FormItem label="最大字符数"><InputNumber v-model:value="fields.maxLength" :min="1" :max="65536" :precision="0" aria-label="最大字符数" /></FormItem>
+        <FormItem><Checkbox v-model:checked="fields.comb" :disabled="fields.multiline">按字符分格</Checkbox></FormItem>
         <FormItem label="默认值"><Input.TextArea v-if="fields.multiline" v-model:value="fields.text" :rows="2" :maxlength="65536" aria-label="默认值" />
           <Input v-else v-model:value="fields.text" aria-label="默认值" :maxlength="65536" /></FormItem>
       </template>

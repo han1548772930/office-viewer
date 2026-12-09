@@ -225,6 +225,7 @@ function nativeAnnotations(value: unknown, pageCount: number): value is NativePd
       || annotation.parentOrdinal != null && (typeof annotation.parentOrdinal !== 'number'
         || !Number.isSafeInteger(annotation.parentOrdinal) || annotation.parentOrdinal < 0 || annotation.parentOrdinal === annotation.ordinal)
       || typeof annotation.content !== 'string' || typeof annotation.author !== 'string'
+      || annotation.resolved !== undefined && typeof annotation.resolved !== 'boolean'
       || !Array.isArray(annotation.color) || !Array.isArray(annotation.quads) || !Array.isArray(annotation.strokes)
       || typeof annotation.opacity !== 'number' || typeof annotation.lineWidth !== 'number') return false
     const key = `${annotation.sourceIndex}:${annotation.id}`, slot = `${annotation.sourceIndex}:${annotation.ordinal}`
@@ -267,6 +268,7 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || !(field.bounds[0] < field.bounds[2] && field.bounds[1] < field.bounds[3])
       || !charge(field.name, 1024) || !charge(field.label, 1024)
       || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
+      || field.comb !== undefined && typeof field.comb !== 'boolean'
       || field.maxLength !== null && (typeof field.maxLength !== 'number' || !Number.isSafeInteger(field.maxLength) || field.maxLength < 0)
       || field.onValue !== null && !charge(field.onValue, 1024)
       || !Array.isArray(field.options) || field.options.length > 1024

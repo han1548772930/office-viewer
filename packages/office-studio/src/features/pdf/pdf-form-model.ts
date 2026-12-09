@@ -23,6 +23,7 @@ export interface PdfFormField {
   readonly required: boolean
   readonly multiline: boolean
   readonly password: boolean
+  readonly comb?: boolean
   readonly maxLength: number | null
   readonly editable: boolean
   readonly multiSelect: boolean
@@ -56,6 +57,7 @@ export interface PdfFormDesignField {
   readonly required?: boolean
   readonly readOnly?: boolean
   readonly multiline?: boolean
+  readonly comb?: boolean
   readonly maxLength?: number
   readonly editable?: boolean
   readonly multiSelect?: boolean
@@ -132,13 +134,18 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       return { pageIndex: page.index, bounds, basisRotation: page.rotation,
         ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
     })
-    const { id, name, kind, required = false, readOnly = false, multiline = false, maxLength,
+    const { id, name, kind, required = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false } = field
-    if (![required, readOnly, multiline, editable, multiSelect, noToggleToOff].every(value => typeof value === 'boolean')) {
+    if (![required, readOnly, multiline, editable, multiSelect, noToggleToOff].every(value => typeof value === 'boolean')
+      || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
+    if (comb && (kind !== 'text' || multiline || maxLength === undefined || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
+      throw new TypeError('PDF comb fields require single-line text and a character limit.')
+    }
     return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options,
-      widgets: placements, ...(maxLength === undefined ? {} : { maxLength }), ...(defaultValue === undefined ? {} : { defaultValue }) }
+      widgets: placements, ...(comb ? { comb } : {}), ...(maxLength === undefined ? {} : { maxLength }),
+      ...(defaultValue === undefined ? {} : { defaultValue }) }
   })
   return { fields: result, removeFieldIds: [...remove] }
 }

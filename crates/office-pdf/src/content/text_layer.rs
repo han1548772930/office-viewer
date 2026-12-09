@@ -136,8 +136,8 @@ fn collect_spans(
         } else {
             0.0
         };
-        let current = TextNeighbor::new(&span, line_rect, font_size / f64::from(crop.width));
-        let separator_before = previous.map_or("", |previous| separator(previous, current));
+        let current = TextNeighbor::new(&span, line_rect, crop.width);
+        let separator_before = previous.map_or("", |previous| current.separator_after(previous));
         previous = Some(current);
         output.push(PdfTextSpan {
             id: format!("text-{}-{index}", page.source_index),
@@ -293,7 +293,7 @@ impl RunFrame {
 }
 
 #[derive(Clone, Copy)]
-struct TextNeighbor {
+pub(crate) struct TextNeighbor {
     rectangle: PdfSearchRectangle,
     em_width: f64,
     horizontal: bool,
@@ -305,10 +305,10 @@ struct TextNeighbor {
 }
 
 impl TextNeighbor {
-    fn new(span: &TextSpan, rectangle: PdfSearchRectangle, em_width: f64) -> Self {
+    pub(crate) fn new(span: &TextSpan, rectangle: PdfSearchRectangle, page_width: f32) -> Self {
         Self {
             rectangle,
-            em_width,
+            em_width: f64::from(span.font_size.max(0.0)) / f64::from(page_width),
             horizontal: span.wmode == 0 && span.rotation_degrees == 0.0 && !span.mirrored,
             rtl: span.rtl_draw_logical,
             starts_space: span.text.starts_with(char::is_whitespace),
@@ -317,34 +317,34 @@ impl TextNeighbor {
             ends_line: span.text.ends_with(['\r', '\n']),
         }
     }
-}
 
-fn separator(previous: TextNeighbor, next: TextNeighbor) -> &'static str {
-    if previous.ends_line || next.starts_line {
-        return "";
-    }
-    let a = previous.rectangle;
-    let b = next.rectangle;
-    let overlap = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
-    if !previous.horizontal
-        || !next.horizontal
-        || previous.rtl != next.rtl
-        || overlap < a.height.min(b.height) * 0.4
-    {
-        return "\n";
-    }
-    let em_width = previous.em_width.min(next.em_width);
-    let (gap, backwards) = if next.rtl {
-        (a.x - b.x - b.width, b.x - a.x)
-    } else {
-        (b.x - a.x - a.width, a.x - b.x)
-    };
-    if backwards > em_width {
-        "\n"
-    } else if !previous.ends_space && !next.starts_space && gap > em_width * 0.2 {
-        " "
-    } else {
-        ""
+    pub(crate) fn separator_after(self, previous: Self) -> &'static str {
+        if previous.ends_line || self.starts_line {
+            return "";
+        }
+        let a = previous.rectangle;
+        let b = self.rectangle;
+        let overlap = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+        if !previous.horizontal
+            || !self.horizontal
+            || previous.rtl != self.rtl
+            || overlap < a.height.min(b.height) * 0.4
+        {
+            return "\n";
+        }
+        let em_width = previous.em_width.min(self.em_width);
+        let (gap, backwards) = if self.rtl {
+            (a.x - b.x - b.width, b.x - a.x)
+        } else {
+            (b.x - a.x - a.width, a.x - b.x)
+        };
+        if backwards > em_width {
+            "\n"
+        } else if !previous.ends_space && !self.starts_space && gap > em_width * 0.2 {
+            " "
+        } else {
+            ""
+        }
     }
 }
 

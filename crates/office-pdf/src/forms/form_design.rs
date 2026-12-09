@@ -27,6 +27,7 @@ const RADIO: i64 = 1 << 15;
 const COMBO: i64 = 1 << 17;
 const EDITABLE: i64 = 1 << 18;
 const MULTI_SELECT: i64 = 1 << 21;
+const DO_NOT_SCROLL: i64 = 1 << 23;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +77,9 @@ pub struct PdfFormDesignFieldSpec {
     pub read_only: bool,
     #[serde(default)]
     pub multiline: bool,
+    /// Positions each character in one cell of a single-line text Widget.
+    #[serde(default)]
+    pub comb: bool,
     #[serde(default)]
     pub max_length: Option<usize>,
     #[serde(default)]
@@ -249,6 +253,9 @@ impl ExistingFields {
 
 fn native_type(spec: &PdfFormDesignFieldSpec) -> (&'static str, i64) {
     let (kind, mut flags) = match spec.kind {
+        // ONLYOFFICE sdkjs 9d213886 pdf/src/forms/text.js SetComb pairs the
+        // comb display with a fixed character limit and disabled scrolling.
+        PdfFormDesignKind::Text if spec.comb => ("Tx", form::FLAG_COMB | DO_NOT_SCROLL),
         PdfFormDesignKind::Text => ("Tx", if spec.multiline { MULTILINE } else { 0 }),
         PdfFormDesignKind::Checkbox => ("Btn", 0),
         PdfFormDesignKind::Radio => (
@@ -323,7 +330,9 @@ fn validate_field(
     {
         return Err(PdfError::Invalid("Invalid authored PDF field properties"));
     }
-    if (field.max_length.is_some() || field.multiline) && field.kind != PdfFormDesignKind::Text
+    if (field.max_length.is_some() || field.multiline || field.comb)
+        && field.kind != PdfFormDesignKind::Text
+        || field.comb && (field.multiline || field.max_length.is_none())
         || field.editable && field.kind != PdfFormDesignKind::Dropdown
         || field.multi_select && field.kind != PdfFormDesignKind::List
         || field.no_toggle_to_off && field.kind != PdfFormDesignKind::Radio
@@ -933,6 +942,7 @@ mod tests {
             required: false,
             read_only: false,
             multiline: false,
+            comb: false,
             max_length: None,
             editable: false,
             multi_select: false,
@@ -984,6 +994,58 @@ mod tests {
             .1
             .as_dict()
             .expect("native Widget dictionary")
+    }
+
+    #[test]
+    fn native_comb_requires_a_character_limit_and_centers_each_glyph() {
+        let (mut document, pages) = empty_document();
+        let mut code = field("code", PdfFormDesignKind::Text);
+        code.comb = true;
+        code.default_value = Some(PdfFormValue::Text { text: "AB".into() });
+        let mut change = PdfFormDesignPlan {
+            fields: vec![code],
+            remove_field_ids: Vec::new(),
+        };
+        assert!(
+            matches!(
+                write_form_design(&mut document, &pages, &change),
+                Err(PdfError::Invalid(_))
+            ),
+            "a comb field without MaxLen must be rejected before mutation"
+        );
+        change.fields[0].max_length = Some(8);
+        write_form_design(&mut document, &pages, &change).expect("write a native comb field");
+        let saved = roundtrip(&mut document);
+        let widgets = form::read_form_fields(&saved, &pages).expect("read the comb Widget");
+        let widget = &widgets[0];
+        assert!(widget.comb, "the native Comb flag must survive reopening");
+        assert_eq!(widget.max_length, Some(8));
+        let native = native_widget(&saved, pages[0], widget.ordinal);
+        let owner = native
+            .get_deref(b"Parent", &saved)
+            .and_then(Object::as_dict)
+            .expect("shared field owner");
+        let flags = owner
+            .get(b"Ff")
+            .and_then(Object::as_i64)
+            .expect("field carries its flags");
+        assert_eq!(
+            flags & (form::FLAG_COMB | super::DO_NOT_SCROLL),
+            form::FLAG_COMB | super::DO_NOT_SCROLL
+        );
+        let appearance = native
+            .get_deref(b"AP", &saved)
+            .and_then(Object::as_dict)
+            .expect("comb Widget appearance");
+        let normal = appearance
+            .get_deref(b"N", &saved)
+            .and_then(Object::as_stream)
+            .expect("comb appearance stream");
+        let operators = std::str::from_utf8(&normal.content).expect("read appearance operators");
+        assert!(
+            operators.contains("<41> Tj") && operators.contains("<42> Tj"),
+            "each character must be positioned in its own comb cell"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import type { FPdf, PdfPage } from '@office-studio/office-studio'
 import { officeAPI, studio } from './runtime'
-import type { NoticeType, WorkspacePdfOutput } from './workspace-file-operations'
+import type { FileAction, NoticeType, WorkspacePdfOutput } from './workspace-file-operations'
 
 interface PdfSession {
   pdf: FPdf
@@ -24,7 +24,8 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
   const passwordRequest = shallowRef<PdfPasswordRequest>()
   const activePdf = computed(() => selectedId.value ? sessions.get(selectedId.value)?.pdf : undefined)
   const canView = computed(() => { void stateVersion.value; return activePdf.value?.can('view') ?? false })
-  const canExport = computed(() => { void stateVersion.value; return activePdf.value?.can('save') ?? false })
+  const canSave = computed(() => { void stateVersion.value; return activePdf.value?.can('save') ?? false })
+  const canExport = computed(() => { void stateVersion.value; return activePdf.value?.can('export') ?? false })
   function readableName(pdf: FPdf | undefined): string {
     try { return pdf?.getName() ?? 'PDF' } catch { return 'PDF' }
   }
@@ -155,19 +156,20 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
     remove(id)
   }
 
-  function captureOutput(): WorkspacePdfOutput {
+  function captureOutput(action: FileAction): WorkspacePdfOutput {
     const pdf = activePdf.value
-    if (!pdf?.can('save')) throw new Error('当前用户没有 PDF 保存权限。')
+    const copy = action !== 'save', capability = copy ? 'export' : 'save'
+    if (!pdf?.can(capability)) throw new Error(copy ? '当前用户没有 PDF 导出权限。' : '当前用户没有 PDF 保存权限。')
     const unitId = pdf.getId(), revision = pdf.getRevision(), pages = pdf.getPages(), user = studio.currentUserId
     const originalName = pdf.getName()
     const fileName = /\.pdf$/i.test(originalName) ? originalName : `${originalName}.pdf`
     const assertCurrent = () => {
-      if (sessions.get(unitId)?.pdf !== pdf || studio.isDisposed || studio.currentUserId !== user || !pdf.can('save')
+      if (sessions.get(unitId)?.pdf !== pdf || studio.isDisposed || studio.currentUserId !== user || !pdf.can(capability)
         || pdf.getRevision() !== revision) throw new Error('PDF 或导出权限已变化，请重新保存。')
     }
     return {
       unitId, fileName, assertCurrent,
-      write: signal => pdf.exportPdf({ signal, fileName }),
+      write: signal => pdf.exportPdf({ signal, fileName, asCopy: copy }),
       download: file => officeAPI.downloadFile(file, file.name, 'pdf'),
       markSaved() {
         assertCurrent()
@@ -188,6 +190,6 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
     visible.value = false
   }
 
-  return { activePdf, visible, documents, canView, canExport, name, modified, focusRequest, pendingClose,
+  return { activePdf, visible, documents, canView, canSave, canExport, name, modified, focusRequest, pendingClose,
     passwordRequest, submitPassword, cancelPassword, open, create, show, requestClose, close, captureOutput, report, dispose }
 }

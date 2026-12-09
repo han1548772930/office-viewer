@@ -3028,6 +3028,7 @@ export class OfficeStudio {
     return {
       extensions: workbenchMenuRegistryFor(this),
       contextPosition: this.getDocumentModel(unitId) ? 'contextMenu.paragraph' : 'contextMenu.mainArea',
+      ...(hasPdfUnitId(this, unitId) ? { menuUnitId: unitId } : {}),
       bind: run => {
         this.workbenchUiOwners.set(unitId, run)
         return { dispose: () => { if (this.workbenchUiOwners.get(unitId) === run) this.workbenchUiOwners.delete(unitId) } }

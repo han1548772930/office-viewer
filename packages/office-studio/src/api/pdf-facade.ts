@@ -28,6 +28,8 @@ import { contentImageAssets, contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.ts'
 import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
+import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS } from '../features/pdf/pdf-workbench-actions.ts'
+import { PdfWorkbenchHosts } from '../features/pdf/pdf-workbench-hosts.ts'
 import { createWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
 export const PDF_COMMANDS = Object.freeze({
@@ -82,7 +84,13 @@ export type PdfPermissionProvider = (context: Readonly<{
 export interface PdfUnitOptions { id?: string; name?: string; makeCurrent?: boolean }
 export interface PdfCreateOptions extends PdfUnitOptions { width?: number; height?: number }
 export interface PdfOpenOptions extends PdfUnitOptions, NativePdfTaskOptions { password?: string }
-export interface PdfExportOptions extends NativePdfTaskOptions { pageIds?: readonly string[]; fileName?: string; password?: string }
+export interface PdfExportOptions extends NativePdfTaskOptions {
+  pageIds?: readonly string[]
+  fileName?: string
+  password?: string
+  /** Authorizes a full-file copy under the PDF export permission. */
+  asCopy?: boolean
+}
 export interface PdfDownloadOptions extends NativePdfTaskOptions, PdfDownloadSettings { fileName?: string }
 export interface PdfProtectionOutputOptions extends NativePdfTaskOptions { fileName?: string }
 export interface PdfProtectionOptions extends PdfProtectionOutputOptions, PdfFilePermissionSettings {
@@ -288,6 +296,13 @@ function pagePlan(pages: readonly PdfPage[], sourceLinks: PdfUnit['links'], sour
 }
 
 function cancelPdfTask(): DOMException { return new DOMException('PDF unit or revision changed.', 'AbortError') }
+
+function pdfOutputCapability(options: unknown): 'save' | 'export' {
+  if (!options || typeof options !== 'object') return 'save'
+  const { asCopy, pageIds } = options as PdfExportOptions
+  if (asCopy !== undefined && typeof asCopy !== 'boolean') throw new TypeError('Invalid PDF copy option.')
+  return pageIds !== undefined || asCopy === true ? 'export' : 'save'
+}
 
 function pdfPassword(password: string): Uint8Array<ArrayBuffer> {
   if (typeof password !== 'string' || password.length > 127 || /[\u0000\ud800-\udfff]/u.test(password)) {
@@ -531,10 +546,13 @@ export class PdfUnits {
   private active?: string
 
   readonly commands: OfficeStudio
+  readonly workbench = new PdfWorkbenchHosts()
 
   constructor(commands: OfficeStudio) {
     this.commands = commands
     this.subscriptions = [
+      ...Object.values(PDF_WORKBENCH_ACTIONS).map(action =>
+        commands.registerCommand(action, (input: unknown) => this.workbench.run(action, input))),
       commands.registerCommand(PDF_COMMANDS.changePages, ({ unitId, change }: { unitId: string; change: PdfPageChange }) => this.change(unitId, change)),
       commands.registerCommand(PDF_COMMANDS.changePageFrame, ({ unitId, change, options }:
         { unitId: string; change: PdfPageFrameChange; options?: NativePdfTaskOptions }) =>
@@ -910,7 +928,7 @@ export class PdfUnits {
   deactivate(): void { this.active = undefined }
 
   async exportThroughCommand(unit: PdfUnit, options: PdfExportOptions): Promise<File> {
-    const action = options.pageIds === undefined ? 'save' : 'export'
+    const action = pdfOutputCapability(options)
     this.assert(unit, action)
     const { password: _password, ...output } = options
     const params = { unitId: unit.id, options: output }
@@ -1144,10 +1162,21 @@ export class PdfUnits {
     } }
   }
 
+  captureView(unitId: string): { unitId: string; assertCurrent(): void } {
+    const unit = this.requireUnit(unitId)
+    const revision = unit.revision, user = this.commands.currentUserId
+    const assertCurrent = () => {
+      this.assert(unit, 'view')
+      if (unit.revision !== revision || this.commands.currentUserId !== user) throw cancelPdfTask()
+    }
+    assertCurrent()
+    return { unitId, assertCurrent }
+  }
+
   private commandCapability(unit: PdfUnit, commandId: string, options: unknown): PdfCapability {
     switch (commandId) {
       case PDF_COMMANDS.export:
-        return options && typeof options === 'object' && 'pageIds' in options && options.pageIds !== undefined ? 'export' : 'save'
+        return options && typeof options === 'object' ? pdfOutputCapability(options) : 'save'
       case PDF_COMMANDS.sanitize:
       case PDF_COMMANDS.downloadAs:
       case PDF_COMMANDS.protect:
@@ -1179,6 +1208,7 @@ export class PdfUnits {
     const unit = this.units.get(id)
     if (!unit) return !!opening
     this.units.delete(id)
+    this.workbench.close(id)
     this.cancelTasks(unit)
     this.credentials.get(unit)?.fill(0)
     this.credentials.delete(unit)
@@ -1331,8 +1361,9 @@ export class PdfUnits {
     const normalized = normalizeAnnotation(input?.kind === 'stamp' && input.stampName === undefined
       ? { ...input, stampName: 'SB_Draft' } : input)
     if (normalized.kind === 'stamp' && !isPdfBuiltinStamp(normalized.stampName)) throw new TypeError('Unknown PDF stamp preset.')
-    if (normalized.parentId && !visibleAnnotations(page, native).some(annotation => annotation.id === normalized.parentId)) {
-      throw new RangeError('PDF annotation parent not found.')
+    if (normalized.parentId) {
+      const parent = visibleAnnotations(page, native).find(annotation => annotation.id === normalized.parentId)
+      if (!parent || normalized.reviewState !== undefined && parent.parentId) throw new RangeError('PDF annotation parent not found.')
     }
     const ids = new Set([...native, ...(page.annotations ?? [])].map(annotation => annotation.id))
     let id: string
@@ -1357,8 +1388,8 @@ export class PdfUnits {
     const previous = visible.find(annotation => annotation.id === id)
     if (!previous) return false
     if ((patch.kind !== undefined && patch.kind !== previous.kind)
-      || ('parentId' in patch && patch.parentId !== previous.parentId)) {
-      throw new TypeError('PDF annotation type and reply identity cannot change.')
+      || ('parentId' in patch && patch.parentId !== previous.parentId) || patch.reviewState !== undefined) {
+      throw new TypeError('PDF annotation type, reply identity and review records cannot change.')
     }
     const normalized = normalizeAnnotation({ ...previous, ...patch })
     if (normalized.kind === 'stamp' && normalized.stampName !== previous.stampName && !isPdfBuiltinStamp(normalized.stampName)) {
@@ -1387,7 +1418,7 @@ export class PdfUnits {
     const native = this.nativeAnnotations(unit, page)
     const visible = visibleAnnotations(page, native)
     if (!visible.some(annotation => annotation.id === id)) return false
-    const removedThread = annotationThread(visible, id)
+    const removedThread = annotationThread([...(page.annotations ?? []), ...visible], id)
     const removed = new Set(page.removedAnnotations)
     for (const annotation of native) if (removedThread.has(annotation.id)) removed.add(annotation.id)
     const annotations = (page.annotations ?? []).filter(annotation => !removedThread.has(annotation.id))
@@ -1665,6 +1696,7 @@ export class PdfUnits {
     for (const id of Array.from(this.opening.keys())) this.close(id)
     for (const id of Array.from(this.units.keys())) this.close(id)
     for (const registration of this.subscriptions) registration.dispose()
+    this.workbench.dispose()
   }
 
   private requireUnit(id: string): PdfUnit {
@@ -1800,7 +1832,7 @@ export class PdfUnits {
   }
 
   private async exportUnit(unit: PdfUnit, options: PdfExportOptions): Promise<File> {
-    const action = options.pageIds === undefined ? 'save' : 'export'
+    const action = pdfOutputCapability(options)
     this.assert(unit, action)
     const revision = unit.revision, userId = this.commands.currentUserId
     let pages = unit.pages
@@ -1821,7 +1853,7 @@ export class PdfUnits {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
       const bytes = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
-        { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: action === 'export',
+        { type: 'write', source: unit.source, sourcePassword: this.credentials.get(unit), plan: pagePlan(pages, unit.links, unit.annotations), extraction: options.pageIds !== undefined,
           images: contentImageAssets(pages, unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, action)
@@ -2186,11 +2218,12 @@ export class PdfUnits {
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
     }
     try {
-      return await outputNativePdfPrint(unit.name, pages, options.color === 'grayscale', {
+      return await outputNativePdfPrint(unit.name, pages, options, {
         signal, check,
-        render: (pageId, workingBytes) => {
+        render: (pageId, workingBytes, scale) => {
           check()
-          return this.renderPage(unit, pageId, { dpi: unit.information?.permissions?.highQualityPrint === false ? 72 : 150,
+          const sourceDpi = unit.information?.permissions?.highQualityPrint === false ? 72 : 150
+          return this.renderPage(unit, pageId, { dpi: Math.max(1, Math.floor(sourceDpi * Math.min(scale, 1))),
             includeAnnotations: options.includeAnnotations, signal,
             budget: { maxWorkingBytes: workingBytes } })
         },
@@ -2396,5 +2429,11 @@ export function disposePdfUnit(studio: OfficeStudio, id: string): boolean {
 }
 
 export function capturePdfCommandTarget(studio: OfficeStudio, id: string, params: unknown) {
-  if (Object.values(PDF_COMMANDS).some(command => command === id)) return registries.get(studio.authority)?.capture(id, params)
+  const units = registries.get(studio.authority)
+  if (Object.values(PDF_COMMANDS).some(command => command === id)) return units?.capture(id, params)
+  if (units && isPdfWorkbenchAction(id)) {
+    const host = units.workbench.capture(params)
+    const view = units.captureView(host.unitId)
+    return { unitId: host.unitId, assertCurrent() { view.assertCurrent(); host.assertCurrent() } }
+  }
 }

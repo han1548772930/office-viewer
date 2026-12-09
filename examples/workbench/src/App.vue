@@ -22,13 +22,13 @@ const {
   requestRename, renameFile, onExcelChange, onDocumentChange, saveWorkbook,
   saveDocument, selectPdf, requestClosePdf, closePdf, onDragOver, onDrop,
 } = useWorkspaceController()
-const { activePdf, canView: pdfCanView, canExport: pdfCanExport, documents: pdfDocuments, pendingClose: pendingClosePdf } = pdf
+const { activePdf, canView: pdfCanView, canSave: pdfCanSave, canExport: pdfCanExport, documents: pdfDocuments, pendingClose: pendingClosePdf } = pdf
 const { passwordRequest: pdfPasswordRequest } = pdf
 
 interface WorkbenchHandle { save: () => void; focus?: () => void }
 const workbookRef = ref<WorkbenchHandle | null>(null)
 const documentRef = ref<WorkbenchHandle | null>(null)
-const pdfRef = ref<{ focus: () => void } | null>(null)
+const pdfRef = ref<{ focus: () => void; save: () => void; saveCopy: () => void } | null>(null)
 function activeWorkbench() { return activeKind.value === 'pdf' ? pdfRef.value : activeKind.value === 'workbook' ? workbookRef.value : documentRef.value }
 function focusActiveWorkbench(): void {
   const workbench = activeWorkbench()
@@ -119,6 +119,8 @@ function onHeaderAction(action: WorkspaceHeaderAction): void {
   else if (action === 'new-pdf') requestNew('pdf')
   else if (action === 'close-pdf') requestClosePdf()
   else if (action === 'open') requestImport()
+  else if (action === 'save' && activeKind.value === 'pdf') pdfRef.value?.save()
+  else if (action === 'export' && activeKind.value === 'pdf') pdfRef.value?.saveCopy()
   else if (action === 'save' || action === 'export' || action === 'export-pdf') requestExport(action)
   else if (action === 'rename') requestRename()
   else if (action === 'diagnostics') diagnosticsOpen.value = true
@@ -139,7 +141,12 @@ function onGlobalKeydown(event: KeyboardEvent): void {
     if (key === 's') event.preventDefault()
     return
   }
-  if (key === 's') { event.preventDefault(); requestExport(); return }
+  if (key === 's') {
+    event.preventDefault()
+    if (activeKind.value === 'pdf') pdfRef.value?.save()
+    else requestExport()
+    return
+  }
   if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return
   if (key === 'z' && !event.shiftKey) { event.preventDefault(); undoContent() }
   else if (key === 'y' || (key === 'z' && event.shiftKey)) { event.preventDefault(); redoContent() }
@@ -153,7 +160,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
   <ConfigProvider :locale="componentLocale" :direction="direction" :theme="workbenchTheme">
   <Layout v-if="workspaceActive" class="app-shell" @dragover="onDragOver" @drop="onDrop">
     <WorkspaceHeader
-      :active-kind="activeKind" :file-name="activeFileName" :modified="modified" :pdf-documents="pdfDocuments" :pdf-can-export="pdfCanExport"
+      :active-kind="activeKind" :file-name="activeFileName" :modified="modified" :pdf-documents="pdfDocuments" :pdf-can-save="pdfCanSave" :pdf-can-export="pdfCanExport"
       :parser-status="editor.state.parserStatus" :parser-message="editor.state.parserMessage"
       :export-task="exportTask" :diagnostic-count="editor.state.diagnostics.length" :locale="locale as OfficeLocale"
       :ribbon-variant="ribbonVariant" :direction="direction" :dark="preferences.dark" :accent="themeAccent" :region="preferences.region" :chrome="preferences.chrome" :zoom="preferences.zoom"
@@ -191,7 +198,7 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
       </KeepAlive>
       <template v-if="activeKind === 'pdf'">
         <PdfWorkbench v-if="activePdf && pdfCanView" :key="activePdf.getId()" ref="pdfRef" :pdf="activePdf" :studio="studio"
-          :ribbon-variant="ribbonVariant" :show-header="false" class="workbench" @save="requestExport()" />
+          :ribbon-variant="ribbonVariant" :show-header="false" class="workbench" @save="requestExport()" @save-copy="requestExport('export')" />
         <Result v-else-if="activePdf" status="403" :title="t('workspace.pdf-view-denied', '无权查看该 PDF')" />
       </template>
     </main>

@@ -9,6 +9,7 @@ use crate::annotations::annotation::{self, PdfAnnotationSpec};
 use crate::content::content_images::PdfContentImageAssetSpec;
 use crate::content::content_objects::{self, PdfContentObjectSpec};
 use crate::content::text_edit::{self, PdfTextEdit};
+use crate::document::page_labels;
 use crate::forms::form::{self, PdfFormValueSpec};
 use crate::navigation::link_write::{self, PdfLinkSpec};
 use crate::navigation::outline;
@@ -471,7 +472,27 @@ pub(crate) fn write_pdf_with_images(
         return Err(PdfError::Signed);
     }
 
-    outline::clear_outline_targets(&mut document, &original, &retained)?;
+    let order_changed = original.len() != pages.len()
+        || pages
+            .iter()
+            .enumerate()
+            .any(|(index, page)| page.source_index != Some(index));
+    if !original.is_empty() && order_changed {
+        outline::preserve_local_targets(&mut document, &original, &retained)?;
+        let mut label_budget = working_bytes / 8;
+        let ranges = page_labels::read_ranges(&document, original.len(), &mut label_budget)?;
+        if !ranges.is_empty() {
+            let mut numbers = Vec::new();
+            page_labels::append_numbers(
+                &mut numbers,
+                &ranges,
+                0,
+                pages.iter().map(|page| page.source_index),
+                &mut label_budget,
+            )?;
+            page_labels::write_numbers(&mut document, numbers)?;
+        }
+    }
     let mut children = Vec::with_capacity(pages.len());
     for page in pages {
         let id = if let Some(index) = page.source_index {

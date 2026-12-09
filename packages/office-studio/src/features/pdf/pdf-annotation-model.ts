@@ -19,13 +19,17 @@ export interface PdfAnnotationInput {
   content?: string
   author?: string
   parentId?: string
+  /** Native review replies update the parent comment's resolved state. */
+  reviewState?: 'completed' | 'none'
   stampName?: string
   stampDate?: string
 }
 
-export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'stampName' | 'stampDate'>> {
+export interface PdfAnnotation extends Required<Omit<PdfAnnotationInput, 'parentId' | 'reviewState' | 'stampName' | 'stampDate'>> {
   readonly id: string
   readonly parentId?: string
+  readonly reviewState?: PdfAnnotationInput['reviewState']
+  readonly resolved?: boolean
   readonly stampName?: string
   readonly stampDate?: string
 }
@@ -98,9 +102,11 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
   const opacity = input.opacity ?? (kind === 'highlight' ? 0.45 : 1)
   const lineWidth = input.lineWidth ?? 1.5
   const content = input.content ?? '', author = input.author ?? ''
+  const reviewState = input.reviewState
   if (!tuple(color, 3) || !unit(opacity) || typeof lineWidth !== 'number' || !Number.isFinite(lineWidth)
     || lineWidth < 0 || lineWidth > 72 || !text(content) || !text(author, 1024)
-    || input.parentId !== undefined && (kind !== 'text' || !validAnnotationId(input.parentId))) {
+    || input.parentId !== undefined && (kind !== 'text' || !validAnnotationId(input.parentId))
+    || reviewState !== undefined && (kind !== 'text' || !input.parentId || reviewState !== 'completed' && reviewState !== 'none')) {
     throw new TypeError('Invalid PDF annotation appearance or content.')
   }
   const { bounds } = input
@@ -124,6 +130,7 @@ export function normalizeAnnotation(input: PdfAnnotationInput): Omit<PdfAnnotati
     kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, quads, strokes,
     color: Object.freeze([...color]) as PdfAnnotationColor, opacity, lineWidth, content, author,
     ...(input.parentId ? { parentId: input.parentId } : {}),
+    ...(reviewState !== undefined ? { reviewState } : {}),
     ...(stampName ? { stampName } : {}),
     ...(stampDate ? { stampDate } : {}),
   })
@@ -174,13 +181,19 @@ export function visibleAnnotations(page: PdfPage, native: readonly NativePdfAnno
   const nativeByOrdinal = new Map(native.map(annotation => [annotation.ordinal, annotation.id]))
   const removed = new Set(page.removedAnnotations)
   const annotations = new Map<string, PdfAnnotation>()
+  const reviewStates = new Map<string, boolean>()
   for (const { sourceIndex: _source, ordinal: _ordinal, parentOrdinal, ...annotation } of native) {
+    if (annotation.resolved !== undefined) reviewStates.set(annotation.id, annotation.resolved)
     if (removed.has(annotation.id)) continue
     const parentId = parentOrdinal == null ? undefined : nativeByOrdinal.get(parentOrdinal)
     annotations.set(annotation.id, rotateAnnotation({ ...annotation, parentId }, page.rotation))
   }
   for (const annotation of page.annotations ?? []) {
-    annotations.set(annotation.id, rotateAnnotation(annotation, page.rotation))
+    if (annotation.reviewState !== undefined && annotation.parentId) {
+      reviewStates.set(annotation.parentId, annotation.reviewState === 'completed')
+    } else {
+      annotations.set(annotation.id, rotateAnnotation(annotation, page.rotation))
+    }
   }
   // A native reply can be omitted from the writer's returned inventory if its
   // parent's annotation falls outside the crop. Only filter explicitly removed
@@ -196,10 +209,11 @@ export function visibleAnnotations(page: PdfPage, native: readonly NativePdfAnno
       }
     }
   }
-  return Array.from(annotations.values()).filter(annotation => !hidden.has(annotation.id))
+  return Array.from(annotations.values()).filter(annotation => !hidden.has(annotation.id)).map(annotation =>
+    reviewStates.has(annotation.id) ? { ...annotation, resolved: reviewStates.get(annotation.id) } : annotation)
 }
 
-export function annotationThread(annotations: readonly PdfAnnotation[], id: string): ReadonlySet<string> {
+export function annotationThread(annotations: readonly PdfAnnotation[], ids: string | readonly string[]): ReadonlySet<string> {
   const children = new Map<string, string[]>()
   for (const annotation of annotations) {
     if (!annotation.parentId) continue
@@ -207,7 +221,8 @@ export function annotationThread(annotations: readonly PdfAnnotation[], id: stri
     replies.push(annotation.id)
     children.set(annotation.parentId, replies)
   }
-  const result = new Set([id]), pending = [id]
+  const pending = typeof ids === 'string' ? [ids] : [...ids]
+  const result = new Set(pending)
   while (pending.length) {
     for (const child of children.get(pending.pop()!) ?? []) {
       if (result.has(child)) continue

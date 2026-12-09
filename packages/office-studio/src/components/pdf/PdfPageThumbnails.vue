@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
-import type { MenuItemType } from 'antdv-next'
 import { X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
-import { PDF_WORKBENCH_ACTIONS as actions } from './pdf-workbench-actions.ts'
+import { PDF_WORKBENCH_ACTIONS as actions } from '../../features/pdf/pdf-workbench-actions.ts'
 
 const props = defineProps<{
   pdf: FPdf
@@ -19,6 +18,7 @@ const props = defineProps<{
   exportable: boolean
   frameEditable?: boolean
   includeAnnotations?: boolean
+  isActionDisabled?: (action: string, pageId: string) => boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -68,8 +68,15 @@ function updateScroll(): void {
   visibleHeight.value = element.clientHeight
 }
 
-function menuItems(index: number): MenuItemType[] {
-  const pageActions: MenuItemType[] = []
+interface ThumbnailMenuItem {
+  key: string
+  label: string
+  disabled?: boolean
+  danger?: boolean
+}
+
+function menuItems(index: number, pageId: string): ThumbnailMenuItem[] {
+  const pageActions: ThumbnailMenuItem[] = []
   if (props.editable) pageActions.push(
     { key: actions.insertBefore, label: '在前面插入空白页', disabled: props.pages.length === 4000 },
     { key: actions.insertAfter, label: '在后面插入空白页', disabled: props.pages.length === 4000 },
@@ -88,18 +95,29 @@ function menuItems(index: number): MenuItemType[] {
     { key: actions.remove, label: '删除页面', danger: true, disabled: props.pages.length <= 1 },
   )
   if (props.exportable) pageActions.push({ key: actions.extractPages, label: '提取页面' })
-  return pageActions
+  return pageActions.map(item => ({ ...item, disabled: item.disabled || props.isActionDisabled?.(item.key, pageId) }))
+}
+
+function executeAction(action: string, pageId: string): void {
+  const index = props.pages.findIndex(page => page.id === pageId)
+  if (index < 0) return
+  const item = menuItems(index, pageId).find(item => item.key === action)
+  if (item && !item.disabled) emit('execute', action, pageId)
+}
+
+function canMove(pageId: string): boolean {
+  return props.editable && props.pages.length > 1 && !props.isActionDisabled?.(actions.movePage, pageId)
 }
 
 function startDrag(event: DragEvent, pageId: string): void {
-  if (!props.editable || !event.dataTransfer) { event.preventDefault(); return }
+  if (!canMove(pageId) || !event.dataTransfer) { event.preventDefault(); return }
   dragId.value = pageId
   event.dataTransfer.effectAllowed = 'move'
   event.dataTransfer.setData('application/x-office-studio-pdf-page', pageId)
 }
 
 function dragOver(event: DragEvent, index: number): void {
-  if (!props.editable || !dragId.value || !event.dataTransfer) return
+  if (!dragId.value || !canMove(dragId.value) || !event.dataTransfer) return
   event.preventDefault()
   event.dataTransfer.dropEffect = 'move'
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -109,17 +127,19 @@ function dragOver(event: DragEvent, index: number): void {
 function finishDrag(): void { dragId.value = ''; drop.value = undefined }
 
 function dropPage(event: DragEvent): void {
-  if (!props.editable || !dragId.value || !drop.value) return
-  event.preventDefault()
-  const from = props.pages.findIndex(page => page.id === dragId.value)
-  const target = drop.value.index + (drop.value.after ? 1 : 0)
-  const index = target - (from < target ? 1 : 0)
-  if (from >= 0 && from !== index) emit('move', dragId.value, index)
+  const id = dragId.value, placement = drop.value
   finishDrag()
+  if (!id || !placement || !canMove(id)) return
+  event.preventDefault()
+  const from = props.pages.findIndex(page => page.id === id)
+  const target = placement.index + (placement.after ? 1 : 0)
+  const index = target - (from < target ? 1 : 0)
+  if (from >= 0 && from !== index) emit('move', id, index)
 }
 
 watch([() => props.currentId, () => props.pages], revealActive, { flush: 'post' })
 watch([() => props.pdf, () => props.revision, () => props.editable], finishDrag)
+watch(() => dragId.value && canMove(dragId.value), allowed => { if (!allowed) finishDrag() })
 onMounted(() => {
   updateScroll()
   revealActive()
@@ -143,9 +163,10 @@ onBeforeUnmount(() => observer?.disconnect())
       <ol class="pdf-thumbnail-list" :style="{ height: `${pages.length * ROW_HEIGHT}px` }">
         <li v-for="item in visible" :key="item.page.id" class="pdf-thumbnail-item" :style="{ top: `${item.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
           :class="{ 'pdf-drop-before': drop?.index === item.index && !drop.after, 'pdf-drop-after': drop?.index === item.index && drop.after }"
-          :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="editable" @dragstart="startDrag($event, item.page.id)"
+          :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="canMove(item.page.id)" @dragstart="startDrag($event, item.page.id)"
           @dragover="dragOver($event, item.index)" @dragend="finishDrag" @drop="dropPage">
-          <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable" :menu="{ items: menuItems(item.index), onClick: ({ key }) => emit('execute', String(key), item.page.id) }">
+          <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
+            :menu="{ items: menuItems(item.index, item.page.id), onClick: ({ key }) => executeAction(String(key), item.page.id) }">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
               :aria-label="`第 ${item.index + 1} 页`" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">

@@ -1,9 +1,25 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
 import type { FPdf } from '../../api/pdf-facade.ts'
+import type { PdfSearchMatch } from '../../features/pdf/pdf-native-client.ts'
+import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 
 type SearchOutcome = Awaited<ReturnType<FPdf['search']>>
 export type PdfFindRectangle = SearchOutcome['matches'][number]['rectangles'][number]
+
+export function firstPdfFindHit(
+  matches: readonly Pick<PdfSearchMatch, 'pageId'>[], pages: readonly Pick<PdfPage, 'id'>[], currentId: string, direction: 1 | -1,
+): number {
+  const pageOrder = new Map(pages.map((page, index) => [page.id, index]))
+  const current = pageOrder.get(currentId)
+  const first = direction === 1 ? 0 : matches.length - 1
+  if (current === undefined) return first
+  for (let index = first; index >= 0 && index < matches.length; index += direction) {
+    const position = pageOrder.get(matches[index]!.pageId)
+    if (position !== undefined && (position - current) * direction >= 0) return index
+  }
+  return first
+}
 
 export function usePdfFind(
   document: () => FPdf, revision: Ref<number>, canView: Ref<boolean>, currentUser: () => string,
@@ -64,9 +80,7 @@ export function usePdfFind(
       const result = await queue.run(() => pdf.search(text, options), signal, false)
       if (!owns()) return
       outcome.value = result
-      const currentPage = result.matches.findIndex(item => item.pageId === currentId.value)
-      const first = currentPage >= 0 && direction === 1 ? currentPage : direction === 1 ? 0 : result.matches.length - 1
-      choose(first)
+      choose(firstPdfFindHit(result.matches, pdf.getPages(), currentId.value, direction))
     } catch (reason) {
       if (owns() && !(reason instanceof DOMException && reason.name === 'AbortError')) {
         error.value = reason instanceof Error ? reason.message : '无法查找 PDF 文字。'

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyPdfFormOverrides, displayedPdfFormField, pdfFormOverrides, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
+import { applyPdfFormOverrides, displayedPdfFormField, nativePdfFormDesign, pdfFormOverrides, validatePdfFieldValue } from '../src/features/pdf/pdf-form-model'
 import type { NativePdfFormField, PdfFormValue } from '../src/features/pdf/pdf-form-model'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan'
 
@@ -35,5 +35,14 @@ describe('native PDF form model', () => {
       defaultValue: null, onValue: 'A', noToggleToOff: true }
     expect(() => validatePdfFieldValue([radio], { kind: 'button', name: null })).toThrow()
     expect(validatePdfFieldValue([radio], { kind: 'button', name: null }, true)).toEqual({ kind: 'button', name: null })
+  })
+
+  it('designs comb fields with a finite character limit and preserves native empty choice exports', () => {
+    const field = { id: 'code', name: 'Code', kind: 'text', comb: true, widgets: [{ pageId: 'first', bounds: [.1, .1, .5, .2] }] } as const
+    expect(nativePdfFormDesign({ fields: [{ ...field, maxLength: 8 }] }, pages).fields[0]).toMatchObject({ comb: true, maxLength: 8 })
+    expect(() => nativePdfFormDesign({ fields: [field] }, pages)).toThrow()
+    expect(() => nativePdfFormDesign({ fields: [{ ...field, maxLength: 8, multiline: true }] }, pages)).toThrow()
+    const choice: NativePdfFormField = { ...text, kind: 'dropdown', options: [{ value: '', label: '未指定' }] }
+    expect(validatePdfFieldValue([choice], { kind: 'choice', values: [''] })).toEqual({ kind: 'choice', values: [''] })
   })
 })

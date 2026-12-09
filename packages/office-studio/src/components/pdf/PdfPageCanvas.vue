@@ -23,6 +23,7 @@ const props = defineProps<{
   height: number
   queue: PdfRasterQueue
   thumbnail?: boolean
+  backgroundPage?: boolean
   includeAnnotations?: boolean
   highlights?: readonly PdfFindRectangle[]
   links?: readonly PdfPageLink[]
@@ -385,7 +386,7 @@ watch([surface, () => props.pdf, () => props.page, () => props.revision, () => g
       && props.page === page && props.revision === revision && pdf.can('view')
     loading.value = true
     error.value = ''
-    void props.queue.run(() => pdf.renderPage(page.id, { dpi, signal, includeAnnotations }), signal, !!props.thumbnail).then(raster => {
+    void props.queue.run(() => pdf.renderPage(page.id, { dpi, signal, includeAnnotations }), signal, !!(props.thumbnail || props.backgroundPage)).then(raster => {
       if (!ownsFrame()) return
       const { width, height, pixels } = raster
       if (width <= 0 || height <= 0 || pixels.byteLength !== width * height * 4) {

@@ -11,7 +11,9 @@ mod platform;
 mod rendering;
 mod security;
 
-pub use annotations::annotation::{PdfAnnotationKind, PdfAnnotationSpec, PdfNativeAnnotation};
+pub use annotations::annotation::{
+    PdfAnnotationKind, PdfAnnotationReviewState, PdfAnnotationSpec, PdfNativeAnnotation,
+};
 pub use content::content_images::{
     PdfContentImageAssetSpec, PdfContentImageFormat, PdfContentImageInfo, PdfContentImageSpec,
     PdfVisualSignatureMethod, inspect_content_image,

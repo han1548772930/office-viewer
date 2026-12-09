@@ -6,7 +6,7 @@ use pdf_oxide::layout::TextSpan;
 use regex::{self, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::content::text_layer;
+use crate::content::text_layer::{self, TextNeighbor};
 use crate::document::page_tree::PdfError;
 
 const MAX_QUERY_BYTES: usize = 1024;
@@ -118,8 +118,8 @@ impl PdfSearch {
             .document
             .extract_spans(page.source_index)
             .map_err(PdfError::Render)?;
-        let (text, positions) = searchable_text(&spans)?;
         let crop = page_crop(info.media_box, info.crop_box);
+        let (text, positions) = searchable_text(&spans, info.media_box, crop)?;
         for hit in self.pattern.find_iter(&text) {
             let start_span = positions.partition_point(|span| span.end <= hit.start());
             let mut rectangles = Vec::new();
@@ -214,19 +214,34 @@ fn match_rectangles(
     Ok(bounds.into_iter().collect())
 }
 
-fn searchable_text(spans: &[TextSpan]) -> Result<(String, Vec<Range<usize>>), PdfError> {
+fn searchable_text(
+    spans: &[TextSpan],
+    media: Rect,
+    crop: Rect,
+) -> Result<(String, Vec<Range<usize>>), PdfError> {
     let mut text = String::new();
     let mut positions = Vec::new();
+    let mut source_bytes = 0usize;
+    let mut previous = None;
     for span in spans {
-        if text.len().saturating_add(span.text.len() + 1) > MAX_PAGE_TEXT_BYTES {
+        source_bytes = source_bytes.saturating_add(span.text.len() + 1);
+        if source_bytes > MAX_PAGE_TEXT_BYTES {
             return Err(PdfError::Limit);
         }
-        if !text.is_empty()
+        let rectangle =
+            screen_rectangle(span.page_bbox(), span.page_rotation_applied, media, crop, 0);
+        let Some(rectangle) = rectangle.filter(|_| !span.text.is_empty()) else {
+            positions.push(text.len()..text.len());
+            continue;
+        };
+        let current = TextNeighbor::new(span, rectangle, crop.width);
+        if previous.is_some_and(|previous| !current.separator_after(previous).is_empty())
             && !text.ends_with(char::is_whitespace)
             && !span.text.starts_with(char::is_whitespace)
         {
             text.push(' ');
         }
+        previous = Some(current);
         let start = text.len();
         text.push_str(&span.text);
         positions.push(start..text.len());
@@ -328,8 +343,36 @@ pub(crate) fn screen_rectangle(
 #[cfg(test)]
 mod tests {
     use pdf_oxide::geometry::Rect;
+    use pdf_oxide::layout::TextSpan;
 
-    use super::screen_rectangle;
+    use super::{screen_rectangle, searchable_text};
+
+    #[test]
+    fn search_joins_adjacent_style_runs_and_keeps_spaces_and_page_crop() {
+        let span = |text: &str, x, y, width| TextSpan {
+            text: text.to_owned(),
+            bbox: Rect::new(x, y, width, 10.0),
+            font_size: 10.0,
+            ..TextSpan::default()
+        };
+        let spans = [
+            span("Al", 5.0, 70.0, 8.0),
+            span("pha", 13.0, 70.0, 14.0),
+            span("Beta", 33.0, 70.0, 20.0),
+            span("hidden", 65.0, 70.0, 30.0),
+            span("Gamma", 5.0, 50.0, 30.0),
+        ];
+        let media = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let crop = Rect::new(0.0, 0.0, 60.0, 100.0);
+        let (text, positions) =
+            searchable_text(&spans, media, crop).expect("build the search text");
+        assert_eq!(text, "Alpha Beta Gamma", "same-word spans must stay joined");
+        assert_eq!(
+            positions,
+            [0..2, 2..5, 6..10, 10..10, 11..16],
+            "each match range must still index its source span"
+        );
+    }
 
     #[test]
     fn cropped_pdf_text_rectangles_follow_a_pending_clockwise_turn() {

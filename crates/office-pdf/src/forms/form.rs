@@ -32,8 +32,9 @@ const FLAG_RADIO: i64 = 1 << 15;
 const FLAG_PUSHBUTTON: i64 = 1 << 16;
 const FLAG_COMBO: i64 = 1 << 17;
 const FLAG_EDITABLE: i64 = 1 << 18;
+const FLAG_FILE_SELECT: i64 = 1 << 20;
 const FLAG_MULTI_SELECT: i64 = 1 << 21;
-const FLAG_COMB: i64 = 1 << 24;
+pub(crate) const FLAG_COMB: i64 = 1 << 24;
 const FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
 
 /// AcroForm Widget types that share a native terminal field value.
@@ -122,6 +123,7 @@ pub struct PdfNativeFormField {
     pub required: bool,
     pub multiline: bool,
     pub password: bool,
+    pub comb: bool,
     pub max_length: Option<usize>,
     pub editable: bool,
     pub multi_select: bool,
@@ -487,6 +489,14 @@ struct FieldData {
 }
 
 impl FieldData {
+    fn comb_cells(&self) -> Option<usize> {
+        (self.kind == PdfFormWidgetKind::Text
+            && self.flags & (FLAG_MULTILINE | FLAG_PASSWORD | FLAG_FILE_SELECT | FLAG_COMB)
+                == FLAG_COMB)
+            .then_some(self.max_length)
+            .flatten()
+    }
+
     fn new(
         document: &Document,
         tree: &FieldTree,
@@ -679,6 +689,7 @@ pub(crate) fn read_form_fields(
                 required: field.flags & FLAG_REQUIRED != 0,
                 multiline: field.flags & FLAG_MULTILINE != 0,
                 password: field.flags & FLAG_PASSWORD != 0,
+                comb: field.comb_cells().is_some(),
                 max_length: field.max_length,
                 editable: field.flags & FLAG_EDITABLE != 0,
                 multi_select: field.flags & FLAG_MULTI_SELECT != 0,
@@ -1089,10 +1100,7 @@ fn text_appearance(
     let width = geometry.width - 2.0 * padding;
     let height = geometry.height - 2.0 * padding;
     let multiline = field.kind == PdfFormWidgetKind::Text && field.flags & FLAG_MULTILINE != 0;
-    let comb = field.kind == PdfFormWidgetKind::Text
-        && field.flags & FLAG_COMB != 0
-        && !multiline
-        && field.max_length.is_some();
+    let comb_cells = field.comb_cells();
     let list = field.kind == PdfFormWidgetKind::List;
     let mut selected = BTreeSet::new();
     let mut lines = match value {
@@ -1132,6 +1140,9 @@ fn text_appearance(
         ],
         _ => return Err(PdfError::Invalid("Invalid text widget appearance value")),
     };
+    if comb_cells.is_some() {
+        lines = lines[0].chars().map(|ch| ch.to_string()).collect();
+    }
     let max_line = lines
         .iter()
         .map(|line| approximate_width(line))
@@ -1141,12 +1152,14 @@ fn text_appearance(
     } else if multiline || list {
         (height * 0.65).min(12.0).max(0.01)
     } else {
-        (height * 0.8).min(width / max_line).min(72.0).max(0.01)
+        let columns = comb_cells.unwrap_or(1) as f64;
+        (height * 0.8)
+            .min(width / columns / max_line)
+            .min(72.0)
+            .max(0.01)
     };
     if multiline {
         lines = wrapped_lines(&lines[0], width, size);
-    } else if comb {
-        lines = lines[0].chars().map(|ch| ch.to_string()).collect();
     }
     let (font, encoded) = appearance_font(
         document,
@@ -1179,9 +1192,8 @@ fn text_appearance(
         .partition_point(|option| option.native_index < top_index);
     for (index, (line, bytes)) in lines.iter().zip(encoded).enumerate() {
         let measured = approximate_width(line) * size;
-        let (x, y) = if comb {
-            let cells = field.max_length.unwrap_or(1) as f64;
-            let cell = width / cells;
+        let (x, y) = if let Some(cells) = comb_cells {
+            let cell = width / cells as f64;
             (
                 padding + cell * index as f64 + (cell - measured) / 2.0,
                 padding + (height - size) / 2.0 + size * 0.18,

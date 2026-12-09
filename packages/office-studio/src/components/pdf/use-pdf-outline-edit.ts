@@ -36,7 +36,7 @@ export function usePdfOutlineEdit(options: {
 
   function open(mode: PdfOutlineEditRequest['mode'], useSelectedParent = false): void {
     const context = capture(), entry = options.entries().find(entry => entry.id === selected.value)
-    if (!current(context) || busy.value || request.value || mode !== 'add' && !entry) return
+    if (!current(context) || busy.value || request.value || (mode !== 'add' || useSelectedParent) && !entry) return
     focusContext = undefined
     error.value = ''
     owner = context
@@ -76,7 +76,8 @@ export function usePdfOutlineEdit(options: {
         return context.pdf.editOutline([change], { signal })
       }, signal, false)
       if (task !== execution || !available(context)) return
-      if (changed) selected.value = change.kind === 'delete' ? undefined : change.id
+      if (changed && change.kind !== 'delete') selected.value = change.id
+      if (changed && change.kind === 'delete' && selected.value === change.id) selected.value = undefined
       close()
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {

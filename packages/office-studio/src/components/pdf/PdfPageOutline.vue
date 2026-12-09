@@ -6,17 +6,18 @@ import { BookmarkPlus, CornerDownRight, Move, Pencil, Trash2, X } from 'lucide-v
 import type { FPdf } from '../../api/pdf-facade.ts'
 
 type OutlineEntry = ReturnType<FPdf['getOutline']>[number]
+type OutlineAction = 'add' | 'child' | 'edit' | 'move' | 'delete'
 const props = defineProps<{ entries: readonly OutlineEntry[]; currentId: string; selectedId?: string; editable?: boolean; busy?: boolean }>()
-const emit = defineEmits<{ close: []; navigate: [pageId: string]; select: [id: string | undefined]; edit: [action: 'add' | 'child' | 'edit' | 'move' | 'delete'] }>()
+const emit = defineEmits<{ close: []; navigate: [pageId: string]; select: [id: string | undefined]; edit: [action: OutlineAction] }>()
 const { token } = theme.useToken()
 const body = ref<HTMLElement>()
 const height = ref(340)
 const userExpanded = ref<string[]>()
 const selected = ref<string>()
-const shownSelection = computed(() => props.selectedId ?? selected.value)
 let observer: ResizeObserver | undefined
 
 const entriesById = computed(() => new Map(props.entries.map(entry => [entry.id, entry])))
+const shownSelection = computed(() => props.selectedId && entriesById.value.has(props.selectedId) ? props.selectedId : selected.value)
 const treeData = computed(() => {
   const roots: TreeDataNode[] = []
   const nodes = new Map<string, TreeDataNode>()
@@ -48,6 +49,12 @@ const select: TreeEmits<TreeDataNode>['select'] = (_keys, { node }) => {
   if (entry.pageId) emit('navigate', entry.pageId)
 }
 
+function edit(action: OutlineAction): void {
+  if (!props.editable || props.busy || action !== 'add' && !shownSelection.value) return
+  if (action !== 'add') emit('select', shownSelection.value)
+  emit('edit', action)
+}
+
 watch(() => props.selectedId, id => {
   if (!id) return
   const path = new Set(expanded.value), visited = new Set<string>()
@@ -75,11 +82,11 @@ onBeforeUnmount(() => observer?.disconnect())
       <Tooltip title="关闭目录"><Button size="small" type="text" aria-label="关闭目录" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip>
     </header>
     <nav v-if="editable" class="pdf-outline-actions" aria-label="编辑 PDF 书签">
-      <Tooltip title="添加书签"><Button type="text" size="small" aria-label="添加书签" :disabled="busy" @click="emit('edit', 'add')"><template #icon><BookmarkPlus :size="15" /></template></Button></Tooltip>
-      <Tooltip title="添加子书签"><Button type="text" size="small" aria-label="添加子书签" :disabled="busy || !selectedId" @click="emit('edit', 'child')"><template #icon><CornerDownRight :size="15" /></template></Button></Tooltip>
-      <Tooltip title="编辑书签"><Button type="text" size="small" aria-label="编辑书签" :disabled="busy || !selectedId" @click="emit('edit', 'edit')"><template #icon><Pencil :size="15" /></template></Button></Tooltip>
-      <Tooltip title="移动书签"><Button type="text" size="small" aria-label="移动书签" :disabled="busy || !selectedId" @click="emit('edit', 'move')"><template #icon><Move :size="15" /></template></Button></Tooltip>
-      <Tooltip title="删除书签"><Button type="text" size="small" danger aria-label="删除书签" :disabled="busy || !selectedId" @click="emit('edit', 'delete')"><template #icon><Trash2 :size="15" /></template></Button></Tooltip>
+      <Tooltip title="添加书签"><Button type="text" size="small" aria-label="添加书签" :disabled="busy" @click="edit('add')"><template #icon><BookmarkPlus :size="15" /></template></Button></Tooltip>
+      <Tooltip title="添加子书签"><Button type="text" size="small" aria-label="添加子书签" :disabled="busy || !shownSelection" @click="edit('child')"><template #icon><CornerDownRight :size="15" /></template></Button></Tooltip>
+      <Tooltip title="编辑书签"><Button type="text" size="small" aria-label="编辑书签" :disabled="busy || !shownSelection" @click="edit('edit')"><template #icon><Pencil :size="15" /></template></Button></Tooltip>
+      <Tooltip title="移动书签"><Button type="text" size="small" aria-label="移动书签" :disabled="busy || !shownSelection" @click="edit('move')"><template #icon><Move :size="15" /></template></Button></Tooltip>
+      <Tooltip title="删除书签"><Button type="text" size="small" danger aria-label="删除书签" :disabled="busy || !shownSelection" @click="edit('delete')"><template #icon><Trash2 :size="15" /></template></Button></Tooltip>
     </nav>
     <div ref="body" class="pdf-outline-body">
       <Tree v-if="treeData.length" :tree-data="treeData" :expanded-keys="expanded" :selected-keys="shownSelection ? [shownSelection] : []" :height="height"

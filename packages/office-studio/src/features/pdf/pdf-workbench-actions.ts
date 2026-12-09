@@ -1,7 +1,9 @@
 export type PdfZoom = number | 'fit-page' | 'fit-width'
+export type PdfPageLayout = 'single' | 'continuous'
 
-export const PDF_WORKBENCH_ACTIONS = {
+export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   save: 'pdf.ui.save',
+  saveCopy: 'pdf.ui.save-copy',
   print: 'pdf.ui.print',
   quickPrint: 'pdf.ui.quick-print',
   information: 'pdf.ui.document-information',
@@ -12,6 +14,7 @@ export const PDF_WORKBENCH_ACTIONS = {
   recognizeText: 'pdf.ui.recognize-text',
   selectText: 'pdf.ui.select-text',
   hand: 'pdf.ui.hand',
+  toggleEditMode: 'pdf.ui.toggle-edit-mode',
   selectAllText: 'pdf.ui.select-all-text',
   copyText: 'pdf.ui.copy-text',
   annotationHighlight: 'pdf.ui.annotation-highlight',
@@ -55,6 +58,7 @@ export const PDF_WORKBENCH_ACTIONS = {
   previous: 'pdf.ui.previous-page',
   next: 'pdf.ui.next-page',
   last: 'pdf.ui.last-page',
+  goToPage: 'pdf.ui.go-to-page',
   thumbnails: 'pdf.ui.toggle-thumbnails',
   outline: 'pdf.ui.toggle-outline',
   addBookmark: 'pdf.ui.add-bookmark',
@@ -62,6 +66,8 @@ export const PDF_WORKBENCH_ACTIONS = {
   fitWidth: 'pdf.ui.fit-width',
   zoomIn: 'pdf.ui.zoom-in',
   zoomOut: 'pdf.ui.zoom-out',
+  setZoom: 'pdf.ui.set-zoom',
+  setPageLayout: 'pdf.ui.set-page-layout',
   insertBefore: 'pdf.ui.insert-before',
   insertAfter: 'pdf.ui.insert-after',
   insertLink: 'pdf.ui.insert-link',
@@ -89,5 +95,27 @@ export const PDF_WORKBENCH_ACTIONS = {
   pageSize: 'pdf.ui.page-size',
   moveEarlier: 'pdf.ui.move-earlier',
   moveLater: 'pdf.ui.move-later',
+  movePage: 'pdf.ui.move-page',
   remove: 'pdf.ui.remove',
-} as const
+  editTextBox: 'pdf.ui.edit-text-box',
+  textFont: 'pdf.ui.text-font',
+  textSize: 'pdf.ui.text-size',
+  textBold: 'pdf.ui.text-bold',
+  textItalic: 'pdf.ui.text-italic',
+  textAlign: 'pdf.ui.text-align',
+} as const)
+
+export type PdfWorkbenchAction = typeof PDF_WORKBENCH_ACTIONS[keyof typeof PDF_WORKBENCH_ACTIONS]
+
+export interface PdfWorkbenchActionParams {
+  unitId: string
+  pageId?: string
+  index?: number
+  stampName?: string
+  value?: string | number
+  zoom?: PdfZoom
+  layout?: PdfPageLayout
+}
+
+const actionIds: ReadonlySet<string> = new Set(Object.values(PDF_WORKBENCH_ACTIONS))
+export function isPdfWorkbenchAction(id: string): id is PdfWorkbenchAction { return actionIds.has(id) }

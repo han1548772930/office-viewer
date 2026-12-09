@@ -5,6 +5,7 @@ use lopdf::{self, Dictionary, Document, Object, ObjectId};
 use serde::Serialize;
 
 use crate::document::page_tree::{self, PdfError};
+use crate::navigation::link_write;
 use crate::navigation::outline_edit::{self, PdfOutlineEdit};
 
 const MAX_TREE_DEPTH: usize = 64;
@@ -14,6 +15,8 @@ const MAX_NAMES: usize = 16_000;
 const MAX_NAME_BYTES: usize = 4_096;
 const MAX_TITLE_BYTES: usize = 16_384;
 const MAX_TOTAL_TITLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DESTINATION_COPY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INLINE_DESTINATION_DEPTH: usize = 100;
 
 /// One bookmark in document order. A missing source index leaves its title
 /// available for navigation through the hierarchy.
@@ -85,104 +88,297 @@ pub(crate) fn materialize_local_targets(
     document: &mut Document,
     pages: &[ObjectId],
 ) -> Result<(), PdfError> {
-    let destinations = Destinations::new(document, document.catalog()?, pages)?;
-    let mut keys = BTreeSet::new();
-    if let Some(legacy) = destinations.legacy {
-        keys.extend(legacy.iter().map(|(key, _)| key.as_slice()));
+    rewrite_local_targets(document, pages, None)
+}
+
+/// Retain registrations for named destinations while stabilizing the original
+/// page references across page insertion, reordering, and extraction.
+pub(crate) fn preserve_local_targets(
+    document: &mut Document,
+    pages: &[ObjectId],
+    retained: &BTreeSet<ObjectId>,
+) -> Result<(), PdfError> {
+    clear_outline_targets(document, pages, retained)?;
+    rewrite_local_targets(document, pages, Some(retained))
+}
+
+fn replace_destination(
+    array: &Object,
+    page: ObjectId,
+    retained: Option<&BTreeSet<ObjectId>>,
+    budget: &mut usize,
+) -> Result<Object, PdfError> {
+    if retained.is_some_and(|ids| !ids.contains(&page)) {
+        // Keep an invalid explicit destination so a shadowed action is not activated.
+        return Ok(Object::Array(Vec::new()));
     }
-    keys.extend(destinations.names.keys().copied());
-    let resolved = |value: &Object| -> Option<Object> {
-        let original = document.dereference(value).ok()?.1;
-        let array = match original {
-            Object::Name(_) | Object::String(_, _) => destinations.named(original)?,
-            candidate => candidate,
-        };
-        let index = destinations.destination_index(array)?;
-        let mut target = array.as_array().ok()?.clone();
-        target[0] = Object::Reference(pages[index]);
-        Some(Object::Array(target))
+    link_write::charge_inline(array, budget, 0)?;
+    let mut target = array.as_array()?.clone();
+    target[0] = Object::Reference(page);
+    Ok(Object::Array(target))
+}
+
+fn rewrite_named_value(
+    destinations: &Destinations<'_>,
+    value: &Object,
+    pages: &[ObjectId],
+    retained: Option<&BTreeSet<ObjectId>>,
+    budget: &mut usize,
+) -> Result<Option<Object>, PdfError> {
+    let Some(declaration) = destinations
+        .document
+        .dereference(value)
+        .ok()
+        .map(|(_, value)| value)
+    else {
+        return Ok(None);
     };
+    let wrapper = declaration.as_dict().ok();
+    let array = match wrapper {
+        Some(dictionary) => match dictionary.get_deref(b"D", destinations.document) {
+            Ok(array) => array,
+            Err(_) => return Ok(None),
+        },
+        None => declaration,
+    };
+    let Some(index) = destinations.destination_index(array) else {
+        return Ok(None);
+    };
+    let page = pages[index];
+    if !(retained.is_some_and(|ids| !ids.contains(&page)) || numeric_destination(array)) {
+        return Ok(None);
+    }
+    let target = replace_destination(array, page, retained, budget)?;
+    if let Some(dictionary) = wrapper {
+        link_write::charge_inline(declaration, budget, 0)?;
+        let mut replacement = dictionary.clone();
+        replacement.set("D", target);
+        return Ok(Some(Object::Dictionary(replacement)));
+    }
+    Ok(Some(target))
+}
+
+fn numeric_destination(value: &Object) -> bool {
+    value
+        .as_array()
+        .is_ok_and(|array| matches!(array.first(), Some(Object::Integer(_))))
+}
+
+fn rewrite_local_targets(
+    document: &mut Document,
+    pages: &[ObjectId],
+    retained: Option<&BTreeSet<ObjectId>>,
+) -> Result<(), PdfError> {
+    let destinations = Destinations::new(document, document.catalog()?, pages)?;
+    let mut budget = MAX_DESTINATION_COPY_BYTES;
     let mut names = BTreeMap::new();
     let mut strings = BTreeMap::new();
-    for key in keys {
-        if let Some(value) = resolved(&Object::Name(key.to_vec())) {
-            names.insert(key.to_vec(), value);
+    if retained.is_none() {
+        let mut keys = BTreeSet::new();
+        if let Some(legacy) = destinations.legacy {
+            keys.extend(legacy.iter().map(|(key, _)| key.as_slice()));
         }
-        if let Some(value) = resolved(&Object::string_literal(key.to_vec())) {
-            strings.insert(key.to_vec(), value);
-        }
-    }
-    let mut references = BTreeMap::new();
-    for (&id, value) in &document.objects {
-        if matches!(value, Object::Array(_)) {
-            if let Some(target) = resolved(value) {
-                references.insert(id, target);
+        keys.extend(destinations.names.keys().copied());
+        for key in keys {
+            for (form, table) in [
+                (Object::Name(key.to_vec()), &mut names),
+                (Object::string_literal(key.to_vec()), &mut strings),
+            ] {
+                if let Some(array) = destinations.named(&form)
+                    && let Some(index) = destinations.destination_index(array)
+                {
+                    budget = budget.checked_sub(key.len()).ok_or(PdfError::Limit)?;
+                    table.insert(
+                        key.to_vec(),
+                        replace_destination(array, pages[index], None, &mut budget)?,
+                    );
+                }
             }
         }
     }
+    let mut references = BTreeMap::new();
+    let mut go_to_names = BTreeSet::new();
+    let mut fit_names = BTreeSet::new();
+    let omitted: BTreeSet<_> = pages
+        .iter()
+        .copied()
+        .filter(|page| retained.is_some_and(|ids| !ids.contains(page)))
+        .collect();
+    for (&id, value) in &document.objects {
+        if let Ok(name) = value.as_name() {
+            if name == b"GoTo" {
+                go_to_names.insert(id);
+            } else if fit_mode(name) {
+                fit_names.insert(id);
+            }
+        }
+        if matches!(value, Object::Array(_))
+            && let Some(index) = destinations.destination_index(value)
+            && (numeric_destination(value) || omitted.contains(&pages[index]))
+        {
+            references.insert(
+                id,
+                replace_destination(value, pages[index], retained, &mut budget)?,
+            );
+        }
+    }
+
+    let mut legacy_replacements = BTreeMap::new();
+    if let Some(legacy) = destinations.legacy {
+        for (key, value) in legacy.iter() {
+            if let Some(replacement) =
+                rewrite_named_value(&destinations, value, pages, retained, &mut budget)?
+            {
+                budget = budget.checked_sub(key.len()).ok_or(PdfError::Limit)?;
+                legacy_replacements.insert(key.clone(), replacement);
+            }
+        }
+    }
+    let legacy = if legacy_replacements.is_empty() {
+        None
+    } else {
+        let legacy = document.catalog()?.get_deref(b"Dests", document)?;
+        link_write::charge_inline(legacy, &mut budget, 0)?;
+        let mut copy = legacy.as_dict()?.clone();
+        for (key, value) in legacy_replacements {
+            copy.set(key, value);
+        }
+        Some(copy)
+    };
+
+    let mut tree_replacements = BTreeMap::new();
+    for (&key, &value) in &destinations.names {
+        if let Some(replacement) =
+            rewrite_named_value(&destinations, value, pages, retained, &mut budget)?
+        {
+            tree_replacements.insert(key, replacement);
+        }
+    }
+    let tree = if tree_replacements.is_empty() {
+        None
+    } else {
+        let names = document.catalog()?.get_deref(b"Names", document)?;
+        link_write::charge_inline(names, &mut budget, 0)?;
+        let mut copy = names.as_dict()?.clone();
+        let mut pairs = Vec::with_capacity(destinations.names.len() * 2);
+        for (&key, &original) in &destinations.names {
+            budget = budget.checked_sub(key.len()).ok_or(PdfError::Limit)?;
+            let value = if let Some(replacement) = tree_replacements.remove(key) {
+                replacement
+            } else {
+                link_write::charge_inline(original, &mut budget, 0)?;
+                original.clone()
+            };
+            pairs.push(Object::string_literal(key.to_vec()));
+            pairs.push(value);
+        }
+        copy.set("Dests", lopdf::dictionary! { "Names" => pairs });
+        Some(copy)
+    };
+    struct Replacements<'a> {
+        pages: &'a [ObjectId],
+        omitted: &'a BTreeSet<ObjectId>,
+        names: &'a BTreeMap<Vec<u8>, Object>,
+        strings: &'a BTreeMap<Vec<u8>, Object>,
+        references: &'a BTreeMap<ObjectId, Object>,
+        go_to_names: &'a BTreeSet<ObjectId>,
+        fit_names: &'a BTreeSet<ObjectId>,
+    }
     fn normalize(
         value: &mut Object,
-        pages: &[ObjectId],
-        names: &BTreeMap<Vec<u8>, Object>,
-        strings: &BTreeMap<Vec<u8>, Object>,
-        references: &BTreeMap<ObjectId, Object>,
+        edits: &Replacements<'_>,
+        budget: &mut usize,
         depth: usize,
     ) -> Result<(), PdfError> {
-        if depth >= MAX_TREE_DEPTH {
+        if depth >= MAX_INLINE_DESTINATION_DEPTH {
             return Err(PdfError::Limit);
         }
-        let convert = |target: &mut Object| {
+        let mut convert = |target: &mut Object| -> Result<(), PdfError> {
             let resolved = match target {
-                Object::Name(key) => names.get(key),
-                Object::String(key, _) => strings.get(key),
-                Object::Reference(id) => references.get(id),
+                Object::Name(key) => edits.names.get(key),
+                Object::String(key, _) => edits.strings.get(key),
+                Object::Reference(id) => edits.references.get(id),
                 Object::Array(items) => {
-                    if let Some(Object::Integer(index)) = items.first() {
-                        if let Some(page) = usize::try_from(*index)
+                    let page = match items.first() {
+                        Some(Object::Integer(index)) => usize::try_from(*index)
                             .ok()
-                            .and_then(|index| pages.get(index))
-                        {
-                            items[0] = Object::Reference(*page);
+                            .and_then(|index| edits.pages.get(index))
+                            .copied(),
+                        Some(Object::Reference(page)) if edits.omitted.contains(page) => {
+                            Some(*page)
+                        }
+                        _ => None,
+                    };
+                    let fit = match items.get(1) {
+                        Some(Object::Name(mode)) => fit_mode(mode),
+                        Some(Object::Reference(id)) => edits.fit_names.contains(id),
+                        _ => false,
+                    };
+                    if fit && let Some(page) = page {
+                        if edits.omitted.contains(&page) {
+                            items.clear();
+                        } else {
+                            items[0] = Object::Reference(page);
                         }
                     }
-                    return;
+                    return Ok(());
                 }
                 _ => None,
             };
             if let Some(target_value) = resolved {
+                link_write::charge_inline(target_value, budget, 0)?;
                 *target = target_value.clone();
             }
+            Ok(())
         };
         let dictionary = match value {
             Object::Dictionary(dictionary) => dictionary,
             Object::Stream(stream) => &mut stream.dict,
             Object::Array(items) => {
                 for item in items {
-                    normalize(item, pages, names, strings, references, depth + 1)?;
+                    normalize(item, edits, budget, depth + 1)?;
                 }
                 return Ok(());
             }
             _ => return Ok(()),
         };
         if let Ok(target) = dictionary.get_mut(b"Dest") {
-            convert(target);
+            convert(target)?;
         }
-        if dictionary
-            .get(b"S")
-            .and_then(Object::as_name)
-            .is_ok_and(|value| value == b"GoTo")
-        {
-            if let Ok(target) = dictionary.get_mut(b"D") {
-                convert(target);
-            }
+        if let Ok(target) = dictionary.get_mut(b"OpenAction") {
+            convert(target)?;
+        }
+        let go_to = match dictionary.get(b"S") {
+            Ok(Object::Name(name)) => name == b"GoTo",
+            Ok(Object::Reference(id)) => edits.go_to_names.contains(id),
+            _ => false,
+        };
+        if go_to && let Ok(target) = dictionary.get_mut(b"D") {
+            convert(target)?;
         }
         for (_, value) in dictionary.iter_mut() {
-            normalize(value, pages, names, strings, references, depth + 1)?;
+            normalize(value, edits, budget, depth + 1)?;
         }
         Ok(())
     }
+    let catalog = document.catalog_mut()?;
+    if let Some(legacy) = legacy {
+        catalog.set("Dests", legacy);
+    }
+    if let Some(tree) = tree {
+        catalog.set("Names", tree);
+    }
+    let edits = Replacements {
+        pages,
+        omitted: &omitted,
+        names: &names,
+        strings: &strings,
+        references: &references,
+        go_to_names: &go_to_names,
+        fit_names: &fit_names,
+    };
     for object in document.objects.values_mut() {
-        normalize(object, pages, &names, &strings, &references, 0)?;
+        normalize(object, &edits, &mut budget, 0)?;
     }
     Ok(())
 }
@@ -271,10 +467,7 @@ impl<'doc> Destinations<'doc> {
             return None;
         };
         let mode = self.document.dereference(mode).ok()?.1.as_name().ok()?;
-        if !matches!(
-            mode,
-            b"XYZ" | b"Fit" | b"FitH" | b"FitV" | b"FitR" | b"FitB" | b"FitBH" | b"FitBV"
-        ) {
+        if !fit_mode(mode) {
             return None;
         }
         match page {
@@ -286,6 +479,13 @@ impl<'doc> Destinations<'doc> {
             _ => None,
         }
     }
+}
+
+fn fit_mode(mode: &[u8]) -> bool {
+    matches!(
+        mode,
+        b"XYZ" | b"Fit" | b"FitH" | b"FitV" | b"FitR" | b"FitB" | b"FitBH" | b"FitBV"
+    )
 }
 
 #[derive(Clone, Copy)]

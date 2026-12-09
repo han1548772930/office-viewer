@@ -2,11 +2,28 @@ import type { PdfPage } from './pdf-page-plan.ts'
 import type { PdfRenderedPage } from './pdf-native-client.ts'
 import { documentPrintPageRanges } from '../document/printing/document-print-task.ts'
 
+const pointsPerMillimeter = 72 / 25.4
+export const PDF_PRINT_PAPER_SIZES = {
+  A3: { width: 297 * pointsPerMillimeter, height: 420 * pointsPerMillimeter },
+  A4: { width: 210 * pointsPerMillimeter, height: 297 * pointsPerMillimeter },
+  A5: { width: 148 * pointsPerMillimeter, height: 210 * pointsPerMillimeter },
+  B4: { width: 250 * pointsPerMillimeter, height: 353 * pointsPerMillimeter },
+  B5: { width: 176 * pointsPerMillimeter, height: 250 * pointsPerMillimeter },
+  Letter: { width: 612, height: 792 },
+  Legal: { width: 612, height: 1008 },
+  Tabloid: { width: 792, height: 1224 },
+} as const
+
 export interface PdfPrintOptions {
   scope?: 'all' | 'current' | 'odd' | 'even' | 'custom'
   currentPageId?: string
   pageRanges?: string
   copies?: number
+  /** Omit to keep each source page's dimensions. Custom sizes use PDF points. */
+  paperSize?: keyof typeof PDF_PRINT_PAPER_SIZES | { readonly width: number; readonly height: number }
+  orientation?: 'auto' | 'portrait' | 'landscape'
+  /** Nonnegative PDF points from each physical paper edge. */
+  margins?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number }
   reverse?: boolean
   color?: 'color' | 'grayscale'
   includeAnnotations?: boolean
@@ -16,7 +33,7 @@ export interface PdfPrintOptions {
 interface NativePrintJob {
   signal: AbortSignal
   check(): void
-  render(pageId: string, workingBytes: number): Promise<PdfRenderedPage>
+  render(pageId: string, workingBytes: number, scale: number): Promise<PdfRenderedPage>
   onClosed(): void
 }
 
@@ -57,11 +74,45 @@ export function pdfPrintPages(pages: readonly PdfPage[], options: PdfPrintOption
   return Array.from({ length: copies }, () => selected).flat()
 }
 
-/** PDF print uses an isolated frame with native page sizes and only the admitted pages. */
+/** Fit the rotated source page within the physical paper using PDF points. */
+export function pdfPrintLayout(page: PdfPage, options: PdfPrintOptions) {
+  const { paperSize, orientation = 'auto', margins = { top: 0, right: 0, bottom: 0, left: 0 } } = options
+  const sourceWidth = page.rotation % 180 === 0 ? page.width : page.height
+  const sourceHeight = page.rotation % 180 === 0 ? page.height : page.width
+  const size = typeof paperSize === 'string'
+    ? Object.hasOwn(PDF_PRINT_PAPER_SIZES, paperSize) ? PDF_PRINT_PAPER_SIZES[paperSize] : null
+    : paperSize
+  if ((size !== undefined && (!size || typeof size !== 'object' || ![size.width, size.height].every(value =>
+    Number.isFinite(value) && value >= 1 && value <= 14_400)))
+    || (orientation !== 'auto' && orientation !== 'portrait' && orientation !== 'landscape')) {
+    throw new RangeError('PDF 打印纸张尺寸或方向无效。')
+  }
+  if (!margins || ![margins.top, margins.right, margins.bottom, margins.left].every(value => Number.isFinite(value) && value >= 0)) {
+    throw new RangeError('PDF 打印页边距必须是非负数。')
+  }
+  const rawWidth = size?.width ?? sourceWidth, rawHeight = size?.height ?? sourceHeight
+  const landscape = orientation === 'landscape' || orientation === 'auto' && sourceWidth > sourceHeight
+  const width = landscape ? Math.max(rawWidth, rawHeight) : Math.min(rawWidth, rawHeight)
+  const height = landscape ? Math.min(rawWidth, rawHeight) : Math.max(rawWidth, rawHeight)
+  const availableWidth = width - margins.left - margins.right
+  const availableHeight = height - margins.top - margins.bottom
+  if (availableWidth <= 0 || availableHeight <= 0) throw new RangeError('PDF 打印页边距必须为内容保留空间。')
+  const scale = Math.min(availableWidth / sourceWidth, availableHeight / sourceHeight)
+  const contentWidth = sourceWidth * scale, contentHeight = sourceHeight * scale
+  return { width, height, scale, content: {
+    x: margins.left + (availableWidth - contentWidth) / 2,
+    y: margins.top + (availableHeight - contentHeight) / 2,
+    width: contentWidth, height: contentHeight,
+  } }
+}
+
+/** PDF print uses an isolated frame with only the admitted pages. */
 export async function outputNativePdfPrint(
-  title: string, pages: readonly PdfPage[], grayscale: boolean, job: NativePrintJob,
+  title: string, pages: readonly PdfPage[], options: PdfPrintOptions, job: NativePrintJob,
 ): Promise<boolean> {
   job.check()
+  const layouts = pages.map(page => pdfPrintLayout(page, options))
+  const grayscale = options.color === 'grayscale'
   const frame = document.createElement('iframe')
   frame.title = title
   frame.setAttribute('aria-hidden', 'true')
@@ -91,12 +142,11 @@ export async function outputNativePdfPrint(
     target.title = title
     const style = target.createElement('style')
     const rules = [
-      'html,body{margin:0;padding:0}section{display:block;overflow:hidden;break-after:page}section:last-child{break-after:auto}',
-      'section img{display:block;width:100%;height:100%}@media print{html,body{print-color-adjust:exact}}',
+      'html,body{margin:0;padding:0}section{display:block;position:relative;overflow:hidden;break-after:page}section:last-child{break-after:auto}',
+      'section img{display:block;position:absolute}@media print{html,body{print-color-adjust:exact}}',
     ]
     const sizes = new Map<string, string>()
-    const paperSizes = pages.map(page => {
-      const { width, height } = page.rotation % 180 === 0 ? page : { width: page.height, height: page.width }
+    const paperNames = layouts.map(({ width, height }) => {
       const key = `${width}:${height}`
       let name = sizes.get(key)
       if (!name) {
@@ -105,16 +155,17 @@ export async function outputNativePdfPrint(
         rules.push(`@page ${name}{size:${width}pt ${height}pt;margin:0}`)
         if (sizes.size === 1) rules.push(`@page{size:${width}pt ${height}pt;margin:0}`)
       }
-      return { name, width, height }
+      return name
     })
     style.textContent = rules.join('\n')
     target.head.appendChild(style)
     for (const [index, page] of pages.entries()) {
       job.check()
+      const { width, height, scale, content } = layouts[index]!
       let bitmap = bitmaps.get(page.id)
       if (!bitmap) {
         const remaining = PRINT_MEMORY - encodedBytes - decodedBytes
-        const image = await job.render(page.id, remaining)
+        const image = await job.render(page.id, remaining, scale)
         job.check()
         if (image.pixels.byteLength * 4 > remaining) throw new RangeError('PDF print exceeds its memory budget.')
         raster.width = image.width
@@ -139,14 +190,14 @@ export async function outputNativePdfPrint(
       }
       decodedBytes += bitmap.decodedBytes
       if (encodedBytes + decodedBytes > PRINT_MEMORY) throw new RangeError('PDF print exceeds its memory budget.')
-      const paper = paperSizes[index]!
       const section = target.createElement('section')
-      section.style.setProperty('page', paper.name)
-      section.style.width = `${paper.width}pt`
-      section.style.height = `${paper.height}pt`
+      section.style.setProperty('page', paperNames[index]!)
+      section.style.width = `${width}pt`
+      section.style.height = `${height}pt`
       const image = target.createElement('img')
       image.alt = `${index + 1}`
       image.src = bitmap.url
+      Object.assign(image.style, { left: `${content.x}pt`, top: `${content.y}pt`, width: `${content.width}pt`, height: `${content.height}pt` })
       section.appendChild(image)
       target.body.appendChild(section)
       await image.decode()

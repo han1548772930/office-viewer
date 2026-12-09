@@ -58,7 +58,7 @@ export interface WorkspaceFileServices<Model, FileInput extends { name: string }
   importFile: (file: FileInput, signal: AbortSignal) => Promise<boolean>
   cancelImport: () => void
   capture: (kind?: OfficeWorkspaceKind, options?: FileTaskOptions) => FileSnapshot<Model> | Promise<FileSnapshot<Model>>
-  capturePdf?: () => WorkspacePdfOutput
+  capturePdf?: (action: FileAction) => WorkspacePdfOutput
   isCurrent: (snapshot: FileSnapshot<Model>) => boolean
   write: (snapshot: FileSnapshot<Model>, options: {
     signal: AbortSignal
@@ -110,7 +110,7 @@ export function createWorkspaceFileOperations<Model, FileInput extends { name: s
     const current = () => !disposed && !controller.signal.aborted && generation === exportGeneration
     try {
       if (kind === 'pdf') {
-        const snapshot = services.capturePdf?.()
+        const snapshot = services.capturePdf?.(action)
         if (!snapshot) return false
         services.onExportTask({ action, fileName: snapshot.fileName, message: '正在准备 PDF', pdfUnitId: snapshot.unitId })
         if (!current()) return false

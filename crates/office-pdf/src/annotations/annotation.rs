@@ -76,6 +76,24 @@ impl PdfAnnotationKind {
     }
 }
 
+/// Status recorded by a native review reply to a markup annotation.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfAnnotationReviewState {
+    Completed,
+    None,
+}
+
+impl PdfAnnotationReviewState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Completed => "Completed",
+            Self::None => "None",
+        }
+    }
+}
+
 /// Native annotation geometry in the displayed, cropped page frame.
 /// Quad vertices retain the text's writing axis in TL/TR/BL/BR order.
 #[derive(Debug, Serialize)]
@@ -86,6 +104,8 @@ pub struct PdfNativeAnnotation {
     pub source_index: usize,
     pub ordinal: usize,
     pub parent_ordinal: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<bool>,
     pub rotation: i32,
     pub kind: PdfAnnotationKind,
     pub color: [f64; 3],
@@ -129,6 +149,9 @@ pub struct PdfAnnotationSpec {
     pub replace_ordinal: Option<usize>,
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// Creates a hidden text reply in PDF's Review state model.
+    #[serde(default)]
+    pub review_state: Option<PdfAnnotationReviewState>,
 }
 
 #[derive(Clone, Copy)]
@@ -414,6 +437,42 @@ fn charge(remaining: &mut usize, requested: usize) -> Result<(), PdfError> {
     Ok(())
 }
 
+// ONLYOFFICE sdkjs 9d213886 pdf/src/annotations/base.js GetAscCommentData
+// derives the status from the last Review reply and skips state notifications.
+fn state_replies(
+    document: &Document,
+    annotations: &[Object],
+    refs: &BTreeMap<ObjectId, usize>,
+) -> (BTreeSet<usize>, BTreeMap<usize, bool>) {
+    let mut state_replies = BTreeSet::new();
+    let mut resolved = BTreeMap::new();
+    for (ordinal, object) in annotations.iter().enumerate() {
+        let Ok((_, Object::Dictionary(note))) = document.dereference(object) else {
+            continue;
+        };
+        if subtype(document, note) != Some(b"Text".as_slice()) {
+            continue;
+        }
+        let Some(&parent) = ref_id(document, note, b"IRT").and_then(|id| refs.get(&id)) else {
+            continue;
+        };
+        if parent == ordinal {
+            continue;
+        }
+        let Ok(model) = read_string(document, note, b"StateModel", 32) else {
+            continue;
+        };
+        if model == "Marked" || model == "Review" {
+            state_replies.insert(ordinal);
+        }
+        if model == "Review" {
+            let state = read_string(document, note, b"State", 32).unwrap_or_default();
+            resolved.insert(parent, matches!(state.as_str(), "Accepted" | "Completed"));
+        }
+    }
+    (state_replies, resolved)
+}
+
 /// Read native markup geometry and the metadata needed by the editor.
 pub(crate) fn read_annotations(
     document: &Document,
@@ -439,7 +498,11 @@ pub(crate) fn read_annotations(
                 Some((id?, ordinal))
             })
             .collect();
+        let (state_replies, resolved) = state_replies(document, annotations, &refs);
         for (ordinal, id) in names {
+            if state_replies.contains(&ordinal) {
+                continue;
+            }
             let Ok((_, Object::Dictionary(annotation))) =
                 document.dereference(&annotations[ordinal])
             else {
@@ -511,6 +574,7 @@ pub(crate) fn read_annotations(
                 source_index,
                 ordinal,
                 parent_ordinal,
+                resolved: resolved.get(&ordinal).copied(),
                 rotation: frame.rotation,
                 kind,
                 color: color(document, annotation, kind),
@@ -908,6 +972,11 @@ fn set_annotation(
         }
         if !annotation.has(b"Open") {
             annotation.set("Open", false);
+        }
+        if let Some(state) = spec.review_state {
+            annotation.set("StateModel", lopdf::text_string("Review"));
+            annotation.set("State", lopdf::text_string(state.name()));
+            annotation.set("F", 2 | 8 | 16);
         }
     }
     annotation
@@ -1326,6 +1395,11 @@ fn plan_page(
                 "Only text notes may be authored as replies",
             ));
         }
+        if spec.review_state.is_some()
+            && (spec.parent_id.is_none() || spec.replace_ordinal.is_some())
+        {
+            return Err(PdfError::Invalid("Invalid PDF review reply"));
+        }
         let id = if let Some(ordinal) = spec.replace_ordinal {
             let entry = graph.entry(page_index, ordinal)?;
             if entry.kind != Some(spec.kind)
@@ -1388,7 +1462,9 @@ fn plan_page(
         } else {
             None
         };
-        let appearance = if spec.kind == PdfAnnotationKind::Stamp {
+        let appearance = if spec.review_state.is_some() {
+            None
+        } else if spec.kind == PdfAnnotationKind::Stamp {
             if let Some((preset, date)) = &stamp_update {
                 let [left, bottom, right, top] = geometry.rect;
                 let normal = stamp::appearance(
@@ -1572,7 +1648,8 @@ mod tests {
     use lopdf::{self, Document, Object, ObjectId, Stream, dictionary};
 
     use super::{
-        PdfAnnotationKind, PdfAnnotationSpec, corners, read_annotations, write_annotations,
+        PdfAnnotationKind, PdfAnnotationReviewState, PdfAnnotationSpec, corners, read_annotations,
+        read_string, write_annotations,
     };
     use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 
@@ -1685,6 +1762,7 @@ mod tests {
             stamp_date: None,
             replace_ordinal: None,
             parent_id: None,
+            review_state: None,
         }
     }
 
@@ -1984,6 +2062,67 @@ mod tests {
             .find(|item| item.id == "office-annotation-reply")
             .expect("authored reply");
         assert_eq!(new_reply.parent_ordinal, Some(new_parent.ordinal));
+    }
+
+    #[test]
+    fn writes_hidden_native_review_replies_and_preserves_the_comment_thread() {
+        let Fixture {
+            mut document,
+            pages,
+            parent,
+            ..
+        } = fixture();
+        let mut bytes = pdf_bytes(&mut document);
+        let second = PdfPageSpec::new(Some(1), 200.0, 300.0, 0);
+        for (id, state, resolved) in [
+            ("completed", PdfAnnotationReviewState::Completed, true),
+            ("reopened", PdfAnnotationReviewState::None, false),
+        ] {
+            let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+            let mut review = spec(id, PdfAnnotationKind::Text);
+            review.parent_id = Some("imported-note".into());
+            review.review_state = Some(state);
+            first.annotations.push(review);
+            bytes = page_tree::write_pdf(
+                Some(&bytes),
+                &[first, second.clone()],
+                WORKING_BYTES,
+                OUTPUT_BYTES,
+            )
+            .expect("save review state in a hidden native reply");
+            let saved = Document::load_mem(&bytes).expect("reopen native review annotation");
+            let displayed = read_annotations(&saved, &pages).expect("read threaded review state");
+            let root = displayed
+                .iter()
+                .find(|item| item.id == "imported-note")
+                .expect("read the original note");
+            assert_eq!(root.resolved, Some(resolved));
+            assert!(
+                displayed.iter().any(|item| item.source_index == 0
+                    && item.parent_ordinal == Some(root.ordinal)),
+                "existing ordinary replies are still visible"
+            );
+            assert!(
+                displayed.iter().all(|item| item.id != id),
+                "the review record is not an ordinary visible comment"
+            );
+            let review_id = *native_ids(&saved, pages[0]).last().expect("review added");
+            let review = saved.get_dictionary(review_id).expect("review dictionary");
+            assert_eq!(
+                read_string(&saved, review, b"StateModel", 32)
+                    .ok()
+                    .as_deref(),
+                Some("Review")
+            );
+            assert_eq!(
+                read_string(&saved, review, b"State", 32).ok().as_deref(),
+                Some(state.name())
+            );
+            assert_eq!(
+                review.get(b"IRT").and_then(Object::as_reference).ok(),
+                Some(parent)
+            );
+        }
     }
 
     #[test]

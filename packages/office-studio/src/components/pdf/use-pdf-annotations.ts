@@ -50,6 +50,8 @@ export function usePdfAnnotations(options: {
     try { return pdf.getAnnotations(page.id) } catch { return [] }
   })
   const selected = computed(() => annotations.value.find(annotation => annotation.id === selectedId.value))
+  const canResolve = computed(() => options.editable.value && options.visible()
+    && !options.studio().getCommandDisabledReasons(PDF_COMMANDS.addAnnotation, options.pdf().getId()).length)
 
   function capture(): Context | undefined {
     const page = options.page(), studio = options.studio()
@@ -193,6 +195,14 @@ export function usePdfAnnotations(options: {
     open(owner, { kind: 'text', style: pdfAnnotationStyle('text'), input: { kind: 'text', bounds, parentId: annotation.id, author: owner.userId } })
   }
 
+  function resolve(annotation: PdfAnnotation): void {
+    const owner = capture()
+    const current = annotations.value.find(item => item.id === annotation.id)
+    if (!owner || !current || current.parentId || !canResolve.value || !owns(owner)) return
+    create({ kind: 'text', bounds: current.bounds, parentId: current.id,
+      reviewState: current.resolved ? 'none' : 'completed' })
+  }
+
   function submit(appearance: PdfAnnotationStyle, content: string): void {
     const before = request.value
     if (!before || !owns(before.owner)) { close(false); return }
@@ -231,5 +241,5 @@ export function usePdfAnnotations(options: {
   watch(() => options.pdf(), () => { panelOpen.value = false; show.value = true; styles.value = {}; lastStamp.value = 'D_Approved' })
 
   return { mode, lastKind, lastStamp, style, show, panelOpen, annotations, selected, dialog, error, activate, applyMarker, stop, finishInk, placeNote, placeStamp, moveStamp,
-    select, clearSelection, edit, remove, reply, settings, submit, close, closed }
+    select, clearSelection, edit, remove, reply, resolve, canResolve, settings, submit, close, closed }
 }
