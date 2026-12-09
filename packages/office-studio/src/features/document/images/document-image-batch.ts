@@ -2,8 +2,10 @@ import type { DocumentModel } from '../../../domain/model'
 import { cloneModel } from '../../../domain/serialization'
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentLayout, LayoutImage } from '../layout/document-layout-types'
-import type { DocumentImageFrame } from '../layout/document-image-layout'
+import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
 import { documentImageEntries, patchDocumentImage, type DocumentImagePatch } from './document-image-model'
+import { drawingAffineBounds, drawingAffineFrame, multiplyDrawingAffine } from '../../../domain/drawing-affine'
+import { documentImageRelativeGeometry } from './document-image-geometry'
 
 /** The values and ordering match the fixed drawing-ui AlignType public enum. */
 export const DOCUMENT_IMAGE_ALIGN_TYPES = { default: '0', left: '1', center: '2', right: '3', top: '4', middle: '5', bottom: '6', horizon: '7', vertical: '8' } as const
@@ -86,7 +88,16 @@ export function transformDocumentImageBatch(members: readonly DocumentImageBatch
   if (!dx && !dy && scale === 1 && !angle) return []
   const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
   return members.map(member => {
-    const old = member.rectangle, localX = (old.x + old.width / 2 - origin.x) * scale, localY = (old.y + old.height / 2 - origin.y) * scale
+    const old = member.rectangle
+    if (old.localGeometry) {
+      const world = documentImageFrameGeometry(old), geometry = {...world,matrix:multiplyDrawingAffine({a:cosine*scale,b:sine*scale,c:-sine*scale,d:cosine*scale,
+        e:origin.x-(cosine*origin.x-sine*origin.y)*scale+dx,f:origin.y-(sine*origin.x+cosine*origin.y)*scale+dy},world.matrix)},
+        frame = drawingAffineFrame(geometry), bounds = drawingAffineBounds(geometry), nextAngle = Math.atan2(geometry.matrix.b,geometry.matrix.a)*180/Math.PI
+      return positioned(member,{x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,paintWidth:frame.width,paintHeight:frame.height,angle:nextAngle,
+        localGeometry:documentImageRelativeGeometry(geometry,bounds.width,bounds.height)},
+        {width:frame.width,height:frame.height,angle:nextAngle,drawingGeometry:geometry})
+    }
+    const localX = (old.x + old.width / 2 - origin.x) * scale, localY = (old.y + old.height / 2 - origin.y) * scale
     const centerX = origin.x + localX * cosine - localY * sine + dx, centerY = origin.y + localX * sine + localY * cosine + dy
     const nextAngle = ((member.image.angle ?? 0) + angle + 360) % 360, rotation = nextAngle * Math.PI / 180
     const paintWidth = (old.paintWidth ?? old.width) * scale, paintHeight = (old.paintHeight ?? old.height) * scale

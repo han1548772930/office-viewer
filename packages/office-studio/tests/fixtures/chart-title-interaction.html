@@ -125,7 +125,10 @@ function state() {
   if (!studioSlot.value) return { released: true }
   return { author: JSON.stringify(studio().getWorkbookModel(book().getId()).charts), revision: studio().getWorkbookRevision(book().getId()), updates: updates.length,
     fallbackUpdates: fallbackUpdates.length, removals: removals.length, zoom: zoom.value, dark: dark.value,
-    outlines: commands.reduce((edges, command) => edges + (!command.drawingOverlay ? 0 : command.kind === 'line' ? 1 : command.kind === 'rect' && command.stroke ? 4 : 0), 0), charts: studio().getWorkbookModel(book().getId()).charts.map(chart => ({
+    outlines: commands.reduce((edges, command) => edges + (!command.drawingOverlay ? 0 : command.kind === 'line' ? 1 : command.kind === 'rect' && command.stroke ? 4 : 0), 0),
+    outlineWidths: commands.filter(command => command.drawingOverlay).map(command => command.kind === 'line' ? command.width
+      : command.kind === 'rect' && command.stroke ? command.strokeWidth : undefined).filter(Number.isFinite).map(width => width * zoom.value / 100),
+    charts: studio().getWorkbookModel(book().getId()).charts.map(chart => ({
       id: chart.id, title: chart.title, subtitle: chart.subtitle, options: JSON.parse(JSON.stringify(chart.options ?? {})), position: { ...chart.position }, size: { ...chart.size },
       target: target(chart.id), subtitleTarget: target(chart.id, 'subtitle'), plotTarget: plotTarget(chart.id), legendView: surfaces.get(chart.id)?.renderer.getLegendView(chart.id),
       width: surfaces.get(chart.id)?.frame.source.width,

@@ -11,10 +11,12 @@ import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { drawingAffineFromFrame, drawingAffinePoint } from '/packages/office-studio/src/domain/drawing-affine'
 import { executeDocumentCommand } from '/packages/office-studio/src/features/document/commands/document-commands'
 import { documentDrawingCanvasObjects } from '/packages/office-studio/src/features/document/controllers/document-drawing-canvas'
+import { documentLayoutCharts } from '/packages/office-studio/src/features/document/layout/document-chart-layout'
+import { chartCanvasCommandElement, chartCanvasContentPoint } from '/packages/office-studio/src/features/charts/chart-element-interaction'
 import { createParagraph, createRun, createTable, textTargets } from '/packages/office-studio/src/features/document/model/document-model'
 import { setDocumentImageAtom } from '/packages/office-studio/src/features/document/images/document-image-atom'
 import { documentImageEntries } from '/packages/office-studio/src/features/document/images/document-image-model'
-import { documentImageFrameCorners, documentImageRotationHandle } from '/packages/office-studio/src/features/document/layout/document-image-layout'
+import { documentImageFrameGeometry } from '/packages/office-studio/src/features/document/layout/document-image-layout'
 import { documentImageBatchMembers, documentImageBatchBounds } from '/packages/office-studio/src/features/document/images/document-image-batch'
 import { createTextMeasurer, layoutDocument } from '/packages/office-studio/src/features/document/layout/document-layout'
 import { documentLayoutForBlockHost } from '/packages/office-studio/src/features/document/layout/document-auxiliary-layout'
@@ -91,6 +93,13 @@ if (query.has('drawings')) {
     categoryField: 0, valueFields: [1], legend: { visible: true, position: 'bottom' }, data: { fields: ['Category', 'Value'], records: [['A', 12], ['B', 24]] },
     geometry: drawingAffineFromFrame({ left: 0, top: 0, width: 190, height: 130 }), placement: { wrappingStyle: 'inFrontOfText',
       anchor: { paragraphId: 'p', position: 'offset', offset: 1 }, positionH: { relativeFrom: 0, posOffset: 220 }, positionV: { relativeFrom: 0, posOffset: 190 } } } }, permission)
+  const chart = initial.charts.find(chart => chart.id === 'chart')
+  if (query.has('chart-affine')) chart.geometry = { ...chart.geometry, matrix: { a: -.9, b: .2, c: .25, d: .9, e: chart.geometry.width, f: 0 } }
+  if (query.has('chart-nonselectable')) chart.selectable = false
+}
+if (query.has('affine')) for (const entry of documentImageEntries(initial)) {
+  if (entry.imageId !== (query.has('inline') ? 'inline-image' : multi ? 'b' : 'image')) continue
+  entry.image.drawingGeometry={width:entry.image.width,height:entry.image.height,matrix:{a:-1,b:.2,c:.35,d:1,e:entry.image.width,f:0}}
 }
 if (standalone) delete initial.id
 let studio = standalone ? undefined : new OfficeStudio({ document: initial, currentUserId: 'editor' })
@@ -102,7 +111,11 @@ if (query.has('auxiliary') && api.value) {
     runs: [], paragraphs: [], metadata: {} })); model.value = api.value.getModel()
   api.value.setInputSelection({ anchor: { blockId: 'p', offset: 0 }, focus: { blockId: 'p', offset: 0 } })
 }
-const dark = ref(false), active = ref(true), notices = [], locale = ref('zh-CN'), translator = computed(() => createOfficeTranslator(locale.value)), workbench = ref()
+const dark = ref(false), active = ref(true), notices = [], locale = ref('zh-CN'), translator = computed(() => createOfficeTranslator(locale.value)), workbench = ref(),peerWorkbench=ref()
+const peerStudio=query.has('two-workbenches')?new OfficeStudio({document:{...copy(initial),id:'images-peer'},currentUserId:'editor'}):undefined
+peerStudio?.activateDocument('images-peer')
+const peerApi=peerStudio?new FDocument(peerStudio,'images-peer'):undefined,peerModel=shallowRef(peerApi?.getModel())
+let capturedObjectUi
 const root = () => api.value?.getModel() ?? model.value
 const sync = () => { if (api.value) model.value = api.value.getModel() }
 function select(id, offset = 0, host) {
@@ -118,6 +131,42 @@ function selectRange(id, start, end, host) {
   const target = textTargets(host ? documentModelForBlockHost(root(), host) : root()).find(target => (target.cellBlockId ?? target.blockId) === id)
   if (!target) throw new Error('Missing input target')
   return api.value.setInputSelection({ anchor: { ...target, offset: start }, focus: { ...target, offset: end } }, undefined, host)
+}
+function rotationPlacementCenter(geometry,control,scale) {
+  const m=geometry.matrix,x=Math.hypot(m.a,m.b)||1,y=Math.hypot(m.c,m.d)||1
+  return {x:control.x+(m.a/x+m.c/y)*.5/scale,y:control.y+(m.b/x+m.d/y)*.5/scale}
+}
+function imageControl(handle) {
+  const viewport=document.querySelector('.document-scroll'),bounds=viewport.getBoundingClientRect(),core=workbench.value.$refs.canvasRef.$.setupState
+  core.syncViewport('scroll')
+  const transformer=core.drawingControls.get(core.selectedImageControlKey),point=transformer?.controls.find(control=>control.kind===handle),
+    frame=core.imageGesturePreview?.rectangle??core.selectedImageFrame
+  if(!frame||handle!=='center'&&!point)throw new Error('Missing current image control')
+  const geometry=documentImageFrameGeometry(frame),center=drawingAffinePoint(geometry.matrix,geometry.width/2,geometry.height/2),
+    view=core.viewport,shift=sceneOffset(core.layout,view),scale=view.zoom/100,toClient=point=>({x:bounds.x+shift.x+point.x*scale,y:bounds.y+shift.y+point.y*scale})
+  return {...toClient(point??center),side:transformer.rotationSide,center:toClient(center),
+    placementCenter:handle==='rotate'?toClient(rotationPlacementCenter(geometry,point,scale)):undefined,
+    viewport:{x:bounds.x,y:bounds.y,width:view.width,height:view.height}}
+}
+function chartPoint(part = 'data', index = 0, chartId = 'chart') {
+  const viewport = document.querySelector('.document-scroll'), bounds = viewport.getBoundingClientRect(), core = workbench.value.$refs.canvasRef.$.setupState
+  core.syncViewport('scroll')
+  const placement = documentLayoutCharts(core.layout).find(chart => chart.chart.id === chartId), commands = core.chartRender.sources.value.get(chartId)
+  if (!placement || !commands) throw new Error('Missing accepted chart frame')
+  let point
+  if (part === 'blank') point = { x: placement.geometry.width - 3, y: placement.geometry.height - 3 }
+  else {
+    const command = commands.find(command => {
+      if (part === 'title') return command.kind === 'text' && command.text === placement.chart.title
+      const content = chartCanvasContentPoint(command), element = chartCanvasCommandElement(command)
+      return command.kind === 'rect' && (content?.kind === 'point' && content.dataIndex === index || element?.kind === 'dataPoint' && element.dataIndex === index)
+    })
+    if (!command) throw new Error('Missing actual chart content command')
+    point = command.kind === 'rect' ? { x: command.x + command.width / 2, y: command.y + command.height / 2 } : { x: command.x, y: command.y }
+  }
+  const world = drawingAffinePoint(placement.geometry.matrix, point.x, point.y), shift = sceneOffset(core.layout, core.viewport), scale = core.viewport.zoom / 100
+  return { x: bounds.x + shift.x + world.x * scale, y: bounds.y + shift.y + world.y * scale, key: placement.key, local: point,
+    viewport: { x: bounds.x, y: bounds.y, width: viewport.clientWidth, height: viewport.clientHeight } }
 }
 window.documentImageFixture = {
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
@@ -142,6 +191,22 @@ window.documentImageFixture = {
       distances: { top: 0, right: 0, bottom: 0, left: 0 }, ...entry.image } }))),
   snapshot: () => copy(root()), publicSnapshot: () => copy(api.value?.getSnapshot()), selection: () => copy(api.value?.getInputState()?.location),
   selectedDrawings: () => copy(workbench.value?.$.setupState.selectedDrawingRefs ?? []),
+  chartReady: () => !!workbench.value?.$refs.canvasRef?.$?.setupState.chartRender.sources.value.get('chart'),
+  chartPoint,
+  chartHover: () => {
+    const core = workbench.value?.$refs.canvasRef?.$?.setupState, hover = core?.chartHover
+    return hover ? { id: hover.id, key: hover.key, text: hover.text, overlays: hover.commands.length, transient: hover.commands.every(command => command.drawingOverlay === true) } : undefined
+  },
+  zoomChart: async zoom => { const result = api.value.setZoomRatio(zoom / 100); await nextTick(); return result },
+  chartReadOnly: async () => { await api.value.getPermission().setReadOnly(); sync() },
+  patchChart: patch => { const result = api.value.executeCommand({ id: 'doc.command.update-chart', chartId: 'chart', patch }); sync(); return result.changed },
+  imageControl,
+  imageControls: () => {
+    const core=workbench.value.$refs.canvasRef.$.setupState
+    core.syncViewport('scroll')
+    const transformer=core.drawingControls.get(core.selectedImageControlKey)
+    return copy(transformer&&{...transformer,zoom:core.viewport.zoom})
+  },
   drawingPoint: (kind, id) => {
     const viewport = document.querySelector('.document-scroll'), bounds = viewport.getBoundingClientRect(), layout = workbench.value.$refs.canvasRef.getLayout()
     const object = documentDrawingCanvasObjects(root(), layout).find(object => object.ref.kind === kind && object.ref.id === id)
@@ -149,6 +214,37 @@ window.documentImageFixture = {
     const point = drawingAffinePoint(object.geometry.matrix, object.geometry.width / 2, object.geometry.height / 2)
     const shift = sceneOffset(layout, { width: viewport.clientWidth, height: viewport.clientHeight, scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop, zoom: 100 })
     return { x: bounds.x + shift.x + point.x, y: bounds.y + shift.y + point.y }
+  },
+  selectedObject:()=>{const core=workbench.value.$refs.canvasRef.$.setupState;return copy({drawings:core.selectedDrawings.map(object=>object.ref),shape:core.canvasShape?.shape.id,images:core.selectedImageIds})},
+  captureObjectUi:()=>{const core=workbench.value.$refs.canvasRef.$.setupState;capturedObjectUi={core,target:core.drawingToolbarTarget.refs.length?core.drawingToolbarTarget:core.shapeToolbarTarget.refs.length?core.shapeToolbarTarget:core.imageToolbarTarget}},
+  lateObjectCommand:()=>{const {core,target}=capturedObjectUi;core.drawingDispatch({id:'doc.command.remove-drawings',selection:copy(target.refs)},target)},
+  lateObjectFocus:()=>{const {core,target}=capturedObjectUi;core.restoreDrawingUiFocus(target);document.querySelector('[data-testid="drawing-peer"] textarea[aria-label="文档文字输入"]')?.focus()},
+  peerSnapshot:()=>copy(peerApi?.getModel()),
+  peerHistory:()=>peerStudio?{undo:peerStudio.editor.history.units['images-peer']?.undo.length??0,redo:peerStudio.editor.history.units['images-peer']?.redo.length??0}:undefined,
+  drawingControl: (kind,id,handle) => {
+    const viewport=document.querySelector('.document-scroll'),bounds=viewport.getBoundingClientRect(),core=workbench.value.$refs.canvasRef.$.setupState
+    core.syncViewport('scroll')
+    const layout=core.layout,view=core.viewport
+    const object=documentDrawingCanvasObjects(root(),layout).find(object=>object.ref.kind===kind&&object.ref.id===id)
+    if(!object)throw new Error('Missing current drawing geometry')
+    const transformer=core.drawingControls.get(kind+':'+id),point=transformer?.controls.find(control=>control.kind===handle)
+    if(!point)throw new Error('Missing current drawing control')
+    const shift=sceneOffset(layout,view),scale=view.zoom/100,center=drawingAffinePoint(object.geometry.matrix,object.geometry.width/2,object.geometry.height/2),
+      nominal=handle==='rotate'?rotationPlacementCenter(object.geometry,point,scale):undefined
+    return {x:bounds.x+shift.x+point.x*scale,y:bounds.y+shift.y+point.y*scale,side:transformer.rotationSide,
+      center:{x:bounds.x+shift.x+center.x*scale,y:bounds.y+shift.y+center.y*scale},
+      placementCenter:nominal?{x:bounds.x+shift.x+nominal.x*scale,y:bounds.y+shift.y+nominal.y*scale}:undefined,
+      viewport:{x:bounds.x,y:bounds.y,width:view.width,height:view.height}}
+  },
+  drawingGesture: () => {
+    const core=workbench.value?.$refs.canvasRef?.$?.setupState,gesture=core?.shapeGesture??core?.drawingGesture??core?.imageGesture
+    return gesture?{pointerId:gesture.pointerId,handle:gesture.handle??(gesture.rotate?'rotate':gesture.corner)}:undefined
+  },
+  cancelDrawingPointer: (reason,foreign=false) => {
+    const core=workbench.value.$refs.canvasRef.$.setupState,gesture=core.shapeGesture??core.drawingGesture??core.imageGesture,viewport=document.querySelector('.document-scroll')
+    if(!gesture)throw new Error('Missing current drawing gesture')
+    if(reason==='capture'){viewport.releasePointerCapture(gesture.pointerId);return}
+    viewport.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true,pointerId:gesture.pointerId+(foreign?100:0),pointerType:'mouse'}))
   },
   layoutRows: host => copy(documentLayoutForBlockHost(layoutDocument(root(), createTextMeasurer()), host).lines.map(line => ({
     target: line.target, start: line.start, end: line.end, x: line.x, y: line.y, width: line.width, height: line.height,
@@ -172,6 +268,7 @@ window.documentImageFixture = {
   cancelNext: (commandId = 'doc.command.update-image') => { const handle = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === commandId) { event.cancel = true; handle.dispose() } }) },
   navigateOnUpdate: () => { const handle = studio.events.addEvent('CommandExecuted', event => { if (event.id === 'doc.command.update-image') { select('tail', 1); handle.dispose() } }) },
   replaceSameSnapshot: () => { model.value = copy(model.value) },
+  setRules: rules => { api.value.setPermissionRules(rules);sync();return true },
   updateImage: (imageId, patch, host) => { const result = api.value.getImage(imageId, host ? documentSegmentIdForHost(root(), host) : '').update(patch); sync(); return result },
   transformImages: (ids, transform, host) => { const result = api.value.transformImages(ids, transform, host ? documentSegmentIdForHost(root(), host) : ''); sync(); return result },
   deactivate: async () => { active.value = false; await nextTick() }, reactivate: async () => { active.value = true; await nextTick() },
@@ -179,34 +276,37 @@ window.documentImageFixture = {
     const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'editor' })
     studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync(); return copy(saved)
   },
+  replaceChartOwner: () => {
+    const saved = api.value.save(); studio.dispose(); studio = new OfficeStudio({ document: copy(saved), currentUserId: 'viewer' })
+    studio.toggleDarkMode(dark.value); studio.activateDocument(saved.id); api.value = new FDocument(studio, saved.id); sync()
+  },
   point: (id = 'image', corner, host) => {
     const viewport = document.querySelector('.document-scroll'), bounds = viewport.getBoundingClientRect()
     const layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host), image = layout.images.find(image => (image.blockId === id || image.alt === id) && image.objectImage)
     if (!image) throw new Error('Missing image Canvas geometry')
     viewport.scrollTop = Math.max(0, image.y - 150)
     const shift = sceneOffset(layout, { width: bounds.width, height: bounds.height, scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop, zoom: 100 })
-    const point = corner ? documentImageFrameCorners(image).find(point => point.corner === corner) : { x: image.x + image.width / 2, y: image.y + image.height / 2 }
+    if(corner)return imageControl(corner)
+    const point = { x: image.x + image.width / 2, y: image.y + image.height / 2 }
     return { x: bounds.x + shift.x + point.x, y: bounds.y + shift.y + point.y }
   },
   groupPoint: (ids, handle = 'se', host) => {
-    const viewport = document.querySelector('.document-scroll'), bounds = viewport.getBoundingClientRect()
+    const viewport = document.querySelector('.document-scroll')
     const layout = documentLayoutForBlockHost(workbench.value.$refs.canvasRef.getLayout(), host)
     const current = documentImageBatchMembers(host ? documentModelForBlockHost(root(), host) : root(), layout, ids), frame = documentImageBatchBounds(current)
     viewport.scrollTop = Math.max(0, frame.y - 150)
-    const shift = sceneOffset(layout, { width: bounds.width, height: bounds.height, scrollLeft: viewport.scrollLeft, scrollTop: viewport.scrollTop, zoom: 100 })
-    const point = handle === 'rotate' ? documentImageRotationHandle(frame, 100)
-      : handle === 'center' ? { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 }
-        : documentImageFrameCorners(frame).find(point => point.corner === handle)
-    if (!point) throw new Error('Missing image selection handle')
-    return { x: bounds.x + shift.x + point.x, y: bounds.y + shift.y + point.y }
+    return imageControl(handle)
   },
 }
-const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
-  default: () => h(KeepAlive, null, { default: () => active.value ? h(DocumentWorkbench, { ref: workbench, modelValue: model.value, documentApi: api.value,
+const primaryWorkbench=()=>h(KeepAlive,null,{default:()=>active.value?h(DocumentWorkbench,{ref:workbench,modelValue:model.value,documentApi:api.value,
     ribbonVariant: query.get('ribbon') === 'grid' ? 'grid' : 'classic', canUndo: studio?.editor.canUndo, canRedo: studio?.editor.canRedo,
-    'onUpdate:modelValue': next => model.value = next, onNotify: message => notices.push(message) }) : null }),
+    'onUpdate:modelValue':next=>model.value=next,onNotify:message=>notices.push(message)}):null})
+const app = createApp({ render: () => h(ConfigProvider, { theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm } }, {
+  default:()=>peerApi?h('div',{style:'display:flex;height:100vh;gap:4px'},[h('div',{'data-testid':'drawing-primary',style:'width:50%;min-width:0;display:flex'},[primaryWorkbench()]),
+    h('div',{'data-testid':'drawing-peer',style:'width:50%;min-width:0;display:flex'},[h(DocumentWorkbench,{ref:peerWorkbench,modelValue:peerModel.value,documentApi:peerApi,
+      'onUpdate:modelValue':next=>peerModel.value=next})])]):primaryWorkbench(),
 }) })
 const i18n = createOfficeI18n(); i18n.global.locale.value = locale.value
 app.use(i18n); app.provide(OfficeLocaleKey, locale); app.provide(OfficeTranslatorKey, (key, fallback) => translator.value(key, fallback)); app.mount('#app')
-window.addEventListener('beforeunload', () => { app.unmount(); studio?.dispose() }, { once: true })
+window.addEventListener('beforeunload', () => { app.unmount(); studio?.dispose();peerStudio?.dispose() }, { once: true })
 </script></body></html>

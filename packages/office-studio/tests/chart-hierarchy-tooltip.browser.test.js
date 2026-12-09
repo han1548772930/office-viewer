@@ -74,6 +74,20 @@ test('new prepared facts refresh semantic tooltip values at retained proportions
   for (const chart of after.charts) assert.ok(chart.version > before.charts.find(item => item.id === chart.id).version)
 })
 
+test('a cached inactive sheet retires its tooltip and ignores hover until it becomes active again', async () => {
+  const before = await page.evaluate(() => window.chartHierarchyTooltipFixture.state())
+  await hover('treemap-draft')
+  await page.evaluate(() => window.chartHierarchyTooltipFixture.setActive(false)); await waitClear()
+  await page.mouse.move(2, 2)
+  const point = await page.evaluate(() => window.chartHierarchyTooltipFixture.browserPoint('sunburst-draft', 'residual'))
+  await page.mouse.move(point.x, point.y)
+  assert.equal(await page.getByRole('tooltip').count(), 0)
+  await page.evaluate(() => window.chartHierarchyTooltipFixture.setActive(true))
+  await page.mouse.move(2, 2); assert.match(await hover('sunburst-draft'), /Weight: 3/)
+  const after = await page.evaluate(() => window.chartHierarchyTooltipFixture.state())
+  assert.equal(after.author, before.author); assert.equal(after.revision, before.revision); assert.equal(after.updates, 0)
+})
+
 test('unmount releases both raster instances and popup state, and a new host can hover the same chart IDs independently', async () => {
   await hover('treemap-draft')
   const released = await page.evaluate(() => window.chartHierarchyTooltipFixture.release()); await waitClear()

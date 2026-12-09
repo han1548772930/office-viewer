@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfFormDesignChange, type PdfFormDesignField, type PdfFormDesignWidget, type PdfFormField,
   type PdfFormKind, type PdfRectangle } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -9,14 +9,16 @@ export interface PdfFormDesignDraft { id: string; name: string; kind: PdfFormKin
 
 export function usePdfFormDesign(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; pageId: Ref<string>; revision: Ref<number>; enabled: Ref<boolean>; active: Ref<boolean>
-  queue: PdfRasterQueue; fields: () => readonly PdfFormField[]; focus: () => void; stopOtherTools: () => void; report: (reason: unknown) => void
+  queue: PdfRasterQueue; fields: () => readonly PdfFormField[]; focus: () => void; captureFocus?: () => () => void
+  stopOtherTools: () => void; report: (reason: unknown) => void
 }) {
   const active = options.active, drawing = ref(false), dialogOpen = ref(false), busy = ref(false), error = ref('')
   const draft = shallowRef<PdfFormDesignDraft>()
   const selected = shallowRef<PdfFormField>()
   let context: Context | undefined
-  let afterClose: Context | undefined
+  let afterClose: { owner: Context; focus: () => void } | undefined
   let task: AbortController | undefined
+  let disposed = false
 
   function capture(): Context {
     const studio = options.studio()
@@ -24,7 +26,7 @@ export function usePdfFormDesign(options: {
   }
 
   function available(owner: Context): boolean {
-    return options.enabled.value && !owner.studio.isDisposed && owner.studio === options.studio() && owner.pdf === options.pdf()
+    return !disposed && options.enabled.value && !owner.studio.isDisposed && owner.studio === options.studio() && owner.pdf === options.pdf()
       && owner.userId === owner.studio.currentUserId && owner.pdf.can('view') && owner.pdf.can('edit')
       && owner.studio.getCommandDisabledReasons(PDF_COMMANDS.designFormFields, owner.pdf.getId()).length === 0
   }
@@ -37,7 +39,8 @@ export function usePdfFormDesign(options: {
     const pending = task
     task = undefined
     busy.value = false
-    afterClose = dialogOpen.value && context && current(context) ? context : undefined
+    afterClose = dialogOpen.value && context && current(context)
+      ? { owner: context, focus: options.captureFocus?.() ?? options.focus } : undefined
     draft.value = undefined
     dialogOpen.value = drawing.value = false
     error.value = ''
@@ -45,24 +48,33 @@ export function usePdfFormDesign(options: {
   }
 
   function closed(): void {
-    const owner = afterClose
+    const restore = afterClose
     afterClose = undefined
-    if (owner && !dialogOpen.value && current(owner)) options.focus()
+    if (restore && !dialogOpen.value && current(restore.owner)) restore.focus()
   }
 
   function stop(): void { cancel(); active.value = false; selected.value = undefined; context = undefined }
 
   function enable(): boolean {
-    const owner = capture()
+    const owner = capture(), pageId = options.pageId.value
     if (!current(owner)) return false
     if (!active.value) options.stopOtherTools()
+    if (!current(owner) || pageId !== options.pageId.value) return false
     context = owner
     active.value = true
     options.focus()
     return true
   }
 
-  function toggle(): void { if (active.value) { stop(); options.focus() } else enable() }
+  function toggle(): boolean {
+    if (!active.value) return enable()
+    const owner = context
+    if (busy.value || !owner || !current(owner)) return false
+    const dialog = dialogOpen.value
+    stop()
+    if (!dialog && current(owner)) options.focus()
+    return true
+  }
 
   function begin(kind: PdfFormKind): boolean {
     if (busy.value || dialogOpen.value || !enable()) return false
@@ -89,7 +101,7 @@ export function usePdfFormDesign(options: {
 
   function addPlacement(): void {
     if (!context || !current(context) || !draft.value || draft.value.widgets.length >= 1024 || busy.value) return
-    afterClose = context
+    afterClose = { owner: context, focus: options.captureFocus?.() ?? options.focus }
     drawing.value = true
     dialogOpen.value = false
   }
@@ -117,11 +129,13 @@ export function usePdfFormDesign(options: {
       }, signal, false)
       if (task !== execution || !available(owner)) return
       if (!changed) { error.value = '表单设计未修改。'; return }
-      context = capture()
+      const accepted = capture()
+      context = accepted
       const focus = !dialogOpen.value
       cancel()
       selected.value = newId ? options.fields().find(field => field.designId === newId && field.pageId === options.pageId.value) : undefined
-      if (focus) void nextTick(() => { if (context && current(context)) options.focus() })
+      const restoreFocus = options.captureFocus?.() ?? options.focus
+      if (focus) void nextTick(() => { if (context === accepted && current(accepted)) restoreFocus() })
     } catch (reason) {
       if (task === execution && current(owner) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
         if (dialogOpen.value) error.value = reason instanceof Error ? reason.message : '无法设计 PDF 字段。'
@@ -152,6 +166,6 @@ export function usePdfFormDesign(options: {
     selected.value = undefined
   })
   watch(options.pageId, id => { if (selected.value?.pageId !== id) selected.value = undefined })
-  onBeforeUnmount(stop)
+  onScopeDispose(() => { disposed = true; stop(); afterClose = undefined })
   return { active, drawing, dialogOpen, draft, busy, error, selected, toggle, begin, place, addPlacement, pick, submit, remove, stop, close: cancel, closed }
 }

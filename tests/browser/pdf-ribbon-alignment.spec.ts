@@ -145,7 +145,7 @@ test('PDF thumbnail drop uses the released row instead of the previous hover row
     const transfer = new DataTransfer()
     const send = (index: number, type: string) => {
       const item = items[index]!, rect = item.getBoundingClientRect()
-      item.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer, clientY: rect.bottom - 1 }))
+      item.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + rect.width / 2, clientY: rect.bottom - 1 }))
     }
     send(0, 'dragstart'); send(1, 'dragover'); send(2, 'drop')
   })
@@ -186,6 +186,97 @@ test('PDF thumbnail scrolling, selection, center scrolling and zoom preserve the
   await workbench.getByRole('button', { name: '连续滚动', exact: true }).click()
   await expect(viewport.locator('.pdf-page-canvas')).toHaveCount(1)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(11)
+})
+
+test('PDF single-page zoom keeps the vertical and horizontal reading point without content history', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const viewport = workbench.locator('.pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    studio.executeCommandSync('pdf.ui.set-page-layout', { unitId, layout: 'single' })
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId, zoom: 150 })
+  })
+  const reading = () => viewport.evaluate(element => {
+    const paper = element.querySelector<HTMLElement>('.pdf-page-canvas')!, rect = paper.getBoundingClientRect(), view = element.getBoundingClientRect()
+    return { x: (view.left + element.clientLeft + element.clientWidth / 2 - rect.left) / rect.width,
+      y: (view.top + element.clientTop + Math.min(64, element.clientHeight / 3) - rect.top) / rect.height }
+  })
+  await viewport.evaluate(element => { element.scrollTop = 200; element.scrollLeft = 100 })
+  const before = await reading()
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 250 })
+  })
+  await expect.poll(async () => { const after = await reading(); return Math.max(Math.abs(after.x - before.x), Math.abs(after.y - before.y)) }).toBeLessThan(.005)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+test('PDF thumbnail arrow and end navigation use cancellable page commands and retain keyboard focus', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let index = 1; index < 24; index++) pdf.insertPage(index)
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.ui.go-to-page') event.cancel = true
+    })
+    Object.assign(window, { pdfReleaseThumbnailNavigation: () => cancel.dispose() })
+  })
+  const thumbnails = workbench.getByRole('complementary', { name: '页面缩略图' }), viewport = workbench.locator('.pdf-viewport')
+  const first = thumbnails.getByRole('button', { name: '第 1 页', exact: true })
+  await first.focus()
+  await first.press('ArrowDown')
+  await expect(first).toBeFocused()
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 24 页')
+  await page.evaluate(() => (window as Window & { pdfReleaseThumbnailNavigation: () => void }).pdfReleaseThumbnailNavigation())
+  await first.press('ArrowDown')
+  const second = thumbnails.getByRole('button', { name: '第 2 页', exact: true })
+  await expect(second).toBeFocused()
+  await second.press('End')
+  const last = thumbnails.getByRole('button', { name: '第 24 页', exact: true })
+  await expect(last).toBeFocused()
+  await expect(last).toBeInViewport()
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 24 页，共 24 页')
+  await last.press('Home')
+  await expect(first).toBeFocused()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(23)
+})
+
+test('PDF thumbnail edge scrolling retains the native source and applies one distant reorder with undo', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let index = 1; index < 24; index++) pdf.insertPage(index)
+    return { ids: pdf.getPages().map(page => page.id), revision: pdf.getRevision() }
+  })
+  const scroller = workbench.locator('.pdf-thumbnails-scroll'), viewport = workbench.locator('.pdf-viewport')
+  const source = scroller.locator('[aria-posinset="1"]')
+  await source.evaluate(element => {
+    const transfer = new DataTransfer()
+    const rect = element.getBoundingClientRect()
+    Object.assign(window, { pdfPageDragTransfer: transfer, pdfPageDragSource: element })
+    element.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }))
+  })
+  await scroller.evaluate(element => {
+    const rect = element.getBoundingClientRect(), transfer = (window as Window & { pdfPageDragTransfer: DataTransfer }).pdfPageDragTransfer
+    element.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + element.clientWidth / 2, clientY: rect.top + element.clientHeight - 1 }))
+  })
+  await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBeGreaterThan(2100)
+  expect(await page.evaluate(() => (window as Window & { pdfPageDragSource: HTMLElement }).pdfPageDragSource.isConnected)).toBe(true)
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 24 页')
+  const targetIndex = await scroller.evaluate(element => {
+    const rect = element.getBoundingClientRect(), transfer = (window as Window & { pdfPageDragTransfer: DataTransfer }).pdfPageDragTransfer
+    const offset = element.clientHeight - 1, position = element.scrollTop + offset, index = Math.min(23, Math.floor(position / 210))
+    const after = position >= (index + .5) * 210
+    element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + element.clientWidth / 2, clientY: rect.top + offset }))
+    return index + Number(after) - 1
+  })
+  const order = [...before.ids], [moved] = order.splice(0, 1)
+  order.splice(targetIndex, 0, moved!)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { ids: pdf.getPages().map(page => page.id), revision: pdf.getRevision() }
+  })).toEqual({ ids: order, revision: before.revision + 1 })
+  await viewport.press('ControlOrMeta+z')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.id))).toEqual(before.ids)
 })
 
 test('PDF page organizer uses one native history item for multi-page rotation and restores the reading page', async ({ page }) => {

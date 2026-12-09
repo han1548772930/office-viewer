@@ -3,11 +3,10 @@ import { pdfTableCellAtOffset, pdfTableRangeAtCell, type PdfTableCellPosition } 
 import { hitPdfWordArt } from '../../features/pdf/pdf-word-art.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
+import { rotatedObjectPoint as rotatedPoint, type PdfObjectBounds, type PdfObjectHandle } from './pdf-object-controls.ts'
+export { objectControlAt, objectControlLayout, objectCorners, objectFrameCommands, objectHandleAt, pdfResizeCursor, rotatedObjectAngle, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectHandle } from './pdf-object-controls.ts'
 
 export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
-export type PdfObjectBounds = readonly [number, number, number, number]
-type SideHandle = 'left' | 'right' | 'top' | 'bottom'
-export type PdfObjectHandle = SideHandle | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
 
 const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
 
@@ -17,13 +16,6 @@ export function objectDrawBounds(origin: PdfPagePoint, current: PdfPagePoint, wi
   if (line ? Math.hypot((right - left) * width, (bottom - top) * height) < 3 : (right - left) * width < 3 || (bottom - top) * height < 3) return undefined
   const sizeX = line ? Math.min(1, 1 / width) : 0, sizeY = line ? Math.min(1, 1 / height) : 0
   return [Math.min(left, 1 - sizeX), Math.min(top, 1 - sizeY), Math.min(1, Math.max(left + sizeX, right)), Math.min(1, Math.max(top + sizeY, bottom))]
-}
-
-function rotatedPoint(point: PdfPagePoint, bounds: PdfObjectBounds, angle: number, width: number, height: number): PdfPagePoint {
-  const cx = (bounds[0] + bounds[2]) / 2, cy = (bounds[1] + bounds[3]) / 2
-  const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
-  const x = (point.x - cx) * width, y = (point.y - cy) * height
-  return { x: cx + (x * cosine - y * sine) / width, y: cy + (x * sine + y * cosine) / height }
 }
 
 function rotateFraction({ x, y }: PdfPagePoint, degrees: number): PdfPagePoint {
@@ -74,45 +66,68 @@ export function tableCellFrameCommands(object: PdfContentObject, bounds: PdfObje
   })]
 }
 
-export function objectCorners(bounds: PdfObjectBounds, angle: number, width: number, height: number): readonly { handle: PdfObjectHandle; point: PdfPagePoint }[] {
+export interface PdfObjectResizeConstraint {
+  keepRatio: boolean
+  /** Normalized page dimensions, independent of the displayed zoom. */
+  minimumWidth: number
+  minimumHeight: number
+}
+
+/** Fixed scene.transformer.ts _fixMoveLtRb/_fixMoveLbRt and minimum-size
+ * rules, followed by the PDF page boundary constraint. Interpolate the
+ * whole candidate so a rotated resize keeps its opposite corner/edge.
+ * Degenerate line axes do not acquire a minimum size; small existing objects do
+ * not grow merely because a grip was picked. See univer-transformer/NOTICE. */
+function constrainedObjectResize(bounds: PdfObjectBounds, dx: number, dy: number, width: number, height: number,
+  handle: PdfObjectHandle, angle: number, constraint: PdfObjectResizeConstraint): PdfObjectBounds {
   const [left, top, right, bottom] = bounds
-  const corners: readonly [PdfObjectHandle, number, number][] = [['top-left', left, top], ['top-right', right, top], ['bottom-left', left, bottom], ['bottom-right', right, bottom]]
-  return corners.map(([handle, x, y]) => ({ handle, point: rotatedPoint({ x, y }, bounds, angle, width, height) }))
+  const w = right - left, h = bottom - top
+  const fromLeft = handle.endsWith('left'), fromTop = handle.startsWith('top')
+  const horizontal = handle !== 'top' && handle !== 'bottom', vertical = handle !== 'left' && handle !== 'right'
+  const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
+  let localX = horizontal ? (dx * width * cosine + dy * height * sine) / width : 0
+  let localY = vertical ? (-dx * width * sine + dy * height * cosine) / height : 0
+  const minX = Math.min(w, constraint.minimumWidth), minY = Math.min(h, constraint.minimumHeight)
+  let newWidth: number, newHeight: number
+  if (constraint.keepRatio && horizontal && vertical && w > 0 && h > 0 && Number.isFinite(w / h) && w / h > 0) {
+    const ratio = w / h
+    if (fromLeft === fromTop) {
+      if ((w + localX) / (h + localY) > ratio) localY = localX / ratio
+      else localX = localY * ratio
+    } else {
+      if (Math.abs((w - localX) / (h + localY)) > ratio) localY = -localX / ratio
+      else localX = -localY * ratio
+    }
+    const scale = Math.max(minX / w, minY / h, 1 + localX * (fromLeft ? -1 : 1) / w)
+    newWidth = w * scale; newHeight = h * scale
+  } else {
+    newWidth = horizontal ? Math.max(minX, w + localX * (fromLeft ? -1 : 1)) : w
+    newHeight = vertical ? Math.max(minY, h + localY * (fromTop ? -1 : 1)) : h
+  }
+  localX = (newWidth - w) * (fromLeft ? -1 : 1)
+  localY = (newHeight - h) * (fromTop ? -1 : 1)
+  const cx = (left + right) / 2 + (localX * width * cosine - localY * height * sine) / (2 * width)
+  const cy = (top + bottom) / 2 + (localX * width * sine + localY * height * cosine) / (2 * height)
+  const candidate = [cx - newWidth / 2, cy - newHeight / 2, cx + newWidth / 2, cy + newHeight / 2] as const
+  let fraction = 1
+  for (let index = 0; index < candidate.length; index++) {
+    const origin = bounds[index]!, value = candidate[index]!, delta = value - origin
+    const minimum = Math.min(0, origin), maximum = Math.max(1, origin)
+    if (value < minimum) fraction = Math.min(fraction, (minimum - origin) / delta)
+    else if (value > maximum) fraction = Math.min(fraction, (maximum - origin) / delta)
+  }
+  const at = (index: number) => clamp(bounds[index]! + (candidate[index]! - bounds[index]!) * fraction, Math.min(0, bounds[index]!), Math.max(1, bounds[index]!))
+  return [at(0), at(1), at(2), at(3)]
 }
 
-function sideHandles(bounds: PdfObjectBounds, width: number, height: number, scale = 1) {
-  const [l, t, r, b] = bounds
-  const sides: { handle: SideHandle; x: number; y: number; w: number; h: number }[] = []
-  // Do not overlap the corners when a page/object is small on screen.
-  if ((r - l) * width >= 32 * scale) for (const handle of ['top', 'bottom'] as const)
-    sides.push({ handle, x: (l + r) / 2, y: handle === 'top' ? t : b, w: 16 * scale, h: 5 * scale })
-  if ((b - t) * height >= 32 * scale) for (const handle of ['left', 'right'] as const)
-    sides.push({ handle, x: handle === 'left' ? l : r, y: (t + b) / 2, w: 5 * scale, h: 16 * scale })
-  return sides
-}
-
-export function objectHandleAt(bounds: PdfObjectBounds, point: PdfPagePoint, width: number, height: number, angle = 0): PdfObjectHandle | undefined {
-  const corner = objectCorners(bounds, angle, width, height).find(({ point: corner }) => Math.abs(point.x - corner.x) * width <= 6 && Math.abs(point.y - corner.y) * height <= 6)?.handle
-  if (corner) return corner
-  const local = rotatedPoint(point, bounds, -angle, width, height)
-  return sideHandles(bounds, width, height).find(side => Math.abs(local.x - side.x) * width <= side.w / 2 + 2
-    && Math.abs(local.y - side.y) * height <= side.h / 2 + 2)?.handle
-}
-
-/** Corner cursors rotate with the displayed object, not the physical monitor. */
-export function pdfResizeCursor(handle: PdfObjectHandle, angle: number) {
-  const diagonal = handle === 'left' || handle === 'right' ? 0 : handle === 'top' || handle === 'bottom' ? 90
-    : handle === 'top-left' || handle === 'bottom-right' ? 45 : 135
-  const sector = ((Math.round((diagonal + angle) / 45) % 4) + 4) % 4
-  return (['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'] as const)[sector]
-}
-
-export function movedObjectBounds(bounds: PdfObjectBounds, dx: number, dy: number, width: number, height: number, handle?: PdfObjectHandle, angle = 0): PdfObjectBounds {
+export function movedObjectBounds(bounds: PdfObjectBounds, dx: number, dy: number, width: number, height: number,
+  handle?: PdfObjectHandle, angle = 0, constraint?: PdfObjectResizeConstraint): PdfObjectBounds {
   const [left, top, right, bottom] = bounds
   if (!handle) {
     const x = clamp(dx, -left, 1 - right), y = clamp(dy, -top, 1 - bottom)
     return [left + x, top + y, right + x, bottom + y]
   }
+  if (constraint) return constrainedObjectResize(bounds, dx, dy, width, height, handle, angle, constraint)
   const minX = Math.min(right - left, 3 / width), minY = Math.min(bottom - top, 3 / height)
   const fromLeft = handle.endsWith('left'), fromTop = handle.startsWith('top')
   const horizontal = handle !== 'top' && handle !== 'bottom', vertical = handle !== 'left' && handle !== 'right'
@@ -167,33 +182,6 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
     }
     return object
   }
-}
-
-export function objectFrameCommands(bounds: PdfObjectBounds, angle: number, width: number, height: number, color: string, paper: string, screenScale: number, showHandles = true): DrawCommand[] {
-  // Univer DEFAULT_TRANSFORMER_CONFIG: dimensions are screen pixels, not PDF points.
-  const size = 8 * screenScale
-  const corners = objectCorners(bounds, angle, width, height).map(({ point }) => ({ x: point.x * width, y: point.y * height }))
-  const [tl, tr, bl, br] = corners as [PdfPagePoint, PdfPagePoint, PdfPagePoint, PdfPagePoint]
-  const perimeter = [tl, tr, br, bl, tl]
-  const commands: DrawCommand[] = []
-  for (let index = 1; index < perimeter.length; index++) {
-    const a = perimeter[index - 1]!, b = perimeter[index]!
-    commands.push({ kind: 'line', x1: a.x, y1: a.y, x2: b.x, y2: b.y, color, width: screenScale })
-  }
-  if (!showHandles) return commands
-  for (const { x, y } of corners) commands.push({ kind: 'rect', x: x - size / 2, y: y - size / 2, width: size, height: size, fill: paper, stroke: color, strokeWidth: 1.5 * screenScale })
-  for (const side of sideHandles(bounds, width, height, screenScale)) {
-    const points = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
-      const p = rotatedPoint({ x: side.x + sx! * side.w / (2 * width), y: side.y + sy! * side.h / (2 * height) }, bounds, angle, width, height)
-      return { x: p.x * width, y: p.y * height }
-    })
-    commands.push({ kind: 'polygon', points, fill: paper })
-    points.forEach((p, index) => {
-      const next = points[(index + 1) % points.length]!
-      commands.push({ kind: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y, color, width: 1.5 * screenScale })
-    })
-  }
-  return commands
 }
 
 export function objectDraftCommands(bounds: PdfObjectBounds, kind: PdfContentObject['kind'], flipX: boolean, width: number, height: number, color: string, fill: string): DrawCommand[] {

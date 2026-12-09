@@ -1,8 +1,9 @@
-import { onBeforeUnmount, shallowRef } from 'vue'
+import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
-import { hitContentObject, movedObjectBounds, objectDrawBounds, objectHandleAt, pdfResizeCursor, tableCellAtPoint, type PdfObjectBounds, type PdfObjectHandle, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
+import { bindPdfPointerLifetime, capturePdfPointer, releasePdfPointer, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 
 export interface PdfObjectPreview { bounds: PdfObjectBounds; kind: PdfContentObject['kind']; angle: number; flipX: boolean; moving: boolean }
 
@@ -11,17 +12,25 @@ export function usePdfObjectPointer(options: {
   transformLocked: () => boolean
   objects: () => readonly PdfContentObject[]
   selected: () => PdfContentObject | undefined
+  controls: () => PdfObjectControls | undefined
+  owner: () => unknown
+  valid?: (owner: unknown, revision: number, pageId: string) => boolean
+  pageId: () => string
   revision: () => number
   rotation: () => number
   width: () => number
   height: () => number
+  pageSize?: () => { width: number; height: number }
   select: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean | void
   create: (input: PdfContentObjectInput, revision: number) => void
-  transform: (id: string, bounds: PdfObjectBounds, revision: number) => void
+  transform: (id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown) => void
 }) {
   interface Gesture {
     element: HTMLElement; pointerId: number; revision: number; origin: PdfPagePoint; point: PdfPagePoint
-    tool: PdfObjectTool; width: number; height: number; object?: PdfContentObject; handle?: PdfObjectHandle; frame?: number
+    tool: PdfObjectTool; width: number; height: number; pageWidth: number; pageHeight: number
+    rotation: number; owner: unknown; pageId: string; transformable: boolean
+    object?: PdfContentObject; handle?: PdfObjectControl; frame?: number
+    lifetime: PdfPointerLifetime
   }
   const preview = shallowRef<PdfObjectPreview>()
   const cursor = shallowRef<string>()
@@ -34,8 +43,9 @@ export function usePdfObjectPointer(options: {
     gesture = undefined
     preview.value = undefined
     if (!before) return
+    before.lifetime.release()
     if (before.frame !== undefined) cancelAnimationFrame(before.frame)
-    if (before.element.hasPointerCapture(before.pointerId)) before.element.releasePointerCapture(before.pointerId)
+    releasePdfPointer(before.element, before.pointerId)
   }
 
   function start(event: PointerEvent, element: HTMLElement, origin: PdfPagePoint): boolean {
@@ -44,32 +54,47 @@ export function usePdfObjectPointer(options: {
     cancel()
     event.preventDefault()
     const width = options.width(), height = options.height(), selected = options.selected()
-    let object: PdfContentObject | undefined, handle: PdfObjectHandle | undefined
+    const pageSize = options.pageSize?.() ?? { width, height }
+    if (![origin.x, origin.y, width, height, pageSize.width, pageSize.height].every(Number.isFinite)
+      || width <= 0 || height <= 0 || pageSize.width <= 0 || pageSize.height <= 0) return true
+    const owner = options.owner(), pageId = options.pageId(), rotation = options.rotation(), revision = options.revision(), transformable = !options.transformLocked()
+    let object: PdfContentObject | undefined, handle: PdfObjectControl | undefined
     if (tool === 'select-object') {
-      handle = !options.transformLocked() && selected ? objectHandleAt(selected.bounds, origin, width, height, selected.angle) : undefined
+      const controls = !options.transformLocked() && selected ? options.controls() : undefined
+      handle = controls ? objectControlAt(controls, origin, event.pointerType) : undefined
       object = handle ? selected : hitContentObject(options.objects(), origin, width, height, options.rotation())
       if (options.select(object?.id ?? '', false) === false) return true
+      if (options.owner() !== owner || options.pageId() !== pageId || options.rotation() !== rotation || options.tool() !== tool || options.revision() !== revision
+        || options.valid?.(owner, revision, pageId) === false) return true
       if (object) object = options.objects().find(candidate => candidate.id === object!.id)
       if (!object) return true
     }
-    gesture = { element, pointerId: event.pointerId, revision: options.revision(), origin, point: origin, tool, width, height, object, handle }
-    cursor.value = object ? (handle ? pdfResizeCursor(handle, object.angle) : options.transformLocked() ? 'pointer' : 'move') : 'crosshair'
-    element.setPointerCapture(event.pointerId)
+    if (options.width() !== width || options.height() !== height || options.valid?.(owner, revision, pageId) === false) return true
+    const lifetime = bindPdfPointerLifetime(element, cancel, event.pointerId)
+    if (!lifetime.current()) { lifetime.release(); return true }
+    gesture = { element, pointerId: event.pointerId, revision, origin, point: origin, tool, width, height,
+      pageWidth: pageSize.width, pageHeight: pageSize.height, rotation, owner, pageId, transformable, object, handle, lifetime }
+    cursor.value = object ? (handle ? pdfResizeCursor(handle, object.angle) : !transformable ? 'pointer' : 'move') : 'crosshair'
+    if (!capturePdfPointer(element, event.pointerId)) cancel()
     return true
   }
 
-  function point(event: PointerEvent, owner: Gesture): void {
+  function point(event: PointerEvent, owner: Gesture): boolean {
     const rect = owner.element.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
+    if (![event.clientX, event.clientY, rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
+      || rect.width <= 0 || rect.height <= 0) return false
     owner.point = { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height }
+    return Number.isFinite(owner.point.x) && Number.isFinite(owner.point.y)
   }
 
   function project(owner: Gesture): PdfObjectPreview | undefined {
     const dx = owner.point.x - owner.origin.x, dy = owner.point.y - owner.origin.y
     if (owner.object) {
-      if (options.transformLocked() || Math.hypot(dx * owner.width, dy * owner.height) < 3) return undefined
+      if (!owner.transformable || options.transformLocked() || Math.hypot(dx * owner.width, dy * owner.height) < 3) return undefined
       const { kind, bounds, angle, flipX } = owner.object
-      return { kind, bounds: movedObjectBounds(bounds, dx, dy, owner.width, owner.height, owner.handle, angle), angle, flipX, moving: true }
+      if (owner.handle === 'rotate') return { kind, bounds, angle: rotatedObjectAngle(bounds, owner.origin, owner.point, owner.width, owner.height, angle), flipX, moving: true }
+      return { kind, bounds: movedObjectBounds(bounds, dx, dy, owner.width, owner.height, owner.handle, angle,
+        { keepRatio: true, minimumWidth: 20 / owner.pageWidth, minimumHeight: 20 / owner.pageHeight }), angle, flipX, moving: true }
     }
     if (owner.tool === 'select-object') return undefined
     const bounds = objectDrawBounds(owner.origin, owner.point, owner.width, owner.height, owner.tool === 'line')
@@ -77,17 +102,23 @@ export function usePdfObjectPointer(options: {
   }
 
   function current(owner: Gesture): boolean {
-    return options.tool() === owner.tool && options.revision() === owner.revision && options.width() === owner.width && options.height() === owner.height
+    return owner.lifetime.current() && options.valid?.(owner.owner, owner.revision, owner.pageId) !== false
+      && options.owner() === owner.owner && options.pageId() === owner.pageId && options.rotation() === owner.rotation
+      && options.tool() === owner.tool && options.revision() === owner.revision && options.width() === owner.width && options.height() === owner.height
+      && (!options.pageSize || options.pageSize().width === owner.pageWidth && options.pageSize().height === owner.pageHeight)
+      && (!owner.object || options.selected()?.id === owner.object.id && options.objects().some(object => object.id === owner.object!.id))
   }
 
   function move(event: PointerEvent): boolean {
     const owner = gesture
     if (!owner || owner.pointerId !== event.pointerId) return false
-    if (!current(owner)) { cancel(); return true }
-    point(event, owner)
+    if (!current(owner) || !point(event, owner)) { cancel(); return true }
     if (owner.frame === undefined) owner.frame = requestAnimationFrame(() => {
       owner.frame = undefined
-      if (gesture === owner) preview.value = project(owner)
+      if (gesture === owner) {
+        if (!current(owner)) { cancel(); return }
+        preview.value = project(owner)
+      }
     })
     return true
   }
@@ -95,12 +126,11 @@ export function usePdfObjectPointer(options: {
   function end(event: PointerEvent): boolean {
     const owner = gesture
     if (!owner || owner.pointerId !== event.pointerId) return false
-    if (!current(owner)) { cancel(); return true }
-    point(event, owner)
+    if (!current(owner) || !point(event, owner)) { cancel(); return true }
     const final = project(owner)
     cancel()
     if (owner.object) {
-      if (final) { options.transform(owner.object.id, final.bounds, owner.revision); return true }
+      if (final) { options.transform(owner.object.id, final.bounds, owner.revision, final.angle, owner.owner); return true }
       const cell = !owner.handle
         ? tableCellAtPoint(owner.object, owner.origin, owner.width, owner.height, options.rotation())
         : undefined
@@ -110,6 +140,10 @@ export function usePdfObjectPointer(options: {
   }
 
   function lost(event: PointerEvent): void { if (gesture?.pointerId === event.pointerId) cancel() }
-  onBeforeUnmount(cancel)
+  watch([options.owner, options.pageId, options.revision, options.rotation, options.width, options.height, options.tool,
+    () => options.pageSize?.().width, () => options.pageSize?.().height], () => cancel(), { flush: 'sync' })
+  watch(() => options.selected()?.id, id => { if (gesture?.object && gesture.object.id !== id) cancel() }, { flush: 'sync' })
+  watch(options.transformLocked, locked => { if (locked) cancel() }, { flush: 'sync' })
+  onScopeDispose(cancel)
   return { preview, cursor, start, move, end, cancel, lost }
 }

@@ -8,6 +8,8 @@ import type { PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import { PDF_WORKBENCH_ACTIONS as actions } from '../../features/pdf/pdf-workbench-actions.ts'
+import { usePdfThumbnailDrag } from './use-pdf-thumbnail-drag.ts'
+import { usePdfThumbnailNavigation } from './use-pdf-thumbnail-navigation.ts'
 
 const props = defineProps<{
   pdf: FPdf
@@ -22,6 +24,7 @@ const props = defineProps<{
   includeAnnotations?: boolean
   viewportRegions?: ReadonlyMap<string, PdfVisiblePageRegion>
   isActionDisabled?: (action: string, pageId: string) => boolean
+  navigatePage?: (pageId: string) => boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -42,25 +45,41 @@ const scrollTop = ref(0)
 const visibleHeight = ref(0)
 const previewWidth = ref(PREVIEW_WIDTH)
 const activeIndex = computed(() => props.pages.findIndex(page => page.id === props.currentId))
-const dragId = ref('')
-let dragOwner: { pdf: FPdf; revision: number; user: string } | undefined
-const dragType = 'application/x-office-studio-pdf-page'
-function currentDrag(): boolean {
-  return !!dragOwner && dragOwner.pdf === props.pdf && dragOwner.revision === props.revision
-    && dragOwner.user === props.userId && props.pdf.getRevision() === dragOwner.revision && canMove(dragId.value)
-}
-const drop = ref<{ index: number; after: boolean }>()
+const rasterOwner = computed(() => ({ pdf: props.pdf, userId: props.userId }))
+const { dragId, drop, start: startDrag, over: dragOver, finish: dropPage, leave: leaveDrag, cancel: finishDrag } = usePdfThumbnailDrag({
+  context: () => ({ owner: rasterOwner.value, revision: props.revision, pages: props.pages, enabled: props.editable }),
+  valid: context => {
+    try { return context.owner === rasterOwner.value && context.revision === props.pdf.getRevision() } catch { return false }
+  },
+  element: () => scroller.value, rowHeight: ROW_HEIGHT, canMove, scrolled: updateScroll,
+  move: (id, finalIndex) => emit('move', id, finalIndex),
+})
 let observer: ResizeObserver | undefined
+const { key: pageKey } = usePdfThumbnailNavigation({
+  context: () => ({ owner: rasterOwner.value, revision: props.revision, pages: props.pages, currentId: props.currentId }),
+  element: () => scroller.value, revision: () => props.pdf.getRevision(),
+  disabled: id => props.isActionDisabled?.(actions.goToPage, id) === true,
+  navigate: id => {
+    if (props.navigatePage) return props.navigatePage(id)
+    emit('select', id)
+    return true
+  },
+})
 
 const first = computed(() => Math.max(0, Math.min(props.pages.length - 1, Math.floor(scrollTop.value / ROW_HEIGHT) - 2)))
 const visible = computed(() => {
   const count = Math.min(MAX_PREVIEWS, Math.ceil(visibleHeight.value / ROW_HEIGHT) + 5)
-  return props.pages.slice(first.value, first.value + count).map((page, offset) => {
+  const entries = props.pages.slice(first.value, first.value + count).map((page, offset) => ({ page, index: first.value + offset }))
+  // Retain the native drag source element while rows scroll out of the virtual
+  // window. Removing it can end the browser's drag before the distant drop.
+  const source = dragId.value ? props.pages.findIndex(page => page.id === dragId.value) : -1
+  if (source >= 0 && !entries.some(item => item.index === source)) entries.push({ page: props.pages[source]!, index: source })
+  return entries.map(({ page, index }) => {
     const sideways = page.rotation % 180 !== 0
     const width = sideways ? page.height : page.width
     const height = sideways ? page.width : page.height
     const scale = Math.min(previewWidth.value / width, PREVIEW_HEIGHT / height)
-    return { page, index: first.value + offset, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
+    return { page, index, width: Math.max(1, width * scale), height: Math.max(1, height * scale) }
   })
 })
 
@@ -127,46 +146,11 @@ function executeAction(action: string, pageId: string): void {
 }
 
 function canMove(pageId: string): boolean {
-  return props.editable && props.pages.length > 1 && !props.isActionDisabled?.(actions.movePage, pageId)
-}
-
-function startDrag(event: DragEvent, pageId: string): void {
-  if (!canMove(pageId) || !event.dataTransfer) { event.preventDefault(); return }
-  finishDrag()
-  dragOwner = { pdf: props.pdf, revision: props.revision, user: props.userId }
-  dragId.value = pageId
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData(dragType, pageId)
-}
-
-function dragOver(event: DragEvent, index: number): void {
-  if (!currentDrag() || !event.dataTransfer) return
-  event.preventDefault()
-  event.dataTransfer.dropEffect = 'move'
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  drop.value = { index, after: event.clientY >= rect.top + rect.height / 2 }
-}
-
-function finishDrag(): void { dragOwner = undefined; dragId.value = ''; drop.value = undefined }
-
-function dropPage(event: DragEvent, targetId: string): void {
-  const id = dragId.value
-  const valid = currentDrag() && event.dataTransfer?.getData(dragType) === id
-  finishDrag()
-  if (!valid) return
-  const from = props.pages.findIndex(page => page.id === id)
-  const to = props.pages.findIndex(page => page.id === targetId)
-  if (from < 0 || to < 0) return
-  event.preventDefault()
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  const target = to + (event.clientY >= rect.top + rect.height / 2 ? 1 : 0)
-  const index = target - (from < target ? 1 : 0)
-  if (from >= 0 && from !== index) emit('move', id, index)
+  return props.editable && props.pages.length > 1 && props.pages.some(page => page.id === pageId)
+    && !props.isActionDisabled?.(actions.movePage, pageId)
 }
 
 watch([() => props.currentId, activeIndex], revealActive, { flush: 'post' })
-watch([() => props.pdf, () => props.revision, () => props.userId, () => props.editable], finishDrag, { flush: 'sync' })
-watch(() => dragId.value && canMove(dragId.value), allowed => { if (!allowed) finishDrag() })
 onMounted(() => {
   measureViewport()
   revealActive()
@@ -187,20 +171,22 @@ onBeforeUnmount(() => observer?.disconnect())
         <Button size="small" type="text" aria-label="关闭缩略图" :disabled="isActionDisabled?.(actions.thumbnails, currentId)" @click="emit('close')"><template #icon><X :size="15" /></template></Button>
       </Tooltip>
     </header>
-    <div ref="scroller" class="pdf-thumbnails-scroll" @scroll.passive="updateScroll">
+    <div ref="scroller" class="pdf-thumbnails-scroll" @scroll.passive="updateScroll"
+      @dragover="dragOver" @dragleave="leaveDrag" @drop="dropPage">
       <ol class="pdf-thumbnail-list" :style="{ height: `${pages.length * ROW_HEIGHT}px` }">
         <li v-for="item in visible" :key="item.page.id" class="pdf-thumbnail-item" :style="{ top: `${item.index * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
           :class="{ 'pdf-drop-before': drop?.index === item.index && !drop.after, 'pdf-drop-after': drop?.index === item.index && drop.after }"
           :aria-posinset="item.index + 1" :aria-setsize="pages.length" :draggable="canMove(item.page.id)" @dragstart="startDrag($event, item.page.id)"
-          @dragover="dragOver($event, item.index)" @dragend="finishDrag" @drop="dropPage($event, item.page.id)">
+          @dragend="finishDrag">
           <Dropdown :trigger="['contextmenu']" :disabled="!editable && !frameEditable && !exportable"
             :menu="{ items: menuItems(item.index, item.page.id), onClick: ({ key }) => executeAction(String(key), item.page.id) }">
             <Button type="text" class="pdf-thumbnail" :class="{ 'pdf-thumbnail-current': item.page.id === currentId }"
               :disabled="isActionDisabled?.(actions.goToPage, item.page.id)"
+              @keydown="pageKey($event, item.index)"
               :aria-label="`第 ${item.index + 1} 页`" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
-                  :include-annotations="includeAnnotations" :viewport-region="viewportRegions?.get(item.page.id)" thumbnail />
+                  :interaction-owner="rasterOwner" :include-annotations="includeAnnotations" :viewport-region="viewportRegions?.get(item.page.id)" thumbnail />
               </span>
               <span class="pdf-thumbnail-number">{{ item.index + 1 }}</span>
             </Button>
@@ -214,7 +200,7 @@ onBeforeUnmount(() => observer?.disconnect())
 <style scoped>
 .pdf-thumbnails { flex: 0 0 clamp(104px, 24vw, 220px); width: clamp(104px, 24vw, 220px); display: flex; flex-direction: column; min-height: 0; border-inline-end: 1px solid v-bind('token.colorBorderSecondary'); background: v-bind('token.colorBgContainer'); }
 .pdf-thumbnails-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-bottom: 1px solid v-bind('token.colorBorderSecondary'); }
-.pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.pdf-thumbnails-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; overflow-anchor: none; }
 .pdf-thumbnail-list { position: relative; margin: 0; padding: 0; list-style: none; }
 .pdf-thumbnail-item { position: absolute; inset-inline: 4px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; }
 .pdf-drop-before::before, .pdf-drop-after::after { content: ''; position: absolute; z-index: 1; inset-inline: 4px; height: 2px; background: v-bind('token.colorPrimary'); pointer-events: none; }

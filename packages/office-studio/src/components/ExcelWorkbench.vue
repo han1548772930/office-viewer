@@ -1189,10 +1189,11 @@ const { pending: cellShiftPending, request: cellShiftRequest, cellShiftError, ru
 })
 const { pending: imagePickerPending, editor: imageEditorPending, saving: imageSavePending, pickerRequest: imagePickerRequest,
   editorRequest: imageEditorRequest, saveRequest: imageSaveRequest, selectedImageId, selectedImageIds, imageError, busy: imageBusy, progress: imageProgress,
-  runImageCommand, confirmPicker: confirmImagePicker, cancelPicker: cancelImagePicker, openImageEditor, confirmEditor: confirmImageEditor,
-  cancelEditor: cancelImageEditor, confirmSave: confirmImageSave, cancelSave: cancelImageSave, afterClose: afterImageClose, saveImage } = useSheetImages({
+  runImageCommand, confirmPicker: confirmImagePicker, cancelPicker: cancelImagePicker, confirmEditor: confirmImageEditor,
+  cancelEditor: cancelImageEditor, confirmSave: confirmImageSave, cancelSave: cancelImageSave, afterClose: afterImageClose } = useSheetImages({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value, selectedKey: () => selectedKey.value,
   ranges: selectedModelRanges, userId: () => userId.value, region: () => officeRegion.value, active: () => workbenchActive.value,
+  revision: () => standaloneInputGeneration, historyGeneration: () => standaloneInputGeneration + 1,
   finishEdit: () => !editComposing.value && !watermarkUi.pending.value && !printPending.value && !shapeUiOpen.value && !mergeRequest.value && !painterRequest.value && !axisSizePending.value && !rangeThemePending.value && !cellShiftPending.value && finishEdit(),
   prepareView: prepareAxisWorkbookView, applyView: applyCommandWorkbook,
   changed: options => { if (options?.current && !options.current()) return; clearPainterSession(); if (!options?.current || options.current()) commitHistory({ ...options, prepared: true }) },
@@ -1284,6 +1285,7 @@ function setEmbeddingContentHeight(shapeId: string, height: number | undefined):
 }
 watch([() => workbook.value.id, activeSheetId], () => { drawingEmbeddingHeights.value = new Map() })
 const shapeUi = useSheetShapes({ studio: () => props.studio, workbook: () => workbook.value, readModel: readStandaloneModel, sheetId: () => activeSheetId.value,
+  revision: () => standaloneInputGeneration, historyGeneration: () => standaloneInputGeneration + 1,
   userId: () => userId.value, active: () => workbenchActive.value, selected: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs),
   finishEdit: () => !editComposing.value && !imageUiOpen.value && !printPending.value && !watermarkUi.pending.value && finishEdit(),
   applyView: applyCommandWorkbook, changed: () => { clearPainterSession(); commitHistory({ prepared: true, syncSelection: false }) },
@@ -1331,12 +1333,21 @@ function enterDrawingEmbedding(shapeId: string): void {
 }
 function selectDrawing(ref?: SheetDrawingRef, additive = false, preserve = false): void { drawingSelection.select(ref, additive, preserve) }
 function routeChartDrawingEvent(event: MouseEvent, chartId: string): boolean { return spreadsheetCanvas.value?.routeDrawingEvent(event, chartId) ?? false }
+function chartResizeControlAt(chartId: string, point: { x: number; y: number }, pane: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }, pointerType?: string): string | undefined {
+  return chartOverlay.value?.resizeControlAt(chartId, point, pane, pointerType)
+}
+function chartGestureActive(): boolean { return chartOverlay.value?.hasPointerGesture() ?? false }
+function chartScreenshotCommands(chartIds: readonly string[]): readonly DrawCommand[] {
+  if (!chartOverlay.value) throw new Error('截图图表宿主尚未准备完成。')
+  return chartOverlay.value.prepareScreenshotCommands(chartIds)
+}
 function routeCanvasChartEvent(event: MouseEvent | KeyboardEvent, chartId: string, pane: { scrollLeft: number; scrollTop: number; headerWidth?: number; headerHeight?: number }, setCursor?: (value: string) => void): void {
   if (event instanceof KeyboardEvent) chartOverlay.value?.routeCanvasKeydown(event, chartId)
   else { const cursor = chartOverlay.value?.routeCanvasEvent(event, chartId, pane); if (cursor) setCursor?.(cursor) }
 }
 const { runDrawingCommand, error: drawingError } = useSheetDrawings({
   studio: () => props.studio, workbook: () => workbook.value, sheetId: () => activeSheetId.value,
+  revision: () => standaloneInputGeneration, historyGeneration: () => standaloneInputGeneration + 1,
   selection: () => selectedDrawingRefs.value, select: refs => drawingSelection.set(refs), userId: () => userId.value,
   active: () => workbenchActive.value, finishEdit,
   blocked: () => Boolean(editComposing.value || imageUiOpen.value || (!!watermarkUi.pending.value || printPending.value || shapeUiOpen.value) || outlineUiOpen.value || rangeThemePending.value || cellShiftPending.value || axisSizePending.value || mergeRequest.value || painterRequest.value),
@@ -3031,7 +3042,11 @@ function scrollSlicerTo(payload: { slicerId: string; position: number; expectedR
 }
 
 async function updateChartLayout(payload: ChartLayoutChange): Promise<void> {
-  await applyChartChange(payload.chartId, async chart => { await chart.update(payload.patch); return true })
+  const studio = props.studio, unitId = workbook.value.id
+  if (!studio || !unitId) return
+  await applyChartChange(payload.chartId, () => studio.executeCommand('sheet.command.update-chart', {
+    unitId, chartId: payload.chartId, patch: payload.patch, expectedRevision: payload.expectedRevision,
+  }))
 }
 
 async function applyChartChange(chartId: string, change: (chart: FChart) => Promise<boolean>, applied?: () => void): Promise<void> {
@@ -5593,7 +5608,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :text-worker-factories="canvasTextWorkerFactories"
       :sparkline-assert-current="sparklineSourceHost?.assertCurrent" :sparkline-can-read-source="sparklineSourceHost?.canReadSource"
       :sparkline-permission-generation="sparklineSourceEpoch" :selected-key="selectedKey" :selected-range="emptyCellSelection" :selected-ranges="selectedRanges" :active-range-index="activeSelectionIndex"
-      :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-id="workbook.id"
+      :editing-key="editSession?.sheetId === activeSheetId ? editingKey : null" :zoom="zoom" :current-user-id="studio?.currentUserId ?? 'local-user'" :workbook-owner="studio" :workbook-id="workbook.id"
       :crosshair-highlight="{ enabled: crosshair.enabled, color: crosshairColor }" :formula-reference-pick="formulaReferencePick?.canvas"
       @formula-reference="pickFormulaReference"
       :watermark="effectiveWatermark"
@@ -5609,11 +5624,12 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :validation-feedback="validationFeedback" :validation-tag-options="validationTagOptions" :validation-input-owner="ribbonEditorOwner"
       :validation-current-year="new Date().getFullYear()" :overlay-commands="chartCommands" :slicers="slicerControls" :selected-slicer-id="selectedSlicerId"
       :drawing-scene="drawingScene" :selected-drawing-refs="selectedDrawingRefs" :shape-toolbar-visible="uiShapeToolbarVisible"
+      :chart-resize-control-at="chartResizeControlAt" :chart-gesture-active="chartGestureActive" :chart-screenshot-commands="chartScreenshotCommands"
       @select-drawing="selectDrawing" @drawing-command="runDrawingCommand" @chart-event="routeCanvasChartEvent" @chart-hover-leave="chartOverlay?.clearChartPointer($event)" @viewport-origin="sheetViewportOrigin = $event" @zoom="setActiveSheetZoom"
       @viewport-headers="sheetViewportHeaderSize = $event" @chart-page-fit="applyChartPageFit"
       :ole-editor-label="oleEditorLabel" @open-ole-attachment="openOleAttachment" @open-embedding="openDrawingEmbedding"
       :selected-image-id="selectedImageId" :selected-image-ids="selectedImageIds" :image-interaction-blocked="imageUiOpen || Boolean(uiWatermarkPending) || printPending || shapeUiOpen || outlineUiOpen || validationPanelOpen || validationCellOpen || Boolean(rangeThemePending || cellShiftPending || axisSizePending || mergeRequest || painterRequest)"
-      @select-image="selectImage" @edit-image="openImageEditor" @save-image="saveImage" @image-command="runImageCommand"
+      @select-image="selectImage" @edit-image="(imageId, row, column, input) => runImageCommand(SHEET_IMAGE_COMMANDS.edit, { ...input, imageId, row, column })" @save-image="(imageId, input) => runImageCommand(SHEET_IMAGE_COMMANDS.save, { ...input, imageId })" @image-command="runImageCommand"
       @select-cell="startCellSelection" @extend-selection="extendCellSelection" @extend-header-selection="extendHeaderSelection"
       @selection-end="finishCanvasSelection" @selection-cancel="stopSelecting" @fill-selection="fillSelection" @refill-selection="refillSelection" @select-header="selectHeader" @edit-cell="beginEdit" @finish-edit="finishEdit"
       @input-event="handleCellNativeInput" @editor-keydown="handleGridKeydown" @copy="handleSheetCopy" @cut="event => handleSheetCopy(event, true)" @paste="handleSheetPaste"

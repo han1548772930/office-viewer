@@ -9,7 +9,8 @@ import { CHART_SHEET_METADATA_KEY } from '../features/charts/chart-sheet-model.t
 export type ExcelWorkbookChartView = ExcelWorkbookView & { charts?: ChartModel[] }
 export interface ChartLayoutChange {
   chartId: string
-  patch: Partial<Pick<ChartModel, 'position' | 'size'>>
+  patch: Partial<Pick<ChartModel, 'position' | 'size' | 'drawingGeometry'>>
+  expectedRevision?: number
 }
 
 /**

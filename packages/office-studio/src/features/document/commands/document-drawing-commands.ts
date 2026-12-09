@@ -1,11 +1,11 @@
 import type {DocumentModel} from '../../../domain/model'
-import type {DocumentDrawingRef,DocumentDrawingGroup,DocumentShapePlacement} from '../../../domain/document-shapes'
+import type {DocumentDrawingRef,DocumentDrawingGroup,DocumentDrawingPosition,DocumentShapePlacement} from '../../../domain/document-shapes'
 import type {DrawingAffineGeometry,DrawingAffineMatrix} from '../../../domain/drawing-affine'
 import {drawingAffineBounds,drawingAffineFromFrame,invertDrawingAffine,multiplyDrawingAffine,normalizeDrawingAffineGeometry,normalizeDrawingAffineMatrix} from '../../../domain/drawing-affine'
 import {cloneModel} from '../../../domain/serialization'
 import {documentId,textTargets,clampPoint,collapsedSelection,type RunPatch,type DocumentSelection} from '../model/document-model'
 import {sameDocumentBlockHost} from '../model/document-block-host'
-import {documentImageEntries,documentImageEntryMetadata,setDocumentImageEntry} from '../images/document-image-model'
+import {documentImageEntries,documentImageEntryMetadata,setDocumentImageEntry,normalizeDocumentImagePosition} from '../images/document-image-model'
 import {documentImageAuthorGeometry,documentImageWithGeometry} from '../images/document-image-geometry'
 import {documentDrawingLeafOwners,materializeDocumentGroupImageAnchors,reconcileDocumentDrawingOwners,normalizeDocumentDrawingState} from '../shapes/document-drawing-state'
 import {documentShapeMutationPermissionTargets} from '../shapes/document-shape-permissions'
@@ -20,10 +20,12 @@ import {documentShapePlaceholderIndex,reconcileDocumentShapesAfterTextEdit} from
 import {documentChartPlaceholderIndex,reconcileDocumentChartsAfterTextEdit} from '../charts/document-chart-model'
 import {ungroupDocumentDrawings} from './document-drawing-ungroup'
 export interface DocumentDrawingGeometryInput {ref:DocumentDrawingRef;geometry:DrawingAffineGeometry}
+/** Optional axis updates retain each selected object's real anchor, wrapping and host. */
+export interface DocumentDrawingPositionInput {ref:DocumentDrawingRef;positionH?:DocumentDrawingPosition;positionV?:DocumentDrawingPosition}
 export type DocumentDrawingCommand=
   |{id:'doc.command.group-drawings';selection:DocumentDrawingRef[];members:DocumentDrawingGeometryInput[];groupId?:string;placement:DocumentShapePlacement}
   |{id:'doc.command.ungroup-drawings';groupIds:string[];members:DocumentDrawingGeometryInput[];pageOrigin:{x:number;y:number};groupOrigins?:Array<{groupId:string;x:number;y:number}>}
-  |{id:'doc.command.transform-drawings';selection:DocumentDrawingRef[];transform:DrawingAffineMatrix;groupPlacements?:Array<{groupId:string;placement:DocumentShapePlacement}>}
+  |{id:'doc.command.transform-drawings';selection:DocumentDrawingRef[];transform:DrawingAffineMatrix;groupPlacements?:Array<{groupId:string;placement:DocumentShapePlacement}>;positions?:DocumentDrawingPositionInput[]}
   |{id:'doc.command.arrange-drawings';selection:DocumentDrawingRef[];arrange:'front'|'forward'|'back'|'backward'}
   |{id:'doc.command.remove-drawings';selection:DocumentDrawingRef[]}
 export const DOCUMENT_DRAWING_COMMAND_IDS=['doc.command.group-drawings','doc.command.ungroup-drawings','doc.command.transform-drawings','doc.command.arrange-drawings','doc.command.remove-drawings']as const
@@ -78,9 +80,23 @@ export function executeDocumentDrawingCommand(model:DocumentModel,selection:Docu
     const keys=new Set(picked.map(drawingRefKey)),at=container.findIndex(ref=>keys.has(drawingRefKey(ref)));container.splice(0,container.length,...container.filter(ref=>!keys.has(drawingRefKey(ref))));container.splice(at,0,{kind:'group',id});state.groups.push(group)
   }else if(command.id==='doc.command.transform-drawings'){
     const transform=normalizeDrawingAffineMatrix(command.transform)
-    for(const ref of leaves)withGeometry(candidate,ref,{...geometry(candidate,ref),matrix:multiplyDrawingAffine(transform,geometry(candidate,ref).matrix)})
-    for(const group of state.groups)if(descendants.some(ref=>ref.kind==='group'&&ref.id===group.id)){group.frame={...group.frame,matrix:multiplyDrawingAffine(transform,group.frame.matrix)}
+    const hasGeometry=!command.positions||transform.a!==1||transform.b!==0||transform.c!==0||transform.d!==1||transform.e!==0||transform.f!==0
+    if(hasGeometry)for(const ref of leaves)withGeometry(candidate,ref,{...geometry(candidate,ref),matrix:multiplyDrawingAffine(transform,geometry(candidate,ref).matrix)})
+    for(const group of state.groups)if(descendants.some(ref=>ref.kind==='group'&&ref.id===group.id)){if(hasGeometry)group.frame={...group.frame,matrix:multiplyDrawingAffine(transform,group.frame.matrix)}
       const placement=command.groupPlacements?.find(item=>item.groupId===group.id)?.placement;if(placement){if(!sameDocumentBlockHost(placement.host,host)||placement.anchor.paragraphId!==group.placement?.anchor.paragraphId||placement.anchor.runId!==group.placement?.anchor.runId)throw new RangeError('组合变换不能改变真实文字锚点。');group.placement=placement}}
+    if(command.positions){
+      const keys=new Set(picked.map(drawingRefKey)),updates=command.positions
+      if(!Array.isArray(updates)||updates.length!==picked.length||new Set(updates.map(item=>drawingRefKey(item.ref))).size!==updates.length
+        ||updates.some(item=>!keys.has(drawingRefKey(item.ref))||!item.positionH&&!item.positionV
+          ||Object.keys(item).some(key=>!['ref','positionH','positionV'].includes(key))))throw new RangeError('绘图位置更新必须匹配全部真实选区。')
+      for(const item of updates){
+        const patch={...(item.positionH?{positionH:normalizeDocumentImagePosition(item.positionH)}:{}),...(item.positionV?{positionV:normalizeDocumentImagePosition(item.positionV,true)}:{})},ref=item.ref
+        if(ref.kind==='image'){const entry=documentImageEntries(candidate).find(image=>image.imageId===ref.id);if(!entry||(entry.image.wrappingStyle??'inline')==='inline')throw new RangeError('行内或已删除图片不能按方向键移动。');setDocumentImageEntry(entry,{...entry.image,...patch})}
+        else if(ref.kind==='shape'){const shape=candidate.shapes?.find(shape=>shape.id===ref.id);if(!shape||shape.placement.wrappingStyle==='inline')throw new RangeError('行内或已删除形状不能按方向键移动。');shape.placement={...shape.placement,...patch}}
+        else if(ref.kind==='chart'){const chart=candidate.charts?.find(chart=>chart.id===ref.id);if(!chart||chart.placement.wrappingStyle==='inline')throw new RangeError('行内或已删除图表不能按方向键移动。');chart.placement={...chart.placement,...patch};if(!hasGeometry)chart.revision++}
+        else{const group=state.groups.find(group=>group.id===ref.id);if(!group?.placement||group.placement.wrappingStyle==='inline')throw new RangeError('行内或已删除组合不能按方向键移动。');group.placement={...group.placement,...patch}}
+      }
+    }
   }else if(command.id==='doc.command.arrange-drawings'){
     const container=[state.rootOrder,...state.groups.map(group=>group.members)].find(items=>picked.every(ref=>items.some(item=>drawingRefKey(item)===drawingRefKey(ref))))
     if(!container)throw new RangeError('绘图排列必须属于同一现有层级。');const byKey=new Map(container.map(ref=>[drawingRefKey(ref),ref])),order=arrangeDocumentImageOrder([...byKey.keys()],picked.map(drawingRefKey),command.arrange);container.splice(0,container.length,...order.map(key=>byKey.get(key)!))

@@ -168,3 +168,43 @@ test('changing from keyboard control editing to a pointer drops the keyboard pre
   try { f.ui.keydown(key('Tab')); f.ui.keydown(key('ArrowRight')); assert.equal(f.ui.hasGesture(), true); f.ui.preparePointer(); assert.equal(f.ui.hasGesture(), false); assert.equal(f.ui.focusedLabel.value, undefined); f.ui.keyup(key('ArrowRight')); assert.equal(f.commands.length, 0) }
   finally { f.dispose() }
 })
+
+test('adjustment targets share nonzero freeze origin, half-open pane clips and screenshot overlay ownership', () => {
+  const f = hookFixture()
+  try {
+    f.workbook.value.sheets[0].frozenRows = 8; f.workbook.value.sheets[0].frozenCols = 3
+    f.workbook.value.sheets[0].frozenFirstRow = 1; f.workbook.value.sheets[0].frozenFirstColumn = 1
+    f.workbook.value.sheets[0].defaultRowHeight = 20; f.workbook.value.sheets[0].defaultColumnWidth = 100
+    f.workbook.value.sheets[0].shapes[0].geometry.matrix.e = 180
+    f.viewport.value = { ...f.viewport.value, zoom: 1.25, scrollLeft: 50, scrollTop: 30 }
+    const point = f.ui.controlObstacles()[0]
+    assert.ok(point); assert.equal(f.ui.hit(point)?.handle.kind, 'adjust')
+    const shape = f.workbook.value.sheets[0].shapes[0], control = shapeEditControls(shape, { shapes: f.workbook.value.sheets[0].shapes })[0]
+    near(point.x, 44 + (control.world.x - 100) * 1.25); near(point.y, 26 + (control.world.y - 20) * 1.25)
+    assert.ok(f.ui.commands.value.every(command => command.drawingOverlay === true))
+    f.ui.begin(point, pointer('pointerdown')); f.ui.move({ x: point.x + 25, y: point.y }, pointer('pointermove')); f.ui.end({ x: point.x + 25, y: point.y }, pointer('pointerup'))
+    assert.equal(f.commands.length, 1); assert.ok(f.commands[0].input.patch.source.adjustments.adj > (shape.source.adjustments?.adj ?? 16667))
+    const seam = f.ui.commands.value[0].clip, right = { x: seam.x + seam.width, y: point.y }
+    assert.equal(f.ui.hit(right), undefined)
+  } finally { f.dispose() }
+})
+
+test('consumed and IME keyup cancel an adjustment preview before a later unconsumed release', () => {
+  for (const extra of [{ defaultPrevented: true }, { isComposing: true }, { keyCode: 229 }]) {
+    const f = hookFixture()
+    try {
+      f.ui.keydown(key('Tab')); f.ui.keydown(key('ArrowRight')); assert.equal(f.ui.hasGesture(), true)
+      assert.equal(f.ui.keyup(key('ArrowRight', extra)), false); assert.equal(f.ui.hasGesture(), false)
+      f.ui.keyup(key('ArrowRight')); assert.equal(f.commands.length, 0)
+    } finally { f.dispose() }
+  }
+})
+
+test('consumed Tab keeps shape controls unfocused and focus loss cannot commit held arrows', () => {
+  const f = hookFixture()
+  try {
+    assert.equal(f.ui.keydown(key('Tab', { defaultPrevented: true })), false); assert.equal(f.ui.focusedLabel.value, undefined)
+    f.ui.keydown(key('Tab')); f.ui.keydown(key('ArrowRight')); f.ui.cancelKeyboardPreview(); f.ui.keyup(key('ArrowRight'))
+    assert.equal(f.commands.length, 0); assert.equal(f.ui.hasGesture(), false)
+  } finally { f.dispose() }
+})

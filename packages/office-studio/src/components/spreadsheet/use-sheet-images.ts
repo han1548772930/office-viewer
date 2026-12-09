@@ -1,4 +1,4 @@
-import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { bindSheetImagePicker } from '../../api/sheet-image-pickers.ts'
 import { bindSheetImageEditor } from '../../api/sheet-image-editors.ts'
@@ -26,6 +26,7 @@ import { sheetImagePlanAffectedRanges } from '../../features/sheet-images/sheet-
 import { sheetClipboardObjectAxes, sheetClipboardObjectRange } from '../../features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { sheetImageClipboardBounds } from '../../features/sheet-images/sheet-image-clipboard.ts'
 import type { SheetImageAxes } from '../../features/sheet-images/sheet-image-placement.ts'
+import { finishSheetDrawingHostEdit } from './sheet-drawing-command-host.ts'
 
 interface SheetImageUiContext {
   studio(): OfficeStudio | undefined
@@ -36,6 +37,8 @@ interface SheetImageUiContext {
   userId(): string
   region?(): string
   active(): boolean
+  revision?(): number
+  historyGeneration?(): number
   finishEdit(): boolean
   prepareView?(view: ExcelWorkbookView, previous: ExcelWorkbookView): ExcelWorkbookView | Promise<ExcelWorkbookView>
   applyView(view: ExcelWorkbookView): void
@@ -66,17 +69,21 @@ interface PendingImageSave extends CapturedImageHost { request: SheetImageSaveRe
 export function useSheetImages(context: SheetImageUiContext) {
   const pending = shallowRef<PendingImagePicker>(), editor = shallowRef<PendingImageEditor>(), saving = shallowRef<PendingImageSave>(), imageError = ref(''), busy = ref(false), progress = ref('')
   const selectedImageIds = ref<string[]>([]), selectedImageId = computed<string | undefined>({ get: () => selectedImageIds.value.at(-1), set: id => { selectedImageIds.value = id ? [id] : [] } })
-  let generation = 0, closeCurrent: (() => boolean) | undefined
+  let generation = 0, dialogGeneration = 0, closeCurrent: (() => boolean) | undefined
   const pickerRequest = computed(() => pending.value?.request ?? null), editorRequest = computed(() => editor.value?.request ?? null)
   const saveRequest = computed(() => saving.value?.request ?? null)
+  function finishEdit(): boolean {
+    const ownerGeneration = generation
+    return finishSheetDrawingHostEdit(context) && ownerGeneration === generation
+  }
   function capture(params?: unknown, readOnly = false): CapturedImageHost {
     const input = sheetImageCommandInput(params), host = captureSheetAxisCommandHost(context), { view, studio, sheetId } = host
     if (!host.sameTarget() || input.unitId !== undefined && input.unitId !== view.id || (input.sheetId ?? input.subUnitId ?? sheetId) !== sheetId) throw new Error('请在目标工作表操作图片。')
     const sheet = view.sheets.find(item => item.id === sheetId)
     if (!sheet || !canViewWorksheetProtection(sheet, context.userId()) || !readOnly && !canEditWorksheetProtection(sheet, context.userId())) throw new Error('没有操作目标工作表图片的权限。')
     const anchor = parseCellKey(context.selectedKey()) ?? { row: 0, col: 0 }
-    const revision = studio && view.id ? studio.getWorkbookRevision(view.id) : undefined
-    const historyGeneration = studio && view.id ? studio.editor.history.captureSavepoint(view.id).generation : undefined
+    const revision = studio && view.id ? studio.getWorkbookRevision(view.id) : context.revision?.()
+    const historyGeneration = studio && view.id ? studio.editor.history.captureSavepoint(view.id).generation : context.historyGeneration?.()
     if (input.expectedRevision !== undefined && input.expectedRevision !== revision || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== historyGeneration) throw new Error('图片目标内容或历史已更改。')
     return { host, signature: JSON.stringify(view), model: studio && view.id ? studio.getWorkbookModel(view.id) : undefined,
       userId: context.userId(), generation, input: { ...input, unitId: view.id, sheetId, row: input.row ?? anchor.row, column: input.column ?? anchor.col,
@@ -88,23 +95,32 @@ export function useSheetImages(context: SheetImageUiContext) {
       || JSON.stringify(context.workbook()) !== state.signature) throw new Error('图片目标已更改，请重新打开图片工具。')
     if (studio && unitId && (studio.getWorkbookModel(unitId) !== state.model || studio.getWorkbookRevision(unitId) !== input.expectedRevision
       || studio.editor.history.captureSavepoint(unitId).generation !== input.expectedHistoryGeneration)) throw new Error('图片目标内容或历史已更改。')
+    if ((!studio || !unitId) && (context.revision?.() !== input.expectedRevision
+      || context.historyGeneration?.() !== input.expectedHistoryGeneration)) throw new Error('图片目标内容或历史已更改。')
+  }
+  function publishedImageCurrent(state: CapturedImageHost, revision?: number): () => boolean {
+    const published = state.host.publishedCurrent(revision), dialog = dialogGeneration
+    return () => published() && state.userId === context.userId() && state.generation === generation && dialog === dialogGeneration
+      && (!state.host.studio || !state.input.unitId
+        || state.host.studio.editor.history.captureSavepoint(state.input.unitId).generation === state.input.expectedHistoryGeneration)
   }
   function cancelPicker(): void {
     const state = pending.value
     state?.controller?.abort(); pending.value = undefined; state?.resolve(null); busy.value = false; progress.value = ''
-    closeCurrent = state?.host.publishedCurrent()
+    if (state) closeCurrent = publishedImageCurrent(state)
   }
-  function cancelEditor(): void { const state = editor.value; state?.controller?.abort(); editor.value = undefined; busy.value = false; closeCurrent = state?.host.publishedCurrent() }
-  function cancelSave(): void { const state = saving.value; state?.controller?.abort(); saving.value = undefined; state?.resolve(false); busy.value = false; closeCurrent = state?.host.publishedCurrent() }
+  function cancelEditor(): void { const state = editor.value; state?.controller?.abort(); editor.value = undefined; busy.value = false; if (state) closeCurrent = publishedImageCurrent(state) }
+  function cancelSave(): void { const state = saving.value; state?.controller?.abort(); saving.value = undefined; state?.resolve(false); busy.value = false; if (state) closeCurrent = publishedImageCurrent(state) }
   function afterClose(): void {
     const current = closeCurrent
     closeCurrent = undefined
     void nextTick(() => { if (current?.() && context.active() && !pending.value && !editor.value && !saving.value) context.focus() })
   }
   async function requestPicker(id: SheetImageCommandId, input: SheetImageCommandInput): Promise<readonly SheetImageResource[] | null> {
-    if (!context.active() || !context.finishEdit()) return null
+    if (!context.active() || !finishEdit()) return null
     const state = capture(input)
     if (pending.value || editor.value || saving.value) return null
+    dialogGeneration++; closeCurrent = undefined
     const kind = id === SHEET_IMAGE_COMMANDS.insertFloat ? 'floating' : id === SHEET_IMAGE_COMMANDS.insertCell ? 'cell' : 'background'
     if (kind === 'cell' && state.host.view.sheets.find(sheet => sheet.id === state.input.sheetId)?.chartSheet) return null
     if (kind !== 'background') assertSelectionPermission(state)
@@ -133,7 +149,7 @@ export function useSheetImages(context: SheetImageUiContext) {
         progress: (completed, total) => { if (pending.value === state) progress.value = `${completed} / ${total}` } })
       assertCurrent(state)
       if (pending.value !== state) return
-      pending.value = undefined; closeCurrent = state.host.publishedCurrent(); state.resolve(resources)
+      pending.value = undefined; closeCurrent = publishedImageCurrent(state); state.resolve(resources)
     } catch (reason: unknown) {
       if (pending.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法读取图片。'
     } finally { if (pending.value === state || !pending.value) { busy.value = false; progress.value = '' } }
@@ -145,11 +161,11 @@ export function useSheetImages(context: SheetImageUiContext) {
       const changed = await studio.executeCommand<SheetImageCommandInput, boolean>(commandId, input)
       if (!changed) return false
       const model = studio.getWorkbookModel(view.id)
-      if (!model || !host.sameTarget() || studio.getWorkbookRevision(view.id) !== input.expectedRevision! + 1 ||
+      if (!model || !host.sameTarget() || state.userId !== context.userId() || state.generation !== generation || studio.getWorkbookRevision(view.id) !== input.expectedRevision! + 1 ||
         studio.editor.history.captureSavepoint(view.id).generation !== input.expectedHistoryGeneration) return true
       const next = toExcelWorkbookView(model), signature = JSON.stringify(next)
       context.applyView(next)
-      const published = host.publishedCurrent(input.expectedRevision! + 1)
+      const published = publishedImageCurrent(state, input.expectedRevision! + 1)
       const current = () => published() && studio.getWorkbookModel(view.id!) === model
         && studio.editor.history.captureSavepoint(view.id!).generation === input.expectedHistoryGeneration && JSON.stringify(context.workbook()) === signature
       closeCurrent = current
@@ -175,13 +191,13 @@ export function useSheetImages(context: SheetImageUiContext) {
     if (!host.sourceCurrent()) throw new Error('图片工作簿宿主已替换。')
     const signature = JSON.stringify(next)
     context.applyView(next)
-    const published = host.publishedCurrent(), current = () => published() && JSON.stringify(context.workbook()) === signature
+    const published = publishedImageCurrent(state), current = () => published() && JSON.stringify(context.workbook()) === signature
     closeCurrent = current
     if (current()) context.changed({ syncSelection: false, current })
     return true
   }
   async function runImageCommand(commandId: string, params?: unknown): Promise<boolean> {
-    if (!context.active() || !context.finishEdit() || !context.active()) return false
+    if (!context.active() || !finishEdit()) return false
     try {
       const id = commandId as SheetImageCommandId, readOnly = id === SHEET_IMAGE_COMMANDS.saveCell || id === SHEET_IMAGE_COMMANDS.save
       const state = capture(params, readOnly)
@@ -222,7 +238,7 @@ export function useSheetImages(context: SheetImageUiContext) {
     } catch (reason: unknown) { context.notify(reason instanceof Error ? reason.message : '图片操作失败。'); return false }
   }
   function openImageEditor(imageId: string, row?: number, column?: number, input?: SheetImageCommandInput): void {
-    if (!context.active() || !context.finishEdit() || pending.value || editor.value || saving.value) return
+    if (!context.active() || !finishEdit() || pending.value || editor.value || saving.value) return
     try {
       const state = capture({ ...input, row, column }), sheet = state.host.view.sheets.find(item => item.id === state.input.sheetId)!
       let image: SheetCellImage | SheetFloatingImage | undefined = sheet.images?.find(item => item.id === imageId)
@@ -241,6 +257,7 @@ export function useSheetImages(context: SheetImageUiContext) {
       const sourceSheet = workbook?.sheets.find(sheet => sheet.id === state.input.sheetId)
       const axes = workbook && sourceSheet ? sheetClipboardObjectAxes(workbook, sourceSheet) : undefined
       if ('anchor' in image && workbook && sourceSheet && !canViewProtectedRanges(sourceSheet, [sheetClipboardObjectRange(workbook, sourceSheet.id, sheetImageClipboardBounds(workbook, sourceSheet, image))], state.userId)) throw new Error('没有读取目标图片范围的权限。')
+      dialogGeneration++; closeCurrent = undefined
       editor.value = { ...state, request: { image: cloneModel(image), axes, row: 'anchor' in image ? undefined : state.input.row, column: 'anchor' in image ? undefined : state.input.column } }
       imageError.value = ''; busy.value = false
     } catch (reason: unknown) { context.notify(reason instanceof Error ? reason.message : '无法打开图片属性。') }
@@ -257,13 +274,14 @@ export function useSheetImages(context: SheetImageUiContext) {
       assertCurrent(state)
       await runCaptured(state, SHEET_IMAGE_COMMANDS.update, { ...state.input, imageId: state.request.image.id,
         patch: { ...patch, ...(replacement ? { resource: replacement } : {}) } })
-      if (editor.value === state) { editor.value = undefined; closeCurrent ??= state.host.publishedCurrent() }
+      if (editor.value === state) { editor.value = undefined; closeCurrent ??= publishedImageCurrent(state) }
     } catch (reason: unknown) { if (editor.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法修改图片。' }
     finally { if (editor.value === state || !editor.value) busy.value = false }
   }
   async function requestSaver(request: SheetImageSaveRequest, input: SheetImageCommandInput, save: SheetImageSaveAction): Promise<boolean> {
-    if (!context.active() || !context.finishEdit() || pending.value || editor.value || saving.value) return false
+    if (!context.active() || !finishEdit() || pending.value || editor.value || saving.value) return false
     const state = capture(input, true); imageError.value = ''; progress.value = ''; busy.value = false
+    dialogGeneration++; closeCurrent = undefined
     return new Promise(resolve => {
       const cancel = () => { if (saving.value === task) cancelSave() }
       const task: PendingImageSave = { ...state, request: cloneModel(request), save,
@@ -279,7 +297,7 @@ export function useSheetImages(context: SheetImageUiContext) {
       assertCurrent(state)
       const saved = await state.save(validateSheetImageSaveConfig(config), controller.signal)
       assertCurrent(state)
-      if (saving.value === state && saved) { saving.value = undefined; closeCurrent = state.host.publishedCurrent(); state.resolve(true) }
+      if (saving.value === state && saved) { saving.value = undefined; closeCurrent = publishedImageCurrent(state); state.resolve(true) }
     } catch (reason: unknown) { if (saving.value === state && !controller.signal.aborted) imageError.value = reason instanceof Error ? reason.message : '无法保存图片。' }
     finally { if (saving.value === state || !saving.value) busy.value = false }
   }
@@ -307,17 +325,20 @@ export function useSheetImages(context: SheetImageUiContext) {
     const saver = bindSheetImageSaver(studio, unitId, requestSaver)
     const imageEditor = bindSheetImageEditor(studio, unitId, input => { if (!input.imageId) return false; openImageEditor(input.imageId, input.row, input.column, input); return Boolean(editor.value) })
     const cropper = bindSheetImageCropper(studio, unitId, (id, input) => {
-      if (!context.active() || pending.value || editor.value || saving.value || !context.finishEdit()) return { handled: false }
+      if (!context.active() || pending.value || editor.value || saving.value || !finishEdit()) return { handled: false }
       const state = capture(input); assertCurrent(state)
       return context.crop?.(id, state.input) ?? { handled: false }
     })
     const selection = bindSheetImageSelection(studio, unitId, () => ({ sheetId: context.sheetId(), imageIds: context.active() ? selectedImageIds.value : [] }))
     onCleanup(() => { owner.dispose(); saver.dispose(); imageEditor.dispose(); cropper.dispose(); selection.dispose(); cancelPicker(); cancelEditor(); cancelSave() })
   }, { immediate: true, flush: 'sync' })
-  watch([() => context.active(), () => context.workbook().id, () => context.sheetId(), () => context.userId()], () => {
+  watch([() => context.studio(), () => context.active(), () => context.workbook().id, () => context.sheetId(), () => context.userId(), () => {
+    const studio = context.studio(), unitId = context.workbook().id
+    return studio && unitId && !studio.isDisposed && studio.getWorkbookModel(unitId) ? studio.editor.history.captureSavepoint(unitId).generation : undefined
+  }], () => {
     generation++; selectedImageId.value = undefined; cancelPicker(); cancelEditor(); cancelSave()
   }, { flush: 'sync' })
-  onUnmounted(() => { generation++; cancelPicker(); cancelEditor(); cancelSave() })
+  onScopeDispose(() => { generation++; cancelPicker(); cancelEditor(); cancelSave() })
   watch(() => context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.images?.map(image => image.id).join('\u0000'), () => {
     const ids = new Set(context.workbook().sheets.find(sheet => sheet.id === context.sheetId())?.images?.map(image => image.id) ?? [])
     selectedImageIds.value = selectedImageIds.value.filter(id => ids.has(id))

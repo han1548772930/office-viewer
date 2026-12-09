@@ -3,15 +3,20 @@ import { ConfigProvider, theme } from 'antdv-next'
 import { OfficeStudio } from '../../src/api/office-studio.ts'
 import { FOffice } from '../../src/api/facade.ts'
 import { getSheetDrawingSelection, setSheetDrawingSelection } from '../../src/api/sheet-drawing-selection.ts'
-import { drawingAffinePoint } from '../../src/domain/drawing-affine.ts'
+import { drawingAffineFromFrame, drawingAffinePoint } from '../../src/domain/drawing-affine.ts'
 import { drawingGraph, drawingGroupFrame, drawingPaintOrder } from '../../src/features/drawing-groups/index.ts'
 import { createSheetDrawingScene } from '../../src/features/sheet-drawings/sheet-drawing-host.ts'
 import { sheetDrawingPaneLayouts } from '../../src/features/sheet-drawings/sheet-drawing-viewport.ts'
+import { sheetDrawingControlPanes, sheetDrawingPointInPane } from '../../src/features/sheet-drawings/sheet-drawing-controls.ts'
+import { sheetDrawingToolbarObstacle } from '../../src/components/spreadsheet/use-sheet-drawing-toolbar-obstacles.ts'
+import { sheetDrawingKeyboardAllowed } from '../../src/features/sheet-drawings/sheet-drawing-keyboard.ts'
+import { officeEmbedElementClientFrame } from '../../src/features/embedding/office-embed-client-point.ts'
 import { sheetImageWithFrame } from '../../src/features/sheet-images/sheet-image-placement.ts'
 import { shapeEditControls, shapeEditHandleId } from '../../src/features/sheet-shapes/shape-edit-handles.ts'
 import { resolveSheetShapeConnection } from '../../src/features/sheet-shapes/sheet-shape-connectors.ts'
 import { sheetClipboardObjectAxes } from '../../src/features/sheet-workbench/sheet-clipboard-object-geometry.ts'
 import { chartPlotAreaHandlePoints } from '../../src/features/charts/chart-plot-area-interaction.ts'
+import { sheetChartResizeHandleLayouts } from '../../src/features/sheet-workbench/sheet-chart-transformer.ts'
 import { EChartsCanvasRenderer } from '../../src/features/charts/echarts-renderer.ts'
 import { GRID_HEADER_WIDTH as W, GRID_HEADER_HEIGHT as H, SpreadsheetGeometry } from '../../src/rendering/spreadsheet/layout.ts'
 import { toExcelWorkbookView } from '../../src/services/excelViewAdapter.ts'
@@ -29,7 +34,7 @@ const renderers = new Map(), commands = [], notices = [], originalRender = EChar
 const chartRenderCalls = new Map()
 let canvasPaints = 0
 document.addEventListener('office-canvas-rendered', () => { canvasPaints++ })
-let app, stopView
+let app, stopView, resizeGate, peer
 const json = value => JSON.parse(JSON.stringify(value))
 const studio = () => slot.value, facade = () => FOffice.newAPI(studio()), book = () => facade().getActiveWorkbook(), sheet = () => book().getActiveSheet()
 const model = () => studio().getWorkbookModel(book().getId()), scene = () => createSheetDrawingScene(model(), model().activeSheetId)
@@ -40,10 +45,13 @@ EChartsCanvasRenderer.prototype.render = function(id, option, size, colors) {
   chartRenderCalls.set(id, (chartRenderCalls.get(id) ?? 0) + 1)
   const result = originalRender.call(this, id, option, size, colors); renderers.set(id, this); return result
 }
-function seed({ readonly = false, withSlicers = false, affine = true, scrollable = true } = {}) {
+function seed({ readonly = false, withSlicers = false, withShape = false, affine = true, scrollable = true } = {}) {
   const value = withSlicers ? slicerDrawingWorkbook({ affine, scrollable }) : sheetDrawingWorkbook(),
     source = value.sheets[0], axes = sheetClipboardObjectAxes(value, source)
-  source.name = 'Drawings'; source.shapes = []
+  source.name = 'Drawings'; source.shapes = withShape ? [{ id: 'shape', sheetId: source.id,
+    geometry: drawingAffineFromFrame({ left: 260, top: 360, width: 160, height: 100 }),
+    source: { kind: 'preset', preset: 'roundRect' }, style: { fill: '#00aa66', line: '#003322' },
+    text: { content: 'Retained shape', style: { fontSize: 12 } } }] : []
   source.images = source.images.map((image, index) => sheetImageWithFrame({ ...image, crop: undefined, flipX: false,
     resource: { ...image.resource, source: sheetImagePng, byteLength: 68, width: 1, height: 1 } },
     index === 0 ? { left: 60, top: 70, width: 120, height: 80 } : { left: 540, top: 90, width: 100, height: 80 }, axes, '2'))
@@ -76,7 +84,8 @@ function state() {
       renders: chartRenderCalls.get(id) ?? 0, version: renderer.getImageFrame(id)?.sourceVersion,
     }])) } }
 }
-async function release() { app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled() }
+async function releasePeer() { peer?.app.unmount(); peer?.stopView(); peer?.studio.dispose(); peer?.host.remove(); peer = undefined; await settled() }
+async function release() { await releasePeer(); resizeGate?.dispose(); resizeGate = undefined; app?.unmount(); app = undefined; stopView?.(); stopView = undefined; slot.value?.dispose(); slot.value = undefined; await settled() }
 async function mount(options = {}) {
   await release(); commands.length = notices.length = 0; renderers.clear(); dark.value = false; variant.value = 'classic'; display.value = { chrome: 'full', zoom: 100 }
   chartRenderCalls.clear(); canvasPaints = 0
@@ -92,6 +101,20 @@ async function mount(options = {}) {
   }) }).use(studio().pinia).provide(WorkbenchDisplayKey, display)
   app.mount('#app'); await settled(); return state()
 }
+async function mountPeer() {
+  await releasePeer()
+  const value = seed(), peerStudio = new OfficeStudio({ workbook: value }), peerView = shallowRef(toExcelWorkbookView(value)),
+    host = document.createElement('div'), peerDisplay = ref({ chrome: 'full', zoom: 100 })
+  host.className = 'sheet-keyboard-peer'; host.style.cssText = 'position:fixed;right:0;bottom:0;width:620px;height:400px;z-index:10;display:flex;flex-direction:column'
+  document.body.append(host)
+  const peerApp = createApp({ render: () => h(ConfigProvider, {}, { default: () => h(ExcelWorkbench, {
+    modelValue: peerView.value, studio: peerStudio, 'onUpdate:modelValue': next => peerStudio.editor.replaceWorkbookFromView(next, 'en-US'),
+  }) }) }).use(peerStudio.pinia).provide(WorkbenchDisplayKey, peerDisplay),
+    stopPeerView = watch(() => peerStudio.editor.workbook.model, next => { if (next) peerView.value = toExcelWorkbookView(next) }, { flush: 'sync' })
+  peer = { app: peerApp, studio: peerStudio, stopView: stopPeerView, host }; peerApp.mount(host)
+  setSheetDrawingSelection(peerStudio, value.id, value.activeSheetId, [{ kind: 'image', id: 'a' }])
+  await settled()
+}
 function canvas() {
   const root = document.querySelector('[role="grid"][aria-label="工作表画布"]'), scroller = document.querySelector('.canvas-scroll'), rect = root.getBoundingClientRect()
   return { root, rect, geometry: new SpreadsheetGeometry(view.value.sheets.find(sheet => sheet.id === model().activeSheetId)),
@@ -102,7 +125,7 @@ function visiblePoint(geometry, local, requested) {
   for (const layout of sheetDrawingPaneLayouts(grid, viewport, geometry)) {
     if (requested && (requested.frozenX !== undefined && layout.frozenX !== requested.frozenX || requested.frozenY !== undefined && layout.frozenY !== requested.frozenY)) continue
     const point = drawingAffinePoint(layout.frame.matrix, local.x, local.y), clip = layout.clip
-    if (point.x >= clip.x && point.y >= clip.y && point.x <= clip.x + clip.width && point.y <= clip.y + clip.height)
+    if (sheetDrawingPointInPane(point, clip))
       return { x: rect.left + point.x, y: rect.top + point.y, pane: { frozenX: layout.frozenX, frozenY: layout.frozenY } }
   }
   throw new Error('Requested drawing point is clipped by every visible pane')
@@ -129,6 +152,32 @@ function authorPoint(kind, handle, requested) {
   return { ...visiblePoint(object.geometry, { x: local.x * object.geometry.width / chart.size.width,
     y: local.y * object.geometry.height / chart.size.height }, requested), local: json(local) }
 }
+function chartResizeControl(handle, requested) {
+  const chart = model().charts.find(chart => chart.sheetId === model().activeSheetId),
+    frame = scene().objects.find(object => object.ref.kind === 'chart' && object.ref.id === chart.id).geometry,
+    { rect, viewport, geometry } = canvas()
+  for (const pane of sheetDrawingPaneLayouts(geometry, viewport, frame, true)) {
+    if (requested && (requested.frozenX !== undefined && pane.frozenX !== requested.frozenX
+      || requested.frozenY !== undefined && pane.frozenY !== requested.frozenY)) continue
+    const projection = { zoom: viewport.zoom * 100, headerWidth: geometry.headerWidth, headerHeight: geometry.headerHeight,
+      scrollLeft: (pane.frozenX ? 0 : viewport.scrollLeft) + (pane.sheetOriginX ?? 0) * viewport.zoom,
+      scrollTop: (pane.frozenY ? 0 : viewport.scrollTop) + (pane.sheetOriginY ?? 0) * viewport.zoom },
+      control = sheetChartResizeHandleLayouts(chart, projection).find(value => value.handle === handle), clip = pane.clip
+    if (control && control.center.x >= clip.x && control.center.y >= clip.y
+      && control.center.x < clip.x + clip.width && control.center.y < clip.y + clip.height) {
+      return { x: rect.left + control.center.x, y: rect.top + control.center.y, cursor: control.cursor,
+        pane: { frozenX: pane.frozenX, frozenY: pane.frozenY }, zoom: viewport.zoom }
+    }
+  }
+  throw new Error('Requested whole-chart handle is clipped by every visible pane')
+}
+function chartPointerPoint() {
+  const chart = model().charts.find(chart => chart.sheetId === model().activeSheetId), renderer = renderers.get(chart.id),
+    plot = renderer?.getPlotAreaTarget(chart.id)?.plot, frame = scene().objects.find(object => object.ref.kind === 'chart' && object.ref.id === chart.id).geometry
+  if (!plot) throw new Error('No native chart plot')
+  return visiblePoint(frame, { x: (plot.x + plot.width * .53) * frame.width / chart.size.width,
+    y: (plot.y + plot.height * .61) * frame.height / chart.size.height })
+}
 function slicerControlPoint(id, kind, index = 0, requested, ratios = { x: 0.5, y: 0.5 }) {
   const { geometry } = canvas(), layout = slicerObjectLayouts(geometry, slicerDrawingControls(model()), model().date1904 ?? false).find(layout => layout.id === id)
   if (!layout) throw new Error('No native slicer layout')
@@ -139,7 +188,72 @@ function slicerControlPoint(id, kind, index = 0, requested, ratios = { x: 0.5, y
   const local = { x: target.x - layout.rect.x + target.width * ratios.x, y: target.y - layout.rect.y + target.height * ratios.y }
   return { ...visiblePoint(layout.geometry, local, requested), local, maxScrollOffset: layout.maxScrollOffset, scrollOffset: layout.scrollOffset }
 }
-const drawingFixture = { mount, state, history: historyState, point, authorPoint, slicerControlPoint,
+function toolbarObstacles() {
+  const { root } = canvas(), host = officeEmbedElementClientFrame(root)
+  return [...root.querySelectorAll('.sheet-image-float-menu, .sheet-drawing-float-menu')].flatMap(element => {
+    const style = getComputedStyle(element)
+    if (!element.getClientRects().length || style.display === 'none' || style.visibility === 'hidden') return []
+    const obstacle = sheetDrawingToolbarObstacle(host, officeEmbedElementClientFrame(element))
+    return obstacle ? [obstacle] : []
+  })
+}
+function drawingControl(handle, requested) {
+  const graph = drawingGraph(scene()), selection = selected(), frames = selection.map(ref => ref.kind === 'group'
+    ? graph.groups.get(ref.id).frame : graph.objects.get(ref.kind + ':' + ref.id).geometry),
+    frame = frames.length === 1 ? frames[0] : drawingGroupFrame(frames), { geometry, viewport, rect } = canvas(),
+    selectedShape = selection.length === 1 && selection[0].kind === 'shape' ? model().sheets.find(sheet => sheet.id === model().activeSheetId).shapes.find(shape => shape.id === selection[0].id) : undefined,
+    shapes = model().sheets.find(sheet => sheet.id === model().activeSheetId).shapes ?? [],
+    obstacles = selectedShape ? sheetDrawingPaneLayouts(geometry, viewport, frame, true).flatMap(pane => shapeEditControls({ ...selectedShape, geometry: frame }, { shapes }).flatMap(control => {
+      const point = { x: geometry.headerWidth + (control.world.x - geometry.sheetOriginX) * viewport.zoom - (pane.frozenX ? 0 : viewport.scrollLeft),
+        y: geometry.headerHeight + (control.world.y - geometry.sheetOriginY) * viewport.zoom - (pane.frozenY ? 0 : viewport.scrollTop) }
+      return sheetDrawingPointInPane(point, pane.clip) ? [{ ...point, radius: 7 }] : []
+    })) : []
+  obstacles.push(...toolbarObstacles())
+  for (const pane of sheetDrawingControlPanes(geometry, viewport, frame, { obstacles })) {
+    if (requested && (requested.frozenX !== undefined && pane.frozenX !== requested.frozenX
+      || requested.frozenY !== undefined && pane.frozenY !== requested.frozenY)) continue
+    const rotation = pane.controls.rotation, control = handle === 'rotate' ? rotation && { center: rotation.controlCenter, cursor: 'move', width: 18, height: 18, radius: 9, angle: pane.controls.angle }
+      : pane.controls.resize.find(control => control.handle === handle)
+    if (control && sheetDrawingPointInPane(control.center, pane.clip)) return { x: rect.left + control.center.x, y: rect.top + control.center.y,
+      local: control.center, cursor: control.cursor, width: control.width, height: control.height, radius: control.radius, angle: control.angle,
+      zoom: viewport.zoom, pane: { frozenX: pane.frozenX, frozenY: pane.frozenY }, clip: pane.clip,
+      side: rotation?.side, adjusted: rotation?.adjusted, outline: pane.controls.outline }
+  }
+  throw new Error('No visible drawing control in the requested pane')
+}
+const drawingFixture = { mount, state, history: historyState, point, authorPoint, chartResizeControl, chartPointerPoint, slicerControlPoint,
+  toolbarObstacles, keyboardAllowed: sheetDrawingKeyboardAllowed, mountPeer, releasePeer,
+  peerSelection() { const value = peer.studio.getWorkbookModel(peer.studio.activeWorkbookId); return getSheetDrawingSelection(peer.studio, value.id, value.activeSheetId) },
+  peerState() {
+    const value = peer.studio.getWorkbookModel(peer.studio.activeWorkbookId), history = peer.studio.editor.history.units[value.id]
+    return { model: json({ ...value, modified: false }), selection: json(getSheetDrawingSelection(peer.studio, value.id, value.activeSheetId)),
+      history: { undo: history?.undo.length ?? 0, redo: history?.redo.length ?? 0 } }
+  },
+  chartBitmap() { const chart = model().charts.find(chart => chart.sheetId === model().activeSheetId); return renderers.get(chart.id)?.getImageFrame(chart.id)?.source.toDataURL('image/png') },
+  screenshot(range = 'C5:G18') { return sheet().getRange(range).getScreenshot() },
+  armChartResizeGate(kind) {
+    resizeGate?.dispose()
+    resizeGate = studio().events.addEvent('BeforeCommandExecute', event => {
+      if (event.id !== 'sheet.command.update-chart') return
+      if (kind === 'veto') event.cancel = true
+      if (kind === 'reentry') studio().commitWorkbook(book().getId(), 'concurrent fixture edit', value => { value.sheets[0].name = 'Concurrent' })
+    })
+  },
+  async revokeChartEdit() { studio().commitWorkbook(book().getId(), 'fixture permission', value => {
+    value.sheets[0].worksheetProtection = { id: 'revoked', permissionId: 'revoked', unitType: 'worksheet', ownerUserId: 'peer',
+      allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView' }
+  }); await settled(); return state() },
+  async overlapChartResizeHandle(handle) {
+    studio().commitWorkbook(book().getId(), 'fixture overlap resize', value => {
+      const source = value.sheets.find(sheet => sheet.id === value.activeSheetId), chart = value.charts.find(chart => chart.sheetId === source.id),
+        frame = scene().objects.find(object => object.ref.kind === 'chart' && object.ref.id === chart.id).geometry,
+        target = drawingAffinePoint(frame.matrix, frame.width * (handle.includes('w') ? 0 : handle.includes('e') ? 1 : .5),
+          frame.height * (handle.includes('n') ? 0 : handle.includes('s') ? 1 : .5))
+      source.images[0] = sheetImageWithFrame(source.images[0], { left: target.x - 45, top: target.y - 35, width: 90, height: 70 },
+        sheetClipboardObjectAxes(value, source), '2')
+    })
+    sheet().arrangeDrawings([refs('image', 'a')], 'front'); await settled(); return state()
+  },
   shapeControlPoint(id, controlId) {
     const current = state(), shapes = current.model.sheets[0].shapes.map(shape => ({ ...shape,
       geometry: current.scene.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id).geometry })),
@@ -175,13 +289,8 @@ const drawingFixture = { mount, state, history: historyState, point, authorPoint
     const source = value.sheets.find(sheet => sheet.id === value.activeSheetId), chart = value.charts.find(chart => chart.sheetId === source.id)
     source.images[0] = sheetImageWithFrame(source.images[0], { left: chart.position.x - W + 50, top: chart.position.y - H + 40, width: 100, height: 80 }, sheetClipboardObjectAxes(value, source), '2')
   }); sheet().arrangeDrawings([refs('image', 'a')], 'front'); await settled(); return state() },
-  control(handle) { const graph = drawingGraph(scene()), selection = selected(), frames = selection.map(ref => ref.kind === 'group'
-    ? graph.groups.get(ref.id).frame : graph.objects.get(ref.kind + ':' + ref.id).geometry), frame = frames.length === 1 ? frames[0] : drawingGroupFrame(frames),
-    { geometry, viewport, rect } = canvas(), layout = sheetDrawingPaneLayouts(geometry, viewport, frame).find(layout => {
-      const point = layout.handles[handle]; return point.x >= layout.clip.x && point.y >= layout.clip.y && point.x <= layout.clip.x + layout.clip.width && point.y <= layout.clip.y + layout.clip.height
-    })
-    if (!layout) throw new Error('No visible shared drawing handle'); return { x: rect.left + layout.handles[handle].x, y: rect.top + layout.handles[handle].y }
-  },
+  control: drawingControl,
+  async imageRatio(id, keepRatio) { await studio().executeCommand('sheet.command.set-sheet-image', { unitId: book().getId(), sheetId: model().activeSheetId, imageId: id, patch: { keepRatio } }); await settled(); return state() },
   async undo() { book().undo(); await settled(); return state() }, async redo() { book().redo(); await settled(); return state() },
   async markSaved() { studio().editor.history.markSaved(book().getId()); await settled(); return state() },
   async reopen() { return mount({ model: json(book().save()), currentUserId: studio().currentUserId }) },

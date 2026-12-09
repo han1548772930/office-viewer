@@ -1,7 +1,7 @@
 import type { DocumentImage } from '../model/document-model'
 import type { DocumentImagePosition } from '../images/document-image-model'
 import type { LayoutImage, LayoutLine, LayoutRect, LayoutPage, LayoutColumn } from './document-layout-types'
-import { drawingAffineBounds, drawingAffinePoint, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
+import { drawingAffineBounds, drawingAffinePoint, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import { documentImageAuthorGeometry, documentImageRelativeGeometry } from '../images/document-image-geometry'
 import type { DocumentShapeLayoutGroup } from './document-shape-layout'
 export function documentImageGroupBox(image:DocumentImage,available:number,maximumHeight:number,group?:DocumentShapeLayoutGroup):DocumentImageBox{
@@ -12,20 +12,27 @@ export function documentImageGroupBox(image:DocumentImage,available:number,maxim
 
 export interface DocumentImageBox { width: number; height: number; paintWidth: number; paintHeight: number; localGeometry?:DrawingAffineGeometry }
 export type DocumentImageFrame = LayoutRect & { paintWidth?: number; paintHeight?: number; angle?: number; localGeometry?:DrawingAffineGeometry }
-export function documentImageFrameCorners(image: DocumentImageFrame) {
-  if(image.localGeometry){const geometry=image.localGeometry;return ([['nw',0,0],['ne',1,0],['se',1,1],['sw',0,1]]as const).map(([corner,x,y])=>{const point=drawingAffinePoint(geometry.matrix,x*geometry.width,y*geometry.height);return {corner,x:image.x+point.x,y:image.y+point.y}})}
-  const centerX = image.x + image.width / 2, centerY = image.y + image.height / 2, angle = (image.angle ?? 0) * Math.PI / 180
-  const cosine = Math.cos(angle), sine = Math.sin(angle), width = image.paintWidth ?? image.width, height = image.paintHeight ?? image.height
-  return ([['nw', -1, -1], ['ne', 1, -1], ['se', 1, 1], ['sw', -1, 1]] as const).map(([corner, dx, dy]) => ({ corner,
-    x: centerX + dx * width * cosine / 2 - dy * height * sine / 2, y: centerY + dx * width * sine / 2 + dy * height * cosine / 2 }))
+/** One world frame for Canvas content, controls, cursors and pointer geometry. */
+export function documentImageFrameGeometry(image: DocumentImageFrame): DrawingAffineGeometry {
+  if (image.localGeometry) return { ...image.localGeometry,
+    matrix: multiplyDrawingAffine({ a: 1, b: 0, c: 0, d: 1, e: image.x, f: image.y }, image.localGeometry.matrix) }
+  const width = image.paintWidth ?? image.width, height = image.paintHeight ?? image.height,
+    angle = (image.angle ?? 0) * Math.PI / 180, cosine = Math.cos(angle), sine = Math.sin(angle),
+    centerX = image.x + image.width / 2, centerY = image.y + image.height / 2
+  return { width, height, matrix: { a: cosine, b: sine, c: -sine, d: cosine,
+    e: centerX - width * cosine / 2 + height * sine / 2, f: centerY - width * sine / 2 - height * cosine / 2 } }
 }
-/** The stem length stays in screen pixels at every editor zoom. */
+export function documentImageFrameCorners(image: DocumentImageFrame) {
+  const geometry = documentImageFrameGeometry(image)
+  return ([['nw',0,0],['ne',1,0],['se',1,1],['sw',0,1]] as const)
+    .map(([corner,x,y]) => ({corner,...drawingAffinePoint(geometry.matrix,x*geometry.width,y*geometry.height)}))
+}
+/** Default Univer candidate; the controller places the actual control in the viewport. */
 export function documentImageRotationHandle(image: DocumentImageFrame, zoom: number) {
-  const corners = documentImageFrameCorners(image), first = corners[0]!, second = corners[1]!
-  const stemX = (first.x + second.x) / 2, stemY = (first.y + second.y) / 2
-  if(image.localGeometry){const center=drawingAffinePoint(image.localGeometry.matrix,image.localGeometry.width/2,image.localGeometry.height/2),dx=stemX-image.x-center.x,dy=stemY-image.y-center.y,length=Math.hypot(dx,dy)||1,distance=24/Math.max(.1,zoom/100);return {stemX,stemY,x:stemX+dx/length*distance,y:stemY+dy/length*distance}}
-  const radians = (image.angle ?? 0) * Math.PI / 180, distance = 24 / Math.max(0.1, zoom / 100)
-  return { stemX, stemY, x: stemX + Math.sin(radians) * distance, y: stemY - Math.cos(radians) * distance }
+  const geometry = documentImageFrameGeometry(image), matrix = geometry.matrix,
+    point = drawingAffinePoint(matrix,geometry.width/2,geometry.height), length = Math.hypot(matrix.c,matrix.d) || 1,
+    dx = matrix.c / length / Math.max(.1,zoom/100), dy = matrix.d / length / Math.max(.1,zoom/100)
+  return { stemX: point.x + dx*3, stemY: point.y + dy*3, x: point.x + dx*41, y: point.y + dy*41 }
 }
 export function documentImageBox(image: DocumentImage, available: number, maximumHeight: number): DocumentImageBox {
   if(image.drawingGeometry){const geometry=documentImageAuthorGeometry(image),bounds=drawingAffineBounds(geometry),scale=(image.wrappingStyle??'inline')==='inline'?Math.max(1e-7,Math.min(1,Math.max(1,available)/bounds.width,Math.max(1,maximumHeight)/bounds.height)):1

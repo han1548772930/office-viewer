@@ -1,14 +1,16 @@
 import { computed, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { SheetDrawingAffineGeometry, SheetDrawingAlignType, SheetDrawingLeafRef, SheetDrawingMoveDirection, SheetDrawingRef } from '../../domain/sheet-drawings.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
-import { editorOutlineCommands } from '../../rendering/editor-outline.ts'
+import type { IRotationHandleObstacle, IRotationHandlePlacement } from '../../rendering/drawing-transformer-rotation.ts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import { drawingDescendants, drawingGraph, drawingGroupFrame, drawingRefKey, planDrawingGroup, planDrawingSelectionTransform, planDrawingUngroup,
   SHEET_DRAWING_GROUP_COMMAND_IDS, sheetDrawingMoveDirectionForKey, type SheetDrawingScene, type SheetDrawingTransaction } from '../../features/drawing-groups/index.ts'
 import { drawingGroupFrameDelta } from '../../features/drawing-groups/drawing-group-geometry.ts'
 import { drawingResizeHandleAllowed } from '../../features/drawing-groups/drawing-transform-policy.ts'
-import { hitSheetDrawingFrame, pickSheetDrawing, sheetDrawingGestureFrame, sheetDrawingPaneLayouts, sheetDrawingWorldPoint,
-  sheetDrawingHandleCursor, type SheetDrawingHandle, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
+import { hitSheetDrawingFrame, pickSheetDrawing, sheetDrawingWorldPoint, type SheetDrawingHandle, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
+import { hitSheetDrawingControlPanes, sheetDrawingControlCommands, sheetDrawingControlPanes } from '../../features/sheet-drawings/sheet-drawing-controls.ts'
+import { sheetDrawingPointerFrame } from '../../features/sheet-drawings/sheet-drawing-pointer.ts'
+import { sheetDrawingKeyboardAllowed } from '../../features/sheet-drawings/sheet-drawing-keyboard.ts'
 
 interface DrawingCanvasContext {
   scene(): SheetDrawingScene | undefined
@@ -16,17 +18,21 @@ interface DrawingCanvasContext {
   viewport(): GridViewport
   selection(): readonly SheetDrawingRef[]
   revision(): number | undefined
+  unitId?(): string | undefined
+  generation?(): number | undefined
   userId(): string
   blocked(): boolean
   contentEditing?(): boolean
   contentControlAt?(ref: SheetDrawingLeafRef, position: { x: number; y: number }, pane: SheetDrawingPaneLayout): boolean
   keepRatio?(): boolean
+  controlObstacles?(): readonly IRotationHandleObstacle[]
   color(): string
   background(): string
   visible(ref: SheetDrawingLeafRef, geometry: SheetDrawingAffineGeometry): boolean
   hit?(ref: SheetDrawingLeafRef, world: { x: number; y: number }): boolean
   select(ref?: SheetDrawingRef, additive?: boolean, preserve?: boolean): void
   command(id: string, input: { sheetId: string; selection: SheetDrawingRef[]; expectedSelection?: SheetDrawingRef[]; expectedRevision?: number;
+    unitId?: string; expectedHistoryGeneration?: number; host?: { unitId: string; sheetId: string };
     frame?: SheetDrawingAffineGeometry; delta?: SheetDrawingAffineGeometry['matrix']; groupId?: string; arrangeType?: 'front' | 'forward' | 'back' | 'backward'; alignType?: SheetDrawingAlignType;
     direction?: SheetDrawingMoveDirection; step?: 1 | 10 }): void
   focus(): void
@@ -41,17 +47,21 @@ interface DrawingGesture {
   frame: SheetDrawingAffineGeometry
   preview: SheetDrawingAffineGeometry
   start: { x: number; y: number }
-  pane: Pick<SheetDrawingPaneLayout, 'frozenX' | 'frozenY'>
+  pane: Pick<SheetDrawingPaneLayout, 'frozenX' | 'frozenY' | 'sheetOriginX' | 'sheetOriginY'>
   viewport: GridViewport
   handle?: SheetDrawingHandle
   pointerId: number
   revision?: number
   userId: string
+  unitId?: string
+  generation?: number
+  cursor: string
   keepRatio?: boolean
   transaction?: SheetDrawingTransaction
 }
 export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   const gesture = shallowRef<DrawingGesture>(), error = ref('')
+  const rotationSides = new Map<string, IRotationHandlePlacement['side']>()
   const editingGroupId = ref<string>()
   let active = true, disposed = false
   const selection = computed(() => context.selection().map(ref => ({ ...ref })))
@@ -82,11 +92,12 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     const object = graph.value!.objects.get(drawingRefKey(ref)); return object ? [object] : []
   }) : [])
   const allowedHandle = (handle: SheetDrawingHandle) => drawingResizeHandleAllowed(selectedObjects.value, handle)
-  const hitControls = (position: { x: number; y: number }) => {
-    const hit = hitSheetDrawingFrame(layouts.value, position, transformable.value)
-    return hit?.handle && !allowedHandle(hit.handle) ? undefined : hit
+  const hitControls = (position: { x: number; y: number }, pointerType?: string) => {
+    const hit = transformable.value ? hitSheetDrawingControlPanes(layouts.value, position, pointerType) : undefined
+    return hit ?? hitSheetDrawingFrame(layouts.value, position, false)
   }
-  const layouts = computed(() => sharedControls.value && frame.value ? sheetDrawingPaneLayouts(context.geometry(), context.viewport(), gesture.value?.preview ?? frame.value) : [])
+  const layouts = computed(() => sharedControls.value && frame.value ? sheetDrawingControlPanes(context.geometry(), context.viewport(), gesture.value?.preview ?? frame.value,
+    { allowedHandle, previousSides: rotationSides, obstacles: context.controlObstacles?.() }) : [])
   const canGroup = computed(() => {
     const scene = context.scene()
     return !!scene && editable.value && planDrawingGroup(scene, { selection: selection.value, groupId: '__group_capability__' }).status === 'ready'
@@ -95,16 +106,8 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     const scene = context.scene()
     return !!scene && editable.value && planDrawingUngroup(scene, { selection: selection.value }).status === 'ready'
   })
-  const commands = computed<DrawCommand[]>(() => layouts.value.flatMap(layout => {
-    const corners = [layout.handles.nw, layout.handles.ne, layout.handles.se, layout.handles.sw]
-    const result: DrawCommand[] = editorOutlineCommands(corners, context.color(), 1, layout.clip)
-    if (!transformable.value) return result
-    result.push({ kind: 'line', x1: layout.handles.n.x, y1: layout.handles.n.y, x2: layout.handles.rotate.x, y2: layout.handles.rotate.y,
-      color: context.color(), width: 1, pixelSnap: true, clip: layout.clip })
-    for (const [handle, point] of Object.entries(layout.handles)) if (allowedHandle(handle as SheetDrawingHandle)) result.push({ kind: 'rect', x: point.x - 3, y: point.y - 3, width: 6, height: 6,
-      fill: context.background(), stroke: context.color(), strokeWidth: 1, pixelSnap: true, clip: layout.clip })
-    return result
-  }))
+  const commands = computed<DrawCommand[]>(() => layouts.value.flatMap(layout =>
+    sheetDrawingControlCommands(layout.controls, context.color(), context.background(), transformable.value)))
   const previewGeometry = computed(() => new Map((gesture.value?.transaction?.geometryChanges ?? []).map(change => [drawingRefKey(change.ref), change.after])))
   const menuPosition = computed(() => {
     if (context.blocked() || !sharedControls.value) return undefined
@@ -118,8 +121,9 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   }
   function current(state: DrawingGesture): boolean {
     return active && !disposed && !context.blocked() && context.revision() === state.revision && context.userId() === state.userId
+      && context.unitId?.() === state.unitId && context.generation?.() === state.generation
       && JSON.stringify(context.scene()) === state.signature && JSON.stringify(selection.value) === JSON.stringify(state.selection)
-      && (['zoom', 'scrollLeft', 'scrollTop', 'width', 'height'] as const).every(key => context.viewport()[key] === state.viewport[key])
+      && (['zoom', 'scrollLeft', 'scrollTop', 'width', 'height', 'headerWidth', 'headerHeight'] as const).every(key => context.viewport()[key] === state.viewport[key])
       && transformable.value
   }
   function cancel(): void {
@@ -133,7 +137,7 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     let hit = pick(position)
     if (!hit && editingGroupId.value) { editingGroupId.value = undefined; hit = pick(position) }
     const additive = event.shiftKey || event.ctrlKey || event.metaKey,
-      control = sharedControls.value ? hitControls(position) : undefined
+      control = sharedControls.value ? hitControls(position, event.pointerType) : undefined
     if (control?.handle && event.button === 0) return start(control.layout, control.handle)
     if (!hit) {
       if (control && selection.value.some(ref => ref.kind === 'group') && !additive && event.button === 0) return start(control.layout)
@@ -156,9 +160,14 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
       error.value = ''
       gesture.value = { scene, signature: JSON.stringify(scene), selection: selection.value.map(ref => ({ ...ref })), frame: before, preview: before,
         start: sheetDrawingWorldPoint(context.viewport(), position, pane), pane, viewport: { ...context.viewport() }, handle,
-        pointerId: event.pointerId, revision: context.revision(), userId: context.userId(),
+        pointerId: event.pointerId, revision: context.revision(), userId: context.userId(), unitId: context.unitId?.(), generation: context.generation?.(),
+        cursor: control && 'cursor' in control ? control.cursor : 'move',
         keepRatio: context.keepRatio?.() || selectedObjects.value.some(object => object.resizeBehavior === 'aspect-ratio') }
-      event.preventDefault(); event.stopPropagation(); context.focus(); context.capture(event.pointerId); context.render(); return true
+      const state = gesture.value
+      event.preventDefault(); event.stopPropagation(); context.focus()
+      if (gesture.value !== state || !current(state)) { cancel(); return true }
+      try { context.capture(event.pointerId) } catch (reason) { cancel(); error.value = reason instanceof Error ? reason.message : '无法捕获绘图指针。' }
+      context.render(); return true
     }
   }
   function move(position: { x: number; y: number }, event: PointerEvent): boolean {
@@ -166,13 +175,15 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     if (!state || state.pointerId !== event.pointerId) return false
     if (!current(state)) { cancel(); return true }
     try {
-      const preview = sheetDrawingGestureFrame(state.frame, state.start, sheetDrawingWorldPoint(state.viewport, position, state.pane), state.handle,
-        { altKey: event.altKey, shiftKey: event.shiftKey || !!state.keepRatio && !!state.handle && state.handle !== 'rotate' }),
+      const preview = sheetDrawingPointerFrame(state.frame, state.start, sheetDrawingWorldPoint(state.viewport, position, state.pane), state.handle,
+        { altKey: event.altKey, shiftKey: event.shiftKey, strictRatio: !!state.keepRatio && !!state.handle && state.handle !== 'rotate',
+          group: state.selection.length > 1 || state.selection.some(ref => ref.kind === 'group'),
+          keepRatio: state.selection.length === 1 && state.selection[0]?.kind === 'shape' }),
         plan = planDrawingSelectionTransform(state.scene, { selection: state.selection, delta: drawingGroupFrameDelta(state.frame, preview) })
       if (plan.status === 'rejected') throw new Error(plan.message)
       gesture.value = { ...state, preview, transaction: plan.status === 'ready' ? plan.transaction : undefined }
       error.value = ''; context.render()
-    } catch (reason) { error.value = reason instanceof Error ? reason.message : '绘图变换失败。' }
+    } catch (reason) { gesture.value = { ...state, transaction: undefined }; error.value = reason instanceof Error ? reason.message : '绘图变换失败。' }
     event.preventDefault(); return true
   }
   function end(position: { x: number; y: number }, event: PointerEvent): boolean {
@@ -182,8 +193,9 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
     move(position, event)
     const final = gesture.value
     cancel()
-    if (final?.transaction) context.command(SHEET_DRAWING_GROUP_COMMAND_IDS.transform, { sheetId: state.scene.sheetId,
+    if (final?.transaction && current(final)) context.command(SHEET_DRAWING_GROUP_COMMAND_IDS.transform, { sheetId: state.scene.sheetId,
       selection: state.selection, expectedSelection: state.selection, expectedRevision: state.revision,
+      expectedHistoryGeneration: state.generation, ...(state.unitId ? { unitId: state.unitId, host: { unitId: state.unitId, sheetId: state.scene.sheetId } } : {}),
       delta: drawingGroupFrameDelta(state.frame, final.preview) })
     return true
   }
@@ -202,12 +214,17 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   function run(id: string, extra: { arrangeType?: 'front' | 'forward' | 'back' | 'backward'; alignType?: SheetDrawingAlignType } = {}): void {
     const scene = context.scene()
     if (!active || disposed || !scene || !selection.value.length || !editable.value) return
+    const selected = selection.value.map(ref => ({ ...ref })), revision = context.revision(), generation = context.generation?.(), unitId = context.unitId?.(),
+      userId = context.userId(), signature = JSON.stringify(scene)
     cancel()
-    context.command(id, { sheetId: scene.sheetId, selection: selection.value.map(ref => ({ ...ref })), expectedSelection: selection.value.map(ref => ({ ...ref })),
-      expectedRevision: context.revision(), ...extra })
+    if (!active || disposed || context.blocked() || !editable.value || revision !== context.revision() || generation !== context.generation?.()
+      || unitId !== context.unitId?.() || userId !== context.userId() || signature !== JSON.stringify(context.scene())
+      || JSON.stringify(selected) !== JSON.stringify(selection.value)) return
+    context.command(id, { sheetId: scene.sheetId, selection: selected, expectedSelection: selected, expectedRevision: revision,
+      expectedHistoryGeneration: generation, ...(unitId ? { unitId, host: { unitId, sheetId: scene.sheetId } } : {}), ...extra })
   }
   function keydown(event: KeyboardEvent): boolean {
-    if (!active || disposed || event.defaultPrevented || context.blocked() || event.isComposing || event.keyCode === 229 || !sharedControls.value) return false
+    if (!active || disposed || !sheetDrawingKeyboardAllowed(event) || context.blocked() || !sharedControls.value) return false
     if (selection.value.length === 1 && context.contentEditing?.() && event.key !== 'Delete' && event.key !== 'Backspace'
       && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g')) return false
     if (event.key === 'Escape') {
@@ -216,16 +233,20 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
       else context.select()
     } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g') {
       if (event.shiftKey ? canUngroup.value : canGroup.value) run(event.shiftKey ? SHEET_DRAWING_GROUP_COMMAND_IDS.ungroup : SHEET_DRAWING_GROUP_COMMAND_IDS.group)
-    } else if (event.key === 'Delete' || event.key === 'Backspace') run('sheet.command.remove-sheet-drawings')
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) run('sheet.command.remove-sheet-drawings')
     else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const scene = context.scene(), direction = sheetDrawingMoveDirectionForKey(event.key)
-      if (scene && direction !== undefined && transformable.value && !gesture.value) context.command(SHEET_DRAWING_GROUP_COMMAND_IDS.move, {
-        sheetId: scene.sheetId, selection: selection.value, expectedSelection: selection.value, expectedRevision: context.revision(),
-        direction, step: event.shiftKey ? 10 : 1 })
+      if (scene && direction !== undefined && transformable.value && !gesture.value) {
+        const unitId = context.unitId?.(), selected = selection.value.map(ref => ({ ...ref }))
+        context.command(SHEET_DRAWING_GROUP_COMMAND_IDS.move, { sheetId: scene.sheetId, selection: selected, expectedSelection: selected,
+          expectedRevision: context.revision(), expectedHistoryGeneration: context.generation?.(),
+          ...(unitId ? { unitId, host: { unitId, sheetId: scene.sheetId } } : {}), direction, step: event.shiftKey ? 10 : 1 })
+      }
     } else return false
     event.preventDefault(); event.stopPropagation(); return true
   }
-  watch([() => context.scene(), () => context.selection(), () => context.revision(), () => context.userId(), () => context.blocked(), () => context.viewport()], () => {
+  watch(() => JSON.stringify([context.unitId?.(), context.scene()?.sheetId, selection.value]), () => rotationSides.clear(), { flush: 'sync' })
+  watch([() => context.scene(), () => context.selection(), () => context.revision(), () => context.generation?.(), () => context.unitId?.(), () => context.userId(), () => context.blocked(), () => context.viewport()], () => {
     if (gesture.value && !current(gesture.value)) cancel()
     if (editingGroupId.value && !context.scene()?.state.groups.some(group => group.id === editingGroupId.value)) editingGroupId.value = undefined
   }, { deep: true, flush: 'sync' })
@@ -234,10 +255,10 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
   onUnmounted(() => { disposed = true; active = false; cancel() })
   return { commands, selection, sharedControls, editable, transformable, canGroup, canUngroup, menuPosition, previewGeometry, error, editingGroupId,
     hasGesture: () => !!gesture.value,
-    dragCursor: () => gesture.value && sheetDrawingHandleCursor(gesture.value.handle),
-    controlCursor: (position: { x: number; y: number }) => {
-      const handle = hitControls(position)?.handle
-      return handle && sheetDrawingHandleCursor(handle)
+    dragCursor: () => gesture.value?.cursor,
+    controlCursor: (position: { x: number; y: number }, pointerType?: string) => {
+      const control = hitControls(position, pointerType)
+      return control && 'cursor' in control ? control.cursor : undefined
     },
     bodyCursor: (target: SheetDrawingRef) => {
       const index = graph.value
@@ -247,6 +268,6 @@ export function useSheetDrawingCanvas(context: DrawingCanvasContext) {
         return object && object.editable !== false && object.transformable !== false
       }) ? 'move' : 'default'
     },
-    hasControlAt: (position: { x: number; y: number }) => Boolean(hitControls(position)?.handle),
+    hasControlAt: (position: { x: number; y: number }, pointerType?: string) => Boolean(hitControls(position, pointerType)?.handle),
     pick, begin, move, end, cancel, selectAt, enterGroup, keydown, run }
 }

@@ -14,6 +14,7 @@ import { sheetDrawingGestureFrame, sheetDrawingPaneLayouts, sheetDrawingWorldPoi
 import { SHEET_SHAPE_COMMANDS, type SheetShapeCommandInput } from '../../api/sheet-shape-commands.ts'
 import { editSheetShapeText } from '../../features/sheet-shapes/sheet-shape-text-edit.ts'
 import { sheetSmartArtThemeFromShape } from '../../features/sheet-shapes/sheet-smart-art-theme.ts'
+import { sheetDrawingKeyboardAllowed } from '../../features/sheet-drawings/sheet-drawing-keyboard.ts'
 
 interface Context {
   unitId(): string | undefined; sheetId(): string; parents(): readonly ShapeRenderInput[]; selection(): readonly SheetDrawingRef[]; geometry(): SpreadsheetGeometry; viewport(): GridViewport
@@ -136,7 +137,8 @@ export function useSheetSmartArtCanvas(context: Context) {
   function setTextInput(value: unknown) { if (value && typeof value === 'object' && 'focus' in value && typeof value.focus === 'function') { const focus = value.focus; textInput.value = { focus: () => focus.call(value) } } else textInput.value = undefined }
   function patch(data: Partial<SheetShapeData>) { const owner = capture(), value = presentation.value; if (owner && value && editable.value) submit(owner, { kind: 'presentation', id: value.id, update: { data: { ...value.data, ...data } } }) }
   function keydown(event: KeyboardEvent): boolean {
-    if (!parent.value || event.isComposing || event.keyCode === 229 || composing.value || context.blocked()) return false
+    if (!active || disposed || !parent.value || event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing.value || context.blocked()
+      || !textEdit.value && !sheetDrawingKeyboardAllowed(event)) return false
     if (textEdit.value) { if (event.key === 'Escape') { textEdit.value = undefined; context.focus() } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) confirmText(); else return false }
     else if (event.key === 'Escape') { if (gesture.value) cancel(); else cancel(true) }
     else if ((event.key === 'Enter' || event.key === 'F2') && !event.ctrlKey && !event.metaKey && !event.altKey) { if(gesture.value?.mode==='keyboard')cancel();openText() }
@@ -149,9 +151,17 @@ export function useSheetSmartArtCanvas(context: Context) {
     } else return false
     event.preventDefault(); event.stopPropagation(); context.render(); return true
   }
-  function keyup(event:KeyboardEvent):boolean{const state=gesture.value;if(!state||state.mode!=='keyboard'||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return false;gesture.value=undefined;if(state.operation&&!error.value&&JSON.stringify(state.preview)!==JSON.stringify(state.child))submit(state,state.operation);event.preventDefault();event.stopPropagation();context.render();return true}
+  function keyup(event: KeyboardEvent): boolean {
+    const state = gesture.value
+    if (!state || state.mode !== 'keyboard' || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return false
+    if (!active || disposed || composing.value || context.blocked() || !sheetDrawingKeyboardAllowed(event)) { cancel(); return false }
+    gesture.value = undefined
+    if (state.operation && !error.value && JSON.stringify(state.preview) !== JSON.stringify(state.child)) submit(state, state.operation)
+    event.preventDefault(); event.stopPropagation(); context.render(); return true
+  }
   watch([() => context.selection(), context.unitId, context.sheetId, context.userId], (next, before) => { if (!parent.value || next[1] !== before[1] || next[2] !== before[2] || next[3] !== before[3]) cancel(true) }, { deep: true })
   watch([context.revision, context.generation, () => JSON.stringify(context.parents()), () => JSON.stringify(context.viewport())], () => { if (gesture.value && !current(gesture.value) || textEdit.value && !current(textEdit.value)) cancel() })
   onActivated(() => { active = true }); onDeactivated(() => { active = false; cancel(true); releaseHitContext() }); onUnmounted(() => { disposed = true; cancel(true); releaseHitContext() })
-  return { parent, presentation, selectedChild, childId, editable, commands, menuPosition, error, textEdit, draft, composing, textStyle, textClip, setTextInput, enter, begin, move, end, keydown, keyup, cancel, openText, confirmText, blurText, composition, focusOut, patch, contentPreview, hasGesture: () => !!gesture.value }
+  return { parent, presentation, selectedChild, childId, editable, commands, menuPosition, error, textEdit, draft, composing, textStyle, textClip, setTextInput, enter, begin, move, end, keydown, keyup, cancel, openText, confirmText, blurText, composition, focusOut, patch, contentPreview, hasGesture: () => !!gesture.value,
+    cancelKeyboardPreview: () => { if (gesture.value?.mode === 'keyboard') cancel() } }
 }

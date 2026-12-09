@@ -46,7 +46,7 @@ import { chartHasLegend, chartLegendDataCount, chartLegendGeometry, chartLegendI
 import { chartTitleCommands, chartTitleGeometry } from './chart-titles'
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartLinePointsConnected, chartLineSegment } from './chart-line-path'
-import { chartCanvasBoxplotBindings, chartCanvasParetoMark, chartCanvasPieSliceMark, chartCanvasSeriesMark, chartCanvasSeriesBindings, tagChartCanvasElementCommands, withChartCanvasElement, type ChartCanvasElement } from './chart-element-interaction'
+import { chartCanvasBoxplotBindings, chartCanvasParetoMark, chartCanvasPieSliceMark, chartCanvasSeriesMark, chartCanvasSeriesBindings, tagChartCanvasElementCommands, tagChartCanvasContentCommands, withChartCanvasElement, type ChartCanvasElement } from './chart-element-interaction'
 import type { ChartEditPanelAxis } from './chart-edit-panel-route'
 import { pivotChartCategoryAxis } from './chart-pivot-axis-layout.ts'
 
@@ -531,6 +531,7 @@ function drawPie(commands: DrawCommand[], data: ChartData, chart: ChartRenderInp
       }
       commands.push(withChartCanvasElement({ kind: 'text', ...point, text: chartLabelText({ contentType: 'category', ...label }, sector.part.value, sector.part.category, data.series[0]!.name, sector.percentage), font: chartFont(label, 10), color: label.color ?? color, align: 'center', baseline: 'middle', clip: layout.plot }, aggregate ? aggregateElement : element('dataLabel', sector.part.index)))
     }
+    tagChartCanvasContentCommands(commands, first, { kind: 'point', sourcePosition: 0, dataIndex: sector.part.index })
   }
   for (const bar of pie.bars) {
     const first = commands.length
@@ -540,6 +541,7 @@ function drawPie(commands: DrawCommand[], data: ChartData, chart: ChartRenderInp
     tagChartCanvasElementCommands(commands, first, element('dataPoint', bar.part.index, true))
     const label = { ...style.label, ...chart.options?.pie?.label }
     if (label.visible !== false) commands.push(withChartCanvasElement({ kind: 'text', x: bar.rect.x + bar.rect.width / 2, y: bar.rect.y + bar.rect.height / 2, text: chartLabelText({ contentType: 'category', ...label }, bar.part.value, bar.part.category, data.series[0]!.name, bar.percentage), font: chartFont(label, 10), color: label.color ?? color, align: 'center', baseline: 'middle', maxWidth: bar.rect.width, clip: layout.plot }, element('dataLabel', bar.part.index)))
+    tagChartCanvasContentCommands(commands, first, { kind: 'point', sourcePosition: 0, dataIndex: bar.part.index })
   }
 }
 
@@ -624,14 +626,17 @@ function drawWaterfall(commands: DrawCommand[], data: ChartData, chart: ChartRen
 function drawWordCloud(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, palette: string[]): void {
   const words = layout.wordCloud ?? []
   for (const word of words) {
+    const first = commands.length
     const style = chartPointStyle(chartSeriesStyle(chart, data.series[0]!.field, word.categoryIndex, palette, data.series[0]!.sourceName ?? data.series[0]!.name), word.categoryIndex, chart.type)
     commands.push({ kind: 'text', x: word.x + word.width / 2, y: word.y + word.height / 2, text: word.text, font: word.font, color: chartColorOpacity(style.color ?? palette[word.categoryIndex % palette.length]!, style.fillOpacity ?? 1), align: 'center', baseline: 'middle', rotation: word.rotation, clip: layout.plot })
+    tagChartCanvasContentCommands(commands, first, { kind: 'point', sourcePosition: 0, dataIndex: word.categoryIndex })
   }
 }
 
 function drawGauge(commands: DrawCommand[], data: ChartData, chart: ChartRenderInput, layout: ChartLayout, color: string, palette: string[], theme: ChartRenderTheme): void {
   const authored = chart.options?.gauge, source = data.series[0]!
   for (const tile of chartGaugeTiles(data, layout.plot)) {
+    const first = commands.length
     const index = tile.categoryIndex, value = source.values[index]!, name = data.categories[index]!
     const style = chartPointStyle(chartSeriesStyle(chart, source.field, index, palette, source.sourceName ?? source.name), index, chart.type), label = style.label
     const options = resolveChartGaugeOptions(authored, tile.radius, chart.options?.appearance?.font, label), sweep = chartGaugeSweep(options)
@@ -675,6 +680,7 @@ function drawGauge(commands: DrawCommand[], data: ChartData, chart: ChartRenderI
     if (options.detail.visible) commands.push({ kind: 'text', x: tile.center.x, y: tile.center.y + tile.radius * options.detail.offsetY,
       text: chartGaugeDetailText(value, name, style.name ?? source.name, { ...label, ...options.detail }, data.records?.[index]?.[source.field]),
       font: chartFont(options.detail), color: options.detail.color ?? color, align: 'center', baseline: 'middle', maxWidth: tile.radius * 1.7, clip: layout.plot })
+    tagChartCanvasContentCommands(commands, first, { kind: 'point', sourcePosition: 0, dataIndex: index })
   }
 }
 

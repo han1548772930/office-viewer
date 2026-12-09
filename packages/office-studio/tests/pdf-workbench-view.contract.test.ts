@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pdfPageIndexAt, pdfPageSize, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { pdfPageIndexAt, pdfPageSize, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -45,6 +45,33 @@ describe('PDF page viewport', () => {
     const after = positionPdfPages(pages, { width: 440, height: 500 }, 150).frames
     const top = before[1]!.top + 16
     expect(restorePdfScroll(before, after, top, 500, 500)).toBe(after[1]!.top + 96)
+  })
+
+  it('clips thumbnail reading rectangles to both viewport axes and excludes prefetched neighbors', () => {
+    const frames = [
+      { id: 'above', index: 0, top: 20, width: 600, height: 600, percentage: 100 },
+      { id: 'reading', index: 1, top: 636, width: 800, height: 1000, percentage: 100 },
+      { id: 'below', index: 2, top: 1652, width: 600, height: 600, percentage: 100 },
+    ]
+    const regions = pdfVisiblePageRegions(frames, { left: 220, top: 836, width: 400, height: 500 }, 840)
+    expect([...regions.keys()]).toEqual(['reading'])
+    expect(regions.get('reading')).toEqual({ x: .25, y: .2, width: .5, height: .5 })
+    expect(pdfVisiblePageRegions(frames, { left: 0, top: 0, width: 0, height: 500 }, 840).size).toBe(0)
+  })
+
+  it('maps the visible part of each mixed rotated frame without acquiring a region in the page gap', () => {
+    const frames = positionPdfPages([source, { ...source, id: 'rotated', rotation: 90 }], { width: 400, height: 500 }, 75).frames
+    const regions = pdfVisiblePageRegions(frames, { left: 0, top: 300, width: 400, height: 100 }, 360)
+    expect(regions.get('paper')).toEqual({ x: 0, y: .875, width: 1, height: .125 })
+    expect(regions.get('rotated')).toEqual({ x: 0, y: 0, width: 1, height: 64 / 240 })
+    expect(pdfVisiblePageRegions(frames, { left: 0, top: 341, width: 400, height: 10 }, 360).size).toBe(0)
+  })
+
+  it('keeps a single-page reading position through zoom and refuses a different selected page', () => {
+    const before = positionPdfPages([source], { width: 400, height: 500 }, 150).frames
+    const after = positionPdfPages([source], { width: 400, height: 500 }, 300).frames
+    expect(restorePdfScroll(before, after, 120, 500, 500)).toBe(284)
+    expect(restorePdfScroll(before, [{ ...after[0]!, id: 'different-page' }], 120, 500, 500)).toBeUndefined()
   })
 })
 

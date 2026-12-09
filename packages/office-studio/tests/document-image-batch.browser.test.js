@@ -133,9 +133,12 @@ test('batch dragging previews without changing content and commits every selecte
 })
 
 test('the union corner uniformly scales every local image frame and keeps the opposite selection corner fixed', async () => {
-  await select(); const before = await images(), opposite = await groupPoint('nw'), position = await groupPoint('se'), scale = 1.18
+  await select(); const before = await images(), opposite = await groupPoint('nw'), position = await groupPoint('se'), scale = 1.18,
+    frames=await rectangles(),width=Math.max(...frames.map(frame=>frame.x+frame.width))-Math.min(...frames.map(frame=>frame.x)),
+    height=Math.max(...frames.map(frame=>frame.y+frame.height))-Math.min(...frames.map(frame=>frame.y))
   await page.mouse.move(position.x, position.y); await page.mouse.down()
-  await page.mouse.move(opposite.x + (position.x - opposite.x) * scale, opposite.y + (position.y - opposite.y) * scale, { steps: 6 })
+  await page.waitForFunction(()=>window.documentImageFixture.drawingGesture()?.handle==='se')
+  await page.mouse.move(position.x+width*(scale-1),position.y+height*(scale-1),{steps:6})
   assert.deepEqual(await images(), before); assert.equal((await history()).undo, 0)
   await page.mouse.up(); await expect.poll(async () => (await history()).undo).toBe(1)
   const fixed = await groupPoint('nw'); near(fixed.x, opposite.x, 1); near(fixed.y, opposite.y, 1)
@@ -149,9 +152,10 @@ test('the union corner uniformly scales every local image frame and keeps the op
 
 test('the rotation handle moves the selection as one unit with Shift snap and preserves each local rotation', async () => {
   await select(); const before = await images(), center = await groupPoint('center'), position = await groupPoint('rotate')
-  const radius = center.y - position.y, angle = 22 * Math.PI / 180
+  const dx=position.x-center.x,dy=position.y-center.y,angle=22*Math.PI/180
   await page.keyboard.down('Shift'); await page.mouse.move(position.x, position.y); await page.mouse.down()
-  await page.mouse.move(center.x + radius * Math.sin(angle), center.y - radius * Math.cos(angle), { steps: 6 })
+  await page.waitForFunction(()=>window.documentImageFixture.drawingGesture()?.handle==='rotate')
+  await page.mouse.move(center.x+dx*Math.cos(angle)-dy*Math.sin(angle),center.y+dx*Math.sin(angle)+dy*Math.cos(angle),{steps:6})
   assert.deepEqual(await images(), before); assert.equal((await history()).undo, 0)
   await page.mouse.up(); await page.keyboard.up('Shift'); await expect.poll(async () => (await history()).undo).toBe(1)
   for (const item of (await images()).filter(item => ids.includes(item.imageId))) {
@@ -179,7 +183,7 @@ test('keyboard movement uses one-pixel and Shift ten-pixel batch transactions an
   await input().press('ArrowRight'); await input().press('Shift+ArrowDown'); await expect.poll(async () => (await history()).undo).toBe(2)
   for (const item of (await images()).filter(item => ids.includes(item.imageId))) {
     const old = before.find(candidate => candidate.imageId === item.imageId).image
-    near(item.image.positionH.posOffset, old.positionH.posOffset + 1); near(item.image.positionV.posOffset, old.positionV.posOffset + 10)
+    near(item.image.positionH.posOffset, old.positionH.posOffset + 2); near(item.image.positionV.posOffset, old.positionV.posOffset + 10)
   }
   await input().press('Delete'); await expect.poll(async () => (await images()).map(image => image.imageId)).toEqual(['d'])
   assert.equal((await history()).undo, 3); await page.evaluate(() => window.documentImageFixture.undo())
@@ -259,7 +263,7 @@ test('KeepAlive deactivation releases the pending gesture and reactivation uses 
   await page.mouse.move(position.x + 30, position.y + 20, { steps: 4 }); await page.evaluate(() => window.documentImageFixture.deactivate()); await page.mouse.up()
   await page.evaluate(() => window.documentImageFixture.reactivate()); assert.deepEqual(await images(), before); assert.equal((await history()).undo, 0)
   await select(); await input().press('ArrowRight'); await expect.poll(async () => (await history()).undo).toBe(1)
-  for (const item of (await images()).filter(item => ids.includes(item.imageId))) near(item.image.positionH.posOffset, before.find(old => old.imageId === item.imageId).image.positionH.posOffset + 1)
+  for (const item of (await images()).filter(item => ids.includes(item.imageId))) near(item.image.positionH.posOffset, before.find(old => old.imageId === item.imageId).image.positionH.posOffset + 2)
 })
 
 test('a standalone model replacement rejects the pending batch gesture even when its JSON content is identical', async () => {

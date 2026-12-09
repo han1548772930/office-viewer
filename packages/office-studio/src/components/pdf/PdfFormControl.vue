@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { AutoComplete, Checkbox, Form, FormItem, Input, Radio, Select, theme } from 'antdv-next'
 import type { PdfFormField, PdfFormValue } from '../../api/pdf-facade.ts'
+import { usePdfFormControl } from './use-pdf-form-control.ts'
 
-const props = defineProps<{ field: PdfFormField; value: PdfFormValue; width: number; height: number; focusRequest: number; error: string }>()
+const props = defineProps<{ field: PdfFormField; value: PdfFormValue; width: number; height: number; focusRequest: number; error: string
+  interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
+  inputCurrent?: (owner: unknown, pageId: string, widgetId: string) => boolean }>()
 const emit = defineEmits<{
   change: [value: PdfFormValue, immediate?: boolean]
   commit: []
@@ -14,7 +17,12 @@ const emit = defineEmits<{
 const { token } = theme.useToken()
 const choiceId = useId()
 const host = ref<HTMLElement>()
-const composing = ref(false)
+const control = usePdfFormControl({ host: () => host.value, field: () => props.field, focusRequest: () => props.focusRequest,
+  owner: () => props.interactionOwner, revision: () => props.revision,
+  interactionCurrent: (owner, revision, pageId) => props.interactionCurrent?.(owner, revision, pageId) !== false,
+  inputCurrent: (owner, pageId, widgetId) => props.inputCurrent?.(owner, pageId, widgetId)
+    ?? (props.revision === undefined || props.interactionCurrent?.(owner, props.revision, pageId) !== false),
+  composition: value => emit('composition', value), cancel: () => emit('cancel'), navigate: value => emit('navigate', value), commit: () => emit('commit') })
 const label = computed(() => props.field.label || props.field.name || 'PDF 表单字段')
 const text = computed(() => props.value.kind === 'text' ? props.value.text : '')
 const choice = computed(() => props.value.kind === 'choice' ? props.value.values.slice() : [])
@@ -32,58 +40,36 @@ const controlStyle = computed(() => {
     transform: `translate(-50%, -50%) rotate(${props.field.rotation}deg)` }
 })
 
-watch([() => props.field.id, () => props.focusRequest, () => props.field.readOnly], ([id, request], _before, onCleanup) => {
-  let current = true
-  onCleanup(() => { current = false })
-  if (props.field.readOnly || composing.value) return
-  void nextTick(() => {
-    if (!current || !host.value?.isConnected || props.field.id !== id || props.focusRequest !== request || props.field.readOnly || composing.value) return
-    host.value.querySelector<HTMLElement>('input:not([disabled]),textarea:not([disabled]),[tabindex="0"]:not([aria-disabled="true"])')?.focus({ preventScroll: true })
-  })
-}, { immediate: true, flush: 'post' })
-
-function updateText(value: unknown): void { emit('change', { kind: 'text', text: String(value ?? '') }) }
+function updateText(value: unknown): void { if (control.current()) emit('change', { kind: 'text', text: String(value ?? '') }) }
 function updateChoice(value: unknown, immediate = true): void {
+  if (!control.current()) return
   const emptyOption = value === '' && props.field.options.some(option => option.value === '')
   const values = Array.isArray(value) ? value.map(String) : value == null || (value === '' && !emptyOption) ? [] : [String(value)]
   emit('change', { kind: 'choice', values }, immediate)
 }
 
 function updateButton(checked: boolean): void {
-  emit('change', { kind: 'button', name: checked ? props.field.onValue : null }, true)
+  if (control.current()) emit('change', { kind: 'button', name: checked ? props.field.onValue : null }, true)
 }
-
-function composition(value: boolean): void { composing.value = value; emit('composition', value) }
-
-function onKeydown(event: KeyboardEvent): void {
-  if (event.isComposing || event.keyCode === 229 || composing.value) {
-    if (event.key === 'Tab') event.preventDefault()
-    return
-  }
-  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); emit('cancel'); return }
-  if (event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); emit('navigate', event.shiftKey ? -1 : 1); return }
-  if (event.key === 'Enter' && props.field.kind === 'text' && !props.field.multiline) {
-    event.preventDefault(); event.stopPropagation(); emit('commit')
-  }
-}
+function commit(): void { if (control.current()) emit('commit') }
 </script>
 
 <template>
   <div ref="host" class="pdf-form-editor" :style="position" :data-pdf-widget="field.id" @pointerdown.stop @pointermove.stop @pointerup.stop @click.stop @contextmenu.stop>
     <Form class="pdf-form-control" :style="controlStyle" :model="value" :disabled="field.readOnly" layout="vertical"
-      @keydown.capture="onKeydown" @submit.prevent="emit('commit')" @compositionstart="composition(true)" @compositionend="composition(false)">
+      @keydown="control.keydown" @submit.prevent="commit" @compositionstart="control.composition(true)" @compositionend="control.composition(false)">
       <label v-if="field.kind === 'dropdown' || field.kind === 'list'" :for="choiceId" class="pdf-form-choice-label">{{ label }}</label>
       <FormItem :validate-status="error ? 'error' : undefined">
         <Input.TextArea v-if="field.kind === 'text' && field.multiline" :value="text" :aria-label="label" :aria-required="field.required"
-          :maxlength="65536" :rows="2" size="small" :change-on-composing="false" @update:value="updateText" @blur="emit('commit')" />
+          :maxlength="65536" :rows="2" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
         <Input v-else-if="field.kind === 'text'" :value="text" :type="field.password ? 'password' : 'text'" :aria-label="label" :aria-required="field.required"
-          :maxlength="65536" autocomplete="off" size="small" :change-on-composing="false" @update:value="updateText" @blur="emit('commit')" />
+          :maxlength="65536" autocomplete="off" size="small" :change-on-composing="false" @update:value="updateText" @blur="commit" />
         <Checkbox v-else-if="field.kind === 'checkbox'" :checked="selected" :aria-label="label" :aria-required="field.required"
           :disabled="field.readOnly || !field.onValue" @update:checked="updateButton" />
         <Radio v-else-if="field.kind === 'radio'" :checked="selected" :aria-label="label" :aria-required="field.required"
           :disabled="field.readOnly || !field.onValue" @change="event => updateButton(event.target.checked)" />
         <AutoComplete v-else-if="field.editable && field.kind === 'dropdown'" :id="choiceId" :value="choice[0] ?? ''" :options="options" :virtual="options.length > 80" :aria-required="field.required"
-          size="small" @update:value="value => updateChoice(value, false)" @select="value => updateChoice(value)" @blur="emit('commit')" />
+          size="small" @update:value="value => updateChoice(value, false)" @select="value => updateChoice(value)" @blur="commit" />
         <Select v-else :id="choiceId" :value="field.multiSelect ? choice : choice[0]" :options="options" :mode="field.multiSelect ? 'multiple' : undefined" :virtual="options.length > 80" :aria-required="field.required"
           size="small" allow-clear @update:value="value => updateChoice(value)" />
       </FormItem>

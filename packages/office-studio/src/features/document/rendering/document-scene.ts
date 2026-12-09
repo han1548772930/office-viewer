@@ -17,13 +17,13 @@ import { appendDocumentContainerDecoration } from './document-container-scene'
 import type { LayoutAuxiliaryContent, LayoutGlyph, LayoutImage, LayoutNoteDecoration, LayoutRect } from '../layout/document-layout-types'
 import { documentPageStartAt } from '../layout/document-viewport'
 import { documentGlyphSourceRangeRect } from '../layout/document-form-comb-layout'
-import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
+import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
 import type { DocumentPageWatermarkSources } from '../watermark/document-watermark-page-cache'
 import { appendDocumentPageWatermarks } from './document-author-watermark-scene'
 import type { DocumentShapeRasterSources } from '../shapes/document-shape-raster'
 import { drawingAffinePoint, invertDrawingAffine, multiplyDrawingAffine, type DrawingAffineGeometry } from '../../../domain/drawing-affine'
 import type { DocumentLayoutShape } from '../layout/document-shape-layout'
-import { documentShapeCanvasHandles } from '../controllers/document-shape-canvas'
+import { documentShapeCanvasTransformer, documentShapeCanvasControlPolygon, type DocumentShapeCanvasTransformer } from '../controllers/document-shape-canvas'
 import {documentLayoutCharts} from '../layout/document-chart-layout'
 import {drawDocumentChart} from '../charts/document-chart-render'
 import type {DocumentChartRenderSources} from '../charts/document-chart-render-owner'
@@ -54,7 +54,7 @@ export interface DocumentSceneInteractionTheme {
 export interface DocumentSceneOptions { interactionTheme?: DocumentSceneInteractionTheme; revisionMarkers?: DocumentRevisionMarkerIndex; spellingMatches?: readonly DocumentSpellingMatch[] }
 export interface DocumentSceneOptions { shapeSelection?: DocumentLayoutShape; shapePreview?: { key: string; geometry: DrawingAffineGeometry }; shapeHandles?: boolean }
 export interface DocumentSceneOptions {permission?:DocumentPermissionContext}
-export interface DocumentSceneOptions {charts?:DocumentChartRenderSources}
+export interface DocumentSceneOptions {charts?:DocumentChartRenderSources;chartHover?:{key:string;commands:readonly DrawCommand[]}}
 export interface DocumentSceneOptions { glyphRaster?: DocumentGlyphRasterOwner }
 /** Optional editor-owned output. A separated caret is composited over content,
  * like ONLYOFFICE's independent Word WO caret host (sdk-all.js:13422).
@@ -63,6 +63,8 @@ export interface DocumentSceneOptions { glyphRaster?: DocumentGlyphRasterOwner }
 export interface DocumentSceneOptions { caretCommands?: DrawCommand[] }
 export interface DocumentSceneOptions { remotePresence?: readonly OfficePresenceMember[] }
 export interface DocumentSceneOptions {drawingHandles?:boolean;drawingSelection?:readonly DocumentCanvasDrawing[];drawingPreview?:{refs:readonly DocumentDrawingRef[];transform:import('../../../domain/drawing-affine').DrawingAffineMatrix}}
+export interface DocumentSceneOptions { drawingControls?: ReadonlyMap<string,DocumentShapeCanvasTransformer> }
+export interface DocumentSceneOptions { imageSelectionKey?: string }
 export interface DocumentImageScenePreview { imageId: string; page?: number; rectangle: DocumentImageFrame; wrappingStyle?: LayoutImage['wrappingStyle'] }
 export interface DocumentSceneOptions { printing?: boolean; shapes?: DocumentShapeRasterSources; authorWatermarks?: DocumentPageWatermarkSources; selection: DocumentSelection; focused: boolean; caretVisible: boolean; composing: boolean; images: Map<string, HTMLImageElement>; imageSelection?: DocumentImageFrame; imageSelections?: DocumentImageFrame[]; imageHandles?: boolean; imagePreview?: DocumentImageScenePreview; imagePreviews?: DocumentImageScenePreview[]; imageHandleColor?: string; tocPrimaryColor?: string; formulaErrorColor?: string; tableGesture?: DocumentTableGesturePreview; searchMatches?: Array<{ target: TextTarget; start: number; end: number; host?: DocumentAuxiliaryBlockHost }>; host?: DocumentAuxiliaryBlockHost; selectionModel?: DocumentModel; selectionLayout?: DocumentLayout; story?: { location: { page: number; area: 'header' | 'footer' }; selection: { start: number; end: number } } }
 
@@ -158,6 +160,9 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
       const clip=placed.clip?intersectRect(rect(layout.pages[page]!),rect(placed.clip)):rect(layout.pages[page]!),matrix=multiplyDrawingAffine({a:scale,b:0,c:0,d:scale,e:pageOffsetX,f:pageOffsetY},placed.geometry.matrix)
       const cached=options.charts?.get(placed.chart.id)
       for(const command of options.charts?cached??[]:drawDocumentChart(placed.chart))pushDrawing({...command,drawingRef:{kind:'chart',id:placed.chart.id},clip,matrix:command.matrix?multiplyDrawingAffine(matrix,command.matrix):matrix,...(command.clip?{localClip:command.clip}:{})},page,front)
+      if (editor?.chartHover?.key === placed.key) for (const command of editor.chartHover.commands)
+        pushDrawing({ ...command, drawingOverlay: true, drawingRef: { kind: 'chart', id: placed.chart.id }, clip,
+          matrix: command.matrix ? multiplyDrawingAffine(matrix, command.matrix) : matrix, ...(command.clip ? { localClip: command.clip } : {}) }, page, front)
     }
     for (const { shape, raster } of [...options.shapes?.values() ?? []].filter(entry => entry.shape.page === page
       && (entry.shape.shape.placement.wrappingStyle === 'inFrontOfText') === front).sort((a, b) => a.shape.layer - b.shape.layer)) {
@@ -429,31 +434,34 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     commands.push({ kind: 'line', x1: x(x1), y1: y(y1), x2: x(x2), y2: y(y2), color, width,
       ...(x1 === x2 || y1 === y2 ? { pixelSnap: true } : {}) })
   }
-  const appendEditorHandle = (cx: number, cy: number, radius: number, stroke: string) => {
-    commands.push({ kind: 'rect', x: x(cx) - radius, y: y(cy) - radius, width: 2 * radius, height: 2 * radius,
-      fill: handleColor, stroke, strokeWidth: 1, pixelSnap: true })
-  }
-  const appendDrawingOutline = (geometry: DrawingAffineGeometry, handles: boolean) => {
-    const corners = ([[0, 0], [geometry.width, 0], [geometry.width, geometry.height], [0, geometry.height]] as const)
-      .map(([cx, cy]) => drawingAffinePoint(geometry.matrix, cx, cy))
-    commands.push(...editorOutlineCommands(corners.map(point => ({ x: x(point.x), y: y(point.y) })), primaryColor, 1))
-    if (handles) for (const handle of documentShapeCanvasHandles({ geometry }, viewport.zoom)) {
-      if (handle.kind !== 'rotate') { appendEditorHandle(handle.x, handle.y, 4, primaryColor); continue }
-      const cx = x(handle.x), cy = y(handle.y)
-      const ring = (radius: number, fill: string) => commands.push({ kind: 'polygon', fill,
-        points: Array.from({ length: 24 }, (_, i) => ({ x: cx + radius * Math.cos(i * Math.PI / 12), y: cy + radius * Math.sin(i * Math.PI / 12) })) })
-      ring(9, primaryColor); ring(8, handleColor)
-      const arc = Array.from({ length: 13 }, (_, i) => {
-        const angle = (45 + i * 22.5) * Math.PI / 180
-        return { x: cx + 4 * Math.cos(angle), y: cy + 4 * Math.sin(angle) }
-      })
-      arc.forEach((p, i) => { if (i) commands.push({ kind: 'line', x1: arc[i-1]!.x, y1: arc[i-1]!.y, x2: p.x, y2: p.y, width: 1.25, color: primaryColor }) })
-      commands.push({ kind: 'polygon', fill: primaryColor, points: [{ x: cx+4, y: cy }, { x: cx, y: cy-2 }, { x: cx+4, y: cy-5 }] })
+  const appendDrawingOutline = (geometry: DrawingAffineGeometry, handles: boolean, key: string) => {
+    const transformer = editor?.drawingControls?.get(key) ?? documentShapeCanvasTransformer({geometry},viewport.zoom,
+      {bounds:{left:0,top:0,right:viewport.width,bottom:viewport.height},offset:{x:pageOffsetX,y:pageOffsetY}},handles)
+    commands.push(...editorOutlineCommands(transformer.outline.map(point => ({ x: x(point.x), y: y(point.y) })), primaryColor, 1))
+    if (handles) for (const handle of transformer.controls) {
+      if (handle.stem) appendEditorLine(handle.stem.x1,handle.stem.y1,handle.stem.x2,handle.stem.y2,primaryColor,1)
+      const perimeter = documentShapeCanvasControlPolygon(handle).map(point => ({x:x(point.x),y:y(point.y)}))
+      commands.push({kind:'polygon',fill:handleColor,points:perimeter})
+      perimeter.forEach((point,index) => {const next=perimeter[(index+1)%perimeter.length]!;commands.push({kind:'line',x1:point.x,y1:point.y,x2:next.x,y2:next.y,color:primaryColor,width:handle.kind==='rotate'?1:1.5})})
+      if (handle.kind !== 'rotate') continue
+      // Fixed TransformerRotateIcon: 24-unit artwork in a 14px icon, with
+      // 1.25px round strokes. Both Canvas backends consume the same segments.
+      const artwork=handle.icon??handle,cx=x(artwork.x),cy=y(artwork.y),cosine=Math.cos(artwork.angle),sine=Math.sin(artwork.angle),
+        icon=(px:number,py:number)=>({x:cx+((px-12)*cosine-(py-12)*sine)*14/24,y:cy+((px-12)*sine+(py-12)*cosine)*14/24}),
+        arc=Array.from({length:25},(_,index)=>{const angle=index*Math.PI*1.5/24;return icon(12+9*Math.cos(angle),12+9*Math.sin(angle))})
+      for (let index=1;index<=8;index++) {
+        const t=index/8,u=1-t
+        arc.push(icon(u*u*u*12+3*u*u*t*14.52+3*u*t*t*16.93+t*t*t*18.74,u*u*u*3+3*u*u*t*3+3*u*t*t*4+t*t*t*5.74))
+      }
+      arc.push(icon(21,8))
+      const stroke=(from:{x:number;y:number},to:{x:number;y:number})=>commands.push({kind:'line',x1:from.x,y1:from.y,x2:to.x,y2:to.y,width:1.25,lineCap:'round',color:primaryColor})
+      arc.forEach((point,index)=>{if(index)stroke(arc[index-1]!,point)})
+      stroke(icon(21,3),icon(21,8));stroke(icon(21,8),icon(16,8))
     }
   }
   if (editor?.shapeSelection) {
     const selected = editor.shapeSelection
-    appendDrawingOutline(shapePreview?.key === selected.key ? shapePreview.geometry : selected.geometry, editor.shapeHandles === true)
+    appendDrawingOutline(shapePreview?.key === selected.key ? shapePreview.geometry : selected.geometry, editor.shapeHandles === true, 'shape:'+selected.shape.id)
   }
   if (editor?.focused && editor.caretVisible && !story && !editor.imageSelection && !editor.shapeSelection && !editor.drawingSelection?.length && selectionCollapsed(editor.selection)) {
     const caret = caretRect(selectionLayout, editor.selection.focus)
@@ -465,20 +473,12 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
     const { x1, y1, x2, y2 } = gesture.guide
     appendEditorLine(x1, y1, x2, y2, guideColor, Math.max(1, scale))
   }
-  const imageSelectionColor = `rgb(${primary})`
-  function appendImageOutline(frame: DocumentImageFrame, handles: boolean) {
+  function appendImageOutline(frame: DocumentImageFrame, handles: boolean, key: string) {
     if (!visible(frame)) return
-    const corners = documentImageFrameCorners(frame), color = imageSelectionColor
-    commands.push(...editorOutlineCommands(corners.map(point => ({ x: x(point.x), y: y(point.y) })), color, 1.5))
-    if (handles) {
-      for (const point of corners) appendEditorHandle(point.x, point.y, 4, color)
-      const rotation = documentImageRotationHandle(frame, viewport.zoom)
-      appendEditorLine(rotation.stemX, rotation.stemY, rotation.x, rotation.y, color, 1)
-      appendEditorHandle(rotation.x, rotation.y, 5, color)
-    }
+    appendDrawingOutline(documentImageFrameGeometry(frame),handles,key)
   }
-  for (const frame of editor?.imageSelections ?? []) appendImageOutline(frame, false)
-  if (editor?.imageSelection) appendImageOutline(editor.imageSelection, editor.imageHandles !== false)
+  for (const [index,frame] of (editor?.imageSelections ?? []).entries()) appendImageOutline(frame,false,'image-member:'+index)
+  if (editor?.imageSelection) appendImageOutline(editor.imageSelection,editor.imageHandles!==false,editor.imageSelectionKey??'image-selection')
   const order=model.drawingState?drawingDescendants(indexDrawingState(readDrawingState(model.drawingState)),model.drawingState.rootOrder).map(drawingRefKey):[],rank=new Map(order.map((key,index)=>[key,index]))
   if (drawingLayers.size) for(const page of visiblePages)for(const front of [false,true]){const indexes=commands.map((command,index)=>({command,index})).filter(({command})=>drawingLayers.get(command)?.page===page&&drawingLayers.get(command)?.front===front),sorted=indexes.map(value=>value.command).sort((a,b)=>(rank.get(a.drawingRef?drawingRefKey(a.drawingRef):'')??Infinity)-(rank.get(b.drawingRef?drawingRefKey(b.drawingRef):'')??Infinity));indexes.forEach(({index},position)=>{commands[index]=sorted[position]!})}
   const drawingPreview = editor?.drawingPreview
@@ -488,7 +488,7 @@ export function sceneFromDocument(model: DocumentModel, layout: DocumentLayout, 
   for (const selected of drawingSelection) {
     const geometry = drawingPreview
       ? { ...selected.geometry, matrix: multiplyDrawingAffine(drawingPreview.transform, selected.geometry.matrix) } : selected.geometry
-    appendDrawingOutline(geometry, drawingSelection.length === 1 && editor?.drawingHandles !== false)
+    appendDrawingOutline(geometry, drawingSelection.length === 1 && editor?.drawingHandles !== false, drawingRefKey(selected.ref))
   }
   return { width: viewport.width, height: viewport.height, background: interaction?.background ?? '#eef1f5', commands }
 }

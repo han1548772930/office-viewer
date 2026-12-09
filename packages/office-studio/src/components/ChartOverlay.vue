@@ -40,18 +40,22 @@ import { chartCanvasElementKey, chartCanvasElementOutline, type ChartCanvasEleme
 import type { ChartConfig } from '../features/charts/chart-engine'
 import ChartElementFloatMenu from '../features/charts/views/ChartElementFloatMenu.vue'
 import { useChartElementEditing, type ChartCanvasElementSelection } from '../features/charts/views/use-chart-element-editing'
-import { drawingAffineFrame, drawingAffineWithFrame, type DrawingAffineGeometry } from '../domain/drawing-affine.ts'
+import type { DrawingAffineGeometry } from '../domain/drawing-affine.ts'
 import type { SheetDrawingLeafRef, SheetDrawingRef } from '../domain/sheet-drawings.ts'
 import { chartDrawingLocalDelta, chartDrawingLocalPoint, chartDrawingEditorOutlineCommands, chartDrawingViewportBounds, chartDrawingViewportPoint, chartDrawingWorldPoint, type ChartDrawingViewport } from '../features/charts/chart-drawing-affine.ts'
 import { GRID_HEADER_WIDTH, GRID_HEADER_HEIGHT } from '../rendering/spreadsheet/layout.ts'
 import { sheetDrawingMoveDirectionForKey } from '../features/drawing-groups/drawing-group-move.ts'
 import { SHEET_DRAWING_GROUP_COMMAND_IDS } from '../features/drawing-groups/index.ts'
+import { sheetDrawingKeyboardAllowed } from '../features/sheet-drawings/sheet-drawing-keyboard.ts'
 import { usePivotChartAxis } from '../features/pivot/views/use-pivot-chart-axis.ts'
 import PivotChartAxisMenu from '../features/pivot/views/PivotChartAxisMenu.vue'
 import PivotChartHierarchyControls from '../features/pivot/views/PivotChartHierarchyControls.vue'
 import PivotChartFieldButtons from '../features/pivot/views/PivotChartFieldButtons.vue'
 import { pivotChartControls } from '../features/pivot/services/pivot-chart-controls.ts'
 import type { PivotChartCanvasAxisTarget } from '../features/charts/echarts-pivot-axis-interaction.ts'
+import { sheetChartSelectionCommands, sheetChartTooltipAnchor } from '../features/sheet-workbench/sheet-chart-overlay.ts'
+import { hitSheetChartResizeHandle, sheetChartPlacementDraft, sheetChartPlacementPatch, sheetChartResizeHandleCommands,
+  sheetChartResizeHandleLayouts, type SheetChartResizeHandle } from '../features/sheet-workbench/sheet-chart-transformer.ts'
 
 const props = withDefaults(defineProps<{
   workbook: ExcelWorkbookChartView
@@ -117,6 +121,7 @@ interface DragState {
   plotAreaHit?: ChartCanvasPlotAreaTarget
   plotAreaSelection?: PlotAreaSelection
   plotAreaHandle?: ChartPlotAreaResizeHandle
+  resizeHandle?: SheetChartResizeHandle
   elementSelection?: ChartCanvasElementSelection
   pointerId: number
   target: HTMLElement | null
@@ -124,11 +129,10 @@ interface DragState {
   studio?: OfficeStudio
   sheetId: string
   modelRevision?: number
+  userId: string
   chartSnapshot: string
   originX: number
   originY: number
-  position: { x: number; y: number }
-  size: { width: number; height: number }
   projection: Pick<ChartDisplay, 'position' | 'size' | 'drawingGeometry'>
   contentSize: { width: number; height: number }
   pane: ChartDrawingViewport
@@ -199,7 +203,7 @@ let scroller: HTMLElement | null = null
 let resizeObserver: ResizeObserver | undefined
 let frameRequest: number | undefined
 let frameInProgress = false
-let desiredPlacementMove: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'> | undefined
+let desiredPlacementMove: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'shiftKey' | 'altKey'> | undefined
 let pixelRatioQuery: MediaQueryList | undefined
 let mounted = false
 let contentDirty = true
@@ -293,11 +297,19 @@ const pivotAxis = usePivotChartAxis({
 const selectedPivotAxis = pivotAxis.selected
 const pivotAxisState = computed(() => Object.fromEntries(sheetCharts.value.map(chart => [chart.id, pivotAxis.state(chart.id)])))
 const pivotAxisMenuStyle = computed(() => ({ left: `${pivotAxisMenuPoint.value.x}px`, top: `${pivotAxisMenuPoint.value.y}px` }))
-const pivotAxisTooltipStyle = computed(() => {
-  const hover = hoveredPivotAxis.value, item = displayCharts.value.find(item => item.chart.id === hover?.chartId)
-  const bounds = hover && item ? chartDrawingViewportBounds(item, hover.target.bounds, chartView(item.chart.id)) : undefined
-  return bounds ? { left: `${bounds.x + bounds.width / 2}px`, top: `${bounds.y}px` } : {}
+const tooltipViewport = computed(() => {
+  const primary = primaryChartForSheet(domainWorkbook.value ?? toChartWorkbook(props.workbook), props.activeSheetId),
+    x = primary ? 0 : props.headerWidth ?? GRID_HEADER_WIDTH, y = primary ? 0 : props.headerHeight ?? GRID_HEADER_HEIGHT
+  return { x, y, width: Math.max(0, menuViewport.value.width - x), height: Math.max(0, menuViewport.value.height - y) }
 })
+const pivotAxisTooltipAnchor = computed(() => {
+  const hover = hoveredPivotAxis.value, item = displayCharts.value.find(item => item.chart.id === hover?.chartId)
+  if (!props.active || !objectHostActive.value || !hover || !item || !renderedFrames.value[hover.chartId]) return
+  const target = chartRenderer.getPivotAxisTarget(hover.chartId, hover.target.key)
+  return target && sheetChartTooltipAnchor(chartDrawingViewportBounds(item, target.bounds, chartView(item.chart.id)), tooltipViewport.value)
+})
+const pivotAxisTooltipStyle = computed(() => pivotAxisTooltipAnchor.value
+  ? { left: `${pivotAxisTooltipAnchor.value.x}px`, top: `${pivotAxisTooltipAnchor.value.y}px` } : { display: 'none' })
 const errorMessage = computed(() => renderError.value || pointerError.value || elementEditing.error.value || pivotAxis.error.value || Object.values(computeErrors.value).join('；'))
 const displayCharts = computed<ChartDisplay[]>(() => sheetCharts.value.map((chart) => {
   const draft = drafts.value[chart.id]
@@ -327,11 +339,14 @@ const overlayStyle = computed(() => ({
     ? 'inset(0px)' : `inset(${props.headerHeight ?? GRID_HEADER_HEIGHT}px 0px 0px ${props.headerWidth ?? GRID_HEADER_WIDTH}px)`,
 }))
 const contentTooltipText = computed(() => chartContentTooltipText(contentTooltip.value?.content))
-const contentTooltipStyle = computed(() => {
+const contentTooltipAnchor = computed(() => {
   const tooltip = contentTooltip.value, item = displayCharts.value.find(item => item.chart.id === tooltip?.chartId)
-  const point = tooltip && item ? chartDrawingViewportPoint(item, tooltip.point, chartView(item.chart.id)) : undefined
-  return point ? { left: `${point.x}px`, top: `${point.y}px` } : {}
+  if (!props.active || !objectHostActive.value || !tooltip || !item || !renderedFrames.value[tooltip.chartId]) return
+  const point = chartDrawingViewportPoint(item, tooltip.point, chartView(item.chart.id))
+  return sheetChartTooltipAnchor({ ...point, width: 0, height: 0 }, tooltipViewport.value)
 })
+const contentTooltipStyle = computed(() => contentTooltipAnchor.value
+  ? { left: `${contentTooltipAnchor.value.x}px`, top: `${contentTooltipAnchor.value.y}px` } : { display: 'none' })
 const selectedTitleChart = computed(() => sheetCharts.value.find(chart => chart.id === selectedTitle.value?.chartId))
 const titleMenuApply = computed(() => {
   const selection = selectedTitle.value
@@ -432,6 +447,10 @@ function renderCommands(reuseFrames = false): DrawCommand[] {
     activePointerId = undefined
     desiredPointer = undefined
     contentTooltip.value = undefined
+    hoveredPivotAxis.value = undefined
+    hoveredTitle.value = undefined
+    hoveredPlotArea.value = undefined
+    hoveredElement.value = undefined
     return []
   }
   const workbook = props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') : domainWorkbook.value
@@ -490,6 +509,10 @@ function renderCommands(reuseFrames = false): DrawCommand[] {
   if (activePointerId && !validFrames.has(activePointerId)) activePointerId = undefined
   if (desiredPointer && !validFrames.has(desiredPointer.chartId)) desiredPointer = undefined
   if (contentTooltip.value && !validFrames.has(contentTooltip.value.chartId)) contentTooltip.value = undefined
+  if (hoveredPivotAxis.value && !validFrames.has(hoveredPivotAxis.value.chartId)) hoveredPivotAxis.value = undefined
+  if (hoveredTitle.value && !validFrames.has(hoveredTitle.value.chartId)) hoveredTitle.value = undefined
+  if (hoveredPlotArea.value && !validFrames.has(hoveredPlotArea.value)) hoveredPlotArea.value = undefined
+  if (hoveredElement.value && !validFrames.has(hoveredElement.value.chartId)) hoveredElement.value = undefined
   return commands
 }
 
@@ -540,6 +563,39 @@ function chartStyle(item: ChartDisplay): Record<string, string> {
     width: `${item.size.width * zoomScale()}px`,
     height: `${item.size.height * zoomScale()}px`,
   }
+}
+function chartResizeVisible(item: ChartDisplay): boolean {
+  return props.active && objectHostActive.value && !props.readOnly && selectedId.value === item.chart.id
+    && selectedPlotArea.value?.chartId !== item.chart.id && !!renderedFrames.value[item.chart.id] && chartSelectable(item.chart)
+    && (!domainWorkbook.value || !isPrimaryChartObject(domainWorkbook.value, item.chart))
+}
+function chartResizeBlocked(item: ChartDisplay): boolean {
+  return !canEditChart(item.chart) || !!placementCommit.value || !!titleCommit.value || !!plotAreaCommit.value
+    || elementEditing.busy.value || !!objectActions.busy.value || pivotAxis.busy.value || anyPivotFieldBusy.value
+}
+const chartResizeBridges = computed(() => displayCharts.value.flatMap(item => chartResizeVisible(item)
+  ? sheetChartResizeHandleLayouts(item, defaultChartView()).map(handle => ({ item, ...handle, style: {
+    left: `${handle.center.x}px`, top: `${handle.center.y}px`, width: `${handle.width + 1.5}px`, height: `${handle.height + 1.5}px`,
+    borderRadius: `${handle.radius + 0.75}px`, transform: `translate(-50%, -50%) rotate(${handle.angle}rad)`,
+    cursor: chartResizeBlocked(item) ? 'default' : handle.cursor,
+  } })) : []))
+/** Canvas resolves the visible pane before asking the chart owner for an outer control. */
+function resizeControlAt(chartId: string, point: { x: number; y: number }, pane: Pick<ChartDrawingViewport, 'scrollLeft' | 'scrollTop' | 'headerWidth' | 'headerHeight'>, pointerType?: string): string | undefined {
+  const item = displayCharts.value.find(item => item.chart.id === chartId)
+  if (!mounted || !item || !chartResizeVisible(item)) return
+  const hit = hitSheetChartResizeHandle(sheetChartResizeHandleLayouts(item, { ...defaultChartView(), ...pane }), point, pointerType)
+  return hit ? chartResizeBlocked(item) ? 'default' : hit.cursor : undefined
+}
+function beginResizeBridge(event: PointerEvent, item: ChartDisplay, handle: SheetChartResizeHandle): void {
+  if (props.routeDrawingEvent?.(event, item.chart.id)) return
+  authorPanes.set(item.chart.id, defaultChartView())
+  const hit = hitSheetChartResizeHandle(sheetChartResizeHandleLayouts(item, defaultChartView()), pointerPoint(event), event.pointerType)
+  if (hit?.handle === handle) beginDrag(event, item, 'resize', handle)
+}
+function hoverResizeBridge(event: PointerEvent, item: ChartDisplay): void {
+  if (drag.value) return
+  clearChartPointer()
+  props.routeDrawingEvent?.(event, item.chart.id)
 }
 function chartMenuPosition(item: ChartDisplay): ChartVector | undefined {
   const view = defaultChartView(), x = view.headerWidth ?? GRID_HEADER_WIDTH, y = view.headerHeight ?? GRID_HEADER_HEIGHT
@@ -743,12 +799,12 @@ function plotAreaOutlineCommands(): DrawCommand[] {
     if (!chartId) continue
     const item = displayCharts.value.find(item => item.chart.id === chartId), target = chartRenderer.getPlotAreaTarget(chartId)
     if (item && target && commandIndexes.has(chartId)) commands.push(...chartDrawingEditorOutlineCommands(item, chartId,
-      chartPlotAreaOutlineCommands(target, { x: 0, y: 0 }, token.value.colorPrimary, chartId === selected ? 1.5 : 1)))
-    if (item && target && chartId === selected && canEditChart(item.chart) && !titleCommit.value && !plotAreaCommit.value && !elementEditing.busy.value) {
+      chartPlotAreaOutlineCommands(target, { x: 0, y: 0 }, token.value.colorPrimary, (chartId === selected ? 1.5 : 1) / zoomScale())))
+    if (item && target && commandIndexes.has(chartId) && chartId === selected && canEditChart(item.chart) && !titleCommit.value && !plotAreaCommit.value && !elementEditing.busy.value) {
       for (const handle of chartPlotAreaHandlePoints(target)) {
         const point = chartDrawingWorldPoint(item, handle)
-        commands.push({ kind: 'rect', x: point.x - 3 / zoomScale(), y: point.y - 3 / zoomScale(), width: 6 / zoomScale(), height: 6 / zoomScale(),
-          fill: token.value.colorBgContainer, stroke: token.value.colorPrimary, strokeWidth: 1 / zoomScale(), pixelSnap: true,
+        commands.push({ kind: 'rect', x: point.x - 4 / zoomScale(), y: point.y - 4 / zoomScale(), width: 8 / zoomScale(), height: 8 / zoomScale(),
+          fill: token.value.colorBgContainer, stroke: token.value.colorPrimary, strokeWidth: 1.5 / zoomScale(), pixelSnap: true,
           drawingRef: { kind: 'chart', id: chartId }, drawingOverlay: true })
       }
     }
@@ -761,7 +817,7 @@ function titleOutlineCommands(): DrawCommand[] {
     if (!selection || selection === hoveredTitle.value && selectedTitle.value?.chartId === selection.chartId && selectedTitle.value.kind === selection.kind) continue
     const item = displayCharts.value.find(item => item.chart.id === selection.chartId), target = chartRenderer.getTitleTarget(selection.chartId, selection.kind)
     if (item && target && commandIndexes.has(selection.chartId)) commands.push(...chartDrawingEditorOutlineCommands(item, selection.chartId,
-      chartTitleOutlineCommands(target, { x: 0, y: 0 }, token.value.colorPrimary, selection === selectedTitle.value ? 1.5 : 1)))
+      chartTitleOutlineCommands(target, { x: 0, y: 0 }, token.value.colorPrimary, (selection === selectedTitle.value ? 1.5 : 1) / zoomScale())))
   }
   return commands
 }
@@ -815,7 +871,7 @@ function pivotAxisOutlineCommands(): DrawCommand[] {
   return targets.flatMap(({ chartId, target, selected }) => {
     const item = displayCharts.value.find(item => item.chart.id === chartId), live = chartRenderer.getPivotAxisTarget(chartId, target.key)
     if (!item || !live || !commandIndexes.has(chartId)) return []
-    return chartDrawingEditorOutlineCommands(item, chartId, chartCanvasElementOutline(live, { x: 0, y: 0 }, token.value.colorPrimary, selected ? 1.5 : 1))
+    return chartDrawingEditorOutlineCommands(item, chartId, chartCanvasElementOutline(live, { x: 0, y: 0 }, token.value.colorPrimary, (selected ? 1.5 : 1) / zoomScale()))
   })
 }
 function selectCanvasElement(item: ChartDisplay, target: ChartCanvasElementTarget): ChartCanvasElementSelection | undefined {
@@ -838,12 +894,12 @@ function elementOutlineCommands(): DrawCommand[] {
   for (const selection of elements) {
     const item = displayCharts.value.find(item => item.chart.id === selection.chartId), target = chartRenderer.getElementTarget(selection.chartId, selection.element)
     if (item && target && commandIndexes.has(selection.chartId)) commands.push(...chartDrawingEditorOutlineCommands(item, selection.chartId,
-      chartCanvasElementOutline(target, { x: 0, y: 0 }, token.value.colorPrimary, selection.selected ? 1.5 : 1)))
+      chartCanvasElementOutline(target, { x: 0, y: 0 }, token.value.colorPrimary, (selection.selected ? 1.5 : 1) / zoomScale())))
   }
   return commands
 }
 function hoverChart(event: PointerEvent, item: ChartDisplay): void {
-  if (!mounted || drag.value || !root.value || !commandIndexes.has(item.chart.id)) return
+  if (!mounted || !props.active || !objectHostActive.value || drag.value || !root.value || !commandIndexes.has(item.chart.id)) return
   const local = chartDrawingLocalPoint(item, pointerPoint(event), chartView(item.chart.id))
   const pivotTarget = chartRenderer.getPivotAxisHit(item.chart.id, local)
   if (pivotTarget) {
@@ -880,6 +936,14 @@ function hoverChart(event: PointerEvent, item: ChartDisplay): void {
 }
 
 function clearChartPointer(chartId?: string): void {
+  for (const bridge of root.value?.querySelectorAll<HTMLElement>('.chart-hitbox, .chart-resize-handle') ?? []) {
+    if (chartId !== undefined && bridge.dataset.chartId !== chartId) continue
+    if (bridge.classList.contains('chart-resize-handle')) {
+      const control = chartResizeBridges.value.find(handle => handle.item.chart.id === bridge.dataset.chartId && handle.handle === bridge.dataset.chartResizeHandle)
+      if (control) bridge.style.cursor = chartResizeBlocked(control.item) ? 'default' : control.cursor
+      else bridge.style.removeProperty('cursor')
+    } else bridge.style.removeProperty('cursor')
+  }
   if (hoveredPivotAxis.value && (chartId === undefined || hoveredPivotAxis.value.chartId === chartId)) { hoveredPivotAxis.value = undefined; queueOverlayFrame() }
   if (hoveredTitle.value && (chartId === undefined || hoveredTitle.value.chartId === chartId)) { hoveredTitle.value = undefined; queueOverlayFrame() }
   if (hoveredPlotArea.value && (chartId === undefined || hoveredPlotArea.value === chartId)) { hoveredPlotArea.value = undefined; queueOverlayFrame() }
@@ -914,10 +978,55 @@ function updatePointerFrames(): void {
   } else contentTooltip.value = undefined
 }
 
+/** FRange screenshots are synchronous. Pointer clearing must finish before
+ * the caller receives the bitmap commands; waiting for the overlay rAF would
+ * export the old axis-pointer pixels. Author selection remains view state. */
+function prepareScreenshotCommands(chartIds: readonly string[]): DrawCommand[] {
+  const ids = new Set(chartIds)
+  if (!ids.size) return []
+  if (!mounted || !props.active || !root.value?.isConnected) throw new Error('截图图表宿主已经关闭。')
+  if (drag.value && ids.has(drag.value.chartId) || placementCommit.value && ids.has(placementCommit.value.chartId)
+    || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || pivotAxis.busy.value || anyPivotFieldBusy.value
+    || [...ids].some(id => drafts.value[id] || titleDrafts.value[id] || plotAreaDrafts.value[id])) {
+    throw new Error('图表作者修改尚未提交，请完成后截图。')
+  }
+  const studio = props.studio, unitId = props.workbook.id, sheetId = props.activeSheetId,
+    userId = studio?.currentUserId ?? 'local-user', revision = studio && unitId ? studio.getWorkbookRevision(unitId) : undefined,
+    snapshotsBefore = new Map([...ids].map(id => [id, chartSnapshots.value.get(id)]))
+  const assertCurrent = () => {
+    if (!mounted || !props.active || !root.value?.isConnected || studio !== props.studio || unitId !== props.workbook.id || sheetId !== props.activeSheetId
+      || userId !== (props.studio?.currentUserId ?? 'local-user')
+      || revision !== undefined && (!studio || !unitId || !studio.getWorkbookModel(unitId) || studio.getWorkbookRevision(unitId) !== revision)
+      || [...snapshotsBefore].some(([id, snapshot]) => !snapshot || chartSnapshots.value.get(id) !== snapshot)) {
+      throw new Error('截图图表内容或宿主已经更改。')
+    }
+    for (const id of ids) {
+      const snapshot = snapshots.value[id]
+      if (pending.value[id] || computeErrors.value[id] || snapshot && revision !== undefined && snapshot.modelRevision !== revision) {
+        throw new Error('截图图表尚未同步到当前内容版本。')
+      }
+    }
+  }
+  assertCurrent()
+  clearChartPointer()
+  updatePointerFrames(); pointerDirty = false
+  if (contentDirty || placementDirty) {
+    contentCommands = renderCommands(!contentDirty)
+    contentDirty = false; placementDirty = false
+  }
+  assertCurrent()
+  const commands = contentCommands.filter(command => command.kind === 'image' && command.drawingRef?.kind === 'chart' && ids.has(command.drawingRef.id))
+  if (commands.length !== ids.size) throw new Error('截图图表尚未加载，请先查看目标区域。')
+  queueOverlayFrame()
+  return commands
+}
+
 function removeChart(event: KeyboardEvent, chartId: string): void {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return
   if (event.key !== 'Delete' && event.key !== 'Backspace') return
   event.preventDefault(); event.stopPropagation()
+  if (drag.value || placementCommit.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value
+    || objectActions.busy.value || pivotAxis.busy.value || anyPivotFieldBusy.value) return
   const chart = sheetCharts.value.find(chart => chart.id === chartId)
   if (!chart || !canEditChart(chart)) return
   if (selectedElement.value?.chartId === chartId) { void elementEditing.remove(); return }
@@ -940,12 +1049,18 @@ function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resi
   if (props.readOnly) return
   if (event.button !== 0 || !mounted || !props.active || drag.value || placementCommit.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || pivotAxis.busy.value || anyPivotFieldBusy.value) return
   if (mode !== 'move' && !canEditChart(item.chart)) return
+  const studio = props.studio, workbookId = props.workbook.id, sheetId = props.activeSheetId,
+    userId = studio?.currentUserId ?? 'local-user',
+    modelRevision = studio && workbookId ? studio.getWorkbookRevision(workbookId) : undefined,
+    chartSnapshot = chartSnapshots.value.get(item.chart.id)
+  if (!chartSnapshot) return
   event.preventDefault(); event.stopPropagation()
   clearChartPointer()
   selectedId.value = item.chart.id
   emit('select-chart', item.chart.id)
   const point = pointerPoint(event)
   const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  target?.focus({ preventScroll: true })
   let dragMode: DragState['mode'] = mode
   let legendHit: ChartCanvasLegendHit | undefined
   let titleHit: ChartCanvasTitleTarget | undefined
@@ -994,32 +1109,37 @@ function beginDrag(event: PointerEvent, item: ChartDisplay, mode: 'move' | 'resi
       return
     }
   }
-  if (mode === 'resize') { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection() }
+  if (mode === 'resize') { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }
   if (dragMode === 'title' && (!titleSelection?.context || titleCommit.value || plotAreaCommit.value)) return
   if (dragMode === 'plot-area' && (!plotAreaHit || !plotAreaSelection?.context || titleCommit.value || plotAreaCommit.value)) return
   if (dragMode === 'element' && !elementSelection) return
   if ((dragMode === 'move' || dragMode === 'resize') && domainWorkbook.value && isPrimaryChartObject(domainWorkbook.value, item.chart)) return
   if (dragMode !== 'sankey-node' && dragMode !== 'legend' && dragMode !== 'element' && !canEditChart(item.chart)) return
-  const workbookId = props.workbook.id
-  const frame = item.drawingGeometry ? drawingAffineFrame(item.drawingGeometry) : undefined
+  // Selecting a chart and closing an author session can run host callbacks.
+  // Those callbacks must not turn this pointer into a newer model's gesture.
+  if (studio !== props.studio || workbookId !== props.workbook.id || sheetId !== props.activeSheetId
+    || userId !== (props.studio?.currentUserId ?? 'local-user') || !props.active
+    || chartSnapshots.value.get(item.chart.id) !== chartSnapshot
+    || modelRevision !== undefined && (!studio || !workbookId || !studio.getWorkbookModel(workbookId)
+      || studio.getWorkbookRevision(workbookId) !== modelRevision)) return
   drag.value = {
     chartId: item.chart.id,
     mode: dragMode,
     ...(legendHit ? { legendHit } : {}),
     ...(titleHit ? { titleHit, titleSelection } : {}),
     ...(plotAreaHit ? { plotAreaHit, plotAreaSelection, plotAreaHandle: handle } : {}),
+    ...(mode === 'resize' ? { resizeHandle: handle ?? 'se' } : {}),
     ...(elementSelection ? { elementSelection } : {}),
     pointerId: event.pointerId,
     target,
     workbookId,
-    studio: props.studio,
-    sheetId: props.activeSheetId,
-    ...(props.studio && workbookId ? { modelRevision: props.studio.getWorkbookRevision(workbookId) } : {}),
-    chartSnapshot: chartSnapshots.value.get(item.chart.id)!,
+    studio,
+    userId,
+    sheetId,
+    modelRevision,
+    chartSnapshot,
     originX: point.x,
     originY: point.y,
-    position: frame ? { x: GRID_HEADER_WIDTH + frame.left, y: GRID_HEADER_HEIGHT + frame.top } : { ...item.position },
-    size: frame ? { width: frame.width, height: frame.height } : { ...item.size },
     projection: { position: { ...item.position }, size: { ...item.size }, drawingGeometry: item.drawingGeometry },
     contentSize: { ...item.size },
     pane: { ...chartView(item.chart.id) },
@@ -1037,6 +1157,7 @@ function dragIsCurrent(active: DragState): boolean {
   const chart = sheetCharts.value.find(chart => chart.id === active.chartId)
   if (active.modelRevision !== undefined && (!props.studio || !active.workbookId || !props.studio.getWorkbookModel(active.workbookId))) return false
   return props.active && active.studio === props.studio && active.workbookId === props.workbook.id && active.sheetId === props.activeSheetId
+    && active.userId === (props.studio?.currentUserId ?? 'local-user')
     && (active.modelRevision === undefined || !props.studio || !active.workbookId || props.studio.getWorkbookRevision(active.workbookId) === active.modelRevision)
     && chartSnapshots.value.get(active.chartId) === active.chartSnapshot
     && !!chart && (active.mode === 'sankey-node' || active.mode === 'legend' || active.mode === 'element' || canEditChart(chart))
@@ -1046,6 +1167,9 @@ function releaseDragPointer(active: DragState): void {
   if (!active.target?.hasPointerCapture?.(active.pointerId)) return
   try { active.target.releasePointerCapture(active.pointerId) }
   catch (error) { pointerError.value = error instanceof Error ? error.message : '图表拖动指针释放失败' }
+}
+function onDragLostPointerCapture(event: PointerEvent): void {
+  if (drag.value?.target === event.target && drag.value?.pointerId === event.pointerId) onPointerCancel(event)
 }
 
 function flushContentDrag(): void {
@@ -1060,14 +1184,14 @@ function onPointerMove(event: PointerEvent): void {
   const active = drag.value
   if (!mounted || !active || event.pointerId !== active.pointerId) return
   if (active.mode === 'move' || active.mode === 'resize') {
-    desiredPlacementMove = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY }
+    desiredPlacementMove = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, shiftKey: event.shiftKey, altKey: event.altKey }
     queueOverlayFrame()
     return
   }
   applyPointerMove(event)
 }
 
-function applyPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'>): void {
+function applyPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'shiftKey' | 'altKey'>): void {
   if (!mounted) return
   const active = drag.value
   if (!active || event.pointerId !== active.pointerId) return
@@ -1110,23 +1234,18 @@ function applyPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'c
     return
   }
   if (Math.hypot(point.x - active.originX, point.y - active.originY) <= 4 && !drafts.value[active.chartId]) return
-  const position = active.mode === 'move'
-    ? { x: Math.max(0, active.position.x + dx), y: Math.max(0, active.position.y + dy) }
-    : active.position
-  const size = active.mode === 'resize'
-    ? { width: Math.max(160, active.size.width + contentDelta.x * active.size.width / active.contentSize.width),
-      height: Math.max(120, active.size.height + contentDelta.y * active.size.height / active.contentSize.height) }
-    : active.contentSize
-  const sourceGeometry = item?.chart.drawingGeometry, sourceFrame = sourceGeometry ? drawingAffineFrame(sourceGeometry) : undefined
-  const drawingGeometry = sourceGeometry && sourceFrame ? drawingAffineWithFrame(sourceGeometry, {
-    left: position.x - GRID_HEADER_WIDTH, top: position.y - GRID_HEADER_HEIGHT,
-    width: active.mode === 'resize' ? size.width : sourceFrame.width, height: active.mode === 'resize' ? size.height : sourceFrame.height,
-  }) : undefined
-  const primary = domainWorkbook.value && primaryChartForSheet(domainWorkbook.value, props.activeSheetId)
-  const next = item ? { ...item.chart, position, size, drawingGeometry } : undefined
-  if (next && primary && primary.id !== next.id) fitChartSheetChild(next, primary)
-  drafts.value = { ...drafts.value, [active.chartId]: next
-    ? { position: next.position, size: next.size, drawingGeometry: next.drawingGeometry } : { position, size, drawingGeometry } }
+  try {
+    const projection = sheetChartPlacementDraft(active.projection, { x: active.originX, y: active.originY }, point, active.pane,
+      active.mode === 'resize' ? active.resizeHandle : undefined, { shiftKey: event.shiftKey, altKey: event.altKey }),
+      primary = domainWorkbook.value && primaryChartForSheet(domainWorkbook.value, props.activeSheetId),
+      next = item ? { ...item.chart, ...projection, drawingGeometry: projection.drawingGeometry } : undefined
+    if (next && primary && primary.id !== next.id) fitChartSheetChild(next, primary)
+    drafts.value = { ...drafts.value, [active.chartId]: next
+      ? { position: next.position, size: next.size, drawingGeometry: next.drawingGeometry } : projection }
+  } catch (reason) {
+    onPointerCancel()
+    pointerError.value = reason instanceof Error ? reason.message : '图表位置或尺寸无效。'
+  }
 }
 
 function clearPlacementDraft(chartId: string): void {
@@ -1198,6 +1317,7 @@ function onPointerUp(event: PointerEvent): void {
     catch (error) { onPointerCancel(); pointerError.value = error instanceof Error ? error.message : '图表内容拖动失败'; return }
     if (drag.value !== active) return
   } else applyPointerMove(event)
+  if (drag.value !== active) return
   const draft = drafts.value[active.chartId]
   const titleDraft = titleDrafts.value[active.chartId]
   const plotAreaDraft = plotAreaDrafts.value[active.chartId]
@@ -1231,10 +1351,9 @@ function onPointerUp(event: PointerEvent): void {
     try { updatePointerFrame(active.chartId, chartRenderer.endContentDrag(active.chartId)); queueOverlayFrame() }
     catch (error) { pointerError.value = error instanceof Error ? error.message : '图表内容拖动结束失败' }
   } else if (active.mode === 'move' || active.mode === 'resize') {
-    const patch = !draft ? undefined : active.mode === 'resize'
-      ? (draft.size.width !== active.contentSize.width || draft.size.height !== active.contentSize.height ? { size: draft.size } : undefined)
-      : (draft.position.x !== active.position.x || draft.position.y !== active.position.y ? { position: draft.position } : undefined)
-    if (patch) void commitPointerPlacement({ chartId: active.chartId, patch })
+    if (!dragIsCurrent(active)) { clearPlacementDraft(active.chartId); return }
+    const patch = draft && sheetChartPlacementPatch(active.projection, draft)
+    if (patch) void commitPointerPlacement({ chartId: active.chartId, patch, expectedRevision: active.modelRevision })
     else clearPlacementDraft(active.chartId)
   }
 }
@@ -1264,7 +1383,7 @@ function onContentTooltipKeyDown(event: KeyboardEvent): void {
 }
 
 function onDragKeyDown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
+  if (!mounted || !props.active || event.key !== 'Escape' || !chartKeyboardAllowed(event)) return
   if (!drag.value) {
     if (contentTooltip.value) clearChartPointer()
     if (selectedTitle.value) { event.preventDefault(); event.stopPropagation(); closeTitleSelection(true) }
@@ -1279,27 +1398,38 @@ function onDragKeyDown(event: KeyboardEvent): void {
   if (selectedElement.value) closeElementSelection(true)
 }
 
-function resizeChartWithKeyboard(event: KeyboardEvent, item: ChartDisplay): void {
-  if (!mounted || !props.active || event.defaultPrevented || event.isComposing || event.keyCode === 229
+function resizeChartWithKeyboard(event: KeyboardEvent, item: ChartDisplay, handle: SheetChartResizeHandle = 'se'): void {
+  if (!mounted || !props.active || !chartKeyboardAllowed(event)
     || event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.key === 'Escape') { chartKeyDown(event, item); return }
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault(); event.stopPropagation()
-  if (!canEditChart(item.chart) || placementCommit.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || Boolean(objectActions.busy.value) || anyPivotFieldBusy.value) return
+  if (!chartResizeVisible(item) || chartResizeBlocked(item)) return
+  const studio = props.studio, unitId = props.workbook.id, sheetId = props.activeSheetId, userId = studio?.currentUserId ?? 'local-user',
+    revision = studio && unitId ? studio.getWorkbookRevision(unitId) : undefined, snapshot = chartSnapshots.value.get(item.chart.id)
   if (drag.value) onPointerCancel()
   closeTitleSelection()
   closePlotAreaSelection()
   closeElementSelection()
+  if (!snapshot || studio !== props.studio || unitId !== props.workbook.id || sheetId !== props.activeSheetId
+    || userId !== (props.studio?.currentUserId ?? 'local-user') || chartSnapshots.value.get(item.chart.id) !== snapshot
+    || !chartResizeVisible(item) || chartResizeBlocked(item)
+    || revision !== undefined && (!studio || !unitId || !studio.getWorkbookModel(unitId) || studio.getWorkbookRevision(unitId) !== revision)) return
   const step = event.shiftKey ? 10 : 1
-  const width = Math.max(160, item.size.width + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0))
-  const height = Math.max(120, item.size.height + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0))
-  if (width === item.chart.size.width && height === item.chart.size.height) return
-  const change = { chartId: item.chart.id, patch: { size: { width, height } } }
-  if (props.commitChartLayout) void props.commitChartLayout(change)
-  else emit('update-chart', change)
+  const view = chartView(item.chart.id), start = sheetChartResizeHandleLayouts(item, view).find(anchor => anchor.handle === handle)?.center
+  if (!start) return
+  try {
+    const next = sheetChartPlacementDraft(item, start, { x: start.x + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0) * zoomScale(),
+      y: start.y + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0) * zoomScale() }, view, handle),
+      patch = sheetChartPlacementPatch(item, next)
+    if (!patch) return
+    drafts.value = { ...drafts.value, [item.chart.id]: next }
+    void commitPointerPlacement({ chartId: item.chart.id, patch, expectedRevision: revision })
+  } catch (reason) { pointerError.value = reason instanceof Error ? reason.message : '图表键盘缩放失败。' }
 }
 function editPlotAreaWithKeyboard(event: KeyboardEvent, item: ChartDisplay, handle?: ChartPlotAreaResizeHandle): void {
   const selection = selectedPlotArea.value
-  if (!mounted || !props.active || event.defaultPrevented || event.isComposing || event.keyCode === 229
+  if (!mounted || !props.active || !chartKeyboardAllowed(event)
     || event.ctrlKey || event.metaKey || event.altKey || selection?.chartId !== item.chart.id
     || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault(); event.stopPropagation()
@@ -1315,28 +1445,61 @@ function editPlotAreaWithKeyboard(event: KeyboardEvent, item: ChartDisplay, hand
   }
 }
 function chartKeyDown(event: KeyboardEvent, item: ChartDisplay): void {
-  if (props.readOnly) return
-  if (!mounted || !props.active || event.defaultPrevented || event.isComposing || event.keyCode === 229 || isTextInput(event.target)) return
+  if (!mounted || !props.active || !chartKeyboardAllowed(event) || props.readOnly && event.key !== 'Escape') return
   if (pivotAxisKeyboard(event, item)) return
+  if (event.key === 'Escape') {
+    onDragKeyDown(event)
+    if (event.defaultPrevented || selectedId.value !== item.chart.id) return
+    event.preventDefault(); event.stopPropagation()
+    const owner = root.value, workbookId = props.workbook.id, sheetId = props.activeSheetId, studio = props.studio
+    clearChartPointer(); objectActions.cancel(); selectedId.value = null; emit('select-chart', null)
+    void nextTick(() => {
+      if (!mounted || !props.active || !props.restoreFocusAllowed || root.value !== owner || props.workbook.id !== workbookId
+        || props.activeSheetId !== sheetId || props.studio !== studio || selectedId.value || props.selectedDrawingRefs?.length) return
+      const canvas = Array.from(owner?.parentElement?.children ?? []).find(element => element.classList.contains('spreadsheet-canvas')) as HTMLElement | undefined
+      canvas?.focus({ preventScroll: true })
+    })
+    return
+  }
+  if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault(); event.stopPropagation(); enterChart(item.chart.id); return
+  }
+  const studio = props.studio, unitId = props.workbook.id, sheetId = props.activeSheetId, userId = studio?.currentUserId ?? 'local-user'
+  if (studio && unitId && (studio.isDisposed || !studio.getWorkbookModel(unitId))) return
+  const revision = studio && unitId ? studio.getWorkbookRevision(unitId) : undefined, snapshot = chartSnapshots.value.get(item.chart.id),
+    generation = studio && unitId ? studio.editor.history.captureSavepoint(unitId).generation : undefined
   selectChart(item.chart.id)
+  if (!mounted || !props.active || studio !== props.studio || unitId !== props.workbook.id || sheetId !== props.activeSheetId
+    || userId !== (props.studio?.currentUserId ?? 'local-user') || chartSnapshots.value.get(item.chart.id) !== snapshot
+    || revision !== undefined && (!studio || studio.isDisposed || !unitId || !studio.getWorkbookModel(unitId) || studio.getWorkbookRevision(unitId) !== revision
+      || studio.editor.history.captureSavepoint(unitId).generation !== generation)) {
+    event.preventDefault(); event.stopPropagation(); return
+  }
   removeChart(event, item.chart.id)
+  const drawingArrow = sheetDrawingMoveDirectionForKey(event.key) !== undefined && !event.ctrlKey && !event.metaKey && !event.altKey
   if (selectedElement.value?.chartId === item.chart.id) {
+    if (drawingArrow) { event.preventDefault(); event.stopPropagation() }
     if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.defaultPrevented) {
       event.preventDefault(); event.stopPropagation(); void elementEditing.more()
     }
     return
   }
   editPlotAreaWithKeyboard(event, item)
-  if (event.defaultPrevented || selectedTitle.value || selectedPlotArea.value || drag.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || anyPivotFieldBusy.value) return
+  if (event.defaultPrevented) return
+  if (selectedTitle.value || selectedPlotArea.value || drag.value || placementCommit.value || titleCommit.value || plotAreaCommit.value || elementEditing.busy.value || anyPivotFieldBusy.value) {
+    if (drawingArrow) { event.preventDefault(); event.stopPropagation() }
+    return
+  }
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     event.preventDefault(); event.stopPropagation()
     if (domainWorkbook.value && isPrimaryChartObject(domainWorkbook.value, item.chart)) return
     if (!canEditChart(item.chart) || Boolean(objectActions.busy.value)) return
     const direction = sheetDrawingMoveDirectionForKey(event.key)
     if (direction !== undefined) emit('drawing-command', SHEET_DRAWING_GROUP_COMMAND_IDS.move, {
-      sheetId: props.activeSheetId, selection: [{ kind: 'chart', id: item.chart.id }],
+      sheetId, selection: [{ kind: 'chart', id: item.chart.id }],
+      ...(unitId ? { unitId, host: { unitId, sheetId } } : {}), expectedHistoryGeneration: generation,
       expectedSelection: props.selectedDrawingRefs ? [...props.selectedDrawingRefs] : undefined,
-      expectedRevision: props.studio && props.workbook.id ? props.studio.getWorkbookRevision(props.workbook.id) : undefined,
+      expectedRevision: revision,
       direction, step: event.shiftKey ? 10 : 1,
     })
     return
@@ -1350,6 +1513,12 @@ function chartKeyDown(event: KeyboardEvent, item: ChartDisplay): void {
     selectChart(item.chart.id); void objectActions.execute(action, objectActions.capture(item.chart.id))
   }
 }
+function chartKeyboardAllowed(event: KeyboardEvent): boolean {
+  const overlay = root.value, controls = '.chart-hitbox,.chart-resize-handle,.chart-plot-area-handle'
+  if (sheetDrawingKeyboardAllowed(event, { host: overlay, controls })) return true
+  const canvas = Array.from(overlay?.parentElement?.children ?? []).find(element => element.classList.contains('spreadsheet-canvas'))
+  return sheetDrawingKeyboardAllowed(event, { host: canvas, controls })
+}
 function isTextInput(target: EventTarget | null): boolean {
   return target instanceof Element && !!target.closest('input, textarea, [contenteditable="true"], [role="textbox"]')
 }
@@ -1362,12 +1531,6 @@ function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
   const active = drag.value
   if (event.type === 'pointermove' && event instanceof PointerEvent && active?.chartId === item.chart.id
     && event.pointerId === active.pointerId) return
-  // A selected chart's library-owned size control enters its resize handler.
-  // Routing it back through the content hit would turn the same gesture into a move.
-  if (event.target.closest('.chart-resize-handle')) {
-    if (event.type === 'pointerdown') authorPanes.set(item.chart.id, defaultChartView())
-    return
-  }
   if (event.type === 'pointermove') event.target.closest<HTMLElement>('.chart-hitbox')?.style.removeProperty('cursor')
   if (event.type === 'pointerdown') routedClickChartId = undefined
   if (event.type === 'click' && routedClickChartId === item.chart.id) {
@@ -1375,8 +1538,9 @@ function routeNativeDrawingEvent(event: MouseEvent, item: ChartDisplay): void {
   }
   if (event.type !== 'pointermove') clearChartPointer(item.chart.id)
   if (props.routeDrawingEvent?.(event, item.chart.id)) {
-    if (event.type === 'pointermove') event.target.closest<HTMLElement>('.chart-hitbox')?.style.removeProperty('cursor')
-  if (event.type === 'pointerdown') routedClickChartId = item.chart.id
+    // The shared Canvas may have assigned the actual drawing control's cursor
+    // to this input bridge; keep it until the next hit or hover retirement.
+    if (event.type === 'pointerdown') routedClickChartId = item.chart.id
     return
   }
   authorPanes.set(item.chart.id, defaultChartView())
@@ -1392,14 +1556,20 @@ function routeCanvasEvent(event: MouseEvent, chartId: string, pane: Pick<ChartDr
     const pointer = event instanceof PointerEvent && (event.type === 'pointerdown' || event.type === 'pointermove')
     const target = pointer && selectedPlotArea.value?.chartId === chartId ? chartRenderer.getPlotAreaTarget(chartId) : undefined
     const point = pointer && pointerPoint(event)
+    const resizeHandle = point && chartResizeVisible(item)
+      ? hitSheetChartResizeHandle(sheetChartResizeHandleLayouts(item, routedPane!), point, event instanceof PointerEvent ? event.pointerType : undefined) : undefined
     const handle = target && point ? chartPlotAreaHandlePoints(target).find(handle => {
       const projected = chartDrawingViewportPoint(item, handle, routedPane!)
       return Math.hypot(point.x - projected.x, point.y - projected.y) <= 6
     }) : undefined
     if (event.type === 'pointerdown' && event instanceof PointerEvent) {
-      beginDrag(event, item, handle ? 'plot-area' : 'move', handle?.handle)
+      beginDrag(event, item, resizeHandle ? 'resize' : handle ? 'plot-area' : 'move', resizeHandle?.handle ?? handle?.handle)
     }
     else if (event.type === 'pointermove' && event instanceof PointerEvent) {
+      if (resizeHandle) {
+        clearChartPointer(chartId)
+        return chartResizeBlocked(item) ? 'default' : resizeHandle.cursor
+      }
       if (handle) {
         clearChartPointer(chartId)
         return canEditChart(item.chart) ? CHART_PLOT_AREA_HANDLES.find(entry => entry.handle === handle.handle)?.cursor : 'default'
@@ -1423,9 +1593,13 @@ function routeCanvasEvent(event: MouseEvent, chartId: string, pane: Pick<ChartDr
   } finally { routedPane = undefined }
 }
 function routeCanvasKeydown(event: KeyboardEvent, chartId: string): boolean {
-  if (props.readOnly) return false
   const item = displayCharts.value.find(item => item.chart.id === chartId)
-  if (!mounted || !props.active || !item || event.defaultPrevented || event.isComposing || event.keyCode === 229) return false
+  if (!mounted || !props.active || !item || !chartKeyboardAllowed(event) || props.readOnly && event.key !== 'Escape') return false
+  if (drag.value?.chartId === chartId) {
+    onDragKeyDown(event)
+    event.preventDefault(); event.stopPropagation()
+    return true
+  }
   if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
     const hitbox = Array.from(root.value?.querySelectorAll<HTMLElement>('.chart-hitbox') ?? []).find(node => node.dataset.chartId === chartId)
     if (hitbox) {
@@ -1433,8 +1607,6 @@ function routeCanvasKeydown(event: KeyboardEvent, chartId: string): boolean {
         ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey }))
       event.preventDefault(); event.stopPropagation()
     }
-  } else if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    event.preventDefault(); event.stopPropagation(); enterChart(chartId)
   } else chartKeyDown(event, item)
   return event.defaultPrevented
 }
@@ -1493,6 +1665,15 @@ function publishOverlayCommands(): void {
   queueOverlayFrame()
 }
 
+function wholeChartOutlineCommands(): DrawCommand[] {
+  if (!props.active || !objectHostActive.value || !selectedId.value || !commandIndexes.has(selectedId.value)) return []
+  const item = displayCharts.value.find(item => item.chart.id === selectedId.value), workbook = domainWorkbook.value
+  if (!item || !chartSelectable(item.chart) || workbook && isPrimaryChartObject(workbook, item.chart)) return []
+  return [...sheetChartSelectionCommands(item, item.chart.id, props.zoom, token.value.colorPrimary),
+    ...(chartResizeVisible(item) ? sheetChartResizeHandleCommands(item, item.chart.id, props.zoom,
+      canEditChart(item.chart) ? token.value.colorPrimary : token.value.colorBorder, token.value.colorBgContainer) : [])]
+}
+
 function queueOverlayFrame(): void {
   if (!mounted || frameInProgress || frameRequest !== undefined) return
   frameRequest = window.requestAnimationFrame(() => {
@@ -1525,7 +1706,7 @@ function queueOverlayFrame(): void {
       if (selectedElement.value && !elementEditing.busy.value && !pending.value[selectedElement.value.chartId]
         && !chartRenderer.getElementTarget(selectedElement.value.chartId, selectedElement.value.element)) closeElementSelection()
       pivotAxis.reconcile()
-      emit('overlay-commands', [...contentCommands, ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()], true)
+      emit('overlay-commands', [...contentCommands, ...wholeChartOutlineCommands(), ...plotAreaOutlineCommands(), ...titleOutlineCommands(), ...elementOutlineCommands(), ...pivotAxisOutlineCommands()], true)
     } finally {
       frameInProgress = false
       if (contentDirty || placementDirty || desiredPlacementMove) queueOverlayFrame()
@@ -1556,11 +1737,12 @@ function fontsChanged(): void {
 
 watch([sheetCharts, titleDrafts, plotAreaDrafts, chartTheme, () => props.zoom], publishOverlayCommands, { deep: true, flush: 'post' })
 watch(drafts, () => { placementDirty = true; queueOverlayFrame() }, { flush: 'sync' })
+watch(selectedId, queueOverlayFrame, { flush: 'sync' })
 watch(statistics, publishOverlayCommands, { flush: 'post' })
 // Publishing cached statistics may be caused by a public read. The renderer
 // reconciles the current pointer against fresh geometry; only author/view
 // changes invalidate the interaction context.
-watch([() => props.workbook.id, chartSnapshots,
+watch([() => props.workbook.id, () => props.studio?.currentUserId, chartSnapshots,
   () => props.studio ? props.studio.getWorkbookModel(props.workbook.id ?? '') && props.studio.getWorkbookRevision(props.workbook.id ?? '') : props.workbook,
   () => props.studio, () => props.zoom, chartTheme], () => {
   if (drag.value) onPointerCancel()
@@ -1569,11 +1751,12 @@ watch([() => props.workbook.id, chartSnapshots,
   if (selectedPlotArea.value && !plotAreaCommit.value && !chartElementSelectionIsCurrent(selectedPlotArea.value)) closePlotAreaSelection()
   pivotAxis.reconcile()
 }, { flush: 'sync' })
-watch([() => props.workbook.id, () => props.studio, () => props.zoom, chartTheme], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { flush: 'sync' })
+watch([() => props.workbook.id, () => props.studio, () => props.zoom], () => { closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close() }, { flush: 'sync' })
 watch([() => props.workbook.id, () => props.activeSheetId, () => props.studio], retirePlacementCommit, { flush: 'sync' })
 watch(() => props.active, active => {
   if (!active) closeChartMove()
   if (!active) { retirePlacementCommit(); onPointerCancel(); closeTitleSelection(); closePlotAreaSelection(); closeElementSelection(); pivotAxis.close(); objectActions.cancel(); authorPanes.clear() }
+  queueOverlayFrame()
 }, { flush: 'sync' })
 watch(() => props.readOnly, readOnly => {
   if (readOnly) closeChartMove()
@@ -1623,6 +1806,7 @@ onMounted(() => {
   window.addEventListener('pointermove', onPointerMove)
   window.addEventListener('pointerup', onPointerUp)
   window.addEventListener('pointercancel', onPointerCancel)
+  window.addEventListener('lostpointercapture', onDragLostPointerCapture)
   window.addEventListener('keydown', onContentTooltipKeyDown, true)
   window.addEventListener('keydown', onDragKeyDown)
   window.addEventListener('blur', onWindowBlur)
@@ -1694,6 +1878,7 @@ onUnmounted(() => {
   scroller?.removeEventListener('scroll', onScroll)
   window.removeEventListener('pointermove', onPointerMove); window.removeEventListener('pointerup', onPointerUp)
   window.removeEventListener('pointercancel', onPointerCancel); window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('lostpointercapture', onDragLostPointerCapture)
   document.removeEventListener('pointerdown', onOutsidePointerDown)
   document.removeEventListener('paste', onChartObjectPaste, true)
   window.removeEventListener('keydown', onContentTooltipKeyDown, true)
@@ -1703,7 +1888,8 @@ onUnmounted(() => {
 watch(() => [props.headerWidth, props.headerHeight] as const, () => {
   onPointerCancel(); authorPanes.clear(); routedPane = undefined; queueOverlayFrame()
 })
-defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, pasteDrawingClipboard: objectActions.paste })
+defineExpose({ clearChartPointer, prepareScreenshotCommands, routeCanvasEvent, routeCanvasKeydown, routeClipboardCommand, resizeControlAt,
+  hasPointerGesture: () => !!drag.value, pasteDrawingClipboard: objectActions.paste })
 </script>
 
 <template>
@@ -1759,7 +1945,6 @@ defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeCli
       @lostpointercapture="onPointerCancel"
       @click.stop="selectChart(item.chart.id)"
       @dblclick="editChartObject($event, item)"
-      @keydown.enter.prevent="enterChart(item.chart.id)"
       @keydown="chartKeyDown($event, item)"
     >
       <Spin v-if="pending[item.chart.id] || titleCommit?.chartId === item.chart.id || plotAreaCommit?.chartId === item.chart.id || elementCommit?.chartId === item.chart.id || objectActions.busyChartId.value === item.chart.id || pivotAxis.commit.value?.chartId === item.chart.id || pivotFieldBusy[item.chart.id]" size="small" class="chart-compute-spinner" />
@@ -1774,12 +1959,6 @@ defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeCli
       <PivotChartHierarchyControls v-if="!readOnly && pivotAxisState[item.chart.id] && pivotAxisState[item.chart.id]!.fields.length > 1 && pivotChartControls(item.chart).showExpandCollapseButtons"
         :state="pivotAxisState[item.chart.id]!" :disabled="!pivotAxis.editable(item.chart.id)" :busy="pivotAxis.commit.value?.chartId === item.chart.id"
         :step="direction => pivotAxis.step(item.chart.id, direction)" />
-      <Tooltip v-if="!readOnly && selectedId === item.chart.id && selectedPlotArea?.chartId !== item.chart.id
-        && (!domainWorkbook || !isPrimaryChartObject(domainWorkbook, item.chart))" title="调整图表大小；方向键微调，Shift 加速">
-        <Button type="text" size="small" class="chart-resize-handle" aria-label="调整图表大小" :disabled="!canEditChart(item.chart) || anyPivotFieldBusy"
-        @pointerdown="beginDrag($event, item, 'resize')" @lostpointercapture="onPointerCancel"
-        @keydown="resizeChartWithKeyboard($event, item)" />
-      </Tooltip>
       <Tooltip v-if="!readOnly && selectedId === item.chart.id && supportsChartPlotArea(item.chart.type)" title="选择绘图区，拖动其边框或使用浮动工具栏">
         <Button type="default" size="small" class="chart-plot-area-entry" aria-label="编辑图表绘图区" :aria-pressed="selectedPlotArea?.chartId === item.chart.id"
           @pointerdown.stop @click.stop="openPlotArea(item)">绘图区</Button>
@@ -1791,6 +1970,12 @@ defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeCli
           @keydown="editPlotAreaWithKeyboard($event, item, handle.handle)" />
       </Tooltip>
     </div>
+    <Tooltip v-for="handle in chartResizeBridges" :key="`${handle.item.chart.id}:${handle.handle}`" :title="`${handle.label}；方向键微调，Shift 加速`">
+      <Button type="text" size="small" class="chart-resize-handle" :style="handle.style" :aria-label="handle.label"
+        :data-chart-id="handle.item.chart.id" :data-chart-resize-handle="handle.handle" :disabled="chartResizeBlocked(handle.item)"
+        @pointerdown="beginResizeBridge($event, handle.item, handle.handle)" @pointermove="hoverResizeBridge($event, handle.item)"
+        @lostpointercapture="onDragLostPointerCapture" @click.stop @keydown="resizeChartWithKeyboard($event, handle.item, handle.handle)" />
+    </Tooltip>
     <div v-if="selectedTitle && selectedTitleChart && !titleDrafts[selectedTitle.chartId]" class="chart-title-menu-host" :style="titleMenuStyle">
       <ChartTitleFloatMenu :key="selectedTitle.generation" ref="titleMenu" :chart="selectedTitleChart" :kind="selectedTitle.kind"
         :disabled="!canEditChart(selectedTitleChart) || !selectedTitle.context || Boolean(titleCommit) || Boolean(plotAreaCommit) || Boolean(elementCommit) || Boolean(objectActions.busy.value) || anyPivotFieldBusy" :apply="titleMenuApply"
@@ -1810,11 +1995,11 @@ defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeCli
       <PivotChartAxisMenu :key="selectedPivotAxis.generation" :open="pivotAxis.menuOpen.value" :entries="pivotAxis.entries.value" :execute="pivotAxis.execute"
         @close="restore => pivotAxis.closeMenu(restore)" />
     </div>
-    <Tooltip :open="Boolean(hoveredPivotAxis)" :title="hoveredPivotAxis ? `${hoveredPivotAxis.target.label.fieldName}：${hoveredPivotAxis.target.label.text}` : ''"
+    <Tooltip :open="Boolean(pivotAxisTooltipAnchor)" :title="hoveredPivotAxis ? `${hoveredPivotAxis.target.label.fieldName}：${hoveredPivotAxis.target.label.text}` : ''"
       :trigger="[]" :unique="false" :arrow="false" :styles="{ root: { pointerEvents: 'none' } }">
       <span class="chart-content-tooltip-anchor" :style="pivotAxisTooltipStyle" aria-hidden="true" />
     </Tooltip>
-    <Tooltip :open="Boolean(contentTooltip)" :title="contentTooltipText" :trigger="[]" :unique="false" placement="top" :arrow="false" fresh
+    <Tooltip :open="Boolean(contentTooltipAnchor)" :title="contentTooltipText" :trigger="[]" :unique="false" placement="top" :arrow="false" fresh
       :mouse-enter-delay="0" :mouse-leave-delay="0" :styles="{ root: { pointerEvents: 'none' }, container: { whiteSpace: 'pre-line' } }">
       <span class="chart-content-tooltip-anchor" :style="contentTooltipStyle" aria-hidden="true" />
     </Tooltip>
@@ -1842,15 +2027,15 @@ defineExpose({ clearChartPointer, routeCanvasEvent, routeCanvasKeydown, routeCli
 .chart-hitbox.chart-element-hover { cursor: pointer; }
 .chart-hitbox.chart-view-only.chart-element-hover { cursor: default; }
 .chart-hitbox.chart-pivot-axis-hover, .chart-hitbox.chart-view-only.chart-pivot-axis-hover { cursor: pointer; }
-.chart-hitbox:hover, .chart-hitbox:focus-visible, .chart-hitbox.selected { border-color: var(--chart-primary); box-shadow: 0 0 0 1px var(--chart-focus-ring); }
+.chart-hitbox:focus-visible { outline: 1px dashed var(--chart-primary); outline-offset: 3px; }
 .chart-render-error { position: absolute; z-index: var(--chart-author-layer); inset: 30px 4px auto 48px; pointer-events: auto; }
 .chart-compute-spinner { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); pointer-events: none; }
-.chart-resize-handle { position: absolute; right: -5px; bottom: -5px; width: 9px; min-width: 9px; height: 9px; padding: 0; border: 1px solid var(--chart-surface); border-radius: 2px; background: var(--chart-primary); pointer-events: auto; cursor: nwse-resize; }
-.chart-resize-handle:hover, .chart-resize-handle:focus-visible { background: var(--chart-primary); box-shadow: 0 0 0 2px var(--chart-focus-ring); }
-.chart-resize-handle:disabled { background: var(--chart-surface); border-color: var(--chart-focus-ring); cursor: default; }
+.chart-resize-handle { position: absolute; z-index: var(--chart-author-layer); min-width: 0; padding: 0; border: 0; background: transparent; pointer-events: auto; touch-action: none; }
+.chart-resize-handle:hover, .chart-resize-handle:focus-visible, .chart-resize-handle:disabled { background: transparent; }
+.chart-resize-handle:focus-visible { outline: 2px solid var(--chart-focus-ring); outline-offset: 2px; }
 .chart-plot-area-entry { position: absolute; right: 48px; top: 8px; pointer-events: auto; }
-.chart-plot-area-handle { position: absolute; z-index: 2; width: 9px; min-width: 9px; height: 9px; padding: 0; transform: translate(-50%, -50%);
-  border: 1px solid var(--chart-surface); border-radius: 2px; background: var(--chart-primary); pointer-events: auto; }
-.chart-plot-area-handle:hover, .chart-plot-area-handle:focus-visible { background: var(--chart-primary); box-shadow: 0 0 0 2px var(--chart-focus-ring); }
-.chart-plot-area-handle:disabled { background: var(--chart-surface); border-color: var(--chart-focus-ring); cursor: default !important; }
+.chart-plot-area-handle { position: absolute; z-index: 2; width: 12px; min-width: 12px; height: 12px; padding: 0; transform: translate(-50%, -50%);
+  border: 0; border-radius: 2px; background: transparent; pointer-events: auto; }
+.chart-plot-area-handle:hover, .chart-plot-area-handle:focus-visible { background: transparent; box-shadow: 0 0 0 2px var(--chart-focus-ring); }
+.chart-plot-area-handle:disabled { background: transparent; cursor: default !important; }
 </style>

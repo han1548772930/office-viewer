@@ -75,6 +75,7 @@ import { documentShapePlaceholderIndex } from '../features/document/shapes/docum
 import type { DocumentDrawingShapeDTO } from '../domain/document-shapes'
 import type {DocumentDrawingRef} from '../domain/document-shapes'
 import { type DocumentDrawingCanvasRequest, type DocumentCanvasDrawing } from '../features/document/controllers/document-drawing-canvas';
+import type {DocumentDrawingUiTarget} from '../features/document/controllers/document-drawing-interaction'
 import {isDocumentChartCommand} from '../features/document/commands/document-chart-commands'
 import {isDocumentDrawingCommand} from '../features/document/commands/document-drawing-commands'
 import {useDocumentChartEditor} from './document/use-document-chart-editor'
@@ -2931,11 +2932,20 @@ const selectedDrawingRefs=ref<DocumentDrawingRef[]>([]),chartEditor=useDocumentC
 const {open:chartPanelOpen,inserting:chartInserting,draft:chartDraft,error:chartError,
   apply:applyChartEditor,remove:removeChartEditor,close:closeChartEditor,closed:closedChartEditor}=chartEditor
 const chartEditorDisabled=computed(()=>!chartPanelOpen.value||!chartEditor.current())
-function onDrawingSelection(refs:DocumentDrawingRef[]){selectedDrawingRefs.value=refs;if(refs.length){selectedImageId.value=undefined;shapeEditor.select()}}
+function onDrawingSelection(refs:DocumentDrawingRef[]){selectedDrawingRefs.value=refs;if(refs.length){selectedImageId.value=undefined;shapeEditor.select();documentContextMenu.value=undefined}}
 function onDrawingCommand(request:DocumentDrawingCanvasRequest){const session=captureInputSession();if(request.source!==model.value||JSON.stringify(request.selection)!==JSON.stringify(selection.value)||!sameDocumentBlockHost(request.host,editingHost.value)||!inputStateActive.value||documentInputComposing.value
+  ||request.userId!==undefined&&request.userId!==permissionContext.value.userId
+  ||request.drawingSelection&&JSON.stringify(request.drawingSelection)!==JSON.stringify(selectedDrawingRefs.value.length?selectedDrawingRefs.value:selectedShapeId.value?[{kind:'shape',id:selectedShapeId.value}]:selectedImageIds.value.map(id=>({kind:'image',id})))
   ||liveDocumentApi.value&&(!request.session?.valid||!session?.valid||request.session.generation!==session.generation||request.session.modelRevision!==session.modelRevision||!sameDocumentInputLocation(request.session.location,session.location)))return
-  execute({...request.command,...(request.host?{host:request.host}:{})});selectedDrawingRefs.value=[]}
-function onDrawingOperation(object:DocumentCanvasDrawing){if(object.ref.kind==='chart')chartEditor.show(object.ref.id)}
+  const selected=selectedDrawingRefs.value,feedback={selectionCurrent:true}
+  const accepted=execute({...request.command,...(request.host?{host:request.host}:{})},true,feedback)
+  if(accepted&&feedback.selectionCurrent&&selected===selectedDrawingRefs.value&&['doc.command.remove-drawings','doc.command.group-drawings','doc.command.ungroup-drawings'].includes(request.command.id))selectedDrawingRefs.value=[]}
+function onDrawingOperation(object:DocumentCanvasDrawing,target:DocumentDrawingUiTarget){const session=captureInputSession();if(object.ref.kind==='chart'&&target.source===model.value&&target.userId===permissionContext.value.userId
+  &&inputStateActive.value&&!documentInputComposing.value&&sameDocumentBlockHost(target.host,editingHost.value)&&JSON.stringify(target.selection)===JSON.stringify(selection.value)
+  &&target.refs.length===1&&target.refs[0]?.kind==='chart'&&target.refs[0]?.id===object.ref.id
+  &&selectedDrawingRefs.value.length===1&&selectedDrawingRefs.value[0]?.kind==='chart'&&selectedDrawingRefs.value[0]?.id===object.ref.id
+  &&(!liveDocumentApi.value||target.session?.valid&&session?.valid&&target.session.generation===session.generation&&target.session.modelRevision===session.modelRevision&&sameDocumentInputLocation(target.session.location,session.location)))chartEditor.show(object.ref.id)}
+watch(()=>[model.value.id,liveDocumentApi.value,editingHost.value,permissionContext.value.userId,inputStateActive.value],()=>{selectedDrawingRefs.value=[]},{flush:'sync'})
 function navigateShapeOwner(shape:DocumentDrawingShapeDTO):boolean{
   const point=documentShapePlaceholderIndex(model.value).get(shape.id),scoped=shape.placement.host?documentModelForBlockHost(model.value,shape.placement.host):model.value
   const target=point&&textTargets(scoped).find(target=>(target.cellBlockId??target.blockId)===point.paragraph.id)

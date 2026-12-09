@@ -7,16 +7,17 @@ import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../model
 import { sameDocumentInputLocation, type DocumentInputSession } from '../model/document-input-session'
 import type { DocumentImageCommand } from '../commands/document-image-commands'
 import type { DocumentLayout, LayoutImage } from '../layout/document-layout-types'
-import { documentImageFrameCorners, documentImageRotationHandle, type DocumentImageFrame } from '../layout/document-image-layout'
+import { documentImageFrameGeometry, type DocumentImageFrame } from '../layout/document-image-layout'
 import { assertDocumentImageBatchMembers, documentImageBatchBounds, transformDocumentImageBatch, type DocumentImageBatchMember, type DocumentImageBatchTransform, type DocumentImageBatchUpdate } from '../images/document-image-batch'
-import {drawingAffinePoint,invertDrawingAffine,multiplyDrawingAffine,drawingAffineBounds,drawingAffineFrame} from '../../../domain/drawing-affine'
+import {drawingAffinePoint,invertDrawingAffine,drawingAffineBounds,drawingAffineFrame} from '../../../domain/drawing-affine'
 import {documentImageRelativeGeometry} from '../images/document-image-geometry'
 import {documentDrawingGestureGeometry} from './document-drawing-canvas'
+import { documentShapeCanvasControlAt, documentShapeCanvasTransformer, documentShapePointerGeometry, type DocumentShapeCanvasControlView, type DocumentShapeHandle } from './document-shape-canvas'
 
 export interface DocumentImageCanvasTarget { source: DocumentModel; imageId: string; imageIds?: string[]; selection: DocumentSelection; host?: DocumentAuxiliaryBlockHost; inputSession?: DocumentInputSession }
 export interface DocumentImageCanvasCommandRequest { target: DocumentImageCanvasTarget; command: DocumentImageCommand }
 export interface DocumentImageCanvasOperationRequest { target: DocumentImageCanvasTarget; mode: 'edit' | 'crop' | 'replace' }
-export interface DocumentImageGesture { target: DocumentImageCanvasTarget; image: DocumentImage; rectangle: LayoutImage; start: { x: number; y: number }; pageOrigin: { x: number; y: number }; corner?: 'nw' | 'ne' | 'sw' | 'se'; rotate?: boolean; pointerId: number; zoom: number }
+export interface DocumentImageGesture { target: DocumentImageCanvasTarget; image: DocumentImage; rectangle: LayoutImage; start: { x: number; y: number }; pageOrigin: { x: number; y: number }; corner?: Exclude<DocumentShapeHandle, 'rotate'>; rotate?: boolean; pointerId: number; zoom: number; canvasResize?: boolean }
 export interface DocumentImageGestureResult { patch: DocumentImagePatch; rectangle: DocumentImageFrame }
 export interface DocumentImageBatchGesture { target: DocumentImageCanvasTarget; members: DocumentImageBatchMember[]; rectangle: DocumentImageFrame; start: { x: number; y: number }; corner?: DocumentImageGesture['corner']; rotate?: boolean; pointerId: number; zoom: number }
 export interface DocumentImageBatchGestureResult { transform: DocumentImageBatchTransform; updates: DocumentImageBatchUpdate[]; rectangle: DocumentImageFrame }
@@ -85,15 +86,16 @@ export function documentImageAtPoint(model: DocumentModel, layout: DocumentLayou
     return Math.abs(localX) <= (image.paintWidth ?? image.width) / 2 && Math.abs(localY) <= (image.paintHeight ?? image.height) / 2
   })
 }
-export function documentImageResizeCorner(rectangle: DocumentImageFrame, x: number, y: number, zoom: number): DocumentImageGesture['corner'] {
-  const tolerance = 7 / Math.max(0.1, zoom / 100)
-  for (const point of documentImageFrameCorners(rectangle)) {
-    if (Math.abs(x - point.x) <= tolerance && Math.abs(y - point.y) <= tolerance) return point.corner
-  }
+export function documentImageCanvasHandleAt(rectangle: DocumentImageFrame, x: number, y: number, zoom: number, view?: DocumentShapeCanvasControlView, pointerType = 'mouse'): DocumentShapeHandle | undefined {
+  return documentShapeCanvasControlAt(documentShapeCanvasTransformer({geometry:documentImageFrameGeometry(rectangle)},zoom,view).controls,x,y,zoom,pointerType)?.kind
 }
-export function documentImageAtRotationHandle(rectangle: DocumentImageFrame, x: number, y: number, zoom: number): boolean {
-  const handle = documentImageRotationHandle(rectangle, zoom), tolerance = 7 / Math.max(0.1, zoom / 100)
-  return Math.hypot(x - handle.x, y - handle.y) <= tolerance
+/** Compatibility helpers use the same controls as image drawing and picking. */
+export function documentImageResizeCorner(rectangle: DocumentImageFrame, x: number, y: number, zoom: number, view?: DocumentShapeCanvasControlView): DocumentImageGesture['corner'] {
+  const handle = documentImageCanvasHandleAt(rectangle,x,y,zoom,view)
+  return handle === 'rotate' ? undefined : handle
+}
+export function documentImageAtRotationHandle(rectangle: DocumentImageFrame, x: number, y: number, zoom: number, view?: DocumentShapeCanvasControlView): boolean {
+  return documentImageCanvasHandleAt(rectangle,x,y,zoom,view) === 'rotate'
 }
 function rotationDelta(rectangle: DocumentImageFrame, start: { x: number; y: number }, x: number, y: number, snap: boolean): number {
   const centerX = rectangle.x + rectangle.width / 2, centerY = rectangle.y + rectangle.height / 2
@@ -106,11 +108,16 @@ export function documentImageBatchGestureResult(gesture: DocumentImageBatchGestu
   let transform: DocumentImageBatchTransform
   if (gesture.rotate) transform = { angle: rotationDelta(old, gesture.start, x, y, snap) }
   else if (gesture.corner) {
-    const origin = { x: old.x + (gesture.corner.endsWith('w') ? old.width : 0), y: old.y + (gesture.corner.startsWith('n') ? old.height : 0) }
-    const startX = gesture.start.x - origin.x, startY = gesture.start.y - origin.y, lengthSquared = startX ** 2 + startY ** 2
+    const horizontal = gesture.corner.includes('e') || gesture.corner.includes('w'), vertical = gesture.corner.includes('n') || gesture.corner.includes('s'),
+      origin = { x: old.x + (horizontal ? gesture.corner.includes('w') ? old.width : 0 : old.width/2),
+        y: old.y + (vertical ? gesture.corner.includes('n') ? old.height : 0 : old.height/2) },
+      spanX = horizontal ? (gesture.corner.includes('w') ? -old.width : old.width) : 0,
+      spanY = vertical ? (gesture.corner.includes('n') ? -old.height : old.height) : 0, lengthSquared = spanX ** 2 + spanY ** 2
     const minimum = Math.max(...gesture.members.map(member => 0.1 / Math.min(member.image.width, member.image.height)))
     const maximum = Math.min(...gesture.members.map(member => 100_000 / Math.max(member.image.width, member.image.height)))
-    const scale = Math.max(minimum, Math.min(maximum, lengthSquared ? ((x - origin.x) * startX + (y - origin.y) * startY) / lengthSquared : 1))
+    // Displacement excludes the screen gap and the press position inside a control.
+    // Batch commands retain their existing uniform-scale public contract.
+    const scale = Math.max(minimum, Math.min(maximum, lengthSquared ? 1 + ((x - gesture.start.x) * spanX + (y - gesture.start.y) * spanY) / lengthSquared : 1))
     transform = { scale, origin }
   } else transform = { x: x - gesture.start.x, y: y - gesture.start.y }
   const updates = transformDocumentImageBatch(gesture.members, transform)
@@ -120,11 +127,20 @@ export function documentImageBatchGestureResult(gesture: DocumentImageBatchGestu
 /** The pointer preview never changes the model; pointer-up commits one object command. */
 export function documentImageGestureResult(gesture: DocumentImageGesture, x: number, y: number, unlockRatio = false, snapRotation = false): DocumentImageGestureResult {
   const dx = x - gesture.start.x, dy = y - gesture.start.y, old = gesture.rectangle
-  if(old.localGeometry){const world={...old.localGeometry,matrix:multiplyDrawingAffine({a:1,b:0,c:0,d:1,e:old.x,f:old.y},old.localGeometry.matrix)},geometry=documentDrawingGestureGeometry(world,gesture.start,{x,y},gesture.rotate?'rotate':gesture.corner,gesture.rotate?snapRotation:!unlockRatio&&gesture.image.keepAspectRatio!==false),bounds=drawingAffineBounds(geometry),frame=drawingAffineFrame(geometry),
-    rectangle:DocumentImageFrame={x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,paintWidth:frame.width,paintHeight:frame.height,angle:Math.atan2(geometry.matrix.b,geometry.matrix.a)*180/Math.PI,localGeometry:documentImageRelativeGeometry(geometry,bounds.width,bounds.height)},
-    patch:DocumentImagePatch={drawingGeometry:geometry,width:frame.width,height:frame.height,angle:rectangle.angle,...(gesture.image.wrappingStyle==='inline'?{}:{positionH:{relativeFrom:0,posOffset:bounds.left-gesture.pageOrigin.x},positionV:{relativeFrom:0,posOffset:bounds.top-gesture.pageOrigin.y}})}
-    if(!gesture.corner&&!gesture.rotate){patch.wrappingStyle=(gesture.image.wrappingStyle??'inline')==='inline'?'inFrontOfText':gesture.image.wrappingStyle;patch.positionH={relativeFrom:0,posOffset:bounds.left-gesture.pageOrigin.x};patch.positionV={relativeFrom:0,posOffset:bounds.top-gesture.pageOrigin.y}}
-    return {rectangle,patch}}
+  if(old.localGeometry||gesture.canvasResize&&gesture.corner){
+    const world=documentImageFrameGeometry(old),keepRatio=!unlockRatio&&gesture.image.keepAspectRatio!==false,handle=gesture.rotate?'rotate':gesture.corner,
+      geometry=gesture.canvasResize?documentShapePointerGeometry(world,gesture.start,{x,y},handle,keepRatio,snapRotation)
+        :documentDrawingGestureGeometry(world,gesture.start,{x,y},handle,gesture.rotate?snapRotation:keepRatio),
+      bounds=drawingAffineBounds(geometry),frame=drawingAffineFrame(geometry),inline=(gesture.image.wrappingStyle??'inline')==='inline',
+      rectangle:DocumentImageFrame={x:bounds.left,y:bounds.top,width:bounds.width,height:bounds.height,paintWidth:frame.width,paintHeight:frame.height,angle:old.localGeometry?Math.atan2(geometry.matrix.b,geometry.matrix.a)*180/Math.PI:old.angle,
+        ...(old.localGeometry?{localGeometry:documentImageRelativeGeometry(geometry,bounds.width,bounds.height)}:{})},
+      patch:DocumentImagePatch={...(old.localGeometry?{drawingGeometry:geometry,width:frame.width,height:frame.height,angle:rectangle.angle}
+        :{width:gesture.image.width*frame.width/(old.paintWidth??old.width),height:gesture.image.height*frame.height/(old.paintHeight??old.height)}),
+        ...(inline?{}:{positionH:{relativeFrom:0,posOffset:bounds.left-gesture.pageOrigin.x},positionV:{relativeFrom:0,posOffset:bounds.top-gesture.pageOrigin.y}})}
+    if(!gesture.corner&&!gesture.rotate){patch.wrappingStyle=inline?'inFrontOfText':gesture.image.wrappingStyle;patch.positionH={relativeFrom:0,posOffset:bounds.left-gesture.pageOrigin.x};patch.positionV={relativeFrom:0,posOffset:bounds.top-gesture.pageOrigin.y}}
+    else if(inline){rectangle.x=old.x;rectangle.y=old.y}
+    return {rectangle,patch}
+  }
   if (gesture.rotate) {
     const angle = ((gesture.image.angle ?? 0) + rotationDelta(old, gesture.start, x, y, snapRotation) + 360) % 360
     const radians = angle * Math.PI / 180, paintWidth = old.paintWidth ?? old.width, paintHeight = old.paintHeight ?? old.height
@@ -146,11 +162,12 @@ export function documentImageGestureResult(gesture: DocumentImageGesture, x: num
   } }
   const angle = (old.angle ?? 0) * Math.PI / 180, cosine = Math.cos(angle), sine = Math.sin(angle)
   const localDx = dx * cosine + dy * sine, localDy = -dx * sine + dy * cosine
-  const signX = gesture.corner.endsWith('w') ? -1 : 1, signY = gesture.corner.startsWith('n') ? -1 : 1
+  const horizontal = gesture.corner.includes('w') || gesture.corner.includes('e'), vertical = gesture.corner.includes('n') || gesture.corner.includes('s'),
+    signX = horizontal ? gesture.corner.includes('w') ? -1 : 1 : 0, signY = vertical ? gesture.corner.includes('n') ? -1 : 1 : 0
   const oldWidth = old.paintWidth ?? old.width, oldHeight = old.paintHeight ?? old.height
   let width = Math.max(0.1 * oldWidth / gesture.image.width, oldWidth + signX * localDx)
   let height = Math.max(0.1 * oldHeight / gesture.image.height, oldHeight + signY * localDy)
-  if (gesture.image.keepAspectRatio !== false && !unlockRatio) {
+  if (horizontal && vertical && gesture.image.keepAspectRatio !== false && !unlockRatio) {
     const ratio = Math.max(0.1 / Math.min(gesture.image.width, gesture.image.height),
       Math.min(100_000 / Math.max(gesture.image.width, gesture.image.height), Math.abs(localDx / oldWidth) >= Math.abs(localDy / oldHeight) ? width / oldWidth : height / oldHeight))
     width = oldWidth * ratio; height = oldHeight * ratio

@@ -6,7 +6,7 @@ import { setDocumentImageAtom } from '../src/features/document/images/document-i
 import { documentImageEntries } from '../src/features/document/images/document-image-model.ts'
 import { DOCUMENT_IMAGE_ALIGN_TYPES, alignDocumentImageBatch, assertDocumentImageBatchMembers, documentImageBatchBounds,
   documentImageBatchMembers, transformDocumentImageBatch } from '../src/features/document/images/document-image-batch.ts'
-import { documentImageBox, documentImageRotationHandle } from '../src/features/document/layout/document-image-layout.ts'
+import { documentImageBox, documentImageFrameGeometry, documentImageRotationHandle } from '../src/features/document/layout/document-image-layout.ts'
 import { emptyLayout, layoutDocument } from '../src/features/document/layout/document-layout.ts'
 import { executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
 import { captureDocumentImageCanvasTarget, documentImageAtRotationHandle, documentImageBatchGestureResult, documentImageCanvasCommandMatchesTarget,
@@ -16,6 +16,7 @@ import { DOCUMENT_RICH_CLIPBOARD_ATTRIBUTE, readDocumentRichClipboardPayload } f
 import { copyDocumentBlocksForPaste } from '../src/features/document/services/document-block-paste.ts'
 import { createDocumentContentControl } from '../src/features/document/services/content-controls.ts'
 import { sceneFromDocument, sceneOffset } from '../src/features/document/rendering/document-scene.ts'
+import { drawingAffineBounds, drawingAffinePoint } from '../src/domain/drawing-affine.ts'
 
 // Deferred DOC-07 contracts. No test, renderer, Vite or browser was started in this batch.
 const copy = value => structuredClone(value), near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} != ${expected}`)
@@ -161,7 +162,9 @@ test('rotation handle hit testing keeps its screen distance at different zooms a
   const model = document(), current = members(model), rectangle = documentImageBatchBounds(current)
   for (const zoom of [50, 100, 200]) {
     const handle = documentImageRotationHandle(rectangle, zoom)
-    near(Math.hypot(handle.x - handle.stemX, handle.y - handle.stemY) * zoom / 100, 24)
+    near(Math.hypot(handle.x - handle.stemX, handle.y - handle.stemY) * zoom / 100, 38)
+    near((handle.y-rectangle.y-rectangle.height)*zoom/100,41)
+    near((handle.stemY-rectangle.y-rectangle.height)*zoom/100,3)
     assert.equal(documentImageAtRotationHandle(rectangle, handle.x, handle.y, zoom), true)
     assert.equal(documentImageAtRotationHandle(rectangle, handle.x + 20 * 100 / zoom, handle.y, zoom), false)
   }
@@ -176,7 +179,7 @@ test('single rotated-object gesture preserves its center and updates a page-rela
   const model = document(), current = members(model, ['a'])[0], rectangle = current.rectangle, start = documentImageRotationHandle(rectangle, 100)
   const center = { x: rectangle.x + rectangle.width / 2, y: rectangle.y + rectangle.height / 2 }, before = copy(model)
   const result = documentImageGestureResult({ target: captureDocumentImageCanvasTarget(model, 'a', selection), image: current.image, rectangle,
-    start, rotate: true, pointerId: 1, pageOrigin: origin, zoom: 100 }, center.x + Math.abs(start.y - center.y), center.y)
+    start, rotate: true, pointerId: 1, pageOrigin: origin, zoom: 100 }, center.x - Math.abs(start.y - center.y), center.y)
   near(result.patch.angle, 90); near(result.rectangle.x + result.rectangle.width / 2, center.x); near(result.rectangle.y + result.rectangle.height / 2, center.y)
   near(result.patch.positionH.posOffset, result.rectangle.x - origin.x); assert.deepEqual(model, before)
 })
@@ -290,7 +293,7 @@ test('the shared scene previews every member with the same local rotation and di
   const model = document(), layout = layoutDocument(model, measurer), current = documentImageBatchMembers(model, layout, ['a', 'b', 'c']), before = copy(model)
   const updates = transformDocumentImageBatch(current, { x: 15, y: 20 }), viewport = { width: 1000, height: 1000, scrollLeft: 0, scrollTop: 0, zoom: 150 }
   const scene = sceneFromDocument(model, layout, viewport, { selection, focused: true, caretVisible: true, composing: false,
-    images: new Map([[src, { complete: true, naturalWidth: 1, naturalHeight: 1 }]]), imageSelection: documentImageBatchBounds(current),
+    images: new Map([[src, { complete: true, naturalWidth: 1, naturalHeight: 1 }]]), imageSelection: documentImageBatchBounds(current), imageHandles:false,
     imageSelections: updates.map(update => update.rectangle), imagePreviews: updates.map(update => ({ imageId: update.imageId, page: 0, rectangle: update.rectangle })) })
   const commands = scene.commands.filter(command => command.kind === 'image'), offset = sceneOffset(layout, viewport)
   assert.equal(commands.length, 3)
@@ -303,7 +306,7 @@ test('the shared scene previews every member with the same local rotation and di
   const color = 'rgb(22, 119, 255)'
   const outlines = scene.commands.filter(command => command.kind === 'rect' && command.fill === 'transparent' && command.stroke === color)
   const edges = scene.commands.filter(command => command.kind === 'line' && command.color === color)
-  assert.equal(outlines.length * 4 + edges.length, 17, 'each member and the group retain four edges plus one group rotation stem')
+  assert.equal(outlines.length * 4 + edges.length, 16, 'each member and the group retain the same four-edge transformer outline')
   assert.equal(scene.commands.some(command => command.kind === 'line' && command.color === '#24569c'), false)
   assert.deepEqual(model, before)
 })
@@ -319,4 +322,49 @@ test('page-scoped previews do not move the same header drawing occurrence on ano
     images: new Map([[src, { complete: true, naturalWidth: 1, naturalHeight: 1 }]]), imagePreviews: [{ imageId: 'a', page: 0, rectangle: { ...first, x: first.x + 25 } }] })
   const commands = scene.commands.filter(command => command.kind === 'image')
   assert.equal(commands.length, 2); near(commands[0].x, shift.x + first.x + 25); near(commands[1].x, shift.x + repeated.x)
+})
+
+test('batch side resizing keeps the opposite midpoint fixed and retains the uniform public scale contract', () => {
+  const model=document(),current=members(model),rectangle=documentImageBatchBounds(current),before=copy(model),
+    target=captureDocumentImageCanvasTarget(model,'c',selection,undefined,undefined,['a','b','c'])
+  for(const corner of ['n','e','s','w']){
+    const horizontal=corner==='e'||corner==='w',negative=corner==='n'||corner==='w',
+      start={x:rectangle.x+(horizontal?(negative?-3:rectangle.width+3):rectangle.width/2),
+        y:rectangle.y+(horizontal?rectangle.height/2:negative?-3:rectangle.height+3)},
+      result=documentImageBatchGestureResult({target,members:current,rectangle,start,corner,pointerId:1,zoom:100},
+        start.x+(horizontal?(negative?-1:1)*rectangle.width*.2:0),start.y+(horizontal?0:(negative?-1:1)*rectangle.height*.2))
+    near(result.transform.scale,1.2)
+    near(result.rectangle.width,rectangle.width*1.2);near(result.rectangle.height,rectangle.height*1.2)
+    const factor=negative?1:0
+    if(horizontal){near(result.rectangle.x+result.rectangle.width*factor,rectangle.x+rectangle.width*factor);near(result.rectangle.y+result.rectangle.height/2,rectangle.y+rectangle.height/2)}
+    else{near(result.rectangle.y+result.rectangle.height*factor,rectangle.y+rectangle.height*factor);near(result.rectangle.x+result.rectangle.width/2,rectangle.x+rectangle.width/2)}
+    for(const [index,update] of result.updates.entries()){
+      near(update.patch.width,current[index].image.width*1.2);near(update.patch.height,current[index].image.height*1.2)
+    }
+  }
+  assert.deepEqual(model,before)
+})
+
+test('batch transforms retain reflected shear in preview geometry and the committed relayout without changing crop or resource identity', () => {
+  const model=document(),data=datum(model,'b')
+  data.drawingGeometry={width:data.width,height:data.height,matrix:{a:-1,b:.2,c:.35,d:1,e:120,f:30}}
+  data.crop={top:.1,right:.2,bottom:0,left:0}
+  const current=members(model),before=copy(model),transform={x:15,y:25,scale:1.25,angle:90,origin:{x:200,y:200}},
+    updates=transformDocumentImageBatch(current,transform),old=current.find(member=>member.imageId==='b'),next=updates.find(update=>update.imageId==='b'),
+    original=documentImageFrameGeometry(old.rectangle),preview=documentImageFrameGeometry(next.rectangle)
+  assert.ok(preview.matrix.a*preview.matrix.d-preview.matrix.b*preview.matrix.c<0)
+  for(const [x,y] of [[0,0],[original.width,0],[original.width,original.height],[0,original.height]]){
+    const a=drawingAffinePoint(original.matrix,x,y),b=drawingAffinePoint(preview.matrix,x,y)
+    near(b.x,200-(a.y-200)*1.25+15);near(b.y,200+(a.x-200)*1.25+25)
+  }
+  const bounds=drawingAffineBounds(preview)
+  near(bounds.left,next.rectangle.x);near(bounds.top,next.rectangle.y);near(bounds.width,next.rectangle.width);near(bounds.height,next.rectangle.height)
+  assert.deepEqual(model,before)
+  execute(model,{id:'doc.command.transform-images',members:current,transform})
+  const committed=documentImageFrameGeometry(members(model).find(member=>member.imageId==='b').rectangle)
+  for(const [x,y] of [[0,0],[original.width,0],[original.width,original.height],[0,original.height]]){
+    const a=drawingAffinePoint(preview.matrix,x,y),b=drawingAffinePoint(committed.matrix,x,y)
+    near(a.x,b.x);near(a.y,b.y)
+  }
+  assert.deepEqual(datum(model,'b').crop,data.crop);assert.equal(datum(model,'b').resourceId,data.resourceId)
 })

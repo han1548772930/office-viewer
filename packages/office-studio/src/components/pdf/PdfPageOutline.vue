@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Button, Empty, Tooltip, Tree, theme } from 'antdv-next'
 import type { TreeDataNode, TreeEmits } from 'antdv-next'
 import { BookmarkPlus, CornerDownRight, Move, Pencil, Trash2, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction } from '../../features/pdf/pdf-workbench-actions.ts'
+import { usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
 
 type OutlineEntry = ReturnType<FPdf['getOutline']>[number]
 type OutlineAction = 'add' | 'child' | 'edit' | 'move' | 'delete'
 const props = defineProps<{ entries: readonly OutlineEntry[]; currentId: string; selectedId?: string; editable?: boolean; busy?: boolean;
+  interactionOwner?: unknown; revision?: number; interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean;
   visible?: boolean; isActionDisabled?: (action: string) => boolean }>()
 const emit = defineEmits<{ close: []; select: [id: string]; execute: [action: PdfWorkbenchAction, id?: string] }>()
 const editActions = { add: actions.addBookmark, child: actions.addChildBookmark, edit: actions.editBookmark,
   move: actions.moveBookmark, delete: actions.removeBookmark } as const
 const { token } = theme.useToken()
 const body = ref<HTMLElement>()
+const selectionReveal = usePdfPanelReveal(() => body.value)
 const tree = ref<{ scrollTo(options: { key: string; align: 'auto' }): void }>()
 const height = ref(340)
 const userExpanded = ref<string[]>()
@@ -62,16 +65,20 @@ function edit(action: OutlineAction): void {
   if (!editDisabled(action)) emit('execute', editActions[action], action === 'add' ? undefined : shownSelection.value)
 }
 
-watch([shownSelection, () => props.visible], ([id, visible]) => {
+watch(() => props.interactionOwner, () => { userExpanded.value = undefined; selectionReveal.cancel() }, { flush: 'sync' })
+watch([shownSelection, () => props.visible, () => props.interactionOwner, body], ([id, visible, owner], _previous, onCleanup) => {
   if (!id || visible === false) return
   const path = new Set(expanded.value), visited = new Set<string>()
   let parent = entriesById.value.get(id)?.parentId
   while (parent && !visited.has(parent)) { visited.add(parent); path.add(parent); parent = entriesById.value.get(parent)?.parentId }
   userExpanded.value = [...path]
-  void nextTick(() => {
-    if (body.value?.isConnected && shownSelection.value === id && props.visible !== false) tree.value?.scrollTo({ key: id, align: 'auto' })
-  })
-}, { immediate: true })
+  const revision = props.revision, pageId = props.currentId, target = tree.value
+  onCleanup(selectionReveal.cancel)
+  void selectionReveal.reveal(() => shownSelection.value === id && props.visible !== false && props.interactionOwner === owner
+    && props.revision === revision && props.currentId === pageId && tree.value === target
+    && (revision === undefined || props.interactionCurrent?.(owner, revision, pageId) !== false),
+  () => target?.scrollTo({ key: id, align: 'auto' }))
+}, { immediate: true, flush: 'post' })
 
 onMounted(() => {
   const element = body.value

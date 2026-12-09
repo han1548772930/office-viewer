@@ -11,6 +11,7 @@ import { chartLabelBackground, chartLabelBackgroundPaint } from './chart-label-b
 import { drawChartSector } from './chart-sector-draw'
 import { chartSunburstCenterText, chartSunburstLabelAnchor, chartSunburstLabelFits, chartSunburstLabelText, chartSunburstLabelVisible, chartSunburstSectorRect,
   chartSunburstTotal, resolveChartSunburstCenterLabel, resolveChartSunburstLabel } from './chart-sunburst'
+import { tagChartCanvasContentCommands } from './chart-element-interaction'
 
 /** Both native and common Canvas consume the same semantic hierarchy and
  * prepared ring geometry. Labels keep full content; they are never compressed. */
@@ -20,15 +21,18 @@ export function drawChartSunburst(commands: DrawCommand[], data: ChartData, char
   if (!sectors) throw new TypeError('旭日图绘制需要匹配的完整层级布局。')
   const center = { x: layout.plot.x + layout.plot.width / 2, y: layout.plot.y + layout.plot.height / 2 }, total = chartSunburstTotal(data.hierarchy ?? [])
   const source = data.series[0]!
-  for (const sector of sectors) {
+  for (const [layoutIndex, sector] of sectors.entries()) {
+    const first = commands.length
     const style = chartHierarchyPointStyle(chart, source.field, sector, palette, source.sourceName ?? source.name)
     // A signed parent's child can exceed a full turn. The locked Sector shape
     // paints one circle; cap only physical tessellation, retaining raw angles.
     drawChartSector(commands, center, sector.inner, sector.outer, sector.start, Math.min(sector.end, sector.start + Math.PI * 2),
       chartColorOpacity(style.color!, style.fillOpacity ?? 1), { color: background, width: 2, ...style.border }, layout.plot,
       chartFillPatternPaint(style.fillPattern, style.fillOpacity ?? 1), chartOfficePathPaint(style))
+    tagChartCanvasContentCommands(commands, first, { kind: 'hierarchy', mode: 'sunburst', layoutIndex })
   }
-  for (const sector of sectors) {
+  for (const [layoutIndex, sector] of sectors.entries()) {
+    const first = commands.length
     const style = chartHierarchyPointStyle(chart, source.field, sector, palette, source.sourceName ?? source.name), label = resolveChartSunburstLabel(chart, style.label)
     if (!chartSunburstLabelVisible(sector.renderNode, total, label)) continue
     const text = chartSunburstLabelText(sector.renderNode, label, data.date1904)
@@ -49,6 +53,7 @@ export function drawChartSunburst(commands: DrawCommand[], data: ChartData, char
     }
     for (let line = 0; line < lines.length; line++) commands.push({ kind: 'text', ...transform({ x: 0, y: top + (line + 0.5) * lineHeight }),
       text: lines[line]!, font, color: label.color ?? color, align: anchor.align, baseline: 'middle', rotation: anchor.rotation, clip: layout.frame })
+    tagChartCanvasContentCommands(commands, first, { kind: 'hierarchy', mode: 'sunburst', layoutIndex })
   }
   const centerLabel = resolveChartSunburstCenterLabel(chart)
   if (centerLabel.visible) commands.push({ kind: 'text', ...center, text: chartSunburstCenterText(data.hierarchy ?? [], centerLabel, data.date1904),

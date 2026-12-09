@@ -1,7 +1,8 @@
 import type { DocumentModel } from '../../../domain/model'
 import type { DocumentDrawingChartDTO } from '../../../domain/document-charts'
 import type { DrawCommand } from '../../../rendering/contracts'
-import { drawChartData } from '../../charts/chart-draw'
+import { prepareDocumentChartContent, type DocumentChartContentFrame, type DocumentChartHoverContent } from './document-chart-content'
+import type { ChartVector } from '../../charts/chart-geometry'
 import { documentChartRenderInput } from './document-chart-render'
 import { DocumentChartSettingsComputer } from './document-chart-settings'
 import { documentChartPermissionTargets } from './document-chart-model'
@@ -13,7 +14,8 @@ import type { ChartThemeRegistry } from '../../charts/chart-theme-registry'
 import type { OfficeComputeClient, ComputeClientOptions } from '../../../compute/client'
 
 export type DocumentChartRenderSources = ReadonlyMap<string, readonly DrawCommand[]>
-interface ChartRenderEntry { signature: string; commands: DrawCommand[]; estimatedBytes: number }
+interface ChartRenderEntry { signature: string; frame: DocumentChartContentFrame; commands: DrawCommand[]; estimatedBytes: number }
+export interface DocumentChartHoverSource extends DocumentChartHoverContent { source: readonly DrawCommand[] }
 interface WantedChart { chart: DocumentDrawingChartDTO; theme: ChartRenderTheme; signature: string; userId?: string }
 interface ChartRenderJob { id: string; signature: string; epoch: number; userId?: string; controller: AbortController; promise?: Promise<void> }
 const defaultRenderTheme: ChartRenderTheme = Object.freeze({})
@@ -60,7 +62,7 @@ export class DocumentChartRenderOwner {
       // signing the full embedded matrix would scan it on the UI thread.
       let author = this.signatures.get(chart)
       if (!author || author.revision !== chart.revision) { author = { revision: chart.revision, signature: String(++this.nextSignature) }; this.signatures.set(chart, author) }
-      const signature = `${this.epoch}:${author.signature}`, resolved = themes?.resolve(chart, renderTheme) ?? { chart, theme: renderTheme }
+      const signature = JSON.stringify([this.epoch, model.id, permission?.userId, author.signature]), resolved = themes?.resolve(chart, renderTheme) ?? { chart, theme: renderTheme }
       wanted.set(chart.id, { ...resolved, signature, userId: permission?.userId })
       if (this.cache.get(chart.id)?.signature !== signature) this.cache.delete(chart.id)
     }
@@ -82,16 +84,42 @@ export class DocumentChartRenderOwner {
     this.active = job
     const current = () => {
       const wanted = this.wanted.get(job.id)
-      if (this.disposed || controller.signal.aborted || this.active !== job || job.epoch !== this.epoch || !this.themeCurrent() || wanted?.signature !== job.signature || wanted.userId !== target.userId || !this.viewable(job.id)) throw new Error('文档图表绘制来源已变化。')
+      if (this.disposed || controller.signal.aborted || this.active !== job || job.epoch !== this.epoch || !this.themeCurrent() || wanted?.signature !== job.signature || wanted.userId !== target.userId || this.permission?.userId !== job.userId || !this.viewable(job.id)) throw new Error('文档图表绘制来源已变化。')
     }
     job.promise = this.computer.prepare(target.chart, controller.signal, current, this.model?.id).then(async prepared => {
       current()
       if (!prepared.data) throw new Error('文档图表没有返回当前数据。')
       const input = documentChartRenderInput(target.chart), context = { signal: controller.signal, assertCurrent: current, memoryBudgetBytes: this.maximumBytes },
-        dataBytes = await estimateChartDataMemory(prepared.data, context), retainedBytes = this.estimatedBytes
-      assertChartPreparationMemory(retainedBytes + dataBytes + estimateChartFinalLayoutMemory(prepared.data, input, prepared.statistics ?? {}), context)
-      const commands = drawChartData(prepared.data, input, target.theme, prepared.statistics)
-      let estimatedBytes = commands.length * 256
+        dataBytes = await estimateChartDataMemory(prepared.data, context)
+      const finalLayoutBytes = estimateChartFinalLayoutMemory(prepared.data, input, prepared.statistics ?? {})
+      let retainedBytes = this.estimatedBytes
+      const reserveMemory = (bytes: number) => {
+        current(); assertChartPreparationMemory(bytes, context)
+        if (retainedBytes + bytes > this.maximumBytes) {
+          retainedBytes = this.estimatedBytes
+          let changed = false
+          for (const [id, entry] of this.cache) {
+            if (retainedBytes + bytes <= this.maximumBytes) break
+            retainedBytes -= entry.estimatedBytes; this.cache.delete(id); changed = true
+            const wanted = this.wanted.get(id)
+            if (wanted) {
+              this.failed.set(id, wanted.signature)
+              this.failureReasons.set(id, new RangeError('当前可见图表场景总量超过缓存预算。'))
+            }
+            this.error('当前可见图表场景总量超过缓存预算。')
+            current()
+          }
+          if (changed) this.changed()
+        }
+        current(); assertChartPreparationMemory(retainedBytes + bytes, context)
+      }
+      reserveMemory(dataBytes + finalLayoutBytes)
+      const frame = prepareDocumentChartContent(prepared.data, input, target.theme, prepared.statistics,
+        { ...context, memoryBudgetBytes: Math.max(1, this.maximumBytes - dataBytes - finalLayoutBytes),
+          reserveMemory: bytes => reserveMemory(dataBytes + finalLayoutBytes + bytes) }), commands = frame.commands,
+        derivedBytes = frame.data === prepared.data ? 0 : await estimateChartDataMemory(frame.data, context)
+      let estimatedBytes = dataBytes + derivedBytes + finalLayoutBytes
+        + frame.estimatedInteractionBytes + commands.length * 256
       for (const command of commands) {
         if (command.kind === 'text') estimatedBytes += (command.text.length + command.font.length + command.color.length) * 2
         else if (command.kind === 'polygon') estimatedBytes += command.points.length * 48
@@ -99,14 +127,18 @@ export class DocumentChartRenderOwner {
       }
       current()
       if (commands.length > 500000 || estimatedBytes > this.maximumBytes) throw new RangeError('文档图表场景超过缓存预算。')
-      let retained = [...this.cache.values()].reduce((bytes, row) => bytes + row.estimatedBytes, 0)
-      for (const [id, entry] of this.cache) { if (retained + estimatedBytes <= this.maximumBytes) break; retained -= entry.estimatedBytes; this.cache.delete(id); const wanted = this.wanted.get(id); if (wanted) this.failed.set(id, wanted.signature); this.error('当前可见图表场景总量超过缓存预算。') }
-      this.cache.set(job.id, { signature: job.signature, commands, estimatedBytes }); this.changed()
+      reserveMemory(estimatedBytes)
+      this.cache.set(job.id, { signature: job.signature, frame, commands, estimatedBytes }); this.changed()
     }).catch(reason => {
       if (!controller.signal.aborted && !this.disposed && job.epoch === this.epoch && this.themeCurrent() && this.wanted.get(job.id)?.signature === job.signature) { this.failed.set(job.id, job.signature); this.failureReasons.set(job.id, reason); this.error(reason instanceof Error ? reason.message : String(reason)); this.changed() }
     }).finally(() => { if (this.active === job) this.active = undefined; this.pump() })
   }
-  sources(): DocumentChartRenderSources { return this.themeCurrent() ? new Map([...this.cache].map(([id, entry]) => [id, entry.commands])) : new Map() }
+  sources(): DocumentChartRenderSources { return this.themeCurrent() ? new Map([...this.cache].filter(([id, entry]) => this.wanted.get(id)?.signature === entry.signature && this.wanted.get(id)?.userId === this.permission?.userId && this.viewable(id)).map(([id, entry]) => [id, entry.commands])) : new Map() }
+  contentAt(id: string, point: ChartVector): DocumentChartHoverSource | undefined {
+    const entry = this.cache.get(id)
+    if (this.disposed || !this.themeCurrent() || !entry || this.wanted.get(id)?.signature !== entry.signature || this.wanted.get(id)?.userId !== this.permission?.userId || !this.viewable(id)) return
+    return { ...entry.frame.contentAt(point), source: entry.commands }
+  }
   get estimatedBytes(): number { return [...this.cache.values()].reduce((bytes, row) => bytes + row.estimatedBytes, 0) }
   async ready(): Promise<void> {
     while (this.active) { await this.active.promise; if (this.disposed) throw new Error('文档图表绘制已释放。') }

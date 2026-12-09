@@ -60,10 +60,15 @@ test('two Ant flip switches edit a paragraph atom in one history entry and retai
   assert.equal((await images())[0].image.flipY, true); assert.equal(await text(), 'LEFT\uFFFCRIGHT')
 })
 
-test('clicking an inline image selects its source range and arrow navigation, typing and Backspace preserve adjacent text', async () => {
+test('inline image arrows retain the object and flow; Escape returns to body navigation, typing and Backspace preserve adjacent text', async () => {
   await clickImage()
   await expect.poll(async () => { const state = await location(); return [state.selection.anchor.offset, state.selection.focus.offset] }).toEqual([4, 5])
-  await input().press('ArrowRight'); await expect.poll(async () => (await location()).selection.focus.offset).toBe(5)
+  const before=await images(),historyBefore=await history()
+  await input().press('ArrowRight')
+  await expect.poll(async()=>{const state=await location();return [state.selection.anchor.offset,state.selection.focus.offset]}).toEqual([4,5])
+  assert.deepEqual(await images(),before);assert.deepEqual(await history(),historyBefore)
+  await expect(page.getByRole('toolbar',{name:'图片操作',exact:true})).toBeVisible()
+  await input().press('Escape');await input().press('ArrowRight');await expect.poll(async()=>(await location()).selection.focus.offset).toBe(5)
   await input().press('x'); await expect.poll(text).toBe('LEFT\uFFFCxRIGHT')
   assert.equal((await images())[0].imageId, 'inline-image')
   await input().press('ArrowLeft'); await input().press('Backspace'); await expect.poll(text).toBe('LEFTxRIGHT')

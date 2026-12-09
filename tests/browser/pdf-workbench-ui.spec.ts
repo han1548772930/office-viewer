@@ -546,6 +546,41 @@ test('PDF outline navigation and editing preserve selection when UI commands are
   await expect(outline.locator('.ant-tree-node-selected')).toHaveText('First chapter')
 })
 
+for (const title of ['Chapters', 'First chapter']) test(`PDF selecting ${title} commits the active draft and refuses IME on the same page`, async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const identity = await evaluateWorkbench(page, ({ officeAPI, studio }, title) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const object = target.addContentObject({ kind: 'text', text: 'Before', bounds: [.2, .5, .8, .65] })!
+    studio.executeCommandSync('pdf.ui.toggle-outline', { unitId: pdf.getId() })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { object, bookmark: pdf.getOutline().find(entry => entry.title === title)!.id, revision: pdf.getRevision() }
+  }, title)
+  const paper = viewport.locator(activePaperSelector)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const size = (await paper.boundingBox())!
+  await paper.dblclick({ position: { x: size.width * .3, y: size.height * .56 } })
+  const input = paper.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(input).toBeFocused()
+  await input.fill('Accepted from bookmark selection')
+  await input.dispatchEvent('compositionstart')
+  const select = () => evaluateWorkbench(page, ({ officeAPI, studio }, id) => studio.executeCommandSync('pdf.ui.select-bookmark',
+    { unitId: officeAPI.getActivePdf()!.getId(), value: id }), identity.bookmark)
+  expect(await select()).toBe(false)
+  await expect(input).toHaveValue('Accepted from bookmark selection')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(identity.revision)
+  await input.dispatchEvent('compositionend', { data: 'Accepted from bookmark selection' })
+  expect(await select()).toBe(true)
+  await expect(workbench.getByRole('complementary', { name: 'PDF 目录' }).locator('.ant-tree-node-selected')).toHaveText(title)
+  const state = () => evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const pdf = officeAPI.getActivePdf()!
+    return { text: pdf.getPageByIndex(0)!.getContentObjects().find(item => item.id === id)?.text, revision: pdf.getRevision() }
+  }, identity.object)
+  expect(await state()).toEqual({ text: 'Accepted from bookmark selection', revision: identity.revision + 1 })
+  await viewport.press('ControlOrMeta+z')
+  expect((await state()).text).toBe('Before')
+})
+
 test('PDF find keeps the accepted hit on cancelled navigation and shares locks, F3 and IME guards', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
@@ -1016,6 +1051,16 @@ test('PDF Hand tool pans the current page and leaves native text selection to Se
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 - 180, { steps: 4 })
   await page.mouse.up()
   await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBeGreaterThan(100)
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 - 30, { steps: 2 })
+  await expect(viewport).toHaveClass(/is-grabbing/)
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await expect(viewport).not.toHaveClass(/is-grabbing/)
+  const cancelledScroll = await viewport.evaluate(element => element.scrollTop)
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 - 100, { steps: 2 })
+  await page.mouse.up()
+  expect(await viewport.evaluate(element => element.scrollTop)).toBe(cancelledScroll)
   await expect(workbench.getByRole('button', { name: '选择本页文字' })).toBeDisabled()
   await workbench.getByRole('combobox', { name: '选择模式' }).click()
   await page.getByRole('option', { name: '选择文字', exact: true }).click()
@@ -1032,6 +1077,42 @@ function pageAnnotations(page: Page) {
     return pdf.getAnnotations(pdf.getPages()[0]!.id)
   })
 }
+
+test('PDF ink abandons a blurred pointer, then commits one fresh stroke through history and native reopen', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const paper = viewport.locator(activePaperSelector)
+  await workbench.getByRole('tab', { name: '批注', exact: true }).click()
+  await workbench.getByRole('button', { name: '自由画笔', exact: true }).click()
+  await expect(paper).toHaveAttribute('data-pdf-annotation-tool', 'ink')
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const bounds = (await paper.boundingBox())!
+  const before = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  await page.mouse.move(bounds.x + bounds.width * .2, bounds.y + bounds.height * .6)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * .4, bounds.y + bounds.height * .7, { steps: 4 })
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await page.mouse.move(bounds.x + bounds.width * .6, bounds.y + bounds.height * .6, { steps: 4 })
+  await page.mouse.up()
+  expect(await pageAnnotations(page)).toHaveLength(0)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before)
+  await page.mouse.move(bounds.x + bounds.width * .2, bounds.y + bounds.height * .4)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width * .6, bounds.y + bounds.height * .5, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(async () => (await pageAnnotations(page)).length).toBe(1)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before + 1)
+  const stroke = (await pageAnnotations(page))[0]!
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await pageAnnotations(page)).length).toBe(0)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(async () => (await pageAnnotations(page))[0]!.id).toBe(stroke.id)
+  await saveAndReopenPdf(page, viewport)
+  await expect.poll(async () => (await pageAnnotations(page))[0]?.kind).toBe('ink')
+  const reopened = (await pageAnnotations(page))[0]!
+  expect(reopened.strokes[0]!.length).toBe(stroke.strokes[0]!.length)
+  reopened.strokes[0]!.forEach((point, index) => point.forEach((value, axis) => expect(value).toBeCloseTo(stroke.strokes[0]![index]![axis]!, 5)))
+})
 
 test('PDF comment tools create rotated text markup and native ink using persistent appearance and history', async ({ page }) => {
   await openSource(page)
@@ -1149,6 +1230,41 @@ test('PDF note list edits and replies, deletes the annotation thread, and restor
   const reopened = await pageAnnotations(page)
   expect(reopened.find(annotation => annotation.content === 'Addressed.')?.parentId).toBe(reopened.find(annotation => annotation.content === 'Review updated.')?.id)
   expect(reopened.find(annotation => annotation.content === 'Review updated.')?.resolved).toBe(true)
+})
+
+test('PDF canvas comment selection reveals the complete thread on its own paginated sidebar', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const identity = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, pageId = pdf.getPages()[0]!.id
+    let last = ''
+    for (let index = 0; index < 20; index++) last = pdf.addAnnotation(pageId, { kind: 'text',
+      bounds: index === 19 ? [.76, .7, .82, .76] : [.04, .03 + index * .025, .08, .05 + index * .025],
+      content: `Thread ${index + 1}: ${'Keep the entire review thread together. '.repeat(18)}` })!
+    const reply = pdf.addAnnotation(pageId, { kind: 'text', parentId: last, bounds: [.76, .7, .82, .76], content: 'Final reply to reveal' })!
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: pdf.getId() })
+    return { pageId, last, reply, revision: pdf.getRevision() }
+  })
+  const panel = workbench.getByRole('complementary', { name: 'PDF 批注' })
+  const paper = viewport.locator(activePaperSelector)
+  await expect(panel.locator('.pdf-comment-thread')).toHaveCount(15)
+  await expect(paper).toHaveAttribute('aria-busy', 'false')
+  const size = (await paper.boundingBox())!
+  await paper.click({ position: { x: size.width * .79, y: size.height * .73 } })
+  const last = panel.locator('.pdf-annotation-item').filter({ hasText: 'Final reply to reveal' })
+  await expect(panel.locator('.pdf-comment-thread')).toHaveCount(5)
+  await viewport.focus()
+  // The Canvas hit may select the reply above its root. Both identities must
+  // reach the same thread page, and explicit commands must reveal either one.
+  await evaluateWorkbench(page, ({ officeAPI, studio }, identity) => studio.executeCommandSync('pdf.ui.select-annotation',
+    { unitId: officeAPI.getActivePdf()!.getId(), pageId: identity.pageId, value: identity.reply }), identity)
+  await expect(last).toHaveClass(/is-selected/)
+  await expect.poll(() => last.evaluate(item => {
+    const list = item.closest('.pdf-annotation-list')!, bounds = item.getBoundingClientRect(), viewport = list.getBoundingClientRect()
+    return bounds.bottom > viewport.top && bounds.top < viewport.bottom && list.scrollTop > 0
+  })).toBe(true)
+  await expect(viewport).toBeFocused()
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(identity.revision)
 })
 
 async function pdfStamps(page: Page) {

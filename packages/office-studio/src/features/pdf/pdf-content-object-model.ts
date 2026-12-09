@@ -65,6 +65,13 @@ export interface PdfContentObjectInput {
   chart?: PdfChartData
 }
 
+/** Displayed page geometry for a transient render; it never changes the model. */
+export interface PdfContentObjectTransformPreview {
+  readonly objectId: string
+  readonly bounds: PdfAnnotationBounds
+  readonly angle: number
+}
+
 type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body' | 'wordArt' | 'chart' | 'underline' | 'strikeout'>>
   & Pick<PdfContentObjectInput, 'dividerStyle' | 'body' | 'chart' | 'underline' | 'strikeout'> & { readonly wordArt?: PdfWordArtStyle }
 
@@ -120,24 +127,31 @@ export function contentObjectId(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && value.length <= 256 && encoder.encode(value).length <= 256
 }
 
-export function normalizeContentObject(input: PdfContentObjectInput): NormalizedPdfContentObject {
-  if (!input || !['text', 'rectangle', 'ellipse', 'line', 'image', 'divider', 'paragraph', 'list', 'table'].includes(input.kind)
-    || !Array.isArray(input.bounds) || input.bounds.length !== 4
-    || !input.bounds.every(point => Number.isFinite(point) && Math.abs(point) <= 1e6)) {
+function normalizedGeometry(kind: PdfContentObjectKind, bounds: PdfAnnotationBounds, angle = 0) {
+  if (!['text', 'rectangle', 'ellipse', 'line', 'image', 'divider', 'paragraph', 'list', 'table'].includes(kind)
+    || !Array.isArray(bounds) || bounds.length !== 4
+    || !bounds.every(point => typeof point === 'number' && Number.isFinite(point) && Math.abs(point) <= 1e6)) {
     throw new TypeError('Invalid PDF object bounds or type.')
   }
+  const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1]
+  if (kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
+    throw new TypeError('Invalid PDF object bounds.')
+  }
+  if (!Number.isFinite(angle)) throw new TypeError('Invalid PDF object appearance or text.')
+  return { bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360 }
+}
+
+export function normalizeContentObject(input: PdfContentObjectInput): NormalizedPdfContentObject {
+  if (!input) throw new TypeError('Invalid PDF object bounds or type.')
+  const geometry = normalizedGeometry(input.kind, input.bounds, input.angle)
   const {
-    kind, bounds, angle = 0, lineWidth = 1, text = '', fontName = 'Helvetica', fontSize = 12,
+    kind, angle = 0, lineWidth = 1, text = '', fontName = 'Helvetica', fontSize = 12,
     bold = false, italic = false, underline = false, strikeout = false, alignment = 'left', wrap = true, direction = 'ltr', flipX = false,
   } = input
   const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
   const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
     : color(input.stroke === undefined ? kind === 'text' || kind === 'image' || pdfStructuredKind(kind) ? null : [0.2, 0.3, 0.5] : input.stroke, true)
   const textColor = color(input.textColor ?? [0, 0, 0], false)!
-  const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1]
-  if (kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
-    throw new TypeError('Invalid PDF object bounds.')
-  }
   if (!Number.isFinite(angle) || !Number.isFinite(lineWidth) || lineWidth < 0 || lineWidth > 72
     || typeof text !== 'string' || text.length > 65_536 || encoder.encode(text).length > 65_536
     || typeof fontName !== 'string' || !fontName.trim() || fontName.length > 1024 || encoder.encode(fontName).length > 1024
@@ -168,7 +182,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
       throw new TypeError('Invalid PDF image source or crop.')
     }
   } else if (image) throw new TypeError('PDF image data requires an image object.')
-  return Object.freeze({ kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360,
+  return Object.freeze({ kind, ...geometry,
     fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, underline, strikeout, textColor, alignment, wrap, direction, flipX,
     image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null,
     ...(dividerStyle ? { dividerStyle } : {}), ...(body ? { body } : {}), ...(wordArt ? { wordArt } : {}), ...(chart ? { chart } : {}) })
@@ -179,6 +193,19 @@ export function rotateContentBounds(bounds: PdfAnnotationBounds, from: PdfPage['
   const transform = ([x, y]: PdfPoint): PdfPoint => delta === 90 ? [1 - y, x] : delta === 180 ? [1 - x, 1 - y] : delta === 270 ? [y, 1 - x] : [x, y]
   const a = transform([bounds[0], bounds[1]]), b = transform([bounds[2], bounds[3]])
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]
+}
+
+/** Keep large bodies, chart data and image sources shared with the immutable page. */
+export function previewContentObjectTransform(page: Pick<PdfPage, 'rotation'>, objects: readonly PdfContentObject[],
+  preview: PdfContentObjectTransformPreview): readonly PdfContentObject[] {
+  if (!preview || typeof preview !== 'object' || Array.isArray(preview) || !contentObjectId(preview.objectId)
+    || typeof preview.angle !== 'number') throw new TypeError('Invalid PDF object transform preview.')
+  const object = objects.find(candidate => candidate.id === preview.objectId)
+  if (!object) throw new RangeError('PDF preview object not found.')
+  const geometry = normalizedGeometry(object.kind, preview.bounds, preview.angle)
+  const transformed = Object.freeze({ ...object, angle: geometry.angle,
+    bounds: Object.freeze(rotateContentBounds(geometry.bounds, page.rotation, object.basisRotation)) })
+  return Object.freeze(objects.map(candidate => candidate === object ? transformed : candidate))
 }
 
 /** Stored bounds stay in the page rotation where the object was authored. */

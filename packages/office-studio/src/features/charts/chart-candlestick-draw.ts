@@ -7,6 +7,7 @@ import { chartAxisRatio, chartColorOpacity, chartFont, chartLabelText, chartLine
 import { chartFillPatternPaint } from './chart-fill-pattern'
 import { definedChartStyleFields } from './chart-options'
 import { createChartColorPaint } from './chart-gradient.ts'
+import { tagChartCanvasContentCommands } from './chart-element-interaction'
 
 /** Both HLC range marks and OHLC overlays submit the same clipped Canvas scene.
  * HLC has no synthetic open/body; missing prices preserve an empty sample slot. */
@@ -23,6 +24,7 @@ export function drawChartCandlesticks(commands: DrawCommand[], data: ChartData, 
     const index = candle.categoryIndex, ratio = layout.categoryPositions ? layout.categoryPositions[index]
       : chart.xAxis.reverse ? 1 - (index + 0.5) / count : (index + 0.5) / count
     if (ratio == null || !Number.isFinite(ratio)) continue
+    const first = commands.length
     const x = plot.x + ratio * plot.width, close = y(candle.close), mode = candle.open === undefined ? 'hlc' : 'ohlc'
     const overlays = chartCandlestickOverlayOptions(chart.options?.candlestick, mode)
     const style = chartCandlestickStyle(chart, source.field, index, chartCandlestickState(candle), palette, source.sourceName ?? source.name)
@@ -60,5 +62,6 @@ export function drawChartCandlesticks(commands: DrawCommand[], data: ChartData, 
         font: chartFont({ ...definedChartStyleFields(chart.options?.appearance?.font), ...definedChartStyleFields(label) }), color: label.color ?? textColor,
         align: label.position === 'left' ? 'right' : label.position === 'right' ? 'left' : 'center', baseline: 'middle', clip: plot })
     }
+    tagChartCanvasContentCommands(commands, first, { kind: 'point', sourcePosition: 0, dataIndex: index })
   }
 }

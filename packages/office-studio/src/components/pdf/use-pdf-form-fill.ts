@@ -16,6 +16,7 @@ export function usePdfFormFill(options: {
   visible: () => boolean
   navigate: (pageId: string) => boolean
   focus: () => void
+  captureFocus?: () => () => void
   stopOtherTools: () => void
   report: (reason: unknown) => void
 }) {
@@ -28,6 +29,7 @@ export function usePdfFormFill(options: {
   const composing = ref(false)
   let owner: FormOwner | undefined
   let focusEpoch = 0
+  let disposed = false
 
   const fields = computed(() => {
     void options.revision.value
@@ -46,7 +48,7 @@ export function usePdfFormFill(options: {
   }
 
   function canFill(): boolean {
-    return active.value && options.visible() && options.enabled.value && options.pdf().can('view') && options.permitted()
+    return !disposed && active.value && options.visible() && options.enabled.value && options.pdf().can('view') && options.permitted()
   }
 
   function sameSession(context: FormOwner): boolean {
@@ -74,7 +76,8 @@ export function usePdfFormFill(options: {
     const context = capture(field.id)
     if (options.pageId.value !== field.pageId && !options.navigate(field.pageId)) return false
     if (!canFill() || options.pageId.value !== field.pageId || options.pdf() !== context.pdf || options.studio() !== context.studio
-      || context.studio.isDisposed || context.studio.currentUserId !== context.userId || options.revision.value !== context.revision) return false
+      || context.studio.isDisposed || context.studio.currentUserId !== context.userId || options.revision.value !== context.revision
+      || context.pdf.getRevision() !== context.revision) return false
     focusEpoch++
     owner = context
     selectedId.value = field.id
@@ -142,26 +145,43 @@ export function usePdfFormFill(options: {
   }
 
   function stop(commitDraft = false, restoreFocus = true): boolean {
+    const before = capture(selectedId.value), pageId = options.pageId.value, sourceEpoch = focusEpoch, wasActive = active.value
     if (commitDraft && !commit()) return false
-    const before = capture(selectedId.value)
+    if (commitDraft && (disposed || focusEpoch !== sourceEpoch || active.value !== wasActive || before.pdf !== options.pdf()
+      || before.studio !== options.studio() || before.studio.isDisposed || before.userId !== before.studio.currentUserId
+      || before.widgetId !== selectedId.value || pageId !== options.pageId.value)) return false
+    // A successful commit may advance the revision, but a different input
+    // session created by its command callbacks must remain owned by that caller.
+    const acceptedRevision = options.revision.value
     discard()
     active.value = false
-    const epoch = focusEpoch
+    const epoch = focusEpoch, restore = options.captureFocus?.() ?? options.focus
     if (restoreFocus) void nextTick(() => {
-      if (epoch === focusEpoch && !active.value && !before.studio.isDisposed && before.pdf === options.pdf() && before.studio === options.studio()
-        && before.userId === before.studio.currentUserId && before.revision === options.revision.value && options.visible()) options.focus()
+      if (!disposed && epoch === focusEpoch && !active.value && !before.studio.isDisposed && before.pdf === options.pdf() && before.studio === options.studio()
+        && before.userId === before.studio.currentUserId && acceptedRevision === options.revision.value && pageId === options.pageId.value
+        && before.pdf.getRevision() === acceptedRevision && options.visible()) restore()
     })
     return true
   }
 
-  function toggle(): void {
-    if (active.value) { stop(true); return }
-    if (!options.enabled.value || !options.visible() || !options.permitted()) return
+  function toggle(): boolean {
+    if (active.value) return stop(true)
+    if (disposed || !options.enabled.value || !options.visible() || !options.permitted() || !options.pdf().can('view')) return false
+    const context = capture(selectedId.value), pageId = options.pageId.value
     options.stopOtherTools()
+    if (disposed || context.pdf !== options.pdf() || context.studio !== options.studio() || context.studio.isDisposed
+      || context.userId !== context.studio.currentUserId || context.revision !== options.revision.value
+      || context.pdf.getRevision() !== context.revision || pageId !== options.pageId.value || active.value
+      || !options.enabled.value || !options.visible() || !options.permitted() || !context.pdf.can('view')) return false
     active.value = true
     const first = editableFields.value.find(field => field.pageId === options.pageId.value) ?? editableFields.value[0]
-    if (first) load(first, true)
+    if (first) {
+      if (load(first, true)) return true
+      if (context.pdf === options.pdf() && context.studio === options.studio() && context.userId === context.studio.currentUserId) stop(false, false)
+      return false
+    }
     else options.focus()
+    return true
   }
 
   function reset(clear: boolean): boolean {
@@ -216,7 +236,7 @@ export function usePdfFormFill(options: {
   }
   watch(options.revision, refresh)
   watch(composing, value => { if (!value) refresh() })
-  onScopeDispose(discard)
+  onScopeDispose(() => { disposed = true; discard() })
 
   return { active, fields, pageFields, editableFields, selected, draft, focusRequest, properties, error, composing,
     toggle, select, pickOnCanvas, navigate, stop, reset, commit, change, cancelDraft, releaseField }

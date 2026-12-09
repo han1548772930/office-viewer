@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Button, Dropdown, Menu, Tooltip, theme } from 'antdv-next'
 import { Crop, ImagePlus, RotateCcw, Settings2, Trash2, Layers, AlignHorizontalJustifyCenter } from 'lucide-vue-next'
 import type { MenuItemType } from 'antdv-next'
@@ -9,13 +9,16 @@ import { sceneOffset, type DocumentViewport } from '../../features/document/rend
 import type { DocumentLayout } from '../../features/document/layout/document-layout-types'
 import type { DocumentImageArrange } from '../../features/document/images/document-image-model'
 import { DOCUMENT_IMAGE_ALIGN_TYPES, type DocumentImageAlign } from '../../features/document/images/document-image-batch'
+import type { DocumentDrawingUiTarget } from '../../features/document/controllers/document-drawing-interaction'
+import DocumentDrawingContextMenu from './DocumentDrawingContextMenu.vue'
 import '../../platform/ribbon/office-menu-popup.css'
 
-const props = defineProps<{ image?: DocumentImage; rectangle?: DocumentImageFrame; selectedCount?: number; layout: DocumentLayout; viewport: DocumentViewport; disabled?: boolean; geometryDisabled?: boolean; geometryReason?: string; arrangeDisabled?: boolean; inactive?: boolean; contextPoint?: { x: number; y: number } }>()
-const emit = defineEmits<{ edit: [mode: 'edit' | 'crop' | 'replace']; remove: []; reset: []; arrange: [value: DocumentImageArrange]; align: [value: DocumentImageAlign]; focus: []; 'close-context': [] }>()
+const props = defineProps<{ image?: DocumentImage; rectangle?: DocumentImageFrame; selectedCount?: number; layout: DocumentLayout; viewport: DocumentViewport; disabled?: boolean; geometryDisabled?: boolean; geometryReason?: string; arrangeDisabled?: boolean; inactive?: boolean; contextPoint?: { x: number; y: number }; target:DocumentDrawingUiTarget;owner:string }>()
+const emit = defineEmits<{ edit: [mode: 'edit' | 'crop' | 'replace',target:DocumentDrawingUiTarget]; remove: [target:DocumentDrawingUiTarget]; reset: [target:DocumentDrawingUiTarget]; arrange: [value: DocumentImageArrange,target:DocumentDrawingUiTarget]; align: [value: DocumentImageAlign,target:DocumentDrawingUiTarget]; focus: [target:DocumentDrawingUiTarget]; 'close-context': [target:DocumentDrawingUiTarget] }>()
 const { token } = theme.useToken()
 const count = computed(() => props.selectedCount ?? (props.image ? 1 : 0)), multiple = computed(() => count.value > 1)
 const arrangeOpen = ref(false), alignOpen = ref(false)
+let pressed:DocumentDrawingUiTarget|undefined,arrangeTarget:DocumentDrawingUiTarget|undefined,alignTarget:DocumentDrawingUiTarget|undefined
 const toolbarStyle = computed(() => {
   const image = props.rectangle
   if (!image) return { display: 'none' }
@@ -37,17 +40,25 @@ const alignLabels: Array<[DocumentImageAlign, string]> = [
 ]
 const alignItems = computed<MenuItemType[]>(() => alignLabels.map(([value, label]) => ({ key: `align-${value}`, label,
   disabled: props.disabled || props.geometryDisabled || count.value < 2 || (value === '7' || value === '8') && count.value < 3 })))
-function returnFocus() { void nextTick(() => emit('focus')) }
+function returnFocus(target:DocumentDrawingUiTarget) { emit('focus',target) }
 function closeMenus() { arrangeOpen.value = false; alignOpen.value = false }
-function arrange(key: string | number) {
-  if (['front', 'forward', 'back', 'backward'].includes(String(key)) && !props.disabled && !props.arrangeDisabled) {
-    closeMenus(); emit('arrange', key as DocumentImageArrange); returnFocus()
+function menuOpen(kind:'arrange'|'align',open:boolean){
+  const target=kind==='arrange'?arrangeTarget:alignTarget
+  if(kind==='arrange'){arrangeOpen.value=open;if(open)arrangeTarget=pressed??props.target}else{alignOpen.value=open;if(open)alignTarget=pressed??props.target}
+  pressed=undefined
+  if(!open&&target)returnFocus(target)
+}
+function arrange(key: string | number,target=arrangeTarget??pressed??props.target) {
+  pressed=undefined
+  if (['front', 'forward', 'back', 'backward'].includes(String(key)) && !props.disabled && !props.inactive && !props.arrangeDisabled) {
+    closeMenus(); emit('arrange', key as DocumentImageArrange,target); returnFocus(target)
   }
 }
-function align(key: string | number) {
+function align(key: string | number,target=alignTarget??pressed??props.target) {
+  pressed=undefined
   const value = alignLabels.find(([value]) => key === `align-${value}`)?.[0]
-  if (!value || props.disabled || props.geometryDisabled || count.value < 2 || (value === '7' || value === '8') && count.value < 3) return
-  closeMenus(); emit('align', value); returnFocus()
+  if (!value || props.disabled || props.inactive || props.geometryDisabled || count.value < 2 || (value === '7' || value === '8') && count.value < 3) return
+  closeMenus(); emit('align', value,target); returnFocus(target)
 }
 const contextItems = computed<MenuItemType[]>(() => [
   ...(!multiple.value ? [
@@ -58,50 +69,42 @@ const contextItems = computed<MenuItemType[]>(() => [
   ...(multiple.value ? [{ key: 'align', label: '对齐与分布', disabled: props.disabled || props.geometryDisabled, popupClassName: 'office-command-submenu', children: alignItems.value }] : []),
   { type: 'divider' }, { key: 'remove', label: multiple.value ? '删除选中的图片' : '删除图片', disabled: props.disabled },
 ])
-function contextAction(key: string | number) {
-  emit('close-context')
-  if (props.disabled) return
-  if (!multiple.value && (key === 'edit' || key === 'crop' || key === 'replace')) emit('edit', key)
-  else if (key === 'remove') emit('remove')
-  else if (!multiple.value && key === 'reset' && props.image?.intrinsicWidth && props.image?.intrinsicHeight) emit('reset')
-  else if (String(key).startsWith('align-')) align(key)
-  else arrange(key)
-  returnFocus()
+function contextAction(key: string,target:DocumentDrawingUiTarget) {
+  if (props.disabled||props.inactive) return
+  if (!multiple.value && (key === 'edit' || key === 'crop' || key === 'replace')) emit('edit', key,target)
+  else if (key === 'remove') emit('remove',target)
+  else if (!multiple.value && key === 'reset' && props.image?.intrinsicWidth && props.image?.intrinsicHeight) emit('reset',target)
+  else if (String(key).startsWith('align-')) align(key,target)
+  else arrange(key,target)
 }
-function closeContext() { emit('close-context'); returnFocus() }
-watch(() => [props.inactive, props.disabled, props.selectedCount, props.rectangle], closeMenus)
+function toolbarAction(key:'edit'|'crop'|'replace'|'remove'|'reset'){const target=pressed??props.target;pressed=undefined;contextAction(key,target)}
+function escapeMenu(event:KeyboardEvent,kind:'arrange'|'align'){if(event.defaultPrevented||event.isComposing||event.keyCode===229||event.key!=='Escape')return;event.preventDefault();event.stopPropagation();menuOpen(kind,false)}
+watch(() => [props.inactive, props.disabled, props.selectedCount, props.rectangle,props.target], closeMenus,{flush:'sync'})
 </script>
 
 <template>
-  <div v-if="image && rectangle && count && !inactive" class="document-image-toolbar" :style="toolbarStyle" role="toolbar" aria-label="图片操作" data-document-image-toolbar @pointerdown.stop>
+  <div v-if="image && rectangle && count && !inactive" class="document-image-toolbar" :style="toolbarStyle" role="toolbar" aria-label="图片操作" data-document-image-toolbar @pointerdown.capture="pressed=target" @pointerdown.stop @pointercancel="pressed=undefined">
     <span v-if="multiple" class="document-image-count" data-document-image-selection-count>已选 {{ count }} 张</span>
     <template v-if="!multiple">
-      <Tooltip title="编辑图片"><Button size="small" type="text" aria-label="编辑图片" :disabled="disabled" @click="emit('edit', 'edit')"><template #icon><Settings2 :size="16" /></template></Button></Tooltip>
-      <Tooltip title="裁剪图片"><Button size="small" type="text" aria-label="裁剪图片" :disabled="disabled" @click="emit('edit', 'crop')"><template #icon><Crop :size="16" /></template></Button></Tooltip>
+      <Tooltip title="编辑图片"><Button size="small" type="text" aria-label="编辑图片" :disabled="disabled" @click="toolbarAction('edit')"><template #icon><Settings2 :size="16" /></template></Button></Tooltip>
+      <Tooltip title="裁剪图片"><Button size="small" type="text" aria-label="裁剪图片" :disabled="disabled" @click="toolbarAction('crop')"><template #icon><Crop :size="16" /></template></Button></Tooltip>
     </template>
-    <Tooltip :title="multiple ? '删除选中的图片' : '删除图片'"><Button size="small" type="text" :aria-label="multiple ? '删除选中的图片' : '删除图片'" :disabled="disabled" @click="emit('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
+    <Tooltip :title="multiple ? '删除选中的图片' : '删除图片'"><Button size="small" type="text" :aria-label="multiple ? '删除选中的图片' : '删除图片'" :disabled="disabled" @click="toolbarAction('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
     <template v-if="!multiple">
-      <Tooltip title="恢复原始尺寸与裁剪"><Button size="small" type="text" aria-label="重置图片" :disabled="disabled || !image.intrinsicWidth || !image.intrinsicHeight" @click="emit('reset')"><template #icon><RotateCcw :size="16" /></template></Button></Tooltip>
-      <Tooltip title="替换图片"><Button size="small" type="text" aria-label="替换图片" :disabled="disabled" @click="emit('edit', 'replace')"><template #icon><ImagePlus :size="16" /></template></Button></Tooltip>
+      <Tooltip title="恢复原始尺寸与裁剪"><Button size="small" type="text" aria-label="重置图片" :disabled="disabled || !image.intrinsicWidth || !image.intrinsicHeight" @click="toolbarAction('reset')"><template #icon><RotateCcw :size="16" /></template></Button></Tooltip>
+      <Tooltip title="替换图片"><Button size="small" type="text" aria-label="替换图片" :disabled="disabled" @click="toolbarAction('replace')"><template #icon><ImagePlus :size="16" /></template></Button></Tooltip>
     </template>
-    <Dropdown :open="arrangeOpen" :trigger="['click']" :disabled="disabled || arrangeDisabled" :auto-focus="true" @open-change="value => { arrangeOpen = value; if (!value) returnFocus() }">
+    <Dropdown :open="arrangeOpen" :trigger="['click']" :disabled="disabled || arrangeDisabled" :auto-focus="true" @open-change="value => menuOpen('arrange',value)">
       <Tooltip :title="arrangeDisabled ? '排列需要同一内容容器中的图片' : '排列图片'"><Button size="small" type="text" aria-label="排列图片" :disabled="disabled || arrangeDisabled"><template #icon><Layers :size="16" /></template></Button></Tooltip>
-      <template #popupRender><Menu class="office-command-menu" :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
+      <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="arrangeItems" :selectable="false" @click="value => arrange(value.key)" @keydown="event=>escapeMenu(event,'arrange')" /></div></template>
     </Dropdown>
-    <Dropdown v-if="multiple" :open="alignOpen" :trigger="['click']" :disabled="disabled || geometryDisabled" :auto-focus="true" @open-change="value => { alignOpen = value; if (!value) returnFocus() }">
+    <Dropdown v-if="multiple" :open="alignOpen" :trigger="['click']" :disabled="disabled || geometryDisabled" :auto-focus="true" @open-change="value => menuOpen('align',value)">
       <Tooltip :title="geometryDisabled ? geometryReason : '对齐与分布'"><Button size="small" type="text" aria-label="对齐与分布" :disabled="disabled || geometryDisabled"><template #icon><AlignHorizontalJustifyCenter :size="16" /></template></Button></Tooltip>
-      <template #popupRender><Menu class="office-command-menu" :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown.esc.stop="closeMenus(); returnFocus()" /></template>
+      <template #popupRender><div :data-document-drawing-owner="owner"><Menu class="office-command-menu" :items="alignItems" :selectable="false" @click="value => align(value.key)" @keydown="event=>escapeMenu(event,'align')" /></div></template>
     </Dropdown>
   </div>
-  <Dropdown v-if="contextPoint && image && count && !inactive" :key="`${contextPoint.x}:${contextPoint.y}`" :open="true" :trigger="['click']" :auto-focus="true" placement="bottomLeft" destroy-on-hidden
-    @open-change="value => { if (!value) emit('close-context') }">
-    <span class="document-image-context-anchor" :style="{ left: `${contextPoint.x}px`, top: `${contextPoint.y}px` }" aria-hidden="true" />
-    <template #popupRender>
-      <div class="document-image-context" aria-label="图片右键菜单" @pointerdown.stop @contextmenu.prevent @keydown.esc.stop.prevent="closeContext">
-        <Menu class="office-command-menu" :items="contextItems" :selectable="false" @click="value => contextAction(value.key)" />
-      </div>
-    </template>
-  </Dropdown>
+  <DocumentDrawingContextMenu v-if="contextPoint && image && count && !inactive" :point="contextPoint" :target="target" :owner="owner" :items="contextItems" label="图片右键菜单"
+    @action="contextAction" @close="value=>emit('close-context',value)" @focus="value=>emit('focus',value)" />
 </template>
 
 <style scoped>

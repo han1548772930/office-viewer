@@ -1,17 +1,20 @@
 import { computed, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
-import type { SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
+import type { SheetDrawingAffineGeometry, SheetDrawingRef, SheetDrawingShapeDTO } from '../../domain/sheet-drawings.ts'
 import type { ShapeRenderInput } from '../../domain/sheet-shapes.ts'
-import type { DrawCommand, RenderRect } from '../../rendering/contracts.ts'
+import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { GridViewport, SpreadsheetGeometry } from '../../rendering/spreadsheet/layout.ts'
 import type { SheetDrawingScene } from '../../features/drawing-groups/index.ts'
 import { sheetDrawingPaneLayouts, sheetDrawingWorldPoint, type SheetDrawingPaneLayout } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
+import { sheetDrawingPointInPane } from '../../features/sheet-drawings/sheet-drawing-controls.ts'
 import { shapeAtEditHandle, searchShapeConnectionSites, shapeEditControls, shapeEditHandleId, type ShapeEditControl, type ShapeEditHandle } from '../../features/sheet-shapes/shape-edit-handles.ts'
 import type { SheetShapeCommandInput } from '../../api/sheet-shape-commands.ts'
 import { SHEET_SHAPE_COMMANDS } from '../../api/sheet-shape-commands.ts'
+import { sheetDrawingKeyboardAllowed } from '../../features/sheet-drawings/sheet-drawing-keyboard.ts'
 
 interface Context {
   unitId(): string | undefined; sheetId(): string; shapes(): readonly SheetDrawingShapeDTO[]; scene(): SheetDrawingScene | undefined
   geometry(): SpreadsheetGeometry; viewport(): GridViewport; selection(): readonly SheetDrawingRef[]
+  geometryPreview?(id: string): SheetDrawingAffineGeometry | undefined
   revision(): number | undefined; generation(): number | undefined; userId(): string; blocked(): boolean
   canEdit(shape: ShapeRenderInput, candidate: ShapeRenderInput, owners: readonly ShapeRenderInput[]): boolean
   canBind(shape: ShapeRenderInput): boolean
@@ -21,17 +24,17 @@ interface Context {
 }
 interface Gesture {
   shape: ShapeRenderInput; preview: ShapeRenderInput; handle: ShapeEditHandle; signature: string
-  viewport: GridViewport; pane?: Pick<SheetDrawingPaneLayout, 'frozenX' | 'frozenY'>; pointerId?: number
+  viewport: GridViewport; pane?: Pick<SheetDrawingPaneLayout, 'frozenX' | 'frozenY' | 'sheetOriginX' | 'sheetOriginY'>; pointerId?: number
   revision?: number; generation?: number; userId: string; unitId?: string; sheetId: string; selection: SheetDrawingRef[]
   world: { x: number; y: number }; mode: 'pointer' | 'keyboard'; changed: boolean
 }
 interface PositionedControl extends ShapeEditControl { point: { x: number; y: number }; pane: SheetDrawingPaneLayout }
-const inside = (point: { x: number; y: number }, clip: RenderRect) => point.x >= clip.x && point.y >= clip.y && point.x <= clip.x + clip.width && point.y <= clip.y + clip.height
 const sameView = (left: GridViewport, right: GridViewport) => (['width', 'height', 'zoom', 'scrollLeft', 'scrollTop', 'headerWidth', 'headerHeight'] as const).every(key => left[key] === right[key])
 export function useSheetShapeHandles(context: Context) {
   const gesture = shallowRef<Gesture>(), focused = ref<string>(), error = ref(''), siteWarning = ref('')
   let active = true, disposed = false
-  const owners = computed<ShapeRenderInput[]>(() => context.shapes().map(shape => ({ ...shape, geometry: context.scene()?.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id)?.geometry ?? shape.geometry }))),
+  const owners = computed<ShapeRenderInput[]>(() => context.shapes().map(shape => ({ ...shape, geometry: context.geometryPreview?.(shape.id)
+    ?? context.scene()?.objects.find(owner => owner.ref.kind === 'shape' && owner.ref.id === shape.id)?.geometry ?? shape.geometry }))),
     owner = computed(() => { const selected = context.selection(); return selected.length === 1 && selected[0]?.kind === 'shape' ? owners.value.find(shape => shape.id === selected[0]!.id) : undefined }),
     signature = computed(() => JSON.stringify([context.shapes(), context.scene(), context.selection()])),
     visibleOwner = computed(() => gesture.value?.preview ?? owner.value),
@@ -42,8 +45,9 @@ export function useSheetShapeHandles(context: Context) {
       if (!shape || !editable.value) return []
       const view = context.viewport(), grid = context.geometry()
       return sheetDrawingPaneLayouts(grid, view, shape.geometry, true).flatMap(pane => controls.value.flatMap(control => {
-        const point = { x: grid.headerWidth + control.world.x * view.zoom - (pane.frozenX ? 0 : view.scrollLeft), y: grid.headerHeight + control.world.y * view.zoom - (pane.frozenY ? 0 : view.scrollTop) }
-        return inside(point, pane.clip) ? [{ ...control, point, pane }] : []
+        const point = { x: grid.headerWidth + (control.world.x - grid.sheetOriginX) * view.zoom - (pane.frozenX ? 0 : view.scrollLeft),
+          y: grid.headerHeight + (control.world.y - grid.sheetOriginY) * view.zoom - (pane.frozenY ? 0 : view.scrollTop) }
+        return sheetDrawingPointInPane(point, pane.clip) ? [{ ...control, point, pane }] : []
       }))
     })
   const focusedLabel = computed(() => controls.value.find(control => shapeEditHandleId(control.handle) === focused.value)?.label),
@@ -60,11 +64,12 @@ export function useSheetShapeHandles(context: Context) {
         const view = context.viewport(), grid = context.geometry(), search = searchShapeConnectionSites(owners.value, state.shape.id, context.canBind), sites = search.sites, panes = sheetDrawingPaneLayouts(grid, view, state.shape.geometry, true)
         siteWarning.value = search.unresolved.length ? `${search.unresolved.length}个对象的连接点无法解析：${search.unresolved.map(value => value.shapeId).join('、')}` : ''
         for (const pane of panes) for (const site of sites) {
-          const x = grid.headerWidth + site.point.x * view.zoom - (pane.frozenX ? 0 : view.scrollLeft), y = grid.headerHeight + site.point.y * view.zoom - (pane.frozenY ? 0 : view.scrollTop)
-          if (inside({ x, y }, pane.clip)) result.push({ kind: 'rect', x: x - 3, y: y - 3, width: 6, height: 6, fill: context.background(), stroke: context.connectedColor(), strokeWidth: 1, pixelSnap: true, clip: pane.clip })
+          const x = grid.headerWidth + (site.point.x - grid.sheetOriginX) * view.zoom - (pane.frozenX ? 0 : view.scrollLeft),
+            y = grid.headerHeight + (site.point.y - grid.sheetOriginY) * view.zoom - (pane.frozenY ? 0 : view.scrollTop)
+          if (sheetDrawingPointInPane({ x, y }, pane.clip)) result.push({ kind: 'rect', x: x - 3, y: y - 3, width: 6, height: 6, fill: context.background(), stroke: context.connectedColor(), strokeWidth: 1, pixelSnap: true, clip: pane.clip })
         }
       }
-      return result
+      return result.map(command => ({ ...command, drawingOverlay: true }))
     })
   function current(state: Gesture): boolean {
     return active && !disposed && !context.blocked() && signature.value === state.signature && context.revision() === state.revision && context.generation() === state.generation
@@ -83,7 +88,8 @@ export function useSheetShapeHandles(context: Context) {
     return { shape, preview: shape, handle: control.handle, signature: signature.value, viewport: { ...context.viewport() }, ...(pane ? { pane } : {}), ...(pointerId === undefined ? {} : { pointerId }),
       revision: context.revision(), generation: context.generation(), unitId: context.unitId(), sheetId: context.sheetId(), userId: context.userId(), selection: context.selection().map(ref => ({ ...ref })), world: { ...control.world }, mode, changed: false }
   }
-  function hit(point: { x: number; y: number }): PositionedControl | undefined { return [...positioned.value].reverse().find(control => Math.hypot(point.x - control.point.x, point.y - control.point.y) <= 7) }
+  function hit(point: { x: number; y: number }): PositionedControl | undefined { return [...positioned.value].reverse().find(control =>
+    sheetDrawingPointInPane(point, control.pane.clip) && Math.hypot(point.x - control.point.x, point.y - control.point.y) <= 7) }
   function begin(point: { x: number; y: number }, event: PointerEvent): boolean {
     if (!active || disposed || context.blocked() || event.button !== 0 || gesture.value) return false
     const control = hit(point), shape = owner.value
@@ -132,7 +138,7 @@ export function useSheetShapeHandles(context: Context) {
     return true
   }
   function keydown(event: KeyboardEvent): boolean {
-    if (!active || disposed || event.isComposing || event.keyCode === 229 || context.blocked()) return false
+    if (!active || disposed || !sheetDrawingKeyboardAllowed(event) || context.blocked()) return false
     if (event.key === 'Escape' && (gesture.value || focused.value)) { cancel(true); event.preventDefault(); event.stopPropagation(); return true }
     if (gesture.value?.mode === 'pointer' && ['Tab', 'Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return true }
     if (event.key === 'Tab' && editable.value && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -154,6 +160,7 @@ export function useSheetShapeHandles(context: Context) {
   }
   function keyup(event: KeyboardEvent): boolean {
     if (!gesture.value || gesture.value.mode !== 'keyboard' || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return false
+    if (!active || disposed || !sheetDrawingKeyboardAllowed(event) || context.blocked()) { cancel(); return false }
     commit(); event.preventDefault(); event.stopPropagation(); return true
   }
   function preparePointer(): void { if (gesture.value?.mode === 'keyboard') cancel(true); else if (!gesture.value) focused.value = undefined }
@@ -166,5 +173,7 @@ export function useSheetShapeHandles(context: Context) {
   onDeactivated(() => { active = false; cancel(true) })
   onUnmounted(() => { disposed = true; active = false; cancel(true) })
   return { commands, focusedLabel, error, siteWarning, begin, move, end, keydown, keyup, hit, cancel, preparePointer, hasGesture: () => !!gesture.value,
+    cancelKeyboardPreview: () => { if (gesture.value?.mode === 'keyboard') cancel() },
+    controlObstacles: () => positioned.value.map(control => ({ ...control.point, radius: focused.value === shapeEditHandleId(control.handle) ? 10 : 7 })),
     preview: (id: string) => gesture.value?.preview.id === id ? gesture.value.preview : undefined }
 }

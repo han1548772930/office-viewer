@@ -2,7 +2,7 @@
 const READ_ONLY_EVENTS = new Set([
   'select-cell', 'extend-selection', 'selection-end', 'select-header', 'extend-header-selection',
   'select-image', 'select-drawing', 'select-slicer', 'copy', 'open-hyperlink', 'backend-change',
-  'slicer-window', 'slicer-retry',
+  'slicer-window', 'slicer-retry', 'chart-hover-leave',
 ])
 const READ_ONLY_COMMANDS = new Set([
   'sheet.command.copy', 'sheet.command.copy-formulas', 'sheet.operation.open-cell-hyperlink',

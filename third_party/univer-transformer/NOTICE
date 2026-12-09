@@ -1,0 +1,122 @@
+Univer Canvas transformer reference and adaptation
+
+Copyright 2023-present DreamNum Co., Ltd.
+Source: https://github.com/dream-num/univer
+Fixed commit: 6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68
+License: Apache License, Version 2.0 (see LICENSE in this directory).
+
+Source files:
+- packages/engine-render/src/transformer-rotation.ts
+- packages/engine-render/src/basics/transformer-config.ts
+- packages/engine-render/src/scene.transformer.ts
+- packages/engine-render/src/shape/control.ts
+- packages/engine-render/src/base-object.ts
+- packages/engine-render/src/scene.ts
+- packages/engine-render/src/shape/rect.ts
+- packages/sheets-drawing-ui/src/services/canvas-float-dom-manager.service.ts
+- packages/drawing-ui/src/controllers/image-update.controller.ts
+- packages/drawing-ui/src/views/panel/DrawingTransform.tsx
+- packages/sheets-drawing-ui/src/controllers/shortcuts/drawing.shortcut.ts
+- packages/sheets-drawing-ui/src/commands/commands/move-drawings.command.ts
+- packages/sheets-drawing-ui/src/commands/commands/delete-drawings.command.ts
+- packages/engine-render/src/scroll-timer.ts
+- packages/thread-comment-ui/src/views/ThreadCommentPanel.tsx
+- packages/docs-ui/src/views/DocSideMenu.tsx
+- packages/docs-ui/src/views/SideMenu.tsx
+
+Adaptation:
+- rendering/drawing-transformer-rotation.ts retains the upstream viewport placement,
+  obstacle avoidance, preferred/opposite/inset candidates, and return hysteresis.
+  Vector/viewport types become plain Canvas screen-coordinate DTOs. Read-only input
+  arrays and strict indexed access are explicit; empty fallback corners are refused.
+- components/pdf/pdf-object-controls.ts adapts the default transformer controls
+  (outline spacing, round corner grips, pill side grips, rotation grip and icon) to
+  DrawCommand polygons/lines shared by Canvas2D and WebGPU, with PDF page-fraction
+  coordinates converted to screen pixels. Resize, rotation and icon centers keep
+  their separate half-stroke offsets. Mouse/pen use the local rectangular hit
+  region including the centered stroke; touch picks the nearest control within
+  22 screen pixels. Author transforms remain in the PDF model.
+- components/pdf/pdf-content-interaction.ts adapts _fixMoveLtRb/_fixMoveLbRt and
+  the transformer minimum-size rules for corner/edge gestures. The pointer
+  supplies the displayed page's physical dimensions for the 20-unit minimum.
+  Existing tiny imports and degenerate line axes retain their prior size. PDF
+  boundary constraints interpolate the complete rotated frame to retain its
+  opposite anchor instead of translating a clipped result. Existing helper
+  calls without an explicit resize constraint keep their accepted semantics.
+- components/pdf/use-pdf-object-pointer.ts uses the same displayed control geometry
+  for pointer selection and rotation. Final bounds/angle use the existing PDF update
+  command, permissions, history, writer, and Worker protocol.
+- features/document/controllers/document-shape-canvas.ts and
+  document-drawing-controls.ts, document-image-canvas.ts, document-drawing-canvas.ts,
+  features/document/layout/document-image-layout.ts, and
+  features/document/rendering/document-scene.ts adapt the shared control geometry
+  and rotation placement to retained affine drawings and native images. A
+  per-editor control owner retains viewport placement sides and shared obstacles;
+  the same derived controls drive painting and pointer picking. Screen-space
+  dimensions survive zoom, rotation, reflection and shear. Image-only and batch
+  previews use the existing author image/geometry model and history.
+  documentShapePointerGeometry adapts scene.transformer.ts _fixMoveLtRb,
+  _fixMoveLbRt, _getLimitedSize and MINI_WIDTH_LIMIT/MINI_HEIGHT_LIMIT to the
+  actual Canvas pointer path. The 20-unit minimum is in document model units;
+  groups retain free corner scaling and images retain the accepted ratio/Alt
+  configuration and batch uniform-scale DTO. Native non-affine images keep their
+  existing width/height/position representation.
+- features/sheet-workbench/sheet-chart-overlay.ts and sheet-chart-transformer.ts
+  adapt hover/selected outlines, the eight Canva controls and picking to the
+  chart's retained affine frame, reflected axes and frozen panes. Chart
+  gesture drafts use the retained-basis resize algorithm and retain the
+  accepted 160x120 displayed-edge minimum, Shift ratio and Alt center behavior.
+  The fixed canvas-float-dom-manager explicitly sets keepRatio:false for charts;
+  this overrides the generic transformer default. Canvas draws controls while
+  antdv-next input bridges provide focus and keyboard interaction.
+- features/sheet-drawings/sheet-drawing-controls.ts and sheet-drawing-pointer.ts
+  adapt the same fixed control order, grip shapes, separate half-stroke offsets,
+  bottom rotation placement, local rectangular picking, nearest touch picking
+  and retained-basis resize to Sheet images, shapes and groups. Author affine
+  matrices, reflections, shear and the accepted Shift/Alt configuration remain.
+  The 20-unit minimum follows transformed model edge lengths, independent of
+  display zoom; tiny imported objects do not jump on a stationary press. Groups
+  retain free corner scaling and an image's explicit keepRatio:false is honored.
+  sheet-drawing-viewport.ts and sheet-image-layout.ts retain nonzero sheet origins
+  and half-open frozen-pane clips. Shape adjustment controls enter shared rotation
+  avoidance and are excluded from author screenshots/print output. Existing
+  public helper defaults and the chart-specific keepRatio:false remain intact.
+- components/spreadsheet/use-sheet-drawing-toolbar-obstacles.ts observes the
+  actual image, group and SmartArt toolbar rectangles. Rectangle obstacles join
+  all shared rotation candidates and return hysteresis; clearance is the
+  artwork radius plus four screen pixels. Measuring DOM toolbars is this
+  host's adaptation of the shared transformer avoidance. Ordinary image hover
+  follows image-update.controller.ts's grab cursor; crop keeps its move cursor.
+- features/sheet-drawings/sheet-drawing-keyboard.ts adapts the fixed drawing
+  shortcut, move and delete command boundary to the project's Canvas and Ant
+  input bridges. Consumed/IME/control events, cross-realm and Shadow DOM hosts,
+  unit/history generation and cancellation reentry are checked together.
+  Layered Escape and Shift-ten stepping retain accepted project behavior; they
+  are not asserted to match the fixed upstream shortcut exactly.
+- features/document/charts/document-chart-{content,hit,hover}.ts and the Docs
+  chart render owner reuse the retained chart data/layout/scene and shared
+  chart drawing commands for precise data hover. Ant Tooltip and temporary
+  Canvas feedback are isolated by physical chart instance and excluded from
+  print. Data, layout, draw commands and interaction indexes share a logical
+  admission estimate, which is not a measured browser heap peak. The fixed
+  open-source tree has no dedicated Docs chart implementation; shared drawing
+  patterns and the existing public chart behavior are the reference, not
+  verification of a private Docs or PDF Pro chart implementation.
+- components/pdf/use-pdf-thumbnail-drag.ts adapts scroll-timer.ts's edge
+  scrolling pattern to a standalone DOM thumbnail scroller: symmetric
+  fifteen-pixel edges, bounded animation-frame deltas, scroll-space row
+  resolution and a final drop hit. Owner, native drag source and virtual
+  list retention are managed by the existing PDF command lifecycle.
+- features/pdf/pdf-content-object-draft.ts and PdfContentObjectPanel.vue use
+  DrawingTransform.tsx as the nearest public transform-property reference.
+  Explicit Apply, retained drafts across unrelated revisions, conflict reload
+  and versioned transactions adapt the accepted PDF author model and do not
+  claim parity with an unpublished PDF property panel.
+- components/pdf/use-pdf-panel-reveal.ts adapts ThreadCommentPanel.tsx's active
+  comment reveal, together with the Docs side-menu selection pattern. Only the
+  owning panel scrolls, already visible entries remain stationary, and focus
+  is retained. Deferred selection checks owner/revision/page, native lifetime
+  and fresh user input before a thread row or virtual outline is revealed.
+
+This records the public shared transformer reference. It does not claim that
+unpublished Univer PDF Pro implementation details have been verified.

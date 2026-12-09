@@ -48,11 +48,12 @@ export function sheetImagePaneLayouts(geometry: SpreadsheetGeometry, viewport: G
     const frozenY = geometry.frozenRows > 0 && pane.clip.y === geometry.headerHeight
     const frame = sheetImageFrame(image, geometry)
     if (frame.width <= 0 || frame.height <= 0) return []
-    let rect = { x: geometry.headerWidth + frame.left * viewport.zoom - (frozenX ? 0 : viewport.scrollLeft),
-      y: geometry.headerHeight + frame.top * viewport.zoom - (frozenY ? 0 : viewport.scrollTop),
+    let rect = { x: geometry.headerWidth + (frame.left - geometry.sheetOriginX) * viewport.zoom - (frozenX ? 0 : viewport.scrollLeft),
+      y: geometry.headerHeight + (frame.top - geometry.sheetOriginY) * viewport.zoom - (frozenY ? 0 : viewport.scrollTop),
       width: frame.width * viewport.zoom, height: frame.height * viewport.zoom }
     const affine = image.drawingGeometry, matrix = affine ? multiplyDrawingAffine({ a: viewport.zoom, b: 0, c: 0, d: viewport.zoom,
-      e: geometry.headerWidth - (frozenX ? 0 : viewport.scrollLeft), f: geometry.headerHeight - (frozenY ? 0 : viewport.scrollTop) }, affine.matrix) : undefined
+      e: geometry.headerWidth - geometry.sheetOriginX * viewport.zoom - (frozenX ? 0 : viewport.scrollLeft),
+      f: geometry.headerHeight - geometry.sheetOriginY * viewport.zoom - (frozenY ? 0 : viewport.scrollTop) }, affine.matrix) : undefined
     if (affine) rect = { x: 0, y: 0, width: affine.width, height: affine.height }
     const footprint = matrix ? drawingAffineBounds({ width: rect.width, height: rect.height, matrix })
       : sheetImageRotatedBounds({ left: rect.x, top: rect.y, width: rect.width, height: rect.height }, image.rotation),
@@ -62,7 +63,7 @@ export function sheetImagePaneLayouts(geometry: SpreadsheetGeometry, viewport: G
   }))
 }
 export function hitSheetFloatingImage(layouts: readonly SheetImagePaneLayout[], x: number, y: number, selectedId?: string, allowRotation = true): { layout: SheetImagePaneLayout; handle?: SheetImageInteractionHandle } | undefined {
-  const inside = (rect: RenderRect) => x >= rect.x && y >= rect.y && x <= rect.x + rect.width && y <= rect.y + rect.height
+  const inside = (rect: RenderRect) => x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
   // Selection controls are drawn above every image and receive the same hit priority.
   for (const layout of [...layouts].reverse()) {
     if (!inside(layout.clip) || layout.image.selectable === false) continue

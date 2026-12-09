@@ -7,18 +7,20 @@ import {executeDocumentCommand} from '../src/features/document/commands/document
 import {layoutDocument} from '../src/features/document/layout/document-layout.ts'
 import {documentLayoutShapes,documentShapeLayoutContext} from '../src/features/document/layout/document-shape-layout.ts'
 import {drawingAffineBounds,drawingAffinePoint} from '../src/domain/drawing-affine.ts'
-import {captureDocumentShapeCanvasTarget,documentShapeCanvasTargetCurrent,documentShapeCanvasCommandMatchesTarget,documentShapeGestureGeometry,documentShapeGestureCommand,documentShapeCanvasHandles,documentShapeCanvasHandleAt} from '../src/features/document/controllers/document-shape-canvas.ts'
+import {captureDocumentShapeCanvasTarget,documentShapeCanvasTargetCurrent,documentShapeCanvasCommandMatchesTarget,documentShapeGestureGeometry,documentShapeGestureCommand,documentShapeCanvasHandles,documentShapeCanvasHandleAt,documentShapeCanvasControlAt,documentShapeCanvasControlPolygon,documentShapeCanvasTransformer,documentShapeTransformGeometry,documentShapePointerGeometry} from '../src/features/document/controllers/document-shape-canvas.ts'
+import {DocumentDrawingControlOwner} from '../src/features/document/controllers/document-drawing-controls.ts'
+import {sceneFromDocument,sceneOffset} from '../src/features/document/rendering/document-scene.ts'
 import {layoutSheetSmartArt} from '../src/features/sheet-shapes/sheet-smart-art.ts'
 import {shapeFixture,insertShape,measurer} from './document-shape-fixture.js'
 import {documentFreehandStrokeCommand,documentFreehandTouches} from '../src/features/document/controllers/document-freehand.ts'
-import {documentDrawingAtPoint,documentDrawingCanvasObjects,documentDrawingHandleCursor} from '../src/features/document/controllers/document-drawing-canvas.ts'
+import {documentDrawingAtPoint,documentDrawingCanvasObjects,documentDrawingHandleCursor,documentDrawingGestureGeometry} from '../src/features/document/controllers/document-drawing-canvas.ts'
 import {isFreehandGeometry} from '../src/features/drawing-groups/freehand-stroke.ts'
 test('rotation feedback and picking use the same bottom control at every zoom', () => {
   const shape = {geometry:{width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:20,f:30}}}
   for (const zoom of [50,100,200]) {
     const scale = zoom / 100, handle = documentShapeCanvasHandles(shape, zoom).find(point => point.kind === 'rotate')
-    assert.equal(handle.x, 60)
-    assert.equal((handle.y - 70) * scale, 41)
+    assert.equal(handle.x, 60-.5/scale)
+    assert.equal((handle.y - 70) * scale, 40.5)
     assert.equal(documentShapeCanvasHandleAt(shape, handle.x + 8 / scale, handle.y, zoom), 'rotate')
     assert.equal(documentShapeCanvasHandleAt(shape, handle.x + 10 / scale, handle.y, zoom), undefined)
   }
@@ -30,6 +32,167 @@ test('drawing transform handles follow rotated and mirrored axes, not the text c
   assert.equal(documentDrawingHandleCursor(frame(0,1,-1,0),'nw'), 'nesw-resize')
   assert.equal(documentDrawingHandleCursor(frame(-1,0,0,1),'ne'), 'nwse-resize')
   assert.equal(documentDrawingHandleCursor(frame(1,0,0,1),'rotate'), 'move')
+  assert.equal(documentDrawingHandleCursor(frame(1,0,0,1),'n'), 'ns-resize')
+  assert.equal(documentDrawingHandleCursor(frame(0,1,-1,0),'e'), 'ns-resize')
+  assert.equal(documentDrawingHandleCursor(frame(-1,0,0,1),'w'), 'ew-resize')
+})
+
+test('all eight rounded resize controls keep screen dimensions and exact picking when zoomed and rotated', () => {
+  const shape = {geometry:{width:80,height:40,matrix:{a:0,b:1,c:-1,d:0,e:100,f:200}}}
+  for (const zoom of [50,100,200]) {
+    const scale=zoom/100, controls=documentShapeCanvasHandles(shape,zoom)
+    assert.equal(controls.length,9)
+    const north=controls.find(control=>control.kind==='n'),east=controls.find(control=>control.kind==='e'),corner=controls.find(control=>control.kind==='nw')
+    assert.equal(north.width*scale,16);assert.equal(north.height*scale,5);assert.equal(east.width*scale,5);assert.equal(east.height*scale,16)
+    assert.equal(corner.width*scale,8);assert.equal(corner.radius*scale,4)
+    assert.equal(documentShapeCanvasHandleAt(shape,north.x,north.y+7/scale,zoom),'n')
+    assert.equal(documentShapeCanvasHandleAt(shape,north.x+4/scale,north.y,zoom),undefined)
+    assert.equal(documentShapeCanvasHandleAt(shape,corner.x+4/scale,corner.y+4/scale,zoom),'nw')
+    assert.equal(documentShapeCanvasHandleAt(shape,corner.x+4.8/scale,corner.y+4.8/scale,zoom),undefined)
+    const polygon=documentShapeCanvasControlPolygon(north)
+    assert.ok(Math.abs((Math.max(...polygon.map(point=>point.x))-Math.min(...polygon.map(point=>point.x)))*scale-5)<1e-8)
+    assert.ok(Math.abs((Math.max(...polygon.map(point=>point.y))-Math.min(...polygon.map(point=>point.y)))*scale-16)<1e-8)
+  }
+})
+
+test('rotation mouse picking includes the inherited rectangular stroke bounds while icon and ring keep their separate stroke offsets', () => {
+  for (const [a,b,c,d,iconX,iconY] of [[1,0,0,1,-.125,-.125],[0,1,-1,0,.125,-.125],[-1,0,0,1,.125,-.125]]) for (const zoom of [50,100,200]) {
+    const shape={geometry:{width:80,height:40,matrix:{a,b,c,d,e:150,f:150}}},scale=zoom/100,controls=documentShapeCanvasHandles(shape,zoom),
+      rotate=controls.find(control=>control.kind==='rotate'),cosine=Math.cos(rotate.angle),sine=Math.sin(rotate.angle),
+      at=(x,y)=>({x:rotate.x+(x*cosine-y*sine)/scale,y:rotate.y+(x*sine+y*cosine)/scale})
+    const inside=at(9.25,9.25),outside=at(9.51,0)
+    assert.equal(documentShapeCanvasControlAt(controls,inside.x,inside.y,zoom)?.kind,'rotate')
+    assert.equal(documentShapeCanvasControlAt(controls,outside.x,outside.y,zoom),undefined)
+    assert.ok(Math.abs((rotate.icon.x-rotate.x)*scale-iconX)<1e-8)
+    assert.ok(Math.abs((rotate.icon.y-rotate.y)*scale-iconY)<1e-8)
+    assert.equal(rotate.icon.angle,rotate.angle)
+  }
+})
+
+test('side resizing fixes the complete opposite edge and never changes the perpendicular axis', () => {
+  const geometry={width:80,height:40,matrix:{a:.8,b:.6,c:-.4,d:1,e:100,f:200}},start=drawingAffinePoint(geometry.matrix,82,25),next=drawingAffinePoint(geometry.matrix,92,25)
+  const result=documentShapeTransformGeometry(geometry,start,next,'e',true)
+  for(const y of [0,20,40]) assert.deepEqual(drawingAffinePoint(result.matrix,0,y),drawingAffinePoint(geometry.matrix,0,y))
+  assert.equal(result.matrix.c,geometry.matrix.c);assert.equal(result.matrix.d,geometry.matrix.d)
+  assert.ok(Math.abs(result.matrix.a/geometry.matrix.a-1.125)<1e-8)
+  assert.deepEqual(documentDrawingGestureGeometry(geometry,start,next,'e',true),result)
+})
+
+test('pressing outside a corner center preserves resize displacement and does not change author input', () => {
+  const geometry={width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:20,f:30}},before=cloneModel(geometry),start={x:104,y:72},next={x:112,y:76}
+  const result=documentShapeTransformGeometry(geometry,start,next,'se')
+  assert.ok(Math.abs(result.matrix.a-1.1)<1e-8);assert.ok(Math.abs(result.matrix.d-1.1)<1e-8)
+  assert.equal(result.matrix.e,20);assert.equal(result.matrix.f,30);assert.deepEqual(geometry,before)
+  assert.deepEqual(documentShapeTransformGeometry(geometry,start,start,'se'),geometry)
+})
+
+test('Canvas corner policy follows both fixed ratio branches while explicit transforms and Group-style sizing retain free axes', () => {
+  const geometry={width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:100,f:100}},start={x:184,y:144},before=cloneModel(geometry)
+  for (const [handle,dx,dy,ratio] of [['nw',8,0,.9],['se',8,0,1.1],['ne',8,-4,1.1],['sw',-8,4,1.1]]) {
+    const next={x:start.x+dx,y:start.y+dy},changed=documentShapePointerGeometry(geometry,start,next,handle),
+      fixed={x:handle.includes('w')?80:0,y:handle.includes('n')?40:0}
+    assert.ok(Math.abs(changed.matrix.a-ratio)<1e-8);assert.ok(Math.abs(changed.matrix.d-ratio)<1e-8)
+    assert.deepEqual(drawingAffinePoint(changed.matrix,fixed.x,fixed.y),drawingAffinePoint(geometry.matrix,fixed.x,fixed.y))
+  }
+  const point={x:start.x+16,y:start.y+2},free=documentShapePointerGeometry(geometry,start,point,'se',false),explicit=documentShapeTransformGeometry(geometry,start,point,'se')
+  assert.deepEqual(free,explicit);assert.ok(Math.abs(free.matrix.a-1.2)<1e-8);assert.ok(Math.abs(free.matrix.d-1.05)<1e-8)
+  assert.deepEqual(documentShapePointerGeometry(geometry,start,start,'se'),geometry)
+  assert.deepEqual(geometry,before)
+})
+
+test('Canvas resize minimum is twenty document pixels along the displayed axes and preserves reflected shear', () => {
+  const geometry={width:80,height:40,matrix:{a:-2,b:0,c:.3,d:1.5,e:250,f:100}},start=drawingAffinePoint(geometry.matrix,80,40)
+  for(const handle of ['e','s','se']){
+    const next=drawingAffinePoint(geometry.matrix,handle==='s'?80:-100,handle==='e'?40:-100),changed=documentShapePointerGeometry(geometry,start,next,handle,false),m=changed.matrix
+    assert.ok(m.a*m.d-m.b*m.c<0)
+    assert.ok(Math.abs(geometry.width*Math.hypot(m.a,m.b)-(handle==='s'?160:20))<1e-8)
+    assert.ok(Math.abs(geometry.height*Math.hypot(m.c,m.d)-(handle==='e'?40*Math.hypot(.3,1.5):20))<1e-8)
+    assert.equal(m.e,geometry.matrix.e);assert.equal(m.f,geometry.matrix.f)
+  }
+})
+
+test('outline paths and resize centers keep fixed screen spacing on scaled, rotated and mirrored frames', () => {
+  for (const [a,b,c,d] of [[1,0,0,1],[0,2,-3,0],[-2,0,0,3]]) for (const zoom of [50,100,200]) {
+    const shape={geometry:{width:80,height:40,matrix:{a,b,c,d,e:100,f:120}}},scale=zoom/100,transformer=documentShapeCanvasTransformer(shape,zoom),
+      origin=drawingAffinePoint(shape.geometry.matrix,0,0),far=drawingAffinePoint(shape.geometry.matrix,80,40),axisX={x:a/Math.hypot(a,b),y:b/Math.hypot(a,b)},axisY={x:c/Math.hypot(c,d),y:d/Math.hypot(c,d)},
+      near=transformer.outline[0],last=transformer.outline[2],nw=transformer.controls.find(control=>control.kind==='nw')
+    assert.ok(Math.abs((near.x-origin.x)*scale+3.5*(axisX.x+axisY.x))<1e-8)
+    assert.ok(Math.abs((near.y-origin.y)*scale+3.5*(axisX.y+axisY.y))<1e-8)
+    assert.ok(Math.abs((last.x-far.x)*scale-2.5*(axisX.x+axisY.x))<1e-8)
+    assert.ok(Math.abs((last.y-far.y)*scale-2.5*(axisX.y+axisY.y))<1e-8)
+    assert.ok(Math.abs((nw.x-origin.x)*scale+3.75*(axisX.x+axisY.x))<1e-8)
+    assert.ok(Math.abs((nw.y-origin.y)*scale+3.75*(axisX.y+axisY.y))<1e-8)
+  }
+})
+
+test('tiny frames retain all anchors, mouse overlaps follow reverse drawing order, and touch chooses the nearest control', () => {
+  const shape={geometry:{width:1,height:1,matrix:{a:1,b:0,c:0,d:1,e:100,f:100}}},controls=documentShapeCanvasHandles(shape,100),south=controls.find(control=>control.kind==='s')
+  assert.deepEqual(controls.filter(control=>control.kind!=='rotate').map(control=>control.kind),['nw','n','ne','w','e','sw','s','se'])
+  assert.equal(documentShapeCanvasControlAt(controls,south.x,south.y,100)?.kind,'se')
+  assert.equal(documentShapeCanvasControlAt(controls,south.x,south.y,100,'touch')?.kind,'s')
+  const shape2={geometry:{width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:100,f:100}}},wide=documentShapeCanvasHandles(shape2,100),east=wide.find(control=>control.kind==='e')
+  assert.equal(documentShapeCanvasControlAt(wide,east.x+20,east.y,100),undefined)
+  assert.equal(documentShapeCanvasControlAt(wide,east.x+20,east.y,100,'touch')?.kind,'e')
+  assert.equal(documentShapeCanvasControlAt(wide,east.x+23,east.y,100,'touch'),undefined)
+})
+
+test('viewport rotation placement shortens, swaps sides and hides unreachable controls without stale hit regions', () => {
+  const view={bounds:{left:0,top:0,right:300,bottom:300},offset:{x:0,y:0}},geometry={width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:100,f:200}},
+    shortened=documentShapeCanvasTransformer({geometry},100,view),control=shortened.controls.find(control=>control.kind==='rotate')
+  assert.equal(shortened.rotationSide,'bottom');assert.equal(control.y,269.5);assert.ok(control.stem)
+  assert.ok(control.x-22>=8&&control.x+22<=292&&control.y-22>=8&&control.y+22<=292)
+  const rotated={geometry:{width:80,height:40,matrix:{a:0,b:1,c:-1,d:0,e:90,f:100}}},placed=documentShapeCanvasTransformer(rotated,100,view),handle=placed.controls.find(control=>control.kind==='rotate'),old=documentShapeCanvasHandles(rotated,100).find(control=>control.kind==='rotate')
+  assert.equal(placed.rotationSide,'top');assert.ok(handle.stem)
+  assert.equal(documentShapeCanvasControlAt(placed.controls,handle.x,handle.y,100)?.kind,'rotate')
+  assert.equal(documentShapeCanvasHandleAt(rotated,handle.x,handle.y,100,view),'rotate')
+  assert.equal(documentShapeCanvasControlAt(placed.controls,old.x,old.y,100),undefined)
+  const narrow=documentShapeCanvasTransformer({geometry:{...geometry,width:20,matrix:{...geometry.matrix,e:5,f:100}}},100,{...view,bounds:{left:0,top:0,right:50,bottom:300}}),offscreen=documentShapeCanvasTransformer({geometry:{...geometry,matrix:{...geometry.matrix,e:500}}},100,view)
+  assert.equal(narrow.controls.some(control=>control.kind==='rotate'),false)
+  assert.equal(offscreen.controls.some(control=>control.kind==='rotate'),false)
+  assert.equal(offscreen.controls.length,8)
+})
+
+test('rotation fallback avoids artwork collisions and connects its displayed inset control to the frame', () => {
+  const obstacles=[{x:140,y:191,radius:30},{x:140,y:69,radius:30}],view={bounds:{left:0,top:0,right:300,bottom:300},offset:{x:0,y:0},obstacles},
+    shape={geometry:{width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:100,f:110}}},transformer=documentShapeCanvasTransformer(shape,100,view),handle=transformer.controls.find(control=>control.kind==='rotate')
+  assert.equal(transformer.rotationSide,'inset');assert.ok(handle.stem)
+  assert.ok(obstacles.every(obstacle=>Math.hypot(handle.x+.5-obstacle.x,handle.y+.5-obstacle.y)>=10+obstacle.radius+4-1e-8))
+  assert.equal(documentShapeCanvasControlAt(transformer.controls,handle.x,handle.y,100)?.kind,'rotate')
+  assert.ok(Math.abs(Math.hypot(handle.x+.5-handle.stem.x2,handle.y+.5-handle.stem.y2)-9)<1e-8)
+})
+
+test('editor-owned rotation sides keep return hysteresis and release it on deselection or disposal', () => {
+  const owner=new DocumentDrawingControlOwner(),view={bounds:{left:0,top:0,right:300,bottom:300},offset:{x:0,y:0}},
+    target=y=>({key:'shape:one',handles:true,geometry:{width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:100,f:y}}}),
+    prepare=y=>owner.prepare([target(y)],100,view).get('shape:one')
+  assert.equal(prepare(230).rotationSide,'top')
+  assert.equal(prepare(187).rotationSide,'top')
+  assert.equal(prepare(177).rotationSide,'bottom')
+  assert.equal(prepare(230).rotationSide,'top')
+  owner.prepare([],100,view)
+  assert.equal(prepare(187).rotationSide,'bottom')
+  prepare(230);owner.clear()
+  assert.equal(prepare(187).rotationSide,'bottom')
+})
+
+test('Canvas scene consumes the same adjusted preview controls and outline used by pointer picking', () => {
+  const model=shapeFixture();insertShape(model)
+  const layout=layoutDocument(model,measurer),shape=documentLayoutShapes(layout)[0],viewport={width:500,height:300,scrollLeft:0,scrollTop:0,zoom:200},
+    offset=sceneOffset(layout,viewport),scale=viewport.zoom/100,geometry={width:80,height:40,matrix:{a:1,b:0,c:0,d:1,e:(100-offset.x)/scale,f:(220-offset.y)/scale}},
+    owner=new DocumentDrawingControlOwner(),prepared=owner.prepare([{key:'shape:shape',geometry,handles:true}],viewport.zoom,{offset,bounds:{left:0,top:0,right:viewport.width,bottom:viewport.height}}),transformer=prepared.get('shape:shape'),
+    scene=sceneFromDocument(model,layout,viewport,{selection:collapsedSelection({blockId:'body',offset:0}),focused:false,caretVisible:false,composing:false,images:new Map(),shapeSelection:shape,
+      shapePreview:{key:shape.key,geometry},shapeHandles:true,drawingControls:prepared,tocPrimaryColor:'#123abc',imageHandleColor:'#cba321'}),
+    polygons=scene.commands.filter(command=>command.kind==='polygon'&&command.fill==='#cba321'),lines=scene.commands.filter(command=>command.kind==='line'&&command.color==='#123abc'&&command.width===1)
+  assert.equal(transformer.rotationSide,'top')
+  assert.equal(polygons.length,transformer.controls.length)
+  transformer.controls.forEach((control,index)=>{
+    assert.deepEqual(polygons[index].points,documentShapeCanvasControlPolygon(control).map(point=>({x:offset.x+point.x*scale,y:offset.y+point.y*scale})))
+    assert.equal(documentShapeCanvasControlAt(transformer.controls,control.x,control.y,viewport.zoom)?.kind,control.kind)
+  })
+  transformer.outline.forEach((point,index)=>{
+    const next=transformer.outline[(index+1)%transformer.outline.length]
+    assert.deepEqual([lines[index].x1,lines[index].y1,lines[index].x2,lines[index].y2],[offset.x+point.x*scale,offset.y+point.y*scale,offset.x+next.x*scale,offset.y+next.y*scale])
+  })
 })
 const wraps=['inline','wrapSquare','wrapTopAndBottom','behindText','inFrontOfText']
 

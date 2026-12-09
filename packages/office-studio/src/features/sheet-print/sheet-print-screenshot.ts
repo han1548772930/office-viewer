@@ -36,7 +36,7 @@ export function captureSheetScreenshot(context: SheetScreenshotContext): string 
     source = (resource: SheetImageResource) => { const image = context.imageSource(resource); if (!image) throw new SheetPrintError('SHEET_SCREENSHOT_MEDIA', '截图所需图片尚未加载，请等待或先查看目标区域。'); return image },
     scene = createSpreadsheetScene(geometry, viewport, { activeCell: '', selectedCells: [], suppressFillHandle: true, region: context.locale,
       canViewCell: context.canViewCell, imageSource: source, imageCommands: sheetImageDrawCommands(sheetImagePaneLayouts(geometry, viewport), source),
-      overlayCommands: context.overlayCommands, drawingOrder: context.drawingOrder, sparklineContext: context.sparklineContext,
+      overlayCommands: context.overlayCommands?.filter(command => !command.drawingOverlay), drawingOrder: context.drawingOrder, sparklineContext: context.sparklineContext,
       conditionalFormatScopes: context.conditionalFormatScopes, conditionalFormatFormulas: context.conditionalFormatFormulas, checkboxStaticState: context.checkboxState })
   const canvas = document.createElement('canvas'), driver = createCanvas2DDriver(canvas)
   let watermark: HTMLCanvasElement | undefined

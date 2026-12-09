@@ -76,6 +76,7 @@ export type { PdfFormAction, PdfFormSubmissionDiagnosticCode, PdfFormSubmissionF
   PdfFormSubmissionRequest, PdfFormSubmissionResult, PdfFormSubmissionService } from './features/pdf/pdf-form-submission.ts'
 export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browser-form-submission.ts'
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
+export type { PdfContentObjectTransformPreview } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
 export type { NativePdfTaskOptions, PdfDocumentInformation, PdfOutlineEntry, PdfRenderedPage, PdfSearchMatch,
   PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan, PdfContentRecordLayout, PdfContentTextRunLayout,

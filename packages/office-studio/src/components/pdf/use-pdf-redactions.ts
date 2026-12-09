@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfRectangle, type PdfRedactionSelection } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
@@ -13,13 +13,14 @@ const MAX_PAGE_REGIONS = 256
 
 export function usePdfRedactions(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; pages: Ref<readonly PdfPage[]>; pageId: Ref<string>; revision: Ref<number>; enabled: Ref<boolean>; drawing: Ref<boolean>
-  queue: PdfRasterQueue; focus: () => void; stopOtherTools: () => void; report: (reason: unknown) => void
+  queue: PdfRasterQueue; focus: () => void; captureFocus?: () => () => void; stopOtherTools: () => void; report: (reason: unknown) => void
 }) {
   const marks = shallowRef<readonly PdfRedactionMark[]>([])
   const drawing = options.drawing, panelOpen = ref(false), confirming = ref(false), busy = ref(false), error = ref('')
   const selected = shallowRef<PdfRedactionMark>()
-  let owner: Owner | undefined, restore: Owner | undefined, task: AbortController | undefined
+  let owner: Owner | undefined, restore: { owner: Owner; focus: () => void } | undefined, task: AbortController | undefined
   let markId = 0
+  let disposed = false
 
   const regions = computed(() => marks.value.flatMap(mark => mark.pageId === options.pageId.value ? [mark.region] : []))
 
@@ -29,7 +30,7 @@ export function usePdfRedactions(options: {
   }
 
   function available(context: Owner): boolean {
-    return options.enabled.value && !context.studio.isDisposed && context.studio === options.studio() && context.pdf === options.pdf()
+    return !disposed && options.enabled.value && !context.studio.isDisposed && context.studio === options.studio() && context.pdf === options.pdf()
       && context.user === context.studio.currentUserId && context.pdf.can('view') && context.pdf.can('edit')
       && !context.studio.getCommandDisabledReasons(PDF_COMMANDS.applyRedactions, context.pdf.getId()).length
   }
@@ -40,14 +41,18 @@ export function usePdfRedactions(options: {
 
   function stopDrawing(): void { drawing.value = false }
 
-  function toggleDrawing(): void {
-    if (drawing.value) { stopDrawing(); return }
+  function toggleDrawing(): boolean {
+    if (disposed || task) return false
+    if (drawing.value) { stopDrawing(); return true }
     const context = owner ?? capture()
-    if (!current(context) || task || !options.pageId.value) return
-    owner = context
+    const pageId = options.pageId.value
+    if (!current(context) || task || !pageId) return false
     options.stopOtherTools()
+    if (!current(context) || task || options.pageId.value !== pageId || drawing.value) return false
+    owner = context
     drawing.value = true
     options.focus()
+    return true
   }
 
   function add(ranges: readonly MarkRange[]): boolean {
@@ -115,7 +120,8 @@ export function usePdfRedactions(options: {
 
   function closeApply(focus = true): void {
     const pending = task
-    restore = focus && confirming.value && owner && available(owner) ? capture() : undefined
+    restore = focus && confirming.value && owner && available(owner)
+      ? { owner: capture(), focus: options.captureFocus?.() ?? options.focus } : undefined
     task = undefined
     busy.value = false
     confirming.value = false
@@ -124,9 +130,9 @@ export function usePdfRedactions(options: {
   }
 
   function closed(): void {
-    const context = restore
+    const request = restore
     restore = undefined
-    if (context && current(context)) options.focus()
+    if (request && !confirming.value && current(request.owner)) request.focus()
   }
 
   async function apply(): Promise<void> {
@@ -166,7 +172,7 @@ export function usePdfRedactions(options: {
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.enabled, options.revision], () => {
     if (owner && (!available(owner) || !task && !current(owner))) reset()
   })
-  onBeforeUnmount(reset)
+  onScopeDispose(() => { disposed = true; reset(); restore = undefined })
   return { marks, regions, drawing, panelOpen, selected, confirming, busy, error, toggleDrawing, stopDrawing, add,
     place: (region: PdfRectangle) => { if (drawing.value) add([{ pageId: options.pageId.value, regions: [region] }]) },
     clear, remove, select, openApply, closeApply, closed, apply,

@@ -21,22 +21,20 @@ import {documentShapePermissionTargets} from '../shapes/document-shape-permissio
 import {permissionTargetsForImage,resolveDocumentPermission,type DocumentPermissionContext} from '../permissions/document-permissions'
 import {documentDrawingEffectiveProperties} from '../shapes/document-drawing-state'
 import {textTargets,findDocumentBlock} from '../model/document-model'
-export interface DocumentCanvasDrawing extends LayoutRect{ref:DocumentDrawingRef;geometry:DrawingAffineGeometry;page:number;host?:DocumentAuxiliaryBlockHost;groupId?:string;placement?:DocumentShapePlacement;selectable?:boolean;inkPath?:DocumentLayoutShape}
-export interface DocumentDrawingCanvasRequest {source:DocumentModel;selection:DocumentSelection;host?:DocumentAuxiliaryBlockHost;session?:DocumentInputSession;command:DocumentCommand}
-export function documentDrawingCanvasRequest(source:DocumentModel,selection:DocumentSelection,command:DocumentCommand,host?:DocumentAuxiliaryBlockHost,session?:DocumentInputSession):DocumentDrawingCanvasRequest{return {source,selection:cloneModel(selection),command,...(host?{host:cloneModel(host)}:{}),...(session?{session:cloneModel(session)}:{})}}
+import {documentShapeTransformGeometry,type DocumentShapeHandle} from './document-shape-canvas'
+export interface DocumentCanvasDrawing extends LayoutRect{ref:DocumentDrawingRef;geometry:DrawingAffineGeometry;page:number;host?:DocumentAuxiliaryBlockHost;groupId?:string;placement?:DocumentShapePlacement;selectable?:boolean;inkPath?:DocumentLayoutShape;key?:string;clip?:LayoutRect}
+export interface DocumentDrawingCanvasRequest {source:DocumentModel;selection:DocumentSelection;host?:DocumentAuxiliaryBlockHost;session?:DocumentInputSession;command:DocumentCommand;drawingSelection?:DocumentDrawingRef[];userId?:string}
+export function documentDrawingCanvasRequest(source:DocumentModel,selection:DocumentSelection,command:DocumentCommand,host?:DocumentAuxiliaryBlockHost,session?:DocumentInputSession,drawingSelection?:readonly DocumentDrawingRef[],userId?:string):DocumentDrawingCanvasRequest{return {source,selection:cloneModel(selection),command,...(host?{host:cloneModel(host)}:{}),...(session?{session:cloneModel(session)}:{}),...(drawingSelection?{drawingSelection:cloneModel([...drawingSelection])}:{}),...(userId!==undefined?{userId}:{})}}
 /** Orient resize cursors in screen space, including flipped drawing frames. */
-export function documentDrawingHandleCursor(geometry: DrawingAffineGeometry, handle?: 'nw'|'ne'|'sw'|'se'|'rotate') {
+export function documentDrawingHandleCursor(geometry: DrawingAffineGeometry, handle?: DocumentShapeHandle) {
   if (!handle || handle === 'rotate') return 'move'
   const { a, b, c, d } = geometry.matrix
-  const x = handle.endsWith('w') ? -1 : 1, y = handle.startsWith('n') ? -1 : 1
+  const x = handle.includes('w') ? -1 : handle.includes('e') ? 1 : 0, y = handle.includes('n') ? -1 : handle.includes('s') ? 1 : 0
   const angle = Math.atan2(b*x + d*y, a*x + c*y)
   return (['ew-resize','nwse-resize','ns-resize','nesw-resize'] as const)[(Math.round(angle / (Math.PI/4)) + 4) % 4]!
 }
-export function documentDrawingGestureGeometry(geometry:DrawingAffineGeometry,start:{x:number;y:number},next:{x:number;y:number},handle?:'nw'|'ne'|'sw'|'se'|'rotate',snap=false):DrawingAffineGeometry{
-  if(!handle)return {...geometry,matrix:{...geometry.matrix,e:geometry.matrix.e+next.x-start.x,f:geometry.matrix.f+next.y-start.y}}
-  if(handle==='rotate'){const center=drawingAffinePoint(geometry.matrix,geometry.width/2,geometry.height/2);let angle=Math.atan2(next.y-center.y,next.x-center.x)-Math.atan2(start.y-center.y,start.x-center.x);if(snap)angle=Math.round(angle/(Math.PI/12))*Math.PI/12;const c=Math.cos(angle),s=Math.sin(angle);return {...geometry,matrix:multiplyDrawingAffine({a:c,b:s,c:-s,d:c,e:center.x-c*center.x+s*center.y,f:center.y-s*center.x-c*center.y},geometry.matrix)}}
-  const inverse=invertDrawingAffine(geometry.matrix),fixed={x:handle.endsWith('w')?geometry.width:0,y:handle.startsWith('n')?geometry.height:0},from=drawingAffinePoint(inverse,start.x,start.y),to=drawingAffinePoint(inverse,next.x,next.y);let sx=Math.max(.01,Math.min(100,(to.x-fixed.x)/(from.x-fixed.x))),sy=Math.max(.01,Math.min(100,(to.y-fixed.y)/(from.y-fixed.y)));if(snap)sx=sy=Math.max(sx,sy)
-  return {...geometry,matrix:multiplyDrawingAffine(geometry.matrix,{a:sx,b:0,c:0,d:sy,e:fixed.x*(1-sx),f:fixed.y*(1-sy)})}
+export function documentDrawingGestureGeometry(geometry:DrawingAffineGeometry,start:{x:number;y:number},next:{x:number;y:number},handle?:DocumentShapeHandle,snap=false):DrawingAffineGeometry{
+  return documentShapeTransformGeometry(geometry,start,next,handle,snap)
 }
 export function documentDrawingTransformCommand(model:DocumentModel,layout:DocumentLayout,object:DocumentCanvasDrawing,geometry:DrawingAffineGeometry):DocumentCommand{
   const page=layout.pages[object.page],bounds=drawingAffineBounds(geometry),worldDelta=multiplyDrawingAffine(geometry.matrix,invertDrawingAffine(object.geometry.matrix))
@@ -76,7 +74,8 @@ export function documentDrawingCanvasObjects(model:DocumentModel,layout:Document
 }
 export function documentDrawingAtPoint(objects:readonly DocumentCanvasDrawing[],x:number,y:number,includeBehind=false):DocumentCanvasDrawing|undefined{
   return [...objects].reverse().find(item=>{
-    if(item.groupId||item.selectable===false||!includeBehind&&item.placement?.wrappingStyle==='behindText')return false
+    if(item.groupId||item.selectable===false||!includeBehind&&item.placement?.wrappingStyle==='behindText'
+      ||item.clip&&(x<item.clip.x||y<item.clip.y||x>=item.clip.x+item.clip.width||y>=item.clip.y+item.clip.height))return false
     if(item.inkPath)return documentFreehandTouches(item.inkPath,{x,y},{x,y},4)
     const point=drawingAffinePoint(invertDrawingAffine(item.geometry.matrix),x,y)
     return point.x>=0&&point.x<=item.geometry.width&&point.y>=0&&point.y<=item.geometry.height

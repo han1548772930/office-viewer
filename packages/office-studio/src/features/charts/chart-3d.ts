@@ -20,8 +20,9 @@ import { chartGradientPointBounds, chartMarkerPathPaint, createChartMarkGradient
 import { resolveChartAreaLineStyle } from './chart-line-and-area'
 import { chartLineSegment, type ChartLinePathPoint } from './chart-line-path'
 import { chartAxisBands, chartAxisGridLine } from './chart-axis-bands'
+import { tagChartCanvasContentCommands, type ChartCanvasContentPoint } from './chart-element-interaction'
 
-interface Chart3DFace { points: ChartVector3[]; color: string; border?: ChartLineOptions; pattern?: ChartSeriesFillPattern; gradient?: ChartAutomaticGradient; line?: boolean; marker?: { size: number; shape: ChartPointShape } }
+interface Chart3DFace { points: ChartVector3[]; color: string; border?: ChartLineOptions; pattern?: ChartSeriesFillPattern; gradient?: ChartAutomaticGradient; line?: boolean; marker?: { size: number; shape: ChartPointShape }; content?: ChartCanvasContentPoint }
 interface Chart3DSeriesPoint extends ChartLinePathPoint { value: number; base: number; baseY: number; sequenceIndex: number }
 export interface Chart3DScene { commands: DrawCommand[]; points: ChartPoint[][] }
 
@@ -30,6 +31,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
   const descriptor = resolveChartType(chart.type), { plot } = layout, project = chart3DProjector(plot, chart)
   const commands: DrawCommand[] = [], faces: Chart3DFace[] = [], points: ChartPoint[][] = data.series.map(() => [])
   if (!data.categories.length || !data.series.length) return { commands, points }
+  let faceContent: ChartCanvasContentPoint | undefined
   const descriptors = data.series.map((source, index) => chart.type === 'combination'
     ? resolveChartType(chartSeriesStyle(chart, source.field, index, palette, source.sourceName ?? source.name).type ?? (index === 0 ? 'column' : 'line')) : descriptor)
   const depthSeries = descriptors.flatMap((kind, index) => kind.threeD ? [index] : [])
@@ -53,7 +55,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
   }
   const depthRatio = (value: number): number => chart.options?.depthAxis?.reverse ? 1 - value : value
   const world = (category: number, value: number, depth: number): ChartVector3 => horizontal ? { x: value, y: 1 - category, z: depth } : { x: category, y: value, z: depth }
-  const addFace = (vertices: ChartVector3[], color: string, border?: ChartLineOptions, pattern?: ChartSeriesFillPattern, gradient?: ChartAutomaticGradient): void => { if (emitCommands) faces.push({ points: vertices.map(project), color, border, pattern, gradient }) }
+  const addFace = (vertices: ChartVector3[], color: string, border?: ChartLineOptions, pattern?: ChartSeriesFillPattern, gradient?: ChartAutomaticGradient): void => { if (emitCommands) faces.push({ points: vertices.map(project), color, border, pattern, gradient, content: faceContent }) }
   const baseline = chart.yAxis.scaleType === 'log' ? layout.min : Math.max(layout.min, Math.min(layout.max, 0))
   if (descriptor.family === 'pie') {
     const source = data.series[0]!, scale = source.values.reduce<number>((max, value) => Math.max(max, value ?? 0), 0) || 1
@@ -62,6 +64,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
     const height = Math.max(0.04, Math.min(0.38, (chart.options?.threeD?.view?.depthPercent ?? 100) / 500))
     source.values.forEach((value, categoryIndex) => {
       if (value === null || value <= 0 || total <= 0) return
+      faceContent = { kind: 'point', sourcePosition: 0, dataIndex: categoryIndex }
       const end = start + (value / scale) / total * Math.PI * 2, middle = (start + end) / 2
       const style = chartPointStyle(chartSeriesStyle(chart, source.field, categoryIndex, palette, source.sourceName ?? source.name), categoryIndex, chart.type)
       const color = chartColorOpacity(style.color ?? palette[categoryIndex % palette.length]!, style.fillOpacity ?? 1)
@@ -219,6 +222,8 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
       const lineStyle = resolveChartAreaLineStyle(chart, descriptor.family === 'area' ? 'area' : 'line')
       seriesPoints.forEach((sample, pointIndex) => {
         const { categoryIndex, sequenceIndex, value, base, x: center, y: top, baseY: bottom } = sample
+        const pointContent: ChartCanvasContentPoint = { kind: 'point', sourcePosition: seriesIndex, dataIndex: categoryIndex }
+        faceContent = descriptor.family === 'line' || descriptor.family === 'area' ? { kind: 'series', sourcePosition: seriesIndex } : pointContent
         const point = project(world(center, top, depth)), basePoint = project(world(center, bottom, depth))
         points[seriesIndex]!.push({ x: point.x, y: point.y, value, category: source.categories?.[categoryIndex] ?? data.categories[categoryIndex] ?? '', categoryIndex, baseY: basePoint.y, baseX: basePoint.x, baseValue: base,
           ...((xSelection.secondary[seriesIndex] ? layout.secondaryDateAxis : layout.dateAxis) ? { xValue: ownDates?.[categoryIndex] ?? undefined, sequenceIndex } : {}) })
@@ -247,7 +252,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
           addFace([d, c, g, h], chartShade(color, 1.18), pointStyle.border, pattern(1.18), gradient(1.18)); addFace([a, b, f, e], chartShade(color, 0.6), pointStyle.border, pattern(0.6), gradient(0.6))
         } else if (descriptor.family === 'scatter') {
           if (pointStyle.point?.visible !== false) faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color ?? palette[seriesIndex % palette.length]!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(), gradient: chartMarkerPathPaint(pointStyle),
-            marker: { size: pointStyle.point?.size ?? 8, shape: pointStyle.point?.shape ?? 'circle' } })
+            marker: { size: pointStyle.point?.size ?? 8, shape: pointStyle.point?.shape ?? 'circle' }, content: pointContent })
         } else if (pointIndex > 0) {
           const path = chartLineSegment(seriesPoints, pointIndex, lineStyle, chart.options?.invalidValueStrategy)
           for (let step = 1; step < path.length; step++) {
@@ -261,7 +266,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
               fillOpacity: pointStyle.border?.opacity ?? 1 }, 'line', { reverse: axis.reverse }, plot)
             // Draw only the two lengthwise edges, not subdivision seams.
             for (const edge of extruded ? [[a, b], [d, c]] : [[a, b]]) faces.push({ points: edge.map(project), color: lineColor,
-              border: { ...pointStyle.border, width: pointStyle.border?.width ?? 2 }, gradient: lineGradient, line: true })
+              border: { ...pointStyle.border, width: pointStyle.border?.width ?? 2 }, gradient: lineGradient, line: true, content: faceContent })
             if (descriptor.family === 'area') {
               const aBase = world(previous.x, previous.baseY, depth - depthWidth / 2), bBase = world(current.x, current.baseY, depth - depthWidth / 2)
               if ((previous.y - previous.baseY) * (current.y - current.baseY) < 0) {
@@ -282,7 +287,7 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
         if ((descriptor.family === 'line' || descriptor.family === 'area' && pointStyle.point?.shape !== undefined)
           && pointStyle.point?.visible !== false) faces.push({ points: [point], color: chartColorOpacity(pointStyle.point?.color ?? pointStyle.color!, pointStyle.fillOpacity ?? 1), border: chartMarkerBorder(pointStyle), pattern: pattern(),
           gradient: chartMarkerPathPaint(pointStyle) ?? createChartMarkGradient(chart, { ...pointStyle, color: pointStyle.point?.color ?? pointStyle.color }, 'line', { reverse: axis.reverse, symbol: true }, plot),
-          marker: { size: pointStyle.point?.size ?? 5, shape: pointStyle.point?.shape ?? 'circle' } })
+          marker: { size: pointStyle.point?.size ?? 5, shape: pointStyle.point?.shape ?? 'circle' }, content: pointContent })
       })
       if (descriptor.family === 'line' || descriptor.family === 'area') {
         const bounds = chartGradientPointBounds((function* (): Generator<ChartVector3> {
@@ -297,9 +302,11 @@ export function chart3DScene(data: ChartData, chart: ChartRenderInput, layout: C
   }
   faces.sort((a, b) => a.points.reduce((sum, point) => sum + point.z, 0) / a.points.length - b.points.reduce((sum, point) => sum + point.z, 0) / b.points.length)
   for (const face of faces) {
+    const first = commands.length
     if (face.marker) chartSymbol(commands, face.points[0]!, face.marker.size, face.color, face.marker.shape, face.border, plot, face.pattern, face.gradient)
     else if (face.line) chartLine(commands, face.points[0]!, face.points[1]!, face.border, face.color, plot, face.gradient)
     else chartPolygon(commands, face.points, face.color, face.border, plot, face.pattern, face.gradient)
+    if (face.content) tagChartCanvasContentCommands(commands, first, face.content)
   }
   return { commands, points }
 }

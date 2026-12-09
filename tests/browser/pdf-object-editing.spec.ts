@@ -1,5 +1,16 @@
 import { expect, test, type Page } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
+import type { PdfObjectControls } from '../../packages/office-studio/src/components/pdf/pdf-object-controls.ts'
+import type { FPdf, PdfRenderOptions } from '../../packages/office-studio/src/api/pdf-facade.ts'
+
+declare global {
+  interface Window {
+    pdfTransformHandoff?: {
+      beginRelease(): void; release(): void; restore(): void
+      read(): { waiting: boolean; previewDraws: number; releasedDraws: string[]; nativeWrites: number; retainedSameCanvas: boolean; previewSize: number[] }
+    }
+  }
+}
 
 async function open(page: Page) {
   await page.goto('/')
@@ -11,6 +22,77 @@ async function open(page: Page) {
 }
 
 const objects = (page: Page) => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageByIndex(0)!.getContentObjects())
+
+test('object property drafts survive unrelated edits and thumbnail keyboard navigation commits once before focusing the target', async ({ page }) => {
+  const { workbench, canvas, viewport } = await open(page)
+  const ids = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const text = target.addContentObject({ kind: 'text', bounds: [.2, .2, .6, .35], text: 'Saved text' })!
+    const other = target.addContentObject({ kind: 'rectangle', bounds: [.7, .65, .9, .8] })!
+    pdf.insertPage(1)
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { text, other }
+  })
+  const paper = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: paper.width * .4, y: paper.height * .27 } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', ids.text)
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
+  const text = panel.getByRole('textbox', { name: '对象文字' })
+  await text.fill('Keep this draft')
+  const before = await evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.getPageByIndex(0)!.updateContentObject(id, { angle: 17 })
+    return pdf.getRevision()
+  }, ids.other)
+  await expect(text).toHaveValue('Keep this draft')
+  await expect(panel.getByRole('button', { name: '应用属性', exact: true })).toBeEnabled()
+  const thumbnails = workbench.getByRole('complementary', { name: '页面缩略图' })
+  const first = thumbnails.getByRole('button', { name: '第 1 页', exact: true })
+  await first.focus()
+  await first.press('ArrowDown')
+  await expect(thumbnails.getByRole('button', { name: '第 2 页', exact: true })).toBeFocused()
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 2 页，共 2 页')
+  expect((await objects(page)).find(object => object.id === ids.text)?.text).toBe('Keep this draft')
+  expect((await objects(page)).find(object => object.id === ids.other)?.angle).toBe(17)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before + 1)
+  await viewport.press('ControlOrMeta+z')
+  expect((await objects(page)).find(object => object.id === ids.text)?.text).toBe('Saved text')
+  expect((await objects(page)).find(object => object.id === ids.other)?.angle).toBe(17)
+})
+
+test('object property conflicts keep the local input until an explicit reload without changing history', async ({ page }) => {
+  const { workbench, canvas, viewport } = await open(page)
+  const id = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const id = target.addContentObject({ kind: 'text', bounds: [.2, .2, .6, .35], text: 'Before' })!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return id
+  })
+  const paper = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: paper.width * .4, y: paper.height * .27 } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.object-properties', { unitId: officeAPI.getActivePdf()!.getId() }))
+  const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' }), text = panel.getByRole('textbox', { name: '对象文字' })
+  await text.fill('Local draft')
+  const revision = await evaluateWorkbench(page, ({ officeAPI }, id) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.getPageByIndex(0)!.updateContentObject(id, { text: 'Changed through API' })
+    return pdf.getRevision()
+  }, id)
+  await expect(text).toHaveValue('Local draft')
+  await expect(panel.getByRole('alert')).toContainText('当前输入已保留')
+  await expect(panel.getByRole('button', { name: '应用属性', exact: true })).toBeDisabled()
+  await panel.getByRole('button', { name: '重新载入属性', exact: true }).click()
+  await expect(text).toHaveValue('Changed through API')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+  await text.fill('Resolved draft')
+  await panel.getByRole('button', { name: '应用属性', exact: true }).click()
+  expect((await objects(page)).find(object => object.id === id)?.text).toBe('Resolved draft')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision + 1)
+  await viewport.press('ControlOrMeta+z')
+  expect((await objects(page)).find(object => object.id === id)?.text).toBe('Changed through API')
+})
 
 test('pointer insertion opens the Canvas text input and its edit uses the native history', async ({ page }) => {
   const { workbench, canvas, viewport } = await open(page)
@@ -59,4 +141,197 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
   await expect.poll(async () => (await objects(page)).length).toBe(0)
   await viewport.press('ControlOrMeta+z')
   await expect.poll(async () => (await objects(page))[0]?.id).toBe(id)
+})
+
+test('eight-way grips and native rotation preview commit once and survive undo, redo and native reopen', async ({ page }) => {
+  const { canvas, viewport } = await open(page)
+  const before = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const id = first.addContentObject({ kind: 'rectangle', bounds: [.25, .2, .65, .4], angle: 20,
+      fill: [.3, .7, .4], stroke: [.1, .2, .3], text: 'Native transform' })!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { id, revision: pdf.getRevision(), object: first.getContentObjects().find(object => object.id === id)! }
+  })
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const paper = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: .45 * paper.width, y: .3 * paper.height } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', before.id)
+  const layout = async () => JSON.parse((await canvas.getAttribute('data-pdf-object-controls'))!) as PdfObjectControls
+  const controls = await layout()
+  expect(controls.resize).toHaveLength(8)
+  const right = controls.resize.find(control => control.handle === 'right')!
+  await page.mouse.move(paper.x + right.x, paper.y + right.y)
+  await expect(canvas).toHaveCSS('cursor', 'ew-resize')
+  await page.mouse.down()
+  const radians = 20 * Math.PI / 180
+  await page.mouse.move(paper.x + right.x + 30 * Math.cos(radians), paper.y + right.y + 30 * Math.sin(radians), { steps: 8 })
+  await expect.poll(async () => JSON.parse((await canvas.getAttribute('data-pdf-object-preview')) ?? 'null')?.objectId).toBe(before.id)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision)
+  expect((await objects(page))[0]).toEqual(before.object)
+  await page.mouse.up()
+  await expect.poll(async () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision + 1)
+  const resized = (await objects(page))[0]!
+  expect(resized.bounds[2] - resized.bounds[0]).toBeGreaterThan(.4)
+  expect(resized.bounds[3] - resized.bounds[1]).toBeCloseTo(.2)
+  expect(resized.angle).toBe(20)
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await objects(page))[0]).toEqual(before.object)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(async () => (await objects(page))[0]).toEqual(resized)
+
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const rotation = (await layout()).rotation!
+  const cx = (resized.bounds[0] + resized.bounds[2]) / 2 * paper.width
+  const cy = (resized.bounds[1] + resized.bounds[3]) / 2 * paper.height
+  const vx = rotation.center.x - cx, vy = rotation.center.y - cy
+  const delta = 26.5 * Math.PI / 180
+  const revision = await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())
+  await page.mouse.move(paper.x + rotation.center.x, paper.y + rotation.center.y)
+  await expect(canvas).toHaveCSS('cursor', 'move')
+  await page.mouse.down()
+  await page.mouse.move(paper.x + cx + vx * Math.cos(delta) - vy * Math.sin(delta),
+    paper.y + cy + vx * Math.sin(delta) + vy * Math.cos(delta), { steps: 10 })
+  await expect.poll(async () => JSON.parse((await canvas.getAttribute('data-pdf-object-preview')) ?? 'null')?.angle).toBeCloseTo(46.5, 1)
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision)
+  await page.mouse.up()
+  await expect.poll(async () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(revision + 1)
+  const rotated = (await objects(page))[0]!
+  expect(rotated.angle).toBeCloseTo(46.5, 1)
+  expect(rotated.bounds).toEqual(resized.bounds)
+  await viewport.press('ControlOrMeta+z')
+  await expect.poll(async () => (await objects(page))[0]).toEqual(resized)
+  await viewport.press('ControlOrMeta+y')
+  await expect.poll(async () => (await objects(page))[0]).toEqual(rotated)
+  const reopened = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    const copy = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+    try { return copy.getPageByIndex(0)!.getContentObjects()[0]! }
+    finally { officeAPI.closePdf(copy.getId()) }
+  })
+  expect(reopened.id).toBe(before.id)
+  expect(reopened.angle).toBeCloseTo(rotated.angle, 5)
+  reopened.bounds.forEach((value, index) => expect(value).toBeCloseTo(rotated.bounds[index]!, 5))
+  expect(reopened.text).toBe('Native transform')
+})
+
+test('public native render previews preserve content, history and saved geometry and enforce edit permission', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.createPdf({ width: 320, height: 480 }), target = pdf.getPageByIndex(0)!
+    const objectId = target.addContentObject({ kind: 'rectangle', bounds: [.2, .2, .6, .4], text: 'Keep source', angle: 12 })!
+    const before = target.getContentObjects()[0]!, revision = pdf.getRevision()
+    try {
+      const raster = await target.render({ dpi: 36, contentObjectPreview: { objectId, bounds: [.3, .4, .8, .7], angle: 43.75 } })
+      const unchanged = JSON.stringify(target.getContentObjects()[0]) === JSON.stringify(before) && pdf.getRevision() === revision
+      const guard = officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'edit')
+      const denied = await target.render({ dpi: 18, contentObjectPreview: { objectId, bounds: [.3, .4, .8, .7], angle: 43.75 } }).then(() => false, () => true)
+      const readAllowed = await target.render({ dpi: 18 }).then(image => image.pixels.length > 0)
+      guard.dispose()
+      const copy = await officeAPI.openPdf(await pdf.exportPdf(), { makeCurrent: false })
+      let saved
+      try { saved = copy.getPageByIndex(0)!.getContentObjects()[0]! }
+      finally { officeAPI.closePdf(copy.getId()) }
+      const undone = pdf.undo()
+      return { unchanged, denied, readAllowed, rasterBytes: raster.pixels.length, expectedBytes: raster.width * raster.height * 4,
+        saved, before, undone, count: target.getContentObjects().length }
+    } finally { officeAPI.closePdf(pdf.getId()) }
+  })
+  expect(result).toMatchObject({ unchanged: true, denied: true, readAllowed: true, undone: true, count: 0 })
+  expect(result.rasterBytes).toBeGreaterThan(0)
+  expect(result.rasterBytes).toBe(result.expectedBytes)
+  expect(result.saved.bounds).toEqual(result.before.bounds)
+  expect(result.saved.angle).toBe(12)
+  expect(result.saved.text).toBe('Keep source')
+})
+
+test('pointerup transfers the visible native preview Canvas until the committed page frame arrives', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { configurable: true, value: undefined }) })
+  const { canvas, viewport } = await open(page)
+  await expect(canvas.locator('[data-render-backend]').first()).toHaveAttribute('data-render-backend', 'canvas2d')
+  const before = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!
+    const id = target.addContentObject({ kind: 'rectangle', bounds: [.25, .2, .65, .4], fill: [.1, .6, .3] })!
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    return { id, revision: pdf.getRevision(), object: target.getContentObjects()[0]! }
+  })
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const paper = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: paper.width * .45, y: paper.height * .3 } })
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', before.id)
+  await evaluateWorkbench(page, ({ officeAPI }, objectId) => {
+    const pdf = officeAPI.getActivePdf()!, target = pdf.getPageByIndex(0)!, pageId = target.getId()
+    const unitId = pdf.getId(), revision = pdf.getRevision(), geometry = target.getGeometry()
+    const visible = document.querySelector<HTMLCanvasElement>('[data-pdf-current-page=true] .pdf-page-canvas canvas[data-render-backend]')!
+    const dpi = Math.max(1, Math.min(216, Math.floor(visible.width * 72 / (geometry.rotation % 180 ? geometry.height : geometry.width))))
+    const prototype = Object.getPrototypeOf(pdf) as FPdf, renderPage = prototype.renderPage
+    const putImageData = CanvasRenderingContext2D.prototype.putImageData, drawImage = CanvasRenderingContext2D.prototype.drawImage
+    const buffers = new WeakMap<ArrayBufferLike, 'preview' | 'committed'>(), canvases = new WeakMap<HTMLCanvasElement, string>()
+    let previewCanvas: HTMLCanvasElement | undefined, waiting = false, released = false, holding = true
+    let previewDraws = 0, nativeWrites = 0, retainedSameCanvas = false
+    const releasedDraws: string[] = []
+    let resolve: () => void = () => {}
+    const gate = new Promise<void>(done => { resolve = done })
+    prototype.renderPage = async function (this: FPdf, id: string, options: PdfRenderOptions = {}) {
+      if (this.getId() !== unitId || id !== pageId || options.dpi !== dpi) return renderPage.call(this, id, options)
+      const preview = options.contentObjectPreview !== undefined, committed = !preview && this.getRevision() > revision
+      if (committed && holding) { waiting = true; await gate; options.signal?.throwIfAborted() }
+      const raster = await renderPage.call(this, id, options)
+      if (preview || committed) buffers.set(raster.pixels.buffer, preview ? 'preview' : 'committed')
+      return raster
+    }
+    CanvasRenderingContext2D.prototype.putImageData = function (this: CanvasRenderingContext2D, image, ...args: number[]) {
+      const kind = buffers.get(image.data.buffer)
+      if (kind) {
+        canvases.set(this.canvas, kind)
+        if (kind === 'preview') previewCanvas = this.canvas
+        else { nativeWrites++; retainedSameCanvas = this.canvas === previewCanvas }
+      }
+      Reflect.apply(putImageData, this, [image, ...args])
+    }
+    CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, source, ...args: number[]) {
+      if (this.canvas.closest('.pdf-page-canvas')?.getAttribute('data-pdf-selected-object') === objectId && source instanceof HTMLCanvasElement) {
+        const kind = canvases.get(source) ?? 'base'
+        if (kind === 'preview') previewDraws++
+        if (released) releasedDraws.push(kind)
+      }
+      Reflect.apply(drawImage, this, [source, ...args])
+    }
+    window.pdfTransformHandoff = {
+      beginRelease: () => { released = true },
+      release: () => { holding = false; resolve() },
+      read: () => ({ waiting, previewDraws, releasedDraws: [...releasedDraws], nativeWrites, retainedSameCanvas,
+        previewSize: previewCanvas ? [previewCanvas.width, previewCanvas.height] : [] }),
+      restore: () => {
+        holding = false; resolve(); prototype.renderPage = renderPage
+        CanvasRenderingContext2D.prototype.putImageData = putImageData; CanvasRenderingContext2D.prototype.drawImage = drawImage
+        delete window.pdfTransformHandoff
+      },
+    }
+  }, before.id)
+  try {
+    await page.mouse.move(paper.x + paper.width * .45, paper.y + paper.height * .3)
+    await page.mouse.down()
+    await page.mouse.move(paper.x + paper.width * .55, paper.y + paper.height * .35, { steps: 8 })
+    await expect.poll(async () => JSON.parse((await canvas.getAttribute('data-pdf-object-preview')) ?? 'null')?.bounds[0]).toBeCloseTo(.35)
+    await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().previewDraws)).toBeGreaterThan(0)
+    expect((await objects(page))[0]).toEqual(before.object)
+    await page.evaluate(() => window.pdfTransformHandoff!.beginRelease())
+    await page.mouse.up()
+    await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().waiting)).toBe(true)
+    await expect(canvas).toHaveAttribute('aria-busy', 'true')
+    await expect(canvas).not.toHaveAttribute('data-pdf-object-preview', /./)
+    await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().releasedDraws.length)).toBeGreaterThan(0)
+    const held = await page.evaluate(() => window.pdfTransformHandoff!.read())
+    expect(held.releasedDraws.every(kind => kind === 'preview')).toBe(true)
+    expect(held.previewSize.every(side => side > 1)).toBe(true)
+    expect(held.nativeWrites).toBe(0)
+    expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(before.revision + 1)
+    await page.evaluate(() => window.pdfTransformHandoff!.release())
+    await expect(canvas).toHaveAttribute('aria-busy', 'false')
+    await expect.poll(() => page.evaluate(() => window.pdfTransformHandoff!.read().nativeWrites)).toBe(1)
+    expect(await page.evaluate(() => window.pdfTransformHandoff!.read().retainedSameCanvas)).toBe(true)
+    expect((await objects(page))[0]!.bounds[0]).toBeCloseTo(.35)
+    await viewport.press('ControlOrMeta+z')
+    await expect.poll(async () => (await objects(page))[0]).toEqual(before.object)
+  } finally { await page.evaluate(() => window.pdfTransformHandoff?.restore()) }
 })

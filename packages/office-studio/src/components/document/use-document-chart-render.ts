@@ -9,6 +9,7 @@ import { documentDrawingEffectiveProperties } from '../../features/document/shap
 import type { ChartThemeRegistry } from '../../features/charts/chart-theme-registry'
 import type { ChartRenderTheme } from '../../features/charts/chart-theme'
 import type { ComputeClientOptions, OfficeComputeClient } from '../../compute/client'
+import type { ChartVector } from '../../features/charts/chart-geometry'
 
 export function useDocumentChartRender(context: { owner(): unknown; model(): DocumentModel; layout(): DocumentLayout; viewport(): DocumentViewport; permission(): DocumentPermissionContext | undefined; chartThemes?(): ChartThemeRegistry | undefined; renderTheme?(): ChartRenderTheme;
   computeFactory?(): ((options: ComputeClientOptions) => OfficeComputeClient) | undefined }) {
@@ -22,7 +23,7 @@ export function useDocumentChartRender(context: { owner(): unknown; model(): Doc
       ids = new Set(documentLayoutCharts(context.layout()).filter(chart => pages.has(chart.page) && properties.get('chart:'+chart.chart.id)?.visible !== false).map(chart => chart.chart.id))
     owner.sync(model, (model.charts ?? []).filter(chart => ids.has(chart.id)), context.permission(), context.chartThemes?.(), context.renderTheme?.()); version.value++
   }
-  watch([context.model, context.layout, context.viewport, context.permission], sync, { flush: 'sync' })
+  watch([context.model, context.layout, context.viewport, context.permission, () => context.permission()?.userId], sync, { flush: 'sync' })
   watch([context.owner, () => context.computeFactory?.()], () => { owner.dispose(); owner = createOwner(); error.value = ''; sync(); version.value++ }, { flush: 'sync' })
   watch([() => context.chartThemes?.(), () => context.chartThemes?.()?.revision.value ?? 0, () => context.renderTheme?.()], () => { owner.clear(); error.value = ''; sync() }, { flush: 'sync' })
   const sources = computed(() => { version.value; return owner.sources() })
@@ -31,5 +32,6 @@ export function useDocumentChartRender(context: { owner(): unknown; model(): Doc
   onActivated(() => { active = true; sync() })
   onDeactivated(() => { active = false; owner.clear(); version.value++ })
   onUnmounted(() => { mounted = false; owner.dispose() })
-  return { sources, error, invalidate }
+  const contentAt = (id: string, point: ChartVector) => { version.value; return active && mounted ? owner.contentAt(id, point) : undefined }
+  return { sources, error, invalidate, contentAt }
 }

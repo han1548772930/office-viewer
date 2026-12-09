@@ -121,14 +121,20 @@ test('readonly title selection stays inspectable and author-free; permission los
   assert.equal(rejected.author, before.author); assert.equal(rejected.revision, before.revision); assert.equal(rejected.updates, 0)
 })
 
-test('zoom/theme/scroll/Escape/blur and host remount cancel active title state and prevent stale input from editing reused IDs', async () => {
+test('theme preserves the title draft while zoom/scroll/Escape/blur and host remount retire stale input', async () => {
   const before = await page.evaluate(() => window.chartTitleInteractionFixture.state())
   await clickTitle('native-title', 'title', true)
   await menu().getByRole('textbox', { name: '编辑图表标题' }).fill('Old host draft')
-  await page.evaluate(() => window.chartTitleInteractionFixture.setDark(true)); await menu().waitFor({ state: 'hidden' })
-  await clickTitle(); await page.evaluate(() => window.chartTitleInteractionFixture.setZoom(125)); await menu().waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.chartTitleInteractionFixture.setDark(true)); await menu().waitFor({ state: 'visible' })
+  assert.equal(await menu().getByRole('textbox', { name: '编辑图表标题' }).inputValue(), 'Old host draft')
+  assert.equal((await page.evaluate(() => window.chartTitleInteractionFixture.state())).author, before.author)
+  assert.equal((await page.evaluate(() => window.chartTitleInteractionFixture.state())).updates, 0)
+  await page.evaluate(() => window.chartTitleInteractionFixture.setZoom(125)); await menu().waitFor({ state: 'hidden' })
   await page.waitForFunction(() => window.chartTitleInteractionFixture.state().charts.every(chart => chart.width === chart.expectedWidth))
-  await clickTitle(); await page.evaluate(() => window.chartTitleInteractionFixture.scroll(20)); await menu().waitFor({ state: 'hidden' })
+  await clickTitle()
+  const widths = (await page.evaluate(() => window.chartTitleInteractionFixture.state())).outlineWidths
+  assert.ok(widths.length > 1); assert.ok(widths.every(width => width >= 1 && width <= 1.5))
+  await page.evaluate(() => window.chartTitleInteractionFixture.scroll(20)); await menu().waitFor({ state: 'hidden' })
   await clickTitle(); await page.keyboard.press('Escape'); await menu().waitFor({ state: 'hidden' })
   await clickTitle(); await page.evaluate(() => window.dispatchEvent(new Event('blur'))); await menu().waitFor({ state: 'hidden' })
   assert.equal((await page.evaluate(() => window.chartTitleInteractionFixture.state())).author, before.author)

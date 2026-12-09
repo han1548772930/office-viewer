@@ -5,7 +5,7 @@ import { createSheetContextMenuItems } from '../src/components/spreadsheet/sheet
 
 test('historical canvas forwards selection and read operations while dropping mutation and late overlay events', () => {
   for (const event of ['select-cell', 'extend-selection', 'selection-end', 'select-header', 'copy', 'open-hyperlink', 'backend-change',
-    'slicer-window', 'slicer-retry']) {
+    'slicer-window', 'slicer-retry', 'chart-hover-leave']) {
     assert.equal(sheetCanvasReadOnlyEventAllowed(event), true, event)
   }
   for (const event of ['edit-cell', 'input-event', 'update:editValue', 'finish-edit', 'fill-selection', 'refill-selection',

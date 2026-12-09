@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
-const { parse: parseSfc } = createRequire(new URL('../../packages/office-studio/package.json', import.meta.url))('vue/compiler-sfc')
+const { parse: parseSfc, compileTemplate } = createRequire(new URL('../../packages/office-studio/package.json', import.meta.url))('vue/compiler-sfc')
 
 // Read-only syntax/reference checks for the implementation phase. No type
 // checking, tests, emitted code, dev server, WASM or frontend build is run.
@@ -19,12 +19,21 @@ function visit(location) {
   } else if (/\.(?:[cm]?[jt]sx?|vue)$/u.test(location)) files.push(location)
 }
 for (const root of roots) visit(root)
-let failures = 0, references = 0
+let failures = 0, references = 0, templates = 0
 for (const file of files) {
   let content = fs.readFileSync(file, 'utf8')
   if (file.endsWith('.vue')) {
     const parsed = parseSfc(content, { filename: file })
     for (const issue of parsed.errors) { console.error(`${file} ${String(issue)}`); failures++ }
+    const template = parsed.descriptor.template
+    if (template && !template.src && !template.lang) {
+      // Compile only in memory to validate directive/expression syntax. This
+      // does not resolve components, type-check bindings or emit build output.
+      const result = compileTemplate({ source: template.content, filename: file, id: 'implementation-static',
+        compilerOptions: { expressionPlugins: ['typescript'] } })
+      templates++
+      for (const issue of result.errors) { console.error(`${file} ${String(issue)}`); failures++ }
+    }
     content = [parsed.descriptor.script?.content, parsed.descriptor.scriptSetup?.content].filter(Boolean).join('\n')
   }
   const source = ts.createSourceFile(file.endsWith('.vue') ? file + '.ts' : file, content, ts.ScriptTarget.Latest, true)
@@ -45,5 +54,5 @@ for (const file of files) {
     }
   }
 }
-console.log(JSON.stringify({ syntaxFiles: files.length, relativeReferences: references, failures, typesChecked: false, testsRun: false, emittedFiles: 0 }))
+console.log(JSON.stringify({ syntaxFiles: files.length, templateSyntaxFiles: templates, relativeReferences: references, failures, typesChecked: false, testsRun: false, emittedFiles: 0 }))
 process.exitCode = failures ? 1 : 0

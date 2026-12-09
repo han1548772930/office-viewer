@@ -24,18 +24,33 @@ import { detachSheetShapeConnections } from '../../features/sheet-shapes/sheet-s
 import { SheetSmartArtComputeService } from '../../features/sheet-shapes/sheet-smart-art-compute.ts'
 import { sheetSmartArtStableId } from '../../features/sheet-shapes/sheet-smart-art-id.ts'
 import { sheetSmartArtThemeFromShape } from '../../features/sheet-shapes/sheet-smart-art-theme.ts'
+import { captureSheetAxisCommandHost } from './sheet-axis-command-host.ts'
+import { finishSheetDrawingHostEdit } from './sheet-drawing-command-host.ts'
 
 interface Context {
   readModel?(): WorkbookModel
   studio(): OfficeStudio | undefined; workbook(): ExcelWorkbookView; sheetId(): string; userId(): string; active(): boolean
+  revision?(): number; historyGeneration?(): number
   selected(): readonly SheetDrawingRef[]; select(refs: readonly SheetDrawingRef[]): void; finishEdit(): boolean
   applyView(view: ExcelWorkbookView): void; changed(): void; focus(): void
 }
+interface ShapeUiOwner {
+  studio?: OfficeStudio
+  lifetime: number
+  unitId: string
+  sheetId: string
+  shapeId: string
+  revision?: number
+  generation?: number
+  userId: string
+  signature: string
+}
 export function useSheetShapes(context: Context) {
   const panelOpen = ref(false), objectListOpen = ref(false), smartArtOpen = ref(false), textOpen = ref(false), textDraft = ref(''), toolbarVisible = ref(true), targetId = ref(''), error = ref(''), busy = ref(false),
-    textOwner = shallowRef<{ unitId: string; sheetId: string; shapeId: string; revision?: number; generation?: number; userId: string; signature: string }>()
+    textOwner = shallowRef<ShapeUiOwner>()
   const smartArtOwner = shallowRef<NonNullable<typeof textOwner.value>>()
-  let controller: AbortController | undefined
+  let controller: AbortController | undefined, lifetime = 0, popupGeneration = 0, disposed = false, closeCurrent: (() => boolean) | undefined
+  let popupOwner: { current(): boolean; published(): () => boolean } | undefined
   const smartArtCompute=new SheetSmartArtComputeService(() => context.studio()?.createAuxiliaryWorker('smartArt', context.workbook().id) ?? new Worker(new URL('../../features/sheet-shapes/sheet-smart-art.worker.ts', import.meta.url), { type: 'module' }))
   const model = () => context.studio()?.getWorkbookModel(context.workbook().id ?? '') ?? context.readModel?.() ?? applyExcelWorkbookView(createBlankWorkbook(), context.workbook()),
     shape = computed(() => { const sheet = context.workbook().sheets.find(sheet => sheet.id === context.sheetId()); return sheet?.shapes?.find(shape => shape.id === targetId.value) }),
@@ -46,15 +61,50 @@ export function useSheetShapes(context: Context) {
   function currentInput(input: SheetShapeCommandInput = {}): SheetShapeCommandInput {
     const api = context.studio(), unitId = context.workbook().id
     return { ...input, ...(unitId ? { unitId } : {}), sheetId: context.sheetId(), shapeId: input.shapeId ?? (targetId.value || selectedShape.value?.id),
-      ...(api && unitId ? { expectedRevision: input.expectedRevision ?? api.getWorkbookRevision(unitId), expectedHistoryGeneration: input.expectedHistoryGeneration ?? api.editor.history.captureSavepoint(unitId).generation, host: input.host ?? { unitId, sheetId: context.sheetId() } } : {}) }
+      expectedRevision: input.expectedRevision ?? (api && unitId ? api.getWorkbookRevision(unitId) : context.revision?.()),
+      expectedHistoryGeneration: input.expectedHistoryGeneration ?? (api && unitId ? api.editor.history.captureSavepoint(unitId).generation : context.historyGeneration?.()),
+      ...(api && unitId ? { host: input.host ?? { unitId, sheetId: context.sheetId() } } : {}) }
+  }
+  function finishEdit(): boolean {
+    const ownerLifetime = lifetime
+    return !disposed && finishSheetDrawingHostEdit(context, () => context.selected()) && ownerLifetime === lifetime
   }
   function run(id: string, value: unknown = {}): boolean {
-    if (!context.active() || !context.finishEdit()) return false
+    if (disposed || !context.active() || !finishEdit()) return false
     try {
-      const supplied = sheetShapeCommandInput(value), api = context.studio(), unitId = context.workbook().id, input = currentInput(supplied), signature = JSON.stringify(context.workbook()), sheetId = context.sheetId(), userId = context.userId()
+      const supplied = sheetShapeCommandInput(value), api = context.studio(), unitId = context.workbook().id, input = currentInput(supplied), signature = JSON.stringify(context.workbook()), sheetId = context.sheetId(), userId = context.userId(), ownerLifetime = lifetime
+      const sameHost = () => !disposed && context.active() && context.studio() === api && context.workbook().id === unitId
+        && context.sheetId() === sheetId && context.userId() === userId && lifetime === ownerLifetime
+        && (!api || !unitId || !api.isDisposed && api.activeWorkbookId === unitId && api.editor.state.activeKind === 'workbook'
+          && api.getWorkbookModel(unitId)?.activeSheetId === sheetId && api.editor.history.captureSavepoint(unitId).generation === input.expectedHistoryGeneration)
       if (supplied.unitId !== undefined && supplied.unitId !== unitId || supplied.sheetId !== undefined && supplied.sheetId !== sheetId || supplied.subUnitId !== undefined && supplied.subUnitId !== sheetId) throw new Error('形状命令宿主已切换。')
+      if (input.signal?.aborted || !sameHost() || api && unitId && api.getWorkbookRevision(unitId) !== input.expectedRevision
+        || (!api || !unitId) && (context.revision?.() !== input.expectedRevision || context.historyGeneration?.() !== input.expectedHistoryGeneration)
+        || input.expectedSelection !== undefined && JSON.stringify(input.expectedSelection) !== JSON.stringify(context.selected())) throw new Error('形状内容、选区或历史已更改。')
       const smartOwner=id===SHEET_SHAPE_COMMANDS.smartArt&&input.smartArtOperations&&!input.smartArtPrepared?context.workbook().sheets.find(sheet=>sheet.id===sheetId)?.shapes?.find(shape=>shape.id===input.shapeId):undefined,smart=smartOwner?.shapeData?.smartArt
-      if(smart&&Object.keys(smart.nodes).length>128){const operations=input.smartArtOperations!,selection=JSON.stringify(context.selected()),authorSignature=sheetSmartArtStableId('smart-art-author',JSON.stringify(smart)),operationSignature=sheetSmartArtStableId('smart-art-operations',JSON.stringify(operations)),theme=sheetSmartArtThemeFromShape(smartOwner!),themeSignature=theme?.sourceSignature??'';controller?.abort();const task=controller=new AbortController();busy.value=true;void smartArtCompute.run(smart,operations,{documentId:unitId||`sheet:${sheetId}`,revision:input.expectedRevision,generation:input.expectedHistoryGeneration,userId,theme,signal:task.signal,assertCurrent:()=>{if(controller!==task||!context.active()||context.userId()!==userId||context.sheetId()!==sheetId||JSON.stringify(context.workbook())!==signature||JSON.stringify(context.selected())!==selection)throw new Error('SmartArt计算作者、选区或宿主已变化。')}}).then(result=>{if(controller!==task||task.signal.aborted)return;const changed=run(id,{...input,smartArtPrepared:{data:result.data,authorSignature,operationSignature,themeSignature}});if(changed&&smartArtOpen.value)smartArtOwner.value=captureSmartArtOwner()}).catch(reason=>{if(!task.signal.aborted)error.value=reason instanceof Error?reason.message:'SmartArt计算失败。'}).finally(()=>{if(controller===task){controller=undefined;busy.value=false}});return false}
+      if (smart && Object.keys(smart.nodes).length > 128) {
+        const operations = input.smartArtOperations!, selection = JSON.stringify(context.selected()),
+          authorSignature = sheetSmartArtStableId('smart-art-author', JSON.stringify(smart)),
+          operationSignature = sheetSmartArtStableId('smart-art-operations', JSON.stringify(operations)),
+          theme = sheetSmartArtThemeFromShape(smartOwner!), themeSignature = theme?.sourceSignature ?? ''
+        controller?.abort(); const task = controller = new AbortController(); busy.value = true
+        const assertCurrent = () => {
+          if (controller !== task || task.signal.aborted || input.signal?.aborted || !sameHost()
+            || api && unitId && api.getWorkbookRevision(unitId) !== input.expectedRevision
+            || (!api || !unitId) && (context.revision?.() !== input.expectedRevision || context.historyGeneration?.() !== input.expectedHistoryGeneration)
+            || JSON.stringify(context.workbook()) !== signature || JSON.stringify(context.selected()) !== selection)
+            throw new Error('SmartArt计算作者、选区或宿主已变化。')
+        }
+        void smartArtCompute.run(smart, operations, { documentId: unitId || `sheet:${sheetId}`, revision: input.expectedRevision,
+          generation: input.expectedHistoryGeneration, userId, theme, signal: task.signal, assertCurrent }).then(result => {
+          assertCurrent()
+          const changed = run(id, { ...input, expectedSelection: JSON.parse(selection),
+            smartArtPrepared: { data: result.data, authorSignature, operationSignature, themeSignature } })
+          if (changed && smartArtOpen.value && sameHost()) smartArtOwner.value = captureSmartArtOwner()
+        }).catch(reason => { if (!task.signal.aborted && sameHost()) error.value = reason instanceof Error ? reason.message : 'SmartArt计算失败。' })
+          .finally(() => { if (controller === task) { controller = undefined; busy.value = false } })
+        return false
+      }
       const operation = [SHEET_SHAPE_COMMANDS.objects, SHEET_SHAPE_COMMANDS.format, SHEET_SHAPE_COMMANDS.closeFormat, SHEET_SHAPE_COMMANDS.editText, SHEET_SHAPE_COMMANDS.floating].some(command => command === id)
       if (operation) {
         if (api && unitId) return api.executeCommandSync(id, input) === true
@@ -68,8 +118,10 @@ export function useSheetShapes(context: Context) {
       let changed = false
       if (api && unitId) {
         changed = api.executeCommandSync(id, input) === true
-        if (changed && context.active() && context.workbook().id === unitId && context.sheetId() === sheetId && context.userId() === userId && !api.isDisposed) {
-          const next = api.getWorkbookModel(unitId); if (next) context.applyView(toExcelWorkbookView(next))
+        if (changed && sameHost() && !api.isDisposed && api.getWorkbookModel(unitId)
+          && api.getWorkbookRevision(unitId) === input.expectedRevision! + 1
+          && api.editor.history.captureSavepoint(unitId).generation === input.expectedHistoryGeneration) {
+          const next = api.getWorkbookModel(unitId)!; context.applyView(toExcelWorkbookView(next))
         }
       } else {
         const current = cloneModel(model()), sheet = current.sheets.find(sheet => sheet.id === sheetId)
@@ -107,15 +159,18 @@ export function useSheetShapes(context: Context) {
         reconcileSheetDrawingState(current, sheetId)
         const refs = ids.map(id => ({ kind: 'shape' as const, id })), affected = [...refs,...retiredIds.map(id=>({kind:'shape' as const,id}))], ranges = [...sheetDrawingRefAffectedRanges(before, sheetId, affected), ...sheetDrawingRefAffectedRanges(current, sheetId, affected)]
         if (!canViewProtectedRanges(sheet, ranges, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有编辑形状完整范围的权限。')
-        if (JSON.stringify(context.workbook()) !== signature || context.userId() !== userId || context.sheetId() !== sheetId) throw new Error('形状编辑目标已更改。')
-        changed = JSON.stringify(before) !== JSON.stringify(current); if (changed) { const view = toExcelWorkbookView(current); if (!unitId) delete view.id; context.applyView(view); context.select(refs) }
+        if (!sameHost() || JSON.stringify(context.workbook()) !== signature) throw new Error('形状编辑目标已更改。')
+        changed = JSON.stringify(before) !== JSON.stringify(current); if (changed) { const view = toExcelWorkbookView(current); if (!unitId) delete view.id; context.applyView(view); if (sameHost()) context.select(refs) }
       }
-      if (changed) context.changed()
+      if (changed && sameHost() && (!api || !unitId || !api.isDisposed && !!api.getWorkbookModel(unitId)
+        && api.getWorkbookRevision(unitId) === input.expectedRevision! + 1
+        && api.editor.history.captureSavepoint(unitId).generation === input.expectedHistoryGeneration)) context.changed()
       error.value = ''; return changed
     } catch (reason) { error.value = reason instanceof Error ? reason.message : '形状编辑失败。'; return false }
   }
   function open(request: SheetShapeUiRequest): boolean {
-    if (!context.active() || request.unitId !== context.workbook().id || request.sheetId !== context.sheetId() || !context.finishEdit()) return false
+    if (!context.active() || request.unitId !== context.workbook().id || request.sheetId !== context.sheetId()
+      || !finishEdit()) return false
     if (request.shapeId) targetId.value = request.shapeId
     if (request.kind === 'objects') objectListOpen.value = !request.close
     else if (request.kind === 'format') panelOpen.value = !request.close
@@ -124,23 +179,35 @@ export function useSheetShapes(context: Context) {
     return true
   }
   function openText(id = selectedShape.value?.id ?? targetId.value): void {
+    if (!finishEdit()) return
     const workbook = model(), current = workbook.sheets.find(sheet => sheet.id === context.sheetId())?.shapes?.find(shape => shape.id === id), api = context.studio(), unitId = context.workbook().id
     if (!current || current.shapeData?.connector || current.shapeData?.formulaBinding || !editable.value) return
+    if (textOpen.value && textOwner.value?.shapeId === current.id) return
     if (current.shapeData?.smartArt) { openSmartArt(current.id); return }
     targetId.value = current.id; textDraft.value = current.shapeData?.text?.text ?? ''; textOpen.value = true
-    textOwner.value = { unitId: unitId ?? '', sheetId: context.sheetId(), shapeId: current.id, revision: api && unitId ? api.getWorkbookRevision(unitId) : undefined, generation: api && unitId ? api.editor.history.captureSavepoint(unitId).generation : undefined, userId: context.userId(), signature: JSON.stringify(current) }
+    textOwner.value = { studio: api, lifetime, unitId: unitId ?? '', sheetId: context.sheetId(), shapeId: current.id, revision: api && unitId ? api.getWorkbookRevision(unitId) : context.revision?.(), generation: api && unitId ? api.editor.history.captureSavepoint(unitId).generation : context.historyGeneration?.(), userId: context.userId(), signature: JSON.stringify(current) }
   }
   function captureSmartArtOwner() {
     const current = shape.value, api = context.studio(), unitId = context.workbook().id
     if (!current?.shapeData?.smartArt) return undefined
-    return { unitId: unitId ?? '', sheetId: context.sheetId(), shapeId: current.id, revision: api && unitId ? api.getWorkbookRevision(unitId) : undefined, generation: api && unitId ? api.editor.history.captureSavepoint(unitId).generation : undefined, userId: context.userId(), signature: JSON.stringify(current) }
+    return { studio: api, lifetime, unitId: unitId ?? '', sheetId: context.sheetId(), shapeId: current.id, revision: api && unitId ? api.getWorkbookRevision(unitId) : context.revision?.(), generation: api && unitId ? api.editor.history.captureSavepoint(unitId).generation : context.historyGeneration?.(), userId: context.userId(), signature: JSON.stringify(current) }
   }
   function openSmartArt(id = selectedShape.value?.id ?? targetId.value): void {
-    if (!editable.value || !context.active() || !context.finishEdit() || !id) return
+    if (!editable.value || !context.active() || !finishEdit() || !id) return
     targetId.value = id; const owner = captureSmartArtOwner(); if (!owner) return
     smartArtOwner.value = owner; smartArtOpen.value = true; error.value = ''
   }
-  const smartArtCurrent = computed(() => { const owner = smartArtOwner.value, current = shape.value, api = context.studio(); return !!owner && owner.userId === context.userId() && owner.sheetId === context.sheetId() && owner.unitId === (context.workbook().id ?? '') && current?.id === owner.shapeId && JSON.stringify(current) === owner.signature && (!api || !owner.unitId || api.getWorkbookRevision(owner.unitId) === owner.revision && api.editor.history.captureSavepoint(owner.unitId).generation === owner.generation) })
+  const smartArtCurrent = computed(() => {
+    const owner = smartArtOwner.value, current = shape.value, api = context.studio()
+    return !!owner && !disposed && context.active() && owner.studio === api && owner.lifetime === lifetime
+      && owner.userId === context.userId() && owner.sheetId === context.sheetId() && owner.unitId === (context.workbook().id ?? '')
+      && current?.id === owner.shapeId && JSON.stringify(current) === owner.signature
+      && (!!api && !!owner.unitId || context.revision?.() === owner.revision && context.historyGeneration?.() === owner.generation)
+      && (!api || !owner.unitId || !api.isDisposed && !!api.getWorkbookModel(owner.unitId)
+        && api.activeWorkbookId === owner.unitId && api.editor.state.activeKind === 'workbook'
+        && api.getWorkbookModel(owner.unitId)!.activeSheetId === owner.sheetId
+        && api.getWorkbookRevision(owner.unitId) === owner.revision && api.editor.history.captureSavepoint(owner.unitId).generation === owner.generation)
+  })
   function smartArtOperation(operation: SheetSmartArtOperation): boolean {
     const owner = smartArtOwner.value; if (!owner || !smartArtCurrent.value) { error.value = 'SmartArt或宿主已变化，请重新打开。'; return false }
     const changed = run(SHEET_SHAPE_COMMANDS.smartArt, { shapeId: owner.shapeId, smartArtOperations: [operation], ...(owner.revision === undefined ? {} : { expectedRevision: owner.revision, expectedHistoryGeneration: owner.generation }) })
@@ -152,45 +219,77 @@ export function useSheetShapes(context: Context) {
     const owner = textOwner.value, api = context.studio(), current = shape.value
     if (!owner || !current) return
     try {
-      if (owner.userId !== context.userId() || owner.sheetId !== context.sheetId() || owner.unitId !== (context.workbook().id ?? '') || JSON.stringify(current) !== owner.signature || api && owner.unitId && (api.getWorkbookRevision(owner.unitId) !== owner.revision || api.editor.history.captureSavepoint(owner.unitId).generation !== owner.generation)) throw new Error('形状文字或宿主已更改，请重新打开编辑。')
+      if (disposed || !context.active() || owner.studio !== api || owner.lifetime !== lifetime || owner.userId !== context.userId() || owner.sheetId !== context.sheetId() || owner.unitId !== (context.workbook().id ?? '') || JSON.stringify(current) !== owner.signature || api && owner.unitId && (api.isDisposed || !api.getWorkbookModel(owner.unitId) || api.getWorkbookRevision(owner.unitId) !== owner.revision || api.editor.history.captureSavepoint(owner.unitId).generation !== owner.generation)) throw new Error('形状文字或宿主已更改，请重新打开编辑。')
+      if ((!api || !owner.unitId) && (context.revision?.() !== owner.revision || context.historyGeneration?.() !== owner.generation)) throw new Error('形状文字或历史已更改，请重新打开编辑。')
+      if ((current.shapeData?.text?.text ?? '') === textDraft.value) { closeText(); return }
       const text = editSheetShapeText(current.shapeData?.text ?? { text: '' }, textDraft.value, context.userId())
-      if (run(SHEET_SHAPE_COMMANDS.text, { shapeId: current.id, text })) { textOpen.value = false; textOwner.value = undefined }
+      if (run(SHEET_SHAPE_COMMANDS.text, { shapeId: current.id, text, unitId: owner.unitId || undefined, sheetId: owner.sheetId,
+        expectedRevision: owner.revision, expectedHistoryGeneration: owner.generation })) { textOpen.value = false; textOwner.value = undefined }
     } catch (reason) { error.value = reason instanceof Error ? reason.message : '形状文字提交失败。' }
   }
   function placement(kind: SheetShapePlacement['kind']): void { const current = shape.value, workbook = model(), sheet = workbook.sheets.find(sheet => sheet.id === context.sheetId()); if (current && sheet) { const axes = sheetClipboardObjectAxes(workbook, sheet); patch({ placement: sheetShapePlacementFromGeometry(sheetShapeDrawingGeometry(current, axes), kind, axes) }) } }
   function patch(value: SheetShapePatch): boolean { return run(SHEET_SHAPE_COMMANDS.update, { shapeId: targetId.value || selectedShape.value?.id, patch: value }) }
   function patchObject(ref: SheetDrawingRef, properties: SheetDrawingPropertiesPatch): boolean {
-    if (!editable.value || !context.active() || !context.finishEdit()) return false
-    const api = context.studio(), unitId = context.workbook().id, sheetId = context.sheetId(), userId = context.userId()
+    if (disposed || !editable.value || !context.active() || !finishEdit()) return false
+    const host = captureSheetAxisCommandHost(context), api = host.studio, unitId = host.view.id, sheetId = host.sheetId, userId = context.userId(),
+      ownerLifetime = lifetime, signature = JSON.stringify(host.view),
+      revision = api && unitId ? api.getWorkbookRevision(unitId) : undefined,
+      generation = api && unitId ? api.editor.history.captureSavepoint(unitId).generation : undefined
+    const sameHost = () => !disposed && lifetime === ownerLifetime && host.sameTarget() && context.userId() === userId
+      && (!api || !unitId || api.editor.history.captureSavepoint(unitId).generation === generation)
+    const published = () => sameHost() && (!api || !unitId || api.getWorkbookRevision(unitId) === revision! + 1)
     try {
       let changed = false
       if (api && unitId) {
-        changed = api.executeCommandSync(SHEET_DRAWING_PROPERTIES_COMMAND, { unitId, sheetId, selection: [ref], properties, expectedRevision: api.getWorkbookRevision(unitId), expectedHistoryGeneration: api.editor.history.captureSavepoint(unitId).generation, host: { unitId, sheetId } }) === true
-        if (changed && !api.isDisposed && context.workbook().id === unitId && context.sheetId() === sheetId && context.userId() === userId) context.applyView(toExcelWorkbookView(api.getWorkbookModel(unitId)!))
+        changed = api.executeCommandSync(SHEET_DRAWING_PROPERTIES_COMMAND, { unitId, sheetId, selection: [ref], properties, expectedRevision: revision, expectedHistoryGeneration: generation, host: { unitId, sheetId } }) === true
+        if (changed && published()) context.applyView(toExcelWorkbookView(api.getWorkbookModel(unitId)!))
       } else {
         const workbook = cloneModel(model()), sheet = workbook.sheets.find(sheet => sheet.id === sheetId)!, ranges = sheetDrawingRefAffectedRanges(workbook, sheetId, [ref]), before = JSON.stringify(workbook)
         if (!canViewProtectedRanges(sheet, ranges, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('没有设置绘图完整范围属性的权限。')
         patchSheetDrawingProperties(workbook, sheetId, [ref], properties); changed = before !== JSON.stringify(workbook)
+        if (!sameHost() || JSON.stringify(context.workbook()) !== signature) throw new Error('绘图属性宿主已更改。')
         if (changed) { const view = toExcelWorkbookView(workbook); if (!unitId) delete view.id; context.applyView(view) }
       }
-      if (changed) context.changed(); error.value = ''; return changed
+      if (changed && published()) context.changed(); error.value = ''; return changed
     } catch (reason) { error.value = reason instanceof Error ? reason.message : '绘图属性更新失败。'; return false }
   }
   async function picture(files: readonly File[]): Promise<void> {
     const current = shape.value
     if (!current || files.length !== 1) return
-    controller?.abort(); const task = controller = new AbortController(), signature = JSON.stringify(current), sheetId = context.sheetId(), userId = context.userId(); busy.value = true
-    try { const resources = await prepareSheetImageFiles(files, { signal: task.signal }); if (controller !== task || task.signal.aborted || sheetId !== context.sheetId() || userId !== context.userId() || signature !== JSON.stringify(shape.value)) return
+    controller?.abort(); const task = controller = new AbortController(), signature = JSON.stringify(current), host = captureSheetAxisCommandHost(context),
+      ownerLifetime = lifetime, userId = context.userId(), api = host.studio, unitId = host.view.id,
+      revision = api && unitId ? api.getWorkbookRevision(unitId) : context.revision?.(),
+      generation = api && unitId ? api.editor.history.captureSavepoint(unitId).generation : context.historyGeneration?.(); busy.value = true
+    try { const resources = await prepareSheetImageFiles(files, { signal: task.signal }); if (controller !== task || task.signal.aborted || disposed || lifetime !== ownerLifetime
+      || !host.sameTarget() || userId !== context.userId() || signature !== JSON.stringify(shape.value)
+      || (api && unitId ? api.getWorkbookRevision(unitId) !== revision || api.editor.history.captureSavepoint(unitId).generation !== generation
+        : context.revision?.() !== revision || context.historyGeneration?.() !== generation)) return
       patch({ shapeData: { ...current.shapeData ?? { version: 1 }, fill: { kind: 'picture', picture: { resource: resources[0]!, mode: 'stretch' } } } })
     } catch (reason) { if (!task.signal.aborted) error.value = reason instanceof Error ? reason.message : '无法读取形状图片。' }
     finally { if (controller === task) { controller = undefined; busy.value = false } }
   }
   const closeText = () => { textOpen.value = false; textOwner.value = undefined }
-  const afterClose = () => void nextTick(() => { if (context.active() && !modalOpen.value) context.focus() })
+  function capturePopupOwner() {
+    const host = captureSheetAxisCommandHost(context), userId = context.userId(), ownerLifetime = lifetime,
+      dialog = popupGeneration, selection = JSON.stringify(context.selected()), api = host.studio, unitId = host.view.id,
+      generation = api && unitId && !api.isDisposed && api.getWorkbookModel(unitId) ? api.editor.history.captureSavepoint(unitId).generation : undefined
+    const current = () => !disposed && lifetime === ownerLifetime && dialog === popupGeneration && host.sameTarget() && context.userId() === userId
+      && JSON.stringify(context.selected()) === selection
+      && (!api || !unitId || api.editor.history.captureSavepoint(unitId).generation === generation)
+    return { current, published: () => { const published = host.publishedCurrent(); return () => current() && published() } }
+  }
+  watch([panelOpen, objectListOpen, smartArtOpen, textOpen], (next, before) => {
+    if (next.some((open, index) => open && !before[index])) { popupGeneration++; popupOwner = capturePopupOwner(); closeCurrent = undefined }
+    if (before.some((open, index) => open && !next[index])) closeCurrent = popupOwner?.current() ? popupOwner.published() : undefined
+  }, { flush: 'sync' })
+  const afterClose = () => { const current = closeCurrent; closeCurrent = undefined; void nextTick(() => { if (current?.() && !modalOpen.value && !panelOpen.value && !objectListOpen.value) context.focus() }) }
   watch(selectedShape, (value,before) => { if(value?.id!==before?.id){controller?.abort();busy.value=false}if (smartArtOpen.value && value?.id !== smartArtOwner.value?.shapeId) { smartArtOpen.value = false; smartArtOwner.value = undefined }; if (value) targetId.value = value.id })
   watch([context.studio, () => context.workbook().id], ([api, unitId], _previous, cleanup) => { if (api && unitId) { const owner = bindSheetShapeEditor(api, unitId, open); cleanup(() => owner.dispose()) } }, { immediate: true })
-  watch([context.active, () => context.workbook().id, context.sheetId, context.userId], () => { controller?.abort(); busy.value = false; panelOpen.value = objectListOpen.value = smartArtOpen.value = false; smartArtOwner.value = undefined; closeText(); targetId.value = ''; error.value = '' }, { flush: 'sync' })
-  onScopeDispose(() => {controller?.abort();smartArtCompute.dispose()})
+  watch([context.studio, context.active, () => context.workbook().id, context.sheetId, context.userId, () => {
+    const api = context.studio(), unitId = context.workbook().id
+    return api && unitId && !api.isDisposed && api.getWorkbookModel(unitId) ? api.editor.history.captureSavepoint(unitId).generation : undefined
+  }], () => { lifetime++; closeCurrent = undefined; controller?.abort(); busy.value = false; panelOpen.value = objectListOpen.value = smartArtOpen.value = false; smartArtOwner.value = undefined; closeText(); targetId.value = ''; error.value = '' }, { flush: 'sync' })
+  onScopeDispose(() => { disposed = true; lifetime++; closeCurrent = undefined; controller?.abort(); smartArtCompute.dispose() })
   return { panelOpen, objectListOpen, smartArtOpen, smartArtCurrent, textOpen, textDraft, toolbarVisible, selectedShape, targetId, shape, shapes, objects, modalOpen, editable, error, busy,
     run, patch, patchObject, picture, placement, openText, confirmText, closeText, openSmartArt, smartArtOperation, convertSmartArt, afterClose }
 }

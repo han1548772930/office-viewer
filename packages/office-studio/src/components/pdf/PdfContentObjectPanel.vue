@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Divider, Form, FormItem, Input, InputNumber, Select, Tooltip, theme } from 'antdv-next'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ImageUp, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
@@ -13,10 +13,13 @@ import PdfStructuredContentFields from './PdfStructuredContentFields.vue'
 import PdfTableContentFields from './PdfTableContentFields.vue'
 import PdfWordArtFields from './PdfWordArtFields.vue'
 import { annotationHex, annotationRgb } from './pdf-annotation-tools.ts'
+import { pdfContentObjectDraftUpdate, type PdfContentObjectDraftContext } from '../../features/pdf/pdf-content-object-draft.ts'
 
 const props = defineProps<{
   object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
   tableCell?: PdfTableCellPosition
+  interactionOwner?: unknown
+  interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
   isActionDisabled?: (action: string) => boolean
   applyPatch: (id: string, value: Partial<PdfContentObjectInput>, revision: number) => boolean
 }>()
@@ -33,6 +36,7 @@ const host = ref<HTMLElement>()
 const tableEditor = ref<{ selectedId: () => string }>()
 const error = ref('')
 const composing = ref(false)
+const conflicted = ref(false)
 const blocked = (action: string) => props.isActionDisabled?.(action) === true
 const pageSize = computed(() => props.page.rotation % 180 === 0 ? { width: props.page.width, height: props.page.height } : { width: props.page.height, height: props.page.width })
 const labels: Record<PdfContentObject['kind'], string> = {
@@ -58,8 +62,10 @@ interface Draft {
 
 const draft = ref<Draft>()
 let baseline: Draft | undefined
-let owner: { pageId: string; objectId: string; revision: number } | undefined
+let owner: PdfContentObjectDraftContext | undefined
 let applying = false
+let disposed = false
+let focusGeneration = 0
 const rounded = (value: number) => Math.round(value * 1000) / 1000
 
 function hasChanges(before: Draft, value: Draft): boolean {
@@ -67,12 +73,24 @@ function hasChanges(before: Draft, value: Draft): boolean {
   return keys.some(key => key === 'crop' ? before.crop.some((edge, index) => !Object.is(edge, value.crop[index])) : !Object.is(before[key], value[key]))
 }
 
-watch([() => props.object, () => props.revision, () => props.page.id, () => composing.value], ([object, revision, pageId]) => {
-  if (object && owner?.objectId === object.id && owner.pageId === pageId
-    && (composing.value || baseline && draft.value && hasChanges(baseline, draft.value))) return
+function context(): PdfContentObjectDraftContext | undefined {
+  const object = props.object, page = props.page
+  return object && { owner: props.interactionOwner, object, objectId: object.id, pageId: page.id, revision: props.revision,
+    width: page.width, height: page.height, rotation: page.rotation }
+}
+
+function current(value: PdfContentObjectDraftContext, revision = value.revision): boolean {
+  if (disposed || props.interactionOwner !== value.owner || props.object?.id !== value.objectId || props.page.id !== value.pageId) return false
+  try { return props.interactionCurrent?.(value.owner, revision, value.pageId) ?? props.revision === revision } catch { return false }
+}
+
+function resetDraft(value = context()): void {
   error.value = ''
   composing.value = false
-  if (!object) { draft.value = undefined; baseline = undefined; owner = undefined; return }
+  conflicted.value = false
+  focusGeneration++
+  if (!value) { draft.value = undefined; baseline = undefined; owner = undefined; return }
+  const object = value.object
   const [left, top, right, bottom] = object.bounds, { width, height } = pageSize.value
   const crop = object.image?.crop ?? [0, 0, 1, 1]
   baseline = {
@@ -86,15 +104,31 @@ watch([() => props.object, () => props.revision, () => props.page.id, () => comp
     wordArt: object.wordArt,
   }
   draft.value = { ...baseline, crop: [...baseline.crop] }
-  owner = { pageId, objectId: object.id, revision }
+  owner = value
+}
+
+function reloadDraft(): void {
+  const value = context()
+  if (!applying && !composing.value && value && current(value)) resetDraft(value)
+}
+
+watch([() => props.object, () => props.revision, () => props.page, () => props.interactionOwner, composing], () => {
+  const value = context()
+  if (!value) { resetDraft(); return }
+  const update = pdfContentObjectDraftUpdate(owner, value, composing.value || !!(baseline && draft.value && hasChanges(baseline, draft.value)))
+  if (update === 'retain') { owner = value; if (conflicted.value) error.value = ''; conflicted.value = false; return }
+  if (update === 'conflict') { conflicted.value = true; error.value = '对象或页面已更改。当前输入已保留，请重新载入最新属性后再编辑。'; return }
+  resetDraft(value)
 }, { immediate: true })
 
 watch(() => props.focusText, value => {
   if (value && (props.object?.kind === 'text' || props.object?.body)) {
-    const objectId = props.object.id, pageId = props.page.id, revision = props.revision
+    const value = context(), element = host.value, generation = ++focusGeneration
     void nextTick(() => {
-      if (props.object?.id !== objectId || props.page.id !== pageId || props.revision !== revision || composing.value || !props.editable) return
-      host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object.body && !props.object.wordArt })
+      const target = host.value
+      if (!value || !target?.isConnected || element && target !== element || generation !== focusGeneration || !current(value)
+        || composing.value || !props.editable || conflicted.value) return
+      target.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object?.body && !props.object?.wordArt })
     })
   }
 }, { immediate: true, flush: 'post' })
@@ -112,7 +146,7 @@ function selectSavedTableCell(id: string): void {
 function updateBody(body: PdfStructuredContent): void {
   if (draft.value && props.editable) {
     draft.value.body = body
-    error.value = ''
+    if (!conflicted.value) error.value = ''
   }
 }
 
@@ -132,7 +166,7 @@ function requestRemoveObject(): void {
   if (applying || blocked(actions.removeObject)) return
   const object = props.object, context = owner
   if (composing.value) { error.value = '请完成当前输入法组字。'; return }
-  if (!props.editable || !object || !context || context.objectId !== object.id || context.pageId !== props.page.id || context.revision !== props.revision) {
+  if (!props.editable || !object || !context || conflicted.value || !current(context) || context.revision !== props.revision) {
     error.value = '当前对象已更改或无法编辑。'
     return
   }
@@ -153,10 +187,11 @@ function requestDeleteTable(axis: 'row' | 'column'): void {
 function commitDraft(): boolean {
   if (applying) return false
   if (composing.value) { error.value = '请完成当前输入法组字。'; return false }
+  if (conflicted.value) return false
   const object = props.object, value = draft.value, before = baseline, context = owner
   if (!value || !before || !hasChanges(before, value)) { error.value = ''; return true }
   if (blocked(PDF_COMMANDS.updateContentObject)) { error.value = '当前暂时无法应用对象属性，请稍后重试。'; return false }
-  if (!props.editable || !object || !context || context.objectId !== object.id || context.pageId !== props.page.id || context.revision !== props.revision) {
+  if (!props.editable || !object || !context || !current(context) || context.revision !== props.revision) {
     error.value = '当前对象已更改或无法编辑。'
     return false
   }
@@ -225,10 +260,12 @@ function commitDraft(): boolean {
       error.value = '对象属性未能提交。'
       return false
     }
+    const acceptedRevision = context.revision + (hasPatch ? 1 : 0)
+    if (!current(context, props.interactionCurrent ? acceptedRevision : context.revision)) return true
     value.body = patch.body ?? before.body
     baseline = { ...value, crop: [...value.crop] }
     if (selectedCell && patch.body?.kind === 'table') void nextTick(() => {
-      if (props.object?.id === context.objectId && props.page.id === context.pageId && props.revision === context.revision + (hasPatch ? 1 : 0)
+      if (current(context, acceptedRevision) && props.revision === acceptedRevision
         && props.editable && !composing.value) selectSavedTableCell(selectedCell)
     })
     return true
@@ -237,10 +274,11 @@ function commitDraft(): boolean {
 defineExpose({ commitDraft })
 
 function resetCrop(): void {
-  if (!draft.value) return
+  if (!draft.value || applying || composing.value || conflicted.value || !props.editable || blocked(PDF_COMMANDS.updateContentObject)) return
   draft.value.crop = [0, 0, 0, 0]
   commitDraft()
 }
+onBeforeUnmount(() => { disposed = true; focusGeneration++ })
 </script>
 
 <template>
@@ -287,7 +325,7 @@ function resetCrop(): void {
             <InputNumber v-model:value="draft.crop[index]" :min="0" :max="99.999" :step="1" suffix="%" :aria-label="label" size="small" />
           </FormItem>
         </div>
-        <Button type="text" size="small" :disabled="draft.crop.every(edge => edge === 0)" @click="resetCrop"><template #icon><RotateCcw :size="14" /></template>恢复整图</Button>
+        <Button type="text" size="small" :disabled="composing || conflicted || blocked(PDF_COMMANDS.updateContentObject) || draft.crop.every(edge => edge === 0)" @click="resetCrop"><template #icon><RotateCcw :size="14" /></template>恢复整图</Button>
       </template>
 
       <template v-if="hasTextAndFill || draft.body">
@@ -305,7 +343,8 @@ function resetCrop(): void {
         <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />
-      <Button type="primary" size="small" block :disabled="composing || !editable || blocked(PDF_COMMANDS.updateContentObject)" @click="commitDraft">应用属性</Button>
+      <Button v-if="conflicted" size="small" block :disabled="composing" @click="reloadDraft">重新载入属性</Button>
+      <Button type="primary" size="small" block :disabled="composing || conflicted || !editable || blocked(PDF_COMMANDS.updateContentObject)" @click="commitDraft">应用属性</Button>
       <Divider />
       <div class="pdf-object-layer">
         <Tooltip title="置于顶层"><Button type="text" aria-label="置于顶层" :disabled="composing || index >= count - 1 || blocked(actions.objectFront)" @click="emit('layer', 'front')"><template #icon><ArrowUpToLine :size="16" /></template></Button></Tooltip>

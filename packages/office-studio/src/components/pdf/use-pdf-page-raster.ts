@@ -1,0 +1,121 @@
+import { onScopeDispose, ref, shallowRef, watch } from 'vue'
+import type { FPdf } from '../../api/pdf-facade.ts'
+import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import type { PdfRasterQueue } from './pdf-raster-queue.ts'
+
+export interface PdfPageRasterFrame { readonly canvas: HTMLCanvasElement; readonly version: number }
+interface FrameOwner {
+  pdf: FPdf; page: PdfPage; owner: unknown; revision: number; dpi: number; includeAnnotations: boolean
+  queue: PdfRasterQueue; document: Document
+}
+
+/** A page edit keeps the last visible frame until its replacement is complete. */
+export function usePdfPageRaster(options: {
+  pdf: () => FPdf; page: () => PdfPage; owner: () => unknown; revision: () => number; dpi: () => number
+  includeAnnotations: () => boolean; queue: () => PdfRasterQueue; background: () => boolean
+  enabled: () => boolean; ownerDocument: () => Document | undefined
+}) {
+  const frame = shallowRef<PdfPageRasterFrame>()
+  const loading = ref(false), error = ref('')
+  let canvas: HTMLCanvasElement | undefined, displayed: FrameOwner | undefined, rendered: FrameOwner | undefined
+  let pending: AbortController | undefined, version = 0, disposed = false
+
+  function clear(): void {
+    frame.value = undefined
+    if (canvas) canvas.width = canvas.height = 1
+    canvas = undefined
+    displayed = rendered = undefined
+  }
+
+  function capture(): FrameOwner | undefined {
+    const document = options.ownerDocument()
+    if (!document || !options.enabled()) return
+    return { pdf: options.pdf(), page: options.page(), owner: options.owner(), revision: options.revision(),
+      dpi: options.dpi(), includeAnnotations: options.includeAnnotations(), queue: options.queue(), document }
+  }
+
+  function matches(context: FrameOwner): boolean {
+    return !disposed && options.enabled() && context.pdf === options.pdf() && context.owner === options.owner()
+      && context.page === options.page() && context.revision === options.revision() && context.dpi === options.dpi()
+      && context.includeAnnotations === options.includeAnnotations() && context.queue === options.queue()
+      && context.document === options.ownerDocument()
+  }
+
+  function owns(context: FrameOwner): boolean {
+    if (!matches(context) || !context.pdf.can('view') || !matches(context)) return false
+    try { return context.pdf.getRevision() === context.revision && matches(context) }
+    catch { return false }
+  }
+
+  function compatible(context: FrameOwner): boolean {
+    const before = displayed
+    return !!before && before.pdf === context.pdf && before.owner === context.owner && before.document === context.document
+      && before.includeAnnotations === context.includeAnnotations && before.page.id === context.page.id
+      && before.page.sourceIndex === context.page.sourceIndex && before.page.blankFrameSourceIndex === context.page.blankFrameSourceIndex
+      && before.page.width === context.page.width && before.page.height === context.page.height && before.page.rotation === context.page.rotation
+  }
+
+  // Identity and permission-owner changes remove pixels synchronously, including
+  // during a queued/late native completion. Content changes keep the same page.
+  watch([options.pdf, options.owner, options.enabled, options.ownerDocument], () => {
+    pending?.abort()
+    clear()
+    loading.value = false
+    error.value = ''
+  }, { flush: 'sync' })
+
+  watch([options.pdf, options.page, options.owner, options.revision, options.dpi,
+    options.includeAnnotations, options.queue, options.enabled, options.ownerDocument], (_value, _previous, cleanup) => {
+    const context = capture()
+    if (!context || !owns(context)) { clear(); loading.value = false; error.value = ''; return }
+    if (!compatible(context)) clear()
+    // Unaffected immutable pages can reuse their frame across another page's edit.
+    if (frame.value && rendered?.page === context.page && rendered.dpi === context.dpi) { loading.value = false; return }
+    const controller = new AbortController()
+    const { signal } = controller
+    pending = controller
+    cleanup(() => { controller.abort(); if (pending === controller) pending = undefined })
+    loading.value = true
+    error.value = ''
+    void context.queue.run(() => {
+      if (signal.aborted || !owns(context)) throw new DOMException('PDF page render is stale.', 'AbortError')
+      return context.pdf.renderPage(context.page.id, { dpi: context.dpi, signal, includeAnnotations: context.includeAnnotations })
+    }, signal, options.background()).then(raster => {
+      if (signal.aborted || !owns(context)) return
+      const { width, height, pixels } = raster
+      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0 || pixels.byteLength !== width * height * 4) {
+        throw new Error('PDF 页面像素尺寸无效。')
+      }
+      canvas ??= context.document.createElement('canvas')
+      const target = canvas.getContext('2d')
+      if (!target) throw new Error('无法写入 PDF 页面画布。')
+      const image = new ImageData(new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength), width, height)
+      canvas.width = width; canvas.height = height
+      target.putImageData(image, 0, 0)
+      displayed = rendered = context
+      frame.value = { canvas, version: ++version }
+    }).catch(reason => {
+      if (!signal.aborted && owns(context)) error.value = reason instanceof Error ? reason.message : '无法显示 PDF 页面。'
+    }).finally(() => {
+      if (pending === controller) { pending = undefined; loading.value = false }
+    })
+  }, { immediate: true, flush: 'post' })
+
+  /** Transfer the completed drag frame; no second full-page Canvas copy is needed. */
+  function retain(value: PdfPageRasterFrame, committedRevision: number): boolean {
+    const context = capture()
+    if (!context || disposed || !frame.value || !displayed || context.pdf !== displayed.pdf || context.owner !== displayed.owner
+      || context.document !== displayed.document || !compatible(context) || !context.pdf.can('view') || !matches(context)) return false
+    try { if (context.pdf.getRevision() !== committedRevision || !matches(context)) return false }
+    catch { return false }
+    if (canvas && canvas !== value.canvas) canvas.width = canvas.height = 1
+    canvas = value.canvas
+    displayed = context
+    rendered = undefined
+    frame.value = { canvas, version: ++version }
+    return true
+  }
+
+  onScopeDispose(() => { disposed = true; pending?.abort(); pending = undefined; clear(); loading.value = false })
+  return { frame, loading, error, retain }
+}

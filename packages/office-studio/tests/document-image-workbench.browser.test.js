@@ -56,6 +56,108 @@ async function beginInsert() {
 }
 const near = (actual, expected, tolerance = 0.1) => assert.ok(Math.abs(actual - expected) < tolerance, `${actual} != ${expected}`)
 
+// Deferred native image transformer drafts. Control coordinates come from the
+// actual scene owner; public snapshot reopening is separate from DOCX acceptance.
+test.each(['n','e','s','w'])('the native image %s side control fixes its opposite edge and commits one undoable single-axis resize', async handle => {
+  await clickImage();await expect(page.getByRole('toolbar',{name:'图片操作',exact:true})).toBeVisible()
+  const before=await datum('image'),oldHistory=await history(),controls=await page.evaluate(()=>window.documentImageFixture.imageControls()),
+    position=await page.evaluate(handle=>window.documentImageFixture.imageControl(handle),handle),
+    opposite={n:'s',e:'w',s:'n',w:'e'}[handle],fixed=await page.evaluate(handle=>window.documentImageFixture.imageControl(handle),opposite),
+    horizontal=handle==='e'||handle==='w',sign=handle==='n'||handle==='w'?-1:1
+  assert.deepEqual(controls.controls.map(control=>control.kind),['rotate','nw','n','ne','w','e','sw','s','se'])
+  await page.mouse.move(position.x,position.y)
+  await expect(page.getByRole('region',{name:'文档画布编辑区'})).toHaveCSS('cursor',horizontal?'ew-resize':'ns-resize')
+  await page.mouse.down()
+  await page.waitForFunction(handle=>window.documentImageFixture.drawingGesture()?.handle===handle,handle)
+  await page.mouse.move(position.x+(horizontal?28*sign:0),position.y+(horizontal?0:28*sign),{steps:6})
+  assert.deepEqual(await datum('image'),before);assert.deepEqual(await history(),oldHistory)
+  await page.mouse.up();await expect.poll(async()=> (await history()).undo).toBe(oldHistory.undo+1)
+  await page.waitForFunction(()=>window.documentImageFixture.ready())
+  const after=await datum('image'),anchor=await page.evaluate(handle=>window.documentImageFixture.imageControl(handle),opposite)
+  near(anchor.x,fixed.x,.5);near(anchor.y,fixed.y,.5)
+  near(horizontal?after.width:after.height,(horizontal?before.width:before.height)+28)
+  near(horizontal?after.height:after.width,horizontal?before.height:before.width)
+  await page.evaluate(()=>window.documentImageFixture.undo());assert.deepEqual(await datum('image'),before)
+  await page.evaluate(()=>window.documentImageFixture.redo());assert.deepEqual(await datum('image'),after)
+  await page.evaluate(()=>window.documentImageFixture.saveAndReopen());await page.waitForFunction(()=>window.documentImageFixture.ready())
+  assert.deepEqual(await datum('image'),after)
+},60_000)
+
+test.each(['floating','affine','inline','inline-affine','batch'])('the displayed %s image rotation preserves its frame contract through one history entry and public reopen',async mode=>{
+  const inline=mode.startsWith('inline'),batch=mode==='batch',query=batch?'?multi&affine':inline?'?inline'+(mode.includes('affine')?'&affine':''):mode==='affine'?'?affine':''
+  if(query)await load(query)
+  const id=inline?'inline-image':batch?'a':'image'
+  await clickImage(id)
+  if(batch){await page.keyboard.down('Control');try{await clickImage('b')}finally{await page.keyboard.up('Control')}}
+  await expect(page.getByRole('toolbar',{name:'图片操作',exact:true})).toBeVisible()
+  await page.waitForFunction(()=>window.documentImageFixture.imageControls()?.controls.some(control=>control.kind==='rotate'))
+  if(mode==='floating'){
+    const original=await page.evaluate(()=>window.documentImageFixture.imageControl('rotate')),size=page.viewportSize(),desiredHeight=original.center.y-original.viewport.y+80
+    await page.setViewportSize({...size,height:Math.round(size.height-original.viewport.height+desiredHeight)})
+    await expect.poll(()=>page.evaluate(()=>window.documentImageFixture.imageControl('rotate').side)).toBe('top')
+  }
+  const before=await images(),oldHistory=await history(),point=await page.evaluate(()=>window.documentImageFixture.imageControl('rotate'))
+  assert.ok(point.placementCenter.x-22>=point.viewport.x+8&&point.placementCenter.x+22<=point.viewport.x+point.viewport.width-8)
+  assert.ok(point.placementCenter.y-22>=point.viewport.y+8&&point.placementCenter.y+22<=point.viewport.y+point.viewport.height-8)
+  await page.mouse.move(point.x,point.y);await expect(page.getByRole('region',{name:'文档画布编辑区'})).toHaveCSS('cursor','move')
+  await page.mouse.down();await page.waitForFunction(()=>window.documentImageFixture.drawingGesture()?.handle==='rotate')
+  await page.mouse.move(point.center.x-(point.y-point.center.y),point.center.y+(point.x-point.center.x),{steps:8})
+  assert.deepEqual(await images(),before);assert.deepEqual(await history(),oldHistory)
+  await page.mouse.up();await expect.poll(async()=> (await history()).undo).toBe(oldHistory.undo+1)
+  const after=await images(),changed=after.find(item=>item.imageId===id).image,original=before.find(item=>item.imageId===id).image
+  assert.notDeepEqual(changed,original)
+  if(inline){assert.equal(changed.wrappingStyle,'inline');assert.equal(changed.positionH,undefined);assert.equal(changed.positionV,undefined)}
+  for(const item of after){
+    const source=before.find(old=>old.imageId===item.imageId).image,matrix=item.image.drawingGeometry?.matrix
+    assert.equal(item.image.resourceId,source.resourceId);assert.deepEqual(item.image.crop,source.crop)
+    if(matrix)assert.ok(matrix.a*matrix.d-matrix.b*matrix.c<0)
+  }
+  await page.evaluate(()=>window.documentImageFixture.undo());assert.deepEqual(await images(),before)
+  await page.evaluate(()=>window.documentImageFixture.redo());assert.deepEqual(await images(),after)
+  await page.evaluate(()=>window.documentImageFixture.saveAndReopen());await page.waitForFunction(()=>window.documentImageFixture.ready())
+  assert.deepEqual(await images(),after)
+},60_000)
+
+test.each(['escape','pointercancel','capture','source','deactivate','permission','composition','command'])('native affine image rotation cancels on %s and releases capture without committing its preview',async reason=>{
+  await load('?affine');await clickImage()
+  await expect(page.getByRole('toolbar',{name:'图片操作',exact:true})).toBeVisible()
+  const before=await images(),oldHistory=await history(),point=await page.evaluate(()=>window.documentImageFixture.imageControl('rotate')),
+    input=page.getByRole('textbox',{name:'文档文字输入',exact:true})
+  await page.mouse.move(point.x,point.y);await page.mouse.down()
+  await page.waitForFunction(()=>window.documentImageFixture.drawingGesture()?.handle==='rotate')
+  await page.mouse.move(point.x+40,point.y-20,{steps:5})
+  const gesture=await page.evaluate(()=>window.documentImageFixture.drawingGesture())
+  assert.deepEqual(await images(),before)
+  if(reason==='escape')await input.press('Escape')
+  else if(reason==='source')await page.evaluate(()=>window.documentImageFixture.replaceSameSnapshot())
+  else if(reason==='deactivate')await page.evaluate(()=>window.documentImageFixture.deactivate())
+  else if(reason==='permission')await page.evaluate(()=>window.documentImageFixture.setRules([{id:'image-denied',scope:'paragraph',targetId:'image',action:'edit',effect:'deny',userIds:['editor']}]))
+  else if(reason==='command')await page.evaluate(()=>window.documentImageFixture.cancelNext())
+  else if(reason==='composition')await input.evaluate(element=>element.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true})))
+  else await page.evaluate(reason=>window.documentImageFixture.cancelDrawingPointer(reason),reason)
+  if(reason==='capture')await expect.poll(()=>page.evaluate(()=>window.documentImageFixture.drawingGesture())).toBeUndefined()
+  const expectedHistory=reason==='permission'?await history():oldHistory
+  await page.mouse.up()
+  if(reason==='deactivate')await page.evaluate(()=>window.documentImageFixture.reactivate())
+  if(reason==='composition')await input.evaluate(element=>element.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:''})))
+  await page.waitForFunction(()=>window.documentImageFixture.ready())
+  assert.equal(await page.evaluate(()=>window.documentImageFixture.drawingGesture()),undefined)
+  assert.deepEqual(await images(),before);assert.deepEqual(await history(),expectedHistory)
+  assert.equal(await page.getByRole('region',{name:'文档画布编辑区'}).evaluate((element,id)=>element.hasPointerCapture(id),gesture.pointerId),false)
+},60_000)
+
+test('a foreign pointer cancellation leaves the native image owner captured until one successful commit',async()=>{
+  await clickImage();await expect(page.getByRole('toolbar',{name:'图片操作',exact:true})).toBeVisible()
+  const oldHistory=await history(),point=await page.evaluate(()=>window.documentImageFixture.imageControl('e'))
+  await page.mouse.move(point.x,point.y);await page.mouse.down()
+  await page.waitForFunction(()=>window.documentImageFixture.drawingGesture()?.handle==='e')
+  await page.mouse.move(point.x+30,point.y)
+  const gesture=await page.evaluate(()=>window.documentImageFixture.drawingGesture())
+  await page.evaluate(()=>window.documentImageFixture.cancelDrawingPointer('pointercancel',true))
+  assert.deepEqual(await page.evaluate(()=>window.documentImageFixture.drawingGesture()),gesture)
+  await page.mouse.up();await expect.poll(async()=> (await history()).undo).toBe(oldHistory.undo+1)
+},60_000)
+
 test('Ant upload decodes source bytes and inserts one selected Canvas object with one undo and stable public identity', async () => {
   const before = await images(); await beginInsert()
   const png = await page.evaluate(() => window.documentImageFixture.png)

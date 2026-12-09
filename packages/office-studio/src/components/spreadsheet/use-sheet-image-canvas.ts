@@ -1,9 +1,13 @@
-import { sheetDrawingHandleCursor } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
 import { computed, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { SheetFloatingImage } from '../../domain/sheet-images.ts'
 import type { SheetDrawingAffineGeometry } from '../../domain/sheet-drawings.ts'
 import { cloneModel } from '../../domain/serialization.ts'
-import { drawingAffinePoint } from '../../domain/drawing-affine.ts'
+import { drawingAffineFrame, drawingAffinePoint } from '../../domain/drawing-affine.ts'
+import type { IRotationHandleObstacle, IRotationHandlePlacement } from '../../rendering/drawing-transformer-rotation.ts'
+import { hitSheetDrawingControlPanes, sheetDrawingControlCommands, sheetDrawingControlPanes, type SheetDrawingControlPane } from '../../features/sheet-drawings/sheet-drawing-controls.ts'
+import { sheetDrawingPointerFrame } from '../../features/sheet-drawings/sheet-drawing-pointer.ts'
+import { sheetDrawingWorldPoint } from '../../features/sheet-drawings/sheet-drawing-viewport.ts'
+import { drawingGroupFrame, drawingGroupFrameDelta, transformDrawingGeometry } from '../../features/drawing-groups/drawing-group-geometry.ts'
 import type { GridViewport, SpreadsheetGeometry, SpreadsheetRenderSheet } from '../../rendering/spreadsheet/layout.ts'
 import { hitSheetFloatingImage, moveSheetImage, rotateSheetImage, sheetImageDrawCommands, sheetImageGeometryRange, sheetImagePaneLayouts, visibleSheetImageResources,
   type SheetImageInteractionHandle } from '../../features/sheet-images/sheet-image-layout.ts'
@@ -12,11 +16,12 @@ import { canEditProtectedRanges, canEditWorksheetProtection, canViewProtectedRan
 import { cropSheetImageToRatio, SHEET_IMAGE_CROP_PRESETS } from '../../features/sheet-images/sheet-image-crop.ts'
 import { dragSheetImageCrop, sheetImageUncroppedFrame, sheetImageUncroppedDrawingGeometry, SHEET_IMAGE_CROP_OPERATIONS,
   type SheetImageCropOperation, type SheetImageCropResult } from '../../features/sheet-images/sheet-image-crop-session.ts'
-import { sheetImageFrame, sheetImageWithFrame, sheetImageWithDrawingGeometry } from '../../features/sheet-images/sheet-image-placement.ts'
+import { sheetImageDrawingGeometry, sheetImageFrame, sheetImageWithFrame, sheetImageWithDrawingGeometry } from '../../features/sheet-images/sheet-image-placement.ts'
 import type { SheetImageCommandInput } from '../../features/sheet-images/sheet-image-commands.ts'
 import { sheetImageSelectionBounds, transformSheetImageSelection } from '../../features/sheet-images/sheet-image-selection.ts'
 import type { SheetDrawingMoveDirection } from '../../domain/sheet-drawings.ts'
 import { sheetDrawingMoveDirectionForKey } from '../../features/drawing-groups/drawing-group-move.ts'
+import { sheetDrawingKeyboardAllowed } from '../../features/sheet-drawings/sheet-drawing-keyboard.ts'
 
 interface ImageCanvasContext {
   geometry(): SpreadsheetGeometry
@@ -27,9 +32,12 @@ interface ImageCanvasContext {
   drawingOrder?(): readonly string[]
   drawingPreview?(id: string): SheetDrawingAffineGeometry | undefined
   selectionControls?(): boolean
+  controlObstacles?(): readonly IRotationHandleObstacle[]
   hitAllowed?(id: string, position: { x: number; y: number }): boolean
   visible?(id: string): boolean
   revision(): number | undefined
+  unitId?(): string | undefined
+  generation?(): number | undefined
   userId(): string
   editing(): boolean
   composing(): boolean
@@ -51,12 +59,19 @@ interface ImageGesture {
   preview: SheetFloatingImage
   pointerId: number
   start: { x: number; y: number }
+  worldStart: { x: number; y: number }
+  frame: SheetDrawingAffineGeometry
+  pane: Pick<SheetDrawingControlPane, 'frozenX' | 'frozenY' | 'sheetOriginX' | 'sheetOriginY'>
+  cursor: string
   handle?: SheetImageInteractionHandle
   center: { x: number; y: number }
   sheetId: string
   sheet: SpreadsheetRenderSheet
   revision?: number
   userId: string
+  unitId?: string
+  generation?: number
+  selection: string[]
   signature: string
   zoom: number
   viewport: GridViewport
@@ -68,10 +83,11 @@ interface ImageGesture {
 }
 interface ImageCropSession {
   original: SheetFloatingImage; baseline: SheetFloatingImage; preview: SheetFloatingImage; signature: string
-  sheet: SpreadsheetRenderSheet; revision?: number; userId: string; changed: boolean
+  sheet: SpreadsheetRenderSheet; revision?: number; generation?: number; unitId?: string; userId: string; changed: boolean
 }
 export function useSheetImageCanvas(context: ImageCanvasContext) {
   const imageError = ref(''), imageVersion = ref(0), gesture = shallowRef<ImageGesture>(), cropSession = shallowRef<ImageCropSession>()
+  const rotationSides = new Map<string, IRotationHandlePlacement['side']>()
   let active = true, disposed = false
   const cache = new SheetImageRenderCache(() => { if (active && !disposed) { imageError.value = cache.errors[0]?.message ?? ''; imageVersion.value++; context.render() } },
     message => { if (active && !disposed) imageError.value = message })
@@ -106,14 +122,26 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
         size: { width: bounds.width, height: bounds.height }, crop: undefined, drawingGeometry: undefined, rotation: 0, flipX: false, flipY: false }
     return sheetImagePaneLayouts(context.geometry(), context.viewport(), [selection])
   })
+  const controlImages = computed(() => cropSession.value ? [cropSession.value.preview] : selectedImages.value.map(image =>
+    gesture.value?.previews?.find(preview => preview.id === image.id) ?? (gesture.value?.image.id === image.id ? gesture.value.preview : image)))
+  const controlPanes = computed(() => {
+    if (context.selectionControls?.() === false || !controlImages.value.length) return []
+    const frames = controlImages.value.map(image => sheetImageDrawingGeometry(image, context.geometry())),
+      frame = frames.length === 1 ? frames[0]! : drawingGroupFrame(frames)
+    return sheetDrawingControlPanes(context.geometry(), context.viewport(), frame, { previousSides: rotationSides,
+      allowedHandle: handle => handle !== 'rotate' || !cropSession.value, obstacles: context.controlObstacles?.() })
+  })
   const sceneOptions = computed(() => {
     void imageVersion.value
     const viewport = context.viewport()
     const crop = cropSession.value && isCropCurrent(cropSession.value) ? cropSession.value : undefined, controls = context.selectionControls?.() !== false,
       multiple = controls && selectedImages.value.length > 1,
-      imageCommands = sheetImageDrawCommands(layouts.value, resource => cache.get(resource), crop || !controls ? undefined : context.selectedId(), context.color(), context.background(),
-        { selectedIds: multiple ? selectedIds.value : undefined, outlineOnly: multiple })
-    if (multiple && !crop) imageCommands.push(...sheetImageDrawCommands(selectionLayouts.value, () => undefined, '__sheet_image_selection__', context.color(), context.background()))
+      imageCommands = sheetImageDrawCommands(layouts.value, resource => cache.get(resource))
+    if (controls && !crop) {
+      if (multiple) for (const image of controlImages.value) for (const pane of sheetDrawingControlPanes(context.geometry(), viewport, sheetImageDrawingGeometry(image, context.geometry()),
+        { allowedHandle: () => false })) imageCommands.push(...sheetDrawingControlCommands(pane.controls, context.color(), context.background(), false))
+      for (const pane of controlPanes.value) imageCommands.push(...sheetDrawingControlCommands(pane.controls, context.color(), context.background(), selectedEditable.value))
+    }
     if (crop) {
       const frame = sheetImageUncroppedFrame(crop.preview, context.geometry()),
         sourceImage: SheetFloatingImage = { ...crop.preview, anchorType: '2', absolutePosition: { left: frame.left, top: frame.top },
@@ -121,8 +149,8 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
           drawingGeometry: sheetImageUncroppedDrawingGeometry(crop.preview, context.geometry()), opacity: 0.28 },
         sourceLayouts = sheetImagePaneLayouts(context.geometry(), viewport, [sourceImage]),
         cropLayouts = layouts.value.filter(layout => layout.image.id === crop.original.id)
-      imageCommands.push(...sheetImageDrawCommands(sourceLayouts, resource => cache.get(resource)),
-        ...sheetImageDrawCommands(cropLayouts, resource => cache.get(resource), crop.original.id, context.color(), context.background(), { crop: true }))
+      imageCommands.push(...sheetImageDrawCommands(sourceLayouts, resource => cache.get(resource)), ...sheetImageDrawCommands(cropLayouts, resource => cache.get(resource)))
+      for (const pane of controlPanes.value) imageCommands.push(...sheetDrawingControlCommands(pane.controls, context.color(), context.background(), selectedEditable.value))
     }
     return { imageSource: (resource: Parameters<SheetImageRenderCache['get']>[0]) => cache.get(resource),
       imageStatus: (resource: Parameters<SheetImageRenderCache['status']>[0]) => cache.status(resource),
@@ -149,7 +177,9 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     return active && !disposed && !context.editing() && !context.composing() && !context.painter()
       && context.sheet() === state.sheet && context.sheet().id === state.sheetId && context.revision() === state.revision
       && context.userId() === state.userId && context.geometry() === state.geometry
-      && (['zoom', 'scrollLeft', 'scrollTop', 'width', 'height'] as const).every(key => viewport[key] === state.viewport[key])
+      && context.unitId?.() === state.unitId && context.generation?.() === state.generation
+      && JSON.stringify(selectedIds.value) === JSON.stringify(state.selection)
+      && (['zoom', 'scrollLeft', 'scrollTop', 'width', 'height', 'headerWidth', 'headerHeight'] as const).every(key => viewport[key] === state.viewport[key])
       && JSON.stringify(current) === state.signature
       && (!state.images || state.images.every(image => JSON.stringify(context.sheet().images?.find(current => current.id === image.id)) === state.signatures?.get(image.id))
         && state.images.length === selectedIds.value.length && state.images.every(image => selectedIds.value.includes(image.id)))
@@ -166,6 +196,7 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     const image = context.sheet().images?.find(image => image.id === state.original.id)
     return active && !disposed && !context.editing() && !context.composing() && !context.painter()
       && context.sheet() === state.sheet && context.revision() === state.revision && context.userId() === state.userId
+      && context.unitId?.() === state.unitId && context.generation?.() === state.generation
       && selectedIds.value.length <= 1 && JSON.stringify(image) === state.signature && floatingVisible(state.original)
       && canEditWorksheetProtection(context.sheet(), context.userId()) && canEditProtectedRanges(context.sheet(), [sheetImageGeometryRange(context.geometry(), state.original)], context.userId())
   }
@@ -188,7 +219,7 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     if (existing && (!isCropCurrent(existing) || existing.original.id !== original.id)) cancelCrop()
     const baseline = sheetImageWithFrame(original, sheetImageFrame(original, context.geometry()), context.geometry()),
       state: ImageCropSession = cropSession.value ?? { original: cloneModel(original), baseline, preview: baseline, signature: JSON.stringify(original),
-        sheet: context.sheet(), revision: context.revision(), userId: context.userId(), changed: false }
+        sheet: context.sheet(), revision: context.revision(), unitId: context.unitId?.(), generation: context.generation?.(), userId: context.userId(), changed: false }
     if (id === SHEET_IMAGE_CROP_OPERATIONS.auto) {
       const preset = SHEET_IMAGE_CROP_PRESETS.find(preset => preset.value === input.cropType)
       if (!preset) return { handled: false }
@@ -198,27 +229,34 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     cropSession.value = { ...state }; context.select(original.id); context.render()
     return { handled: true }
   }
-  function pointerHit(position: { x: number; y: number }) {
+  function pointerHit(position: { x: number; y: number }, pointerType?: string) {
     const controls = context.selectionControls?.() !== false && selectedEditable.value
-    const selectionHit = controls && !cropSession.value && selectedImages.value.length > 1 ? hitSheetFloatingImage(selectionLayouts.value, position.x, position.y, '__sheet_image_selection__') : undefined
-    return selectionHit?.handle ? selectionHit : hitSheetFloatingImage(cropSession.value ? layouts.value.filter(layout => layout.image.id === cropSession.value!.original.id) : layouts.value,
-      position.x, position.y, !controls || selectedImages.value.length > 1 && !cropSession.value ? undefined : context.selectedId(), !cropSession.value)
+    const control = controls ? hitSheetDrawingControlPanes(controlPanes.value, position, pointerType) : undefined
+    if (control) {
+      const pane = control.layout, image = controlImages.value.find(image => image.id === context.selectedId()) ?? controlImages.value[0]!
+      return { handle: control.handle, cursor: control.cursor, pane, selection: controlImages.value.length > 1,
+        layout: { image, rect: { x: 0, y: 0, width: pane.frame.width, height: pane.frame.height }, matrix: pane.frame.matrix,
+          bounds: pane.bounds, clip: pane.clip, frozenX: pane.frozenX, frozenY: pane.frozenY } }
+    }
+    const body = hitSheetFloatingImage(cropSession.value ? layouts.value.filter(layout => layout.image.id === cropSession.value!.original.id) : layouts.value,
+      position.x, position.y)
+    return body ? { ...body, pane: undefined, cursor: undefined, selection: false } : undefined
   }
   function begin(position: { x: number; y: number }, event: PointerEvent): boolean {
     if (!active || disposed || context.editing() || context.composing() || context.painter() || event.button !== 0 && event.button !== 2) return false
     const cropping = cropSession.value
     if (cropping && !isCropCurrent(cropping)) cancelCrop()
-    const hit = pointerHit(position)
+    const hit = pointerHit(position, event.pointerType)
     if (cropSession.value && !hit) {
       context.crop(SHEET_IMAGE_CROP_OPERATIONS.close, {}); event.preventDefault(); event.stopPropagation(); return true
     }
     if (!hit) { if (context.selectedId()) context.select(); return false }
-    const selectedControl = hit.layout.image.id === '__sheet_image_selection__', picked = selectedControl
+    const selectedControl = hit.selection, picked = selectedControl
       ? selectedImages.value.find(image => image.id === context.selectedId()) ?? selectedImages.value[0]! : hit.layout.image,
       range = sheetImageGeometryRange(context.geometry(), picked)
     if (!hit.handle && !cropSession.value && context.hitAllowed?.(picked.id, position) === false) return false
     if (!canViewProtectedRanges(context.sheet(), [range], context.userId())) return true
-    const additive = !cropSession.value && (event.shiftKey || event.ctrlKey || event.metaKey)
+    const additive = !hit.handle && !cropSession.value && (event.shiftKey || event.ctrlKey || event.metaKey)
     context.select(picked.id, additive, !additive && selectedIds.value.includes(picked.id))
     event.preventDefault(); event.stopPropagation()
     if (additive) return true
@@ -226,10 +264,14 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     const image = cloneModel(picked), images = !cropSession.value && selectedIds.value.length > 1 && selectedIds.value.includes(picked.id)
       ? selectedImages.value.map(cloneModel) : undefined
     if (images && (!selectedEditable.value || images.length !== selectedIds.value.length)) return true
+    const pane = hit.pane ?? { frozenX: hit.layout.frozenX, frozenY: hit.layout.frozenY,
+      sheetOriginX: context.geometry().sheetOriginX, sheetOriginY: context.geometry().sheetOriginY }
     gesture.value = { image, preview: image, pointerId: event.pointerId, start: position, handle: hit.handle,
+      worldStart: sheetDrawingWorldPoint(context.viewport(), position, pane), frame: sheetImageDrawingGeometry(image, context.geometry()), pane, cursor: hit.cursor ?? 'move',
       center: hit.layout.matrix ? drawingAffinePoint(hit.layout.matrix, hit.layout.rect.x + hit.layout.rect.width / 2, hit.layout.rect.y + hit.layout.rect.height / 2)
         : { x: hit.layout.rect.x + hit.layout.rect.width / 2, y: hit.layout.rect.y + hit.layout.rect.height / 2 },
-      sheetId: context.sheet().id, sheet: context.sheet(), revision: context.revision(), userId: context.userId(),
+      sheetId: context.sheet().id, sheet: context.sheet(), revision: context.revision(), userId: context.userId(), unitId: context.unitId?.(), generation: context.generation?.(),
+      selection: images ? images.map(image => image.id) : [picked.id],
       signature: cropSession.value?.signature ?? JSON.stringify(picked), zoom: context.viewport().zoom,
       viewport: { ...context.viewport() }, geometry: context.geometry(), cropping: Boolean(cropSession.value), images,
       signatures: images ? new Map(images.map(image => [image.id, JSON.stringify(image)])) : undefined }
@@ -243,16 +285,22 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
         end = Math.atan2(position.y - state.center.y, position.x - state.center.x), delta = ((end - start) * 180 / Math.PI + 540) % 360 - 180
       return rotateSheetImage(context.geometry(), state.image, delta, event.shiftKey)
     }
-    return moveSheetImage(context.geometry(), state.image, (position.x - state.start.x) / state.zoom, (position.y - state.start.y) / state.zoom, state.handle)
+    if (!state.handle) return moveSheetImage(context.geometry(), state.image, (position.x - state.start.x) / state.zoom, (position.y - state.start.y) / state.zoom)
+    const frame = sheetDrawingPointerFrame(state.frame, state.worldStart, sheetDrawingWorldPoint(state.viewport, position, state.pane), state.handle,
+      { keepRatio: state.image.keepRatio, shiftKey: event.shiftKey, altKey: event.altKey })
+    if (frame === state.frame) return state.image
+    return state.image.drawingGeometry ? sheetImageWithDrawingGeometry(state.image, frame, context.geometry())
+      : sheetImageWithFrame(state.image, drawingAffineFrame(frame), context.geometry())
   }
   function move(position: { x: number; y: number }, event: PointerEvent): boolean {
     const state = gesture.value
     if (!state || state.pointerId !== event.pointerId) return false
     if (!isCurrent(state)) { cancel(); return true }
-    const previews = selectionPreview(state, position, event), next = previews?.find(image => image.id === state.image.id) ?? preview(state, position, event)
-    gesture.value = { ...state, preview: next, previews }
-    if (state.cropping && cropSession.value) cropSession.value = { ...cropSession.value, preview: gesture.value.preview,
-      changed: JSON.stringify(gesture.value.preview) !== JSON.stringify(cropSession.value.baseline) }
+    try {
+      const previews = selectionPreview(state, position, event), next = previews?.find(image => image.id === state.image.id) ?? preview(state, position, event)
+      gesture.value = { ...state, preview: next, previews }; imageError.value = ''
+      if (state.cropping && cropSession.value) cropSession.value = { ...cropSession.value, preview: next, changed: JSON.stringify(next) !== JSON.stringify(cropSession.value.baseline) }
+    } catch (reason) { imageError.value = reason instanceof Error ? reason.message : '图片变换失败。'; cancel() }
     event.preventDefault(); context.render(); return true
   }
   function end(position: { x: number; y: number }, event: PointerEvent): boolean {
@@ -263,19 +311,20 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     if (event.type !== 'pointerup' && state.cropping && cropSession.value) cropSession.value = { ...cropSession.value, preview: state.image,
       changed: JSON.stringify(state.image) !== JSON.stringify(cropSession.value.baseline) }
     if (event.type === 'pointerup' && current && Math.hypot(position.x - state.start.x, position.y - state.start.y) >= 2) {
-      const previews = selectionPreview(state, position, event)
-      const next = previews?.find(image => image.id === state.image.id) ?? preview(state, position, event)
-      if (state.cropping && cropSession.value) cropSession.value = { ...cropSession.value, preview: next,
-        changed: JSON.stringify(next) !== JSON.stringify(cropSession.value.baseline) }
-      else if (previews) { if (JSON.stringify(previews) !== JSON.stringify(state.images)) context.updateBatch(previews, state.revision) }
-      else if (JSON.stringify(next) !== JSON.stringify(state.image)) context.update(state.image.id, next, state.revision)
+      try {
+        const previews = selectionPreview(state, position, event), next = previews?.find(image => image.id === state.image.id) ?? preview(state, position, event)
+        if (!isCurrent(state)) return true
+        if (state.cropping && cropSession.value) cropSession.value = { ...cropSession.value, preview: next, changed: JSON.stringify(next) !== JSON.stringify(cropSession.value.baseline) }
+        else if (previews) { if (JSON.stringify(previews) !== JSON.stringify(state.images)) context.updateBatch(previews, state.revision) }
+        else if (JSON.stringify(next) !== JSON.stringify(state.image)) context.update(state.image.id, next, state.revision)
+      } catch (reason) { imageError.value = reason instanceof Error ? reason.message : '图片变换失败。' }
     }
     context.render(); return true
   }
   function editAt(position: { x: number; y: number }, floatingOnly = false): boolean {
     if (!active || disposed || context.editing() || context.composing() || context.painter()) return false
     if (cropSession.value) { context.crop(SHEET_IMAGE_CROP_OPERATIONS.close, {}); return true }
-    const hit = hitSheetFloatingImage(layouts.value, position.x, position.y, context.selectedId())
+    const hit = hitSheetFloatingImage(layouts.value, position.x, position.y)
     if (hit && context.hitAllowed?.(hit.layout.image.id, position) !== false) { context.select(hit.layout.image.id); context.edit(hit.layout.image.id); return true }
     const cell = !floatingOnly && context.geometry().hitTest(position.x, position.y, context.viewport())
     if (cell && cell.kind === 'cell') {
@@ -287,22 +336,24 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   function selectAt(position: { x: number; y: number }): boolean {
     if (!active || disposed || context.editing() || context.composing() || context.painter()) return false
     if (cropSession.value) { context.crop(SHEET_IMAGE_CROP_OPERATIONS.close, {}); return true }
-    const hit = hitSheetFloatingImage(layouts.value, position.x, position.y, context.selectedId())
-    if (!hit || context.hitAllowed?.(hit.layout.image.id, position) === false) return false
-    context.select(hit.layout.image.id, false, selectedIds.value.includes(hit.layout.image.id)); return true
+    const id = hitIdAt(position)
+    if (!id) return false
+    context.select(id, false, selectedIds.value.includes(id)); return true
+  }
+  function hitIdAt(position: { x: number; y: number }): string | undefined {
+    const hit = hitSheetFloatingImage(layouts.value, position.x, position.y)
+    return hit && context.hitAllowed?.(hit.layout.image.id, position) !== false ? hit.layout.image.id : undefined
   }
   function selectionPreview(state: ImageGesture, position: { x: number; y: number }, event: PointerEvent): SheetFloatingImage[] | undefined {
     if (!state.images) return undefined
-    if (state.handle === 'rotate') {
-      const start = Math.atan2(state.start.y - state.center.y, state.start.x - state.center.x), end = Math.atan2(position.y - state.center.y, position.x - state.center.x),
-        delta = ((end - start) * 180 / Math.PI + 540) % 360 - 180
-      return transformSheetImageSelection(state.images, context.geometry(), 0, 0, undefined, event.shiftKey ? Math.round(delta / 15) * 15 : delta)
-    }
-    return transformSheetImageSelection(state.images, context.geometry(), (position.x - state.start.x) / state.zoom, (position.y - state.start.y) / state.zoom, state.handle)
+    const frames = state.images.map(image => sheetImageDrawingGeometry(image, context.geometry())), frame = drawingGroupFrame(frames),
+      preview = sheetDrawingPointerFrame(frame, state.worldStart, sheetDrawingWorldPoint(state.viewport, position, state.pane), state.handle,
+        { group: true, shiftKey: event.shiftKey, altKey: event.altKey }), delta = drawingGroupFrameDelta(frame, preview)
+    if (preview === frame) return state.images
+    return state.images.map((image, index) => sheetImageWithDrawingGeometry(image, transformDrawingGeometry(frames[index]!, delta), context.geometry()))
   }
   function keydown(event: KeyboardEvent): boolean {
-    if (!active || disposed || event.defaultPrevented || context.editing() || context.composing() || event.isComposing || event.keyCode === 229 ||
-      event.target instanceof Element && event.target.closest('input,textarea,button,[contenteditable="true"]')) return false
+    if (!active || disposed || !sheetDrawingKeyboardAllowed(event) || context.editing() || context.composing() || context.painter()) return false
     const id = context.selectedId(), image = context.sheet().images?.find(item => item.id === id)
     if (!id || !image) return false
     const crop = cropSession.value
@@ -318,13 +369,13 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
       } else return false
       event.preventDefault(); event.stopPropagation(); return true
     }
-    if (event.key === 'Escape') { cancel(); context.select() }
-    else if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (event.key === 'Escape') { if (gesture.value) cancel(); else context.select() }
+    else if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (selectedEditable.value) { if (selectedImages.value.length > 1) context.removeMany([...selectedIds.value]); else context.remove(id) }
     }
     else if (event.key === 'Enter') { if (selectedEditable.value && selectedImages.value.length === 1) context.edit(id) }
     else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      if (!selectedEditable.value) { event.preventDefault(); return true }
+      if (!selectedEditable.value) { event.preventDefault(); event.stopPropagation(); return true }
       if (gesture.value) { event.preventDefault(); event.stopPropagation(); return true }
       const step = event.shiftKey ? 10 : 1, direction = sheetDrawingMoveDirectionForKey(event.key)
       if (direction !== undefined && context.nudge?.(selectedIds.value, direction, step, context.revision())) {
@@ -336,7 +387,8 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
     } else return false
     event.preventDefault(); event.stopPropagation(); return true
   }
-  watch([() => context.sheet(), () => context.revision(), () => context.userId(), () => context.editing(), () => context.composing(), () => context.painter(),
+  watch(() => JSON.stringify([context.unitId?.(), context.sheet().id, selectedIds.value]), () => rotationSides.clear(), { flush: 'sync' })
+  watch([() => context.sheet(), () => context.revision(), () => context.generation?.(), () => context.unitId?.(), () => context.userId(), () => context.editing(), () => context.composing(), () => context.painter(),
     () => context.viewport().scrollLeft, () => context.viewport().scrollTop, () => context.viewport().zoom, () => context.viewport().width, () => context.viewport().height], () => {
     if (gesture.value && !isCurrent(gesture.value)) cancel()
     if (cropSession.value && !isCropCurrent(cropSession.value)) cancelCrop()
@@ -349,17 +401,18 @@ export function useSheetImageCanvas(context: ImageCanvasContext) {
   onDeactivated(() => { active = false; cancel(); cancelCrop(); cache.clear() })
   onActivated(() => { active = true; cache.sync(resources.value, backgroundConfig.value); imageVersion.value++ })
   onUnmounted(() => { disposed = true; cancel(); cancelCrop(); cache.dispose() })
-  return { imageError, imageVersion, sceneOptions, menuPosition, selectedEditable, begin, move, end, editAt, selectAt, keydown, cancel,
+  return { imageError, imageVersion, sceneOptions, menuPosition, selectedEditable, begin, move, end, editAt, selectAt, hitIdAt, keydown, cancel,
     retryImages: () => { if (active && !disposed) { imageError.value = ''; cache.retry() } },
-    hasControlAt: (position: { x: number; y: number }) => Boolean(pointerHit(position)?.handle),
-    cursorAt: (position: { x: number; y: number }) => {
-      if (gesture.value) return sheetDrawingHandleCursor(gesture.value.handle)
+    hasControlAt: (position: { x: number; y: number }, pointerType?: string) => Boolean(pointerHit(position, pointerType)?.handle),
+    cursorAt: (position: { x: number; y: number }, pointerType?: string) => {
+      if (gesture.value) return gesture.value.cursor
       if (context.editing() || context.composing() || context.painter()) return undefined
-      const hit = pointerHit(position)
+      const hit = pointerHit(position, pointerType)
       if (!hit || !hit.handle && !cropSession.value && context.hitAllowed?.(hit.layout.image.id, position) === false) return undefined
-      if (hit.handle) return sheetDrawingHandleCursor(hit.handle)
+      if (hit.handle) return hit.cursor
       const range = sheetImageGeometryRange(context.geometry(), hit.layout.image)
-      return canEditWorksheetProtection(context.sheet(), context.userId()) && canEditProtectedRanges(context.sheet(), [range], context.userId()) ? 'move' : 'default'
+      return canEditWorksheetProtection(context.sheet(), context.userId()) && canEditProtectedRanges(context.sheet(), [range], context.userId())
+        ? cropSession.value ? 'move' : 'grab' : 'default'
     },
     operateImageCrop, isCropping: computed(() => Boolean(cropSession.value)),
     hasGesture: () => Boolean(gesture.value) }

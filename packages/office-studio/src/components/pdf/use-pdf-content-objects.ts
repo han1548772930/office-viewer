@@ -231,7 +231,9 @@ export function usePdfContentObjects(options: {
     } catch (reason) { options.report(reason); return false }
   }
 
-  function transform(id: string, bounds: PdfObjectBounds, revision: number): void { patch(id, { bounds }, revision, true) }
+  function transform(id: string, bounds: PdfObjectBounds, revision: number, angle?: number): boolean {
+    return patch(id, angle === undefined ? { bounds } : { bounds, angle }, revision, true)
+  }
 
   function remove(): boolean {
     const owner = capture(), object = selected.value

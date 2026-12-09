@@ -56,7 +56,7 @@ export function sheetDrawingHandleCursor(handle?: SheetDrawingHandle): string {
 }
 
 export function hitSheetDrawingFrame(layouts: readonly SheetDrawingPaneLayout[], position: { x: number; y: number }, controls = true): { layout: SheetDrawingPaneLayout; handle?: SheetDrawingHandle } | undefined {
-  const inside = (clip: RenderRect) => position.x >= clip.x && position.y >= clip.y && position.x <= clip.x + clip.width && position.y <= clip.y + clip.height
+  const inside = (clip: RenderRect) => position.x >= clip.x && position.y >= clip.y && position.x < clip.x + clip.width && position.y < clip.y + clip.height
   if (controls) for (const layout of [...layouts].reverse()) {
     if (!inside(layout.clip)) continue
     for (const handle of ['rotate', ...SHEET_DRAWING_HANDLES] as const) {
@@ -80,7 +80,7 @@ export function pickSheetDrawing(input: SheetDrawingSceneInput, geometry: Spread
     // the shared numeric-path callback own shape content hits in every pane.
     const customShapeHit = leaf.kind === 'shape' && options.hit,
       hit = customShapeHit ? sheetDrawingPaneLayouts(geometry, viewport, object.geometry, true).reverse().map(layout => ({ layout })).find(({ layout }) =>
-        position.x >= layout.clip.x && position.y >= layout.clip.y && position.x <= layout.clip.x + layout.clip.width && position.y <= layout.clip.y + layout.clip.height
+        position.x >= layout.clip.x && position.y >= layout.clip.y && position.x < layout.clip.x + layout.clip.width && position.y < layout.clip.y + layout.clip.height
           && customShapeHit(leaf, sheetDrawingWorldPoint(viewport, position, layout))) : hitSheetDrawingFrame(sheetDrawingPaneLayouts(geometry, viewport, object.geometry), position, false)
     if (!hit) continue
     if (!customShapeHit && options.hit && !options.hit(leaf, sheetDrawingWorldPoint(viewport, position, hit.layout))) continue
@@ -95,7 +95,9 @@ export function pickSheetDrawing(input: SheetDrawingSceneInput, geometry: Spread
 }
 /** Resize in the retained local basis; rotation and nonuniform scaling never discard a prior shear. */
 export function sheetDrawingGestureFrame(frame: SheetDrawingAffineGeometry, start: { x: number; y: number }, position: { x: number; y: number },
-  handle?: SheetDrawingHandle, modifiers: { shiftKey?: boolean; altKey?: boolean } = {}): SheetDrawingAffineGeometry {
+  handle?: SheetDrawingHandle, modifiers: { shiftKey?: boolean; altKey?: boolean;
+    /** Minimum lengths in the retained frame's local CSS pixels, before its matrix. */
+    minimumSize?: { width: number; height: number } } = {}): SheetDrawingAffineGeometry {
   if (!handle) {
     let dx = position.x - start.x, dy = position.y - start.y
     if (modifiers.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0 }
@@ -111,13 +113,20 @@ export function sheetDrawingGestureFrame(frame: SheetDrawingAffineGeometry, star
   }
   const inverse = invertDrawingAffine(frame.matrix), first = drawingAffinePoint(inverse, start.x, start.y), last = drawingAffinePoint(inverse, position.x, position.y),
     dx = last.x - first.x, dy = last.y - first.y, west = handle.includes('w'), east = handle.includes('e'), north = handle.includes('n'), south = handle.includes('s'),
-    center = modifiers.altKey ? 2 : 1
-  let width = Math.max(0.01, frame.width + (west ? -dx : east ? dx : 0) * center),
-    height = Math.max(0.01, frame.height + (north ? -dy : south ? dy : 0) * center)
+    center = modifiers.altKey ? 2 : 1,
+    minimumWidth = modifiers.minimumSize?.width ?? 0.01,
+    minimumHeight = modifiers.minimumSize?.height ?? 0.01
+  if (![minimumWidth, minimumHeight].every(value => Number.isFinite(value) && value > 0)) throw new RangeError('绘图最小局部尺寸无效。')
+  let width = Math.max(minimumWidth, frame.width + (west ? -dx : east ? dx : 0) * center),
+    height = Math.max(minimumHeight, frame.height + (north ? -dy : south ? dy : 0) * center)
   if (modifiers.shiftKey) {
     const ratio = frame.width / frame.height
     if (!north && !south || (east || west) && Math.abs(width / frame.width - 1) >= Math.abs(height / frame.height - 1)) height = width / ratio
     else width = height * ratio
+    if (modifiers.minimumSize) {
+      const minimumScale = Math.max(1, minimumWidth / width, minimumHeight / height)
+      width *= minimumScale; height *= minimumScale
+    }
   }
   const x = modifiers.altKey ? (frame.width - width) / 2 : west ? frame.width - width : 0,
     y = modifiers.altKey ? (frame.height - height) / 2 : north ? frame.height - height : 0

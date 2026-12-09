@@ -31,9 +31,9 @@ import { pdfDocxDocument } from '../features/pdf/pdf-docx-model.ts'
 import { preparePdfOcr, preparePdfOcrPage } from '../features/pdf/pdf-ocr-model.ts'
 import type { NativePdfOcrPage, PdfEditableOcrOptions, PdfOcrOptions, PdfOcrSelection } from '../features/pdf/pdf-ocr-model.ts'
 import { editablePdfPagesFromOcr } from '../features/pdf/pdf-ocr-editable-copy.ts'
-import { contentImageAssets, contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, rotateContentBounds, storedContentObjects,
+import { contentImageAssets, contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_IMAGE_BYTES, normalizeContentObject, previewContentObjectTransform, rotateContentBounds, storedContentObjects,
   validateContentObjectEdits, visibleContentObjects } from '../features/pdf/pdf-content-object-model.ts'
-import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfContentObjectInsertion, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
+import type { NativePdfContentObject, PdfContentImageAsset, PdfContentObject, PdfContentObjectInput, PdfContentObjectInsertion, PdfContentObjectTransformPreview, PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 import type { PdfNativeSignatureReport } from '../features/pdf/pdf-native-client.ts'
 import { normalizePdfObjectClipboard, type PdfObjectClipboardData } from '../features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../features/pdf/pdf-object-formatting.ts'
@@ -136,7 +136,12 @@ export interface PdfSanitizeOptions extends NativePdfTaskOptions {
   forms?: boolean
   fileName?: string
 }
-export interface PdfRenderOptions extends NativePdfTaskOptions { dpi?: number; includeAnnotations?: boolean }
+export interface PdfRenderOptions extends NativePdfTaskOptions {
+  dpi?: number
+  includeAnnotations?: boolean
+  /** Render one temporary object transform through the native writer without content/history changes. */
+  contentObjectPreview?: PdfContentObjectTransformPreview
+}
 export interface PdfSearchOptions extends NativePdfTaskOptions { matchCase?: boolean; wholeWord?: boolean }
 export interface PdfReplaceOptions extends PdfSearchOptions {
   pageIds?: readonly string[]
@@ -154,6 +159,7 @@ export { PDF_BUILTIN_STAMPS } from '../features/pdf/pdf-stamps.ts'
 export type { PdfBuiltinStamp } from '../features/pdf/pdf-stamps.ts'
 export type { PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from '../features/pdf/pdf-form-model.ts'
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from '../features/pdf/pdf-content-object-model.ts'
+export type { PdfContentObjectTransformPreview } from '../features/pdf/pdf-content-object-model.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from '../features/pdf/pdf-content-object-model.ts'
 export type { PdfVisualSignatureMethod } from '../features/pdf/pdf-content-object-model.ts'
 export type { PdfMetadataPatch } from '../features/pdf/pdf-native-client.ts'
@@ -2085,6 +2091,14 @@ export class PdfUnits {
 
   async renderPage(unit: PdfUnit, pageId: string, options: PdfRenderOptions): Promise<PdfRenderedPage> {
     this.assert(unit, 'view')
+    const preview = options.contentObjectPreview
+    const verifyPreview = () => {
+      this.assert(unit, 'edit')
+      if (this.commands.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, unit.id).length) {
+        throw new Error('PDF content object updates are locked.')
+      }
+    }
+    if (preview !== undefined) verifyPreview()
     const page = unit.pages.find(candidate => candidate.id === pageId)
     if (!page) throw new RangeError('PDF page not found.')
     const dpi = options.dpi ?? 96
@@ -2092,23 +2106,26 @@ export class PdfUnits {
     const includeAnnotations = options.includeAnnotations ?? true
     if (typeof includeAnnotations !== 'boolean') throw new TypeError('Invalid PDF annotation display setting.')
     const revision = unit.revision, userId = this.commands.currentUserId
+    const renderPage = preview === undefined ? page : { ...page,
+      contentObjects: previewContentObjectTransform(page, storedContentObjects(page, this.nativeContentObjects(unit, page)), preview) }
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
       const { sourceIndex } = page
       const retainFrame = page.blankFrameSourceIndex !== undefined
-        && (!!page.contentObjects?.length || includeAnnotations && !!page.annotations?.length)
+        && (!!renderPage.contentObjects?.length || includeAnnotations && !!page.annotations?.length)
       const usesSource = sourceIndex !== null || retainFrame
-      const plan = { ...textPagePlan(page),
+      const plan = { ...textPagePlan(renderPage),
         ...(page.formValues?.length ? { formValues: page.formValues } : {}),
         ...annotationPlan(page, this.nativeAnnotations(unit, page)) }
       if (!usesSource) delete plan.blankFrameSourceIndex
       const image = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
         { type: 'render', source: usesSource ? unit.source : null, sourcePassword: usesSource ? this.credentials.get(unit) : undefined,
-          input: { page: plan, dpi, includeAnnotations }, images: contentImageAssets([page], unit.imageAssets) }, { ...options, signal })
+          input: { page: plan, dpi, includeAnnotations }, images: contentImageAssets([renderPage], unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'view')
+      if (preview !== undefined) verifyPreview()
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return image
     } finally { unit.tasks.delete(controller) }

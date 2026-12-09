@@ -67,6 +67,23 @@ export interface ChartCanvasElementTarget {
   bounds: RenderRect
 }
 export type ChartCanvasElementCommand = DrawCommand & { chartCanvasElement: ChartCanvasElement }
+/** Content identity is independent of the author's edit target. Pie labels
+ * still edit pieStyle; a residual hierarchy label still reports its semantic
+ * owner. Consumers must resolve these indices in the accepted derived frame. */
+export type ChartCanvasContentPoint = { kind: 'point'; sourcePosition: number; dataIndex: number }
+  | { kind: 'series'; sourcePosition: number }
+  | { kind: 'hierarchy'; mode: 'treemap' | 'sunburst'; layoutIndex: number }
+export function tagChartCanvasContentCommands(commands: DrawCommand[], first: number, point: ChartCanvasContentPoint): void {
+  for (let offset = first; offset < commands.length; offset++) Object.assign(commands[offset]!, { chartCanvasContentPoint: point })
+}
+export function chartCanvasContentPoint(command: DrawCommand): ChartCanvasContentPoint | undefined {
+  const value: unknown = (command as DrawCommand & { chartCanvasContentPoint?: unknown }).chartCanvasContentPoint
+  if (!record(value)) return
+  if (value.kind === 'point' && index(value.sourcePosition) && index(value.dataIndex)) return { kind: 'point', sourcePosition: value.sourcePosition, dataIndex: value.dataIndex }
+  if (value.kind === 'series' && index(value.sourcePosition)) return { kind: 'series', sourcePosition: value.sourcePosition }
+  if (value.kind === 'hierarchy' && (value.mode === 'treemap' || value.mode === 'sunburst') && index(value.layoutIndex))
+    return { kind: 'hierarchy', mode: value.mode, layoutIndex: value.layoutIndex }
+}
 
 export function chartCanvasSeriesBindings(data: Pick<ChartData, 'series'>, options?: ChartSemanticOptions): Array<ChartCanvasSeriesBinding | undefined> {
   const fields = new Map<number, number>(), names = new Map<string, number>()
