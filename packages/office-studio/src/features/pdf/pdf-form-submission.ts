@@ -7,7 +7,7 @@ import type { PdfPage } from './pdf-page-plan.ts'
 
 type PdfFormActionProblem = 'invalidAction' | 'invalidFields' | 'invalidTarget' | 'actionChain' | 'unsupportedAction' | 'passiveTrigger' | 'readOnly'
 export type PdfFormSubmissionDiagnosticCode = PdfFormActionProblem | 'missingAction' | 'unsupportedFormat' | 'unsupportedFlags' | 'missingRequired' | 'unavailableField' | 'invalidValue' | 'fileSelect'
-export type PdfFormSubmissionFormat = 'urlEncoded' | 'xfdf' | 'fdf'
+export type PdfFormSubmissionFormat = 'urlEncoded' | 'xfdf' | 'fdf' | 'pdf'
 export type PdfFormSubmissionSelector = Readonly<{ kind: 'field' | 'name'; value: string }>
 
 export interface NativePdfFormAction {
@@ -72,6 +72,8 @@ export interface PdfFormSubmissionRequest {
   readonly format: PdfFormSubmissionFormat
   readonly method: 'GET' | 'POST'
   readonly fields: readonly PdfFormSubmissionField[]
+  /** Present only for PDF submission, produced by the native writer at the captured revision. */
+  readonly pdf?: Blob
 }
 
 export interface PdfFormSubmissionService {
@@ -205,9 +207,12 @@ function presentation(action: NativePdfFormAction, page: PdfPage): PdfFormAction
   const { flags } = action
   const submit = action.actionType === 'SubmitForm'
   const format = !submit ? null : flags & PDF_FORMAT ? 'pdf' : flags & XFDF_FORMAT ? 'xfdf' : flags & HTML_FORMAT ? 'urlEncoded' : 'fdf'
-  const method = !submit ? null : format === 'urlEncoded' && flags & GET_METHOD ? 'GET' : 'POST'
+  const method = !submit ? null : (format === 'urlEncoded' || format === 'pdf') && flags & GET_METHOD ? 'GET' : 'POST'
   const target = action.target ? normalizedPdfFormSubmitTarget(action.target, action.baseUrl) : null
-  const diagnostic = action.diagnostic ?? (!submit ? 'unsupportedAction' : !target ? 'invalidTarget' : format === 'pdf' ? 'unsupportedFormat'
+  // PDF 1.7 Table 8.86 retains GetMethod for SubmitPDF. Fetch cannot carry a
+  // GET body; expose that unsupported combination instead of changing it to POST.
+  const diagnostic = action.diagnostic ?? (!submit ? 'unsupportedAction' : !target ? 'invalidTarget'
+    : format === 'pdf' ? method === 'GET' ? 'unsupportedFlags' : null
     : (flags & ~KNOWN_FLAGS) || format === 'urlEncoded' && (flags & SUBMIT_COORDINATES) ? 'unsupportedFlags' : null)
   return Object.freeze({
     id: action.id, pageId: page.id, bounds: Object.freeze(rotateContentBounds(action.bounds, action.rotation, page.rotation)),
@@ -270,8 +275,12 @@ export function preparePdfFormSubmission(
   if (!submission || !action || !page) return failure('missingAction')
   const { target, format, method, diagnostic } = presentation(action, page)
   if (diagnostic) return failure(diagnostic)
-  if (!target || !format || !method || format === 'pdf' || options.formats && !options.formats.includes(format)) return failure('unsupportedFormat')
-  const fields = selectedFields(action, submission.fields, new Set(pages.map(page => page.sourceIndex)))
+  if (!target || !format || !method || options.formats && !options.formats.includes(format)) return failure('unsupportedFormat')
+  const live = new Set(pages.map(page => page.sourceIndex))
+  // SubmitPDF sends the entire document. Field selectors and NoExport cannot
+  // remove fields from those bytes, so permission checks cover every live field.
+  const fields = format === 'pdf' ? submission.fields.filter(field => !field.sourceIndices.length || field.sourceIndices.some(index => live.has(index)))
+    : selectedFields(action, submission.fields, live)
   if (options.allowField) {
     const denied = fields.filter(field => !options.allowField!(field.fieldId))
     if (denied.length) return failure('unavailableField', denied)
@@ -282,9 +291,9 @@ export function preparePdfFormSubmission(
   for (const field of fields) {
     const value = overrides.get(field.fieldId)?.value ?? field.value
     const { values, fdfName } = exportValue(field, value)
-    if (field.required && !values.length) missing.push(field)
-    if (!values.length && !(action.flags & INCLUDE_EMPTY)) continue
-    if (field.fileSelect) fileFields.push(field)
+    if (field.required && !field.noExport && !values.length) missing.push(field)
+    if (format !== 'pdf' && !values.length && !(action.flags & INCLUDE_EMPTY)) continue
+    if (format !== 'pdf' && field.fileSelect) fileFields.push(field)
     if ((format === 'fdf' || format === 'xfdf') && !field.name.split('.').every(Boolean)
       || format === 'xfdf' && (!xmlChars.test(field.name) || !values.every(value => xmlChars.test(value)))) malformed.push(field)
     entries.push(Object.freeze({ fieldId: field.fieldId, name: field.name, label: field.label, value,

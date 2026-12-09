@@ -14,7 +14,7 @@ export function usePdfObjectPointer(options: {
   rotation: () => number
   width: () => number
   height: () => number
-  select: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => void
+  select: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean | void
   create: (input: PdfContentObjectInput, revision: number) => void
   transform: (id: string, bounds: PdfObjectBounds, revision: number) => void
 }) {
@@ -44,7 +44,8 @@ export function usePdfObjectPointer(options: {
     if (tool === 'select-object') {
       handle = selected && objectHandleAt(selected.bounds, origin, width, height, selected.angle)
       object = handle ? selected : hitContentObject(options.objects(), origin, width, height, options.rotation())
-      options.select(object?.id ?? '', false)
+      if (options.select(object?.id ?? '', false) === false) return true
+      if (object) object = options.objects().find(candidate => candidate.id === object!.id)
       if (!object) return true
     }
     gesture = { element, pointerId: event.pointerId, revision: options.revision(), origin, point: origin, tool, width, height, object, handle }

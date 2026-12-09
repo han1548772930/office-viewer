@@ -5,13 +5,13 @@ import { tableCellAtPoint, tableCellFrameCommands } from '../src/components/pdf/
 import { normalizeContentObject, rotateContentBounds, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../src/features/pdf/pdf-content-replacement.ts'
 import { newPdfTable, normalizePdfStructuredContent } from '../src/features/pdf/pdf-structured-content.ts'
-import { mergePdfTableCells } from '../src/features/pdf/pdf-table-structure.ts'
+import { changePdfTableAxis, mergePdfTableCells } from '../src/features/pdf/pdf-table-structure.ts'
 
 type AuthorPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'moveContentObject' | 'removeContentObject'>
 
 function fixture() {
   const objects: PdfContentObject[] = []
-  let editable = true, updates = 0
+  let editable = true, updates = 0, removals = 0
   const page: AuthorPage = {
     getGeometry: () => ({ id: 'page', sourceIndex: null, width: 400, height: 600, rotation: 90 }),
     getContentObjects: () => objects,
@@ -29,9 +29,15 @@ function fixture() {
       return true
     },
     moveContentObject: () => false,
-    removeContentObject: id => objects.splice(objects.findIndex(object => object.id === id), 1).length === 1,
+    removeContentObject(id) {
+      const index = objects.findIndex(object => object.id === id)
+      if (!editable || index < 0) return false
+      objects.splice(index, 1)
+      removals++
+      return true
+    },
   }
-  return { page, objects, lock: () => { editable = false }, updates: () => updates }
+  return { page, objects, lock: () => { editable = false }, updates: () => updates, removals: () => removals }
 }
 
 describe('authorable PDF paragraphs, lists, and tables', () => {
@@ -93,6 +99,32 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(() => newPdfTable(101, 100)).toThrow(/10000/)
   })
 
+  test('list Enter exits through one owning command, search retains paragraph state, and locked edits are rejected', () => {
+    const { page, objects, lock, updates } = fixture()
+    const list = insertPdfList(page, { text: '', kind: 'ordered', preset: 'orderedDecimalDot' })
+    const id = list.getItems()[0]!.id
+    expect(list.enterItem(id, 0)).toBe(id)
+    expect(updates()).toBe(1)
+    expect(list.getItems()).toMatchObject([{ id, text: '', level: 0, paragraph: true }])
+    list.setItemText(id, 'Ordinary paragraph')
+    const next = list.enterItem(id, 'Ordinary'.length)
+    expect(list.getItems()).toMatchObject([
+      { id, text: 'Ordinary', level: 0, paragraph: true },
+      { id: next, text: ' paragraph', level: 0, paragraph: true },
+    ])
+    const replaced = applyPdfObjectReplacements(objects, new Map([['1', 'Search result']]))
+    expect(replaced[0]!.body).toMatchObject({ items: [
+      { id, text: 'Search result', paragraph: true }, { id: next, text: ' paragraph', paragraph: true },
+    ] })
+    list.setItemParagraph(next, false)
+    expect(list.getItems()[1]).not.toHaveProperty('paragraph')
+    expect(updates()).toBe(4)
+    lock()
+    expect(() => list.setItemParagraph(next, true)).toThrow(/not accepted/)
+    expect(list.getItems()[1]).not.toHaveProperty('paragraph')
+    expect(updates()).toBe(4)
+  })
+
   test('search replacement updates the bodies without rewriting merged hidden cell text', () => {
     const { page, objects } = fixture()
     insertPdfParagraph(page, { text: 'Published paragraph' })
@@ -104,6 +136,124 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(replaced[1]?.body).toMatchObject({ cells: [{ id: 'cell-1', text: 'Updated cell' }, { id: 'cell-2', text: 'Hidden cell' }] })
     expect(replaced[1]?.bounds).toEqual(objects[1]?.bounds)
     expect(table.getCell(0, 0).getText()).toBe('Published cell')
+  })
+
+  test('table Facade navigation commits only the final-cell row insertion and rejects it when locked', () => {
+    const { page, lock, updates } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 2, cellTexts: ['A', 'B'] })
+    expect(table.navigateCell(0, 0, 'forward').getText()).toBe('B')
+    expect(table.navigateCell(0, 0, 'backward').getText()).toBe('A')
+    expect(updates()).toBe(0)
+    const newCell = table.navigateCell(0, 1, 'forward')
+    expect(table.getRowCount()).toBe(2)
+    expect(newCell.getId()).toBe(table.getCell(1, 0).getId())
+    expect(updates()).toBe(1)
+    lock()
+    expect(() => table.navigateCell(1, 1, 'forward')).toThrow(/not accepted/)
+    expect(table.getRowCount()).toBe(2)
+    expect(updates()).toBe(1)
+  })
+
+  test('paragraph and list split Facades preserve content and publish one edit each', () => {
+    const { page, lock, updates } = fixture()
+    const paragraph = insertPdfParagraph(page, { text: 'OneTwo' })
+    const paragraphId = paragraph.splitBlock('paragraph-1', 3)
+    expect(paragraph.getBlocks().map(block => [block.id, block.text])).toEqual([['paragraph-1', 'One'], [paragraphId, 'Two']])
+    const list = insertPdfList(page, { text: 'FirstSecond', kind: 'ordered', preset: 'orderedDecimalDot' })
+    const itemId = list.splitItem('item-1', 5)
+    expect(list.getItems().map(item => [item.id, item.text, item.level])).toEqual([['item-1', 'First', 0], [itemId, 'Second', 0]])
+    expect(updates()).toBe(2)
+    lock()
+    expect(() => paragraph.splitBlock(paragraphId, 0)).toThrow(/not accepted/)
+    expect(() => list.splitItem(itemId, 0)).toThrow(/not accepted/)
+    expect(paragraph.getBlocks()).toHaveLength(2)
+    expect(list.getItems()).toHaveLength(2)
+    expect(updates()).toBe(2)
+  })
+
+  test.each(['row', 'column'] as const)('removing the final table %s invokes one object deletion without a property edit', axis => {
+    const { page, updates, removals } = fixture()
+    const table = insertPdfTable(page, { rowCount: axis === 'row' ? 1 : 2, columnCount: axis === 'column' ? 1 : 2 })
+    const cell = table.getCell(0, 0)
+    if (axis === 'row') table.removeRow(0)
+    else table.removeColumn(0)
+    expect(page.getContentObjects()).toHaveLength(0)
+    expect(updates()).toBe(0)
+    expect(removals()).toBe(1)
+    expect(() => table.getData()).toThrow(/no longer exists/)
+    expect(() => cell.getText()).toThrow(/no longer exists/)
+  })
+
+  test('invalid final-axis indices and rejected removal leave the table intact', () => {
+    const { page, lock, updates, removals } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 1, cellTexts: ['Keep me'] })
+    expect(() => table.removeRow(1)).toThrow(/outside/)
+    expect(() => table.removeColumn(-1)).toThrow(/outside/)
+    lock()
+    expect(() => table.removeRow(0)).toThrow(/not accepted/)
+    expect(() => table.removeColumn(0)).toThrow(/not accepted/)
+    expect(table.getCell(0, 0).getText()).toBe('Keep me')
+    expect(updates()).toBe(0)
+    expect(removals()).toBe(0)
+  })
+
+  test('table navigation returns the planned cell identity when a command listener inserts another row', () => {
+    const { page, objects } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 1 })
+    const update = page.updateContentObject
+    page.updateContentObject = (id, patch) => {
+      const accepted = update(id, patch)
+      const current = objects.find(object => object.id === id)!
+      if (accepted && current.body?.kind === 'table') {
+        objects[objects.indexOf(current)] = { ...current, body: changePdfTableAxis(current.body, 'row', 0, 'insert') }
+      }
+      return accepted
+    }
+    const cell = table.navigateCell(0, 0, 'forward')
+    expect(table.getRowCount()).toBe(3)
+    expect(cell.getId()).toBe(table.getCell(2, 0).getId())
+    expect(cell.getId()).not.toBe(table.getCell(1, 0).getId())
+  })
+
+  test('cell update callbacks cannot overwrite reentrant content or change the stable cell identity', () => {
+    const { page, updates } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 2, cellTexts: ['A', 'B'] })
+    const id = table.getCell(0, 0).getId()
+    expect(() => table.updateCell(id, cell => ({ ...cell, id: 'replacement' }))).toThrow(/identity/)
+    expect(updates()).toBe(0)
+    expect(() => table.updateCell(id, cell => {
+      table.getCell(0, 1).setText('Concurrent change')
+      return { ...cell, text: 'Stale change' }
+    })).toThrow(/changed while preparing/)
+    expect(table.getCell(0, 0).getText()).toBe('A')
+    expect(table.getCell(0, 1).getText()).toBe('Concurrent change')
+    expect(updates()).toBe(1)
+  })
+
+  test('normalized structured edits publish only changed fields to the page command', () => {
+    const { page } = fixture()
+    const paragraph = insertPdfParagraph(page, { text: 'Initial' })
+    const update = page.updateContentObject
+    let keys: string[] = []
+    page.updateContentObject = (id, patch) => {
+      keys = Object.keys(patch)
+      expect(Object.isFrozen(patch)).toBe(true)
+      expect(patch.image).toBeUndefined()
+      expect(patch.bounds).toBeUndefined()
+      return update(id, patch)
+    }
+    paragraph.setBlockText('paragraph-1', 'Changed')
+    expect(keys).toEqual(['body'])
+    expect(paragraph.getBlocks()[0]!.text).toBe('Changed')
+  })
+
+  test('JavaScript callers cannot turn an unknown list move direction into a downward edit', () => {
+    const { page, updates } = fixture()
+    const list = insertPdfList(page, { text: 'First', kind: 'ordered', preset: 'orderedDecimalDot' })
+    list.appendItem({ id: 'next', text: 'Next' })
+    expect(() => list.moveItem('item-1', 'sideways' as 'up')).toThrow(/direction/)
+    expect(list.getItems().map(item => item.text)).toEqual(['First', 'Next'])
+    expect(updates()).toBe(1)
   })
 
   test('Canvas selection projects nonuniform tracks through page and object rotation', () => {

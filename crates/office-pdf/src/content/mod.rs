@@ -8,7 +8,7 @@ pub(crate) mod divider;
 pub(crate) mod ocr;
 pub(crate) mod search;
 pub(crate) mod structured_content;
-mod structured_layout;
+pub(crate) mod structured_layout;
 pub(crate) mod text_edit;
 pub(crate) mod text_layer;
 pub(crate) mod word_art;

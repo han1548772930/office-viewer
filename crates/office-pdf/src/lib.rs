@@ -14,6 +14,7 @@ mod security;
 pub use annotations::annotation::{
     PdfAnnotationKind, PdfAnnotationReviewState, PdfAnnotationSpec, PdfNativeAnnotation,
 };
+pub use content::chart::{PdfChartKind, PdfChartSeries, PdfChartSpec};
 pub use content::content_image_extract::PdfContentImageData;
 pub use content::content_images::{
     PdfContentImageAssetSpec, PdfContentImageFormat, PdfContentImageInfo, PdfContentImageSpec,
@@ -34,6 +35,7 @@ pub use content::structured_content::{
     PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions,
     PdfTableVerticalAlign,
 };
+pub use content::structured_layout::{PdfContentRecordLayout, layout_content_records};
 pub use content::text_edit::PdfTextEdit;
 pub use content::text_layer::{PdfTextGlyph, PdfTextSpan, read_pdf_text};
 pub use content::word_art::{
@@ -78,4 +80,3 @@ pub use security::signatures::{
     PdfSignatureByteSpan, PdfSignatureInspection, PdfSignatureProof, PdfSignatureRecord,
     PdfSignatureStatus, inspect_pdf_signatures,
 };
-pub use content::chart::{PdfChartKind, PdfChartSeries, PdfChartSpec};

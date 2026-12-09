@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use lopdf::{Dictionary, Document, ObjectId};
+use serde::Serialize;
 
 use crate::content::content_objects::{
     self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentDirection,
@@ -107,6 +108,7 @@ struct Layout<'spec> {
     commands: Vec<Command<'spec>>,
     texts_by_font: BTreeMap<FontStyle<'spec>, Vec<String>>,
     lines: usize,
+    records: Vec<(String, Rect)>,
 }
 
 impl<'spec> Layout<'spec> {
@@ -292,7 +294,9 @@ impl<'spec> Layout<'spec> {
                 .line_height
                 .map_or(style.size * 1.2, |height| height / self.unit);
             bottom -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
-            if let Some((preset, _)) = list {
+            if block.paragraph {
+                counters[1..].fill(0);
+            } else if let Some((preset, _)) = list {
                 indent += f64::from(level as u8) * 18.0 / self.unit;
                 let x = frame.x + indent;
                 let y = bottom - style.size * 0.85;
@@ -320,6 +324,15 @@ impl<'spec> Layout<'spec> {
                     first_indent,
                 );
                 let used = lines.len() as f64 * line_height;
+                let height = used.max(line_height).min(content.height);
+                self.records.push((
+                    block.id.clone(),
+                    Rect {
+                        y: content.y + content.height - height,
+                        height,
+                        ..content
+                    },
+                ));
                 self.lines(
                     lines,
                     style,
@@ -363,7 +376,9 @@ impl<'spec> Layout<'spec> {
             let column_step = paragraph
                 .line_height
                 .map_or(style.size * 1.2, |step| step / self.unit);
-            if let Some((preset, _)) = list {
+            if block.paragraph {
+                counters[1..].fill(0);
+            } else if let Some((preset, _)) = list {
                 top += level as f64 * 18.0 / self.unit;
                 let prefix = Rect {
                     width,
@@ -400,6 +415,15 @@ impl<'spec> Layout<'spec> {
                 alignment: paragraph.align.unwrap_or(self.spec.alignment),
             };
             let columns = vertical.columns(&block.text, self.spec.wrap, style.size);
+            let used = (columns.len().max(1) as f64 * column_step).min(vertical.rect.width);
+            self.records.push((
+                block.id.clone(),
+                Rect {
+                    x: vertical.rect.x + vertical.rect.width - used,
+                    width: used,
+                    ..vertical.rect
+                },
+            ));
             self.vertical_lines(&columns, style, vertical, 0.0)?;
             width -= columns.len().max(1) as f64 * column_step
                 + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
@@ -757,6 +781,7 @@ fn table(
             height: rows[row] - rows[range.bottom + 1],
         };
         let (fill, ink) = table_palette(theme.as_ref(), row, column, [*row_count, *column_count]);
+        layout.records.push((cell.id.clone(), rect));
         cell_background(
             &mut graphics,
             rect,
@@ -777,6 +802,88 @@ fn table(
     Ok(())
 }
 
+/// An editable record's rectangle in the unrotated, authored object frame.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfContentRecordLayout {
+    pub id: String,
+    pub bounds: [f64; 4],
+}
+
+/// Uses the native writer's layout for Canvas input and hit testing.
+/// `width` and `height` are physical points in the object's authored orientation.
+pub fn layout_content_records(
+    spec: &PdfContentObjectSpec,
+    width: f64,
+    height: f64,
+) -> Result<Vec<PdfContentRecordLayout>, PdfError> {
+    if ![width, height]
+        .iter()
+        .all(|size| size.is_finite() && *size > 0.0 && *size <= 14_400.0)
+    {
+        return Err(PdfError::Invalid("Invalid PDF content layout dimensions"));
+    }
+    let mut budget = 2 * 1024 * 1024;
+    content_objects::validate(spec, &mut budget)?;
+    let Some(body) = &spec.body else {
+        return Ok(Vec::new());
+    };
+    let mut layout = Layout {
+        spec,
+        unit: 1.0,
+        commands: Vec::new(),
+        texts_by_font: BTreeMap::new(),
+        lines: 0,
+        records: Vec::new(),
+    };
+    let frame = Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    };
+    layout_body(&mut layout, body, frame)?;
+    Ok(layout
+        .records
+        .into_iter()
+        .filter_map(|(id, rect)| {
+            let bounds = [
+                (rect.x / width).clamp(0.0, 1.0),
+                ((height - rect.y - rect.height) / height).clamp(0.0, 1.0),
+                ((rect.x + rect.width) / width).clamp(0.0, 1.0),
+                ((height - rect.y) / height).clamp(0.0, 1.0),
+            ];
+            (bounds[0] < bounds[2] && bounds[1] < bounds[3])
+                .then_some(PdfContentRecordLayout { id, bounds })
+        })
+        .collect())
+}
+
+fn layout_body<'spec>(
+    layout: &mut Layout<'spec>,
+    body: &'spec PdfStructuredContent,
+    frame: Rect,
+) -> Result<(), PdfError> {
+    let padding = (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0);
+    match body {
+        PdfStructuredContent::Paragraph { blocks } => {
+            layout.blocks(blocks, frame.inset([padding; 4]), None)
+        }
+        PdfStructuredContent::List {
+            items,
+            preset,
+            start_number,
+            ..
+        } => layout.blocks(
+            items,
+            frame.inset([padding; 4]),
+            Some((*preset, *start_number)),
+        ),
+        PdfStructuredContent::Table { .. } => table(layout, body, frame),
+    }
+}
+
 pub(super) fn paint(
     document: &Document,
     page: ObjectId,
@@ -792,6 +899,7 @@ pub(super) fn paint(
         commands: Vec::new(),
         texts_by_font: BTreeMap::new(),
         lines: 0,
+        records: Vec::new(),
     };
     let frame = Rect {
         x: 0.0,
@@ -799,23 +907,7 @@ pub(super) fn paint(
         width: placement.width,
         height: placement.height,
     };
-    let padding = (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0);
-    match body {
-        PdfStructuredContent::Paragraph { blocks } => {
-            layout.blocks(blocks, frame.inset([padding; 4]), None)?
-        }
-        PdfStructuredContent::List {
-            items,
-            preset,
-            start_number,
-            ..
-        } => layout.blocks(
-            items,
-            frame.inset([padding; 4]),
-            Some((*preset, *start_number)),
-        )?,
-        PdfStructuredContent::Table { .. } => table(&mut layout, body, frame)?,
-    }
+    layout_body(&mut layout, body, frame)?;
     let mut plans = BTreeMap::new();
     for (index, (style, texts)) in layout.texts_by_font.into_iter().enumerate() {
         plans.insert(
@@ -884,4 +976,162 @@ pub(super) fn paint(
         fonts.set(key, plan.font);
     }
     Ok(fonts)
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::layout_content_records;
+    use super::{Command, Layout, Rect};
+    use crate::content::content_objects::PdfContentObjectSpec;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn object(body: Value, direction: &str) -> PdfContentObjectSpec {
+        serde_json::from_value(json!({
+            "id": "record-fixture", "kind": body["kind"], "bounds": [0.1, 0.1, 0.8, 0.8],
+            "angle": 0.0, "fill": null, "stroke": null, "lineWidth": 1.0, "text": "",
+            "fontName": "Helvetica", "fontSize": 12.0, "bold": false, "italic": false,
+            "textColor": [0.0, 0.0, 0.0], "alignment": "left", "wrap": true,
+            "direction": direction, "body": body
+        }))
+        .expect("valid native record geometry fixture")
+    }
+
+    #[test]
+    fn paragraph_records_follow_native_spacing_and_keep_empty_input_targets() {
+        let spec = object(
+            json!({ "kind": "paragraph", "blocks": [
+            { "id": "first", "text": "A", "style": { "spacingAfter": 5.0 } },
+            { "id": "empty", "text": "" },
+            { "id": "third", "text": "B", "textStyle": { "fontSize": 24.0 } }
+        ] }),
+            "ltr",
+        );
+        let records = layout_content_records(&spec, 200.0, 120.0).expect("native record layout");
+        assert_eq!(records.len(), 3, "empty paragraphs remain editable");
+        assert_eq!(records[1].id, "empty", "stable record identity");
+        let gap = (records[1].bounds[1] - records[0].bounds[3]) * 120.0;
+        assert!(
+            (gap - 5.0).abs() < 1e-8,
+            "native paragraph spacing must locate the input"
+        );
+        assert!(
+            (records[2].bounds[3] - records[2].bounds[1])
+                > (records[0].bounds[3] - records[0].bounds[1]),
+            "font overrides affect record layout"
+        );
+        assert!(
+            layout_content_records(&spec, f64::NAN, 120.0).is_err(),
+            "reject invalid dimensions"
+        );
+    }
+
+    #[test]
+    fn merged_table_record_uses_all_tracks_and_omits_covered_identity() {
+        let spec = object(
+            json!({ "kind": "table", "rowCount": 2, "columnCount": 2,
+                "rowSizes": [2.0, 1.0], "columnSizes": [1.0, 3.0],
+                "cells": [{"id":"a","text":""}, {"id":"hidden","text":"Retained"},
+                    {"id":"c","text":""}, {"id":"d","text":""}],
+                "merges": [{"top":0,"left":0,"bottom":0,"right":1}]
+            }),
+            "ltr",
+        );
+        let records = layout_content_records(&spec, 240.0, 120.0).expect("table record layout");
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "c", "d"],
+            "covered content stays stored but is not a separate input target"
+        );
+        assert_eq!(
+            records[0].bounds,
+            [0.0, 0.0, 1.0, 2.0 / 3.0],
+            "merged width and weighted rows"
+        );
+        assert_eq!(
+            records[1].bounds[2], 0.25,
+            "weighted columns match the writer"
+        );
+    }
+
+    #[test]
+    fn vertical_records_follow_the_writers_right_to_left_columns() {
+        let spec = object(
+            json!({ "kind": "list", "listKind": "unordered", "preset": "unorderedDisc",
+                "startNumber": 1, "items": [{"id":"a","text":"甲","level":0}, {"id":"b","text":"乙","level":0}]
+            }),
+            "vertical",
+        );
+        let records = layout_content_records(&spec, 180.0, 120.0).expect("vertical native records");
+        assert_eq!(records.len(), 2, "both list records have geometry");
+        assert!(
+            records[1].bounds[2] <= records[0].bounds[0] + 1e-8,
+            "next column moves left"
+        );
+        assert!(
+            records[0].bounds[1] > 3.0 / 120.0,
+            "list marker is outside text input"
+        );
+    }
+
+    #[test]
+    fn exited_list_paragraphs_have_no_marker_and_do_not_consume_an_ordinal() {
+        for direction in ["ltr", "vertical"] {
+            let spec = object(
+                json!({ "kind": "list", "listKind": "ordered",
+                    "preset": "orderedDecimalDot", "startNumber": 7, "items": [
+                        {"id":"first","text":"A","level":0},
+                        {"id":"plain","text":"Plain","level":0,"paragraph":true},
+                        {"id":"last","text":"B","level":0}
+                    ]
+                }),
+                direction,
+            );
+            let mut layout = Layout {
+                spec: &spec,
+                unit: 1.0,
+                commands: Vec::new(),
+                texts_by_font: BTreeMap::new(),
+                lines: 0,
+                records: Vec::new(),
+            };
+            super::layout_body(
+                &mut layout,
+                spec.body.as_ref().expect("list body"),
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 240.0,
+                    height: 240.0,
+                },
+            )
+            .expect("native layout including ordinary paragraph");
+            let mut displayed = String::new();
+            for command in &layout.commands {
+                if let Command::Text(line) = command {
+                    displayed
+                        .push_str(&layout.texts_by_font[&line.style.font][line.encoding_index]);
+                }
+            }
+            assert_eq!(
+                displayed, "7.APlain8.B",
+                "plain paragraphs do not draw or increment a marker in {direction} layout"
+            );
+            let records = super::layout_content_records(&spec, 240.0, 240.0)
+                .expect("record hit targets use the native writer layout");
+            assert_eq!(records.len(), 3, "all mixed records remain editable");
+            let axis = usize::from(direction == "vertical");
+            assert!(
+                (records[1].bounds[axis] - 3.0 / 240.0).abs() < 1e-8,
+                "ordinary paragraph starts at the content edge"
+            );
+            assert!(
+                records[0].bounds[axis] > records[1].bounds[axis],
+                "only list items reserve marker space"
+            );
+        }
+    }
 }

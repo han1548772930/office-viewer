@@ -98,6 +98,18 @@ export function usePdfLinkEditor(options: {
     openDialog(before.owner, { rectangle })
   }
 
+  function retarget(): void {
+    const before = session.value
+    if (!before || before.dialog) return
+    const owner = context()
+    if (before.owner.pdf !== owner.pdf || before.owner.studio !== owner.studio || before.owner.userId !== owner.userId
+      || before.owner.revision !== owner.revision || !owns(owner) || !commandEnabled(owner, PDF_COMMANDS.addLink)) {
+      cancel(false)
+      return
+    }
+    session.value = { owner }
+  }
+
   function edit(link: PdfPageLink): void {
     const owner = context()
     if (!owns(owner) || !commandEnabled(owner, PDF_COMMANDS.updateLink)) return
@@ -142,6 +154,6 @@ export function usePdfLinkEditor(options: {
 
   return {
     drawing: computed(() => !!session.value && !session.value.dialog),
-    dialog: computed(() => session.value?.dialog), error, begin, place, edit, submit, remove, cancel, closed,
+    dialog: computed(() => session.value?.dialog), error, begin, place, edit, submit, remove, cancel, closed, retarget,
   }
 }

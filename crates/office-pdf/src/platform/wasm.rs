@@ -13,6 +13,7 @@ use crate::content::content_images::{self, PdfContentImageAssetSpec, PdfContentI
 use crate::content::content_objects::{self, PdfNativeContentObject};
 use crate::content::ocr::{self, PdfOcrPage};
 use crate::content::search::{PdfSearch, PdfSearchOutcome, PdfSearchPage};
+use crate::content::structured_layout::{self, PdfContentRecordLayout};
 use crate::content::text_edit::{self, PageTextEditRequest, PageTextEditResult};
 use crate::content::text_layer::{self, PdfTextSpan};
 use crate::document::document_info::{self, PdfDocumentInfo};
@@ -982,6 +983,55 @@ struct TextLayerRequest {
     plan: Option<Vec<PdfPageSpec>>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ContentLayoutRequest {
+    object: content_objects::PdfContentObjectSpec,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Serialize)]
+struct ContentLayoutResult<'a> {
+    context: &'a TaskControl,
+    transfer: &'a BoundaryCopyStats,
+    records: &'a [PdfContentRecordLayout],
+}
+
+#[wasm_bindgen]
+pub async fn layout_native_pdf_content(
+    control: JsValue,
+    input: JsValue,
+) -> Result<JsValue, JsValue> {
+    let context = validate_control(control, TaskKind::Layout)?;
+    let request: ContentLayoutRequest = bridge::from_control(input)?;
+    let input_bytes = serde_json::to_vec(&request)
+        .map_err(|_| pdf_error(PdfError::Invalid("Invalid PDF layout request")))?
+        .len();
+    if input_bytes > context.budget.max_input_bytes as usize
+        || input_bytes.saturating_mul(32) > context.budget.max_working_bytes as usize
+    {
+        return Err(pdf_error(PdfError::Limit));
+    }
+    bridge::yield_to_browser().await?;
+    let records =
+        structured_layout::layout_content_records(&request.object, request.width, request.height)
+            .map_err(pdf_error)?;
+    if records.len().saturating_mul(384) > context.budget.max_output_bytes as usize {
+        return Err(pdf_error(PdfError::Limit));
+    }
+    let stats = BoundaryCopyStats {
+        control_dto_conversions: 3,
+        json_conversions: 1,
+        ..Default::default()
+    };
+    bridge::to_control(&ContentLayoutResult {
+        context: &context,
+        transfer: &stats,
+        records: &records,
+    })
+}
+
 #[wasm_bindgen]
 pub async fn read_native_pdf_text(
     control: JsValue,
@@ -1175,7 +1225,7 @@ pub async fn validate_native_pdf_text_edits(
 
 #[cfg(test)]
 mod tests {
-    use super::{inspect_native_pdf, write_native_pdf};
+    use super::{inspect_native_pdf, layout_native_pdf_content, write_native_pdf};
     use js_sys::{Reflect, Uint8Array};
     use office_wasm_bridge::{self as bridge, CONTROL_VERSION, TaskBudget, TaskControl, TaskKind};
     use serde::Serialize;
@@ -1183,6 +1233,63 @@ mod tests {
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
     wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    async fn native_record_layout_uses_typed_control_and_rejects_invalid_geometry() {
+        let control = TaskControl {
+            protocol_version: CONTROL_VERSION,
+            request_id: "record-layout".into(),
+            unit_id: "record-fixture".into(),
+            base_revision: 7,
+            kind: TaskKind::Layout,
+            budget: TaskBudget {
+                max_input_bytes: 65_536,
+                max_output_bytes: 65_536,
+                max_working_bytes: 4 * 1024 * 1024,
+            },
+        };
+        let mut input = serde_json::json!({ "width": 200, "height": 120, "object": {
+            "id":"object", "kind":"paragraph", "bounds":[0,0,1,1], "angle":0,
+            "fill":null, "stroke":null, "lineWidth":1, "text":"", "fontName":"Helvetica",
+            "fontSize":12, "bold":false, "italic":false, "textColor":[0,0,0],
+            "alignment":"left", "wrap":true, "direction":"ltr",
+            "body":{"kind":"paragraph","blocks":[{"id":"p","text":"A"}]}
+        }});
+        let result = layout_native_pdf_content(
+            bridge::to_control(&control).expect("control DTO"),
+            bridge::to_control(&input).expect("layout DTO"),
+        )
+        .await
+        .expect("typed native record layout");
+        let records = Reflect::get(&result, &JsValue::from_str("records")).expect("record list");
+        let first = Reflect::get_u32(&records, 0).expect("first record");
+        assert_eq!(
+            Reflect::get(&first, &JsValue::from_str("id"))
+                .expect("record identity")
+                .as_string(),
+            Some("p".into()),
+            "native record identity survives serde binding"
+        );
+        let transfer =
+            Reflect::get(&result, &JsValue::from_str("transfer")).expect("boundary metrics");
+        assert_eq!(
+            Reflect::get(&transfer, &JsValue::from_str("inputCopies"))
+                .expect("input copies")
+                .as_f64(),
+            Some(0.0),
+            "control object conversion is not a bulk buffer copy"
+        );
+        input["width"] = serde_json::json!(0);
+        assert!(
+            layout_native_pdf_content(
+                bridge::to_control(&control).expect("control DTO"),
+                bridge::to_control(&input).expect("invalid layout DTO")
+            )
+            .await
+            .is_err(),
+            "invalid geometry rejects the promise"
+        );
+    }
 
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]

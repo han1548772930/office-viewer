@@ -1,0 +1,67 @@
+import type { PdfContentObject } from '../../api/pdf-facade.ts'
+import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import { pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
+import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
+import type { PdfPagePoint } from './pdf-text-selection.ts'
+
+export function pdfInlineRecords(body: PdfStructuredContent) {
+  return body.kind === 'paragraph' ? body.blocks : body.kind === 'list' ? body.items : body.cells
+}
+
+export function changePdfInlineRecord(body: PdfStructuredContent, id: string, text: string): PdfStructuredContent {
+  const records = pdfInlineRecords(body)
+  if (!records.some(record => record.id === id)) throw new RangeError('PDF text record no longer exists.')
+  if (records.find(record => record.id === id)!.text === text) return body
+  if (body.kind === 'table') return { ...body, cells: body.cells.map(cell => cell.id === id ? { ...cell, text } : cell) }
+  if (body.kind === 'paragraph') return { ...body, blocks: body.blocks.map(block => block.id === id ? { ...block, text } : block) }
+  return { ...body, items: body.items.map(item => item.id === id ? { ...item, text } : item) }
+}
+
+export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string): PdfContentObject {
+  if (!body || !id) return object
+  const record = pdfInlineRecords(body).find(record => record.id === id)
+  if (!record) return object
+  if (body.kind === 'table') {
+    const cell = body.cells.find(cell => cell.id === id)!
+    const fill = cell.style?.fill
+    return { ...object, body, text: cell.text, alignment: cell.style?.horizontalAlignment ?? object.alignment,
+      textColor: cell.style?.fontColor ? pdfStructuredRgb(cell.style.fontColor) : object.textColor,
+      fill: fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
+  }
+  const block = body.kind === 'paragraph' ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
+  return { ...object, body, text: block.text, fontName: block.textStyle?.fontFamily ?? object.fontName,
+    fontSize: block.textStyle?.fontSize ?? object.fontSize, bold: block.textStyle?.bold ?? object.bold,
+    italic: block.textStyle?.italic ?? object.italic, alignment: block.style?.align ?? object.alignment,
+    textColor: block.textStyle?.fill ? pdfStructuredRgb(block.textStyle.fill) : object.textColor }
+}
+
+/** Projects the native layout into CSS pixels, including page and object rotation. */
+export function pdfInlinePlacement(object: PdfContentObject, bounds: readonly number[], width: number, height: number, rotation: number) {
+  const [left, top, right, bottom] = object.bounds
+  const orientation = (rotation - object.basisRotation + 360) % 360
+  const displayedWidth = (right - left) * width, displayedHeight = (bottom - top) * height
+  const w = orientation % 180 === 0 ? displayedWidth : displayedHeight
+  const h = orientation % 180 === 0 ? displayedHeight : displayedWidth
+  const angle = object.angle + orientation, radians = angle * Math.PI / 180
+  const x = ((bounds[0]! + bounds[2]!) / 2 - .5) * w, y = ((bounds[1]! + bounds[3]!) / 2 - .5) * h
+  const boxWidth = (bounds[2]! - bounds[0]!) * w, boxHeight = (bounds[3]! - bounds[1]!) * h
+  return { left: (left + right) / 2 * width + x * Math.cos(radians) - y * Math.sin(radians) - boxWidth / 2,
+    top: (top + bottom) / 2 * height + x * Math.sin(radians) + y * Math.cos(radians) - boxHeight / 2,
+    width: boxWidth, height: boxHeight, angle }
+}
+
+export function pdfInlineRecordAtPoint(object: PdfContentObject, records: readonly PdfContentRecordLayout[], point: PdfPagePoint,
+  width: number, height: number, rotation: number): string | undefined {
+  let nearest: string | undefined, distance = Infinity
+  for (const record of records) {
+    const box = pdfInlinePlacement(object, record.bounds, width, height, rotation)
+    const x = point.x * width - box.left - box.width / 2, y = point.y * height - box.top - box.height / 2
+    const angle = -box.angle * Math.PI / 180
+    const dx = Math.max(0, Math.abs(x * Math.cos(angle) - y * Math.sin(angle)) - box.width / 2)
+    const dy = Math.max(0, Math.abs(x * Math.sin(angle) + y * Math.cos(angle)) - box.height / 2)
+    if (!dx && !dy) return record.id
+    const next = dx * dx + dy * dy
+    if (next < distance) { distance = next; nearest = record.id }
+  }
+  return nearest
+}

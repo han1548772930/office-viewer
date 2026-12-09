@@ -1,0 +1,42 @@
+import { expect, test } from '@playwright/test'
+import { evaluateWorkbench } from './helpers/workbench-runtime'
+
+test('PDF comment threads navigate distant pages in hand mode and obey commands, history and filters', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '工作台', exact: true }).getByRole('tab', { name: 'PDF', exact: true }).click()
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let index = 1; index < 8; index++) pdf.insertPage(index)
+    const first = pdf.getPageByIndex(0)!.getId(), last = pdf.getPageByIndex(7)!.getId()
+    pdf.addAnnotation(first, { kind: 'text', bounds: [.1, .1, .2, .2], content: 'First page root' })
+    const root = pdf.addAnnotation(last, { kind: 'text', bounds: [.2, .8, .3, .9], content: 'Last page root' })!
+    pdf.addAnnotation(last, { kind: 'text', bounds: [.2, .8, .3, .9], content: 'Last page reply', parentId: root })
+    const lock = studio.acquireCommandLock(['pdf.command.remove-annotation'], { id: 'comment-delete', message: 'Locked' }, { unitId: pdf.getId() })
+    Object.assign(window, { releaseCommentLock: () => lock.dispose() })
+    studio.executeCommandSync('pdf.ui.annotation-panel', { unitId: pdf.getId() })
+    studio.executeCommandSync('pdf.ui.hand', { unitId: pdf.getId() })
+  })
+  const panel = workbench.getByRole('complementary', { name: 'PDF 批注' })
+  const root = panel.locator('.pdf-annotation-item').filter({ hasText: 'Last page root' })
+  await expect(root.getByRole('button', { name: '删除批注', exact: true })).toBeDisabled()
+  await root.locator('.pdf-annotation-select').click()
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 8 页，共 8 页')
+  await expect(root).toHaveClass(/is-selected/)
+  const thread = panel.locator('.pdf-comment-thread').filter({ hasText: 'Last page root' })
+  await expect(thread.getByText('Last page reply', { exact: true })).toBeVisible()
+  await root.getByRole('button', { name: '解决批注', exact: true }).click()
+  await expect(root.getByRole('button', { name: '重新打开批注', exact: true })).toBeVisible()
+  const status = panel.getByRole('combobox', { name: '状态', exact: true })
+  await status.click()
+  await page.getByRole('option', { name: '未解决', exact: true }).click()
+  await expect(thread).toHaveCount(0)
+  await status.click()
+  await page.getByRole('option', { name: '已解决', exact: true }).click()
+  await expect(thread.getByText('Last page reply', { exact: true })).toBeVisible()
+  await page.evaluate(() => (window as Window & { releaseCommentLock(): void }).releaseCommentLock())
+  await root.getByRole('button', { name: '删除批注', exact: true }).click()
+  await expect(thread).toHaveCount(0)
+  await viewport.press('ControlOrMeta+z')
+  await expect(thread.getByText('Last page reply', { exact: true })).toBeVisible()
+})

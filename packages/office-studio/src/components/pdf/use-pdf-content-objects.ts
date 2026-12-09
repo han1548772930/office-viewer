@@ -247,7 +247,14 @@ export function usePdfContentObjects(options: {
   }
 
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.editable, options.visible], stop)
-  watch(() => options.page()?.id, () => { clearSelection(); cancelImage() }, { flush: 'sync' })
+  watch(() => options.page()?.id, () => {
+    clearSelection()
+    const pending = stagedImage, owner = capture()
+    if (pending && owner && !imageTask && owner.pdf === pending.owner.pdf && owner.studio === pending.owner.studio
+      && owner.userId === pending.owner.userId && owner.revision === pending.owner.revision && owns(owner)) {
+      stagedImage = { ...pending, owner }
+    } else cancelImage()
+  }, { flush: 'sync' })
   watch(options.revision, () => {
     if (selectedId.value && !selected.value) clearSelection()
     if (!imageTask && (imageRequest.value && !owns(imageRequest.value.owner) || stagedImage && !owns(stagedImage.owner))) cancelImage()

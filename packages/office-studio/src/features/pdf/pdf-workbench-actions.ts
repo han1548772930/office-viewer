@@ -27,6 +27,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   cut: 'pdf.ui.cut',
   paste: 'pdf.ui.paste',
   formatPainter: 'pdf.ui.format-painter',
+  formatPainterContinuous: 'pdf.ui.format-painter-continuous',
   clearFormatting: 'pdf.ui.clear-formatting',
   annotationHighlight: 'pdf.ui.annotation-highlight',
   annotationUnderline: 'pdf.ui.annotation-underline',
@@ -39,6 +40,12 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   annotationSettings: 'pdf.ui.annotation-settings',
   toggleAnnotations: 'pdf.ui.toggle-annotations',
   annotationPanel: 'pdf.ui.annotation-panel',
+  annotationScope: 'pdf.ui.annotation-scope',
+  selectAnnotation: 'pdf.ui.select-annotation',
+  editAnnotation: 'pdf.ui.edit-annotation',
+  removeAnnotation: 'pdf.ui.remove-annotation',
+  replyAnnotation: 'pdf.ui.reply-annotation',
+  resolveAnnotation: 'pdf.ui.resolve-annotation',
   fillForms: 'pdf.ui.fill-forms',
   previousField: 'pdf.ui.previous-field',
   nextField: 'pdf.ui.next-field',
@@ -120,6 +127,9 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   movePage: 'pdf.ui.move-page',
   remove: 'pdf.ui.remove',
   editTextBox: 'pdf.ui.edit-text-box',
+  navigateTableCell: 'pdf.ui.navigate-table-cell',
+  splitTextRecord: 'pdf.ui.split-text-record',
+  navigateTextRecord: 'pdf.ui.navigate-text-record',
   textFont: 'pdf.ui.text-font',
   textSize: 'pdf.ui.text-size',
   textBold: 'pdf.ui.text-bold',
@@ -140,6 +150,8 @@ export interface PdfWorkbenchActionParams {
   at?: readonly [number, number]
   rows?: number
   columns?: number
+  selectionStart?: number
+  selectionEnd?: number
 }
 
 const actionIds: ReadonlySet<string> = new Set(Object.values(PDF_WORKBENCH_ACTIONS))

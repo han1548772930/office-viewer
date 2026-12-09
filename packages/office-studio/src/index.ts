@@ -51,8 +51,9 @@ export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/
 export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
   type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'
 export { PDF_LIST_PRESETS, PDF_TABLE_THEMES } from './features/pdf/pdf-structured-content.ts'
+export { enterPdfListItem, setPdfListItemParagraph } from './features/pdf/pdf-structured-records.ts'
 export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfParagraphBlockInput, PdfParagraphStyle,
-  PdfBlockTextStyle, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
+  PdfBlockTextStyle, PdfBlockAlignment, PdfTableCellStroke, PdfStructuredKind, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
   PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
 export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './features/pdf/pdf-content-object-model.ts'
 export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
@@ -73,7 +74,7 @@ export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browse
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
 export type { NativePdfTaskOptions, PdfDocumentInformation, PdfOutlineEntry, PdfRenderedPage, PdfSearchMatch,
-  PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan } from './features/pdf/pdf-native-client.ts'
+  PdfSearchOutcome, PdfSearchRectangle, PdfTextGlyph, PdfTextSpan, PdfContentRecordLayout } from './features/pdf/pdf-native-client.ts'
 export type { PdfPrintOptions } from './features/pdf/pdf-print.ts'
 export type { PdfPage, PdfPageChange } from './features/pdf/pdf-page-plan.ts'
 export { FMenu, FSubmenu, type IFacadeMenuItem, type IFacadeSubmenuItem } from './api/menu-facade'

@@ -13,6 +13,7 @@ const scope = self as unknown as {
 
 interface NativePdfWasm {
   default(): Promise<unknown>
+  layout_native_pdf_content(context: WasmTaskControl, input: unknown): Promise<unknown>
   inspect_native_pdf(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array): Promise<unknown>
   inspect_native_pdf_signatures(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array): Promise<unknown>
   inspect_native_pdf_image(context: WasmTaskControl, bytes: Uint8Array, format: unknown): Promise<unknown>
@@ -88,7 +89,7 @@ scope.onmessage = ({ data }) => {
     const signatures = data.type === 'signatures'
     const kind = data.type === 'inspect' || data.type === 'inspectImage' || objectImage || signatures ? 'parse'
       : data.type === 'write' || data.type === 'merge' || data.type === 'download' || transform ? 'export'
-      : data.type === 'render' ? 'layout' : data.type === 'search' || data.type === 'text' || data.type === 'replace' ? 'documentSearch' : undefined
+      : data.type === 'render' || data.type === 'contentLayout' ? 'layout' : data.type === 'search' || data.type === 'text' || data.type === 'replace' ? 'documentSearch' : undefined
     if (!kind) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker operation.')
     const request = requireWasmTaskControl(data.context, kind)
     context = request
@@ -138,6 +139,9 @@ scope.onmessage = ({ data }) => {
       || data.type === 'download' && typeof wasm.download_native_pdf !== 'function') {
       throw new WasmProtocolError('WASM_API_MISSING', 'The native PDF module is incompatible.')
     }
+    if (data.type === 'contentLayout' && typeof wasm.layout_native_pdf_content !== 'function') {
+      throw new WasmProtocolError('WASM_API_MISSING', 'The PDF content layout module is incompatible.')
+    }
     const memory = requireWasmMemory(await wasm.default())
     const sourceBytes = source === null ? undefined : new Uint8Array(await source.arrayBuffer())
     const addedBytes: Uint8Array[] = []
@@ -154,7 +158,8 @@ scope.onmessage = ({ data }) => {
       packed = new Uint8Array(await new Blob(images.map(image => image.blob)).arrayBuffer())
       if (packed.byteLength !== imageBytes) throw new WasmProtocolError('PDF_INVALID', 'PDF image resource length changed.')
     }
-    const value = data.type === 'inspect' ? await wasm.inspect_native_pdf(request, sourceBytes!, password)
+    const value = data.type === 'contentLayout' ? await wasm.layout_native_pdf_content(request, data.input)
+      : data.type === 'inspect' ? await wasm.inspect_native_pdf(request, sourceBytes!, password)
       : signatures ? await wasm.inspect_native_pdf_signatures(request, sourceBytes!, password)
       : data.type === 'inspectImage' ? await wasm.inspect_native_pdf_image(request, sourceBytes!, data.format)
       : objectImage ? await wasm.read_native_pdf_object_image(request, sourceBytes!, { sourceIndex: data.sourceIndex, objectId: data.objectId }, password)
@@ -207,7 +212,7 @@ scope.onmessage = ({ data }) => {
     }
     scope.postMessage({ context, pages: reply.pages, information: reply.information, outline: reply.outline, links: reply.links,
       annotations: reply.annotations, fields: reply.fields, formSubmission: reply.formSubmission, contentObjects: reply.contentObjects, search: reply.search,
-      spans: reply.spans, replacements: reply.replacements, warnings: reply.warnings, bytes: signatures ? undefined : output, signatures: signatureReports,
+      spans: reply.spans, records: reply.records, replacements: reply.replacements, warnings: reply.warnings, bytes: signatures ? undefined : output, signatures: signatureReports,
       width: reply.width, height: reply.height, format: reply.format, metrics }, buffer ? [buffer] : [])
   })().catch(error => {
     scope.postMessage({ context, error: serializeWasmError(error, { code: 'PDF_FAILED', message: 'PDF processing failed.' }) })

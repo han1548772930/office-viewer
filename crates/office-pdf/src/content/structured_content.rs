@@ -67,6 +67,13 @@ pub struct PdfParagraphBlock {
     pub text_style: Option<PdfBlockTextStyle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<usize>,
+    /// Ordinary, unnumbered paragraph within a list; absent in legacy snapshots.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paragraph: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Determines whether a list derives a bullet or ordinal label.
@@ -349,7 +356,10 @@ impl PdfStructuredContent {
         let mut ids = BTreeSet::new();
         let blocks = match self {
             Self::Paragraph { blocks } => {
-                if blocks.iter().any(|block| block.level.is_some()) {
+                if blocks
+                    .iter()
+                    .any(|block| block.level.is_some() || block.paragraph)
+                {
                     return Err(PdfError::Invalid("List nesting requires a PDF list"));
                 }
                 blocks
@@ -372,12 +382,17 @@ impl PdfStructuredContent {
                     let level = item
                         .level
                         .ok_or(PdfError::Invalid("Missing PDF list nesting level"))?;
+                    if item.paragraph && level != 0 {
+                        return Err(PdfError::Invalid(
+                            "An ordinary PDF paragraph must have level zero",
+                        ));
+                    }
                     if level > allowed_level || level > 8 {
                         return Err(PdfError::Invalid(
                             "A PDF list item requires a preceding parent",
                         ));
                     }
-                    allowed_level = level + 1;
+                    allowed_level = if item.paragraph { 0 } else { level + 1 };
                 }
                 items
             }
@@ -442,5 +457,73 @@ impl PdfStructuredContent {
             block_style(block)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod paragraph_tests {
+    use super::PdfStructuredContent;
+    use serde_json::{Value, json};
+
+    fn list(items: Value) -> PdfStructuredContent {
+        serde_json::from_value(json!({
+            "kind": "list", "listKind": "ordered", "preset": "orderedMultilevel",
+            "startNumber": 7, "items": items
+        }))
+        .expect("valid list control DTO")
+    }
+
+    #[test]
+    fn legacy_list_snapshots_omit_the_default_paragraph_marker() {
+        let legacy = json!([{ "id": "a", "text": "A", "level": 0 }]);
+        let body = list(legacy.clone());
+        body.validate(&mut 2_097_152)
+            .expect("legacy snapshot remains valid");
+        let serialized = serde_json::to_value(body).expect("serialize legacy list");
+        assert_eq!(
+            serialized["items"], legacy,
+            "existing snapshots stay canonical"
+        );
+        let explicit_false = list(json!([
+            { "id": "a", "text": "A", "level": 0, "paragraph": false }
+        ]));
+        assert_eq!(
+            serde_json::to_value(explicit_false).expect("serialize false marker")["items"],
+            legacy,
+            "false markers are omitted from native snapshots"
+        );
+    }
+
+    #[test]
+    fn ordinary_paragraphs_preserve_state_and_do_not_own_nested_items() {
+        let items = json!([
+            { "id": "a", "text": "A", "level": 0 },
+            { "id": "p", "text": "Plain", "level": 0, "paragraph": true },
+            { "id": "b", "text": "B", "level": 0 },
+            { "id": "child", "text": "Child", "level": 1 }
+        ]);
+        let body = list(items.clone());
+        body.validate(&mut 2_097_152)
+            .expect("mixed list and ordinary paragraphs");
+        assert_eq!(
+            serde_json::to_value(body).expect("serialize ordinary paragraph")["items"],
+            items,
+            "ordinary paragraph identity survives native control serialization"
+        );
+        for invalid in [
+            json!([
+                { "id": "a", "text": "A", "level": 0 },
+                { "id": "p", "text": "Plain", "level": 1, "paragraph": true }
+            ]),
+            json!([
+                { "id": "p", "text": "Plain", "level": 0, "paragraph": true },
+                { "id": "orphan", "text": "Orphan", "level": 1 }
+            ]),
+        ] {
+            assert!(
+                list(invalid).validate(&mut 2_097_152).is_err(),
+                "ordinary paragraphs cannot be nested or parent list items"
+            );
+        }
     }
 }

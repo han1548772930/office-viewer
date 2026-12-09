@@ -10,8 +10,34 @@ export function pdfTableIndex(table: PdfTableContent, row: number, column: numbe
 }
 
 export function pdfTableRangeAtCell(table: PdfTableContent, { row, column }: PdfTableCellPosition): PdfTableRange {
+  pdfTableIndex(table, row, column)
   return table.merges.find(merge => row >= merge.top && row <= merge.bottom && column >= merge.left && column <= merge.right)
     ?? { top: row, left: column, bottom: row, right: column }
+}
+
+/**
+ * Plans row-major Tab navigation without publishing content or selection.
+ * Mirrors Univer Docs doc.table.tab-in-table: forward from the last cell adds
+ * one row, while backward from the first cell keeps the current selection.
+ * Covered cells are retained in the model but are not editing destinations.
+ */
+export function navigatePdfTableCell(table: PdfTableContent, position: PdfTableCellPosition,
+  direction: 'forward' | 'backward'): { table: PdfTableContent; cell: PdfTableCellPosition } {
+  if (direction !== 'forward' && direction !== 'backward') throw new RangeError('Invalid PDF table navigation direction.')
+  const anchor = pdfTableRangeAtCell(table, position)
+  const step = direction === 'forward' ? 1 : -1
+  const covered = new Uint8Array(table.cells.length)
+  for (const merge of table.merges) {
+    for (let row = merge.top; row <= merge.bottom; row++) {
+      const start = row * table.columnCount + merge.left + (row === merge.top ? 1 : 0)
+      covered.fill(1, start, row * table.columnCount + merge.right + 1)
+    }
+  }
+  for (let index = anchor.top * table.columnCount + anchor.left + step; index >= 0 && index < table.cells.length; index += step) {
+    if (!covered[index]) return { table, cell: { row: Math.floor(index / table.columnCount), column: index % table.columnCount } }
+  }
+  if (direction === 'backward') return { table, cell: { row: anchor.top, column: anchor.left } }
+  return { table: changePdfTableAxis(table, 'row', table.rowCount, 'insert'), cell: { row: table.rowCount, column: 0 } }
 }
 
 function remapTable(table: PdfTableContent, rows: readonly (number | null)[], columns: readonly (number | null)[]): PdfTableContent {
@@ -47,6 +73,7 @@ export function resizePdfTable(table: PdfTableContent, rowCount: number, columnC
 }
 
 export function changePdfTableAxis(table: PdfTableContent, axis: 'row' | 'column', index: number, action: 'insert' | 'remove'): PdfTableContent {
+  if (axis !== 'row' && axis !== 'column' || action !== 'insert' && action !== 'remove') throw new RangeError('Invalid PDF table row or column edit.')
   const length = axis === 'row' ? table.rowCount : table.columnCount
   if (!Number.isInteger(index) || index < 0 || index > length || action === 'remove' && (index === length || length === 1)) {
     throw new RangeError('Invalid PDF table row or column edit.')

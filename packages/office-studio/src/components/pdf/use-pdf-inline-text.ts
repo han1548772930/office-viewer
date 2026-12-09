@@ -1,51 +1,140 @@
-import { shallowRef, watch } from 'vue'
+﻿import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { PDF_COMMANDS, type FPdf, type PdfContentObject } from '../../api/pdf-facade.ts'
+import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import { nextPdfRecordId, normalizePdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
+import { enterPdfListItem, pdfListItemLevelRange, setPdfListItemLevel, splitPdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
+import { navigatePdfTableCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { changePdfInlineRecord, pdfInlineAppearance, pdfInlineRecordAtPoint, pdfInlineRecords } from './pdf-inline-record.ts'
+import type { PdfPagePoint } from './pdf-text-selection.ts'
+
+interface Draft {
+  object: PdfContentObject; value: string; composing: boolean; body?: PdfStructuredContent; initialBody?: PdfStructuredContent
+  recordId?: string; records: readonly PdfContentRecordLayout[]; focusVersion: number; caret?: number
+}
 
 export function usePdfInlineText(host: {
-  pdf: () => FPdf
-  studio: () => OfficeStudio
-  pageId: () => string
-  revision: () => number
-  allowed: () => boolean
-  focus: () => void
-  report: (reason: unknown) => void
+  pdf: () => FPdf; studio: () => OfficeStudio; pageId: () => string; revision: () => number
+  allowed: () => boolean; selectedId?: () => string | undefined
+  focus: () => void; report: (reason: unknown) => void
 }) {
-  const draft = shallowRef<{ object: PdfContentObject; value: string; composing: boolean }>()
-  let origin: { pdf: FPdf; studio: OfficeStudio; pageId: string; revision: number; userId: string } | undefined
+  const draft = shallowRef<Draft>()
+  const busy = shallowRef(false)
+  let origin: { pdf: FPdf; studio: OfficeStudio; pageId: string; revision: number; userId: string; objectId: string } | undefined
+  let task: AbortController | undefined
   function current(): boolean {
     return !!origin && !origin.studio.isDisposed && origin.pdf === host.pdf() && origin.studio === host.studio()
       && origin.pageId === host.pageId() && origin.userId === origin.studio.currentUserId
+      && (!host.selectedId || host.selectedId() === origin.objectId)
       && host.allowed() && origin.pdf.can('edit') && origin.pdf.getRevision() === origin.revision
       && !origin.studio.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, origin.pdf.getId()).length
   }
-  function clear(): void { origin = undefined; draft.value = undefined }
+  function abort(): void { task?.abort(); task = undefined; busy.value = false }
+  function clear(): void { abort(); origin = undefined; draft.value = undefined }
   function cancel(): void { clear(); host.focus() }
   function commit(focus = false): boolean {
     const editing = draft.value, owner = origin
-    if (!editing || !owner) return true
+    if (!editing || !owner) { abort(); origin = undefined; return true }
     if (!current()) { clear(); return true }
-    if (editing.composing) return false
+    if (editing.composing || busy.value) return false
     try {
-      if (editing.value !== editing.object.text
-        && !owner.pdf.updateContentObject(owner.pageId, editing.object.id, { text: editing.value })) return false
+      const patch = editing.body ? editing.body !== editing.initialBody
+        && JSON.stringify(normalizePdfStructuredContent(editing.body)) !== JSON.stringify(normalizePdfStructuredContent(editing.initialBody!)) ? { body: editing.body } : undefined
+        : editing.value !== editing.object.text ? { text: editing.value } : undefined
+      if (patch && !owner.pdf.updateContentObject(owner.pageId, editing.object.id, patch)) return false
       clear()
       if (focus) host.focus()
       return true
     } catch (reason) { host.report(reason); return false }
   }
-  function start(object: PdfContentObject): boolean {
-    if (object.kind !== 'text' || !host.allowed() || !commit()) return false
+  async function start(object: PdfContentObject, point?: PdfPagePoint, cell?: PdfTableCellPosition): Promise<boolean> {
+    if ((!object.body && object.kind !== 'text') || !host.allowed() || !commit()) return false
     const studio = host.studio(), pdf = host.pdf()
-    origin = { pdf, studio, revision: pdf.getRevision(), pageId: host.pageId(), userId: studio.currentUserId }
+    const owner = { pdf, studio, revision: pdf.getRevision(), pageId: host.pageId(), userId: studio.currentUserId, objectId: object.id }
+    origin = owner
     if (!current()) { clear(); return false }
-    draft.value = { object, value: object.text, composing: false }
-    return true
+    if (!object.body) { draft.value = { object, value: object.text, composing: false, records: [], focusVersion: 0 }; return true }
+    const controller = new AbortController()
+    task = controller; busy.value = true
+    try {
+      let body = object.body
+      if (body.kind === 'paragraph' && !body.blocks.length) body = { ...body, blocks: [{ id: nextPdfRecordId('paragraph', []), text: '' }] }
+      else if (body.kind === 'list' && !body.items.length) body = { ...body, items: [{ id: nextPdfRecordId('item', []), text: '', level: 0 }] }
+      const records = await pdf.getContentLayout(owner.pageId, object.id, { body, signal: controller.signal })
+      if (task !== controller || origin !== owner || !current()) return false
+      const page = pdf.getPageById(owner.pageId)!.getGeometry()
+      const w = page.rotation % 180 === 0 ? page.width : page.height, h = page.rotation % 180 === 0 ? page.height : page.width
+      const id = point ? pdfInlineRecordAtPoint(object, records, point, w, h, page.rotation)
+        : body.kind === 'table' && cell ? body.cells[cell.row * body.columnCount + cell.column]?.id : records[0]?.id
+      const record = pdfInlineRecords(body).find(record => record.id === id)
+      if (!record || !records.some(layout => layout.id === record.id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
+      draft.value = { object, body, initialBody: body, recordId: record.id, value: record.text, records, composing: false, focusVersion: 0 }
+      return true
+    } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason); return false }
+    finally { if (task === controller) { task = undefined; busy.value = false; if (!draft.value) origin = undefined } }
   }
-  function change(value: string): void { if (draft.value && current()) draft.value = { ...draft.value, value } }
-  function composition(composing: boolean): void { if (draft.value) draft.value = { ...draft.value, composing } }
-  watch([host.pdf, host.studio, host.pageId, host.revision, () => host.studio().currentUserId, host.allowed], () => {
-    if (draft.value && !current()) clear()
-  })
-  return { draft, start, commit, cancel, change, composition }
+  function change(value: string): void {
+    const editing = draft.value
+    if (!editing || !current() || busy.value) return
+    draft.value = { ...editing, value, body: editing.body && editing.recordId ? changePdfInlineRecord(editing.body, editing.recordId, value) : undefined }
+  }
+  function composition(composing: boolean): void {
+    if (!draft.value || draft.value.composing === composing) return
+    if (composing) abort()
+    draft.value = { ...draft.value, composing }
+  }
+  async function transition(body: PdfStructuredContent, id: string, caret?: number): Promise<void> {
+    const editing = draft.value, owner = origin
+    if (!editing || !owner || !current() || editing.composing || busy.value) return
+    const controller = new AbortController()
+    task = controller; busy.value = true
+    try {
+      const records = await owner.pdf.getContentLayout(owner.pageId, editing.object.id, { body, signal: controller.signal })
+      if (task !== controller || origin !== owner || !current() || draft.value !== editing) return
+      const record = pdfInlineRecords(body).find(record => record.id === id)
+      if (!record || !records.some(layout => layout.id === id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
+      draft.value = { ...editing, body, records, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret }
+    } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
+    finally { if (task === controller) { task = undefined; busy.value = false } }
+  }
+  function split(start: number, end: number): void {
+    const editing = draft.value, body = editing?.body, id = editing?.recordId
+    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return
+    try {
+      if (body.kind === 'paragraph') {
+        const result = splitPdfTextRecord(body.blocks, id, start, end)
+        void transition({ ...body, blocks: result.records }, result.id, 0)
+      } else {
+        const result = enterPdfListItem(body.items, id, start, end)
+        void transition({ ...body, items: result.records }, result.id, 0)
+      }
+    } catch (reason) { host.report(reason) }
+  }
+  function navigate(direction: 'forward' | 'backward', start = 0, end = start): void {
+    const editing = draft.value, body = editing?.body, id = editing?.recordId
+    if (!editing || !body || !id || !current() || editing.composing || busy.value) return
+    try {
+      const index = pdfInlineRecords(body).findIndex(record => record.id === id)
+      if (body.kind === 'table') {
+        const next = navigatePdfTableCell(body, { row: Math.floor(index / body.columnCount), column: index % body.columnCount }, direction)
+        void transition(next.table, next.table.cells[next.cell.row * next.table.columnCount + next.cell.column]!.id)
+      } else if (body.kind === 'list' && !body.items[index]?.paragraph && index > 0 && start === 0) {
+        const level = body.items[index]!.level + (direction === 'forward' ? 1 : -1)
+        const range = pdfListItemLevelRange(body.items, index)
+        if (level >= range.min && level <= range.max) void transition({ ...body, items: setPdfListItemLevel(body.items, id, level) }, id, 0)
+      } else if (direction === 'forward') {
+        // Reuse Enter's UTF-16 range validation before replacing the selection.
+        splitPdfTextRecord([{ id, text: editing.value }], id, start, end)
+        const value = editing.value.slice(0, start) + '\t' + editing.value.slice(end)
+        void transition(changePdfInlineRecord(body, id, value), id, start + 1)
+      }
+    } catch (reason) { host.report(reason) }
+  }
+  watch([host.pdf, host.studio, host.pageId, host.revision, () => host.studio().currentUserId, host.allowed,
+    () => host.selectedId?.()], () => { if (origin && !current()) clear() })
+  onScopeDispose(clear)
+  const appearance = computed(() => draft.value && pdfInlineAppearance(draft.value.object, draft.value.body, draft.value.recordId))
+  const bounds = computed(() => draft.value?.records.find(record => record.id === draft.value?.recordId)?.bounds)
+  return { draft, busy, appearance, bounds, start, commit, cancel, change, composition, split, navigate }
 }

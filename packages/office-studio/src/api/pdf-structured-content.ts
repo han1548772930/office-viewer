@@ -1,13 +1,14 @@
 import type { FPdfPage } from './pdf-facade.ts'
 import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
 import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput, type PdfContentObjectInsertion } from '../features/pdf/pdf-content-object-model.ts'
-import { newPdfTable, nextPdfRecordId, normalizePdfStructuredContent, pdfStructuredRgb,
+import { newPdfTable, nextPdfRecordId, pdfStructuredRgb,
   type PdfBlockTextStyle, type PdfListContent, type PdfListItem, type PdfListItemInput, type PdfListKind, type PdfListPreset,
   type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
   type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableContent, type PdfTableRange,
   type PdfTableTheme, type PdfTextFill } from '../features/pdf/pdf-structured-content.ts'
-import { insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel, updatePdfRecord } from '../features/pdf/pdf-structured-records.ts'
-import { changePdfTableAxis, mergePdfTableCells, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
+import { enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel,
+  setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord } from '../features/pdf/pdf-structured-records.ts'
+import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
 
 export interface PdfPageElementPlacement extends PdfContentObjectInsertion {
   readonly left?: number
@@ -93,9 +94,16 @@ abstract class FPdfStructuredElement<Body extends PdfStructuredContent> {
     if (!this.page.removeContentObject(this.id)) throw new Error('PDF content removal was not accepted.')
   }
 
-  protected change(patch: Partial<PdfContentObjectInput>): this {
-    const current = normalizeContentObject(this.getData()), next = normalizeContentObject({ ...current, ...patch })
-    if (JSON.stringify(current) !== JSON.stringify(next) && !this.page.updateContentObject(this.id, patch)) {
+  protected change(patch: Partial<PdfContentObjectInput>, expected?: PdfContentObject): this {
+    const data = this.getData(), fingerprint = JSON.stringify(data)
+    if (expected && JSON.stringify(expected) !== fingerprint) throw new Error('PDF content changed while preparing the update.')
+    const current = normalizeContentObject(data), next = normalizeContentObject({ ...current, ...patch })
+    if (JSON.stringify(this.getData()) !== fingerprint) throw new Error('PDF content changed while preparing the update.')
+    // Publish only changed normalized fields. Sending the full candidate would
+    // incorrectly request an image-source update for every structured element.
+    const normalizedPatch = Object.freeze(Object.fromEntries((Object.keys(next) as Array<keyof PdfContentObjectInput>)
+      .filter(key => JSON.stringify(current[key]) !== JSON.stringify(next[key])).map(key => [key, next[key]])))
+    if (Object.keys(normalizedPatch).length && !this.page.updateContentObject(this.id, normalizedPatch)) {
       throw new Error('PDF content update was not accepted.')
     }
     return this
@@ -120,6 +128,12 @@ export class FPdfParagraph extends FPdfStructuredElement<PdfParagraphContent> {
     return this.change({ body: { kind: 'paragraph', blocks: insertPdfRecord(blocks, index, { ...block, id: block.id ?? nextPdfRecordId('paragraph', blocks) }) } })
   }
   removeBlock(id: string): this { return this.updateBlock(id, () => undefined) }
+  /** Splits the UTF-16 selection into a new paragraph and returns its stable ID. */
+  splitBlock(id: string, start: number, end = start): string {
+    const next = splitPdfTextRecord(this.getBlocks(), id, start, end)
+    this.change({ body: { kind: 'paragraph', blocks: next.records } })
+    return next.id
+  }
   moveBlock(id: string, index: number): this { return this.change({ body: { kind: 'paragraph', blocks: movePdfRecord(this.getBlocks(), id, index) } }) }
   setBlockText(id: string, text: string): this { return this.updateBlock(id, block => ({ ...block, text })) }
   setBlockStyle(id: string, style: PdfParagraphStyle): this { return this.updateBlock(id, block => ({ ...block, style: { ...block.style, ...style } })) }
@@ -144,7 +158,27 @@ export class FPdfList extends FPdfStructuredElement<PdfListContent> {
     const body = this.getData().body
     return this.change({ body: { ...body, items: removePdfListItem(body.items, id) } })
   }
+  /** Splits the UTF-16 selection into the next list item, retaining level and formatting. */
+  splitItem(id: string, start: number, end = start): string {
+    const body = this.getData().body
+    const next = splitPdfTextRecord(body.items, id, start, end, 'item')
+    this.change({ body: { ...body, items: next.records } })
+    return next.id
+  }
+  /** Applies Enter, retaining the same identity when an empty item lowers or exits the list. */
+  enterItem(id: string, start: number, end = start): string {
+    const body = this.getData().body
+    const next = enterPdfListItem(body.items, id, start, end)
+    this.change({ body: { ...body, items: next.records } })
+    return next.id
+  }
+  /** Converts a root item to ordinary text, or restores its list marker. */
+  setItemParagraph(id: string, paragraph: boolean): this {
+    const body = this.getData().body
+    return this.change({ body: { ...body, items: setPdfListItemParagraph(body.items, id, paragraph) } })
+  }
   moveItem(id: string, direction: 'up' | 'down'): this {
+    if (direction !== 'up' && direction !== 'down') throw new RangeError('Invalid PDF list move direction.')
     const body = this.getData().body
     return this.change({ body: { ...body, items: movePdfListItem(body.items, id, direction === 'up' ? -1 : 1) } })
   }
@@ -199,13 +233,35 @@ export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
     const range = pdfTableRangeAtCell(table, { row, column })
     return new FPdfTableCell(this, table.cells[range.top * table.columnCount + range.left]!.id)
   }
+  /** Returns the next editable cell; forward past the final cell inserts one row in one transaction. */
+  navigateCell(row: number, column: number, direction: 'forward' | 'backward'): FPdfTableCell {
+    const current = this.getData().body
+    const next = navigatePdfTableCell(current, { row, column }, direction)
+    const id = next.table.cells[next.cell.row * next.table.columnCount + next.cell.column]!.id
+    if (next.table !== current) this.change({ body: next.table })
+    // A command listener may insert/remove rows after this transaction. Keep
+    // the planned cell identity instead of resolving the old coordinates again.
+    return new FPdfTableCell(this, id)
+  }
   getTheme(): Readonly<PdfTableTheme> { return this.getData().body.theme ?? Object.freeze({}) }
   setTheme(theme: PdfTableTheme): this { return this.change({ body: { ...this.getData().body, theme } }) }
   resize(rowCount: number, columnCount: number): this { return this.change({ body: resizePdfTable(this.getData().body, rowCount, columnCount) }) }
   insertRow(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'row', index, 'insert') }) }
   insertColumn(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'column', index, 'insert') }) }
-  removeRow(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'row', index, 'remove') }) }
-  removeColumn(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'column', index, 'remove') }) }
+  /** Removes a row; removing the final row deletes the table and invalidates this handle. */
+  removeRow(index: number): this {
+    const table = this.getData().body
+    pdfTableIndex(table, index, 0)
+    if (table.rowCount === 1) { this.remove(); return this }
+    return this.change({ body: changePdfTableAxis(table, 'row', index, 'remove') })
+  }
+  /** Removes a column; removing the final column deletes the table and invalidates this handle. */
+  removeColumn(index: number): this {
+    const table = this.getData().body
+    pdfTableIndex(table, 0, index)
+    if (table.columnCount === 1) { this.remove(); return this }
+    return this.change({ body: changePdfTableAxis(table, 'column', index, 'remove') })
+  }
   merge(range: PdfTableRange): this { return this.change({ body: mergePdfTableCells(this.getData().body, range) }) }
   split(row: number, column: number): this { return this.change({ body: splitPdfTableCell(this.getData().body, row, column) }) }
   setRowHeight(index: number, height: number): this { return this.setAxisSize('rowSizes', index, height) }
@@ -213,8 +269,8 @@ export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
 
   /** @internal Updates the durable cell owned by this table. */
   updateCell(id: string, update: (cell: PdfTableCell) => PdfTableCell): void {
-    const body = this.getData().body
-    this.change({ body: { ...body, cells: updatePdfRecord(body.cells, id, update) } })
+    const current = this.getData(), body = current.body
+    this.change({ body: { ...body, cells: updatePdfRecord(body.cells, id, update) } }, current)
   }
 
   private setAxisSize(axis: 'rowSizes' | 'columnSizes', index: number, size: number): this {

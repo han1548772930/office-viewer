@@ -17,6 +17,7 @@ import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
 import { usePdfObjectPointer } from './use-pdf-object-pointer.ts'
+import { createPdfPageActivation } from './pdf-page-activation.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../../features/pdf/pdf-workbench-actions.ts'
 
 const props = defineProps<{
@@ -28,6 +29,7 @@ const props = defineProps<{
   queue: PdfRasterQueue
   thumbnail?: boolean
   backgroundPage?: boolean
+  activatePage?: (pageId: string) => Promise<boolean>
   includeAnnotations?: boolean
   highlights?: readonly PdfFindRectangle[]
   links?: readonly PdfPageLink[]
@@ -56,6 +58,7 @@ const props = defineProps<{
   objects?: readonly PdfContentObject[]
   selectedObject?: PdfContentObject
   selectedCell?: PdfTableCellPosition
+  pickObject?: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean
   copyObject?: boolean
   cutObject?: boolean
   pasteObject?: boolean
@@ -78,7 +81,7 @@ const emit = defineEmits<{
   pickField: [id: string]
   releaseField: []
   selectObject: [id: string, openPanel: boolean, cell?: PdfTableCellPosition]
-  editObject: [id: string]
+  editObject: [id: string, point?: PdfPagePoint]
   createObject: [input: PdfContentObjectInput, revision: number]
   transformObject: [id: string, bounds: PdfObjectBounds, revision: number]
   objectAction: [id: string, action: string]
@@ -117,7 +120,7 @@ const menuItems = computed<MenuItemType[]>(() => {
   if (pageMenu.value?.copy && props.replaceTextSelection) items.push({ key: 'replace-text-selection', label: '查找或替换选中文字' })
   if (pageMenu.value?.object) items.push({ key: 'copy-object', label: '复制', disabled: !props.copyObject },
     { key: 'cut-object', label: '剪切', disabled: !props.cutObject })
-  if (pageMenu.value?.object?.kind === 'text') items.push({ key: 'edit-text', label: '编辑文字' })
+  if (pageMenu.value?.object?.kind === 'text' || pageMenu.value?.object?.body) items.push({ key: 'edit-text', label: '编辑文字' })
   if (pageMenu.value?.object?.chart) items.push({ key: 'edit-chart', label: '编辑图表数据' })
   if (props.pasteObject) items.push({ key: 'paste-object', label: '粘贴' })
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接' }, { key: 'remove', label: '删除链接', danger: true })
@@ -143,9 +146,33 @@ let drag: {
 const objectPointer = usePdfObjectPointer({
   tool: () => props.objectTool, objects: () => props.objects ?? [], selected: () => props.selectedObject,
   revision: () => props.revision, rotation: () => props.page.rotation, width: () => props.width, height: () => props.height,
-  select: (id, openPanel, cell) => emit('selectObject', id, openPanel, cell), create: (input, revision) => emit('createObject', input, revision),
+  select: (id, openPanel, cell) => props.pickObject ? props.pickObject(id, openPanel, cell) : emit('selectObject', id, openPanel, cell),
+  create: (input, revision) => emit('createObject', input, revision),
   transform: (id, bounds, revision) => emit('transformObject', id, bounds, revision),
 })
+const pageActivation = createPdfPageActivation()
+let releasePageActivation: (() => void) | undefined
+
+function activatePointer(event: PointerEvent): void {
+  if (!event.isPrimary || event.button !== 0 || !(event.currentTarget instanceof HTMLElement)) return
+  const element = event.currentTarget
+  if (!props.backgroundPage) { onPointerDown(event, element); return }
+  if (!props.activatePage || !painted.value) return
+  const activate = props.activatePage, pageId = props.page.id
+  releasePageActivation?.()
+  const release = () => {
+    element.ownerDocument.removeEventListener('pointerup', finish, true)
+    element.ownerDocument.removeEventListener('pointercancel', finish, true)
+    if (releasePageActivation === release) releasePageActivation = undefined
+  }
+  const finish = (end: PointerEvent) => { if (end.pointerId === event.pointerId) { pageActivation.end(end.pointerId); release() } }
+  releasePageActivation = release
+  element.ownerDocument.addEventListener('pointerup', finish, true)
+  element.ownerDocument.addEventListener('pointercancel', finish, true)
+  void pageActivation.begin(event.pointerId, () => activate(pageId), () => {
+    if (element.isConnected && props.page.id === pageId && !props.backgroundPage) onPointerDown(event, element)
+  }).catch(() => { /* Input owner rejected the page change. */ }).finally(release)
+}
 
 function pointAt(event: MouseEvent, element: HTMLElement): PdfPagePoint | undefined {
   const bounds = element.getBoundingClientRect()
@@ -173,9 +200,8 @@ function stampAt(point: PdfPagePoint): PdfAnnotation | undefined {
   if (annotation?.kind === 'stamp') return annotation
 }
 
-function onPointerDown(event: PointerEvent): void {
-  if (!event.isPrimary || event.button !== 0 || !painted.value || !(event.currentTarget instanceof HTMLElement)) return
-  const element = event.currentTarget
+function onPointerDown(event: PointerEvent, element: HTMLElement): void {
+  if (!event.isPrimary || event.button !== 0 || !painted.value) return
   const point = pointAt(event, element)
   if (!point) return
   cancelPointer()
@@ -316,16 +342,23 @@ function onPageClick(event: MouseEvent): void {
   }
 }
 
-function openPageMenu(event: MouseEvent): void {
-  if (props.drawingRegion || props.selectionRegion || props.annotationTool || props.filling || !(event.currentTarget instanceof HTMLElement)) return
-  const point = pointAt(event, event.currentTarget)
+async function openPageMenu(event: MouseEvent): Promise<void> {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  const element = event.currentTarget, pageId = props.page.id
+  if (props.backgroundPage) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!props.activatePage || !await props.activatePage(pageId) || !element.isConnected || props.page.id !== pageId) return
+  }
+  if (props.drawingRegion || props.selectionRegion || props.annotationTool || props.filling) return
+  const point = pointAt(event, element)
   if (point && props.objectTool === 'select-object') {
     const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
     if (object || props.pasteObject || contextMenu.value.items.length) { event.preventDefault(); event.stopPropagation(); pageMenu.value = { point, object } }
     return
   }
   if (props.objectTool) return
-  const link = props.editableLinks ? linkAt(event) : undefined
+  const link = props.editableLinks && point ? props.links?.findLast(link => contains(link.rectangle, point)) : undefined
   const copy = point && props.textSelection?.some(rectangle => contains(rectangle, point))
   const annotation = point && props.editableAnnotations && props.annotations && hitPdfAnnotation(props.annotations, [point.x, point.y], props.page, props.width, props.height)
   if (!point || (!link && !copy && !annotation && !props.pasteObject && !contextMenu.value.items.length)) return
@@ -338,13 +371,14 @@ function editTextObject(event: MouseEvent): void {
   if (!event.isTrusted || props.objectTool !== 'select-object' || !(event.currentTarget instanceof HTMLElement)) return
   const point = pointAt(event, event.currentTarget)
   const object = point && hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
-  if (object?.kind === 'text' || object?.chart) { event.preventDefault(); emit('editObject', object.id) }
+  if (object?.kind === 'text' || object?.chart || object?.body) { event.preventDefault(); emit('editObject', object.id, point) }
 }
 
-function openLinkMenu(link: PdfPageLink, event: KeyboardEvent): void {
+async function openLinkMenu(link: PdfPageLink, event: KeyboardEvent): Promise<void> {
   if (!props.editableLinks || props.drawingRegion || props.selectionRegion) return
   event.preventDefault()
   event.stopPropagation()
+  if (props.backgroundPage && (!props.activatePage || !await props.activatePage(props.page.id))) return
   const { x, y, width, height } = link.rectangle
   pageMenu.value = { point: { x: x + width / 2, y: y + height / 2 }, link }
 }
@@ -566,6 +600,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   active = false
+  pageActivation.cancel()
+  releasePageActivation?.()
   cancelPointer()
   surface.value?.dispose()
   if (source) source.width = source.height = 1
@@ -580,7 +616,7 @@ onBeforeUnmount(() => {
     :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id"
     :data-pdf-redaction-marks="redactionMarks?.length || undefined"
     :style="{ width: `${width}px`, height: `${height}px` }"
-    @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="hoverLink = false"
+    @pointerdown="activatePointer" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="hoverLink = false"
     @pointercancel="cancelPointer($event.pointerId)" @lostpointercapture="lostPointerCapture"
     @click="onPageClick" @dblclick="editTextObject" @contextmenu="openPageMenu">
     <div ref="host" class="pdf-raster" :style="canvasStyle" />

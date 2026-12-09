@@ -8,6 +8,7 @@ use lopdf::{self, Dictionary, Document, Encoding, Object, ObjectId, Stream, dict
 use serde::{Deserialize, Serialize};
 use unicode_bidi::{BidiInfo, Level};
 
+use crate::content::chart::{self, PdfChartSpec};
 use crate::content::content_image_extract::{self, PdfContentImageData};
 use crate::content::content_images::{
     self, ImageAssets, NativeImage, PdfContentImageAssetSpec, PdfContentImageSpec,
@@ -17,7 +18,6 @@ use crate::content::divider::PdfDividerStrokeStyle;
 use crate::content::structured_content::{MAX_BODY_BYTES, PdfStructuredContent};
 use crate::content::structured_layout;
 use crate::content::word_art::{self, PdfWordArtStyle};
-use crate::content::chart::{self, PdfChartSpec};
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::forms::form;
@@ -199,7 +199,7 @@ fn rotation_valid(rotation: i32) -> bool {
     matches!(rotation, 0 | 90 | 180 | 270)
 }
 
-fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Result<(), PdfError> {
+pub(super) fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Result<(), PdfError> {
     let [left, top, right, bottom] = spec.bounds;
     let rgb = |color: [f64; 3]| {
         color
@@ -292,10 +292,13 @@ fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Result<(), PdfEr
     }
     if let Some(chart) = &spec.chart {
         if spec.kind != PdfContentObjectKind::Rectangle || !spec.text.is_empty() {
-            return Err(PdfError::Invalid("Editable PDF charts require a rectangle object"));
+            return Err(PdfError::Invalid(
+                "Editable PDF charts require a rectangle object",
+            ));
         }
         chart.validate()?;
-        let bytes = serde_json::to_vec(chart).map_err(|_| PdfError::Invalid("Invalid PDF chart data"))?;
+        let bytes =
+            serde_json::to_vec(chart).map_err(|_| PdfError::Invalid("Invalid PDF chart data"))?;
         if bytes.len() > chart::MAX_CHART_BYTES {
             return Err(PdfError::Limit);
         }
@@ -606,7 +609,10 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
             if bytes.len() > chart::MAX_CHART_BYTES {
                 return Err(PdfError::Limit);
             }
-            Some(serde_json::from_slice(bytes).map_err(|_| PdfError::Invalid("Invalid authored PDF chart data"))?)
+            Some(
+                serde_json::from_slice(bytes)
+                    .map_err(|_| PdfError::Invalid("Invalid authored PDF chart data"))?,
+            )
         } else {
             None
         },
@@ -723,9 +729,13 @@ fn write_spec(
         );
     }
     if let Some(chart) = &spec.chart {
-        let bytes = serde_json::to_vec(chart).map_err(|_| PdfError::Invalid("Invalid PDF chart data"))?;
+        let bytes =
+            serde_json::to_vec(chart).map_err(|_| PdfError::Invalid("Invalid PDF chart data"))?;
         charge(budget, bytes.len())?;
-        metadata.set("Chart", Object::String(bytes, lopdf::StringFormat::Hexadecimal));
+        metadata.set(
+            "Chart",
+            Object::String(bytes, lopdf::StringFormat::Hexadecimal),
+        );
     }
     if let Some(image) = &spec.image {
         metadata.set("ImageID", lopdf::text_string(&image.asset_id));
@@ -1443,7 +1453,15 @@ fn object_form(
         }
     } else if let Some(chart) = &spec.chart {
         writeln!(&mut output, "q 0 0 {w:.6} {h:.6} re W n").expect("writing a String cannot fail");
-        let fonts = chart::paint(document, page, spec, chart, [w, h], &mut output, copy_budget)?;
+        let fonts = chart::paint(
+            document,
+            page,
+            spec,
+            chart,
+            [w, h],
+            &mut output,
+            copy_budget,
+        )?;
         resources.set("Font", fonts);
         output.push_str("Q\n");
     } else if spec.kind == PdfContentObjectKind::Text && !spec.text.is_empty() {
@@ -2068,7 +2086,12 @@ mod tests {
                 [0.08, 0.32, 0.9, 0.56],
                 serde_json::json!({
                     "kind": "list", "listKind": "ordered", "preset": "orderedMultilevel", "startNumber": 7,
-                    "items": [{ "id": "parent", "level": 0, "text": "List parent" }, { "id": "child", "level": 1, "text": "List child" }]
+                    "items": [
+                        { "id": "parent", "level": 0, "text": "List parent" },
+                        { "id": "child", "level": 1, "text": "List child" },
+                        { "id": "plain", "level": 0, "text": "Plain paragraph", "paragraph": true },
+                        { "id": "next", "level": 0, "text": "Next root" }
+                    ]
                 }),
             ),
             (
@@ -2164,7 +2187,10 @@ mod tests {
                 b"7.".to_vec(),
                 b"List parent".to_vec(),
                 b"7.1.".to_vec(),
-                b"List child".to_vec()
+                b"List child".to_vec(),
+                b"Plain paragraph".to_vec(),
+                b"8.".to_vec(),
+                b"Next root".to_vec()
             ]
         );
         let table = native(2);

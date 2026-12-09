@@ -4,7 +4,7 @@ import { Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, 
 import { MAX_PDF_TABLE_CELLS, PDF_TABLE_THEMES, pdfStructuredRgb,
   type PdfBlockAlignment, type PdfTableCellStyle, type PdfTableContent, type PdfTableThemeId, type PdfTextFill } from '../../features/pdf/pdf-structured-content.ts'
 import { updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
-import { changePdfTableAxis, mergePdfTableCells, pdfTableAxisSize, pdfTableRangeAtCell, setPdfTableAxisSize, splitPdfTableCell,
+import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableAxisSize, pdfTableRangeAtCell, setPdfTableAxisSize, splitPdfTableCell,
   type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
 
@@ -17,12 +17,14 @@ const props = defineProps<{
   width: number | null
   height: number | null
   composing: boolean
+  editable: boolean
 }>()
 const emit = defineEmits<{
   update: [body: PdfTableContent]
   resize: [body: PdfTableContent, axis: Axis, extent: number]
   select: [id: string]
   reject: [reason: string]
+  requestDeleteTable: [axis: Axis]
 }>()
 const fieldsId = useId()
 const activeId = ref('')
@@ -36,7 +38,20 @@ const externalId = computed(() => {
   const table = props.savedBody, cell = props.selection
   return cell && table.cells[cell.row * table.columnCount + cell.column]?.id
 })
-watch(externalId, id => { if (id && props.body.cells.some(cell => cell.id === id)) activeId.value = id }, { immediate: true })
+let pendingExternalId: string | undefined
+watch(externalId, id => {
+  if (props.composing) { pendingExternalId = id; return }
+  pendingExternalId = undefined
+  if (id && props.body.cells.some(cell => cell.id === id)) activeId.value = id
+}, { immediate: true })
+watch(() => props.composing, composing => {
+  if (composing || !pendingExternalId) return
+  const id = pendingExternalId
+  pendingExternalId = undefined
+  void nextTick(() => {
+    if (!props.composing && externalId.value === id && props.body.cells.some(cell => cell.id === id)) activeId.value = id
+  })
+})
 defineExpose({ selectedId: () => selected.value.id })
 
 const tailRow = ref<number | null>(null), tailColumn = ref<number | null>(null)
@@ -77,37 +92,42 @@ function selectAxis(axis: Axis, value: unknown): void {
 }
 
 function selectAdjacent(event: KeyboardEvent): void {
-  if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || props.composing) return
-  const table = props.body, { top, left } = anchor.value, delta = event.shiftKey ? -1 : 1
-  let index = top * table.columnCount + left + delta
-  while (index >= 0 && index < table.cells.length) {
-    const row = Math.floor(index / table.columnCount), column = index % table.columnCount
-    const range = pdfTableRangeAtCell(table, { row, column })
-    if (row !== range.top || column !== range.left) {
-      const next = delta > 0 ? range.right + 1 : range.left - (row === range.top ? 0 : 1)
-      index = row * table.columnCount + next
-      continue
-    }
-    event.preventDefault()
-    select(row, column)
-    void nextTick(() => editor.value?.nativeElement?.focus())
-    return
+  if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || event.keyCode === 229 || props.composing || !props.editable) return
+  event.preventDefault()
+  event.stopPropagation()
+  try {
+    const { top: row, left: column } = anchor.value
+    const next = navigatePdfTableCell(props.body, { row, column }, event.shiftKey ? 'backward' : 'forward')
+    if (next.table !== props.body) emit('update', next.table)
+    select(next.cell.row, next.cell.column, next.table)
+    const selectedId = activeId.value
+    void nextTick(() => {
+      if (activeId.value === selectedId && selected.value.id === selectedId && !props.composing && props.editable) editor.value?.nativeElement?.focus()
+    })
+  } catch {
+    emit('reject', '表格不能继续添加行，请先减少表格单元格数量。')
   }
 }
 
 function setText(text: string): void {
-  if (text !== selected.value.text) emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, text })) })
+  if (props.editable && text !== selected.value.text) emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, text })) })
 }
 
 function setStyle(style: PdfTableCellStyle | undefined): void {
+  if (!props.editable) return
   emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, style })) })
 }
 function updateStyle(change: Partial<PdfTableCellStyle>): void { setStyle({ ...selected.value.style, ...change }) }
 
-function changeAxis(axis: Axis, action: 'insert' | 'remove'): void {
-  if (props.composing) return
+function changeAxis(axis: Axis, action: 'insert' | 'remove', placement: 'before' | 'after' = 'after'): void {
+  if (props.composing || !props.editable) return
+  if (action === 'remove' && (axis === 'row' ? props.body.rowCount : props.body.columnCount) === 1) {
+    emit('requestDeleteTable', axis)
+    return
+  }
   const { top, left, bottom, right } = anchor.value
-  const index = axis === 'row' ? action === 'insert' ? bottom + 1 : top : action === 'insert' ? right + 1 : left
+  const after = action === 'insert' && placement === 'after'
+  const index = axis === 'row' ? after ? bottom + 1 : top : after ? right + 1 : left
   const table = changePdfTableAxis(props.body, axis, index, action)
   emit('update', table)
   const row = axis === 'row' ? Math.min(index, table.rowCount - 1) : top
@@ -117,7 +137,7 @@ function changeAxis(axis: Axis, action: 'insert' | 'remove'): void {
 
 function setTrackSize(axis: Axis, value: unknown): void {
   const extent = axis === 'row' ? props.height : props.width
-  if (typeof value !== 'number' || value <= 0 || extent === null || extent <= 0 || props.composing) return
+  if (typeof value !== 'number' || value <= 0 || extent === null || extent <= 0 || props.composing || !props.editable) return
   const field = axis === 'row' ? 'rowSizes' : 'columnSizes'
   try {
     const next = setPdfTableAxisSize(props.body[field], axis === 'row' ? anchor.value.top : anchor.value.left, value, extent)
@@ -128,7 +148,7 @@ function setTrackSize(axis: Axis, value: unknown): void {
 }
 
 function merge(): void {
-  if (props.composing || !hasMergeRange.value) return
+  if (props.composing || !props.editable || !hasMergeRange.value) return
   const { top, left, bottom, right } = anchor.value, { row, column } = tail.value
   try {
     const table = mergePdfTableCells(props.body, { top: Math.min(top, row), left: Math.min(left, column), bottom: Math.max(bottom, row), right: Math.max(right, column) })
@@ -140,13 +160,13 @@ function merge(): void {
 }
 
 function split(): void {
-  if (props.composing || !merged.value) return
+  if (props.composing || !props.editable || !merged.value) return
   const { top, left } = anchor.value
   emit('update', splitPdfTableCell(props.body, top, left))
 }
 
 function setTheme(value: unknown): void {
-  if (typeof value === 'string' && PDF_TABLE_THEMES.includes(value as PdfTableThemeId)) {
+  if (props.editable && typeof value === 'string' && PDF_TABLE_THEMES.includes(value as PdfTableThemeId)) {
     emit('update', { ...props.body, theme: { ...props.body.theme, styleId: value as PdfTableThemeId } })
   }
 }
@@ -186,10 +206,12 @@ function setBorder(change: { color?: string; width?: number }): void {
           </FormItem>
         </div>
         <div class="pdf-cell-editor-actions">
+          <Button size="small" :disabled="composing || body.cells.length + body.columnCount > MAX_PDF_TABLE_CELLS" @click="changeAxis('row', 'insert', 'before')">在上方插入行</Button>
           <Button size="small" :disabled="composing || body.cells.length + body.columnCount > MAX_PDF_TABLE_CELLS" @click="changeAxis('row', 'insert')">在下方插入行</Button>
+          <Button size="small" :disabled="composing || body.cells.length + body.rowCount > MAX_PDF_TABLE_CELLS" @click="changeAxis('column', 'insert', 'before')">在左侧插入列</Button>
           <Button size="small" :disabled="composing || body.cells.length + body.rowCount > MAX_PDF_TABLE_CELLS" @click="changeAxis('column', 'insert')">在右侧插入列</Button>
-          <Button size="small" :disabled="composing || body.rowCount === 1" @click="changeAxis('row', 'remove')">删除行</Button>
-          <Button size="small" :disabled="composing || body.columnCount === 1" @click="changeAxis('column', 'remove')">删除列</Button>
+          <Button size="small" :disabled="composing" @click="changeAxis('row', 'remove')">删除行</Button>
+          <Button size="small" :disabled="composing" @click="changeAxis('column', 'remove')">删除列</Button>
         </div>
         <div class="pdf-cell-editor-grid">
           <FormItem label="合并至行">

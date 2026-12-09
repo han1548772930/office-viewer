@@ -11,7 +11,7 @@ import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts
 import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
-import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { navigatePdfTableCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf/pdf-form-submission.ts'
 import type { PdfPageNumberChange, PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
 import type { PdfChartData } from '../../features/pdf/pdf-chart.ts'
@@ -33,6 +33,7 @@ import PdfInlineTextEditor from './PdfInlineTextEditor.vue'
 import PdfImageDialog from './PdfImageDialog.vue'
 import PdfAnnotationDialog from './PdfAnnotationDialog.vue'
 import PdfAnnotationPanel from './PdfAnnotationPanel.vue'
+import type { PdfPanelAnnotation } from '../../features/pdf/pdf-comment-threads.ts'
 import PdfContentObjectPanel from './PdfContentObjectPanel.vue'
 import PdfDownloadDialog from './PdfDownloadDialog.vue'
 import PdfFindBar from './PdfFindBar.vue'
@@ -113,6 +114,7 @@ const scrollTop = ref(0)
 const scrollRequest = ref(0)
 let controlledScrollTop: number | undefined
 const pages = shallowRef<readonly PdfPage[]>([])
+const visibleTextPages = shallowRef<readonly PdfPage[]>([])
 const outline = shallowRef<ReturnType<FPdf['getOutline']>>([])
 const sourceInformation = shallowRef<ReturnType<FPdf['getInformation']>['source']>(null)
 const currentId = ref('')
@@ -183,13 +185,14 @@ const { request: printDialog, busy: printing, error: printError, open: openPrint
   () => props.pdf, () => props.studio.currentUserId, printEnabled, revision, currentId, queue, root, focus, report,
 )
 const { drawing: drawingLink, dialog: linkDialog, error: linkError, begin: beginLink, place: placeLink,
-  edit: editLink, submit: submitLink, remove: removeLink, cancel: cancelLink, closed: restoreLinkFocus } = usePdfLinkEditor({
+  edit: editLink, submit: submitLink, remove: removeLink, cancel: cancelLink, closed: restoreLinkFocus, retarget: retargetLink } = usePdfLinkEditor({
   pdf: () => props.pdf, studio: () => props.studio, pageId: currentId, revision, editable: canEditContent,
   visible: () => canView.value && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
   focus, report,
 })
 const text = usePdfPageText({
   pdf: () => props.pdf, studio: () => props.studio, page: () => selected.value, revision, queue, focus, report,
+  visiblePages: () => visibleTextPages.value,
   permitted: () => canCopy.value && !fillMode.value && !formDesignActive.value && !redactionDrawing.value && !objectMode.value && readingTool.value === 'select' && !drawingLink.value && !linkDialog.value
     && (annotationMode.value === null || isPdfMarker(annotationMode.value))
     && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
@@ -235,7 +238,8 @@ const { objects: contentObjects, selected: selectedObject, panelOpen: contentPan
   imageRequest, imageBusy, imageError } = content
 let stagedStructuredContent: PdfStructuredContent | undefined
 const selectedObjectIndex = computed(() => contentObjects.value.findIndex(object => object.id === selectedObject.value?.id))
-const formatPainter = shallowRef<{ pdf: FPdf; userId: string; revision: number; sourceId: string; sourcePage: string; format: PdfObjectFormatting }>()
+const formatPainter = shallowRef<{ pdf: FPdf; userId: string; revision: number; sourceId: string; sourcePage: string;
+  format: PdfObjectFormatting; continuous: boolean }>()
 const canFormatSelection = computed(() => {
   const object = selectedObject.value
   return canEditContent.value && !!object && !!pdfObjectFormatting(object)
@@ -319,11 +323,27 @@ const modalOpen = computed(() => !!(organizerOpen.value || versionsOpen.value ||
   || pageFileDialog.value || imageRequest.value || sanitizeDialog.value || protectionDialog.value || pageFrameDialog.value || pageNumberDialog.value || designOpen.value
   || outlineDialog.value || redactionDialogMode.value || ocrDialog.value || signatureDialog.value || chartRequest.value))
 const inlineText = usePdfInlineText({ pdf: () => props.pdf, studio: () => props.studio, pageId: () => currentId.value, revision: () => revision.value,
+  selectedId: () => selectedObject.value?.id,
   allowed: () => canEditContent.value && canView.value && objectMode.value === 'select-object'
     && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
   focus, report,
 })
 const inlineDraft = inlineText.draft
+const annotationScope = ref<'current' | 'all'>('all')
+let annotationSelectionEpoch = 0
+watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId, annotationPanelOpen, annotationScope], () => {
+  annotationSelectionEpoch++
+}, { flush: 'sync' })
+const panelAnnotations = computed<readonly PdfPanelAnnotation[]>(() => {
+  void revision.value
+  if (!annotationPanelOpen.value || !canView.value) return []
+  const all = pages.value
+  return all.flatMap((page, index) => {
+    if (annotationScope.value === 'current' && page.id !== currentId.value) return []
+    try { return props.pdf.getAnnotations(page.id).map(item => ({ ...item, pageId: page.id, pageNumber: index + 1 })) }
+    catch { return [] }
+  })
+})
 watch(canView, value => { if (!value) { versionsOpen.value = false; signatureReportOpen.value = false } })
 const stampMovable = computed(() => canEditAnnotations.value && showAnnotations.value && !modalOpen.value && readingTool.value === 'select'
   && !formDesignActive.value && !redactionDrawing.value && !objectMode.value && !drawingLink.value && !annotationMode.value)
@@ -406,6 +426,7 @@ watch([() => props.pdf, () => props.studio, () => props.studio.currentUserId], (
     chartRequest.value = undefined
     versionsOpen.value = false
     signatureReportOpen.value = false
+    annotationScope.value = 'all'
   }
   refresh(pdf)
   let release: ReturnType<FPdf['subscribe']> | undefined
@@ -457,9 +478,16 @@ const pageSize = computed(() => continuous.value?.frames[selectedIndex.value]
 const mountedPages = computed(() => continuous.value
   ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height)
   : selected.value ? [{ ...pageSize.value, id: selected.value.id, top: 0, index: selectedIndex.value }] : [])
+watch(mountedPages, frames => { visibleTextPages.value = frames.flatMap(frame => pages.value[frame.index] ?? []) }, { immediate: true })
 const canvasContextItems = computed(() => {
   const position = objectMode.value === 'select-object' ? 'contextMenu.drawing' : 'contextMenu.mainArea'
   return extensions.value?.contextGroups(position, unitId.value).flatMap(group => group.hidden ? [] : group.items) ?? []
+})
+const inlineTableCell = computed(() => {
+  const editing = inlineDraft.value, body = editing?.body
+  if (body?.kind !== 'table' || !editing) return undefined
+  const index = body.cells.findIndex(cell => cell.id === editing.recordId)
+  return index >= 0 ? { row: Math.floor(index / body.columnCount), column: index % body.columnCount } : undefined
 })
 const activeCanvasTools = computed(() => ({
   highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber,
@@ -475,26 +503,42 @@ const activeCanvasTools = computed(() => ({
   filling: fillMode.value || formDesignActive.value && !designDrawing.value, formFields: fillMode.value || formDesignActive.value ? pageFormFields.value : undefined,
   activeFieldId: fillMode.value ? activeField.value?.id : designSelection.value?.id, fieldFrames: designFrames.value,
   objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
-  objects: contentObjects.value, selectedObject: selectedObject.value, selectedCell: content.selectedCell.value,
+  objects: contentObjects.value, selectedObject: inlineDraft.value?.body
+    ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
+  selectedCell: inlineTableCell.value ?? content.selectedCell.value,
   copyObject: canCopyObject(), cutObject: canEditContent.value && canCopyObject() && !actionLocked(actions.cut), pasteObject: canPasteIntoPage(),
   contextItems: modalOpen.value ? undefined : canvasContextItems.value,
 }))
-const pageObjectTargets = computed(() => {
-  const entries = new Map<string, ReturnType<FPdf['getContentObjects']>>()
-  if (canEditContent.value && objectMode.value === 'select-object' && !modalOpen.value) {
-    void revision.value
-    for (const frame of mountedPages.value) {
-      try { entries.set(frame.id, props.pdf.getContentObjects(frame.id)) } catch { /* Permission changed. */ }
-    }
-  }
-  return entries
-})
-
 function canvasTools(pageId: string) {
   if (pageId === currentId.value) return activeCanvasTools.value
-  const tool = objectMode.value
-  if (!tool || !canEditContent.value || tool === 'image' || modalOpen.value) return {}
-  return { objectTool: tool, objects: pageObjectTargets.value.get(pageId), paintingFormat: !!formatPainter.value }
+  if (!canView.value || modalOpen.value) return {}
+  void revision.value
+  try {
+    return {
+      ...activeCanvasTools.value, highlights: [], textSelection: [], selectionRegion: undefined,
+      selectedAnnotation: undefined, selectedObject: undefined, selectedCell: undefined, selectedRedaction: undefined,
+      activeFieldId: undefined, fieldFrames: [],
+      links: props.pdf.getLinks(pageId), annotations: showAnnotations.value ? props.pdf.getAnnotations(pageId) : [],
+      objects: props.pdf.getContentObjects(pageId), formFields: formFields.value.filter(field => field.pageId === pageId),
+      redactionMarks: redactionMarks.value.filter(mark => mark.pageId === pageId).map(mark => mark.region),
+      startText: text.readyOnPage(pageId) && !drawingLink.value && !annotationTool.value && !objectMode.value
+        && readingTool.value === 'select' ? text.start : undefined,
+      copyObject: false, cutObject: false, replaceTextSelection: false,
+    }
+  } catch { return {} }
+}
+
+// Flush the selected page's input/session owners before the same pointer gesture
+// enters the neighbor Canvas. Failed IME commits leave the original page active.
+async function activateCanvasPage(pageId: string): Promise<boolean> {
+  if (pageId === currentId.value) return !modalOpen.value && canView.value
+  if (handEnabled() || modalOpen.value) return false
+  const pdf = props.pdf, studio = props.studio, userId = studio.currentUserId
+  if (!pick(pageId, true, false)) return false
+  const acceptedRevision = revision.value
+  await nextTick()
+  return props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === userId
+    && currentId.value === pageId && revision.value === acceptedRevision && canView.value && !modalOpen.value
 }
 
 function setScrollTop(top: number, resetLeft = false): void {
@@ -532,6 +576,8 @@ function onScroll(): void {
   }
 }
 
+watch(grabbing, (active, previous) => { if (previous && !active) onScroll() }, { flush: 'post' })
+
 function activePaper(): HTMLElement | null | undefined {
   return viewport.value?.querySelector<HTMLElement>('[data-pdf-current-page="true"] .pdf-page-canvas')
 }
@@ -543,6 +589,7 @@ function pick(id: string, completeForm = true, scroll = true): boolean {
   if (id !== currentId.value) {
     if (completeForm && !prepareCurrentInput()) return false
     currentId.value = id
+    retargetLink()
   } else if (!continuous.value) return true
   if (scroll) scrollRequest.value++
   return true
@@ -640,7 +687,12 @@ onBeforeUnmount(cancelFormSubmission)
 
 function formActionTitle(action: PdfFormAction): string {
   if (action.diagnostic) return pdfFormSubmissionMessage(action.diagnostic)
-  return action.target ? `向 ${new URL(action.target).host} 提交表单` : action.label
+  return action.target ? `向 ${new URL(action.target).host} ${action.format === 'pdf' ? '提交完整 PDF' : '提交表单'}` : action.label
+}
+
+function formActionDisabled(action: PdfFormAction): boolean {
+  return !!action.diagnostic || !canFillForms.value || formSubmitting.value || fieldComposing.value || actionLocked(actions.submitForm)
+    || action.format === 'pdf' && (!canExport.value || actionLocked(PDF_COMMANDS.export))
 }
 
 function formActionGeometry(action: PdfFormAction) {
@@ -650,7 +702,7 @@ function formActionGeometry(action: PdfFormAction) {
 
 function submitForm(actionId: string): void {
   const action = formActions.value.find(action => action.id === actionId)
-  if (!action || action.diagnostic || formSubmitting.value || !canFillForms.value || !prepareCurrentInput()) return
+  if (!action || formActionDisabled(action) || !prepareCurrentInput()) return
   const owner = new AbortController()
   formSubmitTask = owner
   formSubmitting.value = true
@@ -663,13 +715,19 @@ function submitForm(actionId: string): void {
   })
 }
 
-function openInlineText(id: string): void {
+function openInlineText(id: string, point?: { x: number; y: number }): void {
   if (modalOpen.value || !prepareCurrentInput()) return
   const object = contentObjects.value.find(candidate => candidate.id === id)
   if (object?.chart) { openChart(object.id); return }
-  if (!object || object.kind !== 'text' || !content.select(id, false)) return
+  if (!object || object.kind !== 'text' && !object.body || !content.select(id, false)) return
   if (object.wordArt) { contentPanelOpen.value = true; return }
-  if (inlineText.start(object)) contentPanelOpen.value = false
+  contentPanelOpen.value = false
+  const pdf = props.pdf, studio = props.studio, pageId = currentId.value, sourceRevision = revision.value, userId = studio.currentUserId
+  void inlineText.start(object, point, content.selectedCell.value).then(started => {
+    if (!started && props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === userId
+      && currentId.value === pageId && revision.value === sourceRevision && selectedObject.value?.id === id
+      && canEditContent.value && !inlineText.busy.value && !inlineDraft.value) contentPanelOpen.value = true
+  })
 }
 
 function openChart(objectId?: string): void {
@@ -709,32 +767,35 @@ function transformCanvasObject(id: string, bounds: Parameters<typeof content.tra
   if (sourceRevision === revision.value && prepareCurrentInput()) content.transform(id, bounds, revision.value)
 }
 
-// Univer shares the same one-shot source/target formatting session with the Canvas.
+// Univer shares single-use and continuous source/target sessions with the Canvas.
 // Fixed source: packages/ui/src/services/format-painter/format-painter-session.service.ts.
-function startFormatPainter(): void {
-  if (formatPainter.value) { formatPainter.value = undefined; focus(); return }
+function startFormatPainter(continuous = false): void {
+  if (formatPainter.value) {
+    formatPainter.value = continuous ? { ...formatPainter.value, continuous: true } : undefined
+    focus()
+    return
+  }
   if (!canFormatSelection.value || !prepareCurrentInput()) return
   const object = selectedObject.value
   const format = object && pdfObjectFormatting(object)
   if (!object || !format) return
   formatPainter.value = {
-    pdf: props.pdf, userId: props.studio.currentUserId, revision: revision.value, sourceId: object.id, sourcePage: currentId.value, format,
+    pdf: props.pdf, userId: props.studio.currentUserId, revision: revision.value, sourceId: object.id, sourcePage: currentId.value, format, continuous,
   }
   focus()
 }
 
 function selectCanvasObject(id: string, openPanel: boolean, cell?: PdfTableCellPosition): boolean {
-  if ((selectedObject.value?.id !== id || cell && (content.selectedCell.value?.row !== cell.row
+  if ((inlineDraft.value || inlineText.busy.value || selectedObject.value?.id !== id || cell && (content.selectedCell.value?.row !== cell.row
     || content.selectedCell.value?.column !== cell.column)) && !prepareCurrentInput()) return false
   const session = formatPainter.value
   const target = session && contentObjects.value.find(object => object.id === id)
   if (session && target && (session.sourceId !== id || session.sourcePage !== currentId.value)
     && session.pdf === props.pdf && session.userId === props.studio.currentUserId && session.revision === revision.value
-    && canEditContent.value && !actionLocked(actions.formatPainter)) {
+    && canEditContent.value && !actionLocked(session.continuous ? actions.formatPainterContinuous : actions.formatPainter)) {
     const patch = pdfFormattingPatch(session.format, target)
-    if (patch) {
-      formatPainter.value = undefined
-      content.patch(id, patch, session.revision)
+    if (patch && content.patch(id, patch, session.revision) && formatPainter.value === session) {
+      formatPainter.value = session.continuous ? { ...session, revision: revision.value } : undefined
     }
   }
   return content.select(id, openPanel, cell)
@@ -744,7 +805,7 @@ function clearFormatting(): void {
   if (!canFormatSelection.value || !prepareCurrentInput()) return
   const object = selectedObject.value
   const patch = object && pdfClearFormattingPatch(object)
-  if (object && patch) content.patch(object.id, patch, revision.value, true)
+  if (object && patch) { formatPainter.value = undefined; content.patch(object.id, patch, revision.value, true) }
 }
 
 function startStructuredTool(body: PdfStructuredContent, pageId: string): void {
@@ -933,6 +994,33 @@ function selectCanvasAnnotation(id: string, openPanel = true): void {
   if (!openPanel) focus()
 }
 
+async function annotationPanelAction(action: string, pageId: string, id: string): Promise<void> {
+  const epoch = ++annotationSelectionEpoch
+  if (!annotationPanelOpen.value || fillMode.value || !prepareCurrentInput()) return
+  const pdf = props.pdf, studio = props.studio, userId = studio.currentUserId, sourceRevision = revision.value
+  const current = () => epoch === annotationSelectionEpoch && annotationPanelOpen.value && !fillMode.value
+    && props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === userId
+    && currentId.value === pageId && revision.value === sourceRevision && pdf.can('view') && !modalOpen.value && !actionLocked(action)
+  // Panel navigation is also available in hand mode and can mount distant pages.
+  if (!pick(pageId)) return
+  await nextTick()
+  if (!current()) return
+  const item = annotations.value.find(item => item.id === id)
+  if (!item) return
+  annotation.select(id)
+  await nextTick()
+  if (!current() || selectedAnnotation.value?.id !== id) return
+  scrollBoundsIntoView(item.bounds)
+  if (action === actions.editAnnotation) annotation.edit(item)
+  else if (action === actions.removeAnnotation) annotation.remove(item)
+  else if (action === actions.replyAnnotation) annotation.reply(item)
+  else if (action === actions.resolveAnnotation) annotation.resolve(item)
+}
+
+function panelAnnotationCommand(action: string, item: PdfPanelAnnotation): void {
+  execute(action, { pageId: item.pageId, value: item.id })
+}
+
 function placePageRegion(region: PdfRectangle): void {
   if (redactionDrawing.value) redactions.place(region)
   else if (designDrawing.value) formDesign.place(region)
@@ -1057,9 +1145,21 @@ function execute(command: string, input?: unknown): void {
 function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenchActionParams>): boolean {
   if (modalOpen.value || actionLocked(command)) return false
   if (params.pageId !== undefined && !pages.value.some(page => page.id === params.pageId)) return false
+  // Changing tools must publish the live editor draft before its owner is reset.
+  if (inputCommitActions.has(command) && !prepareCurrentInput()) return false
   performAction(command, params)
   return true
 }
+
+const inputCommitActions = new Set<PdfWorkbenchAction>([
+  actions.selectText, actions.hand, actions.selectObject, actions.toggleEditMode, actions.setPageLayout,
+  actions.insertTextBox, actions.insertImage, actions.replaceImage, actions.insertRectangle, actions.insertEllipse,
+  actions.insertLine, actions.insertDivider, actions.insertLink, actions.insertParagraph, actions.insertContentList, actions.insertTable,
+  actions.annotationHighlight, actions.annotationUnderline, actions.annotationStrikeout, actions.annotationSquiggly,
+  actions.annotationInk, actions.annotationText, actions.annotationStamp, actions.annotationSettings, actions.annotationPanel,
+  actions.visualSignature, actions.fillForms, actions.designForm, actions.insertFormText, actions.insertCheckbox,
+  actions.insertRadio, actions.insertDropdown, actions.insertList, actions.redactRegion, actions.sanitizePdf,
+])
 
 function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenchActionParams>): void {
     const pageID = params.pageId ?? currentId.value
@@ -1142,6 +1242,7 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
         if (pageID === currentId.value) void clipboard.paste(params.at ?? visiblePageCenter() ?? [.5, .5], nativePasteContent)
         return
       case actions.formatPainter: startFormatPainter(); return
+      case actions.formatPainterContinuous: startFormatPainter(true); return
       case actions.clearFormatting: clearFormatting(); return
       case actions.annotationHighlight: startAnnotation('highlight'); return
       case actions.annotationUnderline: startAnnotation('underline'); return
@@ -1156,6 +1257,16 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
         return
       case actions.toggleAnnotations: annotation.stop(); showAnnotations.value = !showAnnotations.value; return
       case actions.annotationPanel: if (!fillMode.value) { content.stop(); annotationPanelOpen.value = !annotationPanelOpen.value } return
+      case actions.annotationScope:
+        if (params.value === 'current' || params.value === 'all') annotationScope.value = params.value
+        return
+      case actions.selectAnnotation:
+      case actions.editAnnotation:
+      case actions.removeAnnotation:
+      case actions.replyAnnotation:
+      case actions.resolveAnnotation:
+        if (typeof params.value === 'string') void annotationPanelAction(command, pageID, params.value).catch(report)
+        return
       case actions.fillForms: formDesign.stop(); form.toggle(); return
       case actions.previousField: form.navigate(-1); return
       case actions.nextField: form.navigate(1); return
@@ -1210,8 +1321,17 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.objectBackward: content.layer('backward'); return
       case actions.removeObject: content.remove(); return
       case actions.editTextBox:
-        if (selectedObject.value?.kind === 'text') openInlineText(selectedObject.value.id)
+        if (selectedObject.value && (selectedObject.value.kind === 'text' || selectedObject.value.body)) openInlineText(selectedObject.value.id)
         else content.activate('select-object')
+        return
+      case actions.navigateTableCell:
+        if (params.value === 'forward' || params.value === 'backward') navigateTableCell(params.value)
+        return
+      case actions.splitTextRecord:
+        if (typeof params.selectionStart === 'number' && typeof params.selectionEnd === 'number') inlineText.split(params.selectionStart, params.selectionEnd)
+        return
+      case actions.navigateTextRecord:
+        if (params.value === 'forward' || params.value === 'backward') inlineText.navigate(params.value, params.selectionStart, params.selectionEnd)
         return
       case actions.textFont: if (typeof params.value === 'string') patchSelectedText({ fontName: params.value }); return
       case actions.textSize: if (typeof params.value === 'number') patchSelectedText({ fontSize: params.value }); return
@@ -1256,6 +1376,16 @@ function patchSelectedText(patch: Partial<PdfContentObjectInput>): void {
   if (canEditContent.value && object?.kind === 'text' && prepareCurrentInput()) content.patch(object.id, patch, revision.value, true)
 }
 
+function navigateTableCell(direction: 'forward' | 'backward'): void {
+  if (!canEditContent.value || !prepareCurrentInput()) return
+  const object = selectedObject.value, cell = content.selectedCell.value
+  if (object?.body?.kind !== 'table' || !cell) return
+  const next = navigatePdfTableCell(object.body, cell, direction)
+  if (next.table !== object.body && !content.patch(object.id, { body: next.table })) return
+  content.selectCell(next.cell)
+  focus()
+}
+
 const commandHost: PdfWorkbenchHost = {
   current: () => !!root.value?.isConnected && canView.value && !props.studio.isDisposed
     && extensions.value?.isUIVisible('global') !== false && extensions.value?.isUIVisible('unit') !== false,
@@ -1289,6 +1419,10 @@ const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
   [actions.find]: PDF_COMMANDS.search, [actions.selectAllText]: PDF_COMMANDS.readText, [actions.copyText]: PDF_COMMANDS.readText,
   [actions.cut]: PDF_COMMANDS.removeContentObject, [actions.paste]: PDF_COMMANDS.pasteContentObject,
   [actions.formatPainter]: PDF_COMMANDS.updateContentObject, [actions.clearFormatting]: PDF_COMMANDS.updateContentObject,
+  [actions.formatPainterContinuous]: PDF_COMMANDS.updateContentObject,
+  [actions.splitTextRecord]: PDF_COMMANDS.updateContentObject, [actions.navigateTextRecord]: PDF_COMMANDS.updateContentObject,
+  [actions.editAnnotation]: PDF_COMMANDS.updateAnnotation, [actions.removeAnnotation]: PDF_COMMANDS.removeAnnotation,
+  [actions.replyAnnotation]: PDF_COMMANDS.addAnnotation, [actions.resolveAnnotation]: PDF_COMMANDS.addAnnotation,
   [actions.insertBefore]: PDF_COMMANDS.changePages, [actions.insertAfter]: PDF_COMMANDS.changePages,
   [actions.rotateLeft]: PDF_COMMANDS.changePages, [actions.rotateRight]: PDF_COMMANDS.changePages, [actions.remove]: PDF_COMMANDS.changePages,
   [actions.moveEarlier]: PDF_COMMANDS.changePages, [actions.moveLater]: PDF_COMMANDS.changePages, [actions.movePage]: PDF_COMMANDS.changePages,
@@ -1312,6 +1446,7 @@ const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
   [actions.insertImage]: PDF_COMMANDS.addImage, [actions.replaceImage]: PDF_COMMANDS.replaceImage,
   [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
   [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject, [actions.textAlign]: PDF_COMMANDS.updateContentObject,
+  [actions.navigateTableCell]: PDF_COMMANDS.updateContentObject,
   [actions.objectFront]: PDF_COMMANDS.moveContentObject, [actions.objectBack]: PDF_COMMANDS.moveContentObject,
   [actions.objectForward]: PDF_COMMANDS.moveContentObject, [actions.objectBackward]: PDF_COMMANDS.moveContentObject,
   [actions.removeObject]: PDF_COMMANDS.removeContentObject, [actions.clearFields]: PDF_COMMANDS.clearFormFields, [actions.resetFields]: PDF_COMMANDS.resetFormFields,
@@ -1429,7 +1564,7 @@ const tabs = computed<RibbonTab[]>(() => {
         placed(item(PDF_COMMANDS.undo, '撤销', Undo2, !canUndo.value), 1, 1),
         placed(item(PDF_COMMANDS.redo, '重做', Redo2, !canRedo.value), 2, 1),
         placed({ ...item(actions.formatPainter, '格式刷', Palette, !canFormatSelection.value && !formatPainter.value),
-          activated: !!formatPainter.value }, 1, 2),
+          subId: actions.formatPainterContinuous, tooltip: '格式刷（双击连续使用，Esc 退出）', activated: !!formatPainter.value }, 1, 2),
         placed(item(actions.clearFormatting, '清除格式', Eraser, !canFormatSelection.value), 2, 2),
       ] },
       { id: 'pdf-clipboard', title: '剪贴板', items: [
@@ -1441,9 +1576,9 @@ const tabs = computed<RibbonTab[]>(() => {
         placed({ id: 'pdf-selection-mode', title: '选择模式', type: 'select', width: 112,
           value: objectMode.value === 'select-object' ? 'object' : readingTool.value,
           options: [
-            { value: 'select', label: '选择文字', commandId: actions.selectText, params: { unitId: unitId.value } },
-            { value: 'object', label: '选择对象', commandId: actions.selectObject, params: { unitId: unitId.value }, disabled: !editing },
-            { value: 'hand', label: '手形工具', commandId: actions.hand, params: { unitId: unitId.value } },
+            { value: 'select', label: '选择文字', commandId: actions.selectText, params: { unitId: unitId.value }, disabled: actionLocked(actions.selectText) },
+            { value: 'object', label: '选择对象', commandId: actions.selectObject, params: { unitId: unitId.value }, disabled: !editing || actionLocked(actions.selectObject) },
+            { value: 'hand', label: '手形工具', commandId: actions.hand, params: { unitId: unitId.value }, disabled: actionLocked(actions.hand) },
           ] }, 1, 1, 2),
       ] },
       { id: 'pdf-page-organization', title: '页面', items: [
@@ -1521,7 +1656,7 @@ const tabs = computed<RibbonTab[]>(() => {
       { id: 'pdf-form-values', items: [item(actions.clearFields, '清空表单', Eraser, !fillMode.value || fieldComposing.value, true), item(actions.resetFields, '恢复默认值', RotateCcw, !fillMode.value || fieldComposing.value, true)] },
       { id: 'pdf-form-submit', hidden: !formActions.value.length, items: [
         { ...item(actions.submitForm, '提交表单', FileOutput, !canFillForms.value || formSubmitting.value || fieldComposing.value, true), type: 'menu',
-          children: formActions.value.map(action => ({ ...item(actions.submitForm, action.label, FileOutput, !!action.diagnostic || !canFillForms.value),
+          children: formActions.value.map(action => ({ ...item(actions.submitForm, action.label, FileOutput, formActionDisabled(action)),
             id: action.id, tooltip: formActionTitle(action), params: { unitId: unitId.value, value: action.id } })) },
       ] },
       { id: 'pdf-form-properties', items: [{ ...item(actions.formProperties, '字段属性', Info, !fillMode.value, true), activated: formProperties.value && fillMode.value }] },
@@ -1614,8 +1749,11 @@ function onKeydown(event: KeyboardEvent): void {
   if (objectMode.value && target === viewport.value && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); content.stop(); return }
     if (objectMode.value === 'select-object' && selectedObject.value) {
+      if (key === 'tab' && selectedObject.value.body?.kind === 'table') {
+        event.preventDefault(); execute(actions.navigateTableCell, { value: event.shiftKey ? 'backward' : 'forward' }); return
+      }
       if (key === 'delete') { event.preventDefault(); execute(actions.removeObject); return }
-      if (key === 'enter' && selectedObject.value.kind === 'text') { event.preventDefault(); execute(actions.editTextBox); return }
+      if (key === 'enter' && (selectedObject.value.kind === 'text' || selectedObject.value.body)) { event.preventDefault(); execute(actions.editTextBox); return }
       if (key === 'enter' && selectedObject.value.chart) { event.preventDefault(); execute(actions.editChart); return }
       const delta = event.shiftKey ? 10 : 1
       if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) {
@@ -1743,7 +1881,7 @@ defineExpose({ save, saveCopy, focus })
             :is-action-disabled="actionLocked" @close="closeSidebar" @insert="execute(actions.insertAfter)"
             @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
           <PdfPageOutline v-show="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
-            @close="closeSidebar" @navigate="pick" @select="outlineEdit.select" @edit="onBookmarkAction" />
+            @close="closeSidebar" @navigate="id => execute(actions.goToPage, { pageId: id })" @select="outlineEdit.select" @edit="onBookmarkAction" />
         </template>
         <div ref="viewport" class="pdf-viewport" :class="{ 'is-hand-mode': handEnabled(), 'is-grabbing': grabbing, 'is-format-painter': !!formatPainter }" tabindex="0" role="region"
           :aria-label="`PDF 第 ${selectedIndex + 1} 页，共 ${pages.length} 页`"
@@ -1754,10 +1892,11 @@ defineExpose({ save, saveCopy, focus })
           <div class="pdf-page-strip" :class="{ 'is-continuous': continuous }"
             :style="continuous && { width: `${continuous.contentWidth}px`, height: `${continuous.contentHeight}px` }">
           <div v-for="frame in mountedPages" :key="frame.id" class="pdf-page-layout" :data-pdf-page-id="frame.id"
-            :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }"
-            @pointerdown.capture="() => { if (continuous && frame.id !== currentId && !handEnabled() && !modalOpen) pick(frame.id, true, false) }">
+            :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }">
             <PdfPageCanvas v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
               :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
+              :activate-page="activateCanvasPage"
+              :pick-object="selectCanvasObject"
               v-bind="canvasTools(frame.id)"
               @follow-link="(id, event) => followLink(id, event, frame.id)" @place-region="placePageRegion" @edit-link="editLink" @remove-link="removeLink" @move-text="text.move" @copy-text="execute(actions.copyText)"
               @text-settled="annotation.applyMarker" @draw-ink="annotation.finishInk" @place-note="annotation.placeNote" @select-annotation="selectCanvasAnnotation"
@@ -1767,16 +1906,20 @@ defineExpose({ save, saveCopy, focus })
               @transform-object="transformCanvasObject" @object-action="objectMenu"
               @context-command="execute">
               <PdfInlineTextEditor v-if="frame.id === currentId && inlineDraft && selected"
-                :key="inlineDraft.object.id" :object="inlineDraft.object" :value="inlineDraft.value"
+                :key="inlineDraft.object.id" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
+                :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :busy="inlineText.busy.value"
+                :record-id="inlineDraft.recordId" :focus-version="inlineDraft.focusVersion" :caret="inlineDraft.caret"
                 :scale="frame.width / (selected.rotation % 180 === 0 ? selected.width : selected.height)" :page-rotation="selected.rotation"
-                @change="inlineText.change" @composition="inlineText.composition" @commit="inlineText.commit" @cancel="inlineText.cancel" />
+                @change="inlineText.change" @composition="inlineText.composition" @commit="inlineText.commit" @cancel="inlineText.cancel"
+                @split="(selectionStart, selectionEnd) => execute(actions.splitTextRecord, { selectionStart, selectionEnd })"
+                @navigate="(value, selectionStart, selectionEnd) => execute(actions.navigateTextRecord, { value, selectionStart, selectionEnd })" />
               <PdfFormControl v-if="frame.id === currentId && fillMode && activeField && !activeField.readOnly && activeField.pageId === currentId && fieldDraft"
                 :key="activeField.id" :field="activeField" :value="fieldDraft" :width="pageSize.width" :height="pageSize.height" :focus-request="fieldFocusRequest" :error="formError"
                 @change="form.change" @commit="form.commit" @navigate="form.navigate" @cancel="form.cancelDraft" @composition="fieldComposing = $event" />
               <template v-if="fillMode && frame.id === currentId">
                 <Tooltip v-for="action in formActions.filter(action => action.pageId === frame.id)" :key="action.id" :title="formActionTitle(action)">
                   <Button class="pdf-form-submit-widget" type="text" :style="formActionGeometry(action)" :aria-label="formActionTitle(action)"
-                    :disabled="!!action.diagnostic || !canFillForms || formSubmitting || actionLocked(actions.submitForm)"
+                    :disabled="formActionDisabled(action)"
                     @pointerdown.stop @click.stop="execute(actions.submitForm, { value: action.id })" />
                 </Tooltip>
               </template>
@@ -1784,8 +1927,13 @@ defineExpose({ save, saveCopy, focus })
           </div>
           </div>
         </div>
-        <PdfAnnotationPanel v-if="annotationPanelOpen && !fillMode" :annotations="annotations" :selected="selectedAnnotation?.id" :editable="canEditAnnotations" :resolvable="annotation.canResolve.value"
-          @select="annotation.select" @edit="annotation.edit" @remove="annotation.remove" @reply="annotation.reply" @resolve="annotation.resolve" @close="annotationPanelOpen = false; focus()" />
+        <PdfAnnotationPanel v-if="annotationPanelOpen && !fillMode" :annotations="panelAnnotations" :selected="selectedAnnotation?.id" :page-id="currentId" :scope="annotationScope"
+          :editable="canEditAnnotations" :resolvable="annotation.canResolve.value && !actionLocked(actions.resolveAnnotation)"
+          :update-disabled="actionLocked(actions.editAnnotation)" :remove-disabled="actionLocked(actions.removeAnnotation)" :reply-disabled="actionLocked(actions.replyAnnotation)"
+          @scope="value => execute(actions.annotationScope, { value })" @select="item => panelAnnotationCommand(actions.selectAnnotation, item)"
+          @edit="item => panelAnnotationCommand(actions.editAnnotation, item)" @remove="item => panelAnnotationCommand(actions.removeAnnotation, item)"
+          @reply="item => panelAnnotationCommand(actions.replyAnnotation, item)" @resolve="item => panelAnnotationCommand(actions.resolveAnnotation, item)"
+          @close="annotationPanelOpen = false; focus()" />
         <PdfRedactionPanel v-if="redactionPanelOpen && !fillMode && !annotationPanelOpen" :marks="redactionMarks" :pages="pages"
           :selected="selectedRedactionMark?.id" :busy="redactionBusy" @select="selectRedactionMark" @remove="redactions.remove" @close="redactionPanelOpen = false; focus()" />
         <PdfFormPanel v-if="fillMode && formProperties" :fields="formFields" :selected="activeField" :page-number="linkedPageNumber"

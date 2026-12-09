@@ -1,4 +1,4 @@
-import { computed, shallowRef, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfTextSpan } from '../../features/pdf/pdf-native-client.ts'
@@ -11,15 +11,20 @@ export function usePdfPageText(options: {
   pdf: () => FPdf
   studio: () => OfficeStudio
   page: () => PdfPage | undefined
+  visiblePages?: () => readonly PdfPage[]
   revision: Ref<number>
   permitted: () => boolean
   queue: PdfRasterQueue
   focus: () => void
   report: (reason: unknown) => void
 }) {
-  const layer = shallowRef<{
+  interface TextLayer {
     pdf: FPdf; studio: OfficeStudio; userId: string; page: PdfPage; revision: number; spans: readonly PdfTextSpan[]
-  }>()
+    controller: AbortController; loaded: boolean
+  }
+  const layers = new Map<string, TextLayer>()
+  const layerVersion = shallowRef(0)
+  const layer = computed(() => { void layerVersion.value; return layers.get(options.page()?.id ?? '') })
   const selection = shallowRef<PdfTextSelection>()
 
   const allowed = () => {
@@ -27,28 +32,43 @@ export function usePdfPageText(options: {
     return !studio.isDisposed && options.permitted() && pdf.can('view') && pdf.can('copy')
       && !studio.getCommandDisabledReasons(PDF_COMMANDS.readText, pdf.getId()).length
   }
-  function current(owner: NonNullable<typeof layer.value>): boolean {
-    return owner.pdf === options.pdf() && owner.studio === options.studio() && owner.page === options.page()
+  function valid(owner: TextLayer): boolean {
+    return !owner.controller.signal.aborted && owner.pdf === options.pdf() && owner.studio === options.studio()
       && owner.studio.currentUserId === owner.userId && options.revision.value === owner.revision && allowed()
       && owner.pdf.getRevision() === owner.revision
   }
+  function current(owner: TextLayer): boolean { return valid(owner) && owner.loaded && owner.page === options.page() }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.page, options.revision, allowed],
-    ([pdf, studio, userId, page, revision, permitted], _, cleanup) => {
-      selection.value = undefined
-      layer.value = undefined
-      if (!page || !permitted) return
-      const owner = { pdf, studio, userId, page, revision, spans: [] as readonly PdfTextSpan[] }
-      const controller = new AbortController()
-      const { signal } = controller
-      cleanup(() => controller.abort())
-      void options.queue.run(() => pdf.getPageText(page.id, { signal }), signal, true).then(spans => {
-        if (!signal.aborted && current(owner)) layer.value = { ...owner, spans }
+  // Keep only mounted pages. Activating a visible neighbor can use its text on the
+  // first pointer gesture; scrolling away cancels its queued native extraction.
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.page, options.revision, allowed,
+    () => options.visiblePages?.()], () => {
+    const pdf = options.pdf(), studio = options.studio(), page = options.page(), revision = options.revision.value
+    const candidates = allowed() && page ? [page, ...(options.visiblePages?.() ?? [])] : []
+    const pages = new Map(candidates.map(page => [page.id, page]))
+    for (const [id, owner] of layers) {
+      if (pages.get(id) !== owner.page || !valid(owner)) { owner.controller.abort(); layers.delete(id) }
+    }
+    for (const [id, candidate] of pages) {
+      if (layers.has(id)) continue
+      const owner: TextLayer = { pdf, studio, userId: studio.currentUserId, page: candidate, revision,
+        spans: [], controller: new AbortController(), loaded: false }
+      layers.set(id, owner)
+      const { signal } = owner.controller
+      void options.queue.run(() => pdf.getPageText(id, { signal }), signal, id !== page?.id).then(spans => {
+        if (layers.get(id) !== owner || !valid(owner)) return
+        owner.spans = spans
+        owner.loaded = true
+        layerVersion.value++
       }).catch(reason => {
-        if (!signal.aborted && current(owner)) options.report(reason)
+        if (valid(owner) && options.page()?.id === id) options.report(reason)
       })
-    }, { immediate: true, flush: 'post' },
-  )
+    }
+    layerVersion.value++
+  }, { immediate: true, flush: 'sync' })
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.page, options.revision, allowed],
+    () => { selection.value = undefined }, { flush: 'sync' })
+  onScopeDispose(() => { for (const owner of layers.values()) owner.controller.abort(); layers.clear() })
 
   function start(point: PdfPagePoint, extend: boolean): boolean {
     const text = layer.value
@@ -109,6 +129,11 @@ export function usePdfPageText(options: {
 
   return {
     ready: computed(() => !!layer.value?.spans.length && current(layer.value)),
+    readyOnPage(pageId: string): boolean {
+      void layerVersion.value
+      const owner = layers.get(pageId)
+      return !!owner?.loaded && !!owner.spans.length && valid(owner)
+    },
     rectangles: computed(() => {
       const text = layer.value, range = selection.value
       return text && range && current(text) ? pdfSelectionRectangles(text.spans, range) : []

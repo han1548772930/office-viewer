@@ -231,9 +231,10 @@ export function usePdfAnnotations(options: {
 
   const stop = () => { mode.value = null }
   const clearSelection = () => { selectedId.value = '' }
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, () => options.page()?.id, options.editable, options.visible], () => {
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.editable, options.visible], () => {
     stop(); selectedId.value = ''; close(false)
   })
+  watch(() => options.page()?.id, () => { selectedId.value = ''; close(false) }, { flush: 'sync' })
   watch(options.revision, () => {
     if (request.value && !owns(request.value.owner)) close(false)
     if (selectedId.value && !selected.value) selectedId.value = ''

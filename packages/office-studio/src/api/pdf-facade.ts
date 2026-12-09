@@ -7,7 +7,7 @@ import { runNativePdf } from '../features/pdf/pdf-native-client.ts'
 import type {
   NativePdfLink, NativePdfOutlineEntry, NativePdfTaskOptions, NativePdfWritePage, PdfDocumentInformation,
   NativePdfPageFrameEdit, NativePdfRedactionPage, PdfFilePermissionSettings, PdfInspection, PdfMetadataPatch, PdfOutlineEntry,
-  PdfRenderedPage, PdfSearchOutcome, PdfTextSpan,
+  PdfRenderedPage, PdfSearchOutcome, PdfTextSpan, PdfContentRecordLayout,
 } from '../features/pdf/pdf-native-client.ts'
 import { isPdfLinkBounds, MAX_AUTHORED_LINKS, normalizedPdfUri, normalizePdfLinkTarget, pdfLinkBounds, rotatedLinkRectangle } from '../features/pdf/pdf-link-model.ts'
 import type { PdfAuthoredLink, PdfLinkTarget, PdfPageLink, PdfRectangle } from '../features/pdf/pdf-link-model.ts'
@@ -45,6 +45,7 @@ import { getPdfWordArts, insertPdfWordArt, type FPdfWordArt, type PdfWordArtInse
 import { getPdfCharts, insertPdfChart, type FPdfChart } from './pdf-chart.ts'
 import type { PdfPageElementPlacement } from './pdf-structured-content.ts'
 import type { PdfChartData } from '../features/pdf/pdf-chart.ts'
+import type { PdfStructuredContent } from '../features/pdf/pdf-structured-content.ts'
 import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.ts'
 import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS } from '../features/pdf/pdf-workbench-actions.ts'
@@ -74,6 +75,7 @@ export const PDF_COMMANDS = Object.freeze({
   replaceText: 'pdf.command.replace-text',
   appendPages: 'pdf.command.append-pages',
   readText: 'pdf.operation.read-text',
+  layoutContent: 'pdf.operation.layout-content',
   followLink: 'pdf.operation.follow-link',
   addLink: 'pdf.command.add-link',
   updateLink: 'pdf.command.update-link',
@@ -548,6 +550,11 @@ export class FPdf {
     return this.owner.readTextThroughCommand(this.unit, pageId, options)
   }
 
+  /** Returns native layout rectangles for editable records, optionally using an uncommitted body. */
+  getContentLayout(pageId: string, objectId: string, options: NativePdfTaskOptions & { body?: PdfStructuredContent } = {}): Promise<readonly PdfContentRecordLayout[]> {
+    return this.owner.layoutContentThroughCommand(this.unit, pageId, objectId, options)
+  }
+
   can(action: PdfCapability): boolean {
     try { this.owner.assert(this.unit, action); return true }
     catch { return false }
@@ -602,6 +609,7 @@ export class PdfUnits {
   private readonly units = new Map<string, PdfUnit>()
   private readonly opening = new Map<string, AbortController>()
   private readonly asyncTargets = new WeakMap<object, { unit: PdfUnit; revision: number; userId: string }>()
+  private readonly formSubmissions = new WeakMap<PdfUnit, Set<string>>()
   private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
   private readonly newCredentials = new WeakMap<object, { opening: Uint8Array<ArrayBuffer>; owner: Uint8Array<ArrayBuffer> }>()
   private readonly subscriptions: Disposable[]
@@ -670,6 +678,9 @@ export class PdfUnits {
         this.appendUnit(this.requireUnit(unitId), files, options ?? {}), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.readText, ({ unitId, pageId, options }: { unitId: string; pageId: string; options?: NativePdfTaskOptions }) =>
         this.readText(this.requireUnit(unitId), pageId, options ?? {}), { asynchronous: true }),
+      commands.registerCommand(PDF_COMMANDS.layoutContent, ({ unitId, pageId, objectId, options }: {
+        unitId: string; pageId: string; objectId: string; options?: NativePdfTaskOptions & { body?: PdfStructuredContent }
+      }) => this.layoutContent(this.requireUnit(unitId), pageId, objectId, options ?? {}), { asynchronous: true }),
       commands.registerCommand(PDF_COMMANDS.followLink, ({ unitId, pageId, linkId }: { unitId: string; pageId: string; linkId: string }) =>
         this.links(this.requireUnit(unitId), pageId).find(link => link.id === linkId)?.target ?? null),
       commands.registerCommand(PDF_COMMANDS.addLink, ({ unitId, pageId, rectangle, target }:
@@ -1298,6 +1309,10 @@ export class PdfUnits {
 
   async submitFormThroughCommand(unit: PdfUnit, actionId: string, options?: NativePdfTaskOptions): Promise<PdfFormSubmissionResult | null> {
     this.assert(unit, 'fill')
+    const userId = this.commands.currentUserId
+    options?.signal?.throwIfAborted()
+    if (!this.workbench.prepareOutput(unit.id) || this.commands.currentUserId !== userId) throw cancelPdfTask()
+    this.assert(unit, 'fill')
     const params = { unitId: unit.id, actionId, options }
     this.asyncTargets.set(params, { unit, revision: unit.revision, userId: this.commands.currentUserId })
     try {
@@ -1307,9 +1322,23 @@ export class PdfUnits {
   }
 
   private async submitForm(unit: PdfUnit, actionId: string, options?: NativePdfTaskOptions): Promise<PdfFormSubmissionResult> {
+    const active = this.formSubmissions.get(unit) ?? new Set<string>()
+    if (active.has(actionId)) throw new Error('此 PDF 表单已在提交。')
+    this.formSubmissions.set(unit, active)
+    active.add(actionId)
+    try { return await this.submitFormRequest(unit, actionId, options) }
+    finally {
+      active.delete(actionId)
+      if (!active.size) this.formSubmissions.delete(unit)
+    }
+  }
+
+  private async submitFormRequest(unit: PdfUnit, actionId: string, options?: NativePdfTaskOptions): Promise<PdfFormSubmissionResult> {
     this.assert(unit, 'fill')
     options?.signal?.throwIfAborted()
+    const revision = unit.revision, user = this.commands.currentUserId
     const services = officePluginsFor(this.commands), key = OFFICE_PLATFORM_SERVICES.pdfFormSubmission
+    const owner = services.serviceOwner(key)
     const service = services.findService(key) ?? defaultFormSubmission
     const fieldAllowed = this.formFieldPermission(unit)
     const result = preparePdfFormSubmission(unit.formSubmission, unit.pages, actionId, { formats: service.formats, allowField: fieldAllowed })
@@ -1317,18 +1346,28 @@ export class PdfUnits {
       const fields = result.issue.fields.map(field => field.label || field.name).join('、')
       throw new Error(fields ? `${result.issue.message} ${fields}` : result.issue.message)
     }
+    const request = result.request
     const controller = new AbortController()
     const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
-    const revision = unit.revision, user = this.commands.currentUserId, owner = services.serviceOwner(key)
     const release = services.onServiceChanged(key, () => controller.abort(cancelPdfTask()))
     unit.tasks.add(controller)
-    try {
-      this.assert(unit, 'fill')
-      signal.throwIfAborted()
-      const response = await service.submit(result.request, { signal, unitId: unit.id })
+    const check = () => {
       signal.throwIfAborted()
       this.assert(unit, 'fill')
+      if (request.format === 'pdf') this.assert(unit, 'export')
       if (unit.revision !== revision || this.commands.currentUserId !== user || services.serviceOwner(key) !== owner) throw cancelPdfTask()
+    }
+    try {
+      check()
+      const pdf = request.format === 'pdf' ? await this.exportThroughCommand(unit, { ...options, signal }) : undefined
+      check()
+      // Re-evaluate field guards after the asynchronous native write.
+      const ready = preparePdfFormSubmission(unit.formSubmission, unit.pages, actionId,
+        { formats: service.formats, allowField: this.formFieldPermission(unit) })
+      if (!ready.ok) throw new Error(ready.issue.message)
+      check()
+      const response = await service.submit(pdf ? Object.freeze({ ...ready.request, pdf }) : ready.request, { signal, unitId: unit.id })
+      check()
       return response
     } finally {
       unit.tasks.delete(controller)
@@ -1419,6 +1458,21 @@ export class PdfUnits {
     } finally { unit.tasks.delete(controller) }
   }
 
+  async layoutContentThroughCommand(unit: PdfUnit, pageId: string, objectId: string,
+    options: NativePdfTaskOptions & { body?: PdfStructuredContent }): Promise<readonly PdfContentRecordLayout[]> {
+    this.assert(unit, 'view')
+    const revision = unit.revision, userId = this.commands.currentUserId
+    const params = { unitId: unit.id, pageId, objectId, options }
+    this.asyncTargets.set(params, { unit, revision, userId })
+    try {
+      const result = await this.commands.executeCommand<typeof params, readonly PdfContentRecordLayout[] | false>(PDF_COMMANDS.layoutContent, params)
+      if (result === false) throw cancelPdfTask()
+      this.assert(unit, 'view')
+      if (unit.revision !== revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return result
+    } finally { this.asyncTargets.delete(params) }
+  }
+
   async readTextThroughCommand(unit: PdfUnit, pageId: string, options: NativePdfTaskOptions): Promise<readonly PdfTextSpan[]> {
     this.assert(unit, 'copy')
     const revision = unit.revision, userId = this.commands.currentUserId
@@ -1477,6 +1531,7 @@ export class PdfUnits {
       case PDF_COMMANDS.readText:
       case PDF_COMMANDS.copyContentObject: return 'copy'
       case PDF_COMMANDS.search:
+      case PDF_COMMANDS.layoutContent:
       case PDF_COMMANDS.inspectSignatures:
       case PDF_COMMANDS.followLink: return 'view'
       case PDF_COMMANDS.changePages:
@@ -2753,6 +2808,32 @@ export class PdfUnits {
       unit.tasks.delete(controller)
       this.commitPages(unit, next)
       return total
+    } finally { unit.tasks.delete(controller) }
+  }
+
+  private async layoutContent(unit: PdfUnit, pageId: string, objectId: string,
+    options: NativePdfTaskOptions & { body?: PdfStructuredContent }): Promise<readonly PdfContentRecordLayout[]> {
+    this.assert(unit, 'view')
+    options.signal?.throwIfAborted()
+    const page = unit.pages.find(page => page.id === pageId)
+    const original = page && this.contentObjects(unit, pageId).find(object => object.id === objectId)
+    if (!page || !original?.body) throw new RangeError('PDF structured object not found.')
+    const object = { ...original, ...normalizeContentObject({ ...original, body: options.body ?? original.body }) }
+    const [left, top, right, bottom] = object.bounds
+    const horizontal = (page.rotation - object.basisRotation) % 180 === 0
+    const pageWidth = page.rotation % 180 === 0 ? page.width : page.height
+    const pageHeight = page.rotation % 180 === 0 ? page.height : page.width
+    const w = (right - left) * pageWidth, h = (bottom - top) * pageHeight
+    const revision = unit.revision, userId = this.commands.currentUserId, controller = new AbortController()
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    unit.tasks.add(controller)
+    try {
+      const records = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
+        { type: 'contentLayout', source: null, input: { object, width: horizontal ? w : h, height: horizontal ? h : w } }, { ...options, signal })
+      signal.throwIfAborted()
+      this.assert(unit, 'view')
+      if (unit.revision !== revision || userId !== this.commands.currentUserId) throw cancelPdfTask()
+      return records
     } finally { unit.tasks.delete(controller) }
   }
 

@@ -117,6 +117,7 @@ export interface PdfTextSpan {
   readonly glyphs: readonly PdfTextGlyph[]
 }
 export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
+export interface PdfContentRecordLayout { readonly id: string; readonly bounds: readonly [number, number, number, number] }
 interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
 interface NativePdfImageInfo { width: number; height: number }
 export interface NativePdfObjectImage { format: PdfContentImageFormat; bytes: ArrayBuffer }
@@ -129,6 +130,7 @@ interface PdfNativeTextReplacement {
   objects: { id: string; text: string; count: number }[]
 }
 export type NativePdfRequest = (
+  | { type: 'contentLayout'; source: null; input: { object: PdfContentObject; width: number; height: number } }
   | { type: 'inspect'; source: Blob }
   | { type: 'signatures'; source: Blob }
   | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
@@ -371,6 +373,10 @@ function textSpans(value: unknown): value is PdfTextSpan[] {
 
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'contentLayout' }>, options: NativePdfTaskOptions,
+): Promise<readonly PdfContentRecordLayout[]>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'inspect' }>, options: NativePdfTaskOptions,
 ): Promise<PdfInspection>
 export function runNativePdf(
@@ -422,7 +428,7 @@ export async function runNativePdf(
 }
 
 type NativePdfResult = PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
-  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[]
+  | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[] | readonly PdfNativeSignatureReport[] | readonly PdfContentRecordLayout[]
 
 function requestNativePdf(
   createWorker: () => Worker,
@@ -497,6 +503,18 @@ function requestNativePdf(
             throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF search result.')
           }
           result = data.search
+        } else if (request.type === 'contentLayout') {
+          const body = request.input.object.body
+          const ids = new Set(body?.kind === 'table' ? body.cells.map(cell => cell.id)
+            : body?.kind === 'paragraph' ? body.blocks.map(block => block.id) : body?.kind === 'list' ? body.items.map(item => item.id) : [])
+          if (!Array.isArray(data.records) || data.records.length > ids.size || data.records.some(record => {
+            if (!isWasmRecord(record) || typeof record.id !== 'string' || !ids.delete(record.id)
+              || !Array.isArray(record.bounds) || record.bounds.length !== 4) return true
+            const [left, top, right, bottom] = record.bounds
+            return !record.bounds.every(value => typeof value === 'number' && Number.isFinite(value) && value >= -1e-8 && value <= 1 + 1e-8)
+              || !(left < right && top < bottom)
+          })) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF content record layout.')
+          result = data.records as unknown as readonly PdfContentRecordLayout[]
         } else if (request.type === 'text') {
           if (!textSpans(data.spans)) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF text layer.')
           result = data.spans

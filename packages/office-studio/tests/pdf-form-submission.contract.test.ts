@@ -62,12 +62,39 @@ test('native exclusion selects the other fields and distinguishes unsupported pa
   expect(submit({ flags: 5, selectors: excluded })).toMatchObject({ ok: true, request: { fields: [{ fieldId: 'name' }] } })
   expect(submit({ target: 'javascript:alert(0)' })).toMatchObject({ issue: { code: 'invalidTarget' } })
   expect(submit({ target: 'https://user:secret@example.test/forms' })).toMatchObject({ issue: { code: 'invalidTarget' } })
-  expect(submit({ flags: 256 })).toMatchObject({ issue: { code: 'unsupportedFormat' } })
+  expect(submit({ flags: 256 })).toMatchObject({ issue: { code: 'missingRequired' } })
   expect(submit({ flags: 20 })).toMatchObject({ issue: { code: 'unsupportedFlags' } })
   expect(submit({ diagnostic: 'actionChain' })).toMatchObject({ issue: { code: 'actionChain' } })
   expect(submit({ flags: 5, selectors: excluded }, [
     field('path', { kind: 'text', text: '/private/file' }, { fileSelect: true }), ...fields,
   ])).toMatchObject({ issue: { code: 'fileSelect', fields: [{ fieldId: 'path' }] } })
+})
+
+test('whole-PDF submission ignores field selectors and other encoding flags and checks every retained field', () => {
+  const source = normalizeNativePdfFormSubmission({ actions: [{ ...action, flags: 256 | 4 | 16 | 1024, selectors: [] }],
+    fields: [field('name', { kind: 'text', text: 'Alice' }), field('private', { kind: 'text', text: 'Retained' }, { noExport: true })] }, 1)
+  expect(preparePdfFormSubmission(source, [page], 'submit')).toMatchObject({ ok: true, request: { format: 'pdf', method: 'POST',
+    fields: [{ fieldId: 'name' }, { fieldId: 'private' }] } })
+  expect(preparePdfFormSubmission(source, [page], 'submit', { allowField: id => id !== 'private' })).toMatchObject({
+    ok: false, issue: { code: 'unavailableField', fields: [{ fieldId: 'private' }] } })
+  expect(preparePdfFormSubmission(source, [page], 'submit', { formats: ['fdf'] })).toMatchObject({ issue: { code: 'unsupportedFormat' } })
+  expect(preparePdfFormSubmission({ ...source, actions: [{ ...source.actions[0]!, flags: 256 | 8 }] }, [page], 'submit'))
+    .toMatchObject({ issue: { code: 'unsupportedFlags' } })
+})
+
+test('browser whole-PDF submission uses the native blob without text conversion and rejects missing bytes', async () => {
+  const calls: RequestInit[] = []
+  const service = createBrowserPdfFormSubmissionService(async (_target, init) => {
+    calls.push(init!); return new Response(null, { status: 204 })
+  })
+  const pdf = new Blob(['%PDF-1.7\n'], { type: 'application/pdf' })
+  const request: PdfFormSubmissionRequest = { actionId: 'submit', target: 'https://example.test/receive', format: 'pdf', method: 'POST', fields: [], pdf }
+  await service.submit(request)
+  expect(calls[0]?.body).toBe(pdf)
+  expect(calls[0]?.headers).toEqual({ 'Content-Type': 'application/pdf' })
+  await expect(service.submit({ ...request, pdf: undefined })).rejects.toThrow()
+  await expect(service.submit({ ...request, method: 'GET' })).rejects.toThrow()
+  expect(calls).toHaveLength(1)
 })
 
 test('browser SubmitForm sends each explicit URL, XFDF and FDF request once with the correct value encoding', async () => {

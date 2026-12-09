@@ -94,7 +94,7 @@ function encodedFields(fields: readonly PdfFormSubmissionField[]): URLSearchPara
 export function createBrowserPdfFormSubmissionService(fetcher: typeof fetch = (...args) => globalThis.fetch(...args)): PdfFormSubmissionService {
   const inFlight = new Set<string>()
   return {
-    formats: Object.freeze(['urlEncoded', 'xfdf', 'fdf']),
+    formats: Object.freeze(['urlEncoded', 'xfdf', 'fdf', 'pdf']),
     async submit(request, options) {
       const address = normalizedPdfFormSubmitTarget(request.target)
       if (!address) throw new TypeError(pdfFormSubmissionMessage('invalidTarget'))
@@ -117,6 +117,12 @@ export function createBrowserPdfFormSubmissionService(fetcher: typeof fetch = (.
         } else if (request.method === 'POST' && request.format === 'fdf') {
           init.body = fdf(request.fields)
           init.headers = { 'Content-Type': 'application/vnd.fdf' }
+        } else if (request.method === 'POST' && request.format === 'pdf') {
+          if (!(request.pdf instanceof Blob) || !request.pdf.size || request.pdf.type !== 'application/pdf') {
+            throw new TypeError(pdfFormSubmissionMessage('invalidValue'))
+          }
+          init.body = request.pdf
+          init.headers = { 'Content-Type': 'application/pdf' }
         } else throw new TypeError(pdfFormSubmissionMessage('unsupportedFormat'))
         const response = await fetcher(target, init)
         void response.body?.cancel().catch(() => {})

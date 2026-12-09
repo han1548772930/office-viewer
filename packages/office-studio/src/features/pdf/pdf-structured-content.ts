@@ -48,10 +48,16 @@ export interface PdfListItemInput {
   readonly id?: string
   readonly text: string
   readonly level?: number
+  /** Ordinary paragraph within a list object; it has no marker and must have level zero. */
+  readonly paragraph?: boolean
   readonly style?: PdfParagraphStyle
   readonly textStyle?: PdfBlockTextStyle
 }
-export interface PdfListItem extends PdfParagraphBlock { readonly level: number }
+export interface PdfListItem extends PdfParagraphBlock {
+  readonly level: number
+  /** True after exiting the list; absent in existing snapshots and ordinary list items. */
+  readonly paragraph?: boolean
+}
 export interface PdfListContent {
   readonly kind: 'list'
   readonly listKind: PdfListKind
@@ -233,9 +239,11 @@ export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfSt
     let previous = -1
     const items = Array.from(body.items, item => {
       const level = item.level
+      if (item.paragraph !== undefined && typeof item.paragraph !== 'boolean') throw new TypeError('Invalid PDF list paragraph marker.')
+      if (item.paragraph && level !== 0) throw new RangeError('An ordinary PDF paragraph must have level zero.')
       if (!Number.isInteger(level) || level < 0 || level > 8 || level > previous + 1) throw new RangeError('PDF list item requires a preceding parent.')
-      previous = level
-      return Object.freeze({ ...normalizeBlock(item, ids), level })
+      previous = item.paragraph ? -1 : level
+      return Object.freeze({ ...normalizeBlock(item, ids), level, ...(item.paragraph ? { paragraph: true } : {}) })
     })
     result = Object.freeze({ kind: 'list', listKind: body.listKind, preset: body.preset, startNumber: body.startNumber, items: Object.freeze(items) })
   } else if (body.kind === 'table') result = normalizeTable(body, ids)

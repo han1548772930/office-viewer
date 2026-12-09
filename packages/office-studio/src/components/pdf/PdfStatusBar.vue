@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { Button, Form, FormItem, InputNumber, Slider, Tooltip, theme } from 'antdv-next'
 import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
@@ -15,6 +15,7 @@ function commit(event?: KeyboardEvent): void {
   const index = Number(number.value) - 1
   if (!props.navigationDisabled && Number.isInteger(index) && index >= 0 && index < props.count) emit('navigate', index)
   else number.value = props.index + 1
+  void nextTick(() => { number.value = props.index + 1 })
 }
 </script>
 

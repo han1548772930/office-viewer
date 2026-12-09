@@ -63,7 +63,7 @@ function hasChanges(before: Draft, value: Draft): boolean {
   return keys.some(key => key === 'crop' ? before.crop.some((edge, index) => !Object.is(edge, value.crop[index])) : !Object.is(before[key], value[key]))
 }
 
-watch([() => props.object, () => props.revision, () => props.page.id], ([object, revision, pageId]) => {
+watch([() => props.object, () => props.revision, () => props.page.id, () => composing.value], ([object, revision, pageId]) => {
   if (object && owner?.objectId === object.id && owner.pageId === pageId
     && (composing.value || baseline && draft.value && hasChanges(baseline, draft.value))) return
   error.value = ''
@@ -86,7 +86,11 @@ watch([() => props.object, () => props.revision, () => props.page.id], ([object,
 
 watch(() => props.focusText, value => {
   if (value && (props.object?.kind === 'text' || props.object?.body)) {
-    void nextTick(() => host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object?.body && !props.object?.wordArt }))
+    const objectId = props.object.id, pageId = props.page.id, revision = props.revision
+    void nextTick(() => {
+      if (props.object?.id !== objectId || props.page.id !== pageId || props.revision !== revision || composing.value || !props.editable) return
+      host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object.body && !props.object.wordArt })
+    })
   }
 }, { immediate: true, flush: 'post' })
 
@@ -117,6 +121,28 @@ function resizeTable(body: PdfTableContent, axis: 'row' | 'column', extent: numb
   }
   draft.value[dimension] = extent
   updateBody(body)
+}
+
+function requestRemoveObject(): void {
+  if (applying) return
+  const object = props.object, context = owner
+  if (composing.value) { error.value = '请完成当前输入法组字。'; return }
+  if (!props.editable || !object || !context || context.objectId !== object.id || context.pageId !== props.page.id || context.revision !== props.revision) {
+    error.value = '当前对象已更改或无法编辑。'
+    return
+  }
+  // Deleting the object also discards its unsubmitted property draft. Do not
+  // commit that draft first: removal must remain a single content transaction.
+  // Keep the draft until the owning command accepts removal, so a refusal
+  // leaves the user's input intact. The object watcher clears it on success.
+  applying = true
+  try { emit('remove') } finally { applying = false }
+}
+
+function requestDeleteTable(axis: 'row' | 'column'): void {
+  const table = draft.value?.body
+  if (table?.kind !== 'table' || (axis === 'row' ? table.rowCount : table.columnCount) !== 1) return
+  requestRemoveObject()
 }
 
 function commitDraft(): boolean {
@@ -184,16 +210,18 @@ function commitDraft(): boolean {
   }
   error.value = ''
   const selectedCell = tableEditor.value?.selectedId()
+  const hasPatch = Object.keys(patch).length > 0
   applying = true
   try {
-    if (Object.keys(patch).length && !props.applyPatch(object.id, patch, context.revision)) {
+    if (hasPatch && !props.applyPatch(object.id, patch, context.revision)) {
       error.value = '对象属性未能提交。'
       return false
     }
     value.body = patch.body ?? before.body
     baseline = { ...value, crop: [...value.crop] }
     if (selectedCell && patch.body?.kind === 'table') void nextTick(() => {
-      if (props.object?.id === context.objectId && props.page.id === context.pageId) selectSavedTableCell(selectedCell)
+      if (props.object?.id === context.objectId && props.page.id === context.pageId && props.revision === context.revision + (hasPatch ? 1 : 0)
+        && props.editable && !composing.value) selectSavedTableCell(selectedCell)
     })
     return true
   } finally { applying = false }
@@ -214,11 +242,11 @@ function resetCrop(): void {
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
         <PdfTableContentFields v-if="draft.body.kind === 'table' && object.body?.kind === 'table'" :key="'table-' + object.id" ref="tableEditor" :body="draft.body"
-          :saved-body="object.body" :selection="tableCell" :composing="composing" :width="tableAxesSwapped ? draft.height : draft.width"
+          :saved-body="object.body" :selection="tableCell" :composing="composing" :editable="editable" :width="tableAxesSwapped ? draft.height : draft.width"
           :height="tableAxesSwapped ? draft.width : draft.height" @update="updateBody" @resize="resizeTable"
-          @select="selectSavedTableCell" @reject="error = $event" />
+          @select="selectSavedTableCell" @reject="error = $event" @request-delete-table="requestDeleteTable" />
         <PdfStructuredContentFields v-else-if="draft.body.kind !== 'table'" :key="'text-' + object.id" :body="draft.body" :composing="composing"
-          :bold="draft.bold" :italic="draft.italic" @update="updateBody" />
+          :editable="editable" :bold="draft.bold" :italic="draft.italic" @update="updateBody" @reject="error = $event" />
         <Divider />
       </template>
       <div class="pdf-object-number-grid">
@@ -274,7 +302,7 @@ function resetCrop(): void {
         <Tooltip title="上移一层"><Button type="text" aria-label="上移一层" :disabled="index >= count - 1" @click="emit('layer', 'forward')"><template #icon><ArrowUp :size="16" /></template></Button></Tooltip>
         <Tooltip title="下移一层"><Button type="text" aria-label="下移一层" :disabled="index <= 0" @click="emit('layer', 'backward')"><template #icon><ArrowDown :size="16" /></template></Button></Tooltip>
         <Tooltip title="置于底层"><Button type="text" aria-label="置于底层" :disabled="index <= 0" @click="emit('layer', 'back')"><template #icon><ArrowDownToLine :size="16" /></template></Button></Tooltip>
-        <Tooltip title="删除对象"><Button type="text" danger aria-label="删除对象" @click="emit('remove')"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
+        <Tooltip title="删除对象"><Button type="text" danger aria-label="删除对象" :disabled="composing || !editable" @click="requestRemoveObject"><template #icon><Trash2 :size="16" /></template></Button></Tooltip>
       </div>
     </Form>
   </aside>

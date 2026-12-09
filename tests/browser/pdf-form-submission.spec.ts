@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-function submissionFixture(): Buffer {
+function submissionFixture(flags = 12): Buffer {
   const art = 'BT /F1 12 Tf 30 260 Td (Native AcroForm submission) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /URI << /Base (https://forms.example.test/) >> >>',
@@ -14,7 +14,7 @@ function submissionFixture(): Buffer {
     '<< /Subtype /Widget /FT /Tx /P 3 0 R /T (Private) /F 2 /Ff 4 /Rect [30 155 205 180] /V (keep local) >>',
     '<< /Subtype /Widget /FT /Btn /P 3 0 R /T (Send) /Ff 65536 /Rect [30 100 120 130] /MK << /CA (Send application) >> /A 10 0 R >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    '<< /S /SubmitForm /F << /Type /Filespec /FS /URL /F (receive?form=application) >> /Fields [6 0 R 7 0 R] /Flags 12 >>',
+    `<< /S /SubmitForm /F << /Type /Filespec /FS /URL /F (receive?form=application) >> /Fields [6 0 R 7 0 R] /Flags ${flags} >>`,
   ]
   let pdf = '%PDF-1.7\n'
   const xref = ['0000000000 65535 f \n']
@@ -77,4 +77,49 @@ test('a native PDF button submits current required fields after explicit activat
     method: 'GET', format: 'urlEncoded', diagnostic: null }])
   expect(reopened.fields).toContainEqual(expect.objectContaining({ name: 'Name', required: true, value: { kind: 'text', text: 'Alice & Bob' } }))
   expect(requests).toHaveLength(1)
+})
+
+test('whole-PDF SubmitForm posts the native edited file once and respects export denial', async ({ page }) => {
+  const bodies: Buffer[] = [], types: string[] = [], methods: string[] = []
+  await page.route('https://forms.example.test/receive**', async route => {
+    const request = route.request()
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'content-type' } })
+      return
+    }
+    bodies.push(request.postDataBuffer()!)
+    types.push(request.headers()['content-type']!)
+    methods.push(request.method())
+    await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.goto('/')
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: 'Submit-PDF.pdf', mimeType: 'application/pdf', buffer: submissionFixture(256) })
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await expect(viewport.locator('[data-pdf-current-page="true"] .pdf-page-canvas')).toHaveAttribute('aria-busy', 'false')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    studio.executeCommandSync('pdf.ui.fill-forms', { unitId: pdf.getId() })
+    const guard = officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'export')
+    Object.assign(window, { releaseSubmitPdfGuard: () => guard.dispose() })
+  })
+  const name = viewport.getByRole('textbox', { name: 'Name', exact: true })
+  const send = viewport.getByRole('button', { name: '向 forms.example.test 提交完整 PDF' })
+  await name.fill('Current native value')
+  await expect(send).toBeDisabled()
+  expect(await evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    return pdf.submitFormAsync(pdf.getFormActions()[0]!.id).then(() => false, () => true)
+  })).toBe(true)
+  expect(bodies).toHaveLength(0)
+  await page.evaluate(() => (window as Window & { releaseSubmitPdfGuard(): void }).releaseSubmitPdfGuard())
+  await send.click()
+  await expect(workbench.getByText('表单已提交', { exact: true })).toBeVisible()
+  expect(methods).toEqual(['POST'])
+  expect(types).toEqual(['application/pdf'])
+  expect(bodies[0]!.subarray(0, 5).toString('ascii')).toBe('%PDF-')
+  const fields = await evaluateWorkbench(page, async ({ officeAPI }, bytes) => {
+    const pdf = await officeAPI.openPdf(new File([new Uint8Array(bytes)], 'Submitted.pdf', { type: 'application/pdf' }), { makeCurrent: false })
+    try { return pdf.getFormFields() } finally { officeAPI.closePdf(pdf.getId()) }
+  }, Array.from(bodies[0]!))
+  expect(fields).toContainEqual(expect.objectContaining({ name: 'Name', value: { kind: 'text', text: 'Current native value' } }))
 })
