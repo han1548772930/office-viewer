@@ -2103,7 +2103,10 @@ mod tests {
                     "cells": [
                         { "id": "heading-cell", "text": "Merged heading", "style": { "fill": [0.9, 0.9, 1.0], "borders": { "bottom": { "color": [1.0, 0.0, 0.0], "width": 6 } } } },
                         { "id": "covered-cell", "text": "Recover after split" },
-                        { "id": "left-cell", "text": "Visible cell" },
+                        { "id": "left-cell", "text": "Visible cell", "style": {
+                            "fontFamily": "Courier", "fontSize": 13, "bold": true,
+                            "italic": true, "underline": true, "strikeout": true
+                        } },
                         { "id": "right-cell", "text": "Another cell" }
                     ],
                     "merges": [{ "top": 0, "left": 0, "bottom": 0, "right": 1 }],

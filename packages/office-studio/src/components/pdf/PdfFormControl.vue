@@ -32,9 +32,14 @@ const controlStyle = computed(() => {
     transform: `translate(-50%, -50%) rotate(${props.field.rotation}deg)` }
 })
 
-watch([() => props.field.id, () => props.focusRequest], () => {
-  if (props.field.readOnly) return
-  void nextTick(() => host.value?.querySelector<HTMLElement>('input,textarea,[tabindex="0"]')?.focus({ preventScroll: true }))
+watch([() => props.field.id, () => props.focusRequest, () => props.field.readOnly], ([id, request], _before, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  if (props.field.readOnly || composing.value) return
+  void nextTick(() => {
+    if (!current || !host.value?.isConnected || props.field.id !== id || props.focusRequest !== request || props.field.readOnly || composing.value) return
+    host.value.querySelector<HTMLElement>('input:not([disabled]),textarea:not([disabled]),[tabindex="0"]:not([aria-disabled="true"])')?.focus({ preventScroll: true })
+  })
 }, { immediate: true, flush: 'post' })
 
 function updateText(value: unknown): void { emit('change', { kind: 'text', text: String(value ?? '') }) }
@@ -70,9 +75,9 @@ function onKeydown(event: KeyboardEvent): void {
       <label v-if="field.kind === 'dropdown' || field.kind === 'list'" :for="choiceId" class="pdf-form-choice-label">{{ label }}</label>
       <FormItem :validate-status="error ? 'error' : undefined">
         <Input.TextArea v-if="field.kind === 'text' && field.multiline" :value="text" :aria-label="label" :aria-required="field.required"
-          :maxlength="65536" :rows="2" size="small" @update:value="updateText" @blur="emit('commit')" />
+          :maxlength="65536" :rows="2" size="small" :change-on-composing="false" @update:value="updateText" @blur="emit('commit')" />
         <Input v-else-if="field.kind === 'text'" :value="text" :type="field.password ? 'password' : 'text'" :aria-label="label" :aria-required="field.required"
-          :maxlength="65536" autocomplete="off" size="small" @update:value="updateText" @blur="emit('commit')" />
+          :maxlength="65536" autocomplete="off" size="small" :change-on-composing="false" @update:value="updateText" @blur="emit('commit')" />
         <Checkbox v-else-if="field.kind === 'checkbox'" :checked="selected" :aria-label="label" :aria-required="field.required"
           :disabled="field.readOnly || !field.onValue" @update:checked="updateButton" />
         <Radio v-else-if="field.kind === 'radio'" :checked="selected" :aria-label="label" :aria-required="field.required"

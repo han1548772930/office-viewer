@@ -4,7 +4,7 @@ import { PDF_COMMANDS, type FPdf, type PdfContentObject } from '../../api/pdf-fa
 import type { PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { nextPdfRecordId, normalizePdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
-import { enterPdfListItem, pdfListItemLevelRange, setPdfListItemLevel, splitPdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, pdfListItemLevelRange, setPdfListItemLevel, splitPdfTextRecord } from '../../features/pdf/pdf-structured-records.ts'
 import { navigatePdfTableCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { changePdfInlineRecord, pdfInlineAppearance, pdfInlineRecordAtPoint, pdfInlineRecords } from './pdf-inline-record.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
@@ -23,6 +23,8 @@ export function usePdfInlineText(host: {
   const busy = shallowRef(false)
   let origin: { pdf: FPdf; studio: OfficeStudio; pageId: string; revision: number; userId: string; objectId: string } | undefined
   let task: AbortController | undefined
+  let reflowTask: AbortController | undefined
+  let reflowTimer: ReturnType<typeof setTimeout> | undefined
   function current(): boolean {
     return !!origin && !origin.studio.isDisposed && origin.pdf === host.pdf() && origin.studio === host.studio()
       && origin.pageId === host.pageId() && origin.userId === origin.studio.currentUserId
@@ -30,7 +32,12 @@ export function usePdfInlineText(host: {
       && host.allowed() && origin.pdf.can('edit') && origin.pdf.getRevision() === origin.revision
       && !origin.studio.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, origin.pdf.getId()).length
   }
-  function abort(): void { task?.abort(); task = undefined; busy.value = false }
+  function abortReflow(): void {
+    if (reflowTimer !== undefined) clearTimeout(reflowTimer)
+    reflowTimer = undefined
+    reflowTask?.abort(); reflowTask = undefined
+  }
+  function abort(): void { abortReflow(); task?.abort(); task = undefined; busy.value = false }
   function clear(): void { abort(); origin = undefined; draft.value = undefined }
   function cancel(): void { clear(); host.focus() }
   function commit(focus = false): boolean {
@@ -69,6 +76,9 @@ export function usePdfInlineText(host: {
         : body.kind === 'table' && cell ? body.cells[cell.row * body.columnCount + cell.column]?.id : records[0]?.id
       const record = pdfInlineRecords(body).find(record => record.id === id)
       if (!record || !records.some(layout => layout.id === record.id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
+      if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
+        throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
+      }
       draft.value = { object, body, initialBody: body, recordId: record.id, value: record.text, records, composing: false, focusVersion: 0 }
       return true
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason); return false }
@@ -78,15 +88,36 @@ export function usePdfInlineText(host: {
     const editing = draft.value
     if (!editing || !current() || busy.value) return
     draft.value = { ...editing, value, body: editing.body && editing.recordId ? changePdfInlineRecord(editing.body, editing.recordId, value) : undefined }
+    scheduleReflow()
   }
   function composition(composing: boolean): void {
     if (!draft.value || draft.value.composing === composing) return
     if (composing) abort()
     draft.value = { ...draft.value, composing }
+    if (!composing) scheduleReflow()
+  }
+  function scheduleReflow(): void {
+    abortReflow()
+    if (!draft.value?.body || draft.value.composing || busy.value || !current()) return
+    // Coalesce typing; input remains available while the native layout is pending.
+    reflowTimer = setTimeout(() => { reflowTimer = undefined; void reflow() }, 100)
+  }
+  async function reflow(): Promise<void> {
+    const editing = draft.value, owner = origin, body = editing?.body
+    if (!editing || !owner || !body || editing.composing || busy.value || !current()) return
+    const controller = new AbortController()
+    reflowTask = controller
+    try {
+      const records = await owner.pdf.getContentLayout(owner.pageId, editing.object.id, { body, signal: controller.signal })
+      if (reflowTask !== controller || origin !== owner || !current() || draft.value?.body !== body || draft.value.composing) return
+      if (records.some(record => record.id === editing.recordId)) draft.value = { ...draft.value, records }
+    } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
+    finally { if (reflowTask === controller) reflowTask = undefined }
   }
   async function transition(body: PdfStructuredContent, id: string, caret?: number): Promise<void> {
     const editing = draft.value, owner = origin
     if (!editing || !owner || !current() || editing.composing || busy.value) return
+    abortReflow()
     const controller = new AbortController()
     task = controller; busy.value = true
     try {
@@ -94,6 +125,9 @@ export function usePdfInlineText(host: {
       if (task !== controller || origin !== owner || !current() || draft.value !== editing) return
       const record = pdfInlineRecords(body).find(record => record.id === id)
       if (!record || !records.some(layout => layout.id === id)) throw new RangeError('文字超出对象边界，请先扩大对象。')
+      if (body.kind === 'table' && records.some(layout => layout.id === id && layout.textColor && !layout.textBounds)) {
+        throw new RangeError('单元格内边距占满了输入区域，请先减小内边距或扩大表格。')
+      }
       draft.value = { ...editing, body, records, recordId: id, value: record.text, focusVersion: editing.focusVersion + 1, caret }
     } catch (reason) { if (!controller.signal.aborted && origin === owner && current()) host.report(reason) }
     finally { if (task === controller) { task = undefined; busy.value = false } }
@@ -108,6 +142,19 @@ export function usePdfInlineText(host: {
       } else {
         const result = enterPdfListItem(body.items, id, start, end)
         void transition({ ...body, items: result.records }, result.id, 0)
+      }
+    } catch (reason) { host.report(reason) }
+  }
+  function deleteBoundary(direction: 'forward' | 'backward', start: number, end = start): void {
+    const editing = draft.value, body = editing?.body, id = editing?.recordId
+    if (!editing || !body || !id || body.kind === 'table' || !current() || editing.composing || busy.value) return
+    try {
+      if (body.kind === 'paragraph') {
+        const result = deletePdfTextRecordBoundary(body.blocks, id, direction, start, end)
+        if (result) void transition({ ...body, blocks: result.records }, result.id, result.offset)
+      } else {
+        const result = deletePdfListItemBoundary(body.items, id, direction, start, end)
+        if (result) void transition({ ...body, items: result.records }, result.id, result.offset)
       }
     } catch (reason) { host.report(reason) }
   }
@@ -134,7 +181,9 @@ export function usePdfInlineText(host: {
   watch([host.pdf, host.studio, host.pageId, host.revision, () => host.studio().currentUserId, host.allowed,
     () => host.selectedId?.()], () => { if (origin && !current()) clear() })
   onScopeDispose(clear)
-  const appearance = computed(() => draft.value && pdfInlineAppearance(draft.value.object, draft.value.body, draft.value.recordId))
-  const bounds = computed(() => draft.value?.records.find(record => record.id === draft.value?.recordId)?.bounds)
-  return { draft, busy, appearance, bounds, start, commit, cancel, change, composition, split, navigate }
+  const recordLayout = computed(() => draft.value?.records.find(record => record.id === draft.value?.recordId))
+  const appearance = computed(() => draft.value && pdfInlineAppearance(draft.value.object, draft.value.body, draft.value.recordId, recordLayout.value))
+  const bounds = computed(() => recordLayout.value?.bounds)
+  const textBounds = computed(() => recordLayout.value?.textBounds)
+  return { draft, busy, appearance, bounds, textBounds, start, commit, cancel, change, composition, split, navigate, deleteBoundary }
 }

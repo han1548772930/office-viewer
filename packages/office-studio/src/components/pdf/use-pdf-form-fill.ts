@@ -1,9 +1,9 @@
-import { computed, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { PDF_COMMANDS, type FPdf, type PdfFormField, type PdfFormValue } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { samePdfFormValue } from '../../features/pdf/pdf-form-model.ts'
 
-interface FormOwner { pdf: FPdf; studio: OfficeStudio; userId: string; revision: number; widgetId: string }
+interface FormOwner { pdf: FPdf; studio: OfficeStudio; userId: string; revision: number; widgetId: string; initialValue?: PdfFormValue }
 
 export function usePdfFormFill(options: {
   pdf: () => FPdf
@@ -27,6 +27,7 @@ export function usePdfFormFill(options: {
   const focusRequest = ref(0)
   const composing = ref(false)
   let owner: FormOwner | undefined
+  let focusEpoch = 0
 
   const fields = computed(() => {
     void options.revision.value
@@ -40,21 +41,26 @@ export function usePdfFormFill(options: {
 
   function capture(widgetId: string): FormOwner {
     const studio = options.studio()
-    return { pdf: options.pdf(), studio, userId: studio.currentUserId, revision: options.revision.value, widgetId }
+    return { pdf: options.pdf(), studio, userId: studio.currentUserId, revision: options.revision.value, widgetId,
+      initialValue: fields.value.find(field => field.id === widgetId)?.value }
   }
 
   function canFill(): boolean {
     return active.value && options.visible() && options.enabled.value && options.pdf().can('view') && options.permitted()
   }
 
-  function current(context: FormOwner): boolean {
+  function sameSession(context: FormOwner): boolean {
     return canFill() && !context.studio.isDisposed && context.pdf === options.pdf() && context.studio === options.studio()
-      && context.userId === context.studio.currentUserId && context.revision === options.revision.value
-      && context.pdf.getRevision() === context.revision && context.widgetId === selectedId.value
+      && context.userId === context.studio.currentUserId && context.widgetId === selectedId.value
       && selected.value?.pageId === options.pageId.value
   }
 
+  function current(context: FormOwner): boolean {
+    return sameSession(context) && context.revision === options.revision.value && context.pdf.getRevision() === context.revision
+  }
+
   function discard(): void {
+    focusEpoch++
     owner = undefined
     selectedId.value = ''
     draft.value = undefined
@@ -65,6 +71,7 @@ export function usePdfFormFill(options: {
   function requestFocus(): void { focusRequest.value++ }
 
   function load(field: PdfFormField, focus: boolean): void {
+    focusEpoch++
     const context = capture(field.id)
     owner = context
     selectedId.value = field.id
@@ -89,6 +96,7 @@ export function usePdfFormFill(options: {
         error.value = '表单字段未修改。'
         return false
       }
+      if (owner !== context || selectedId.value !== context.widgetId) return true
       if (context.pdf === options.pdf() && context.studio === options.studio() && context.userId === context.studio.currentUserId && canFill()) {
         const updated = fields.value.find(item => item.id === context.widgetId)
         if (updated) { owner = capture(updated.id); draft.value = updated.value; error.value = ''; return true }
@@ -130,8 +138,10 @@ export function usePdfFormFill(options: {
     const before = capture(selectedId.value)
     discard()
     active.value = false
+    const epoch = focusEpoch
     if (restoreFocus) void nextTick(() => {
-      if (!active.value && before.pdf === options.pdf() && before.studio === options.studio() && before.userId === before.studio.currentUserId && options.visible()) options.focus()
+      if (epoch === focusEpoch && !active.value && !before.studio.isDisposed && before.pdf === options.pdf() && before.studio === options.studio()
+        && before.userId === before.studio.currentUserId && before.revision === options.revision.value && options.visible()) options.focus()
     })
     return true
   }
@@ -160,9 +170,9 @@ export function usePdfFormFill(options: {
   }
 
   function change(value: PdfFormValue, immediate = false): void {
-    if (!owner || !current(owner) || selected.value?.readOnly) return
+    if (!owner || !sameSession(owner) || selected.value?.readOnly) return
     draft.value = value
-    error.value = ''
+    if (current(owner)) error.value = ''
     if (immediate) commit()
   }
 
@@ -179,15 +189,25 @@ export function usePdfFormFill(options: {
   watch([options.pdf, options.studio, () => options.studio().currentUserId, options.enabled, options.visible], () => {
     if (!owner || !current(owner)) stop(false, false)
   })
+  watch(active, value => { if (!value && owner) discard() })
   watch(options.pdf, () => { properties.value = false })
   watch(options.pageId, id => { if (selected.value && selected.value.pageId !== id) discard() })
-  watch(options.revision, () => {
-    const field = selected.value
-    if (owner && !current(owner)) {
-      if (field && canFill() && field.pageId === options.pageId.value) load(field, false)
-      else discard()
-    }
-  })
+  function refresh(): void {
+    const context = owner, field = selected.value, value = draft.value
+    if (!context || current(context)) return
+    if (!field || !value || !canFill() || context.pdf !== options.pdf() || context.studio !== options.studio()
+      || context.studio.isDisposed || context.userId !== context.studio.currentUserId || field.pageId !== options.pageId.value) { discard(); return }
+    // Rebase only when the field itself has not changed. A remote edit to another
+    // field must not replace local text or reset an active composition.
+    if (context.initialValue && samePdfFormValue(context.initialValue, field.value)) {
+      owner = capture(field.id)
+      error.value = ''
+    } else if (!composing.value && context.initialValue && samePdfFormValue(value, context.initialValue)) load(field, false)
+    else error.value = '此字段已被其他操作修改。当前输入已保留，请按 Esc 载入新值后继续。'
+  }
+  watch(options.revision, refresh)
+  watch(composing, value => { if (!value) refresh() })
+  onScopeDispose(discard)
 
   return { active, fields, pageFields, editableFields, selected, draft, focusRequest, properties, error, composing,
     toggle, select, pickOnCanvas, navigate, stop, reset, commit, change, cancelDraft, releaseField }

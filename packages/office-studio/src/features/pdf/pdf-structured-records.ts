@@ -1,15 +1,100 @@
-import { MAX_PDF_PARAGRAPH_BLOCKS, nextPdfRecordId, type PdfListItem, type PdfParagraphBlock } from './pdf-structured-content.ts'
+import { MAX_PDF_PARAGRAPH_BLOCKS, MAX_PDF_TEXT_RECORD_BYTES, nextPdfRecordId, pdfStructuredRgb,
+  type PdfBlockTextStyle, type PdfListItem, type PdfParagraphBlock } from './pdf-structured-content.ts'
+
+/** A collapsed UTF-16 selection in the surviving durable record. */
+export interface PdfTextRecordSelection { readonly id: string; readonly offset: number }
+export type PdfTextDeleteDirection = 'backward' | 'forward'
+export interface PdfTextRecordBoundaryResult<T extends PdfParagraphBlock> extends PdfTextRecordSelection { readonly records: readonly T[] }
+
+function validateTextSelection(text: string, start: number, end: number): void {
+  const dividesSurrogate = (offset: number) => offset > 0 && offset < text.length
+    && text.charCodeAt(offset - 1) >= 0xd800 && text.charCodeAt(offset - 1) <= 0xdbff
+    && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > text.length
+    || dividesSurrogate(start) || dividesSurrogate(end)) throw new RangeError('Invalid PDF text selection.')
+}
+
+function atDeleteBoundary(text: string, direction: PdfTextDeleteDirection, start: number, end: number): boolean {
+  if (direction !== 'backward' && direction !== 'forward') throw new RangeError('Invalid PDF text delete direction.')
+  validateTextSelection(text, start, end)
+  return start === end && start === (direction === 'backward' ? 0 : text.length)
+}
+
+function sameTextStyle(first?: PdfBlockTextStyle, second?: PdfBlockTextStyle): boolean {
+  const keys = ['fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strikeout'] as const
+  if (keys.some(key => first?.[key] !== second?.[key])) return false
+  if (first?.fill === undefined || second?.fill === undefined) return first?.fill === second?.fill
+  const left = pdfStructuredRgb(first.fill), right = pdfStructuredRgb(second.fill)
+  return left.every((channel, index) => channel === right[index])
+}
+
+/**
+ * Handles only a collapsed Backspace/Delete at a record boundary. The left ID
+ * survives and the caret stays at the join. Mixed local text styles are rejected
+ * until the structured model can preserve both runs; neither input is discarded.
+ */
+export function deletePdfTextRecordBoundary<T extends PdfParagraphBlock>(records: readonly T[], id: string,
+  direction: PdfTextDeleteDirection, start: number, end = start): PdfTextRecordBoundaryResult<T> | null {
+  const index = pdfRecordIndex(records, id), current = records[index]!
+  if (!atDeleteBoundary(current.text, direction, start, end)) return null
+  // Univer doc-delete.command.ts clears an empty centered paragraph or its
+  // leading indentation before removing the preceding paragraph boundary.
+  if (direction === 'backward') {
+    const style = current.style
+    let reset: T | undefined
+    if (current.text === '' && style?.align === 'center') reset = { ...current, style: { ...style, align: 'left' } }
+    else if ((style?.indent ?? 0) > 0 || (style?.firstLineIndent ?? 0) > 0) {
+      const { indent: _indent, firstLineIndent: _firstLineIndent, ...remaining } = style!
+      reset = { ...current, style: remaining }
+    }
+    if (reset) return { records: updatePdfRecord(records, id, () => reset), id, offset: 0 }
+  }
+  const leftIndex = direction === 'backward' ? index - 1 : index
+  const left = records[leftIndex], right = records[leftIndex + 1]
+  if (!left || !right) return null
+  if (left.text && right.text && !sameTextStyle(left.textStyle, right.textStyle)) {
+    throw new TypeError('Cannot merge PDF records with different local text styles.')
+  }
+  const text = left.text + right.text
+  if (text.length > MAX_PDF_TEXT_RECORD_BYTES || new TextEncoder().encode(text).length > MAX_PDF_TEXT_RECORD_BYTES) {
+    throw new RangeError('PDF merged text record exceeds the text limit.')
+  }
+  const source = left.text ? left : right
+  const merged = { ...left, text, style: source.style, textStyle: source.textStyle }
+  return { records: [...records.slice(0, leftIndex), merged, ...records.slice(leftIndex + 2)], id: left.id, offset: left.text.length }
+}
+
+/** Backspace lowers/exits a list first; merges reattach the removed item's descendants. */
+export function deletePdfListItemBoundary(items: readonly PdfListItem[], id: string, direction: PdfTextDeleteDirection,
+  start: number, end = start): PdfTextRecordBoundaryResult<PdfListItem> | null {
+  const index = pdfRecordIndex(items, id), current = items[index]!
+  if (!atDeleteBoundary(current.text, direction, start, end)) return null
+  if (direction === 'backward' && !current.paragraph) {
+    const records = current.level > 0
+      ? setPdfListItemLevel(items, id, current.level - 1)
+      : setPdfListItemParagraph(items, id, true)
+    return { records, id, offset: 0 }
+  }
+  const next = deletePdfTextRecordBoundary(items, id, direction, start, end)
+  if (!next || next.records.length === items.length) return next
+  const leftIndex = direction === 'backward' ? index - 1 : index, rightIndex = leftIndex + 1
+  const left = items[leftIndex]!, right = items[rightIndex]!, subtreeEnd = pdfListSubtreeEnd(items, rightIndex)
+  const delta = (left.paragraph ? -1 : left.level) - right.level
+  const records = next.records.map((item, nextIndex) => {
+    if (nextIndex < rightIndex || nextIndex >= subtreeEnd - 1 || !delta) return item
+    const level = item.level + delta
+    if (level < 0 || level > 8) throw new RangeError('PDF merged list exceeds the nesting level limit.')
+    return { ...item, level }
+  })
+  return { ...next, records }
+}
 
 /** Splits one text record at a UTF-16 selection and inherits its paragraph and text formatting. */
 export function splitPdfTextRecord<T extends PdfParagraphBlock>(records: readonly T[], id: string, start: number, end = start,
   prefix = 'paragraph'): { records: readonly T[]; id: string } {
   const index = pdfRecordIndex(records, id), current = records[index]!
   if (records.length >= MAX_PDF_PARAGRAPH_BLOCKS) throw new RangeError('PDF paragraph block limit exceeded.')
-  const dividesSurrogate = (offset: number) => offset > 0 && offset < current.text.length
-    && current.text.charCodeAt(offset - 1) >= 0xd800 && current.text.charCodeAt(offset - 1) <= 0xdbff
-    && current.text.charCodeAt(offset) >= 0xdc00 && current.text.charCodeAt(offset) <= 0xdfff
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > current.text.length
-    || dividesSurrogate(start) || dividesSurrogate(end)) throw new RangeError('Invalid PDF text split selection.')
+  validateTextSelection(current.text, start, end)
   const nextId = nextPdfRecordId(prefix, records)
   const first = { ...current, text: current.text.slice(0, start) }
   const next = { ...current, id: nextId, text: current.text.slice(end) }

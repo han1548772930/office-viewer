@@ -76,6 +76,51 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(list.getData().body).toMatchObject({ listKind: 'unordered', preset: 'unorderedSquare', startNumber: 1 })
   })
 
+  test('paragraph boundary Facade returns a stable UTF-16 caret and uses one owning transaction', () => {
+    const { page, lock, updates } = fixture()
+    const paragraph = insertPdfParagraph(page, { text: 'A😀' })
+    paragraph.appendBlock({ id: 'right', text: 'B' })
+    const left = paragraph.getBlocks()[0]!.id, before = updates()
+    expect(paragraph.deleteBlockBoundary('right', 'backward', 0)).toEqual({ id: left, offset: 3 })
+    expect(paragraph.getBlocks()).toMatchObject([{ id: left, text: 'A😀B' }])
+    expect(updates()).toBe(before + 1)
+    expect(paragraph.deleteBlockBoundary(left, 'backward', 0)).toBeNull()
+    expect(paragraph.deleteBlockBoundary(left, 'forward', 4)).toBeNull()
+    expect(updates()).toBe(before + 1)
+    paragraph.appendBlock({ id: 'styled', text: 'Styled', textStyle: { bold: true } })
+    const accepted = updates()
+    expect(() => paragraph.deleteBlockBoundary('styled', 'backward', 0)).toThrow(/different local text styles/)
+    expect(updates()).toBe(accepted)
+    paragraph.setBlockTextStyle(left, { bold: true })
+    const saved = paragraph.getBlocks(), revision = updates()
+    lock()
+    expect(() => paragraph.deleteBlockBoundary(left, 'forward', 4)).toThrow(/not accepted/)
+    expect(paragraph.getBlocks()).toEqual(saved)
+    expect(updates()).toBe(revision)
+  })
+
+  test('list boundary Facade preserves numbering, subtree formatting and permissions during exit and joins', () => {
+    const { page, lock, updates } = fixture()
+    const list = insertPdfList(page, { text: 'Parent', kind: 'ordered', preset: 'orderedMultilevel' })
+    list.appendItem({ id: 'child', text: 'Child', level: 1 }).appendItem({ id: 'deep', text: 'Deep', level: 2, textStyle: { italic: true } })
+    list.setStartNumber(7)
+    const original = list.getItems(), revision = updates()
+    expect(list.deleteItemBoundary('child', 'backward', 0)).toEqual({ id: 'child', offset: 0 })
+    expect(list.getItems().map(item => item.level)).toEqual([0, 0, 1])
+    expect(list.deleteItemBoundary('child', 'backward', 0)).toEqual({ id: 'child', offset: 0 })
+    expect(list.getItems()[1]?.paragraph).toBe(true)
+    expect(list.deleteItemBoundary('child', 'backward', 0)).toEqual({ id: original[0]!.id, offset: 6 })
+    expect(list.getData().body).toMatchObject({ startNumber: 7, items: [
+      { id: original[0]!.id, text: 'ParentChild', level: 0 }, { id: 'deep', text: 'Deep', level: 0, textStyle: { italic: true } },
+    ] })
+    expect(updates()).toBe(revision + 3)
+    const saved = list.getItems()
+    lock()
+    expect(() => list.deleteItemBoundary('deep', 'backward', 0)).toThrow(/not accepted/)
+    expect(list.getItems()).toEqual(saved)
+    expect(updates()).toBe(revision + 3)
+  })
+
   test('shared table operations retain cell identity, merge coverage, and physical track dimensions', () => {
     const { page, updates } = fixture()
     const table = insertPdfTable(page, { rowCount: 2, columnCount: 2, width: 240, height: 100, cellTexts: ['A', 'B', 'C', 'D'] })
@@ -123,6 +168,121 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     expect(() => list.setItemParagraph(next, true)).toThrow(/not accepted/)
     expect(list.getItems()[1]).not.toHaveProperty('paragraph')
     expect(updates()).toBe(4)
+  })
+
+  test('new table cells use Univer margins while existing omitted margins remain compatible', () => {
+    const defaults = { top: 5, right: 10, bottom: 5, left: 10 }
+    const { page } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 1 })
+    expect(table.getCell(0, 0).getStyle().padding).toEqual(defaults)
+    const original = table.getCell(0, 0)
+    original.setStyle({ fill: '#123456', padding: { top: 1, right: 2, bottom: 3, left: 4 } })
+    table.insertRow(1).insertColumn(1)
+    expect(original.getStyle()).toMatchObject({ padding: { top: 1, right: 2, bottom: 3, left: 4 } })
+    expect(table.getCell(0, 1).getStyle().padding).toEqual(defaults)
+    expect(table.getCell(1, 0).getStyle().padding).toEqual(defaults)
+    expect(table.getCell(1, 1).getStyle().padding).toEqual(defaults)
+    const legacy = { ...newPdfTable(1, 1), cells: [{ id: 'old', text: 'Legacy' }] }
+    expect(normalizePdfStructuredContent(legacy)).toMatchObject({ cells: [{ id: 'old', text: 'Legacy' }] })
+    const normalized = normalizePdfStructuredContent(legacy)
+    expect(normalized.kind === 'table' && normalized.cells[0]!.style).toBeUndefined()
+  })
+
+  test('cell style clearing exposes the theme through the same command and refuses locked edits', () => {
+    const { page, lock, updates } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 1 })
+    const cell = table.getCell(0, 0)
+    table.setTheme({ styleId: 'dark', options: { firstRow: true } })
+    cell.setStyle({ fill: '#102030', fontColor: '#abcdef', verticalAlign: 'middle' })
+    cell.clearStyle()
+    expect(cell.getStyle()).toEqual({})
+    expect(table.getTheme()).toEqual({ styleId: 'dark', options: { firstRow: true } })
+    expect(updates()).toBe(3)
+    cell.setStyle({ verticalAlign: 'bottom' })
+    lock()
+    expect(() => cell.clearStyle()).toThrow(/not accepted/)
+    expect(cell.getStyle().verticalAlign).toBe('bottom')
+    expect(updates()).toBe(4)
+  })
+
+  test('local cell fonts preserve layout and explicit false overrides through editing, search, merge and clearing', () => {
+    const { page, objects, lock, updates } = fixture()
+    const table = insertPdfTable(page, { rowCount: 1, columnCount: 2, cellTexts: ['First', 'Second'] })
+    const cell = table.getCell(0, 1), originalId = cell.getId()
+    cell.setStyle({ fontColor: '#369', fill: '#fedcba', verticalAlign: 'bottom', padding: { top: 1, right: 2, bottom: 3, left: 4 } })
+    const typography = { fontFamily: 'Courier', fontSize: 24, bold: false, italic: true, underline: true, strikeout: true }
+    cell.setTextStyle(typography)
+    expect(cell.getTextStyle()).toEqual(typography)
+    expect(Object.isFrozen(cell.getTextStyle())).toBe(true)
+    cell.setTextStyle({ italic: false })
+    expect(cell.getTextStyle()).toEqual({ ...typography, italic: false })
+    const replaced = applyPdfObjectReplacements(objects, new Map([['2', 'Edited']]))
+    expect(replaced[0]?.body).toMatchObject({ cells: [{ text: 'First' }, {
+      text: 'Edited', style: { ...typography, italic: false, verticalAlign: 'bottom' },
+    }] })
+    table.merge({ top: 0, left: 0, bottom: 0, right: 1 }).split(0, 0)
+    expect(table.getCell(0, 1).getId()).toBe(originalId)
+    expect(cell.getTextStyle()).toEqual({ ...typography, italic: false })
+    cell.clearTextStyle()
+    expect(JSON.stringify(cell.getTextStyle())).toBe('{}')
+    expect(cell.getStyle()).toMatchObject({ fontColor: [.2, .4, .6], verticalAlign: 'bottom',
+      padding: { top: 1, right: 2, bottom: 3, left: 4 } })
+    cell.setTextStyle({ bold: false, fontSize: 18 })
+    const before = updates()
+    lock()
+    expect(() => cell.clearTextStyle()).toThrow(/not accepted/)
+    expect(() => cell.setTextStyle({ fontSize: 20 })).toThrow(/not accepted/)
+    expect(cell.getTextStyle()).toMatchObject({ bold: false, fontSize: 18 })
+    expect(updates()).toBe(before)
+  })
+
+  test('table theme switching and restoration retain merged cell styles and reject unauthorized changes', () => {
+    const { page, lock, updates } = fixture()
+    const table = insertPdfTable(page, { rowCount: 2, columnCount: 2, cellTexts: ['Heading', 'Hidden', 'Body', 'Local'] })
+    const hidden = table.getCell(0, 1), local = table.getCell(1, 1)
+    hidden.setStyle({ fontFamily: 'Courier', fontSize: 24, bold: false, fill: '#123456',
+      borders: { right: { color: '#abcdef', width: 2 } } })
+    local.setStyle({ fontColor: '#369', fill: '#fedcba', italic: false, underline: true, verticalAlign: 'bottom' })
+    table.merge({ top: 0, left: 0, bottom: 0, right: 1 })
+    const before = table.getData().body, revision = updates()
+    const options = { firstRow: true, firstCol: false, lastRow: false, lastCol: true, bandRow: true, bandCol: false }
+    for (const styleId of ['plain', 'light', 'medium', 'dark'] as const) {
+      table.setTheme({ styleId, options })
+      expect(table.getTheme()).toEqual({ styleId, options })
+      expect(table.getData().body.cells).toEqual(before.cells)
+      expect(table.getData().body.merges).toEqual(before.merges)
+    }
+    table.clearTheme()
+    expect(updates()).toBe(revision + 5)
+    expect(table.getTheme()).toEqual({})
+    expect(table.getData().body).toEqual(before)
+    table.clearTheme()
+    expect(updates()).toBe(revision + 5)
+    table.split(0, 0)
+    expect(table.getCell(0, 1).getId()).toBe(hidden.getId())
+    expect(table.getCell(0, 1).getStyle()).toEqual(before.cells[1]!.style)
+    table.setTheme({ styleId: 'dark', options })
+    const saved = table.getData().body, accepted = updates()
+    lock()
+    expect(() => table.clearTheme()).toThrow(/not accepted/)
+    expect(() => table.setTheme({ styleId: 'light' })).toThrow(/not accepted/)
+    expect(table.getData().body).toEqual(saved)
+    expect(updates()).toBe(accepted)
+  })
+
+  test('cell font validation shares paragraph bounds and never publishes malformed typography', () => {
+    const { page, updates } = fixture()
+    const cell = insertPdfTable(page, { rowCount: 1, columnCount: 1 }).getCell(0, 0)
+    for (const style of [
+      { fontSize: 0 }, { fontSize: 289 }, { fontSize: Number.NaN }, { fontFamily: '' }, { fontFamily: ' ' },
+      { fontFamily: '字'.repeat(342) }, { bold: 'true' }, { italic: 1 }, { underline: null }, { strikeout: [] },
+    ]) expect(() => cell.setTextStyle(style as Parameters<typeof cell.setTextStyle>[0])).toThrow(/text style/)
+    expect(updates()).toBe(0)
+    expect(cell.getStyle()).toMatchObject({ padding: { top: 5, right: 10, bottom: 5, left: 10 } })
+    cell.setTextStyle({ fontFamily: 'Courier', fontSize: 24, bold: true })
+    cell.setTextStyle({ fontFamily: undefined, bold: undefined })
+    expect(JSON.stringify(cell.getTextStyle())).toBe('{"fontSize":24}')
+    expect(updates()).toBe(2)
   })
 
   test('search replacement updates the bodies without rewriting merged hidden cell text', () => {

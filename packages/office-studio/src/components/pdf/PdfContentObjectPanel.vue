@@ -242,6 +242,7 @@ function resetCrop(): void {
       @compositionstart="composing = true" @compositionend="composing = false">
       <template v-if="draft.body">
         <PdfTableContentFields v-if="draft.body.kind === 'table' && object.body?.kind === 'table'" :key="'table-' + object.id" ref="tableEditor" :body="draft.body"
+          :font-name="draft.fontName" :font-size="draft.fontSize" :bold="draft.bold" :italic="draft.italic"
           :saved-body="object.body" :selection="tableCell" :composing="composing" :editable="editable" :width="tableAxesSwapped ? draft.height : draft.width"
           :height="tableAxesSwapped ? draft.width : draft.height" @update="updateBody" @resize="resizeTable"
           @select="selectSavedTableCell" @reject="error = $event" @request-delete-table="requestDeleteTable" />

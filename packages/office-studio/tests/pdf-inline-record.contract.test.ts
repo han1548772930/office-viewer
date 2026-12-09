@@ -23,6 +23,11 @@ describe('native PDF record input geometry and retained text', () => {
     expect(next).toMatchObject({ cells: [{ text: 'Edited', style: { fontColor: '#f00' } }, { text: 'Retained' }], merges: body.merges })
     expect(body.cells[0]!.text).toBe('')
     expect(pdfInlineAppearance(source, next, body.cells[0]!.id).textColor).toEqual([1, 0, 0])
+    const native = pdfInlineAppearance(source, next, body.cells[0]!.id, {
+      id: body.cells[0]!.id, bounds: [0, 0, 1, 1], textColor: [1, 1, 1], fill: [.1, .2, .3],
+    })
+    expect(native.textColor).toEqual([1, 1, 1])
+    expect(native.fill).toEqual([.1, .2, .3])
     expect(() => changePdfInlineRecord(body, 'missing', '')).toThrow(/no longer exists/)
   })
   it('chooses the nearest native record when double-clicking the gap between paragraphs', () => {

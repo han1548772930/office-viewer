@@ -36,6 +36,23 @@ for (const rotation of [0, 90] as const) {
     await input.press('Enter')
     await expect(input).toHaveValue('After')
     await expect(paper.locator('.pdf-inline-text')).toHaveAttribute('aria-busy', 'false')
+    await evaluateWorkbench(page, ({ studio }) => {
+      const guard = studio.events.addEvent('BeforeCommandExecute', event => {
+        if (event.id === 'pdf.ui.delete-text-record-boundary') event.cancel = true
+      })
+      Object.assign(window, { releasePdfRecordBoundary: () => guard.dispose() })
+    })
+    await input.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(0, 0))
+    await input.press('Backspace')
+    await expect(input).toHaveValue('After')
+    await page.evaluate(() => (window as Window & { releasePdfRecordBoundary: () => void }).releasePdfRecordBoundary())
+    await input.press('Backspace')
+    await expect(input).toHaveValue('BeforeAfter')
+    await expect(paper.locator('.pdf-inline-text')).toHaveAttribute('data-pdf-record-id', identity.record)
+    await expect.poll(() => input.evaluate(element => (element as HTMLTextAreaElement).selectionStart)).toBe(6)
+    await input.press('Enter')
+    await expect(input).toHaveValue('After')
+    await expect(paper.locator('.pdf-inline-text')).toHaveAttribute('aria-busy', 'false')
     await input.fill('Second')
     await input.dispatchEvent('compositionstart')
     const blocked = await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.hand', { unitId: officeAPI.getActivePdf()!.getId() }))
@@ -52,3 +69,30 @@ for (const rotation of [0, 90] as const) {
     await expect.poll(async () => (await records()).map(record => record.text)).toEqual(['Before', 'Second'])
   })
 }
+
+test('PDF native content layout shares view permissions, cancellation and command locks without content history', async ({ page }) => {
+  await page.goto('/')
+  const result = await evaluateWorkbench(page, async ({ officeAPI, studio }) => {
+    const pdf = officeAPI.createPdf({ name: 'Layout command' }), target = pdf.getPageByIndex(0)!
+    const block = target.insertParagraph({ left: 50, top: 60, width: 200, height: 120, text: 'Layout' })
+    const revision = pdf.getRevision(), request = () => pdf.getContentLayout(target.getId(), block.getId())
+    const cancelled = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.unitId === pdf.getId() && event.id === 'pdf.operation.layout-content') event.cancel = true
+    })
+    const eventRejected = await request().then(() => false, () => true)
+    cancelled.dispose()
+    const lock = studio.acquireCommandLock(['pdf.operation.layout-content'], { id: 'layout-test', message: 'Locked' }, { unitId: pdf.getId() })
+    const lockRejected = await request().then(() => false, () => true)
+    lock.dispose()
+    const guard = officeAPI.registerPdfPermissionProvider(pdf.getId(), ({ action }) => action !== 'view')
+    const denied = await request().then(() => false, () => true)
+    guard.dispose()
+    const records = await request()
+    const controller = new AbortController(); controller.abort()
+    const aborted = await pdf.getContentLayout(target.getId(), block.getId(), { signal: controller.signal }).then(() => false, () => true)
+    return { eventRejected, lockRejected, denied, aborted, records: records.map(record => record.id), expected: block.getBlocks()[0]!.id,
+      revision, after: pdf.getRevision() }
+  })
+  expect(result).toMatchObject({ eventRejected: true, lockRejected: true, denied: true, aborted: true, after: result.revision })
+  expect(result.records).toEqual([result.expected])
+})

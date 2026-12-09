@@ -17,7 +17,7 @@ export function changePdfInlineRecord(body: PdfStructuredContent, id: string, te
   return { ...body, items: body.items.map(item => item.id === id ? { ...item, text } : item) }
 }
 
-export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string): PdfContentObject {
+export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructuredContent, id?: string, layout?: PdfContentRecordLayout): PdfContentObject {
   if (!body || !id) return object
   const record = pdfInlineRecords(body).find(record => record.id === id)
   if (!record) return object
@@ -25,8 +25,10 @@ export function pdfInlineAppearance(object: PdfContentObject, body?: PdfStructur
     const cell = body.cells.find(cell => cell.id === id)!
     const fill = cell.style?.fill
     return { ...object, body, text: cell.text, alignment: cell.style?.horizontalAlignment ?? object.alignment,
-      textColor: cell.style?.fontColor ? pdfStructuredRgb(cell.style.fontColor) : object.textColor,
-      fill: fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
+      fontName: cell.style?.fontFamily ?? object.fontName, fontSize: cell.style?.fontSize ?? object.fontSize,
+      bold: cell.style?.bold ?? object.bold, italic: cell.style?.italic ?? object.italic,
+      textColor: layout?.textColor ?? (cell.style?.fontColor ? pdfStructuredRgb(cell.style.fontColor) : object.textColor),
+      fill: layout?.fill !== undefined ? layout.fill : fill ? pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill) : object.fill }
   }
   const block = body.kind === 'paragraph' ? body.blocks.find(block => block.id === id)! : body.items.find(item => item.id === id)!
   return { ...object, body, text: block.text, fontName: block.textStyle?.fontFamily ?? object.fontName,

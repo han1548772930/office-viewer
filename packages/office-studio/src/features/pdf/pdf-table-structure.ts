@@ -1,4 +1,4 @@
-import { claimPdfRecordId, pdfTableSize, type PdfTableContent, type PdfTableRange } from './pdf-structured-content.ts'
+import { claimPdfRecordId, newPdfTableCellStyle, pdfTableSize, type PdfTableContent, type PdfTableRange } from './pdf-structured-content.ts'
 
 export interface PdfTableCellPosition { readonly row: number; readonly column: number }
 
@@ -45,7 +45,7 @@ function remapTable(table: PdfTableContent, rows: readonly (number | null)[], co
   const ids = new Set(table.cells.map(cell => cell.id))
   const cells = rows.flatMap(row => columns.map(column => {
     if (row !== null && column !== null) return table.cells[row * table.columnCount + column]!
-    return { id: claimPdfRecordId('cell', ids), text: '' }
+    return { id: claimPdfRecordId('cell', ids), text: '', style: newPdfTableCellStyle() }
   }))
   const rowMap = new Map(rows.map((row, index) => [row, index])), columnMap = new Map(columns.map((column, index) => [column, index]))
   const merges = table.merges.flatMap(merge => {

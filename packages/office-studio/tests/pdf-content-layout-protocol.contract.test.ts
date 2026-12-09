@@ -29,7 +29,7 @@ describe('PDF content layout Worker boundary', () => {
       { onMetrics: value => reported.push(value) })
     const context = await h.sent
     expect(context).toMatchObject({ kind: 'layout', protocolVersion: 2, unitId: 'pdf', baseRevision: 4 })
-    const records = [{ id: 'first', bounds: [0, 0, 1, .5] }]
+    const records = [{ id: 'first', bounds: [0, 0, 1, .5], textBounds: [.1, .1, .9, .4], textColor: [1, 0, 0], fill: null }]
     h.reply(context, records)
     expect(await result).toEqual(records)
     expect(reported).toEqual([metrics])
@@ -41,6 +41,9 @@ describe('PDF content layout Worker boundary', () => {
     [{ id: 'first', bounds: [0, 0, 1, .5] }, { id: 'first', bounds: [0, .5, 1, 1] }],
     [{ id: 'first', bounds: [0, 0, Infinity, 1] }],
     [{ id: 'first', bounds: [0, .5, 1, .4] }],
+    [{ id: 'first', bounds: [0, 0, 1, .5], textBounds: [0, .1, 1, .8] }],
+    [{ id: 'first', bounds: [0, 0, 1, .5], textColor: [1, -1, 0] }],
+    [{ id: 'first', bounds: [0, 0, 1, .5], fill: '#fff' }],
   ].map(records => ({ records })))('rejects invalid record layouts and releases the failed task: %j', async ({ records }) => {
     const h = workerHarness()
     const result = runNativePdf(h.create, 'pdf', 4, { type: 'contentLayout', source: null, input: { object, width: 200, height: 80 } }, {})

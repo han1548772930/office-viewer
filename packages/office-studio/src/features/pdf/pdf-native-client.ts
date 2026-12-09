@@ -117,7 +117,14 @@ export interface PdfTextSpan {
   readonly glyphs: readonly PdfTextGlyph[]
 }
 export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
-export interface PdfContentRecordLayout { readonly id: string; readonly bounds: readonly [number, number, number, number] }
+export interface PdfContentRecordLayout {
+  readonly id: string
+  readonly bounds: readonly [number, number, number, number]
+  /** Author-oriented normalized text area, including native padding/alignment. */
+  readonly textBounds?: readonly [number, number, number, number]
+  readonly textColor?: readonly [number, number, number]
+  readonly fill?: readonly [number, number, number] | null
+}
 interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
 interface NativePdfImageInfo { width: number; height: number }
 export interface NativePdfObjectImage { format: PdfContentImageFormat; bytes: ArrayBuffer }
@@ -507,12 +514,19 @@ function requestNativePdf(
           const body = request.input.object.body
           const ids = new Set(body?.kind === 'table' ? body.cells.map(cell => cell.id)
             : body?.kind === 'paragraph' ? body.blocks.map(block => block.id) : body?.kind === 'list' ? body.items.map(item => item.id) : [])
+          const rectangle = (value: unknown): value is [number, number, number, number] => Array.isArray(value) && value.length === 4
+            && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= -1e-8 && entry <= 1 + 1e-8)
+            && value[0] < value[2] && value[1] < value[3]
+          const color = (value: unknown) => Array.isArray(value) && value.length === 3
+            && value.every(entry => typeof entry === 'number' && Number.isFinite(entry) && entry >= 0 && entry <= 1)
           if (!Array.isArray(data.records) || data.records.length > ids.size || data.records.some(record => {
             if (!isWasmRecord(record) || typeof record.id !== 'string' || !ids.delete(record.id)
-              || !Array.isArray(record.bounds) || record.bounds.length !== 4) return true
-            const [left, top, right, bottom] = record.bounds
-            return !record.bounds.every(value => typeof value === 'number' && Number.isFinite(value) && value >= -1e-8 && value <= 1 + 1e-8)
-              || !(left < right && top < bottom)
+              || !rectangle(record.bounds)) return true
+            if (record.textBounds !== undefined && (!rectangle(record.textBounds)
+              || record.textBounds[0] < record.bounds[0] - 1e-8 || record.textBounds[1] < record.bounds[1] - 1e-8
+              || record.textBounds[2] > record.bounds[2] + 1e-8 || record.textBounds[3] > record.bounds[3] + 1e-8)) return true
+            return record.textColor !== undefined && !color(record.textColor)
+              || record.fill !== undefined && record.fill !== null && !color(record.fill)
           })) throw new WasmProtocolError('WASM_PROTOCOL_MISMATCH', 'Invalid PDF content record layout.')
           result = data.records as unknown as readonly PdfContentRecordLayout[]
         } else if (request.type === 'text') {

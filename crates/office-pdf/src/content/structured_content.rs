@@ -181,6 +181,18 @@ pub enum PdfTableVerticalAlign {
 #[non_exhaustive]
 pub struct PdfTableCellStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikeout: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_color: Option<[f64; 3]>,
@@ -318,20 +330,26 @@ fn block_style(block: &PdfParagraphBlock) -> Result<(), PdfError> {
             return Err(PdfError::Invalid("Invalid PDF paragraph layout"));
         }
     }
-    if let Some(style) = &block.text_style
-        && (style.font_size.is_some_and(|n| !(1.0..=288.0).contains(&n))
-            || !style.fill.is_none_or(rgb)
-            || style
-                .font_family
-                .as_ref()
-                .is_some_and(|font| font.len() > 1024 || font.trim().is_empty()))
+    if let Some(style) = &block.text_style {
+        text_font(style.font_family.as_deref(), style.font_size)?;
+        if !style.fill.is_none_or(rgb) {
+            return Err(PdfError::Invalid("Invalid PDF paragraph text style"));
+        }
+    }
+    Ok(())
+}
+
+fn text_font(family: Option<&str>, size: Option<f64>) -> Result<(), PdfError> {
+    if size.is_some_and(|n| !(1.0..=288.0).contains(&n))
+        || family.is_some_and(|font| font.len() > 1024 || font.trim().is_empty())
     {
-        return Err(PdfError::Invalid("Invalid PDF paragraph text style"));
+        return Err(PdfError::Invalid("Invalid PDF text font"));
     }
     Ok(())
 }
 
 fn cell_style(style: &PdfTableCellStyle) -> Result<(), PdfError> {
+    text_font(style.font_family.as_deref(), style.font_size)?;
     if !style.fill.is_none_or(rgb)
         || !style.font_color.is_none_or(rgb)
         || style.padding.is_some_and(|p| {
@@ -525,5 +543,63 @@ mod paragraph_tests {
                 "ordinary paragraphs cannot be nested or parent list items"
             );
         }
+    }
+
+    fn cell_style_body(style: Value) -> Value {
+        json!({ "kind":"table", "rowCount":1, "columnCount":1,
+            "rowSizes":[1], "columnSizes":[1], "merges":[],
+            "cells":[{"id":"cell","text":"Styled", "style":style}]
+        })
+    }
+
+    #[test]
+    fn local_cell_typography_keeps_false_overrides_and_rejects_invalid_fonts() {
+        let style = json!({ "fontFamily":"Courier", "fontSize":24, "bold":false,
+            "italic":false, "underline":true, "strikeout":true,
+            "fontColor":[0.2,0.3,0.4], "fill":[0.9,0.8,0.7]
+        });
+        let body: PdfStructuredContent = serde_json::from_value(cell_style_body(style.clone()))
+            .expect("valid local typography DTO");
+        body.validate(&mut 2_097_152)
+            .expect("local font and style bounds");
+        assert_eq!(
+            serde_json::to_value(body).expect("serialize local cell font")["cells"][0]["style"],
+            style,
+            "false typography overrides and independent colors survive serialization"
+        );
+        for invalid in [
+            json!({"fontFamily":""}),
+            json!({"fontFamily":" "}),
+            json!({"fontFamily":"字".repeat(342)}),
+            json!({"fontSize":0}),
+            json!({"fontSize":289}),
+        ] {
+            let body: PdfStructuredContent = serde_json::from_value(cell_style_body(invalid))
+                .expect("well-typed but invalid font values");
+            assert!(
+                body.validate(&mut 2_097_152).is_err(),
+                "invalid local cell font must fail before the writer"
+            );
+        }
+        for invalid in [
+            json!({"bold":"true"}),
+            json!({"italic":1}),
+            json!({"underline":[]}),
+            json!({"strikeout":{}}),
+        ] {
+            assert!(
+                serde_json::from_value::<PdfStructuredContent>(cell_style_body(invalid)).is_err(),
+                "typography flags require booleans"
+            );
+        }
+        let legacy: PdfStructuredContent = serde_json::from_value(cell_style_body(json!({
+            "verticalAlign":"middle"
+        })))
+        .expect("legacy cell style");
+        assert_eq!(
+            serde_json::to_value(legacy).expect("legacy typography remains absent")["cells"][0]["style"],
+            json!({"verticalAlign":"middle"}),
+            "old snapshots do not gain explicit font overrides"
+        );
     }
 }

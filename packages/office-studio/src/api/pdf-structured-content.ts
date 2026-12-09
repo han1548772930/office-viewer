@@ -4,10 +4,10 @@ import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInp
 import { newPdfTable, nextPdfRecordId, pdfStructuredRgb,
   type PdfBlockTextStyle, type PdfListContent, type PdfListItem, type PdfListItemInput, type PdfListKind, type PdfListPreset,
   type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
-  type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableContent, type PdfTableRange,
+  type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableCellTextStyle, type PdfTableContent, type PdfTableRange,
   type PdfTableTheme, type PdfTextFill } from '../features/pdf/pdf-structured-content.ts'
-import { enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel,
-  setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord } from '../features/pdf/pdf-structured-records.ts'
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel,
+  setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord, type PdfTextDeleteDirection, type PdfTextRecordSelection } from '../features/pdf/pdf-structured-records.ts'
 import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
 
 export interface PdfPageElementPlacement extends PdfContentObjectInsertion {
@@ -134,6 +134,13 @@ export class FPdfParagraph extends FPdfStructuredElement<PdfParagraphContent> {
     this.change({ body: { kind: 'paragraph', blocks: next.records } })
     return next.id
   }
+  /** Applies a boundary Backspace/Delete in one transaction and returns the surviving caret. */
+  deleteBlockBoundary(id: string, direction: PdfTextDeleteDirection, start: number, end = start): PdfTextRecordSelection | null {
+    const current = this.getData(), next = deletePdfTextRecordBoundary(current.body.blocks, id, direction, start, end)
+    if (!next) return null
+    this.change({ body: { ...current.body, blocks: next.records } }, current)
+    return Object.freeze({ id: next.id, offset: next.offset })
+  }
   moveBlock(id: string, index: number): this { return this.change({ body: { kind: 'paragraph', blocks: movePdfRecord(this.getBlocks(), id, index) } }) }
   setBlockText(id: string, text: string): this { return this.updateBlock(id, block => ({ ...block, text })) }
   setBlockStyle(id: string, style: PdfParagraphStyle): this { return this.updateBlock(id, block => ({ ...block, style: { ...block.style, ...style } })) }
@@ -171,6 +178,13 @@ export class FPdfList extends FPdfStructuredElement<PdfListContent> {
     const next = enterPdfListItem(body.items, id, start, end)
     this.change({ body: { ...body, items: next.records } })
     return next.id
+  }
+  /** Lowers/exits or merges a list item at its UTF-16 boundary, retaining descendant hierarchy. */
+  deleteItemBoundary(id: string, direction: PdfTextDeleteDirection, start: number, end = start): PdfTextRecordSelection | null {
+    const current = this.getData(), next = deletePdfListItemBoundary(current.body.items, id, direction, start, end)
+    if (!next) return null
+    this.change({ body: { ...current.body, items: next.records } }, current)
+    return Object.freeze({ id: next.id, offset: next.offset })
   }
   /** Converts a root item to ordinary text, or restores its list marker. */
   setItemParagraph(id: string, paragraph: boolean): this {
@@ -213,8 +227,30 @@ export class FPdfTableCell {
   getId(): string { return this.id }
   getText(): string { return this.getData().text }
   getStyle(): Readonly<PdfTableCellStyle> { return this.getData().style ?? Object.freeze({}) }
+  getTextStyle(): Readonly<PdfTableCellTextStyle> {
+    const { fontFamily, fontSize, bold, italic, underline, strikeout } = this.getStyle()
+    return Object.freeze({ fontFamily, fontSize, bold, italic, underline, strikeout })
+  }
   setText(text: string): this { this.table.updateCell(this.id, cell => ({ ...cell, text })); return this }
   setStyle(style: PdfTableCellStyle): this { this.table.updateCell(this.id, cell => ({ ...cell, style: { ...cell.style, ...style } })); return this }
+  /** Removes local appearance overrides so the cell uses its table theme and inherited text style. */
+  clearStyle(): this { this.table.updateCell(this.id, ({ style: _style, ...cell }) => cell); return this }
+  /** Sets typography without changing the cell background, text color, margins or borders. */
+  setTextStyle(style: PdfTableCellTextStyle): this {
+    const { fontFamily, fontSize, bold, italic, underline, strikeout } = style
+    const patch = Object.fromEntries(Object.entries({ fontFamily, fontSize, bold, italic, underline, strikeout })
+      .filter(([key]) => Object.prototype.hasOwnProperty.call(style, key)))
+    return this.setStyle(patch)
+  }
+  /** Restores inherited typography while retaining layout and theme overrides. */
+  clearTextStyle(): this {
+    this.table.updateCell(this.id, cell => {
+      const { fontFamily: _family, fontSize: _size, bold: _bold, italic: _italic,
+        underline: _underline, strikeout: _strikeout, ...style } = cell.style ?? {}
+      return { ...cell, style }
+    })
+    return this
+  }
   private getData(): PdfTableCell {
     const cell = this.table.getData().body.cells.find(cell => cell.id === this.id)
     if (!cell) throw new RangeError('PDF table cell no longer exists.')
@@ -245,6 +281,8 @@ export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
   }
   getTheme(): Readonly<PdfTableTheme> { return this.getData().body.theme ?? Object.freeze({}) }
   setTheme(theme: PdfTableTheme): this { return this.change({ body: { ...this.getData().body, theme } }) }
+  /** Restores the default table appearance without removing cell formatting or contents. */
+  clearTheme(): this { return this.change({ body: { ...this.getData().body, theme: undefined } }) }
   resize(rowCount: number, columnCount: number): this { return this.change({ body: resizePdfTable(this.getData().body, rowCount, columnCount) }) }
   insertRow(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'row', index, 'insert') }) }
   insertColumn(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'column', index, 'insert') }) }

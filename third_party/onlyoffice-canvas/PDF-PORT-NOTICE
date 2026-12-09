@@ -14,3 +14,17 @@ packages/office-studio/src/features/pdf/pdf-page-plan.ts. The app applies a
 durable page plan, materializes inherited attributes before reparenting
 pages, and delegates object decoding and serialization to lopdf. C++ platform
 state, pointers and the source SDK's UI assets are not included.
+
+Native PDF image redaction data adaptation
+Path: core/PdfFile/SrcWriter/RedactOutputDev.cpp,
+      ApplyRedactToRGBA and ApplyRedactToGray (lines 395-511 at the above commit).
+Target: crates/office-pdf/src/security/redaction_images.rs, connected through
+        security/redaction.rs to the existing Worker/WASM redaction operation.
+The sample-space region mapping and erasure algorithm is adapted to owned Rust
+buffers, inverse affine transforms, conservative pixel-area intersection, bounded
+lopdf 0.48.0 / jpeg-decoder 0.3.2 decoding, and a fresh lossless Image XObject.
+The original resource is retired and surviving aliases reject the atomic rewrite.
+Current sample paths cover 8-bit DeviceGray/RGB/CMYK with supported lossless
+filters and Gray/RGB JPEG. Masks, indexed/ICC spaces, reused placements and
+unverified alternate content remain explicit unsupported cases. No C++ runtime,
+external SDK or UI behavior is imported. Copyright and license above apply.

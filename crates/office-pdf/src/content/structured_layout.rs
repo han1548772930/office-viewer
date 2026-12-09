@@ -102,13 +102,21 @@ enum Command<'spec> {
     Graphics(String),
 }
 
+struct RecordLayout {
+    id: String,
+    bounds: Rect,
+    text_bounds: Option<Rect>,
+    text_color: Option<[f64; 3]>,
+    fill: Option<[f64; 3]>,
+}
+
 struct Layout<'spec> {
     spec: &'spec PdfContentObjectSpec,
     unit: f64,
     commands: Vec<Command<'spec>>,
     texts_by_font: BTreeMap<FontStyle<'spec>, Vec<String>>,
     lines: usize,
-    records: Vec<(String, Rect)>,
+    records: Vec<RecordLayout>,
 }
 
 impl<'spec> Layout<'spec> {
@@ -325,14 +333,17 @@ impl<'spec> Layout<'spec> {
                 );
                 let used = lines.len() as f64 * line_height;
                 let height = used.max(line_height).min(content.height);
-                self.records.push((
-                    block.id.clone(),
-                    Rect {
+                self.records.push(RecordLayout {
+                    id: block.id.clone(),
+                    bounds: Rect {
                         y: content.y + content.height - height,
                         height,
                         ..content
                     },
-                ));
+                    text_bounds: None,
+                    text_color: None,
+                    fill: None,
+                });
                 self.lines(
                     lines,
                     style,
@@ -416,14 +427,17 @@ impl<'spec> Layout<'spec> {
             };
             let columns = vertical.columns(&block.text, self.spec.wrap, style.size);
             let used = (columns.len().max(1) as f64 * column_step).min(vertical.rect.width);
-            self.records.push((
-                block.id.clone(),
-                Rect {
+            self.records.push(RecordLayout {
+                id: block.id.clone(),
+                bounds: Rect {
                     x: vertical.rect.x + vertical.rect.width - used,
                     width: used,
                     ..vertical.rect
                 },
-            ));
+                text_bounds: None,
+                text_color: None,
+                fill: None,
+            });
             self.vertical_lines(&columns, style, vertical, 0.0)?;
             width -= columns.len().max(1) as f64 * column_step
                 + paragraph.spacing_after.unwrap_or(0.0) / self.unit;
@@ -433,13 +447,29 @@ impl<'spec> Layout<'spec> {
 
     fn cell_text(
         &mut self,
-        cell: &PdfTableCell,
+        cell: &'spec PdfTableCell,
         rect: Rect,
+        fill: [f64; 3],
         ink: [f64; 3],
     ) -> Result<(), PdfError> {
         let local = cell.style.as_ref();
         let mut style = self.font(None);
+        if let Some(local) = local {
+            style.font.name = local.font_family.as_deref().unwrap_or(style.font.name);
+            style.font.bold = local.bold.unwrap_or(style.font.bold);
+            style.font.italic = local.italic.unwrap_or(style.font.italic);
+            style.size = local.font_size.map_or(style.size, |size| size / self.unit);
+            style.underline = local.underline.unwrap_or(style.underline);
+            style.strikeout = local.strikeout.unwrap_or(style.strikeout);
+        }
         style.color = local.and_then(|style| style.font_color).unwrap_or(ink);
+        let mut record = RecordLayout {
+            id: cell.id.clone(),
+            bounds: rect,
+            text_bounds: None,
+            text_color: Some(style.color),
+            fill: Some(fill),
+        };
         let padding = local
             .and_then(|style| style.padding)
             .unwrap_or(PdfTableCellPadding {
@@ -455,6 +485,7 @@ impl<'spec> Layout<'spec> {
             padding.left / self.unit,
         ]);
         if content.width <= 0.0 || content.height <= 0.0 {
+            self.records.push(record);
             return Ok(());
         }
         let alignment = local
@@ -472,13 +503,21 @@ impl<'spec> Layout<'spec> {
                 first_indent: 0.0,
             };
             let columns = frame.columns(&cell.text, self.spec.wrap, style.size);
-            let remaining = (content.width - columns.len() as f64 * line_height).max(0.0);
-            return self.vertical_lines(
-                &columns,
-                style,
-                frame,
-                block_offset(vertical_align, remaining),
+            let used = (columns.len().max(1) as f64 * line_height).min(content.width);
+            let offset = block_offset(
+                vertical_align,
+                rect.width,
+                content.width,
+                used,
+                padding.right / self.unit,
             );
+            record.text_bounds = Some(Rect {
+                x: content.x + content.width - offset - used,
+                width: used,
+                ..content
+            });
+            self.records.push(record);
+            return self.vertical_lines(&columns, style, frame, offset);
         }
         let lines = content_objects::text_lines_with_indent(
             &cell.text,
@@ -487,23 +526,38 @@ impl<'spec> Layout<'spec> {
             style.size,
             0.0,
         );
-        let remaining = (content.height - lines.len() as f64 * line_height).max(0.0);
-        self.lines(
-            lines,
-            style,
-            content,
-            line_height,
-            0.0,
-            alignment,
-            block_offset(vertical_align, remaining),
-        )
+        let used = (lines.len().max(1) as f64 * line_height).min(content.height);
+        let offset = block_offset(
+            vertical_align,
+            rect.height,
+            content.height,
+            used,
+            padding.top / self.unit,
+        );
+        record.text_bounds = Some(Rect {
+            y: content.y + content.height - offset - used,
+            height: used,
+            ..content
+        });
+        self.records.push(record);
+        self.lines(lines, style, content, line_height, 0.0, alignment, offset)
     }
 }
 
-fn block_offset(alignment: PdfTableVerticalAlign, remaining: f64) -> f64 {
+fn block_offset(
+    alignment: PdfTableVerticalAlign,
+    extent: f64,
+    content_extent: f64,
+    used: f64,
+    start_padding: f64,
+) -> f64 {
+    let remaining = (content_extent - used).max(0.0);
     match alignment {
         PdfTableVerticalAlign::Top => 0.0,
-        PdfTableVerticalAlign::Middle => remaining / 2.0,
+        // Match document cell alignment: center in the whole cell, then respect its margins.
+        PdfTableVerticalAlign::Middle => {
+            ((extent - used) / 2.0 - start_padding).clamp(0.0, remaining)
+        }
         PdfTableVerticalAlign::Bottom => remaining,
     }
 }
@@ -581,7 +635,10 @@ fn table_palette(
     row: usize,
     col: usize,
     [rows, cols]: [usize; 2],
+    inherited_ink: [f64; 3],
 ) -> ([f64; 3], [f64; 3]) {
+    // An unaccented table keeps the object's text color. Colored presets supply
+    // contrast colors; an explicit local font_color wins in cell_text.
     let options = theme.and_then(|theme| theme.options).unwrap_or_default();
     let edge = options.first_row && row == 0
         || options.first_col && col == 0
@@ -603,9 +660,9 @@ fn table_palette(
         (PdfTableThemeId::Light, _, true) => ([0.92, 0.95, 0.99], [0.04, 0.12, 0.24]),
         (PdfTableThemeId::Light, _, _) => ([0.97, 0.98, 1.0], [0.04, 0.12, 0.24]),
         (PdfTableThemeId::Plain, true, _) | (PdfTableThemeId::Plain, _, true) => {
-            ([0.95; 3], [0.0; 3])
+            ([0.95; 3], inherited_ink)
         }
-        _ => ([1.0; 3], [0.0; 3]),
+        _ => ([1.0; 3], inherited_ink),
     }
 }
 
@@ -722,9 +779,9 @@ fn page_axis(sizes: &[f64], extent: f64) -> Vec<f64> {
     offsets
 }
 
-fn table(
-    layout: &mut Layout<'_>,
-    body: &PdfStructuredContent,
+fn table<'spec>(
+    layout: &mut Layout<'spec>,
+    body: &'spec PdfStructuredContent,
     frame: Rect,
 ) -> Result<(), PdfError> {
     let PdfStructuredContent::Table {
@@ -780,24 +837,25 @@ fn table(
             width: cols[range.right + 1] - cols[column],
             height: rows[row] - rows[range.bottom + 1],
         };
-        let (fill, ink) = table_palette(theme.as_ref(), row, column, [*row_count, *column_count]);
-        layout.records.push((cell.id.clone(), rect));
-        cell_background(
-            &mut graphics,
-            rect,
-            cell.style
-                .as_ref()
-                .and_then(|style| style.fill)
-                .unwrap_or(fill),
+        let (fill, ink) = table_palette(
+            theme.as_ref(),
+            row,
+            column,
+            [*row_count, *column_count],
+            layout.spec.text_color,
         );
-        if !cell.text.is_empty() {
-            texts.push((cell, rect, ink));
-        }
+        let fill = cell
+            .style
+            .as_ref()
+            .and_then(|style| style.fill)
+            .unwrap_or(fill);
+        cell_background(&mut graphics, rect, fill);
+        texts.push((cell, rect, fill, ink));
     }
     table_boundaries(&mut graphics, cells, &anchors, &rows, &cols, layout.unit);
     layout.commands.push(Command::Graphics(graphics));
-    for (cell, rect, ink) in texts {
-        layout.cell_text(cell, rect, ink)?;
+    for (cell, rect, fill, ink) in texts {
+        layout.cell_text(cell, rect, fill, ink)?;
     }
     Ok(())
 }
@@ -808,7 +866,28 @@ fn table(
 #[non_exhaustive]
 pub struct PdfContentRecordLayout {
     pub id: String,
+    /// Complete hit region, normalized to the object's unrotated authored frame.
     pub bounds: [f64; 4],
+    /// Text input region in the same normalized authored frame, including cell padding and
+    /// block alignment. Omitted when the padding leaves no drawable text area.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_bounds: Option<[f64; 4]>,
+    /// Final text color after applying the table theme and local cell overrides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<[f64; 3]>,
+    /// Final cell background after applying the table theme and local overrides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 3]>,
+}
+
+fn normalized_bounds(rect: Rect, width: f64, height: f64) -> Option<[f64; 4]> {
+    let bounds = [
+        (rect.x / width).clamp(0.0, 1.0),
+        ((height - rect.y - rect.height) / height).clamp(0.0, 1.0),
+        ((rect.x + rect.width) / width).clamp(0.0, 1.0),
+        ((height - rect.y) / height).clamp(0.0, 1.0),
+    ];
+    (bounds[0] < bounds[2] && bounds[1] < bounds[3]).then_some(bounds)
 }
 
 /// Uses the native writer's layout for Canvas input and hit testing.
@@ -847,15 +926,16 @@ pub fn layout_content_records(
     Ok(layout
         .records
         .into_iter()
-        .filter_map(|(id, rect)| {
-            let bounds = [
-                (rect.x / width).clamp(0.0, 1.0),
-                ((height - rect.y - rect.height) / height).clamp(0.0, 1.0),
-                ((rect.x + rect.width) / width).clamp(0.0, 1.0),
-                ((height - rect.y) / height).clamp(0.0, 1.0),
-            ];
-            (bounds[0] < bounds[2] && bounds[1] < bounds[3])
-                .then_some(PdfContentRecordLayout { id, bounds })
+        .filter_map(|record| {
+            normalized_bounds(record.bounds, width, height).map(|bounds| PdfContentRecordLayout {
+                id: record.id,
+                bounds,
+                text_bounds: record
+                    .text_bounds
+                    .and_then(|rect| normalized_bounds(rect, width, height)),
+                text_color: record.text_color,
+                fill: record.fill,
+            })
         })
         .collect())
 }
@@ -1131,6 +1211,377 @@ mod record_tests {
             assert!(
                 records[0].bounds[axis] > records[1].bounds[axis],
                 "only list items reserve marker space"
+            );
+        }
+    }
+
+    #[test]
+    fn table_input_bounds_follow_native_padding_and_block_alignment_in_both_directions() {
+        for direction in ["ltr", "vertical"] {
+            for alignment in ["top", "middle", "bottom"] {
+                for text in ["A", ""] {
+                    let spec = object(
+                        json!({ "kind":"table", "rowCount":1, "columnCount":1,
+                            "rowSizes":[1], "columnSizes":[1], "merges":[], "cells":[{
+                                "id":"cell", "text":text, "style":{
+                                    "verticalAlign":alignment,
+                                    "padding":{"top":12,"right":18,"bottom":6,"left":4}
+                                }
+                            }]
+                        }),
+                        direction,
+                    );
+                    let records = super::layout_content_records(&spec, 200.0, 100.0)
+                        .expect("aligned table record");
+                    let record = &records[0];
+                    assert_eq!(record.bounds, [0.0, 0.0, 1.0, 1.0], "full-cell hit area");
+                    let input = record.text_bounds.expect("empty cells keep an input line");
+                    let expected = if direction == "ltr" {
+                        let top = match alignment {
+                            "top" => 12.0,
+                            "middle" => 42.8,
+                            _ => 79.6,
+                        };
+                        [
+                            4.0 / 200.0,
+                            top / 100.0,
+                            182.0 / 200.0,
+                            (top + 14.4) / 100.0,
+                        ]
+                    } else {
+                        let left = match alignment {
+                            "top" => 167.6,
+                            "middle" => 92.8,
+                            _ => 4.0,
+                        };
+                        [
+                            left / 200.0,
+                            12.0 / 100.0,
+                            (left + 14.4) / 200.0,
+                            94.0 / 100.0,
+                        ]
+                    };
+                    for (actual, expected) in input.into_iter().zip(expected) {
+                        assert!(
+                            (actual - expected).abs() < 1e-8,
+                            "{direction} {alignment} text={text:?}: {input:?}"
+                        );
+                    }
+                    if !text.is_empty() {
+                        let mut layout = Layout {
+                            spec: &spec,
+                            unit: 1.0,
+                            commands: Vec::new(),
+                            texts_by_font: BTreeMap::new(),
+                            lines: 0,
+                            records: Vec::new(),
+                        };
+                        super::layout_body(
+                            &mut layout,
+                            spec.body.as_ref().expect("table body"),
+                            Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: 200.0,
+                                height: 100.0,
+                            },
+                        )
+                        .expect("writer commands from the same table");
+                        let first_text = layout
+                            .commands
+                            .iter()
+                            .find_map(|command| match command {
+                                Command::Text(line) => Some(line),
+                                Command::Graphics(_) => None,
+                            })
+                            .expect("nonempty cell has native glyph commands");
+                        if direction == "ltr" {
+                            let baseline = 100.0 * (1.0 - input[1]) - 12.0 * 0.85;
+                            assert!(
+                                (first_text.position[1] - baseline).abs() < 1e-8,
+                                "native horizontal glyph baseline is inside its reported input line"
+                            );
+                        } else {
+                            let column_center = 200.0 * (input[0] + input[2]) / 2.0;
+                            assert!(
+                                (first_text.position[0] + first_text.width / 2.0 - column_center)
+                                    .abs()
+                                    < 1e-8,
+                                "native vertical glyph center is inside its reported input column"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merged_table_input_uses_resolved_theme_colors_and_preserves_local_overrides() {
+        let spec = object(
+            json!({ "kind":"table", "rowCount":2, "columnCount":2,
+                "rowSizes":[1,1], "columnSizes":[1,1],
+                "merges":[{"top":0,"left":0,"bottom":0,"right":1}],
+                "theme":{"styleId":"dark","options":{"firstRow":true,"bandRow":true}},
+                "cells":[
+                    {"id":"heading","text":"Header"},
+                    {"id":"covered","text":"Hidden"},
+                    {"id":"stripe","text":"Stripe"},
+                    {"id":"local","text":"Local","style":{"fill":[0.2,0.3,0.4],"fontColor":[0.9,0.8,0.7]}}
+                ]
+            }),
+            "ltr",
+        );
+        let records = super::layout_content_records(&spec, 200.0, 100.0)
+            .expect("theme colors and merged geometry");
+        assert_eq!(
+            records.len(),
+            3,
+            "covered cells are not duplicate editing targets"
+        );
+        assert_eq!(
+            records[0].bounds,
+            [0.0, 0.0, 1.0, 0.5],
+            "merged cell hit region"
+        );
+        assert_eq!(
+            records[0].fill,
+            Some([0.11, 0.2, 0.38]),
+            "dark header background"
+        );
+        assert_eq!(
+            records[0].text_color,
+            Some([1.0; 3]),
+            "dark header contrast"
+        );
+        assert_eq!(
+            records[1].fill,
+            Some([0.24, 0.31, 0.44]),
+            "alternating row background"
+        );
+        assert_eq!(records[2].fill, Some([0.2, 0.3, 0.4]), "local fill wins");
+        assert_eq!(
+            records[2].text_color,
+            Some([0.9, 0.8, 0.7]),
+            "local text color wins"
+        );
+        assert!(
+            records.iter().all(|record| record.text_bounds.is_some()),
+            "all visible merged and themed cells have native text bounds"
+        );
+    }
+
+    #[test]
+    fn excessive_cell_padding_preserves_hit_area_without_publishing_zero_size_input() {
+        let spec = object(
+            json!({ "kind":"table", "rowCount":1, "columnCount":1,
+                "rowSizes":[1], "columnSizes":[1], "merges":[], "cells":[{
+                    "id":"hidden","text":"Retained", "style":{
+                        "padding":{"top":100,"right":100,"bottom":100,"left":100}
+                    }
+                }]
+            }),
+            "ltr",
+        );
+        let records = super::layout_content_records(&spec, 100.0, 100.0)
+            .expect("non-drawable text retains cell geometry");
+        assert_eq!(
+            records.len(),
+            1,
+            "the cell remains available for properties"
+        );
+        assert!(
+            records[0].text_bounds.is_none(),
+            "no zero-area native text input"
+        );
+        assert_eq!(
+            records[0].text_color,
+            Some([0.0; 3]),
+            "resolved appearance is present"
+        );
+    }
+
+    #[test]
+    fn plain_and_restored_table_themes_inherit_ink_without_losing_local_styles() {
+        for direction in ["ltr", "vertical"] {
+            for theme in [
+                json!(null),
+                json!({"styleId":"plain","options":{"firstRow":true,"bandRow":true}}),
+                json!({"styleId":"light","options":{"firstRow":true,"bandRow":true}}),
+                json!({"styleId":"medium","options":{"firstRow":true,"bandRow":true}}),
+                json!({"styleId":"dark","options":{"firstRow":true,"bandRow":true}}),
+            ] {
+                let mut spec = object(
+                    json!({"kind":"table","rowCount":2,"columnCount":2,
+                    "rowSizes":[1,1],"columnSizes":[1,1],
+                    "merges":[{"top":0,"left":0,"bottom":0,"right":1}],"theme":theme,
+                    "cells":[
+                        {"id":"heading","text":"Heading"},
+                        {"id":"hidden","text":"Hidden","style":{"fontFamily":"Courier","fontSize":24,"bold":false}},
+                        {"id":"body","text":"Body"},
+                        {"id":"local","text":"Local","style":{"fontColor":[0.8,0.2,0.3],"fill":[0.9,0.8,0.7],"italic":false}}
+                    ]}),
+                    direction,
+                );
+                spec.text_color = [0.2, 0.4, 0.6];
+                let records = super::layout_content_records(&spec, 240.0, 160.0)
+                    .expect("merged themed layout");
+                let style_id = theme["styleId"].as_str();
+                let ink = match style_id {
+                    Some("light") => [0.04, 0.12, 0.24],
+                    Some("medium" | "dark") => [1.0; 3],
+                    _ => spec.text_color,
+                };
+                assert_eq!(records.len(), 3, "covered cells remain hidden");
+                assert_eq!(records[0].text_color, Some(ink));
+                assert_eq!(records[2].text_color, Some([0.8, 0.2, 0.3]));
+                assert_eq!(records[2].fill, Some([0.9, 0.8, 0.7]));
+                if let Some(super::PdfStructuredContent::Table { theme, merges, .. }) =
+                    spec.body.as_mut()
+                {
+                    *theme = None;
+                    merges.clear();
+                }
+                let restored = super::layout_content_records(&spec, 240.0, 160.0)
+                    .expect("restored theme and split cells");
+                assert_eq!(restored.len(), 4);
+                for record in &restored[..3] {
+                    assert_eq!(record.text_color, Some(spec.text_color));
+                    assert_eq!(record.fill, Some([1.0; 3]));
+                }
+                assert_eq!(restored[3].text_color, Some([0.8, 0.2, 0.3]));
+                assert_eq!(restored[3].fill, Some([0.9, 0.8, 0.7]));
+                let saved = serde_json::to_value(&spec.body).expect("durable cell styles");
+                assert_eq!(saved["cells"][1]["style"]["fontFamily"], "Courier");
+                assert_eq!(saved["cells"][1]["style"]["bold"], false);
+                assert!(saved.get("theme").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn each_table_theme_region_changes_only_its_selected_cells() {
+        for style_id in ["plain", "light", "medium", "dark"] {
+            let base: super::PdfTableTheme =
+                serde_json::from_value(json!({"styleId":style_id})).expect("existing table theme");
+            for (region, row, column) in [
+                ("firstRow", 0, 2),
+                ("firstCol", 2, 0),
+                ("lastRow", 4, 2),
+                ("lastCol", 2, 4),
+                ("bandRow", 1, 2),
+                ("bandCol", 2, 1),
+            ] {
+                let mut themed = json!({"styleId":style_id,"options":{}});
+                themed["options"][region] = json!(true);
+                let themed = serde_json::from_value(themed).expect("one selected region");
+                let baseline = super::table_palette(Some(&base), row, column, [5, 5], [0.2; 3]);
+                assert_ne!(
+                    super::table_palette(Some(&themed), row, column, [5, 5], [0.2; 3]),
+                    baseline
+                );
+                assert_eq!(
+                    super::table_palette(Some(&themed), 2, 2, [5, 5], [0.2; 3]),
+                    super::table_palette(Some(&base), 2, 2, [5, 5], [0.2; 3]),
+                    "an unselected interior cell keeps its base appearance"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cell_typography_drives_native_glyphs_decorations_and_input_line_size() {
+        for direction in ["ltr", "vertical"] {
+            let mut spec = object(
+                json!({ "kind":"table", "rowCount":1, "columnCount":2,
+                    "rowSizes":[1], "columnSizes":[1,1], "merges":[],
+                    "cells":[
+                        {"id":"local","text":"AB","style":{
+                            "fontFamily":"Courier", "fontSize":24, "bold":false, "italic":false,
+                            "underline":true,"strikeout":true,"fontColor":[0.2,0.3,0.4]
+                        }},
+                        {"id":"inherited","text":"AB"}
+                    ]
+                }),
+                direction,
+            );
+            spec.bold = true;
+            spec.italic = true;
+            let mut layout = Layout {
+                spec: &spec,
+                unit: 1.0,
+                commands: Vec::new(),
+                texts_by_font: BTreeMap::new(),
+                lines: 0,
+                records: Vec::new(),
+            };
+            super::layout_body(
+                &mut layout,
+                spec.body.as_ref().expect("table body"),
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 240.0,
+                    height: 100.0,
+                },
+            )
+            .expect("native local cell typography");
+            let mut local_count = 0;
+            let mut inherited_count = 0;
+            for command in &layout.commands {
+                let Command::Text(line) = command else {
+                    continue;
+                };
+                if line.style.font.name == "Courier" {
+                    local_count += 1;
+                    assert_eq!(
+                        line.style.size, 24.0,
+                        "local size reaches native glyph commands"
+                    );
+                    assert!(
+                        !line.style.font.bold && !line.style.font.italic,
+                        "false overrides replace inherited true"
+                    );
+                    assert!(
+                        line.style.underline && line.style.strikeout,
+                        "writer paints both local decorations"
+                    );
+                    assert_eq!(
+                        line.style.color,
+                        [0.2, 0.3, 0.4],
+                        "font color remains independent"
+                    );
+                } else {
+                    inherited_count += 1;
+                    assert_eq!(
+                        line.style.font.name, "Helvetica",
+                        "other cells inherit the object family"
+                    );
+                    assert_eq!(line.style.size, 12.0, "other cells inherit the object size");
+                    assert!(
+                        line.style.font.bold && line.style.font.italic,
+                        "other cells retain object flags"
+                    );
+                    assert!(
+                        !line.style.underline && !line.style.strikeout,
+                        "decorations stay local"
+                    );
+                }
+            }
+            assert!(
+                local_count > 0 && inherited_count > 0,
+                "both cells produce native text commands"
+            );
+            let records = super::layout_content_records(&spec, 240.0, 100.0)
+                .expect("input geometry derives from native typography");
+            let local = records[0].text_bounds.expect("local input");
+            let inherited = records[1].text_bounds.expect("inherited input");
+            let axis = if direction == "vertical" { 0 } else { 1 };
+            assert!(
+                ((local[axis + 2] - local[axis]) - 2.0 * (inherited[axis + 2] - inherited[axis]))
+                    .abs()
+                    < 1e-8,
+                "doubling font size doubles one native input line or column"
             );
         }
     }

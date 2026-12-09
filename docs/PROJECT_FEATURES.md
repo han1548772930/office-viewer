@@ -4,9 +4,9 @@
 
 状态：**已接通**＝已有生产实现、尚未验收；**部分实现**＝已知仍需补功能；**待核实**＝尚未确认完整实现；**已完成**＝实现及验收均完成。目前没有整组全部验收完成的证据。
 
-本文件是唯一功能进度清单。用户已要求全量边测边修，当前进入统一验证；历史验证不覆盖新增改动。共享 12、Sheets 30、Docs 23 为基础分组，下面的专项是补充细项，不相加作为完成数量。
+本文件是唯一功能进度清单。当前先完成 PDF 从左到右、从上到下的清点与实现，再串行执行统一验证；历史验证不覆盖新增改动。共享 12、Sheets 30、Docs 23 为基础分组，下面的专项是补充细项，不相加作为完成数量。
 
-## 当前统一验证
+## 已有验证记录
 
 - Sheets 原生打印页眉修复了字体名与粗斜体状态、普通页眉的物理边距和工作表页码。两后端图片裁剪、首页/偶数页和 WebGPU 当前帧编码通过。使用 Excel 自己生成的裁剪页眉样本，经生产 Worker 导出、Excel 16.0.20625 打开另存及 Worker 回读，页码、变体和裁剪保留。点胶首件原文件和实际打印仍未验。续接报告见 `.codex-artifacts/validation-20261208-cont/{sheet-native-header-excel,sheet-native-header-excel-reimport,sheet-print-frame-browser}.json`。
 - Sheets 在 DPR 1.25 下实际销毁 GPU 设备，Canvas2D 恢复背板及冻结窗格、保留滚动和 F2 草稿，提交仅一条历史，撤销重做及 XLSX 重开通过。复用 Docs 的 4 项画布恢复（含真设备丢失）、4 项无障碍及 2 项合成 IME 回归。报告见 `.codex-artifacts/validation-20261208-cont/{sheet-canvas-device-recovery-recheck,docs-canvas-recovery,docs-accessibility,docs-body-ime-guards}.json`。
@@ -171,22 +171,22 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | --- | --- | --- | --- |
 | PDF-01 | Sheets 和 Docs 打印、独立 PDF 输出 | 部分实现 | 已接分页 Canvas、JPEG 页流与 Rust 写出。按各自页计划完成范围、选区、奇偶页、纸型和权限。分开验收可搜索文字、链接、目录、表单、字体和 PDF/A |
 | PDF-02 | 原生打开、新建、保存和重开 | 部分实现 | 已接 PDF 单元、文件选择和拖放、原生保存、快照恢复及密码打开。保存、导出和切页提交活动输入。已连接单元可保存至服务端。复杂原生资源及独立阅读器保真待验 |
-| PDF-03 | Canvas 阅读与导航 | 部分实现 | 默认连续滚动，缩略图列表虚拟化并保持独立浏览位置。选页定位正文，正文阅读页更新缩略图及状态栏。缩放恢复页内读点，可见相邻页响应对象工具。大文件、双后端和无障碍待验 |
+| PDF-03 | Canvas 阅读与导航 | 部分实现 | 连续页、虚拟缩略图、缩放读点及状态页码联动。可见邻页文字有界缓存，首次手势激活页并保留绘图/对象/文字工具，pointerup/cancel 拒绝迟到手势；手形滚动更新页码，跳页被拒绝回填真实页码。新增链路、大文件、双后端和无障碍未验收 |
 | PDF-04 | 文字选取、复制、查找和替换 | 部分实现 | 已接命中、复制、大小写、全词和结果导航。替换覆盖原始内容流及文本框、段落、列表、表格可见文字。新链路、复杂字体、非拉丁文字和阅读顺序未验收 |
-| PDF-05 | 编辑文字、段落、列表和表格 | 部分实现 | 已接页内文本框输入和分割线。段落、列表、表格接入插入工具、对象模型、属性面板、Canvas 命中、原生写出和 Facade。表格合并保留覆盖格数据。第三方原文深度编辑和复杂字形待补，新链路未验收 |
-| PDF-06 | 图片和对象 | 部分实现 | 已接 JPEG/PNG 插入替换、移动缩放、旋转裁剪及层序。剪贴板按选择、修订与权限执行，重开可复制原生图片素材。格式刷和清除格式记入编辑历史。复杂第三方对象与新链路未验收 |
+| PDF-05 | 编辑文字、段落、列表和表格 | 部分实现 | 段落/列表/表格通过原生 contentLayout 接页内 Ant 输入、旋转命中及一次草稿历史。Enter 分段继承格式，空列表降级/退出为普通段落，Tab 缩进或跨可编辑单元格/末格追加行；合并覆盖格保留。Facade/属性编辑接同一结构规则。完整富文本、第三方原文深度编辑及复杂字形待补；WASM 新接口需统一重建，全部新链路未验收 |
+| PDF-06 | 图片和对象 | 部分实现 | 已接 JPEG/PNG 插入替换、移动缩放、旋转裁剪及层序。剪贴板按选择、修订与权限执行，重开可复制原生图片素材。格式刷双击连续使用、Esc 退出，成功后更新修订；工具切换提交草稿且拒绝 IME。复杂第三方对象与新链路未验收 |
 | PDF-07 | 页组织与页面尺寸 | 部分实现 | 页面网格支持连续或非连续多选、单事务旋转/删除、拖拽/按钮重排。空白页默认继承相邻页框、尺寸和旋转。跨页目标、原生复杂资源和交互矩阵待验 |
 | PDF-08 | 合并、追加、提取、拆分和批处理 | 部分实现 | 已接多文件合并、按位置追加、页范围提取及分组拆分。原生顺序和目标已有专项证据。当前版本的批量、受保护源和大样本待验 |
 | PDF-09 | 书签、链接与目标 | 部分实现 | 已接多级书签及 Web/页内链接读取、编辑和跳转。已验书签重排、重复导航和原生重开。命名目标和其他动作继续核对 |
 | PDF-10 | 原生标注与自由绘图 | 部分实现 | 已接高亮、下划线、删除线、波浪线、墨迹和便签，支持颜色、删除和原生外观。独立阅读器与复杂原有外观待验 |
-| PDF-11 | AcroForm 填写 | 部分实现 | 已接文本、下拉/列表、复选/单选、跳转、复位和原生值/外观保存。显式 SubmitForm 接入必填、字段筛选、导出值和 URL 编码、FDF、XFDF。整份 PDF 提交、自动动作及高级字段待补，新链路未验收 |
+| PDF-11 | AcroForm 填写 | 部分实现 | 已接字段填写/跳转/复位及原生值外观，SubmitForm 支持 URL 编码、FDF、XFDF 和整份 PDF POST。完整 PDF 经现有 export 权限/Worker 写出、全部字段授权、修订重验及重复提交保护，PDF+GET 明确拒绝。无关修订保留输入法/草稿，同字段冲突保留输入并提示，延迟焦点校验 owner。自动动作、高级字段及 GET PDF 待补；新链路未验收 |
 | PDF-12 | PDF 打印和打印预览 | 部分实现 | 先提交活动文字，预览与输出共用范围、顺序、纸型、方向、边距、颜色和批注设置。低质量打印按实际输出分辨率限制。实机打印及特殊范围待验 |
 | PDF-13 | OCR 和扫描件 | 部分实现 | 已接英简中识别、可替换服务及可搜索 Unicode 文字层。新增独立可编辑 PDF 副本，按识别行和几何生成文本框。英文搜索层有原生重开证据，双语、复杂布局和新副本未验收 |
 | PDF-14 | PDF Pro 转换和公开 API | 部分实现 | 已接服务端单元导入、加载、确认修订导出、无界面对象和批注及表单、替换 Worker 和 OCR 服务。持久 API、扩展卸载及设备组合未验收 |
 | PDF-15 | 编辑历史、协作、权限和版本 | 部分实现 | ntex 同步确认快照、离线队列、版本查看和恢复。候选及服务端按页、对象和字段校验，批注独立授权。本地撤销保留可合并的远端编辑。局部授权新增媒体、冲突恢复和实时生效未验收 |
 | PDF-16 | 配置、多实例和 UI 扩展 | 部分实现 | 四个主标签按 Univer 演示调整，文件、表单、脱敏复用 Ribbon。侧栏、画布菜单、快捷键和状态栏按单元分派。宽窄屏、多实例、字体和扩展位置待完整验收 |
-| PDF-17 | 页内对象和排版 | 部分实现 | 已接形状、文本框、图片、几何与层序、表格行列、合并拆分、单元格格式和主题。页码支持范围、位置、编号样式、更新和清除，操作记一条历史。图表、艺术字、行内文本标注待补，新链路未验收 |
-| PDF-18 | 评论、盖章和签署外观 | 部分实现 | 已接便签回复、解决与筛选、21 种内置图章及键入、手写、图片签署外观。图章移动和签署有原生重开证据。自定义图章、提及、完整评论交互和证书待补 |
+| PDF-17 | 页内对象和排版 | 部分实现 | 已接形状、文本框、图片、图表、艺术字、几何层序及页码。表格行列/合并拆分/格式/主题接属性与 Facade，删末行/列删除整表；原生布局向输入提供文本区域/颜色，键入合并刷新布局。新表/新格采用 Univer 上下5、左右10内边距，旧快照缺省3保持兼容。行内文本标注、复杂排版和输入外观矩阵待补/待验 |
+| PDF-18 | 评论、盖章和签署外观 | 部分实现 | 批注侧栏默认全页线程、当前页切换、整线程筛选/分页；手形模式跨页定位，编辑/删除/回复/解决共用 UI 命令与原生命令锁。已接21种图章及三类签署外观，旧图章/签署原生证据不覆盖新交互。自定义图章、提及和证书待补；新链路未验收 |
 | PDF-19 | 表单设计与角色 | 部分实现 | 已接文本、下拉/组合框、列表、复选、单选和跨页共用字段的原生写出、历史和重开。高级字段、填表角色与顺序规则待补 |
 | PDF-20 | 永久脱敏 | 部分实现 | 已接选区、页范围、查找和区域标记。完整重写可移除受支持的字形、路径和完全覆盖的独占不透明图片。部分覆盖、遮罩、共享资源及交叠批注仍待补。图片原生往返未验收 |
 | PDF-21 | 隐藏数据与文件信息 | 部分实现 | 已接文件属性、Info/XMP 编辑，以及元数据、批注、附件、表单的选择性净化副本。隐藏图层、已裁内容清除与独立阅读器待补或待验 |
@@ -194,7 +194,7 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | PDF-23 | 文件交付选项 | 部分实现 | 已接 TXT、JPG、PNG、可编辑文字 RTF 和 DOCX，以及可搜索 PDF/A-2b 归档，历史下载样本通过 veraPDF。在线副本走确认修订。复杂格式、PDF/A-2a 和在线交付未验收 |
 | PDF-24 | 工作台辅助能力 | 部分实现 | 已接缩略图、目录、查找、功能搜索、快捷键配置、共享链接、在线成员、聊天、自动同步和离线恢复。宏、插件能力矩阵及在线交互未验收 |
 
-本轮 PDF 通过 Rust 70 项、完整类型检查、前端契约 44 项和生产构建。图章、签署、PDF/A、受限保存和 OCR 的浏览器定向 6 项通过。原生和浏览器下载的 PDF/A-2b 样本均通过 veraPDF 1.28.2。报告见 `.codex-artifacts/pdf-20261209/verapdf-{native,browser}-2b.xml` 和 `test-results/pdf-final-features-20261209.json`。最终原生 API 复验及独立阅读器冒烟受系统可用内存影响，以实际后续结果为准。
+此前 PDF 通过 Rust 70 项、完整类型检查、前端契约 44 项和生产构建。图章、签署、PDF/A、受限保存和 OCR 的浏览器定向 6 项通过。原生和浏览器下载的 PDF/A-2b 样本均通过 veraPDF 1.28.2。报告见 `.codex-artifacts/pdf-20261209/verapdf-{native,browser}-2b.xml` 和 `test-results/pdf-final-features-20261209.json`。这些结果不覆盖当前改动。新增协议、输入/IME、线程、表单提交、结构排版和原生重开用例均为未运行草稿；当前只做语法、相对引用、diff 和 Rust 格式化，类型、单元、构建、WASM、浏览器、文件往返与性能仍统一后置。
 
 ### Univer PDF 工作台入口
 
@@ -208,6 +208,38 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | 视图 | 5 位。缩放、全屏、显示批注/连续滚动、属性 | 缩放、全屏、批注显隐和单双页展示是视图操作。属性按权限进入原生元数据编辑。导航和文件能力保留在后续组 |
 | 侧栏与内容 | 左侧新建和独立滚动的页卡，中央连续页面。组织页面进入独立页卡网格 | 滑动缩略图浏览列表，点击后向正文定位。正文滚动、缩放和重新排版与页码联动。批量页组织共用保存和撤销事务 |
 | 状态栏与扩展 | 页码与总数、缩小、重置、滑块、放大、菜单。扩展及溢出数量随视口与注册变化 | 状态栏走 `pdf.ui.go-to-page`、`pdf.ui.set-zoom` 与导航操作。右键、插件、快捷键与视图共用命令与权限 |
+
+#### 当前项目入口逐组清点（实现态，未验收）
+
+依据固定 Univer 的 `packages/ui/src/views/components/ribbon/{Ribbon,RibbonGrid,RibbonOverflow}.tsx`、`ribbon-menu/{ClassicMenu,RibbonGridMenu}.tsx` 与公开 PDF 演示，项目入口定义在 `packages/office-studio/src/components/pdf/PdfWorkbench.vue` 的 `tabs/textFormatting/stampItem`，稳定 ID 见 `features/pdf/pdf-workbench-actions.ts`。下列 ID 省略 `pdf.ui.` 前缀；原生内容命令标 `pdf.command.*`。表中的数量按顶层控件位置计算，包含有条件隐藏的位置，不将菜单子项、字体目录或插件动态项重复计入。grid 的显式行列见前表；classic 沿相同组序，容量不足交给共享 More。
+
+| 类型/标签 | 从左到右的分组和项目 | 位置数与条件 |
+| --- | --- | --- |
+| 常驻·开始 | 历史：撤销 `pdf.command.undo`、重做 `redo`、格式刷 `format-painter`（双击 `format-painter-continuous`）、清除格式 `clear-formatting`；剪贴板：粘贴 `paste`、复制 `copy`、剪切 `cut`；选择模式：`select-text/select-object/hand`；页面：`organize-pages/insert-after`；辅助：共享快捷键、功能搜索 | 12；撤销栈、对象/文字选区、编辑/组页/复制权限及命令锁分别控制禁用，选择模式占一个控件 |
+| 扩展·开始 | 查找：`find/replace/select-all-text`；页面调整：`rotate-left/rotate-right/crop-page/page-size/remove`；OCR：`recognize-text` | 9；页面调整组按组页/页框能力隐藏，OCR 按服务能力隐藏；最后一页不可删除 |
+| 上下文·开始文字 | 字体 `text-font`、字号 `text-size`，下一行粗体 `text-bold`、斜体 `text-italic`，段落对齐 `text-align` | 5；当前可编辑文本对象；对齐菜单4项。结构对象格式仍走属性面板，完整页内富文本工具条待补 |
+| 常驻·插入 | 上行跨两行文本框 `insert-text-box`、图片 `insert-image`，右侧上行段落 `insert-paragraph`、表格 `insert-table`，下行分割线 `insert-divider`、列表 `insert-content-list` | 6；编辑权限；表格尺寸网格，列表子菜单项目符号/编号2项 |
+| 扩展·插入 | 形状（矩形/椭圆/直线3子项）、艺术字 `insert-word-art`、图表 `insert-chart`、链接 `insert-link`、页面（前/后空白页/从PDF追加/页码4子项）、表单工具 `open-form-tools` | 6；形状及文字需编辑，页面按组页/追加能力，表单入口按设计或已有字段/动作可用性 |
+| 常驻·批注 | 高亮 `annotation-highlight`，右侧上/下行下划线 `annotation-underline`、删除线 `annotation-strikeout`，自由画笔 `annotation-ink` | 4；标记文字还需复制权限和文字选区，均检查批注权限 |
+| 扩展·批注 | 批注样式 `annotation-settings`，便签 `annotation-text`、批注列表 `annotation-panel`、波浪线 `annotation-squiggly`，签署外观 `visual-signature`、图章 `annotation-stamp`，脱敏工具 `open-redaction-tools` | 7；图章分组共21项，脱敏按能力隐藏，签署外观与证书签署区分 |
+| 常驻·视图 | 缩放 `set-zoom`、全屏 `fullscreen`，上/下行显示批注 `toggle-annotations`、连续滚动 `set-page-layout`，属性 `document-information` | 5；缩放菜单适合页/宽与8档百分比共10项；全屏按浏览器能力禁用；视图不写内容历史 |
+| 扩展·视图 | 缩略图 `toggle-thumbnails`、目录 `toggle-outline`、添加书签 `add-bookmark`，文件工具 `open-file-tools`、阅读/编辑模式 `toggle-edit-mode` | 5；书签按编辑能力，模式切换按编辑/组页权限显隐 |
+| 上下文·文件 | 保存/打印组：`save/save-copy/download-formats/print/quick-print`；保护组：`protect/remove-protection/inspect-signatures`；属性组：`document-information/version-history/sanitize-pdf`；页面文件：`append-pdf/extract-pages/split-pdf` | 14；文件工具打开；解除保护仅加密源，签名仅有源信息，历史仅已连接会话；下载/打印/保护分别校验能力 |
+| 上下文·表单 | 设计组：`insert-form-text/insert-dropdown/insert-checkbox/insert-radio/insert-list/design-form/remove-form-field`；填写 `fill-forms`；导航 `previous-field/next-field`；字段值 `clear-fields/reset-fields`；提交 `submit-form`；属性 `form-properties` | 14；设计/填写/工具入口激活；字段删除仅设计模式，提交动作子项按实际文件动态生成，填写和操作拒绝活动 IME |
+| 上下文·脱敏 | 净化 `sanitize-pdf`；标记 `redact-region/redact-selected-text/redact-current-page/redact-page-range`；查找 `find/redact-search-hit/redact-search-all`；执行 `redact-apply/redact-list/redact-clear` | 11；能力及入口激活；查找截断时不准全部标记，应用/清空需已有标记，任务期间禁用冲突修改 |
+| 上下文·对象 | 属性 `object-properties`、图表数据 `edit-chart`、换图 `replace-image`；层序 `object-front/object-forward/object-backward/object-back`、删除 `remove-object` | 8；对象选中显示，按图表/图片类型显示专属项，边界层序禁用 |
+| 溢出/插件 | 共享 Ribbon More；Facade 菜单注册、UI Parts、字体和快捷键扩展；Canvas `contextMenu.mainArea/contextMenu.drawing` | 0个固定插件项；More数量依实际宽度/布局/注册结果，不能当作新增功能数。动态插入/卸载和窄屏仍待浏览器验收 |
+
+静态分类为主标签常驻27位、已接受补充扩展27位、条件上下文52位；合计106个定义位置，含不同区域重复命令，**不是106项独立能力或验收通过数**。PDF Pro 独立公开源码缺失的入口位置仍待核实，不用历史 ONLYOFFICE 数量替代 Univer 证据。
+
+| 继续向下核对 | 生产链路与状态 |
+| --- | --- |
+| 左侧页卡/目录 | `PdfPageThumbnails` 的独立虚拟滚动、选择/双击/重排及右键走 `go-to-page`、页面命令；`PdfPageOutline` 走目录编辑与页目标。页面内容修改走 `pdf.command.change-pages`，记录单次历史；批量操作、重开与联动草稿待验 |
+| 中央内容 | `PdfPageCanvas` Canvas命中→工作台命令→Facade模型/权限→一次mutation；结构文字由 `getContentLayout`→`pdf.operation.layout-content`→Worker `contentLayout`→Rust共用写出排版。返回有界记录及文本区域，视图布局不产生内容历史；已补取消/修订/权限/命令锁草稿 |
+| 右侧属性/评论 | 对象属性/结构记录→`pdf.command.update-content-object`；页内输入先保留整对象草稿，成功提交一次历史。评论全页线程→`select/edit/remove/reply/resolve-annotation`→原生批注命令，整线程分页和筛选对照 `thread-comment-ui/src/views/ThreadCommentPanel.tsx`；提及仍待补 |
+| Canvas 上下文 | 文字复制/替换、对象复制/剪切/文字/图表/层序/删除/图片、链接编辑删除、批注编辑删除与插件项按命中显示；批注侧栏/右键/键盘共用命令锁。其余菜单全部能力矩阵仍需逐项浏览器核验 |
+| 状态栏 | 跳页输入1、缩小/100%重置/滑块/放大4、页导航开关1，共6个可操作位，总页数为展示。跳页取消后回填，连续页/缩略图/缩放保持当前读点；新链路未验收 |
+| 原生与性能 | 页、对象、批注、字段变更经现有 export Worker/Rust writer，新增结构字段及输入布局的 WASM 产物尚未重建。测试草稿已补旋转/合并/列表退出/主题/表单/文件重开；真实IME、双渲染后端、大样本与内存全未验收 |
 
 ### PDF 工作台历史入口记录
 

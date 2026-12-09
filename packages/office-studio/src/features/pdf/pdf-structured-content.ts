@@ -3,6 +3,7 @@ import type { PdfAnnotationColor } from './pdf-annotation-model.ts'
 export type PdfStructuredKind = 'paragraph' | 'table' | 'list'
 export type PdfBlockAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfTextFill = string | readonly number[]
+export const MAX_PDF_TEXT_RECORD_BYTES = 65_536
 
 export interface PdfParagraphStyle {
   readonly align?: PdfBlockAlignment
@@ -67,7 +68,9 @@ export interface PdfListContent {
 }
 
 export interface PdfTableCellStroke { readonly color: PdfTextFill; readonly width: number }
-export interface PdfTableCellStyle {
+/** Local cell typography. Text color stays in PdfTableCellStyle.fontColor. */
+export type PdfTableCellTextStyle = Omit<PdfBlockTextStyle, 'fill'>
+export interface PdfTableCellStyle extends PdfTableCellTextStyle {
   readonly fill?: PdfTextFill | { readonly color: PdfTextFill }
   readonly fontColor?: PdfTextFill
   readonly horizontalAlignment?: PdfBlockAlignment
@@ -153,7 +156,7 @@ function normalizeTextStyle(style: PdfBlockTextStyle): PdfBlockTextStyle {
 }
 
 function validateRecord(entry: { readonly id: string; readonly text: string }, ids: Set<string>): void {
-  if (!entry || !label(entry.id, 256) || !entry.id.trim() || ids.has(entry.id) || !label(entry.text, 65536)
+  if (!entry || !label(entry.id, 256) || !entry.id.trim() || ids.has(entry.id) || !label(entry.text, MAX_PDF_TEXT_RECORD_BYTES)
     || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u.test(entry.text)) throw new TypeError('Invalid PDF text record.')
   ids.add(entry.id)
 }
@@ -165,7 +168,10 @@ function normalizeBlock(block: PdfParagraphBlock, ids: Set<string>): PdfParagrap
 }
 
 function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
-  const { fill, fontColor, horizontalAlignment, verticalAlign, padding, borders } = style
+  const { fill, fontColor, horizontalAlignment, verticalAlign, padding, borders,
+    fontFamily, fontSize, bold, italic, underline, strikeout } = style
+  // Share bounds and boolean validation with paragraph/list typography; cell fill is a background.
+  const { fill: _fill, ...textStyle } = normalizeTextStyle({ fontFamily, fontSize, bold, italic, underline, strikeout })
   if (horizontalAlignment !== undefined && !alignments.includes(horizontalAlignment)
     || verticalAlign !== undefined && !['top', 'middle', 'bottom'].includes(verticalAlign)
     || padding !== undefined && !sides.every(side => number(padding[side], 0))) throw new TypeError('Invalid PDF table cell layout.')
@@ -177,7 +183,7 @@ function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
     if (!number(edge.width, 0, 72)) throw new TypeError('Invalid PDF table cell border width.')
     edges[side] = Object.freeze({ color: pdfStructuredRgb(edge.color), width: edge.width })
   }
-  return Object.freeze({ fill: background === undefined ? undefined : pdfStructuredRgb(background),
+  return Object.freeze({ ...textStyle, fill: background === undefined ? undefined : pdfStructuredRgb(background),
     fontColor: fontColor === undefined ? undefined : pdfStructuredRgb(fontColor), horizontalAlignment, verticalAlign,
     padding: padding && Object.freeze({ ...padding }), borders: borders && Object.freeze(edges) })
 }
@@ -254,10 +260,15 @@ export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfSt
 
 export function pdfStructuredBytes(body: PdfStructuredContent): number { return UTF8.encode(JSON.stringify(body)).length }
 
+/** Explicit creation defaults from Univer Docs getEmptyTableCell; legacy omitted padding remains three points. */
+export function newPdfTableCellStyle(style?: PdfTableCellStyle): PdfTableCellStyle {
+  return { ...style, padding: style?.padding ?? { top: 5, right: 10, bottom: 5, left: 10 } }
+}
+
 export function newPdfTable(rowCount: number, columnCount: number, texts: readonly string[] = [], style?: PdfTableCellStyle): PdfTableContent {
   const count = pdfTableSize(rowCount, columnCount)
   if (!Array.isArray(texts) || texts.length > count) throw new RangeError('Invalid PDF table cell text count.')
-  return { kind: 'table', rowCount, columnCount, cells: Array.from({ length: count }, (_, i) => ({ id: `cell-${i + 1}`, text: texts[i] ?? '', style })),
+  return { kind: 'table', rowCount, columnCount, cells: Array.from({ length: count }, (_, i) => ({ id: `cell-${i + 1}`, text: texts[i] ?? '', style: newPdfTableCellStyle(style) })),
     rowSizes: Array.from({ length: rowCount }, () => 1), columnSizes: Array.from({ length: columnCount }, () => 1), merges: [] }
 }
 

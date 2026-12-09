@@ -3,14 +3,16 @@ import { nextTick, ref, watch } from 'vue'
 import { Button, Form, FormItem, InputNumber, Slider, Tooltip, theme } from 'antdv-next'
 import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
-const props = defineProps<{ index: number; count: number; percentage: number; zoomDisabled?: boolean; navigationDisabled?: boolean; sidebarOpen: boolean; sidebarVisible: boolean }>()
+const props = defineProps<{ index: number; count: number; percentage: number; zoomDisabled?: boolean; zoomInDisabled?: boolean; zoomOutDisabled?: boolean
+  navigationDisabled?: boolean; sidebarDisabled?: boolean; sidebarOpen: boolean; sidebarVisible: boolean }>()
 const emit = defineEmits<{ navigate: [index: number]; zoom: [value: number]; zoomStep: [delta: number]; sidebar: [] }>()
 const { token } = theme.useToken()
 const number = ref<number | string | null>(1)
+const composing = ref(false)
 watch(() => props.index, index => { number.value = index + 1 }, { immediate: true })
 
 function commit(event?: KeyboardEvent): void {
-  if (event?.isComposing || event?.keyCode === 229) return
+  if (composing.value || event?.isComposing || event?.keyCode === 229) return
   event?.preventDefault()
   const index = Number(number.value) - 1
   if (!props.navigationDisabled && Number.isInteger(index) && index >= 0 && index < props.count) emit('navigate', index)
@@ -21,22 +23,22 @@ function commit(event?: KeyboardEvent): void {
 
 <template>
   <footer class="pdf-status" aria-label="PDF 状态栏">
-    <Form layout="inline" class="pdf-status-pages" @finish="commit()">
+    <Form layout="inline" class="pdf-status-pages" @finish="commit()" @compositionstart="composing = true" @compositionend="composing = false">
       <FormItem><InputNumber v-model:value="number" size="small" :controls="false" :min="1" :max="count" :precision="0"
         aria-label="跳转页码" :disabled="navigationDisabled" @press-enter="commit" @blur="commit()" /></FormItem>
       <span class="pdf-count">/ {{ count }}</span>
     </Form>
     <Form layout="inline" class="pdf-status-zoom">
-      <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || percentage <= 10" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
+      <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || zoomOutDisabled || percentage <= 10" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
       <Tooltip title="重置缩放">
         <Button type="text" size="small" aria-label="重置缩放" :disabled="zoomDisabled" @click="emit('zoom', 100)">{{ percentage }}%</Button>
       </Tooltip>
       <FormItem><Slider class="pdf-zoom-slider" :min="10" :max="400" :step="1" :value="percentage" :disabled="zoomDisabled"
         aria-label-for-handle="PDF 缩放" :tooltip="{ formatter: (value?: number) => `${value}%` }"
         @change="value => { if (typeof value === 'number') emit('zoom', value) }" /></FormItem>
-      <Button type="text" size="small" title="放大" aria-label="放大" :disabled="zoomDisabled || percentage >= 400" @click="emit('zoomStep', 10)"><template #icon><Plus :size="15" /></template></Button>
+      <Button type="text" size="small" title="放大" aria-label="放大" :disabled="zoomDisabled || zoomInDisabled || percentage >= 400" @click="emit('zoomStep', 10)"><template #icon><Plus :size="15" /></template></Button>
       <Tooltip v-if="sidebarVisible" :title="sidebarOpen ? '隐藏页面导航' : '打开页面导航'">
-        <Button type="text" size="small" aria-label="页面导航" :aria-pressed="sidebarOpen" @click="emit('sidebar')"><template #icon><PanelLeft :size="15" /></template></Button>
+        <Button type="text" size="small" aria-label="页面导航" :aria-pressed="sidebarOpen" :disabled="sidebarDisabled" @click="emit('sidebar')"><template #icon><PanelLeft :size="15" /></template></Button>
       </Tooltip>
     </Form>
   </footer>

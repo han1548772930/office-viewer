@@ -1,5 +1,5 @@
 import { effectScope, nextTick, ref, shallowRef } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { FPdf, PdfContentObject } from '../src/api/pdf-facade.ts'
 import type { OfficeStudio } from '../src/api/office-studio.ts'
 import type { PdfContentRecordLayout } from '../src/features/pdf/pdf-native-client.ts'
@@ -36,6 +36,79 @@ function fixture() {
 }
 
 describe('PDF native record input sessions', () => {
+  it('joins split paragraphs at Backspace boundaries without publishing intermediate history', async () => {
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.split(6, 6); h.resolve(); await nextTick()
+      h.editor.change('Second')
+      h.editor.composition(true)
+      const requests = h.requests.length
+      h.editor.deleteBoundary('backward', 0)
+      expect(h.requests).toHaveLength(requests)
+      h.editor.composition(false)
+      h.editor.deleteBoundary('backward', 0)
+      expect(h.editor.commit()).toBe(false)
+      h.resolve(); await nextTick()
+      expect(h.editor.draft.value).toMatchObject({ value: 'BeforeSecond', recordId: 'first', caret: 6 })
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+      expect(h.object.value.body).toMatchObject({ blocks: [{ id: 'first', text: 'BeforeSecond', textStyle: { bold: true } }] })
+    } finally { h.scope.stop() }
+  })
+  it('preserves the draft when a boundary merge would discard different local text styles', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...h.object.value, body: { kind: 'paragraph', blocks: [
+        { id: 'first', text: 'Bold', textStyle: { bold: true } }, { id: 'second', text: 'Italic', textStyle: { italic: true } },
+      ] } }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.deleteBoundary('forward', 4)
+      expect(h.errors).toHaveLength(1)
+      expect(h.editor.draft.value?.body).toEqual(h.object.value.body)
+      expect(h.editor.draft.value?.value).toBe('Bold')
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(0)
+    } finally { h.scope.stop() }
+  })
+  it('coalesces typing layout, rejects stale results, and leaves input and commit available', async () => {
+    vi.useFakeTimers()
+    const h = fixture()
+    try {
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.change('One'); h.editor.change('Two')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(h.requests).toHaveLength(2)
+      expect(h.editor.busy.value).toBe(false)
+      const pending = h.requests[1]!
+      h.editor.change('Latest')
+      expect(pending.signal.aborted).toBe(true)
+      h.resolve(1); await nextTick()
+      expect(h.editor.draft.value?.value).toBe('Latest')
+      await vi.advanceTimersByTimeAsync(100)
+      h.requests[2]!.resolve([{ id: 'first', bounds: [0, 0, 1, .3], textBounds: [0, .1, 1, .3] }]); await nextTick()
+      expect(h.editor.textBounds.value).toEqual([0, .1, 1, .3])
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop(); vi.useRealTimers() }
+  })
+  it('exits an empty root list in place and keeps ordinary paragraph Tab text in the same transaction', async () => {
+    const h = fixture()
+    try {
+      h.object.value = { ...normalizeContentObject({ kind: 'list', bounds: [.1, .1, .7, .5],
+        body: { kind: 'list', listKind: 'ordered', items: [{ id: 'empty', text: '', level: 0 }] } }), id: 'object', basisRotation: 0 }
+      const opening = h.editor.start(h.object.value); h.resolve(); await opening
+      h.editor.split(0, 0); h.resolve(); await nextTick()
+      expect(h.editor.draft.value?.body).toMatchObject({ items: [{ id: 'empty', paragraph: true, level: 0 }] })
+      h.editor.navigate('forward', 0); h.resolve(); await nextTick()
+      expect(h.editor.draft.value?.value).toBe('\t')
+      expect(h.editor.draft.value?.recordId).toBe('empty')
+      expect(h.patches).toHaveLength(0)
+      expect(h.editor.commit()).toBe(true)
+      expect(h.patches).toHaveLength(1)
+    } finally { h.scope.stop() }
+  })
   it('ends a reverted draft without creating history or blocking the next tool', async () => {
     const h = fixture()
     try {

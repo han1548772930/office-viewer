@@ -493,6 +493,7 @@ const activeCanvasTools = computed(() => ({
   highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber,
   drawingRegion: redactionDrawing.value ? 'redact' as const : drawingLink.value ? 'link' as const : designDrawing.value ? 'form' as const : undefined,
   selectionRegion: linkDialog.value?.rectangle, editableLinks: canEditContent.value,
+  updateLink: canEditContent.value && !actionLocked(actions.editLink), removeLink: canEditContent.value && !actionLocked(actions.removeLink),
   redactionMarks: pageRedactions.value, selectedRedaction: selectedRedactionMark.value?.region, textSelection: textRectangles.value,
   replaceTextSelection: canEditContent.value && !modalOpen.value && !actionLocked(actions.replaceSelection),
   startText: textReady.value && !drawingLink.value && !linkDialog.value && !annotationDialog.value && !annotationTool.value && !objectMode.value
@@ -500,6 +501,8 @@ const activeCanvasTools = computed(() => ({
   markingText: isPdfMarker(annotationMode.value), annotationTool: annotationDialog.value ? undefined : annotationTool.value, annotationStyle: annotationStyle.value,
   annotations: showAnnotations.value ? annotations.value : [], selectedAnnotation: showAnnotations.value ? selectedAnnotation.value : undefined,
   editableAnnotations: canEditAnnotations.value && showAnnotations.value, stampMovable: stampMovable.value,
+  updateAnnotation: canEditAnnotations.value && !actionLocked(actions.editAnnotation),
+  removeAnnotation: canEditAnnotations.value && !actionLocked(actions.removeAnnotation),
   filling: fillMode.value || formDesignActive.value && !designDrawing.value, formFields: fillMode.value || formDesignActive.value ? pageFormFields.value : undefined,
   activeFieldId: fillMode.value ? activeField.value?.id : designSelection.value?.id, fieldFrames: designFrames.value,
   objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
@@ -670,7 +673,7 @@ function setZoom(value: unknown): void {
   else if (typeof value === 'number' && Number.isFinite(value)) zoom.value = Math.max(10, Math.min(400, value))
 }
 
-function stepZoom(step: number): void { setZoom(Math.round((pageSize.value.percentage + step) / 10) * 10) }
+function stepZoom(step: number): void { execute(actions.setZoom, { zoom: Math.round((pageSize.value.percentage + step) / 10) * 10 }) }
 
 function prepareCurrentInput(): boolean {
   return inlineText.commit() && (!fillMode.value || form.commit()) && (contentProperties.value?.commitDraft() ?? true)
@@ -996,9 +999,9 @@ function selectCanvasAnnotation(id: string, openPanel = true): void {
 
 async function annotationPanelAction(action: string, pageId: string, id: string): Promise<void> {
   const epoch = ++annotationSelectionEpoch
-  if (!annotationPanelOpen.value || fillMode.value || !prepareCurrentInput()) return
+  if (fillMode.value || !prepareCurrentInput()) return
   const pdf = props.pdf, studio = props.studio, userId = studio.currentUserId, sourceRevision = revision.value
-  const current = () => epoch === annotationSelectionEpoch && annotationPanelOpen.value && !fillMode.value
+  const current = () => epoch === annotationSelectionEpoch && !fillMode.value
     && props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === userId
     && currentId.value === pageId && revision.value === sourceRevision && pdf.can('view') && !modalOpen.value && !actionLocked(action)
   // Panel navigation is also available in hand mode and can mount distant pages.
@@ -1007,7 +1010,7 @@ async function annotationPanelAction(action: string, pageId: string, id: string)
   if (!current()) return
   const item = annotations.value.find(item => item.id === id)
   if (!item) return
-  annotation.select(id)
+  annotation.select(id, false)
   await nextTick()
   if (!current() || selectedAnnotation.value?.id !== id) return
   scrollBoundsIntoView(item.bounds)
@@ -1019,6 +1022,14 @@ async function annotationPanelAction(action: string, pageId: string, id: string)
 
 function panelAnnotationCommand(action: string, item: PdfPanelAnnotation): void {
   execute(action, { pageId: item.pageId, value: item.id })
+}
+
+function linkCommand(action: string, pageId: string, id: string): void {
+  if (fillMode.value || !prepareCurrentInput() || !pick(pageId)) return
+  const link = props.pdf.getLinks(pageId).find(link => link.id === id)
+  if (!link) return
+  if (action === actions.editLink) editLink(link)
+  else removeLink(link)
 }
 
 function placePageRegion(region: PdfRectangle): void {
@@ -1192,6 +1203,10 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.replaceDocument: runReplacement('document'); return
       case actions.recognizeText: openOcr(); return
       case actions.insertLink: if (!fillMode.value) { redactions.stopDrawing(); formDesign.stop(); content.stop(); annotation.stop(); beginLink() } return
+      case actions.editLink:
+      case actions.removeLink:
+        if (typeof params.value === 'string') linkCommand(command, pageID, params.value)
+        return
       case actions.appendPdf: openPageFiles('append', pageID, 'end'); return
       case actions.appendBefore: openPageFiles('append', pageID, 'before'); return
       case actions.appendAfter: openPageFiles('append', pageID, 'after'); return
@@ -1268,6 +1283,8 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
         if (typeof params.value === 'string') void annotationPanelAction(command, pageID, params.value).catch(report)
         return
       case actions.fillForms: formDesign.stop(); form.toggle(); return
+      case actions.selectFormField: if (typeof params.value === 'string') form.select(params.value); return
+      case actions.pickFormField: if (typeof params.value === 'string') pickFormWidget(params.value); return
       case actions.previousField: form.navigate(-1); return
       case actions.nextField: form.navigate(1); return
       case actions.clearFields: form.reset(true); return
@@ -1333,6 +1350,11 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.navigateTextRecord:
         if (params.value === 'forward' || params.value === 'backward') inlineText.navigate(params.value, params.selectionStart, params.selectionEnd)
         return
+      case actions.deleteTextRecordBoundary:
+        if ((params.value === 'forward' || params.value === 'backward') && typeof params.selectionStart === 'number') {
+          inlineText.deleteBoundary(params.value, params.selectionStart, params.selectionEnd)
+        }
+        return
       case actions.textFont: if (typeof params.value === 'string') patchSelectedText({ fontName: params.value }); return
       case actions.textSize: if (typeof params.value === 'number') patchSelectedText({ fontSize: params.value }); return
       case actions.textBold: patchSelectedText({ bold: !selectedObject.value?.bold }); return
@@ -1342,10 +1364,10 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
           patchSelectedText({ alignment: params.value })
         }
         return
-      case actions.first: navigate(0); return
-      case actions.previous: navigate(selectedIndex.value - 1); return
-      case actions.next: navigate(selectedIndex.value + 1); return
-      case actions.last: navigate(pages.value.length - 1); return
+      case actions.first: execute(actions.goToPage, { index: 0 }); return
+      case actions.previous: execute(actions.goToPage, { index: selectedIndex.value - 1 }); return
+      case actions.next: execute(actions.goToPage, { index: selectedIndex.value + 1 }); return
+      case actions.last: execute(actions.goToPage, { index: pages.value.length - 1 }); return
       case actions.goToPage:
         if (params.pageId !== undefined) pick(params.pageId)
         else if (params.index !== undefined) navigate(params.index)
@@ -1355,8 +1377,8 @@ function performAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbenc
       case actions.organizePages: organizerOpen.value = canView.value && prepareCurrentInput(); return
       case actions.pageNumbers: openPageNumbers(); return
       case actions.outline: toggleSidebar('outline'); return
-      case actions.fitPage: setZoom('fit-page'); return
-      case actions.fitWidth: setZoom('fit-width'); return
+      case actions.fitPage: execute(actions.setZoom, { zoom: 'fit-page' }); return
+      case actions.fitWidth: execute(actions.setZoom, { zoom: 'fit-width' }); return
       case actions.zoomIn: stepZoom(10); return
       case actions.zoomOut: stepZoom(-10); return
       case actions.fullscreen: void toggleFullscreen(); return
@@ -1410,7 +1432,11 @@ function item(id: string, title: string, icon: Component, disabled = false, show
   return { id, title, icon, disabled: disabled || actionLocked(id), showLabel, type: 'button', commandId: id, params: { unitId: unitId.value } }
 }
 
-const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
+const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
+  [actions.first]: actions.goToPage, [actions.previous]: actions.goToPage,
+  [actions.next]: actions.goToPage, [actions.last]: actions.goToPage,
+  [actions.fitPage]: actions.setZoom, [actions.fitWidth]: actions.setZoom,
+  [actions.zoomIn]: actions.setZoom, [actions.zoomOut]: actions.setZoom,
   [actions.save]: PDF_COMMANDS.export, [actions.saveCopy]: PDF_COMMANDS.export,
   [actions.inspectSignatures]: PDF_COMMANDS.inspectSignatures,
   [actions.print]: PDF_COMMANDS.print, [actions.quickPrint]: PDF_COMMANDS.print,
@@ -1421,6 +1447,7 @@ const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
   [actions.formatPainter]: PDF_COMMANDS.updateContentObject, [actions.clearFormatting]: PDF_COMMANDS.updateContentObject,
   [actions.formatPainterContinuous]: PDF_COMMANDS.updateContentObject,
   [actions.splitTextRecord]: PDF_COMMANDS.updateContentObject, [actions.navigateTextRecord]: PDF_COMMANDS.updateContentObject,
+  [actions.deleteTextRecordBoundary]: PDF_COMMANDS.updateContentObject,
   [actions.editAnnotation]: PDF_COMMANDS.updateAnnotation, [actions.removeAnnotation]: PDF_COMMANDS.removeAnnotation,
   [actions.replyAnnotation]: PDF_COMMANDS.addAnnotation, [actions.resolveAnnotation]: PDF_COMMANDS.addAnnotation,
   [actions.insertBefore]: PDF_COMMANDS.changePages, [actions.insertAfter]: PDF_COMMANDS.changePages,
@@ -1428,7 +1455,8 @@ const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
   [actions.moveEarlier]: PDF_COMMANDS.changePages, [actions.moveLater]: PDF_COMMANDS.changePages, [actions.movePage]: PDF_COMMANDS.changePages,
   [actions.pageNumbers]: PDF_COMMANDS.pageNumbers,
   [actions.cropPage]: PDF_COMMANDS.changePageFrame, [actions.pageSize]: PDF_COMMANDS.changePageFrame,
-  [actions.insertLink]: PDF_COMMANDS.addLink, [actions.addBookmark]: PDF_COMMANDS.editOutline,
+  [actions.insertLink]: PDF_COMMANDS.addLink, [actions.editLink]: PDF_COMMANDS.updateLink, [actions.removeLink]: PDF_COMMANDS.removeLink,
+  [actions.addBookmark]: PDF_COMMANDS.editOutline,
   [actions.appendPdf]: PDF_COMMANDS.appendPages, [actions.appendBefore]: PDF_COMMANDS.appendPages, [actions.appendAfter]: PDF_COMMANDS.appendPages,
   [actions.extractPages]: PDF_COMMANDS.export, [actions.splitPdf]: PDF_COMMANDS.export,
   [actions.downloadFormats]: PDF_COMMANDS.downloadAs,
@@ -1458,9 +1486,9 @@ const nativeActions: Readonly<Partial<Record<PdfWorkbenchAction, string>>> = {
 }
 
 function actionLocked(id: string): boolean {
-  const native = id === actions.save && remotePdf.value?.session ? undefined : isPdfWorkbenchAction(id) ? nativeActions[id] : undefined
+  const dependency = id === actions.save && remotePdf.value?.session ? undefined : isPdfWorkbenchAction(id) ? actionDependencies[id] : undefined
   return props.studio.getCommandDisabledReasons(id, unitId.value).length > 0
-    || !!native && props.studio.getCommandDisabledReasons(native, unitId.value).length > 0
+    || !!dependency && props.studio.getCommandDisabledReasons(dependency, unitId.value).length > 0
 }
 
 function placed(control: RibbonItem, row: number, column: number, rowSpan = 1): RibbonItem {
@@ -1765,7 +1793,7 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (fillMode.value && target === viewport.value && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); form.stop(false); return }
-    if (key === 'tab') { event.preventDefault(); form.navigate(event.shiftKey ? -1 : 1); return }
+    if (key === 'tab') { event.preventDefault(); execute(event.shiftKey ? actions.previousField : actions.nextField); return }
   }
   if (annotationMode.value && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); annotation.stop(); return }
@@ -1802,7 +1830,7 @@ function onKeydown(event: KeyboardEvent): void {
     const stamp = selectedAnnotation.value
     if (stamp?.kind === 'stamp' && stampMovable.value) {
       if (key === 'escape') { event.preventDefault(); annotation.clearSelection(); return }
-      if (key === 'delete') { event.preventDefault(); annotation.remove(stamp); return }
+      if (key === 'delete') { event.preventDefault(); execute(actions.removeAnnotation, { value: stamp.id }); return }
       const delta = event.shiftKey ? 10 : 1
       const { width, height } = pageSize.value
       if (['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) {
@@ -1898,24 +1926,30 @@ defineExpose({ save, saveCopy, focus })
               :activate-page="activateCanvasPage"
               :pick-object="selectCanvasObject"
               v-bind="canvasTools(frame.id)"
-              @follow-link="(id, event) => followLink(id, event, frame.id)" @place-region="placePageRegion" @edit-link="editLink" @remove-link="removeLink" @move-text="text.move" @copy-text="execute(actions.copyText)"
+              @follow-link="(id, event) => followLink(id, event, frame.id)" @place-region="placePageRegion"
+              @edit-link="link => execute(actions.editLink, { pageId: frame.id, value: link.id })"
+              @remove-link="link => execute(actions.removeLink, { pageId: frame.id, value: link.id })" @move-text="text.move" @copy-text="execute(actions.copyText)"
               @text-settled="annotation.applyMarker" @draw-ink="annotation.finishInk" @place-note="annotation.placeNote" @select-annotation="selectCanvasAnnotation"
               @move-stamp="annotation.moveStamp"
-              @edit-annotation="annotation.edit" @remove-annotation="annotation.remove" @pick-field="pickFormWidget" @release-field="leaveFormWidget"
+              @edit-annotation="item => execute(actions.editAnnotation, { pageId: frame.id, value: item.id })"
+              @remove-annotation="item => execute(actions.removeAnnotation, { pageId: frame.id, value: item.id })"
+              @pick-field="value => execute(actions.pickFormField, { pageId: frame.id, value })" @release-field="leaveFormWidget"
               @select-object="selectCanvasObject" @edit-object="openInlineText" @create-object="createContentObject"
               @transform-object="transformCanvasObject" @object-action="objectMenu"
               @context-command="execute">
               <PdfInlineTextEditor v-if="frame.id === currentId && inlineDraft && selected"
                 :key="inlineDraft.object.id" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
-                :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :busy="inlineText.busy.value"
+                :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value"
                 :record-id="inlineDraft.recordId" :focus-version="inlineDraft.focusVersion" :caret="inlineDraft.caret"
                 :scale="frame.width / (selected.rotation % 180 === 0 ? selected.width : selected.height)" :page-rotation="selected.rotation"
                 @change="inlineText.change" @composition="inlineText.composition" @commit="inlineText.commit" @cancel="inlineText.cancel"
                 @split="(selectionStart, selectionEnd) => execute(actions.splitTextRecord, { selectionStart, selectionEnd })"
+                @delete-boundary="(value, selectionStart, selectionEnd) => execute(actions.deleteTextRecordBoundary, { value, selectionStart, selectionEnd })"
                 @navigate="(value, selectionStart, selectionEnd) => execute(actions.navigateTextRecord, { value, selectionStart, selectionEnd })" />
               <PdfFormControl v-if="frame.id === currentId && fillMode && activeField && !activeField.readOnly && activeField.pageId === currentId && fieldDraft"
                 :key="activeField.id" :field="activeField" :value="fieldDraft" :width="pageSize.width" :height="pageSize.height" :focus-request="fieldFocusRequest" :error="formError"
-                @change="form.change" @commit="form.commit" @navigate="form.navigate" @cancel="form.cancelDraft" @composition="fieldComposing = $event" />
+                @change="form.change" @commit="form.commit" @navigate="direction => execute(direction === 1 ? actions.nextField : actions.previousField)"
+                @cancel="form.cancelDraft" @composition="fieldComposing = $event" />
               <template v-if="fillMode && frame.id === currentId">
                 <Tooltip v-for="action in formActions.filter(action => action.pageId === frame.id)" :key="action.id" :title="formActionTitle(action)">
                   <Button class="pdf-form-submit-widget" type="text" :style="formActionGeometry(action)" :aria-label="formActionTitle(action)"
@@ -1937,7 +1971,7 @@ defineExpose({ save, saveCopy, focus })
         <PdfRedactionPanel v-if="redactionPanelOpen && !fillMode && !annotationPanelOpen" :marks="redactionMarks" :pages="pages"
           :selected="selectedRedactionMark?.id" :busy="redactionBusy" @select="selectRedactionMark" @remove="redactions.remove" @close="redactionPanelOpen = false; focus()" />
         <PdfFormPanel v-if="fillMode && formProperties" :fields="formFields" :selected="activeField" :page-number="linkedPageNumber"
-          @select="form.select" @close="formProperties = false; focus()" />
+          @select="value => execute(actions.selectFormField, { value })" @close="formProperties = false; focus()" />
         <PdfContentObjectPanel v-if="contentPanelOpen && selected && !fillMode && !annotationPanelOpen" ref="contentProperties" :object="selectedObject" :page="selected" :revision="revision"
           :index="selectedObjectIndex" :count="contentObjects.length" :focus-text="contentFocusText" :table-cell="content.selectedCell.value"
           :editable="canEditContent" :apply-patch="content.patch" @select-table-cell="content.selectCell"
@@ -1948,13 +1982,15 @@ defineExpose({ save, saveCopy, focus })
       <WorkbenchUIPart part="footer" :unit-id="unitId" />
       <PdfStatusBar v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
         :percentage="pageSize.percentage" :navigation-disabled="actionLocked(actions.goToPage)" :zoom-disabled="actionLocked(actions.setZoom)"
+        :zoom-in-disabled="actionLocked(actions.zoomIn)" :zoom-out-disabled="actionLocked(actions.zoomOut)"
+        :sidebar-disabled="actionLocked(sidebar === 'outline' ? actions.outline : actions.thumbnails)"
         :sidebar-open="sidebar !== null" :sidebar-visible="extensions?.isUIVisible('left-sidebar') !== false"
         @navigate="index => execute(actions.goToPage, { index })" @sidebar="execute(sidebar === 'outline' ? actions.outline : actions.thumbnails)"
         @zoom="zoom => execute(actions.setZoom, { zoom })" @zoom-step="delta => execute(delta < 0 ? actions.zoomOut : actions.zoomIn)" />
       <WorkbenchUIPart part="custom-footer" :unit-id="unitId" />
       <PdfPageOrganizer :open="organizerOpen && canView" :pdf="pdf" :pages="pages" :active-id="currentId" :revision="revision" :queue="queue"
         :editable="canOrganizePages && !actionLocked(PDF_COMMANDS.changePages)" :numberable="canEditContent && !actionLocked(actions.pageNumbers)"
-        @close="organizerOpen = false" @closed="() => { if (!pageNumberDialog) focus() }" @open-page="id => { organizerOpen = false; pick(id) }"
+        @close="organizerOpen = false" @closed="() => { if (!pageNumberDialog) focus() }" @open-page="id => { organizerOpen = false; execute(actions.goToPage, { pageId: id }) }"
         @number-pages="openPageNumbers"
         @insert="id => editPage(actions.insertAfter, id)" @change="change => { if (canOrganizePages) edit(change) }" />
       <PdfHistoryDialog v-if="remotePdf?.session" :open="versionsOpen && canView" :locale="studio.regionalSettings.locale.value"

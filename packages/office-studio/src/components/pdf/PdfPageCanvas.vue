@@ -39,6 +39,8 @@ const props = defineProps<{
   redactionMarks?: readonly PdfRectangle[]
   selectedRedaction?: PdfRectangle
   editableLinks?: boolean
+  updateLink?: boolean
+  removeLink?: boolean
   textSelection?: readonly PdfRectangle[]
   replaceTextSelection?: boolean
   startText?: (point: PdfPagePoint, extend: boolean) => boolean
@@ -48,6 +50,8 @@ const props = defineProps<{
   annotations?: readonly PdfAnnotation[]
   selectedAnnotation?: PdfAnnotation
   editableAnnotations?: boolean
+  updateAnnotation?: boolean
+  removeAnnotation?: boolean
   stampMovable?: boolean
   filling?: boolean
   formFields?: readonly PdfFormField[]
@@ -123,8 +127,10 @@ const menuItems = computed<MenuItemType[]>(() => {
   if (pageMenu.value?.object?.kind === 'text' || pageMenu.value?.object?.body) items.push({ key: 'edit-text', label: '编辑文字' })
   if (pageMenu.value?.object?.chart) items.push({ key: 'edit-chart', label: '编辑图表数据' })
   if (props.pasteObject) items.push({ key: 'paste-object', label: '粘贴' })
-  if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接' }, { key: 'remove', label: '删除链接', danger: true })
-  if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注' }, { key: 'remove-annotation', label: '删除批注', danger: true })
+  if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接', disabled: !props.updateLink },
+    { key: 'remove', label: '删除链接', danger: true, disabled: !props.removeLink })
+  if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注', disabled: !props.updateAnnotation },
+    { key: 'remove-annotation', label: '删除批注', danger: true, disabled: !props.removeAnnotation })
   if (pageMenu.value?.object) items.push({ key: 'properties', label: '对象属性' }, { key: 'front', label: '置于顶层' }, { key: 'back', label: '置于底层' },
     { key: 'forward', label: '上移一层' }, { key: 'backward', label: '下移一层' }, { key: 'remove-object', label: '删除对象', danger: true })
   if (pageMenu.value?.object?.kind === 'image') items.push({ key: 'replace-image', label: '替换图片' })
@@ -403,13 +409,13 @@ function runPageMenu(action: string | number): void {
     return
   }
   if (menu?.annotation && props.editableAnnotations) {
-    if (action === 'edit-annotation') { emit('editAnnotation', menu.annotation); return }
-    if (action === 'remove-annotation') { emit('removeAnnotation', menu.annotation); return }
+    if (action === 'edit-annotation' && props.updateAnnotation) { emit('editAnnotation', menu.annotation); return }
+    if (action === 'remove-annotation' && props.removeAnnotation) { emit('removeAnnotation', menu.annotation); return }
   }
   const link = menu?.link
   if (!link || !props.editableLinks) return
-  if (action === 'edit') emit('editLink', link)
-  if (action === 'remove') emit('removeLink', link)
+  if (action === 'edit' && props.updateLink) emit('editLink', link)
+  if (action === 'remove' && props.removeLink) emit('removeLink', link)
 }
 
 watch([() => props.pdf, () => props.page, () => props.revision, () => props.drawingRegion, () => props.editableLinks,

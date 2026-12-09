@@ -66,6 +66,9 @@ test('PDF commands share cancellable events and unit locks across toolbar, menu,
   await number.fill('2')
   await number.press('Enter')
   await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 2 页')
+  await expect(number).toHaveValue('1')
+  await viewport.press('ControlOrMeta+.')
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 2 页')
   await page.evaluate(() => (window as Window & { releasePdfRibbonGuards: () => void }).releasePdfRibbonGuards())
   await expect(workbench.getByRole('button', { name: '向右旋转', exact: true })).toBeEnabled()
 
@@ -80,6 +83,35 @@ test('PDF commands share cancellable events and unit locks across toolbar, menu,
   await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 2 页，共 2 页')
   await page.evaluate(() => (window as Window & { disposePdfRibbonPlugin: () => void }).disposePdfRibbonPlugin())
   await expect(goNext).toBeHidden()
+})
+
+test('PDF zoom aliases and footer respect shared locks and cancellable zoom events', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const status = workbench.getByRole('contentinfo', { name: 'PDF 状态栏' })
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId, zoom: 100 })
+    const lock = studio.acquireCommandLock(['pdf.ui.set-zoom'], { id: 'pdf-zoom-test', message: '缩放已锁定' }, { unitId })
+    Object.assign(window, { releasePdfZoomLock: () => lock.dispose() })
+    studio.executeCommandSync('pdf.ui.zoom-in', { unitId })
+    studio.executeCommandSync('pdf.ui.fit-width', { unitId })
+  })
+  await expect(status.getByRole('button', { name: '重置缩放' })).toHaveText('100%')
+  await expect(status.getByRole('button', { name: '放大', exact: true })).toBeDisabled()
+  await expect(status.getByRole('button', { name: '缩小', exact: true })).toBeDisabled()
+  await page.evaluate(() => (window as Window & { releasePdfZoomLock: () => void }).releasePdfZoomLock())
+  await evaluateWorkbench(page, ({ studio }) => {
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.set-zoom') event.cancel = true
+    })
+    Object.assign(window, { releasePdfZoomEvent: () => cancel.dispose() })
+  })
+  await status.getByRole('button', { name: '放大', exact: true }).click()
+  await expect(status.getByRole('button', { name: '重置缩放' })).toHaveText('100%')
+  await page.evaluate(() => (window as Window & { releasePdfZoomEvent: () => void }).releasePdfZoomEvent())
+  await status.getByRole('button', { name: '放大', exact: true }).click()
+  await expect(status.getByRole('button', { name: '重置缩放' })).toHaveText('110%')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
 test('PDF thumbnail scrolling, selection, center scrolling and zoom preserve the current reading page', async ({ page }) => {

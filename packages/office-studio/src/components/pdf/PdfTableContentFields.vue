@@ -18,6 +18,10 @@ const props = defineProps<{
   height: number | null
   composing: boolean
   editable: boolean
+  fontName: string
+  fontSize: number | null
+  bold: boolean
+  italic: boolean
 }>()
 const emit = defineEmits<{
   update: [body: PdfTableContent]
@@ -114,10 +118,16 @@ function setText(text: string): void {
 }
 
 function setStyle(style: PdfTableCellStyle | undefined): void {
-  if (!props.editable) return
+  if (!props.editable || props.composing) return
   emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, style })) })
 }
 function updateStyle(change: Partial<PdfTableCellStyle>): void { setStyle({ ...selected.value.style, ...change }) }
+
+function clearTextStyle(): void {
+  const { fontFamily: _family, fontSize: _size, bold: _bold, italic: _italic,
+    underline: _underline, strikeout: _strikeout, ...style } = selected.value.style ?? {}
+  setStyle(style)
+}
 
 function changeAxis(axis: Axis, action: 'insert' | 'remove', placement: 'before' | 'after' = 'after'): void {
   if (props.composing || !props.editable) return
@@ -166,9 +176,19 @@ function split(): void {
 }
 
 function setTheme(value: unknown): void {
-  if (props.editable && typeof value === 'string' && PDF_TABLE_THEMES.includes(value as PdfTableThemeId)) {
+  if (props.editable && !props.composing && typeof value === 'string' && PDF_TABLE_THEMES.includes(value as PdfTableThemeId)) {
     emit('update', { ...props.body, theme: { ...props.body.theme, styleId: value as PdfTableThemeId } })
   }
+}
+
+function setThemeRegion(region: typeof regions[number]['key'], value: boolean): void {
+  if (props.editable && !props.composing) emit('update', {
+    ...props.body, theme: { ...props.body.theme, options: { ...props.body.theme?.options, [region]: value } },
+  })
+}
+
+function clearTheme(): void {
+  if (props.editable && !props.composing && props.body.theme) emit('update', { ...props.body, theme: undefined })
 }
 
 function setPadding(side: Edge, value: unknown): void {
@@ -228,14 +248,37 @@ function setBorder(change: { color?: string; width?: number }): void {
       </template>
       <template v-else-if="item.key === 'theme'">
         <FormItem label="表格主题" :html-for="fieldsId + '-theme'">
-          <Select :id="fieldsId + '-theme'" :value="body.theme?.styleId ?? 'plain'" :options="themes" :virtual="false" size="small" @update:value="setTheme" />
+          <Select :id="fieldsId + '-theme'" :value="body.theme?.styleId ?? 'plain'" :options="themes" :virtual="false" size="small"
+            :disabled="composing || !editable" @update:value="setTheme" />
         </FormItem>
         <div class="pdf-cell-editor-actions">
           <Checkbox v-for="region in regions" :key="region.key" :checked="body.theme?.options?.[region.key] ?? false"
-            @update:checked="value => emit('update', { ...body, theme: { ...body.theme, options: { ...body.theme?.options, [region.key]: value } } })">{{ region.label }}</Checkbox>
+            :disabled="composing || !editable" @update:checked="value => setThemeRegion(region.key, value)">{{ region.label }}</Checkbox>
+          <Button size="small" type="text" :disabled="composing || !editable || !body.theme" @click="clearTheme">恢复默认主题</Button>
         </div>
       </template>
       <template v-else>
+        <FormItem label="单元格字体" :html-for="fieldsId + '-font'">
+          <Input :id="fieldsId + '-font'" :value="selected.style?.fontFamily" allow-clear :placeholder="'继承对象（' + fontName + '）'"
+            :maxlength="1024" size="small" :disabled="composing || !editable"
+            @update:value="value => updateStyle({ fontFamily: value.trim() ? value : undefined })" />
+        </FormItem>
+        <FormItem label="单元格字号">
+          <InputNumber :value="selected.style?.fontSize" :min="1" :max="288" suffix="pt" size="small" aria-label="单元格字号"
+            :placeholder="'继承对象（' + fontSize + '）'" :disabled="composing || !editable"
+            @update:value="value => updateStyle({ fontSize: typeof value === 'number' ? value : undefined })" />
+        </FormItem>
+        <div class="pdf-cell-editor-actions">
+          <Checkbox :checked="selected.style?.bold ?? bold" :disabled="composing || !editable" aria-label="单元格粗体"
+            @update:checked="value => updateStyle({ bold: value })">粗体</Checkbox>
+          <Checkbox :checked="selected.style?.italic ?? italic" :disabled="composing || !editable" aria-label="单元格斜体"
+            @update:checked="value => updateStyle({ italic: value })">斜体</Checkbox>
+          <Checkbox :checked="selected.style?.underline ?? false" :disabled="composing || !editable" aria-label="单元格下划线"
+            @update:checked="value => updateStyle({ underline: value })">下划线</Checkbox>
+          <Checkbox :checked="selected.style?.strikeout ?? false" :disabled="composing || !editable" aria-label="单元格删除线"
+            @update:checked="value => updateStyle({ strikeout: value })">删除线</Checkbox>
+          <Button size="small" type="text" :disabled="composing || !editable" @click="clearTextStyle">恢复对象字体</Button>
+        </div>
         <div class="pdf-cell-editor-grid">
           <FormItem label="填充">
             <ColorPicker :value="colorHex(cellFill)" value-format="hex" disabled-alpha allow-clear size="small" aria-label="单元格填充"

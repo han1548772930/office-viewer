@@ -513,6 +513,28 @@ test('PDF link drawing on a rotated page, target editing and deletion share the 
   await expect(viewport).toHaveAccessibleName('PDF 第 2 页，共 2 页')
   await viewport.press('ControlOrMeta+Home')
 
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    const lock = studio.acquireCommandLock(['pdf.command.update-link', 'pdf.command.remove-link'],
+      { id: 'pdf-link-context-test', message: '链接修改已锁定' }, { unitId })
+    Object.assign(window, { releasePdfLinkContextLock: () => lock.dispose() })
+  })
+  await clickLink('right')
+  await expect(page.getByRole('menuitem', { name: '编辑链接' })).toHaveAttribute('aria-disabled', 'true')
+  await expect(page.getByRole('menuitem', { name: '删除链接' })).toHaveAttribute('aria-disabled', 'true')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => (window as Window & { releasePdfLinkContextLock: () => void }).releasePdfLinkContextLock())
+  await evaluateWorkbench(page, ({ studio }) => {
+    const cancel = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.edit-link') event.cancel = true
+    })
+    Object.assign(window, { releasePdfLinkContextEvent: () => cancel.dispose() })
+  })
+  await clickLink('right')
+  await page.getByRole('menuitem', { name: '编辑链接' }).click()
+  await expect(page.getByRole('dialog', { name: '编辑链接' })).toBeHidden()
+  expect((await firstPagePdfLinks(page)).links).toEqual(afterCreate.links)
+  await page.evaluate(() => (window as Window & { releasePdfLinkContextEvent: () => void }).releasePdfLinkContextEvent())
   await clickLink('right')
   await page.getByRole('menuitem', { name: '编辑链接' }).click()
   const edit = page.getByRole('dialog', { name: '编辑链接' })
@@ -1732,6 +1754,41 @@ test('PDF redaction retains page range marks and the original document when nati
   await expect(marks.getByRole('button', { name: '移除标记' })).toHaveCount(2)
   await workbench.getByRole('button', { name: '清除标记' }).click()
   await expect(marks.getByRole('button', { name: '移除标记' })).toHaveCount(0)
+})
+
+test('PDF partial image redaction changes native samples, preserves the surrounding image and reopens after undo and redo', async ({ page }) => {
+  const image = 'FF0000'.repeat(100) + '>'
+  const content = 'q 160 0 0 160 20 20 cm /Photo Do Q'
+  await openSource(page, encodedPdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>',
+    '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Photo 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    `<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+  ]))
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  const paper = viewport.locator(activePaperSelector)
+  const samples = () => evaluateWorkbench(page, async ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, rendered = await pdf.getPageByIndex(0)!.render({ dpi: 72 })
+    const pixel = (x: number, y: number) => Array.from(rendered.pixels.slice((y * rendered.width + x) * 4, (y * rendered.width + x) * 4 + 3))
+    return { inside: pixel(80, 80), outside: pixel(30, 30), revision: pdf.getRevision() }
+  })
+  const before = await samples()
+  expect(before).toMatchObject({ inside: [255, 0, 0], outside: [255, 0, 0] })
+  await openPdfToolTab(workbench, '脱敏')
+  await workbench.getByRole('button', { name: '标记区域' }).click()
+  await dragPageRegion(page, paper, [.3, .3], [.5, .5])
+  await workbench.getByRole('button', { name: '应用脱敏' }).click()
+  const dialog = page.getByRole('dialog', { name: '应用脱敏' })
+  await dialog.getByRole('button', { name: '确认应用' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await samples()).toEqual({ inside: [0, 0, 0], outside: [255, 0, 0], revision: before.revision + 1 })
+  await viewport.press('ControlOrMeta+z')
+  expect(await samples()).toMatchObject({ inside: [255, 0, 0], outside: [255, 0, 0] })
+  await viewport.press('ControlOrMeta+y')
+  expect(await samples()).toMatchObject({ inside: [0, 0, 0], outside: [255, 0, 0] })
+  await saveAndReopenPdf(page, viewport)
+  expect(await samples()).toMatchObject({ inside: [0, 0, 0], outside: [255, 0, 0] })
 })
 
 async function pdfDownload(download: Download) {

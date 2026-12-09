@@ -19,7 +19,7 @@ function confirm(): void { if (props.open && !props.busy && canSubmit.value) emi
     :focusable="{ focusTriggerAfterClose: false }" :closable="{ afterClose: () => emit('closed') }" :mask="{ closable: false }"
     :ok-button-props="{ loading: busy, disabled: !canSubmit }" ok-text="清理并下载" :cancel-text="busy ? '取消清理' : '取消'"
     destroy-on-hidden @ok="confirm" @cancel="emit('close')">
-    <!-- web-apps f79972a4 RemoveMetaDlg.js exposes separate checkboxes for metadata, attachments, annotations and forms. -->
+    <!-- Retained PDF cleanup options use the shared themed Form/Modal pattern. -->
     <Form layout="vertical" :model="selection" :disabled="busy" @submit.prevent="confirm">
       <FormItem v-for="{ key, label } in types" :key="key"><Checkbox v-model:checked="selection[key]">{{ label }}</Checkbox></FormItem>
       <Alert v-if="error" type="error" :title="error" show-icon />

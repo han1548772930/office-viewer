@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { MAX_PDF_PARAGRAPH_BLOCKS, normalizePdfStructuredContent, type PdfListContent, type PdfListItem } from '../src/features/pdf/pdf-structured-content.ts'
-import { enterPdfListItem, movePdfListItem, pdfListItemLevelRange, removePdfListItem, setPdfListItemLevel,
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, movePdfListItem, pdfListItemLevelRange, removePdfListItem, setPdfListItemLevel,
   setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord } from '../src/features/pdf/pdf-structured-records.ts'
 
 describe('PDF paragraph and list split records', () => {
@@ -53,6 +53,105 @@ describe('PDF paragraph and list split records', () => {
     const records = [{ id: 'first', text: 'First' }, { id: 'second', text: 'Second' }]
     expect(() => updatePdfRecord(records, 'first', record => ({ ...record, id: 'second' }))).toThrow(/identity/)
     expect(records.map(record => record.id)).toEqual(['first', 'second'])
+  })
+})
+
+describe('PDF record boundary deletion', () => {
+  test('Backspace and Delete retain the left identity, UTF-16 join and compatible local formatting', () => {
+    const records = [
+      { id: 'left', text: 'A😀', style: { spacingAfter: 6 }, textStyle: { bold: false, fill: '#369' } },
+      { id: 'right', text: 'B', style: { spacingAfter: 12 }, textStyle: { bold: false, fill: [.2, .4, .6] } },
+      { id: 'tail', text: 'Tail' },
+    ]
+    const backward = deletePdfTextRecordBoundary(records, 'right', 'backward', 0)!
+    const forward = deletePdfTextRecordBoundary(records, 'left', 'forward', 3)!
+    expect(backward).toEqual(forward)
+    expect(backward).toMatchObject({ id: 'left', offset: 3, records: [
+      { id: 'left', text: 'A😀B', style: { spacingAfter: 6 }, textStyle: { bold: false, fill: '#369' } },
+      { id: 'tail', text: 'Tail' },
+    ] })
+    expect(backward.records[1]).toBe(records[2])
+    expect(records.map(record => record.text)).toEqual(['A😀', 'B', 'Tail'])
+  })
+
+  test('empty records retain the nonempty neighbor typography and outside boundaries do nothing', () => {
+    const records = [
+      { id: 'left', text: '', textStyle: { bold: true } },
+      { id: 'right', text: 'A😀B', style: { align: 'right' as const }, textStyle: { italic: true } },
+    ]
+    const next = deletePdfTextRecordBoundary(records, 'left', 'forward', 0)!
+    expect(next).toMatchObject({ id: 'left', offset: 0, records: [{ id: 'left', text: 'A😀B', style: { align: 'right' }, textStyle: { italic: true } }] })
+    expect(deletePdfTextRecordBoundary(records, 'left', 'backward', 0)).toBeNull()
+    expect(deletePdfTextRecordBoundary(records, 'right', 'forward', 4)).toBeNull()
+    expect(deletePdfTextRecordBoundary(records, 'right', 'backward', 3)).toBeNull()
+    expect(deletePdfTextRecordBoundary(records, 'right', 'backward', 0, 1)).toBeNull()
+    expect(() => deletePdfTextRecordBoundary(records, 'right', 'backward', 2)).toThrow(/selection/)
+    expect(() => deletePdfTextRecordBoundary(records, 'right', 'forward', 3, 5)).toThrow(/selection/)
+    expect(() => deletePdfTextRecordBoundary(records, 'right', 'backward', Number.NaN)).toThrow(/selection/)
+    expect(() => deletePdfTextRecordBoundary(records, 'missing', 'forward', 0)).toThrow(/no longer exists/)
+    expect(() => deletePdfTextRecordBoundary(records, 'left', 'left' as 'backward', 0)).toThrow(/direction/)
+  })
+
+  test('incompatible nonempty styles and UTF-8 overflow reject without altering either record', () => {
+    const records = [{ id: 'left', text: 'First', textStyle: { bold: true } }, { id: 'right', text: 'Second', textStyle: { bold: false } }]
+    expect(() => deletePdfTextRecordBoundary(records, 'right', 'backward', 0)).toThrow(/different local text styles/)
+    expect(records.map(record => record.text)).toEqual(['First', 'Second'])
+    const inherited = [{ id: 'left', text: 'First' }, { id: 'right', text: 'Second', textStyle: { bold: false } }]
+    expect(() => deletePdfTextRecordBoundary(inherited, 'left', 'forward', 5)).toThrow(/different local text styles/)
+    const oversized = [{ id: 'left', text: '字'.repeat(11_000) }, { id: 'right', text: '字'.repeat(11_000) }]
+    expect(() => deletePdfTextRecordBoundary(oversized, 'right', 'backward', 0)).toThrow(/text limit/)
+    expect(oversized).toHaveLength(2)
+  })
+
+  test('Backspace resets empty center alignment then leading indentation before a merge', () => {
+    const records = [{ id: 'first', text: 'First' }, { id: 'current', text: '',
+      style: { align: 'center' as const, indent: 12, firstLineIndent: 6, rightIndent: 5, spacingAfter: 8 }, textStyle: { bold: true } }]
+    const centered = deletePdfTextRecordBoundary(records, 'current', 'backward', 0)!
+    expect(centered).toMatchObject({ id: 'current', offset: 0, records: [{}, { style: { align: 'left', indent: 12, firstLineIndent: 6 } }] })
+    const unindented = deletePdfTextRecordBoundary(centered.records, 'current', 'backward', 0)!
+    expect(unindented.records[1]?.style).toEqual({ align: 'left', rightIndent: 5, spacingAfter: 8 })
+    expect(unindented.records[1]?.textStyle).toEqual({ bold: true })
+    expect(deletePdfTextRecordBoundary(unindented.records, 'current', 'backward', 0)).toMatchObject({ id: 'first', offset: 5, records: [{ text: 'First' }] })
+  })
+
+  const body = (items: readonly PdfListItem[]): PdfListContent => ({ kind: 'list', listKind: 'ordered', preset: 'orderedMultilevel', startNumber: 7, items })
+
+  test('nonempty list Backspace lowers, exits then joins without losing descendants or numbering settings', () => {
+    const items = [{ id: 'parent', text: 'A', level: 0 }, { id: 'current', text: '😀B', level: 1 },
+      { id: 'child', text: 'Child', level: 2 }, { id: 'tail', text: 'Tail', level: 0 }]
+    const lower = deletePdfListItemBoundary(items, 'current', 'backward', 0)!
+    expect(lower.records.map(item => item.level)).toEqual([0, 0, 1, 0])
+    const exit = deletePdfListItemBoundary(lower.records, 'current', 'backward', 0)!
+    expect(exit.records[1]).toMatchObject({ id: 'current', text: '😀B', paragraph: true, level: 0 })
+    expect(exit.records.map(item => item.level)).toEqual([0, 0, 0, 0])
+    const merged = deletePdfListItemBoundary(exit.records, 'current', 'backward', 0)!
+    expect(merged).toMatchObject({ id: 'parent', offset: 1, records: [
+      { id: 'parent', text: 'A😀B', level: 0 }, { id: 'child', text: 'Child', level: 0 }, { id: 'tail', text: 'Tail', level: 0 },
+    ] })
+    expect(normalizePdfStructuredContent(body(merged.records))).toMatchObject({ startNumber: 7, items: merged.records })
+    expect(items.map(item => item.level)).toEqual([0, 1, 2, 0])
+  })
+
+  test('forward joins reattach the removed subtree and ordinary paragraphs cannot become list parents', () => {
+    const items = [{ id: 'parent', text: 'A', level: 0 }, { id: 'child', text: 'B', level: 1 },
+      { id: 'grandchild', text: 'C', level: 2 }, { id: 'tail', text: 'D', level: 0 }]
+    const merged = deletePdfListItemBoundary(items, 'parent', 'forward', 1)!
+    expect(merged.records.map(item => [item.id, item.level, item.text])).toEqual([['parent', 0, 'AB'], ['grandchild', 1, 'C'], ['tail', 0, 'D']])
+    expect(normalizePdfStructuredContent(body(merged.records))).toMatchObject({ items: merged.records })
+    const ordinary = [{ id: 'plain', text: 'P', level: 0, paragraph: true },
+      { id: 'root', text: 'R', level: 0 }, { id: 'nested', text: 'N', level: 1 }, { id: 'deep', text: 'D', level: 2 }]
+    const promoted = deletePdfListItemBoundary(ordinary, 'plain', 'forward', 1)!
+    expect(promoted.records.map(item => [item.id, item.level, item.paragraph])).toEqual([['plain', 0, true], ['nested', 0, undefined], ['deep', 1, undefined]])
+    expect(normalizePdfStructuredContent(body(promoted.records))).toMatchObject({ items: promoted.records })
+  })
+
+  test('joining a root into a deep item refuses subtree overflow without partial promotion', () => {
+    const items = Array.from({ length: 9 }, (_, level) => ({ id: `left-${level}`, text: 'L', level }))
+      .concat(Array.from({ length: 9 }, (_, level) => ({ id: `right-${level}`, text: 'R', level })))
+    expect(normalizePdfStructuredContent(body(items))).toMatchObject({ items })
+    expect(() => deletePdfListItemBoundary(items, 'left-8', 'forward', 1)).toThrow(/nesting level limit/)
+    expect(items).toHaveLength(18)
+    expect(items[10]?.level).toBe(1)
   })
 })
 

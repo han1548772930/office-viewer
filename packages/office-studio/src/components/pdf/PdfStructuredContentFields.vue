@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-vue-next'
 import { MAX_PDF_PARAGRAPH_BLOCKS, PDF_LIST_PRESETS, nextPdfRecordId, pdfStructuredRgb,
   type PdfBlockAlignment, type PdfBlockTextStyle, type PdfListContent, type PdfListPreset, type PdfParagraphBlock,
   type PdfParagraphContent, type PdfParagraphStyle } from '../../features/pdf/pdf-structured-content.ts'
-import { enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, pdfListItemLevelRange, pdfListSibling, pdfListSubtreeEnd,
+import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, insertPdfRecord, movePdfListItem, movePdfRecord, pdfListItemLevelRange, pdfListSibling, pdfListSubtreeEnd,
   removePdfListItem, setPdfListItemLevel, setPdfListItemParagraph, splitPdfTextRecord, updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
 
@@ -71,6 +71,30 @@ function recordKeydown(event: KeyboardEvent): void {
   const target = event.target
   if (!(target instanceof HTMLTextAreaElement)) return
   const body = props.body
+  if (!event.shiftKey && (event.key === 'Backspace' || event.key === 'Delete')
+    && target.selectionStart === target.selectionEnd
+    && target.selectionStart === (event.key === 'Backspace' ? 0 : selected.value.text.length)) {
+    event.preventDefault()
+    event.stopPropagation()
+    try {
+      const direction = event.key === 'Backspace' ? 'backward' : 'forward'
+      if (body.kind === 'paragraph') {
+        const next = deletePdfTextRecordBoundary(body.blocks, selected.value.id, direction, target.selectionStart)
+        if (!next) return
+        emit('update', { ...body, blocks: next.records })
+        restoreRecordCaret(next.id, next.offset)
+      } else {
+        const next = deletePdfListItemBoundary(body.items, selected.value.id, direction, target.selectionStart)
+        if (!next) return
+        emit('update', { ...body, items: next.records })
+        restoreRecordCaret(next.id, next.offset)
+      }
+    } catch (error) {
+      emit('reject', error instanceof Error && error.message.includes('different local text styles')
+        ? '局部文字格式不同，暂不能合并；原内容已保留。' : '无法合并段落，请检查文字长度和列表层级。')
+    }
+    return
+  }
   if (event.key === 'Tab' && body.kind === 'list' && !plainParagraph.value && target.selectionStart === 0 && recordIndex.value > 0) {
     event.preventDefault()
     event.stopPropagation()
@@ -93,17 +117,20 @@ function recordKeydown(event: KeyboardEvent): void {
       emit('update', { ...body, items: next.records })
       nextId = next.id
     }
-    activeId.value = nextId
-    void nextTick(() => {
-      if (activeId.value !== nextId || selected.value?.id !== nextId || props.composing || !props.editable) return
-      const input = editor.value?.nativeElement
-      input?.focus()
-      if (input instanceof HTMLTextAreaElement) input.setSelectionRange(0, 0)
-    })
+    restoreRecordCaret(nextId, 0)
   } catch {
     emit('reject', '无法继续分段，请检查内容长度和段落数量。')
   }
 }
+
+function restoreRecordCaret(id: string, offset: number): void {
+  activeId.value = id
+  void nextTick(() => {
+    if (activeId.value !== id || selected.value?.id !== id || props.composing || !props.editable) return
+    const input = editor.value?.nativeElement
+    input?.focus()
+    if (input instanceof HTMLTextAreaElement) input.setSelectionRange(offset, offset)
+  })
 
 function remove(): void {
   const record = selected.value

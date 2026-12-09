@@ -50,11 +50,12 @@ export { FPdfChart } from './api/pdf-chart.ts'
 export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/pdf-chart.ts'
 export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
   type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'
-export { PDF_LIST_PRESETS, PDF_TABLE_THEMES } from './features/pdf/pdf-structured-content.ts'
-export { enterPdfListItem, setPdfListItemParagraph } from './features/pdf/pdf-structured-records.ts'
+export { PDF_LIST_PRESETS, PDF_TABLE_THEMES, newPdfTableCellStyle } from './features/pdf/pdf-structured-content.ts'
+export { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, setPdfListItemParagraph } from './features/pdf/pdf-structured-records.ts'
+export type { PdfTextDeleteDirection, PdfTextRecordBoundaryResult, PdfTextRecordSelection } from './features/pdf/pdf-structured-records.ts'
 export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfParagraphBlockInput, PdfParagraphStyle,
   PdfBlockTextStyle, PdfBlockAlignment, PdfTableCellStroke, PdfStructuredKind, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
-  PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
+  PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableCellTextStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
 export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './features/pdf/pdf-content-object-model.ts'
 export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
