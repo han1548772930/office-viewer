@@ -16,6 +16,7 @@ const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EDIT_BYTES: usize = 64 * 1024;
 const MAX_PAGE_EDITS: usize = 128;
 const MAX_REPLACEMENTS: usize = 16_000;
+const MAX_PAGE_REPLACEMENT_TARGETS: usize = 65_536;
 
 /// Find and replace within the native text-showing operators of a page.
 /// Occurrences are counted in the PDF content stream's order, starting at zero.
@@ -507,7 +508,7 @@ pub(crate) fn validate_text_edits(
     let mut remaining: usize = 2 * 1024 * 1024;
     let mut result = Vec::with_capacity(pages.len());
     for page in pages {
-        if page.edits.is_empty() || page.objects.len() > 512 {
+        if page.edits.is_empty() || page.objects.len() > MAX_PAGE_REPLACEMENT_TARGETS {
             return Err(PdfError::Invalid("Invalid PDF replacement page"));
         }
         for edit in &page.edits {

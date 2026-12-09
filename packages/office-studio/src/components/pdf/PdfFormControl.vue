@@ -73,12 +73,14 @@ function onKeydown(event: KeyboardEvent): void {
           :maxlength="65536" :rows="2" size="small" @update:value="updateText" @blur="emit('commit')" />
         <Input v-else-if="field.kind === 'text'" :value="text" :type="field.password ? 'password' : 'text'" :aria-label="label" :aria-required="field.required"
           :maxlength="65536" autocomplete="off" size="small" @update:value="updateText" @blur="emit('commit')" />
-        <Checkbox v-else-if="field.kind === 'checkbox'" :checked="selected" :aria-label="label" :disabled="field.readOnly || !field.onValue" @update:checked="updateButton" />
-        <Radio v-else-if="field.kind === 'radio'" :checked="selected" :aria-label="label" :disabled="field.readOnly || !field.onValue" @change="event => updateButton(event.target.checked)" />
+        <Checkbox v-else-if="field.kind === 'checkbox'" :checked="selected" :aria-label="label" :aria-required="field.required"
+          :disabled="field.readOnly || !field.onValue" @update:checked="updateButton" />
+        <Radio v-else-if="field.kind === 'radio'" :checked="selected" :aria-label="label" :aria-required="field.required"
+          :disabled="field.readOnly || !field.onValue" @change="event => updateButton(event.target.checked)" />
         <AutoComplete v-else-if="field.editable && field.kind === 'dropdown'" :id="choiceId" :value="choice[0] ?? ''" :options="options" :virtual="options.length > 80" :aria-required="field.required"
           size="small" @update:value="value => updateChoice(value, false)" @select="value => updateChoice(value)" @blur="emit('commit')" />
         <Select v-else :id="choiceId" :value="field.multiSelect ? choice : choice[0]" :options="options" :mode="field.multiSelect ? 'multiple' : undefined" :virtual="options.length > 80" :aria-required="field.required"
-          size="small" :allow-clear="!field.required" @update:value="value => updateChoice(value)" />
+          size="small" allow-clear @update:value="value => updateChoice(value)" />
       </FormItem>
     </Form>
   </div>

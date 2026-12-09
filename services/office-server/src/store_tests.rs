@@ -16,6 +16,9 @@ mod sheet_threads;
 #[path = "store_linked_changes_tests.rs"]
 mod linked_changes;
 
+#[path = "store_pdf_tests.rs"]
+mod pdf;
+
 struct Fixture { path:std::path::PathBuf, config:Config, store:Option<Store> }
 impl Fixture {
     fn new()->Self {

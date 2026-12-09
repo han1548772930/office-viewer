@@ -314,10 +314,28 @@ pub fn inspect_pdf(bytes: &[u8], working_bytes: usize) -> Result<Vec<PdfPageGeom
         .collect()
 }
 
-struct BoundedFile {
+pub(crate) struct BoundedFile {
     bytes: Vec<u8>,
     limit: usize,
     exhausted: bool,
+}
+
+impl BoundedFile {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            exhausted: false,
+        }
+    }
+
+    pub(crate) fn into_bytes(self) -> Result<Vec<u8>, PdfError> {
+        if self.exhausted {
+            Err(PdfError::Limit)
+        } else {
+            Ok(self.bytes)
+        }
+    }
 }
 
 impl Write for BoundedFile {
@@ -348,17 +366,11 @@ impl Write for BoundedFile {
 }
 
 pub(crate) fn serialize(document: &mut Document, limit: usize) -> Result<Vec<u8>, PdfError> {
-    let mut file = BoundedFile {
-        bytes: Vec::new(),
-        limit,
-        exhausted: false,
-    };
+    let mut file = BoundedFile::new(limit);
     let result = document.save_to(&mut file);
-    if file.exhausted {
-        return Err(PdfError::Limit);
-    }
+    let bytes = file.into_bytes()?;
     result.map_err(lopdf::Error::from)?;
-    Ok(file.bytes)
+    Ok(bytes)
 }
 
 /// Page organization follows ONLYOFFICE x2t 17bd0351, core/PdfFile/PdfEditor.cpp

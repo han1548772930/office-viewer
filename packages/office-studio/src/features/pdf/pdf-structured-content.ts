@@ -1,0 +1,271 @@
+import type { PdfAnnotationColor } from './pdf-annotation-model.ts'
+
+export type PdfStructuredKind = 'paragraph' | 'table' | 'list'
+export type PdfBlockAlignment = 'left' | 'center' | 'right' | 'justify'
+export type PdfTextFill = string | readonly number[]
+
+export interface PdfParagraphStyle {
+  readonly align?: PdfBlockAlignment
+  readonly lineHeight?: number
+  readonly indent?: number
+  readonly firstLineIndent?: number
+  readonly rightIndent?: number
+  readonly spacingBefore?: number
+  readonly spacingAfter?: number
+}
+
+export interface PdfBlockTextStyle {
+  readonly fontFamily?: string
+  readonly fontSize?: number
+  readonly fill?: PdfTextFill
+  readonly bold?: boolean
+  readonly italic?: boolean
+  readonly underline?: boolean
+  readonly strikeout?: boolean
+}
+
+export interface PdfParagraphBlockInput {
+  readonly id?: string
+  readonly text: string
+  readonly style?: PdfParagraphStyle
+  readonly textStyle?: PdfBlockTextStyle
+}
+
+export interface PdfParagraphBlock extends PdfParagraphBlockInput {
+  readonly id: string
+}
+
+export interface PdfParagraphContent {
+  readonly kind: 'paragraph'
+  readonly blocks: readonly PdfParagraphBlock[]
+}
+
+export const PDF_LIST_PRESETS = ['unorderedDisc', 'unorderedCircle', 'unorderedSquare', 'unorderedDiamond', 'unorderedCheck', 'unorderedArrow',
+  'orderedDecimalDot', 'orderedDecimalParen', 'orderedMultilevel', 'orderedAlpha', 'orderedNumberAlpha', 'orderedDecimalZero'] as const
+export type PdfListPreset = typeof PDF_LIST_PRESETS[number]
+export type PdfListKind = 'ordered' | 'unordered'
+export interface PdfListItemInput {
+  readonly id?: string
+  readonly text: string
+  readonly level?: number
+  readonly style?: PdfParagraphStyle
+  readonly textStyle?: PdfBlockTextStyle
+}
+export interface PdfListItem extends PdfParagraphBlock { readonly level: number }
+export interface PdfListContent {
+  readonly kind: 'list'
+  readonly listKind: PdfListKind
+  readonly preset: PdfListPreset
+  readonly startNumber: number
+  readonly items: readonly PdfListItem[]
+}
+
+export interface PdfTableCellStroke { readonly color: PdfTextFill; readonly width: number }
+export interface PdfTableCellStyle {
+  readonly fill?: PdfTextFill | { readonly color: PdfTextFill }
+  readonly fontColor?: PdfTextFill
+  readonly horizontalAlignment?: PdfBlockAlignment
+  readonly verticalAlign?: 'top' | 'middle' | 'bottom'
+  readonly padding?: Readonly<{ top: number; right: number; bottom: number; left: number }>
+  readonly borders?: Readonly<Partial<Record<'top' | 'right' | 'bottom' | 'left', PdfTableCellStroke>>>
+}
+export interface PdfTableCell {
+  readonly id: string
+  readonly text: string
+  readonly style?: PdfTableCellStyle
+}
+export interface PdfTableThemeOptions {
+  readonly firstRow?: boolean
+  readonly firstCol?: boolean
+  readonly lastRow?: boolean
+  readonly lastCol?: boolean
+  readonly bandRow?: boolean
+  readonly bandCol?: boolean
+}
+export const PDF_TABLE_THEMES = ['plain', 'light', 'medium', 'dark'] as const
+export type PdfTableThemeId = typeof PDF_TABLE_THEMES[number]
+export interface PdfTableTheme { readonly styleId?: PdfTableThemeId; readonly options?: PdfTableThemeOptions }
+export interface PdfTableRange { readonly top: number; readonly left: number; readonly bottom: number; readonly right: number }
+export interface PdfTableContent {
+  readonly kind: 'table'
+  readonly rowCount: number
+  readonly columnCount: number
+  readonly cells: readonly PdfTableCell[]
+  readonly rowSizes: readonly number[]
+  readonly columnSizes: readonly number[]
+  readonly merges: readonly PdfTableRange[]
+  readonly theme?: PdfTableTheme
+}
+
+export type PdfStructuredContent = PdfParagraphContent | PdfListContent | PdfTableContent
+export const MAX_PDF_PARAGRAPH_BLOCKS = 1024
+export const MAX_PDF_TABLE_CELLS = 10_000
+export const MAX_PDF_STRUCTURED_BYTES = 2 * 1024 * 1024
+const MAX_POINTS = 14_400
+const UTF8 = new TextEncoder()
+const sides = ['top', 'right', 'bottom', 'left'] as const
+const alignments = ['left', 'center', 'right', 'justify']
+let nextRecordId = 0
+
+export function pdfStructuredKind(kind: string): kind is PdfStructuredKind {
+  return kind === 'paragraph' || kind === 'table' || kind === 'list'
+}
+
+function number(value: number, min: number, max = MAX_POINTS): boolean {
+  return Number.isFinite(value) && value >= min && value <= max
+}
+
+function label(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit && UTF8.encode(value).length <= limit
+}
+
+export function pdfStructuredRgb(value: PdfTextFill): PdfAnnotationColor {
+  if (typeof value === 'string') {
+    if (!/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) throw new TypeError('Invalid PDF text color.')
+    const hex = value.length === 4 ? Array.from(value.slice(1), digit => digit + digit).join('') : value.slice(1)
+    return Object.freeze([0, 2, 4].map(i => Number.parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number])
+  }
+  if (!Array.isArray(value) || value.length !== 3 || ![...value].every(channel => number(channel, 0, 1))) throw new TypeError('Invalid PDF text color.')
+  return Object.freeze([...value]) as PdfAnnotationColor
+}
+
+function normalizeBlockStyle(style: PdfParagraphStyle): PdfParagraphStyle {
+  const { align, lineHeight, indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter } = style
+  if (align !== undefined && !alignments.includes(align) || lineHeight !== undefined && !number(lineHeight, .001)
+    || [indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter].some(value => value !== undefined && !number(value, 0))) {
+    throw new TypeError('Invalid PDF paragraph layout.')
+  }
+  return Object.freeze({ align, lineHeight, indent, firstLineIndent, rightIndent, spacingBefore, spacingAfter })
+}
+
+function normalizeTextStyle(style: PdfBlockTextStyle): PdfBlockTextStyle {
+  const { fontFamily, fontSize, fill, bold, italic, underline, strikeout } = style
+  if (fontFamily !== undefined && (!label(fontFamily, 1024) || !fontFamily.trim())
+    || fontSize !== undefined && !number(fontSize, 1, 288)
+    || [bold, italic, underline, strikeout].some(value => value !== undefined && typeof value !== 'boolean')) throw new TypeError('Invalid PDF paragraph text style.')
+  return Object.freeze({ fontFamily, fontSize, fill: fill === undefined ? undefined : pdfStructuredRgb(fill), bold, italic, underline, strikeout })
+}
+
+function validateRecord(entry: { readonly id: string; readonly text: string }, ids: Set<string>): void {
+  if (!entry || !label(entry.id, 256) || !entry.id.trim() || ids.has(entry.id) || !label(entry.text, 65536)
+    || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u.test(entry.text)) throw new TypeError('Invalid PDF text record.')
+  ids.add(entry.id)
+}
+
+function normalizeBlock(block: PdfParagraphBlock, ids: Set<string>): PdfParagraphBlock {
+  validateRecord(block, ids)
+  return Object.freeze({ id: block.id, text: block.text, style: block.style && normalizeBlockStyle(block.style),
+    textStyle: block.textStyle && normalizeTextStyle(block.textStyle) })
+}
+
+function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
+  const { fill, fontColor, horizontalAlignment, verticalAlign, padding, borders } = style
+  if (horizontalAlignment !== undefined && !alignments.includes(horizontalAlignment)
+    || verticalAlign !== undefined && !['top', 'middle', 'bottom'].includes(verticalAlign)
+    || padding !== undefined && !sides.every(side => number(padding[side], 0))) throw new TypeError('Invalid PDF table cell layout.')
+  const background = fill && typeof fill === 'object' && 'color' in fill ? fill.color : fill
+  const edges: Partial<Record<'top' | 'right' | 'bottom' | 'left', PdfTableCellStroke>> = {}
+  for (const side of sides) {
+    const edge = borders?.[side]
+    if (!edge) continue
+    if (!number(edge.width, 0, 72)) throw new TypeError('Invalid PDF table cell border width.')
+    edges[side] = Object.freeze({ color: pdfStructuredRgb(edge.color), width: edge.width })
+  }
+  return Object.freeze({ fill: background === undefined ? undefined : pdfStructuredRgb(background),
+    fontColor: fontColor === undefined ? undefined : pdfStructuredRgb(fontColor), horizontalAlignment, verticalAlign,
+    padding: padding && Object.freeze({ ...padding }), borders: borders && Object.freeze(edges) })
+}
+
+export function pdfTableSize(rowCount: number, columnCount: number): number {
+  if (![rowCount, columnCount].every(value => Number.isSafeInteger(value) && value > 0) || rowCount * columnCount > MAX_PDF_TABLE_CELLS) {
+    throw new RangeError('PDF table requires positive dimensions and at most 10000 cells.')
+  }
+  return rowCount * columnCount
+}
+
+function normalizeTable(body: PdfTableContent, ids: Set<string>): PdfTableContent {
+  const { rowCount, columnCount, rowSizes, columnSizes } = body
+  const size = pdfTableSize(rowCount, columnCount)
+  if (!Array.isArray(body.cells) || body.cells.length !== size || !Array.isArray(body.merges)
+    || !Array.isArray(rowSizes) || rowSizes.length !== rowCount || !Array.isArray(columnSizes) || columnSizes.length !== columnCount
+    || ![...rowSizes, ...columnSizes].every(value => number(value, .001))) throw new TypeError('Invalid PDF table geometry.')
+  const cells = Array.from(body.cells, cell => {
+    validateRecord(cell, ids)
+    return Object.freeze({ id: cell.id, text: cell.text, style: cell.style && normalizeCellStyle(cell.style) })
+  })
+  const owned = new Uint8Array(size)
+  const merges = Array.from(body.merges, merge => {
+    const { top, left, bottom, right } = merge
+    if (!Number.isInteger(top) || !Number.isInteger(left) || !Number.isInteger(bottom) || !Number.isInteger(right)
+      || top < 0 || left < 0 || bottom >= rowCount || right >= columnCount || top > bottom || left > right || top === bottom && left === right) {
+      throw new RangeError('Invalid PDF table merge range.')
+    }
+    for (let row = top; row <= bottom; row++) for (let column = left; column <= right; column++) {
+      const index = row * columnCount + column
+      if (owned[index]) throw new RangeError('Overlapping PDF table merge ranges.')
+      owned[index] = 1
+    }
+    return Object.freeze({ top, left, bottom, right })
+  })
+  const { styleId, options } = body.theme ?? {}
+  if (styleId !== undefined && !PDF_TABLE_THEMES.includes(styleId)
+    || options !== undefined && Object.entries(options).some(([key, value]) => !['firstRow', 'firstCol', 'lastRow', 'lastCol', 'bandRow', 'bandCol'].includes(key) || typeof value !== 'boolean')) {
+    throw new TypeError('Invalid PDF table theme.')
+  }
+  return Object.freeze({ kind: 'table', rowCount, columnCount, cells: Object.freeze(cells), rowSizes: Object.freeze([...rowSizes]),
+    columnSizes: Object.freeze([...columnSizes]), merges: Object.freeze(merges),
+    theme: body.theme && Object.freeze({ styleId, options: options && Object.freeze({ ...options }) }) })
+}
+
+export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfStructuredContent {
+  if (!body || typeof body !== 'object') throw new TypeError('Invalid PDF structured content.')
+  const ids = new Set<string>()
+  let result: PdfStructuredContent
+  if (body.kind === 'paragraph') {
+    if (!Array.isArray(body.blocks) || body.blocks.length > MAX_PDF_PARAGRAPH_BLOCKS) throw new RangeError('PDF paragraph block limit exceeded.')
+    result = Object.freeze({ kind: 'paragraph', blocks: Object.freeze(Array.from(body.blocks, block => normalizeBlock(block, ids))) })
+  } else if (body.kind === 'list') {
+    if (!Array.isArray(body.items) || body.items.length > MAX_PDF_PARAGRAPH_BLOCKS || !PDF_LIST_PRESETS.includes(body.preset)
+      || !['ordered', 'unordered'].includes(body.listKind) || body.listKind !== (body.preset.startsWith('ordered') ? 'ordered' : 'unordered')
+      || !Number.isSafeInteger(body.startNumber) || body.startNumber < 1 || body.startNumber > 1_000_000 || body.listKind === 'unordered' && body.startNumber !== 1) {
+      throw new TypeError('Invalid PDF semantic list.')
+    }
+    let previous = -1
+    const items = Array.from(body.items, item => {
+      const level = item.level
+      if (!Number.isInteger(level) || level < 0 || level > 8 || level > previous + 1) throw new RangeError('PDF list item requires a preceding parent.')
+      previous = level
+      return Object.freeze({ ...normalizeBlock(item, ids), level })
+    })
+    result = Object.freeze({ kind: 'list', listKind: body.listKind, preset: body.preset, startNumber: body.startNumber, items: Object.freeze(items) })
+  } else if (body.kind === 'table') result = normalizeTable(body, ids)
+  else throw new TypeError('Unknown PDF structured content kind.')
+  if (pdfStructuredBytes(result) > MAX_PDF_STRUCTURED_BYTES) throw new RangeError('PDF structured content budget exceeded.')
+  return result
+}
+
+export function pdfStructuredBytes(body: PdfStructuredContent): number { return UTF8.encode(JSON.stringify(body)).length }
+
+export function newPdfTable(rowCount: number, columnCount: number, texts: readonly string[] = [], style?: PdfTableCellStyle): PdfTableContent {
+  const count = pdfTableSize(rowCount, columnCount)
+  if (!Array.isArray(texts) || texts.length > count) throw new RangeError('Invalid PDF table cell text count.')
+  return { kind: 'table', rowCount, columnCount, cells: Array.from({ length: count }, (_, i) => ({ id: `cell-${i + 1}`, text: texts[i] ?? '', style })),
+    rowSizes: Array.from({ length: rowCount }, () => 1), columnSizes: Array.from({ length: columnCount }, () => 1), merges: [] }
+}
+
+export function defaultPdfStructuredContent(kind: PdfStructuredKind): PdfStructuredContent {
+  if (kind === 'table') return newPdfTable(2, 2)
+  if (kind === 'list') return { kind: 'list', listKind: 'unordered', preset: 'unorderedDisc', startNumber: 1, items: [{ id: 'item-1', text: '', level: 0 }] }
+  return { kind: 'paragraph', blocks: [{ id: 'paragraph-1', text: '' }] }
+}
+
+export function nextPdfRecordId(prefix: string, records: readonly { id: string }[]): string {
+  const ids = new Set(records.map(record => record.id))
+  return claimPdfRecordId(prefix, ids)
+}
+
+export function claimPdfRecordId(prefix: string, used: ReadonlySet<string>): string {
+  let id: string
+  do { id = `${prefix}-${++nextRecordId}` } while (used.has(id))
+  return id
+}

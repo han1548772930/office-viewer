@@ -223,6 +223,7 @@ impl Store {
             return Err(ApiError::conflict("The unit identity already exists."));
         }
         let timestamp = now_ms();
+        crate::pdf_model::validate_bindings(&transaction, &unit, &request.model)?;
         let model = serde_json::to_string(&request.model)?;
         transaction.execute("INSERT INTO units(unit_id,owner_id,kind,revision,model,created_at,updated_at) VALUES(?,?,?,0,?,?,?)",params![unit,user,request.model["kind"].as_str().unwrap_or_default(),model,timestamp,timestamp])?;
         transaction.execute(
@@ -287,6 +288,103 @@ impl Store {
             &Targets::whole(),
         )?;
         Ok(snapshot)
+    }
+    /// Capture a confirmed PDF revision for the client's native export worker.
+    pub fn pdf_export_snapshot(
+        &self,
+        unit: &str,
+        user: &str,
+        revision: Option<u64>,
+    ) -> Result<Snapshot> {
+        let connection = self.connection()?;
+        Self::active(&connection, user)?;
+        permissions::authorize(&connection, unit, user, Action::View, &Targets::whole())?;
+        permissions::authorize(&connection, unit, user, Action::Export, &Targets::whole())?;
+        let snapshot = snapshot(&connection, unit, revision)?;
+        if snapshot.model["kind"] != "pdf" {
+            return Err(ApiError::invalid(
+                "Confirmed PDF export requires a PDF unit.",
+            ));
+        }
+        crate::pdf_model::validate_bindings(&connection, unit, &snapshot.model)?;
+        Ok(snapshot)
+    }
+    /// Store the binary addressed by the next PDF author transaction.
+    pub fn stage_pdf_media(
+        &self,
+        unit: &str,
+        user: &str,
+        media_id: &str,
+        mime: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<super::MediaInfo> {
+        id(media_id)?;
+        let suffix = match mime {
+            "application/pdf" => "pdf",
+            "image/jpeg" => "jpeg",
+            "image/png" => "png",
+            _ => return Err(ApiError::invalid("Invalid PDF resource format.")),
+        };
+        if bytes.is_empty()
+            || bytes.len() > self.config().max_media_bytes
+            || name.len() > 1024
+            || name.chars().any(char::is_control)
+        {
+            return Err(ApiError::invalid("Invalid PDF resource name or size."));
+        }
+        let sha256 = digest(bytes);
+        if media_id != format!("pdf-{}-{suffix}-{sha256}", digest(unit.as_bytes())) {
+            return Err(ApiError::invalid(
+                "PDF resource identity does not match its bytes.",
+            ));
+        }
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        Self::active(&transaction, user)?;
+        permissions::authorize(&transaction, unit, user, Action::View, &Targets::whole())?;
+        permissions::authorize(&transaction, unit, user, Action::Edit, &Targets::whole())?;
+        let kind: String =
+            transaction.query_row("SELECT kind FROM units WHERE unit_id=?", [unit], |row| {
+                row.get(0)
+            })?;
+        if kind != "pdf" {
+            return Err(ApiError::invalid("PDF resource stage requires a PDF unit."));
+        }
+        let previous = transaction.query_row("SELECT unit_id,mime_type,name,sha256,length(bytes),created_at FROM media WHERE media_id=?", [media_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, crate::sqlite_numbers::count(row, 4)?, row.get::<_, i64>(5)?))
+        }).optional()?;
+        let (name, created_at) = match previous {
+            Some((owner_unit, format, stored_name, hash, size, time))
+                if owner_unit == unit
+                    && format == mime
+                    && hash == sha256
+                    && size == bytes.len() =>
+            {
+                (stored_name, time)
+            }
+            Some(_) => {
+                return Err(ApiError::conflict(
+                    "A PDF resource identity already has different content.",
+                ));
+            }
+            None => {
+                let time = now_ms();
+                transaction.execute("INSERT INTO media(media_id,unit_id,owner_id,mime_type,name,sha256,bytes,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    params![media_id, unit, user, mime, name, sha256, bytes, time])?;
+                (name.to_owned(), time)
+            }
+        };
+        transaction.commit()?;
+        Ok(super::MediaInfo {
+            media_id: media_id.into(),
+            unit_id: unit.into(),
+            mime_type: mime.into(),
+            name,
+            sha256,
+            byte_length: bytes.len(),
+            created_at,
+        })
     }
     pub fn changesets(
         &self,
@@ -382,6 +480,7 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut original);
         mutations::validate(&original, unit, self.config().max_json_bytes)?;
+        crate::pdf_model::validate_bindings(connection, unit, &original)?;
         let managing_signatures =
             crate::signature_permissions::transition(&original_base, &original)?;
         let changing_document_protection =
@@ -460,6 +559,7 @@ impl Store {
         }
         crate::sheet_thread_contract::identify(&mut next);
         mutations::validate(&next, unit, self.config().max_json_bytes)?;
+        crate::pdf_model::validate_bindings(connection, unit, &next)?;
         let managing_signatures = crate::signature_permissions::transition(&latest.model, &next)?;
         let changing_document_protection =
             document_protection::changeset(&latest.model, &next, user, managing_signatures)?;
@@ -604,6 +704,7 @@ impl Store {
             ));
         }
         let next = source.model;
+        crate::pdf_model::validate_bindings(&transaction, unit, &next)?;
         document_protection::restore(&latest.model, &next)?;
         if crate::model_permissions::security_state(&latest.model)?
             != crate::model_permissions::security_state(&next)?

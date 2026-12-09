@@ -21,6 +21,7 @@ const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COPY_BYTES: usize = 8 * 1024 * 1024;
 const READ_ONLY: i64 = 1;
 const REQUIRED: i64 = 1 << 1;
+const NO_EXPORT: i64 = 1 << 2;
 const MULTILINE: i64 = 1 << 12;
 const NO_TOGGLE_TO_OFF: i64 = 1 << 14;
 const RADIO: i64 = 1 << 15;
@@ -73,6 +74,8 @@ pub struct PdfFormDesignFieldSpec {
     pub kind: PdfFormDesignKind,
     #[serde(default)]
     pub required: bool,
+    #[serde(default)]
+    pub no_export: bool,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -272,6 +275,9 @@ fn native_type(spec: &PdfFormDesignFieldSpec) -> (&'static str, i64) {
     };
     if spec.required {
         flags |= REQUIRED;
+    }
+    if spec.no_export {
+        flags |= NO_EXPORT;
     }
     (kind, flags)
 }
@@ -940,6 +946,7 @@ mod tests {
             label: format!("Field {id}"),
             kind,
             required: false,
+            no_export: false,
             read_only: false,
             multiline: false,
             comb: false,

@@ -1,0 +1,446 @@
+//! Durable part of editable paragraph, list, and table page objects.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::content::content_objects::PdfContentAlignment;
+use crate::document::page_tree::PdfError;
+
+const MAX_BLOCKS: usize = 1_024;
+const MAX_CELLS: usize = 10_000;
+const MAX_TEXT_BYTES: usize = 65_536;
+const MAX_POINTS: f64 = 14_400.0;
+pub(super) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Optional physical-point paragraph layout overrides.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfParagraphStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<PdfContentAlignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_line_indent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_indent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing_before: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing_after: Option<f64>,
+}
+
+/// Text style inherited from the containing page element when omitted.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfBlockTextStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strikeout: Option<bool>,
+}
+
+/// One stable paragraph or list item in reading order.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfParagraphBlock {
+    pub id: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<PdfParagraphStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_style: Option<PdfBlockTextStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<usize>,
+}
+
+/// Determines whether a list derives a bullet or ordinal label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfListKind {
+    Unordered,
+    Ordered,
+}
+
+/// Stable marker preset persisted with the editor's numbered/bulleted lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfListPreset {
+    UnorderedDisc,
+    UnorderedCircle,
+    UnorderedSquare,
+    UnorderedDiamond,
+    UnorderedCheck,
+    UnorderedArrow,
+    OrderedDecimalDot,
+    OrderedDecimalParen,
+    OrderedMultilevel,
+    OrderedAlpha,
+    OrderedNumberAlpha,
+    OrderedDecimalZero,
+}
+
+impl PdfListPreset {
+    pub(crate) fn ordered(self) -> bool {
+        matches!(
+            self,
+            Self::OrderedDecimalDot
+                | Self::OrderedDecimalParen
+                | Self::OrderedMultilevel
+                | Self::OrderedAlpha
+                | Self::OrderedNumberAlpha
+                | Self::OrderedDecimalZero
+        )
+    }
+}
+
+/// Inclusive grid coordinates of a merged cell rectangle.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableRange {
+    pub top: usize,
+    pub left: usize,
+    pub bottom: usize,
+    pub right: usize,
+}
+
+/// Cell padding along the four physical edges, in PDF points.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableCellPadding {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+/// Border color and width in PDF points.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableCellStroke {
+    pub color: [f64; 3],
+    pub width: f64,
+}
+
+/// Optional per-edge style overrides for a PDF table cell.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableCellBorders {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top: Option<PdfTableCellStroke>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<PdfTableCellStroke>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<PdfTableCellStroke>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<PdfTableCellStroke>,
+}
+
+/// Vertical alignment for the cell's text story.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfTableVerticalAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// One cell's local appearance, layered over the table theme.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableCellStyle {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_color: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizontal_alignment: Option<PdfContentAlignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_align: Option<PdfTableVerticalAlign>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub padding: Option<PdfTableCellPadding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub borders: Option<PdfTableCellBorders>,
+}
+
+/// Durable cell content and its stable identity. Covered cells remain editable after split.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableCell {
+    pub id: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<PdfTableCellStyle>,
+}
+
+/// Built-in table appearance color palette.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfTableThemeId {
+    #[default]
+    Plain,
+    Light,
+    Medium,
+    Dark,
+}
+
+/// Table regions optionally styled by the selected palette.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableThemeOptions {
+    pub first_row: bool,
+    pub first_col: bool,
+    pub last_row: bool,
+    pub last_col: bool,
+    pub band_row: bool,
+    pub band_col: bool,
+}
+
+/// Palette and named regions of one editable table.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableTheme {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style_id: Option<PdfTableThemeId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<PdfTableThemeOptions>,
+}
+
+/// Authored element content kept independent from its derived PDF appearance.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+#[non_exhaustive]
+pub enum PdfStructuredContent {
+    Paragraph {
+        blocks: Vec<PdfParagraphBlock>,
+    },
+    List {
+        list_kind: PdfListKind,
+        preset: PdfListPreset,
+        start_number: usize,
+        items: Vec<PdfParagraphBlock>,
+    },
+    Table {
+        row_count: usize,
+        column_count: usize,
+        row_sizes: Vec<f64>,
+        column_sizes: Vec<f64>,
+        cells: Vec<PdfTableCell>,
+        merges: Vec<PdfTableRange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        theme: Option<PdfTableTheme>,
+    },
+}
+
+fn rgb(color: [f64; 3]) -> bool {
+    color.iter().all(|channel| (0.0..=1.0).contains(channel))
+}
+
+fn record<'a>(
+    id: &'a str,
+    text: &str,
+    ids: &mut BTreeSet<&'a str>,
+    remaining: &mut usize,
+) -> Result<(), PdfError> {
+    *remaining = remaining
+        .checked_sub(id.len() + text.len())
+        .ok_or(PdfError::Limit)?;
+    if id.len() > 256
+        || id.trim().is_empty()
+        || !ids.insert(id)
+        || text.len() > MAX_TEXT_BYTES
+        || text
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\t' | '\r' | '\n'))
+    {
+        return Err(PdfError::Invalid("Invalid structured PDF text record"));
+    }
+    Ok(())
+}
+
+fn block_style(block: &PdfParagraphBlock) -> Result<(), PdfError> {
+    if let Some(style) = &block.style {
+        let distances = [
+            style.indent,
+            style.first_line_indent,
+            style.right_indent,
+            style.spacing_before,
+            style.spacing_after,
+        ];
+        if style
+            .line_height
+            .is_some_and(|n| !(0.001..=MAX_POINTS).contains(&n))
+            || distances
+                .into_iter()
+                .flatten()
+                .any(|n| !(0.0..=MAX_POINTS).contains(&n))
+        {
+            return Err(PdfError::Invalid("Invalid PDF paragraph layout"));
+        }
+    }
+    if let Some(style) = &block.text_style
+        && (style.font_size.is_some_and(|n| !(1.0..=288.0).contains(&n))
+            || !style.fill.is_none_or(rgb)
+            || style
+                .font_family
+                .as_ref()
+                .is_some_and(|font| font.len() > 1024 || font.trim().is_empty()))
+    {
+        return Err(PdfError::Invalid("Invalid PDF paragraph text style"));
+    }
+    Ok(())
+}
+
+fn cell_style(style: &PdfTableCellStyle) -> Result<(), PdfError> {
+    if !style.fill.is_none_or(rgb)
+        || !style.font_color.is_none_or(rgb)
+        || style.padding.is_some_and(|p| {
+            [p.top, p.right, p.bottom, p.left]
+                .iter()
+                .any(|n| !(0.0..=MAX_POINTS).contains(n))
+        })
+        || style.borders.is_some_and(|b| {
+            [b.top, b.right, b.bottom, b.left]
+                .into_iter()
+                .flatten()
+                .any(|stroke| !rgb(stroke.color) || !(0.0..=72.0).contains(&stroke.width))
+        })
+    {
+        return Err(PdfError::Invalid("Invalid PDF table cell style"));
+    }
+    Ok(())
+}
+
+impl PdfStructuredContent {
+    pub(super) fn validate(&self, remaining: &mut usize) -> Result<(), PdfError> {
+        let mut ids = BTreeSet::new();
+        let blocks = match self {
+            Self::Paragraph { blocks } => {
+                if blocks.iter().any(|block| block.level.is_some()) {
+                    return Err(PdfError::Invalid("List nesting requires a PDF list"));
+                }
+                blocks
+            }
+            Self::List {
+                list_kind,
+                preset,
+                start_number,
+                items,
+            } => {
+                let ordered = *list_kind == PdfListKind::Ordered;
+                if ordered != preset.ordered()
+                    || !(1..=1_000_000).contains(start_number)
+                    || !ordered && *start_number != 1
+                {
+                    return Err(PdfError::Invalid("Invalid PDF list numbering"));
+                }
+                let mut allowed_level = 0;
+                for item in items {
+                    let level = item
+                        .level
+                        .ok_or(PdfError::Invalid("Missing PDF list nesting level"))?;
+                    if level > allowed_level || level > 8 {
+                        return Err(PdfError::Invalid(
+                            "A PDF list item requires a preceding parent",
+                        ));
+                    }
+                    allowed_level = level + 1;
+                }
+                items
+            }
+            Self::Table {
+                row_count,
+                column_count,
+                row_sizes,
+                column_sizes,
+                cells,
+                merges,
+                ..
+            } => {
+                let Some(count) = row_count
+                    .checked_mul(*column_count)
+                    .filter(|count| (1..=MAX_CELLS).contains(count))
+                else {
+                    return Err(PdfError::Invalid("Invalid PDF table dimensions"));
+                };
+                if cells.len() != count
+                    || row_sizes.len() != *row_count
+                    || column_sizes.len() != *column_count
+                    || row_sizes
+                        .iter()
+                        .chain(column_sizes)
+                        .any(|value| !(0.001..=MAX_POINTS).contains(value))
+                    || merges.len() > count / 2
+                {
+                    return Err(PdfError::Invalid("Invalid PDF table geometry"));
+                }
+                let mut owned = vec![false; count];
+                for span in merges {
+                    if span.top > span.bottom
+                        || span.left > span.right
+                        || span.bottom >= *row_count
+                        || span.right >= *column_count
+                        || span.top == span.bottom && span.left == span.right
+                    {
+                        return Err(PdfError::Invalid("Invalid PDF table merge"));
+                    }
+                    for row in span.top..=span.bottom {
+                        for column in span.left..=span.right {
+                            if std::mem::replace(&mut owned[row * column_count + column], true) {
+                                return Err(PdfError::Invalid("Overlapping PDF table merges"));
+                            }
+                        }
+                    }
+                }
+                for cell in cells {
+                    record(&cell.id, &cell.text, &mut ids, remaining)?;
+                    if let Some(style) = &cell.style {
+                        cell_style(style)?;
+                    }
+                }
+                return Ok(());
+            }
+        };
+        if blocks.len() > MAX_BLOCKS {
+            return Err(PdfError::Limit);
+        }
+        for block in blocks {
+            record(&block.id, &block.text, &mut ids, remaining)?;
+            block_style(block)?;
+        }
+        Ok(())
+    }
+}

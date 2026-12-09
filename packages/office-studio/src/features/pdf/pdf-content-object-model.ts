@@ -1,7 +1,8 @@
 import type { PdfAnnotationBounds, PdfAnnotationColor, PdfPoint } from './pdf-annotation-model.ts'
 import type { PdfPage } from './pdf-page-plan.ts'
+import { normalizePdfStructuredContent, pdfStructuredBytes, pdfStructuredKind, type PdfStructuredContent, type PdfStructuredKind } from './pdf-structured-content.ts'
 
-export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider'
+export type PdfContentObjectKind = 'text' | 'rectangle' | 'ellipse' | 'line' | 'image' | 'divider' | PdfStructuredKind
 export type PdfContentAlignment = 'left' | 'center' | 'right' | 'justify'
 export type PdfContentDirection = 'ltr' | 'rtl' | 'vertical'
 export type PdfContentImageFormat = 'jpeg' | 'png'
@@ -56,9 +57,10 @@ export interface PdfContentObjectInput {
   flipX?: boolean
   image?: PdfContentImage | null
   dividerStyle?: PdfDividerStrokeStyle
+  body?: PdfStructuredContent
 }
 
-type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle'>> & Pick<PdfContentObjectInput, 'dividerStyle'>
+type NormalizedPdfContentObject = Required<Omit<PdfContentObjectInput, 'dividerStyle' | 'body'>> & Pick<PdfContentObjectInput, 'dividerStyle' | 'body'>
 
 export interface PdfContentObject extends NormalizedPdfContentObject {
   readonly id: string
@@ -113,7 +115,7 @@ export function contentObjectId(value: unknown): value is string {
 }
 
 export function normalizeContentObject(input: PdfContentObjectInput): NormalizedPdfContentObject {
-  if (!input || !['text', 'rectangle', 'ellipse', 'line', 'image', 'divider'].includes(input.kind)
+  if (!input || !['text', 'rectangle', 'ellipse', 'line', 'image', 'divider', 'paragraph', 'list', 'table'].includes(input.kind)
     || !Array.isArray(input.bounds) || input.bounds.length !== 4
     || !input.bounds.every(point => Number.isFinite(point) && Math.abs(point) <= 1e6)) {
     throw new TypeError('Invalid PDF object bounds or type.')
@@ -124,7 +126,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   } = input
   const fill = color(input.fill === undefined ? kind === 'rectangle' || kind === 'ellipse' ? [0.88, 0.92, 1] : null : input.fill, true)
   const stroke = kind === 'divider' && input.stroke === undefined ? DEFAULT_DIVIDER_COLOR
-    : color(input.stroke === undefined ? kind === 'text' || kind === 'image' ? null : [0.2, 0.3, 0.5] : input.stroke, true)
+    : color(input.stroke === undefined ? kind === 'text' || kind === 'image' || pdfStructuredKind(kind) ? null : [0.2, 0.3, 0.5] : input.stroke, true)
   const textColor = color(input.textColor ?? [0, 0, 0], false)!
   const width = bounds[2] - bounds[0], height = bounds[3] - bounds[1]
   if (kind === 'line' ? width < 0 || height < 0 || width + height <= 0 : width <= 0 || height <= 0) {
@@ -139,6 +141,10 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
     throw new TypeError('Invalid PDF object appearance or text.')
   }
   const image = input.image ?? null
+  if (pdfStructuredKind(kind) ? input.body?.kind !== kind || text.length > 0 : input.body !== undefined) {
+    throw new TypeError('Structured PDF content must match the page object kind.')
+  }
+  const body = input.body === undefined ? undefined : normalizePdfStructuredContent(input.body)
   const dividerStyle = kind === 'divider' ? normalizePdfDividerStyle(input.dividerStyle) : undefined
   if (kind === 'divider' && (!stroke || fill || lineWidth <= 0 || text) || kind !== 'divider' && input.dividerStyle !== undefined) {
     throw new TypeError('A PDF divider requires an unfilled vector stroke.')
@@ -155,7 +161,7 @@ export function normalizeContentObject(input: PdfContentObjectInput): Normalized
   return Object.freeze({ kind, bounds: Object.freeze([...bounds]) as PdfAnnotationBounds, angle: ((angle % 360) + 360) % 360,
     fill, stroke, lineWidth, text, fontName, fontSize, bold, italic, textColor, alignment, wrap, direction, flipX,
     image: image ? Object.freeze({ ...image, crop: Object.freeze([...image.crop]) as PdfAnnotationBounds }) : null,
-    ...(dividerStyle ? { dividerStyle } : {}) })
+    ...(dividerStyle ? { dividerStyle } : {}), ...(body ? { body } : {}) })
 }
 
 export function rotateContentBounds(bounds: PdfAnnotationBounds, from: PdfPage['rotation'], to: PdfPage['rotation']): PdfAnnotationBounds {
@@ -188,6 +194,7 @@ export function validateContentObjectEdits(pages: readonly PdfPage[]): void {
     if (objects.length > MAX_PAGE_CONTENT_OBJECTS || count > MAX_PDF_CONTENT_OBJECTS) throw new RangeError('PDF content object limit exceeded.')
     for (const object of objects) {
       bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
+      if (object.body) bytes += pdfStructuredBytes(object.body)
     }
     if (bytes > MAX_PDF_CONTENT_TEXT) throw new RangeError('PDF content object text budget exceeded.')
   }

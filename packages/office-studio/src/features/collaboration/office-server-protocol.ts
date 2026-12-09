@@ -153,7 +153,7 @@ export function decodeSyncSnapshot(value: unknown): SyncSnapshot {
   syncRecord(value); syncProtocol(value)
   const model = cloneSyncValue(value.model); syncRecord(model, '快照模型')
   const unitId = syncIdentity(value.unitId)
-  if (model.id !== unitId || !['workbook', 'document'].includes(String(model.kind))) throw new OfficeServerError('PROTOCOL_INVALID', '快照身份或产品类型不匹配。')
+  if (model.id !== unitId || !['workbook', 'document', 'pdf'].includes(String(model.kind))) throw new OfficeServerError('PROTOCOL_INVALID', '快照身份或产品类型不匹配。')
   return { protocolVersion: 1, unitId, revision: syncInteger(value.revision), model, timestamp: syncInteger(value.timestamp, '时间') }
 }
 export function decodeSyncPage(value: unknown): SyncChangesetPage {

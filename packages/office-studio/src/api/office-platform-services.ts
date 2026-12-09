@@ -4,6 +4,7 @@ import type { OfficeWriterClient } from '../services/exportService.ts'
 import type { ComputeWorkerPort } from '../compute/client.ts'
 import type { OfficeSignatureClient } from '../features/signatures/office-signature-types.ts'
 import type { PdfOcrServiceFactory } from '../features/pdf/pdf-ocr-model.ts'
+import type { PdfFormSubmissionService } from '../features/pdf/pdf-form-submission.ts'
 
 /** Each call creates an independently disposable parser owner. The client must
  * honor the existing typed import/control/budget contract, including file and
@@ -28,9 +29,17 @@ export const OFFICE_PLATFORM_SERVICES = Object.freeze({
   computeWorker: Symbol('office.platform.compute-worker') as OfficeServiceKey<OfficeComputeWorkerFactory>,
   signatures: Symbol('office.platform.signatures') as OfficeServiceKey<OfficeSignatureFactory>,
   pdfOcr: Symbol('office.platform.pdf-ocr') as OfficeServiceKey<PdfOcrServiceFactory>,
+  pdfFormSubmission: Symbol('office.platform.pdf-form-submission') as OfficeServiceKey<PdfFormSubmissionService>,
   auxiliaryWorker: Symbol('office.platform.auxiliary-worker') as OfficeServiceKey<OfficeAuxiliaryWorkerFactory>,
 })
 export function assertOfficePlatformService(key: OfficeServiceKey, value: unknown): void {
+  if (key === OFFICE_PLATFORM_SERVICES.pdfFormSubmission) {
+    const service = value as PdfFormSubmissionService | undefined
+    if (!service || typeof service.submit !== 'function' || !Array.isArray(service.formats)
+      || service.formats.some(format => !['urlEncoded', 'xfdf', 'fdf'].includes(format))) {
+      throw new TypeError('Invalid PDF form submission service.')
+    }
+  }
   if (key === OFFICE_PLATFORM_SERVICES.pdfOcr && typeof value !== 'function') throw new TypeError('Invalid PDF OCR service factory.')
   if (key === OFFICE_PLATFORM_SERVICES.parser && typeof value !== 'function') throw new TypeError('办公解析服务必须提供独立解析器工厂。')
   if (key === OFFICE_PLATFORM_SERVICES.writer && typeof value !== 'function') throw new TypeError('办公写出服务必须提供独立写出器工厂。')

@@ -1,6 +1,7 @@
 import { onBeforeUnmount, shallowRef } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
-import { hitContentObject, movedObjectBounds, objectDrawBounds, objectHandleAt, type PdfObjectBounds, type PdfObjectHandle, type PdfObjectTool } from './pdf-content-interaction.ts'
+import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { hitContentObject, movedObjectBounds, objectDrawBounds, objectHandleAt, tableCellAtPoint, type PdfObjectBounds, type PdfObjectHandle, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
 export interface PdfObjectPreview { bounds: PdfObjectBounds; kind: PdfContentObject['kind']; angle: number; flipX: boolean; moving: boolean }
@@ -13,7 +14,7 @@ export function usePdfObjectPointer(options: {
   rotation: () => number
   width: () => number
   height: () => number
-  select: (id: string, openPanel: boolean) => void
+  select: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => void
   create: (input: PdfContentObjectInput, revision: number) => void
   transform: (id: string, bounds: PdfObjectBounds, revision: number) => void
 }) {
@@ -94,7 +95,10 @@ export function usePdfObjectPointer(options: {
     cancel()
     if (owner.object) {
       if (final) options.transform(owner.object.id, final.bounds, owner.revision)
-      options.select(owner.object.id, true)
+      const cell = !final && !owner.handle
+        ? tableCellAtPoint(owner.object, owner.origin, owner.width, owner.height, options.rotation())
+        : undefined
+      options.select(owner.object.id, true, cell)
     } else if (final) options.create({ kind: final.kind, bounds: final.bounds, flipX: final.flipX }, owner.revision)
     return true
   }

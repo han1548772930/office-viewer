@@ -8,7 +8,10 @@ import { annotationCost, MAX_PAGE_ANNOTATION_EDITS, MAX_PDF_ANNOTATION_EDITS, MA
 import type { NativePdfAnnotation, NativePdfAnnotationEdit, PdfAnnotationInput } from './pdf-annotation-model.ts'
 import { normalizePdfFormValue, validPdfFieldId } from './pdf-form-model.ts'
 import type { NativePdfFormDesign, NativePdfFormField, PdfFormValue, PdfFormValueSpec } from './pdf-form-model.ts'
+import { normalizeNativePdfFormSubmission, type NativePdfFormSubmission } from './pdf-form-submission.ts'
 import { contentObjectId, MAX_PAGE_CONTENT_OBJECTS, MAX_PDF_CONTENT_OBJECTS, MAX_PDF_CONTENT_TEXT, normalizeContentObject } from './pdf-content-object-model.ts'
+import { MAX_PDF_TEXT_REPLACEMENT_TARGETS } from './pdf-content-replacement.ts'
+import { pdfStructuredBytes } from './pdf-structured-content.ts'
 import type { NativePdfContentObject, PdfContentImageAsset, PdfContentImageFormat, PdfContentObject, PdfContentObjectInput } from './pdf-content-object-model.ts'
 import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
 import type { NativePdfOutlineEdit } from './pdf-outline-model.ts'
@@ -90,6 +93,7 @@ export interface PdfInspection {
   links: NativePdfLink[]
   annotations: NativePdfAnnotation[]
   fields: NativePdfFormField[]
+  formSubmission?: NativePdfFormSubmission
   contentObjects: NativePdfContentObject[]
 }
 export interface PdfSearchRectangle { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
@@ -112,6 +116,7 @@ export interface PdfTextSpan {
 export interface PdfRenderedPage { width: number; height: number; pixels: Uint8Array<ArrayBuffer> }
 interface NativePdfMergeResult { bytes: Uint8Array<ArrayBuffer>; warnings: readonly string[] }
 interface NativePdfImageInfo { width: number; height: number }
+export interface NativePdfObjectImage { format: PdfContentImageFormat; bytes: ArrayBuffer }
 export type NativePdfPageFrameEdit =
   | { type: 'crop'; pageIndex: number; bounds: PdfAnnotationBounds }
   | { type: 'resize'; pageIndex: number; width: number; height: number }
@@ -123,6 +128,7 @@ interface PdfNativeTextReplacement {
 export type NativePdfRequest = (
   | { type: 'inspect'; source: Blob }
   | { type: 'inspectImage'; source: Blob; format: PdfContentImageFormat }
+  | { type: 'readObjectImage'; source: Blob; sourceIndex: number; objectId: string }
   | { type: 'write'; source: Blob | null; plan: readonly NativePdfWritePage[]; extraction?: boolean }
   | { type: 'sanitize'; source: Blob | null; plan: readonly NativePdfWritePage[];
     flags: { metadata: boolean; annotations: boolean; attachments: boolean; forms: boolean } }
@@ -270,8 +276,10 @@ function nativeFormFields(value: unknown, pageCount: number): value is NativePdf
       || !charge(field.name, 1024) || !charge(field.label, 1024)
       || !['readOnly', 'required', 'multiline', 'password', 'editable', 'multiSelect', 'noToggleToOff'].every(key => typeof field[key] === 'boolean')
       || field.comb !== undefined && typeof field.comb !== 'boolean'
+      || field.noExport !== undefined && typeof field.noExport !== 'boolean'
       || field.maxLength !== null && (typeof field.maxLength !== 'number' || !Number.isSafeInteger(field.maxLength) || field.maxLength < 0)
       || field.onValue !== null && !charge(field.onValue, 1024)
+      || field.exportValue !== undefined && field.exportValue !== null && !charge(field.exportValue, 65_536)
       || !Array.isArray(field.options) || field.options.length > 1024
       || !field.options.every(option => isWasmRecord(option) && charge(option.value, 65_536) && charge(option.label, 65_536))) return false
     ids.add(field.id)
@@ -304,8 +312,9 @@ function nativeContentObjects(value: unknown, pageCount: number): value is Nativ
     const count = (counts.get(object.sourceIndex) ?? 0) + 1
     counts.set(object.sourceIndex, count)
     try {
-      normalizeContentObject(object as unknown as PdfContentObjectInput)
+      const normalized = normalizeContentObject(object as unknown as PdfContentObjectInput)
       bytes += encoder.encode(object.id).length + encoder.encode(object.text).length + encoder.encode(object.fontName).length
+      if (normalized.body) bytes += pdfStructuredBytes(normalized.body)
       return count <= MAX_PAGE_CONTENT_OBJECTS && bytes <= MAX_PDF_CONTENT_TEXT
     } catch { return false }
   })
@@ -364,6 +373,10 @@ export function runNativePdf(
 ): Promise<NativePdfImageInfo>
 export function runNativePdf(
   createWorker: () => Worker, unitId: string, baseRevision: number,
+  request: Extract<NativePdfRequest, { type: 'readObjectImage' }>, options: NativePdfTaskOptions,
+): Promise<NativePdfObjectImage>
+export function runNativePdf(
+  createWorker: () => Worker, unitId: string, baseRevision: number,
   request: Extract<NativePdfRequest, { type: 'write' | 'sanitize' | 'frame' | 'metadata' | 'formDesign' | 'outline' | 'download' | 'redact' | 'ocr' | 'protection' }>, options: NativePdfTaskOptions,
 ): Promise<Uint8Array<ArrayBuffer>>
 export function runNativePdf(
@@ -398,7 +411,7 @@ export async function runNativePdf(
   finally { release() }
 }
 
-type NativePdfResult = PdfInspection | NativePdfImageInfo | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
+type NativePdfResult = PdfInspection | NativePdfImageInfo | NativePdfObjectImage | Uint8Array<ArrayBuffer> | NativePdfMergeResult | PdfRenderedPage
   | NativeSearchResult | PdfTextSpan[] | PdfNativeTextReplacement[]
 
 function requestNativePdf(
@@ -409,7 +422,7 @@ function requestNativePdf(
   options: NativePdfTaskOptions,
 ): Promise<NativePdfResult> {
   options.signal?.throwIfAborted()
-  const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' ? 'parse'
+  const context = createWasmTaskControl(request.type === 'inspect' || request.type === 'inspectImage' || request.type === 'readObjectImage' ? 'parse'
     : ['write', 'merge', 'sanitize', 'frame', 'metadata', 'formDesign', 'outline', 'download', 'redact', 'ocr', 'protection'].includes(request.type) ? 'export'
     : request.type === 'search' || request.type === 'text' || request.type === 'replace' ? 'documentSearch' : 'layout',
     `pdf-${++taskSequence}`, unitId, baseRevision, options.budget)
@@ -455,7 +468,8 @@ function requestNativePdf(
             throw new WasmProtocolError('PDF_INVALID', 'Invalid page information returned by the PDF reader.')
           }
           result = { pages: data.pages, information: data.information, outline: data.outline, links: data.links,
-            annotations: data.annotations, fields: data.fields, contentObjects: data.contentObjects }
+            annotations: data.annotations, fields: data.fields, formSubmission: normalizeNativePdfFormSubmission(data.formSubmission, data.pages.length),
+            contentObjects: data.contentObjects }
         } else if (request.type === 'inspectImage') {
           const { width, height } = data
           if (typeof width !== 'number' || !Number.isSafeInteger(width) || width < 1
@@ -477,7 +491,7 @@ function requestNativePdf(
           const response = data.replacements
           if (!Array.isArray(response) || response.length !== request.pages.length
             || !response.every((entry, index) => {
-              if (!isWasmRecord(entry) || !validCount(entry.count) || !Array.isArray(entry.objects) || entry.objects.length > 512) return false
+              if (!isWasmRecord(entry) || !validCount(entry.count) || !Array.isArray(entry.objects) || entry.objects.length > MAX_PDF_TEXT_REPLACEMENT_TARGETS) return false
               const ids = new Set(request.pages[index]?.objects?.map(object => object.id))
               return entry.objects.every(object => {
                 if (!isWasmRecord(object) || typeof object.id !== 'string' || !ids.delete(object.id)
@@ -503,6 +517,14 @@ function requestNativePdf(
               throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF raster size.')
             }
             result = { width, height, pixels }
+          } else if (request.type === 'readObjectImage') {
+            const { format } = data
+            if (format !== 'jpeg' && format !== 'png' || bytes.byteLength > 16 * 1024 * 1024
+              || (format === 'jpeg' ? bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff
+                : ![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value))) {
+              throw new WasmProtocolError('PDF_INVALID', 'Invalid authored PDF image output.')
+            }
+            result = { format, bytes: bytes.buffer }
           } else if (request.type === 'download') {
             const { format, pages } = request.output
             if (format === 'rtf' && (bytes[0] !== 0x7b || bytes[1] !== 0x5c || bytes[2] !== 0x72 || bytes[3] !== 0x74 || bytes[4] !== 0x66)

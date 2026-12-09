@@ -1,0 +1,297 @@
+import { isWasmRecord } from '../../platform/wasm/task-protocol.ts'
+import type { PdfAnnotationBounds } from './pdf-annotation-model.ts'
+import { rotateContentBounds } from './pdf-content-object-model.ts'
+import { normalizePdfFormValue, pdfFormOverrides, samePdfFormValue, validPdfFieldId, type PdfFormValue } from './pdf-form-model.ts'
+import { normalizedPdfUri } from './pdf-link-model.ts'
+import type { PdfPage } from './pdf-page-plan.ts'
+
+type PdfFormActionProblem = 'invalidAction' | 'invalidFields' | 'invalidTarget' | 'actionChain' | 'unsupportedAction' | 'passiveTrigger' | 'readOnly'
+export type PdfFormSubmissionDiagnosticCode = PdfFormActionProblem | 'missingAction' | 'unsupportedFormat' | 'unsupportedFlags' | 'missingRequired' | 'unavailableField' | 'invalidValue' | 'fileSelect'
+export type PdfFormSubmissionFormat = 'urlEncoded' | 'xfdf' | 'fdf'
+export type PdfFormSubmissionSelector = Readonly<{ kind: 'field' | 'name'; value: string }>
+
+export interface NativePdfFormAction {
+  readonly id: string
+  readonly sourceIndex: number
+  readonly rotation: PdfPage['rotation']
+  readonly bounds: PdfAnnotationBounds
+  readonly label: string
+  readonly actionType: string
+  readonly event: string
+  readonly target: string | null
+  readonly baseUrl: string | null
+  readonly flags: number
+  readonly selectors: readonly PdfFormSubmissionSelector[] | null
+  readonly diagnostic: PdfFormActionProblem | null
+}
+
+export interface NativePdfSubmissionField {
+  readonly fieldId: string
+  readonly name: string
+  readonly label: string
+  readonly ancestorIds: readonly string[]
+  readonly sourceIndices: readonly number[]
+  readonly required: boolean
+  readonly noExport: boolean
+  readonly fileSelect?: boolean
+  readonly value: PdfFormValue
+  readonly buttonExports: readonly Readonly<{ state: string; value: string; fdfName: string | null }>[]
+  readonly selectedExportValue: string | null
+}
+
+export interface NativePdfFormSubmission {
+  readonly fields: readonly NativePdfSubmissionField[]
+  readonly actions: readonly NativePdfFormAction[]
+}
+
+export interface PdfFormAction {
+  readonly id: string
+  readonly pageId: string
+  readonly bounds: PdfAnnotationBounds
+  readonly label: string
+  readonly actionType: string
+  readonly event: string
+  readonly target: string | null
+  readonly format: PdfFormSubmissionFormat | 'pdf' | null
+  readonly method: 'GET' | 'POST' | null
+  readonly diagnostic: PdfFormSubmissionDiagnosticCode | null
+}
+
+export interface PdfFormSubmissionField {
+  readonly fieldId: string
+  readonly name: string
+  readonly label: string
+  readonly value: PdfFormValue
+  readonly values: readonly string[]
+  readonly fdfName?: string
+}
+
+export interface PdfFormSubmissionRequest {
+  readonly actionId: string
+  readonly target: string
+  readonly format: PdfFormSubmissionFormat
+  readonly method: 'GET' | 'POST'
+  readonly fields: readonly PdfFormSubmissionField[]
+}
+
+export interface PdfFormSubmissionService {
+  readonly formats: readonly PdfFormSubmissionFormat[]
+  submit(request: Readonly<PdfFormSubmissionRequest>, options?: PdfFormSubmissionOptions): Promise<PdfFormSubmissionResult>
+}
+
+export interface PdfFormSubmissionOptions { readonly signal?: AbortSignal; readonly unitId?: string }
+export interface PdfFormSubmissionResult { readonly status?: number }
+export interface PdfFormSubmissionIssue {
+  readonly code: PdfFormSubmissionDiagnosticCode
+  readonly message: string
+  readonly fields: readonly Readonly<{ fieldId: string; name: string; label: string }>[]
+}
+export type PdfFormSubmissionPreparation = { readonly ok: true; readonly request: PdfFormSubmissionRequest }
+  | { readonly ok: false; readonly issue: PdfFormSubmissionIssue }
+
+const MAX_TEXT = 65_536
+const MAX_ACTIONS = 4096
+const MAX_FIELDS = 32_000
+const MAX_WIDGETS = 16_000
+const MAX_SELECTORS = 1024
+const MAX_DATA_BYTES = 4 * 1024 * 1024
+const encoder = new TextEncoder()
+const empty: NativePdfFormSubmission = Object.freeze({ fields: Object.freeze([]), actions: Object.freeze([]) })
+const diagnostics: Record<PdfFormSubmissionDiagnosticCode, string> = {
+  invalidAction: 'PDF 表单动作数据无效。',
+  invalidFields: 'PDF 表单动作的字段筛选无效。',
+  invalidTarget: 'PDF 表单需要有效的 HTTP 或 HTTPS 提交地址。',
+  actionChain: '此表单动作依赖尚未支持的后续动作。',
+  unsupportedAction: '此 PDF 字段动作尚未支持。',
+  passiveTrigger: '此 PDF 表单动作绑定到非提交事件。',
+  readOnly: '当前 PDF 提交控件处于只读状态。',
+  missingAction: '当前页面计划中找不到此 PDF 表单动作。',
+  unsupportedFormat: '当前提交服务不支持此 PDF 表单编码。',
+  unsupportedFlags: '此 PDF 表单动作要求尚未支持的提交选项。',
+  missingRequired: '请填写要求提交的必填字段。',
+  unavailableField: '当前权限无法提交指定 PDF 字段。',
+  invalidValue: 'PDF 字段含有当前提交编码无法表示的内容。',
+  fileSelect: '此 PDF 表单需要尚未支持的文件选取字段提交。',
+}
+export const validPdfFdfName = (name: unknown): name is string => typeof name === 'string' && name.length <= 3072
+  && /^(?:#[0-9A-F]{2})+$/u.test(name) && !name.includes('#00')
+
+export function pdfFormSubmissionMessage(code: PdfFormSubmissionDiagnosticCode): string { return diagnostics[code] }
+
+function isText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit && encoder.encode(value).length <= limit
+}
+
+function isSourceIndex(index: unknown, pageCount: number): boolean {
+  return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < pageCount
+}
+
+/** Admit the typed Worker DTO before retaining any action or value. */
+export function normalizeNativePdfFormSubmission(input: unknown, pageCount: number): NativePdfFormSubmission {
+  if (input == null) return empty
+  const invalid = () => new TypeError('Invalid native PDF form submission data.')
+  if (!isWasmRecord(input) || !Array.isArray(input.actions) || input.actions.length > MAX_ACTIONS
+    || !Array.isArray(input.fields) || input.fields.length > MAX_FIELDS) throw invalid()
+  let total = 0
+  const actionIds = new Set<string>()
+  const actions = input.actions.map((action): NativePdfFormAction => {
+    if (!isWasmRecord(action) || !validPdfFieldId(action.id) || actionIds.has(action.id) || !isSourceIndex(action.sourceIndex, pageCount)
+      || ![0, 90, 180, 270].some(rotation => rotation === action.rotation)
+      || !Array.isArray(action.bounds) || action.bounds.length !== 4 || !action.bounds.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+      || action.bounds[0] >= action.bounds[2] || action.bounds[1] >= action.bounds[3] || !isText(action.label, 1024)
+      || !isText(action.actionType, 384) || !isText(action.event, 32) || action.target !== null && !isText(action.target, 4096)
+      || action.baseUrl !== null && !isText(action.baseUrl, 4096) || typeof action.flags !== 'number' || !Number.isInteger(action.flags)
+      || action.flags < 0 || action.flags > 0xffff_ffff || action.diagnostic !== null && ![
+        'invalidAction', 'invalidFields', 'invalidTarget', 'actionChain', 'unsupportedAction', 'passiveTrigger', 'readOnly',
+      ].some(value => value === action.diagnostic)) throw invalid()
+    actionIds.add(action.id)
+    if (action.selectors !== null && (!Array.isArray(action.selectors) || action.selectors.length > MAX_SELECTORS
+      || action.selectors.some(selector => !isWasmRecord(selector) || selector.kind !== 'field' && selector.kind !== 'name' || !validPdfFieldId(selector.value)))) throw invalid()
+    const entry = action as unknown as NativePdfFormAction
+    total += 128 + encoder.encode(entry.id + entry.label + entry.actionType + (entry.target ?? '') + (entry.baseUrl ?? '')).length
+      + (entry.selectors?.reduce((count, selector) => count + 24 + encoder.encode(selector.value).length, 0) ?? 0)
+    if (total > MAX_DATA_BYTES) throw invalid()
+    return Object.freeze({ ...entry, bounds: Object.freeze([...entry.bounds]) as PdfAnnotationBounds,
+      selectors: entry.selectors && Object.freeze(entry.selectors.map(selector => Object.freeze({ ...selector }))) })
+  })
+  const fieldIds = new Set<string>()
+  let widgets = 0
+  const fields = input.fields.map((field): NativePdfSubmissionField => {
+    if (!isWasmRecord(field) || !validPdfFieldId(field.fieldId) || fieldIds.has(field.fieldId) || !validPdfFieldId(field.name)
+      || !isText(field.label, 1024) || typeof field.required !== 'boolean' || typeof field.noExport !== 'boolean'
+      || field.fileSelect !== undefined && typeof field.fileSelect !== 'boolean'
+      || !Array.isArray(field.ancestorIds) || field.ancestorIds.length > 64 || !field.ancestorIds.every(validPdfFieldId)
+      || !Array.isArray(field.sourceIndices) || field.sourceIndices.length > pageCount || !field.sourceIndices.every(index => isSourceIndex(index, pageCount))
+      || !Array.isArray(field.buttonExports) || field.buttonExports.length > MAX_WIDGETS
+      || field.buttonExports.some(entry => !isWasmRecord(entry) || !validPdfFieldId(entry.state) || !isText(entry.value, MAX_TEXT)
+        || entry.fdfName !== null && !validPdfFdfName(entry.fdfName))
+      || field.selectedExportValue !== null && !isText(field.selectedExportValue, MAX_TEXT)) throw invalid()
+    fieldIds.add(field.fieldId)
+    widgets += field.buttonExports.length
+    const entry = field as unknown as NativePdfSubmissionField
+    const value = normalizePdfFormValue(entry.value)
+    const valueBytes = value.kind === 'text' ? encoder.encode(value.text).length
+      : value.kind === 'choice' ? value.values.reduce((count, text) => count + encoder.encode(text).length, 0) : encoder.encode(value.name ?? '').length
+    total += 128 + encoder.encode(entry.name + entry.label + (entry.selectedExportValue ?? '')).length
+      + valueBytes + entry.sourceIndices.length * 8 + entry.ancestorIds.reduce((count, id) => count + encoder.encode(id).length, 0)
+      + entry.buttonExports.reduce((count, item) => count + 24 + encoder.encode(item.state + item.value).length + (item.fdfName?.length ?? 0), 0)
+    if (total > MAX_DATA_BYTES || widgets > MAX_WIDGETS) throw invalid()
+    return Object.freeze({ ...entry, value, ancestorIds: Object.freeze([...entry.ancestorIds]), sourceIndices: Object.freeze([...entry.sourceIndices]),
+      buttonExports: Object.freeze(entry.buttonExports.map(item => Object.freeze({ ...item }))) })
+  })
+  return Object.freeze({ actions: Object.freeze(actions), fields: Object.freeze(fields) })
+}
+
+export function normalizedPdfFormSubmitTarget(value: string, base?: string | null): string | null {
+  const normalized = normalizedPdfUri(value, base)
+  if (!normalized) return null
+  const url = new URL(normalized)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:' || url.username || url.password) return null
+  url.hash = ''
+  return url.href
+}
+
+// ISO 32000-1 §12.7.5.2 Submit-Form action flags, zero-based here.
+const EXCLUDE_FIELDS = 1
+const INCLUDE_EMPTY = 1 << 1
+const HTML_FORMAT = 1 << 2
+const GET_METHOD = 1 << 3
+const SUBMIT_COORDINATES = 1 << 4
+const XFDF_FORMAT = 1 << 5
+const PDF_FORMAT = 1 << 8
+const KNOWN_FLAGS = EXCLUDE_FIELDS | INCLUDE_EMPTY | HTML_FORMAT | GET_METHOD | SUBMIT_COORDINATES | XFDF_FORMAT | PDF_FORMAT
+
+function presentation(action: NativePdfFormAction, page: PdfPage): PdfFormAction {
+  const { flags } = action
+  const submit = action.actionType === 'SubmitForm'
+  const format = !submit ? null : flags & PDF_FORMAT ? 'pdf' : flags & XFDF_FORMAT ? 'xfdf' : flags & HTML_FORMAT ? 'urlEncoded' : 'fdf'
+  const method = !submit ? null : format === 'urlEncoded' && flags & GET_METHOD ? 'GET' : 'POST'
+  const target = action.target ? normalizedPdfFormSubmitTarget(action.target, action.baseUrl) : null
+  const diagnostic = action.diagnostic ?? (!submit ? 'unsupportedAction' : !target ? 'invalidTarget' : format === 'pdf' ? 'unsupportedFormat'
+    : (flags & ~KNOWN_FLAGS) || format === 'urlEncoded' && (flags & SUBMIT_COORDINATES) ? 'unsupportedFlags' : null)
+  return Object.freeze({
+    id: action.id, pageId: page.id, bounds: Object.freeze(rotateContentBounds(action.bounds, action.rotation, page.rotation)),
+    label: action.label || '提交表单', actionType: action.actionType, event: action.event, target, format, method, diagnostic,
+  })
+}
+
+export function displayedPdfFormActions(submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[]): readonly PdfFormAction[] {
+  if (!submission?.actions.length) return []
+  const retained = new Map(pages.map(page => [page.sourceIndex, page]))
+  return submission.actions.flatMap(action => {
+    const page = retained.get(action.sourceIndex)
+    return page ? [presentation(action, page)] : []
+  })
+}
+
+function selectedFields(action: NativePdfFormAction, fields: readonly NativePdfSubmissionField[], live: ReadonlySet<number | null>): readonly NativePdfSubmissionField[] {
+  const names = new Set<string>(), ids = new Set<string>()
+  for (const selector of action.selectors ?? []) (selector.kind === 'name' ? names : ids).add(selector.value)
+  function matches(field: NativePdfSubmissionField): boolean {
+    if (ids.has(field.fieldId) || field.ancestorIds.some(id => ids.has(id))) return true
+    if (!names.size) return false
+    for (let name = field.name; name;) {
+      if (names.has(name)) return true
+      const parent = name.lastIndexOf('.')
+      name = parent < 0 ? '' : name.slice(0, parent)
+    }
+    return false
+  }
+  return fields.filter(field => !field.noExport && (!field.sourceIndices.length || field.sourceIndices.some(index => live.has(index)))
+    && (action.selectors === null || matches(field) !== Boolean(action.flags & EXCLUDE_FIELDS)))
+}
+
+function exportValue(field: NativePdfSubmissionField, value: PdfFormValue): { values: readonly string[]; fdfName?: string } {
+  if (value.kind === 'text') return { values: value.text === '' ? [] : [value.text] }
+  if (value.kind === 'choice') return { values: value.values }
+  if (value.name === null) return { values: [] }
+  const selected = samePdfFormValue(field.value, value) ? field.selectedExportValue : null
+  const exportOption = (selected === null ? undefined : field.buttonExports.find(item => item.state === value.name && item.value === selected))
+    ?? field.buttonExports.find(item => item.state === value.name)
+  return { values: [selected ?? exportOption?.value ?? value.name], ...(exportOption?.fdfName ? { fdfName: exportOption.fdfName } : {}) }
+}
+
+function failure(code: PdfFormSubmissionDiagnosticCode, fields: readonly Pick<PdfFormSubmissionField, 'fieldId' | 'name' | 'label'>[] = []): PdfFormSubmissionPreparation {
+  return { ok: false, issue: { code, message: pdfFormSubmissionMessage(code), fields: fields.map(({ fieldId, name, label }) => ({ fieldId, name, label })) } }
+}
+
+export interface PdfFormSubmissionPreparationOptions {
+  readonly formats?: readonly PdfFormSubmissionFormat[]
+  readonly allowField?: (id: string) => boolean
+}
+
+const xmlChars = /^[\u0009\u000a\u000d\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]*$/u
+
+export function preparePdfFormSubmission(
+  submission: NativePdfFormSubmission | undefined, pages: readonly PdfPage[], actionId: string, options: PdfFormSubmissionPreparationOptions = {},
+): PdfFormSubmissionPreparation {
+  const action = submission?.actions.find(action => action.id === actionId)
+  const page = action && pages.find(page => page.sourceIndex === action.sourceIndex)
+  if (!submission || !action || !page) return failure('missingAction')
+  const { target, format, method, diagnostic } = presentation(action, page)
+  if (diagnostic) return failure(diagnostic)
+  if (!target || !format || !method || format === 'pdf' || options.formats && !options.formats.includes(format)) return failure('unsupportedFormat')
+  const fields = selectedFields(action, submission.fields, new Set(pages.map(page => page.sourceIndex)))
+  if (options.allowField) {
+    const denied = fields.filter(field => !options.allowField!(field.fieldId))
+    if (denied.length) return failure('unavailableField', denied)
+  }
+  const overrides = pdfFormOverrides(pages)
+  const entries: PdfFormSubmissionField[] = [], missing: NativePdfSubmissionField[] = [], malformed: NativePdfSubmissionField[] = []
+  const fileFields: NativePdfSubmissionField[] = []
+  for (const field of fields) {
+    const value = overrides.get(field.fieldId)?.value ?? field.value
+    const { values, fdfName } = exportValue(field, value)
+    if (field.required && !values.length) missing.push(field)
+    if (!values.length && !(action.flags & INCLUDE_EMPTY)) continue
+    if (field.fileSelect) fileFields.push(field)
+    if ((format === 'fdf' || format === 'xfdf') && !field.name.split('.').every(Boolean)
+      || format === 'xfdf' && (!xmlChars.test(field.name) || !values.every(value => xmlChars.test(value)))) malformed.push(field)
+    entries.push(Object.freeze({ fieldId: field.fieldId, name: field.name, label: field.label, value,
+      values: Object.freeze([...values]), ...(fdfName ? { fdfName } : {}) }))
+  }
+  if (missing.length) return failure('missingRequired', missing)
+  if (fileFields.length) return failure('fileSelect', fileFields)
+  if (malformed.length) return failure('invalidValue', malformed)
+  return { ok: true, request: Object.freeze({ actionId, target, format, method, fields: Object.freeze(entries) }) }
+}

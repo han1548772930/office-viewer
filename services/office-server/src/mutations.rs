@@ -704,12 +704,12 @@ pub fn validate(model: &Value, unit_id: &str, max_bytes: usize) -> Result<()> {
     if !model.is_object()
         || !matches!(
             model.get("kind").and_then(Value::as_str),
-            Some("workbook" | "document")
+            Some("workbook" | "document" | "pdf")
         )
         || model.get("id").and_then(Value::as_str) != Some(unit_id)
     {
         return Err(ApiError::invalid(
-            "The snapshot must be a canonical workbook or document with its unit identity.",
+            "The snapshot must be a canonical Office unit with its own identity.",
         ));
     }
     validate_json(model)?;
@@ -777,6 +777,7 @@ pub fn validate(model: &Value, unit_id: &str, max_bytes: usize) -> Result<()> {
                 ));
             }
         }
+        Some("pdf") => crate::pdf_model::validate(model, unit_id)?,
         _ => {}
     }
     if serde_json::to_vec(model)?.len() > max_bytes {

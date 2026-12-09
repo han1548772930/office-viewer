@@ -1,4 +1,5 @@
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
+import { pdfTableCellAtOffset, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import type { DrawCommand } from '../../rendering/contracts.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 
@@ -21,6 +22,54 @@ function rotatedPoint(point: PdfPagePoint, bounds: PdfObjectBounds, angle: numbe
   const radians = angle * Math.PI / 180, cosine = Math.cos(radians), sine = Math.sin(radians)
   const x = (point.x - cx) * width, y = (point.y - cy) * height
   return { x: cx + (x * cosine - y * sine) / width, y: cy + (x * sine + y * cosine) / height }
+}
+
+function rotateFraction({ x, y }: PdfPagePoint, degrees: number): PdfPagePoint {
+  switch ((degrees + 360) % 360) {
+    case 90: return { x: 1 - y, y: x }
+    case 180: return { x: 1 - x, y: 1 - y }
+    case 270: return { x: y, y: 1 - x }
+    default: return { x, y }
+  }
+}
+
+export function tableCellAtPoint(object: PdfContentObject, point: PdfPagePoint, width: number, height: number, pageRotation: number): PdfTableCellPosition | undefined {
+  const table = object.body
+  if (table?.kind !== 'table') return
+  const { x, y } = rotatedPoint(point, object.bounds, -object.angle, width, height)
+  const [left, top, right, bottom] = object.bounds
+  if (x < left || x > right || y < top || y > bottom) return
+  const local = rotateFraction({ x: (x - left) / (right - left), y: (y - top) / (bottom - top) }, object.basisRotation - pageRotation)
+  const row = pdfTableCellAtOffset(table.rowSizes, local.y), column = pdfTableCellAtOffset(table.columnSizes, local.x)
+  const cell = pdfTableRangeAtCell(table, { row, column })
+  return { row: cell.top, column: cell.left }
+}
+
+export function tableCellFrameCommands(object: PdfContentObject, bounds: PdfObjectBounds, cell: PdfTableCellPosition, width: number, height: number, pageRotation: number, color: string, fill: string): DrawCommand[] {
+  const table = object.body
+  if (table?.kind !== 'table' || cell.row >= table.rowCount || cell.column >= table.columnCount || cell.row < 0 || cell.column < 0) return []
+  const range = pdfTableRangeAtCell(table, cell)
+  const fraction = (sizes: readonly number[], from: number, end: number) => {
+    let total = 0, start = 0, stop = 0
+    for (let index = 0; index < sizes.length; index++) {
+      if (index === from) start = total
+      total += sizes[index]!
+      if (index === end) stop = total
+    }
+    return [start / total, stop / total] as const
+  }
+  const [left, right] = fraction(table.columnSizes, range.left, range.right)
+  const [top, bottom] = fraction(table.rowSizes, range.top, range.bottom)
+  const [x1, y1, x2, y2] = bounds
+  const points = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }].map(point => {
+    const { x, y } = rotateFraction(point, pageRotation - object.basisRotation)
+    const projected = rotatedPoint({ x: x1 + x * (x2 - x1), y: y1 + y * (y2 - y1) }, bounds, object.angle, width, height)
+    return { x: projected.x * width, y: projected.y * height }
+  })
+  return [{ kind: 'polygon', points, fill }, ...points.map((point, index): DrawCommand => {
+    const next = points[(index + 1) % points.length]!
+    return { kind: 'line', x1: point.x, y1: point.y, x2: next.x, y2: next.y, color, width: 1.5 }
+  })]
 }
 
 export function objectCorners(bounds: PdfObjectBounds, angle: number, width: number, height: number): readonly { handle: PdfObjectHandle; point: PdfPagePoint }[] {

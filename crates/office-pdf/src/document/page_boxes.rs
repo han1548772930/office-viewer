@@ -165,6 +165,7 @@ mod tests {
             stroke: None,
             line_width: 1.0,
             divider_style: None,
+            body: None,
             text: String::new(),
             font_name: "Helvetica".into(),
             font_size: 12.0,

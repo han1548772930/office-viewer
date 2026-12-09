@@ -45,6 +45,7 @@ import type { IEchartTheme, ChartThemeRegistry } from '../features/charts/chart-
 export type { IEchartTheme, IEchartThemeContent, IEchartThemeAxisConfig } from '../features/charts/chart-theme-registry'
 import { officeConversionFor } from './office-conversion'
 import { activePdfUnitId, hasPdfUnitId, pdfUnitsFor } from './pdf-facade.ts'
+import { pdfServerUnitsFor, type PdfConfirmedExportOptions, type PdfServerOpenOptions, type PdfServerOptions } from './pdf-server-facade.ts'
 import type { FPdf, PdfCreateOptions, PdfExportOptions, PdfOpenOptions, PdfPermissionProvider, PdfSnapshot } from './pdf-facade.ts'
 import { workbookToPublicSnapshot } from './workbook-snapshot'
 import { CHART_SHEET_COMMANDS } from '../features/charts/chart-sheet-plan.ts'
@@ -592,12 +593,26 @@ export class FOffice {
   importPdfToSnapshotAsync(source: File | string, options?: PdfOpenOptions): Promise<PdfSnapshot> {
     return pdfUnitsFor(this.studio).importSnapshot(source, options)
   }
+  importPdfToUnitIdAsync(source: File | string, options?: PdfOpenOptions & Partial<PdfServerOptions>): Promise<string> {
+    return pdfServerUnitsFor(this.studio).import(source, options)
+  }
+  loadPdfAsync(unitId: string, options: PdfServerOpenOptions): Promise<FPdf> {
+    return pdfServerUnitsFor(this.studio).load(unitId, options)
+  }
+  savePdfToServerAsync(unitId: string, options: PdfServerOpenOptions): Promise<void> {
+    return pdfServerUnitsFor(this.studio).persist(unitId, options)
+  }
   exportPdfBySnapshotAsync(snapshot: PdfSnapshot, options?: PdfExportOptions): Promise<File> {
     return pdfUnitsFor(this.studio).exportSnapshot(snapshot, options)
   }
-  exportPdfByUnitIdAsync(unitId: string, options?: PdfExportOptions): Promise<File> {
-    const pdf = this.getPdf(unitId)
-    return pdf ? pdf.exportPdf(options) : Promise.reject(new Error('PDF unit not found.'))
+  exportPdfByUnitIdAsync(unitId: string, options?: PdfConfirmedExportOptions): Promise<File> {
+    return pdfServerUnitsFor(this.studio).export(unitId, options)
+  }
+  getPdfVersionHistoryAsync(unitId: string, beforeRevision?: number, signal?: AbortSignal) {
+    return pdfServerUnitsFor(this.studio).history(unitId, beforeRevision, signal)
+  }
+  restorePdfVersionAsync(unitId: string, sourceRevision: number, signal?: AbortSignal): Promise<number> {
+    return pdfServerUnitsFor(this.studio).restore(unitId, sourceRevision, signal)
   }
   getPdf(unitId: string): FPdf | null { return pdfUnitsFor(this.studio).get(unitId) }
   getActivePdf(): FPdf | null { return pdfUnitsFor(this.studio).get() }
@@ -611,7 +626,7 @@ export class FOffice {
     if (pdfId !== undefined && hasPdfUnitId(this.studio, pdfId)) {
       const pdf = this.getPdf(pdfId)
       if (!pdf) return Promise.reject(new Error('PDF unit is still opening.'))
-      return pdf.exportPdf({ signal: options.signal })
+      return pdfServerUnitsFor(this.studio).export(pdfId, { signal: options.signal })
     }
     const id = unitId ?? (this.studio.editor.state.activeKind === 'workbook' ? this.studio.activeWorkbookId : this.studio.activeDocumentId)
     if (this.studio.getWorkbookModel(id)) return officeConversionFor(this.studio).exportSheetByUnitId(id, ExchangeFormat.PDF, undefined, options)

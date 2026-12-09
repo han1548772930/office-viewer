@@ -11,7 +11,7 @@ import WorkspaceDiagnostics from './WorkspaceDiagnostics.vue'
 import PdfOpenPasswordDialog from './PdfOpenPasswordDialog.vue'
 import { useWorkspaceController } from './useWorkspaceController'
 import type { FileAction } from './workspace-file-operations'
-import type { OfficeServerPlugin } from '@office-studio/office-studio'
+import type { FPdf, OfficeServerPlugin } from '@office-studio/office-studio'
 import { workspaceUnitRoute } from './workspace-unit-route'
 import { WorkbenchThemeKey } from '@office-studio/office-studio'
 
@@ -53,7 +53,13 @@ function serviceConnection(plugin?: OfficeServerPlugin): void {
     upload: async (file, unitId, signal) => { assertUser(); const reference = await plugin.client.uploadMedia(file, unitId, { signal }); assertUser(); return reference },
   }
 }
-const currentUnitId = computed(() => (editor.state.activeKind === 'workbook' ? editor.state.workbook.id : editor.state.document.id) ?? '')
+function openServerPdf(document: FPdf): void {
+  requestedUnit.value = undefined
+  if (pdf.documents.value.some(unit => unit.id === document.getId())) pdf.show(document.getId(), true)
+  else pdf.adopt(document, true)
+}
+const currentUnitId = computed(() => activeKind.value === 'pdf' ? activePdf.value?.getId() ?? ''
+  : (editor.state.activeKind === 'workbook' ? editor.state.workbook.id : editor.state.document.id) ?? '')
 const { members: presenceMembers, cursors: remoteCursors } = useOfficePresence(studio, () => currentUnitId.value)
 const viewBlocked = useOfficeServerViewBlocked(studio, () => currentUnitId.value)
 const presenceLabel = computed(() => '在线协作者 ' + new Set(presenceMembers.value.map(member => member.userId)).size + ' 人')
@@ -211,8 +217,8 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
         <Alert v-if="renameError" id="workspace-rename-error" type="error" :message="renameError" show-icon />
       </Form>
     </Modal>
-    <OfficeServerPanel :open="serviceOpen && activeKind !== 'pdf'" :studio="studio" :unit-id="currentUnitId" :requested-unit-id="requestedUnit?.unitId"
-      :requested-unit-type="requestedUnit?.type" @update:open="serviceOpen = $event" @connection="serviceConnection" />
+    <OfficeServerPanel :open="serviceOpen" :studio="studio" :unit-id="currentUnitId" :pdf="activeKind === 'pdf'" :requested-unit-id="requestedUnit?.unitId"
+      :requested-unit-type="requestedUnit?.type" @update:open="serviceOpen = $event" @connection="serviceConnection" @pdf-opened="openServerPdf" />
     <PdfOpenPasswordDialog :request="pdfPasswordRequest" @submit="pdf.submitPassword" @cancel="pdf.cancelPassword" @closed="focusActiveWorkbench" />
     <Modal :open="Boolean(pendingClosePdf)" :title="t('workspace.close-pdf', '关闭 PDF')" :ok-text="t('workspace.close-without-saving', '关闭并放弃修改')"
       :focus-trigger-after-close="false" :closable="{ afterClose: focusActiveWorkbench }"

@@ -10,6 +10,7 @@ pub mod model_permissions;
 pub mod mutations;
 #[cfg(test)]
 mod mutations_tests;
+mod pdf_model;
 pub mod permissions;
 mod presence_rebase;
 pub mod protocol;

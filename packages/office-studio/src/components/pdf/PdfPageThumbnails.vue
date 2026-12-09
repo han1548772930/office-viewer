@@ -37,6 +37,7 @@ const { token } = theme.useToken()
 const scroller = ref<HTMLElement>()
 const scrollTop = ref(0)
 const visibleHeight = ref(0)
+const activeIndex = computed(() => props.pages.findIndex(page => page.id === props.currentId))
 const dragId = ref('')
 const drop = ref<{ index: number; after: boolean }>()
 let observer: ResizeObserver | undefined
@@ -55,7 +56,7 @@ const visible = computed(() => {
 
 function revealActive(): void {
   const element = scroller.value
-  const index = props.pages.findIndex(page => page.id === props.currentId)
+  const index = activeIndex.value
   if (!element || index < 0) return
   const top = index * ROW_HEIGHT
   if (top < element.scrollTop) element.scrollTop = top
@@ -139,7 +140,7 @@ function dropPage(event: DragEvent): void {
   if (from >= 0 && from !== index) emit('move', id, index)
 }
 
-watch([() => props.currentId, () => props.pages], revealActive, { flush: 'post' })
+watch([() => props.currentId, activeIndex], revealActive, { flush: 'post' })
 watch([() => props.pdf, () => props.revision, () => props.editable], finishDrag)
 watch(() => dragId.value && canMove(dragId.value), allowed => { if (!allowed) finishDrag() })
 onMounted(() => {

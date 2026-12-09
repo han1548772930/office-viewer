@@ -1,0 +1,249 @@
+import type { FPdfPage } from './pdf-facade.ts'
+import type { PdfAnnotationBounds } from '../features/pdf/pdf-annotation-model.ts'
+import { normalizeContentObject, type PdfContentObject, type PdfContentObjectInput, type PdfContentObjectInsertion } from '../features/pdf/pdf-content-object-model.ts'
+import { newPdfTable, nextPdfRecordId, normalizePdfStructuredContent, pdfStructuredRgb,
+  type PdfBlockTextStyle, type PdfListContent, type PdfListItem, type PdfListItemInput, type PdfListKind, type PdfListPreset,
+  type PdfParagraphBlock, type PdfParagraphBlockInput, type PdfParagraphContent, type PdfParagraphStyle,
+  type PdfStructuredContent, type PdfTableCell, type PdfTableCellStyle, type PdfTableContent, type PdfTableRange,
+  type PdfTableTheme, type PdfTextFill } from '../features/pdf/pdf-structured-content.ts'
+import { insertPdfRecord, movePdfListItem, movePdfRecord, removePdfListItem, setPdfListItemLevel, updatePdfRecord } from '../features/pdf/pdf-structured-records.ts'
+import { changePdfTableAxis, mergePdfTableCells, pdfTableIndex, pdfTableRangeAtCell, resizePdfTable, setPdfTableAxisSize, splitPdfTableCell } from '../features/pdf/pdf-table-structure.ts'
+
+export interface PdfPageElementPlacement extends PdfContentObjectInsertion {
+  readonly left?: number
+  readonly top?: number
+  readonly width?: number
+  readonly height?: number
+  readonly rotation?: number
+}
+
+interface TextOptions extends PdfPageElementPlacement {
+  readonly text: string
+  readonly fontFamily?: string
+  readonly fontSize?: number
+  readonly fill?: PdfTextFill
+}
+
+export interface PdfParagraphInsertOptions extends TextOptions {}
+export interface PdfListInsertOptions extends TextOptions {
+  readonly kind: PdfListKind
+  readonly preset: PdfListPreset
+}
+export interface PdfTableInsertOptions extends PdfPageElementPlacement, PdfTableTheme {
+  readonly rowCount: number
+  readonly columnCount: number
+  readonly cellTexts?: readonly string[]
+  readonly defaultCellStyle?: PdfTableCellStyle
+}
+
+type StructuredPage = Pick<FPdfPage, 'getGeometry' | 'getContentObjects' | 'addContentObject' | 'updateContentObject' | 'moveContentObject' | 'removeContentObject'>
+
+function pageSize(page: StructuredPage): readonly [number, number] {
+  const { width, height, rotation } = page.getGeometry()
+  return rotation % 180 === 0 ? [width, height] : [height, width]
+}
+
+function projectedPlacement(page: StructuredPage, options: PdfPageElementPlacement, defaultHeight: number): PdfAnnotationBounds {
+  const [pageWidth, pageHeight] = pageSize(page)
+  const { left = 0, top = 0, width = Math.min(280, pageWidth), height = Math.min(defaultHeight, pageHeight) } = options
+  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) throw new RangeError('Invalid structured PDF element placement.')
+  return [left / pageWidth, top / pageHeight, (left + width) / pageWidth, (top + height) / pageHeight]
+}
+
+function insert(page: StructuredPage, options: PdfPageElementPlacement, body: PdfStructuredContent, height: number, text?: TextOptions): string {
+  const { id, index, rotation } = options
+  const inserted = page.addContentObject({ kind: body.kind, body, bounds: projectedPlacement(page, options, height), angle: rotation,
+    fontName: text?.fontFamily, fontSize: text?.fontSize, textColor: text?.fill === undefined ? undefined : pdfStructuredRgb(text.fill) }, { id, index })
+  if (!inserted) throw new Error('PDF content insertion was not accepted.')
+  return inserted
+}
+
+abstract class FPdfStructuredElement<Body extends PdfStructuredContent> {
+  protected abstract readonly kind: Body['kind']
+  protected readonly page: StructuredPage
+  private readonly id: string
+  constructor(page: StructuredPage, id: string) { this.page = page; this.id = id }
+  getId(): string { return this.id }
+  getType(): Body['kind'] { return this.kind }
+
+  getData(): Readonly<PdfContentObject & { body: Body }> {
+    const element = this.page.getContentObjects().find(object => object.id === this.id && object.kind === this.kind && object.body?.kind === this.kind)
+    if (!element) throw new Error('PDF content element no longer exists.')
+    const normalized = normalizeContentObject(element)
+    return Object.freeze({ ...normalized, id: element.id, basisRotation: element.basisRotation, body: normalized.body as Body })
+  }
+
+  getTransform(): Readonly<{ left: number; top: number; width: number; height: number; rotation: number }> {
+    const { bounds: [left, top, right, bottom], angle } = this.getData()
+    const [width, height] = pageSize(this.page)
+    return Object.freeze({ left: left * width, top: top * height, width: (right - left) * width, height: (bottom - top) * height, rotation: angle })
+  }
+
+  setPosition(left: number, top: number): this { return this.change({ bounds: projectedPlacement(this.page, { ...this.getTransform(), left, top }, 1) }) }
+  setSize(width: number, height: number): this { return this.change({ bounds: projectedPlacement(this.page, { ...this.getTransform(), width, height }, 1) }) }
+  setRotation(angle: number): this { return this.change({ angle }) }
+  bringForward(): this { return this.move((index, count) => Math.min(index + 1, count - 1)) }
+  bringToFront(): this { return this.move((_index, count) => count - 1) }
+  sendBackward(): this { return this.move(index => Math.max(index - 1, 0)) }
+  sendToBack(): this { return this.move(() => 0) }
+
+  remove(): void {
+    this.getData()
+    if (!this.page.removeContentObject(this.id)) throw new Error('PDF content removal was not accepted.')
+  }
+
+  protected change(patch: Partial<PdfContentObjectInput>): this {
+    const current = normalizeContentObject(this.getData()), next = normalizeContentObject({ ...current, ...patch })
+    if (JSON.stringify(current) !== JSON.stringify(next) && !this.page.updateContentObject(this.id, patch)) {
+      throw new Error('PDF content update was not accepted.')
+    }
+    return this
+  }
+
+  private move(destination: (index: number, count: number) => number): this {
+    this.getData()
+    const objects = this.page.getContentObjects(), index = objects.findIndex(object => object.id === this.id)
+    const target = destination(index, objects.length)
+    if (target !== index && !this.page.moveContentObject(this.id, target)) throw new Error('PDF content reorder was not accepted.')
+    return this
+  }
+}
+
+/** Story-backed editable PDF paragraph frame. */
+export class FPdfParagraph extends FPdfStructuredElement<PdfParagraphContent> {
+  protected readonly kind = 'paragraph'
+  getBlocks(): readonly PdfParagraphBlock[] { return this.getData().body.blocks }
+  appendBlock(block: PdfParagraphBlockInput): this { return this.insertBlock(this.getBlocks().length, block) }
+  insertBlock(index: number, block: PdfParagraphBlockInput): this {
+    const blocks = this.getBlocks()
+    return this.change({ body: { kind: 'paragraph', blocks: insertPdfRecord(blocks, index, { ...block, id: block.id ?? nextPdfRecordId('paragraph', blocks) }) } })
+  }
+  removeBlock(id: string): this { return this.updateBlock(id, () => undefined) }
+  moveBlock(id: string, index: number): this { return this.change({ body: { kind: 'paragraph', blocks: movePdfRecord(this.getBlocks(), id, index) } }) }
+  setBlockText(id: string, text: string): this { return this.updateBlock(id, block => ({ ...block, text })) }
+  setBlockStyle(id: string, style: PdfParagraphStyle): this { return this.updateBlock(id, block => ({ ...block, style: { ...block.style, ...style } })) }
+  setBlockTextStyle(id: string, textStyle: PdfBlockTextStyle): this { return this.updateBlock(id, block => ({ ...block, textStyle: { ...block.textStyle, ...textStyle } })) }
+  private updateBlock(id: string, update: (block: PdfParagraphBlock) => PdfParagraphBlock | undefined): this {
+    return this.change({ body: { kind: 'paragraph', blocks: updatePdfRecord(this.getBlocks(), id, update) } })
+  }
+}
+
+/** Semantic list with stable item identities and derived markers. */
+export class FPdfList extends FPdfStructuredElement<PdfListContent> {
+  protected readonly kind = 'list'
+  getItems(): readonly PdfListItem[] { return this.getData().body.items }
+  appendItem(item: PdfListItemInput): this { return this.insertItem(this.getItems().length, item) }
+  insertItem(index: number, item: PdfListItemInput): this {
+    const body = this.getData().body
+    return this.change({ body: { ...body, items: insertPdfRecord(body.items, index, {
+      ...item, id: item.id ?? nextPdfRecordId('item', body.items), level: item.level ?? 0,
+    }) } })
+  }
+  removeItem(id: string): this {
+    const body = this.getData().body
+    return this.change({ body: { ...body, items: removePdfListItem(body.items, id) } })
+  }
+  moveItem(id: string, direction: 'up' | 'down'): this {
+    const body = this.getData().body
+    return this.change({ body: { ...body, items: movePdfListItem(body.items, id, direction === 'up' ? -1 : 1) } })
+  }
+  setItemText(id: string, text: string): this { return this.updateItem(id, item => ({ ...item, text })) }
+  setItemStyle(id: string, style: PdfParagraphStyle): this { return this.updateItem(id, item => ({ ...item, style: { ...item.style, ...style } })) }
+  setItemTextStyle(id: string, textStyle: PdfBlockTextStyle): this { return this.updateItem(id, item => ({ ...item, textStyle: { ...item.textStyle, ...textStyle } })) }
+  changeItemLevel(id: string, level: number): this {
+    const body = this.getData().body
+    return this.change({ body: { ...body, items: setPdfListItemLevel(body.items, id, level) } })
+  }
+  setPreset(preset: PdfListPreset): this {
+    const body = this.getData().body
+    const listKind = preset.startsWith('ordered') ? 'ordered' : 'unordered'
+    return this.change({ body: { ...body, preset, listKind, startNumber: listKind === 'ordered' ? body.startNumber : 1 } })
+  }
+  setStartNumber(startNumber: number): this {
+    const body = this.getData().body
+    if (body.listKind !== 'ordered') throw new TypeError('Only ordered PDF lists have a start number.')
+    return this.change({ body: { ...body, startNumber } })
+  }
+  private updateItem(id: string, update: (item: PdfListItem) => PdfListItem): this {
+    const body = this.getData().body
+    return this.change({ body: { ...body, items: updatePdfRecord(body.items, id, update) } })
+  }
+}
+
+/** Reference to one table cell; row and column edits do not retarget this handle. */
+export class FPdfTableCell {
+  private readonly table: FPdfTable
+  private readonly id: string
+  constructor(table: FPdfTable, id: string) { this.table = table; this.id = id }
+  getId(): string { return this.id }
+  getText(): string { return this.getData().text }
+  getStyle(): Readonly<PdfTableCellStyle> { return this.getData().style ?? Object.freeze({}) }
+  setText(text: string): this { this.table.updateCell(this.id, cell => ({ ...cell, text })); return this }
+  setStyle(style: PdfTableCellStyle): this { this.table.updateCell(this.id, cell => ({ ...cell, style: { ...cell.style, ...style } })); return this }
+  private getData(): PdfTableCell {
+    const cell = this.table.getData().body.cells.find(cell => cell.id === this.id)
+    if (!cell) throw new RangeError('PDF table cell no longer exists.')
+    return cell
+  }
+}
+
+/** Editable PDF table with row-major cells, merged ranges, and local styles. */
+export class FPdfTable extends FPdfStructuredElement<PdfTableContent> {
+  protected readonly kind = 'table'
+  getRowCount(): number { return this.getData().body.rowCount }
+  getColumnCount(): number { return this.getData().body.columnCount }
+  getCell(row: number, column: number): FPdfTableCell {
+    const table = this.getData().body
+    pdfTableIndex(table, row, column)
+    const range = pdfTableRangeAtCell(table, { row, column })
+    return new FPdfTableCell(this, table.cells[range.top * table.columnCount + range.left]!.id)
+  }
+  getTheme(): Readonly<PdfTableTheme> { return this.getData().body.theme ?? Object.freeze({}) }
+  setTheme(theme: PdfTableTheme): this { return this.change({ body: { ...this.getData().body, theme } }) }
+  resize(rowCount: number, columnCount: number): this { return this.change({ body: resizePdfTable(this.getData().body, rowCount, columnCount) }) }
+  insertRow(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'row', index, 'insert') }) }
+  insertColumn(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'column', index, 'insert') }) }
+  removeRow(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'row', index, 'remove') }) }
+  removeColumn(index: number): this { return this.change({ body: changePdfTableAxis(this.getData().body, 'column', index, 'remove') }) }
+  merge(range: PdfTableRange): this { return this.change({ body: mergePdfTableCells(this.getData().body, range) }) }
+  split(row: number, column: number): this { return this.change({ body: splitPdfTableCell(this.getData().body, row, column) }) }
+  setRowHeight(index: number, height: number): this { return this.setAxisSize('rowSizes', index, height) }
+  setColumnWidth(index: number, width: number): this { return this.setAxisSize('columnSizes', index, width) }
+
+  /** @internal Updates the durable cell owned by this table. */
+  updateCell(id: string, update: (cell: PdfTableCell) => PdfTableCell): void {
+    const body = this.getData().body
+    this.change({ body: { ...body, cells: updatePdfRecord(body.cells, id, update) } })
+  }
+
+  private setAxisSize(axis: 'rowSizes' | 'columnSizes', index: number, size: number): this {
+    const { body, basisRotation } = this.getData(), placement = this.getTransform()
+    const odd = (this.page.getGeometry().rotation - basisRotation + 360) % 180 !== 0
+    const dimension = (axis === 'rowSizes') !== odd ? 'height' : 'width'
+    const { sizes, extent } = setPdfTableAxisSize(body[axis], index, size, placement[dimension])
+    const next = { ...placement, [dimension]: extent }
+    return this.change({ body: { ...body, [axis]: sizes }, bounds: projectedPlacement(this.page, next, 1) })
+  }
+}
+
+export function insertPdfParagraph(page: StructuredPage, options: PdfParagraphInsertOptions): FPdfParagraph {
+  return new FPdfParagraph(page, insert(page, options, { kind: 'paragraph', blocks: [{ id: 'paragraph-1', text: options.text }] }, 96, options))
+}
+export function insertPdfList(page: StructuredPage, options: PdfListInsertOptions): FPdfList {
+  return new FPdfList(page, insert(page, options, { kind: 'list', listKind: options.kind, preset: options.preset,
+    startNumber: 1, items: [{ id: 'item-1', text: options.text, level: 0 }] }, 120, options))
+}
+export function insertPdfTable(page: StructuredPage, options: PdfTableInsertOptions): FPdfTable {
+  const { rowCount, columnCount, cellTexts, defaultCellStyle, styleId, options: themeOptions } = options
+  const table = newPdfTable(rowCount, columnCount, cellTexts, defaultCellStyle)
+  return new FPdfTable(page, insert(page, options, { ...table, theme: styleId || themeOptions ? { styleId, options: themeOptions } : undefined }, 108))
+}
+export function getPdfParagraphs(page: StructuredPage): readonly FPdfParagraph[] {
+  return page.getContentObjects().filter(object => object.kind === 'paragraph').map(object => new FPdfParagraph(page, object.id))
+}
+export function getPdfLists(page: StructuredPage): readonly FPdfList[] {
+  return page.getContentObjects().filter(object => object.kind === 'list').map(object => new FPdfList(page, object.id))
+}
+export function getPdfTables(page: StructuredPage): readonly FPdfTable[] {
+  return page.getContentObjects().filter(object => object.kind === 'table').map(object => new FPdfTable(page, object.id))
+}

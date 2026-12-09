@@ -3,6 +3,7 @@ import {
   requireWasmMemory, requireWasmTaskControl, serializeWasmError, WasmProtocolError,
 } from '../../platform/wasm/task-protocol.ts'
 import type { WasmTaskControl } from '../../platform/wasm/task-protocol.ts'
+import { contentObjectId } from './pdf-content-object-model.ts'
 
 const scope = self as unknown as {
   onmessage: ((event: MessageEvent<unknown>) => void) | null
@@ -13,6 +14,7 @@ interface NativePdfWasm {
   default(): Promise<unknown>
   inspect_native_pdf(context: WasmTaskControl, bytes: Uint8Array, password?: Uint8Array): Promise<unknown>
   inspect_native_pdf_image(context: WasmTaskControl, bytes: Uint8Array, format: unknown): Promise<unknown>
+  read_native_pdf_object_image(context: WasmTaskControl, bytes: Uint8Array, request: unknown, password?: Uint8Array): Promise<unknown>
   write_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown,
     images?: Uint8Array, manifest?: unknown, password?: Uint8Array, extraction?: boolean): Promise<unknown>
   transform_native_pdf(context: WasmTaskControl, bytes: Uint8Array | undefined, plan: unknown, operation: unknown,
@@ -80,15 +82,20 @@ scope.onmessage = ({ data }) => {
     const opening = data.type === 'protection' ? passwordInput(data.openingCredential) : undefined
     const owner = data.type === 'protection' ? passwordInput(data.ownerCredential) : undefined
     for (const value of [password, opening, owner]) if (value) secrets.push(value)
-    const kind = data.type === 'inspect' || data.type === 'inspectImage' ? 'parse'
+    const objectImage = data.type === 'readObjectImage'
+    const kind = data.type === 'inspect' || data.type === 'inspectImage' || objectImage ? 'parse'
       : data.type === 'write' || data.type === 'merge' || data.type === 'download' || transform ? 'export'
       : data.type === 'render' ? 'layout' : data.type === 'search' || data.type === 'text' || data.type === 'replace' ? 'documentSearch' : undefined
     if (!kind) throw new WasmProtocolError('PDF_INVALID', 'Invalid PDF Worker operation.')
     const request = requireWasmTaskControl(data.context, kind)
     context = request
     const source = data.source
-    if ((source !== null && !(source instanceof Blob)) || ((data.type === 'inspect' || data.type === 'inspectImage') && source === null)) {
+    if ((source !== null && !(source instanceof Blob)) || ((data.type === 'inspect' || data.type === 'inspectImage' || objectImage) && source === null)) {
       throw new WasmProtocolError('PDF_INVALID', 'Invalid source PDF.')
+    }
+    if (objectImage && (typeof data.sourceIndex !== 'number' || !Number.isSafeInteger(data.sourceIndex)
+      || data.sourceIndex < 0 || data.sourceIndex >= 4000 || !contentObjectId(data.objectId))) {
+      throw new WasmProtocolError('PDF_INVALID', 'Invalid authored PDF image request.')
     }
     const started = performance.now()
     const inputLimit = Math.min(request.budget.maxInputBytes, Math.floor(request.budget.maxWorkingBytes / 6))
@@ -121,6 +128,7 @@ scope.onmessage = ({ data }) => {
       || typeof wasm.write_native_pdf !== 'function' || typeof wasm.merge_native_pdf !== 'function'
       || typeof wasm.render_native_pdf_page !== 'function' || typeof wasm.search_native_pdf !== 'function'
       || typeof wasm.read_native_pdf_text !== 'function' || typeof wasm.validate_native_pdf_text_edits !== 'function'
+      || objectImage && typeof wasm.read_native_pdf_object_image !== 'function'
       || transform && typeof wasm.transform_native_pdf !== 'function'
       || data.type === 'download' && typeof wasm.download_native_pdf !== 'function') {
       throw new WasmProtocolError('WASM_API_MISSING', 'The native PDF module is incompatible.')
@@ -143,6 +151,7 @@ scope.onmessage = ({ data }) => {
     }
     const value = data.type === 'inspect' ? await wasm.inspect_native_pdf(request, sourceBytes!, password)
       : data.type === 'inspectImage' ? await wasm.inspect_native_pdf_image(request, sourceBytes!, data.format)
+      : objectImage ? await wasm.read_native_pdf_object_image(request, sourceBytes!, { sourceIndex: data.sourceIndex, objectId: data.objectId }, password)
       : data.type === 'write' ? await wasm.write_native_pdf(request, sourceBytes, data.plan, packed, manifest, password, data.extraction === true)
         : data.type === 'download' ? await wasm.download_native_pdf(request, sourceBytes, data.plan, data.output, packed, manifest, password)
         : transform ? await wasm.transform_native_pdf(request, sourceBytes, data.plan, transform, packed, manifest, password, opening, owner)
@@ -155,7 +164,7 @@ scope.onmessage = ({ data }) => {
     const boundary = readBoundaryCopyStats(reply.transfer)
     const output = reply.bytes
     let buffer: ArrayBuffer | undefined
-    if (data.type === 'write' || data.type === 'render' || data.type === 'merge' || data.type === 'download' || transform) {
+    if (data.type === 'write' || data.type === 'render' || data.type === 'merge' || data.type === 'download' || objectImage || transform) {
       const emptyText = data.type === 'download' && isWasmRecord(data.output) && data.output.format === 'txt'
       if (!(output instanceof Uint8Array) || !output.byteLength && !emptyText || output.byteLength > request.budget.maxOutputBytes
         || boundary.outputCopies !== 1 || boundary.outputBytes !== output.byteLength) {
@@ -178,9 +187,9 @@ scope.onmessage = ({ data }) => {
         outputBytes: buffer?.byteLength ?? 0, structuredResultMessages: 1 },
     }
     scope.postMessage({ context, pages: reply.pages, information: reply.information, outline: reply.outline, links: reply.links,
-      annotations: reply.annotations, fields: reply.fields, contentObjects: reply.contentObjects, search: reply.search,
+      annotations: reply.annotations, fields: reply.fields, formSubmission: reply.formSubmission, contentObjects: reply.contentObjects, search: reply.search,
       spans: reply.spans, replacements: reply.replacements, warnings: reply.warnings, bytes: output,
-      width: reply.width, height: reply.height, metrics }, buffer ? [buffer] : [])
+      width: reply.width, height: reply.height, format: reply.format, metrics }, buffer ? [buffer] : [])
   })().catch(error => {
     scope.postMessage({ context, error: serializeWasmError(error, { code: 'PDF_FAILED', message: 'PDF processing failed.' }) })
   }).finally(() => { for (const secret of secrets) secret.fill(0) })

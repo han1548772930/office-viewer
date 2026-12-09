@@ -2,6 +2,9 @@
 import { Alert, Avatar, Button, Checkbox, Divider, Drawer, Empty, Flex, Form, FormItem, Input, Listy, Modal, Pagination, Progress, Select, Space, Tag, theme, type ListyProps } from 'antdv-next'
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../../api/office-studio'
+import type { FPdf } from '../../../api/pdf-facade.ts'
+import { hasPdfUnitId } from '../../../api/pdf-facade.ts'
+import { pdfServerUnitsFor } from '../../../api/pdf-server-facade.ts'
 import { OfficeServerPlugin } from '../office-server-plugin'
 import type { OfficeJobKind, OfficeServerGrant, OfficeServerJob, SyncValue, SyncVersion } from '../office-server-protocol'
 import type { SyncUnitSession } from '../sync-unit-session'
@@ -15,8 +18,8 @@ import OfficeServerChat from './OfficeServerChat.vue'
 import OfficeServerExternalAccess from './OfficeServerExternalAccess.vue'
 import OfficeServerMembers from './OfficeServerMembers.vue'
 
-const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string; requestedUnitId?: string; requestedUnitType?: 1 | 2 }>()
-const emit = defineEmits<{ 'update:open': [value: boolean]; connection: [plugin: OfficeServerPlugin | undefined] }>()
+const props = defineProps<{ open: boolean; studio: OfficeStudio; unitId: string; requestedUnitId?: string; requestedUnitType?: 1 | 2 | 'pdf'; pdf?: boolean }>()
+const emit = defineEmits<{ 'update:open': [value: boolean]; connection: [plugin: OfficeServerPlugin | undefined]; pdfOpened: [pdf: FPdf] }>()
 const { token } = theme.useToken()
 const form = reactive({ baseUrl: 'http://127.0.0.1:8790', token: '', mode: 'create', remoteUnitId: '', displayName: '', resetHistory: false })
 try { form.baseUrl = localStorage.getItem('officeStudio.serviceEndpoint') || form.baseUrl } catch { /* Storage is optional. */ }
@@ -27,8 +30,19 @@ const historyTarget = shallowRef<{ plugin: OfficeServerPlugin; owner: SyncUnitSe
 const versionPage = ref(1)
 const embeddingGeneration = ref(0)
 const conflictChoice = ref<'remote' | 'local'>()
-const state = computed(() => plugin.value?.state.connections[props.unitId])
-const policy = computed(() => plugin.value?.state.policies[props.unitId])
+const linkCopied = ref(false)
+const pdfMode = computed(() => props.pdf || props.requestedUnitType === 'pdf' || hasPdfUnitId(props.studio, props.unitId))
+const pdfServer = computed(() => pdfServerUnitsFor(props.studio))
+const boundPdfs = new Set<string>()
+const pdfBinding = computed(() => pdfMode.value ? pdfServer.value.binding(props.unitId) : undefined)
+const state = computed(() => pdfMode.value ? pdfBinding.value?.state : plugin.value?.state.connections[props.unitId])
+const policy = computed(() => pdfMode.value ? pdfBinding.value?.policy : plugin.value?.state.policies[props.unitId])
+const modeOptions = computed(() => [
+  { value: 'create', label: '将当前文档保存到服务', disabled: pdfMode.value && !props.unitId },
+  ...(!pdfMode.value ? [{ value: 'merge', label: '接入已存文档，保留本地编辑' }] : []),
+  { value: 'open', label: '打开共享文档' },
+  { value: 'external', label: '接受外部访问', disabled: !!plugin.value },
+])
 const conflictMembers = computed(() => {
   if (!conflictChoice.value || !state.value) return []
   return (plugin.value?.session(props.unitId)?.linkedUnitIds() ?? []).map(id => {
@@ -76,6 +90,7 @@ function eventType(entry: SyncValue): string | undefined {
   return event && typeof event === 'object' && !Array.isArray(event) && typeof event.type === 'string' ? event.type : undefined
 }
 async function connect(): Promise<void> {
+  const forPdf = pdfMode.value, mode = form.mode
   let unitId = form.mode === 'open' ? form.remoteUnitId.trim() : props.unitId
   if (!unitId && form.mode !== 'external') throw new Error('请输入共享文档标识。')
   let current = plugin.value
@@ -96,22 +111,62 @@ async function connect(): Promise<void> {
   }
   try {
     if (form.mode === 'external') unitId = await current.acceptExternalAccess(form.displayName)
-    if (props.studio.needsServerIdentity) await current.signIn()
-    if (form.mode === 'open' || form.mode === 'external') await current.open(unitId, { resetLocalHistory: form.resetHistory })
-    else await current.connect(unitId, { create: form.mode === 'create', keepLocal: form.mode === 'merge', resetLocalHistory: form.resetHistory })
-    const model = props.studio.getWorkbookModel(unitId) ?? props.studio.getDocumentModel(unitId)
-    if (props.requestedUnitId === unitId && props.requestedUnitType !== undefined
-      && model?.kind !== (props.requestedUnitType === 1 ? 'document' : 'workbook')) throw new Error('共享文档的实际类型与打开链接不一致。')
-    form.token = ''; await current.refresh(unitId)
+    if (forPdf) {
+      const options = { server: current.client }
+      if (mode === 'open' || mode === 'external') {
+        const pdf = await pdfServer.value.load(unitId, options)
+        boundPdfs.add(unitId)
+        emit('pdfOpened', pdf)
+      } else {
+        await pdfServer.value.persist(unitId, options)
+        boundPdfs.add(unitId)
+      }
+    } else {
+      if (props.studio.needsServerIdentity) await current.signIn()
+      if (form.mode === 'open' || form.mode === 'external') await current.open(unitId, { resetLocalHistory: form.resetHistory })
+      else await current.connect(unitId, { create: form.mode === 'create', keepLocal: form.mode === 'merge', resetLocalHistory: form.resetHistory })
+      const model = props.studio.getWorkbookModel(unitId) ?? props.studio.getDocumentModel(unitId)
+      if (props.requestedUnitId === unitId && props.requestedUnitType !== undefined
+        && model?.kind !== (props.requestedUnitType === 1 ? 'document' : 'workbook')) throw new Error('共享文档的实际类型与打开链接不一致。')
+      await current.refresh(unitId)
+    }
+    form.token = ''
     try { localStorage.setItem('officeStudio.serviceEndpoint', form.baseUrl) } catch { /* Opening a Unit never requires browser storage. */ }
     emit('connection', current)
   } catch (reason) {
-    if (!current.session(unitId) && !Object.keys(current.state.connections).some(id => current?.session(id))) { current.dispose(); plugin.value = undefined }
+    if (!boundPdfs.size && !current.session(unitId) && !Object.keys(current.state.connections).some(id => current?.session(id))) {
+      current.dispose()
+      plugin.value = undefined
+    }
     throw reason
   }
 }
-function disconnect(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.disconnect(props.unitId) }
-function disconnectAll(): void { historyTarget.value = undefined; clearTimeout(refreshTimer); plugin.value?.dispose(); plugin.value = undefined; form.token = ''; emit('connection', undefined) }
+async function copyPdfLink(): Promise<void> {
+  const id = props.unitId, current = pdfBinding.value
+  if (!current?.policy.capabilities.view) return
+  current.current()
+  const url = new URL(location.pathname, location.origin)
+  url.searchParams.set('unit', id)
+  url.searchParams.set('type', 'pdf')
+  await navigator.clipboard.writeText(url.href)
+  if (props.unitId === id && pdfBinding.value === current) linkCopied.value = true
+}
+function disconnect(): void {
+  historyTarget.value = undefined
+  clearTimeout(refreshTimer)
+  if (pdfMode.value) { pdfServer.value.disconnect(props.unitId); boundPdfs.delete(props.unitId) }
+  else plugin.value?.disconnect(props.unitId)
+}
+function disconnectAll(): void {
+  historyTarget.value = undefined
+  clearTimeout(refreshTimer)
+  for (const id of boundPdfs) { if (!props.studio.isDisposed) pdfServer.value.disconnect(id) }
+  boundPdfs.clear()
+  plugin.value?.dispose()
+  plugin.value = undefined
+  form.token = ''
+  emit('connection', undefined)
+}
 async function replacePermissions(unitId: string, generation: number, grants: OfficeServerGrant[]): Promise<void> {
   const current = plugin.value
   if (!current || unitId !== props.unitId) throw new Error('共享权限的文档已切换。')
@@ -174,6 +229,13 @@ async function restore(): Promise<void> {
   if (restoreTarget.value === target) restoreTarget.value = undefined
 }
 async function resolveConflict(): Promise<void> {
+  if (pdfMode.value) {
+    const session = pdfBinding.value?.session, choice = conflictChoice.value
+    if (!session || !choice) return
+    await session.resolveConflict(choice)
+    conflictChoice.value = undefined
+    return
+  }
   const session = plugin.value?.session(props.unitId), choice = conflictChoice.value
   if (!session || !choice) return
   await session.resolveConflict(choice); conflictChoice.value = undefined; await refresh()
@@ -188,12 +250,14 @@ function revisionLabel(version: SyncVersion): string {
   return [`版本 ${version.revision}`, versionTime.value.format(version.timestamp), version.userId, version.label].filter(Boolean).join(' · ')
 }
 watch(() => [props.open, props.unitId] as const, () => {
+  linkCopied.value = false
   restoreTarget.value = undefined; historyTarget.value = undefined; versionPage.value = 1; conflictChoice.value = undefined; comparisonRevision.value = undefined; clearTimeout(refreshTimer)
   if (props.open && plugin.value?.session(props.unitId)) void run(refresh)
 })
 watch(() => props.requestedUnitId, id => {
   if (id && !busy.value) { form.mode = 'open'; form.remoteUnitId = id }
 }, { immediate: true })
+watch(pdfMode, pdf => { if (pdf && form.mode === 'merge') form.mode = 'create' })
 watch(() => policy.value?.capabilities.view, allowed => { if (allowed === false) historyTarget.value = undefined })
 watch(() => policy.value?.capabilities.restore, allowed => { if (allowed === false) restoreTarget.value = undefined })
 watch(() => versions.value.length, count => { versionPage.value = Math.min(versionPage.value, Math.max(1, Math.ceil(count / 10))) })
@@ -207,13 +271,26 @@ onBeforeUnmount(() => { disposed = true; disconnectAll() })
     <Form v-if="!state || state.status === 'closed'" :model="form" layout="vertical" @finish="run(connect)">
       <FormItem label="服务地址" name="baseUrl" required><Input v-model:value="form.baseUrl" :disabled="busy || !!plugin" autocomplete="url" /></FormItem>
       <FormItem v-if="!plugin" label="访问凭据" name="token" required><Input.Password v-model:value="form.token" :disabled="busy" autocomplete="off" /></FormItem>
-      <FormItem label="连接方式" name="mode"><Select v-model:value="form.mode" :disabled="busy" :options="[{ value: 'create', label: '将当前文档保存到服务' }, { value: 'merge', label: '接入已存文档，保留本地编辑' }, { value: 'open', label: '打开共享文档' }, { value: 'external', label: '接受外部访问', disabled: !!plugin }]" /></FormItem>
+      <FormItem label="连接方式" name="mode"><Select v-model:value="form.mode" :disabled="busy" :options="modeOptions" /></FormItem>
       <FormItem v-if="form.mode === 'external'" label="我的显示名称" name="displayName" required><Input v-model:value="form.displayName" :maxlength="127" :disabled="busy" autocomplete="nickname" /></FormItem>
       <FormItem v-if="form.mode === 'open'" label="共享文档标识" name="remoteUnitId" required><Input v-model:value="form.remoteUnitId" :disabled="busy" :maxlength="256" /></FormItem>
-      <FormItem name="resetHistory"><Checkbox v-model:checked="form.resetHistory" :disabled="busy">接入时重置现有撤销历史，保留文档内容</Checkbox></FormItem>
+      <FormItem v-if="!pdfMode" name="resetHistory"><Checkbox v-model:checked="form.resetHistory" :disabled="busy">接入时重置现有撤销历史，保留文档内容</Checkbox></FormItem>
       <p v-if="!studio.needsServerIdentity" :style="{ color: token.colorTextSecondary }">当前工作台用户 {{ studio.currentUserId }}</p>
       <Button type="primary" html-type="submit" :loading="busy">连接当前文档</Button>
     </Form>
+    <template v-else-if="pdfMode">
+      <Form layout="vertical"><FormItem label="共享 PDF 标识"><Input :value="unitId" readonly /></FormItem></Form>
+      <p role="status">已确认版本 {{ state.serverRevision }} · 待确认 {{ state.pendingCount }} 项 · {{ state.durable ? '本地日志已保存' : '正在保存本地日志' }}</p>
+      <Alert v-if="state.error" type="error" :message="state.error.message" show-icon />
+      <Space wrap>
+        <Button :disabled="busy" @click="run(async () => { await pdfBinding?.session?.flush() })">立即同步</Button>
+        <Button v-if="state.status === 'offline' || state.status === 'error'" :disabled="busy" @click="run(async () => { await pdfBinding?.session?.retry() })">重试连接</Button>
+        <Button :disabled="busy || !policy?.capabilities.view" @click="run(copyPdfLink)">{{ linkCopied ? '链接已复制' : '复制共享链接' }}</Button>
+        <Button :disabled="busy" @click="disconnect">断开当前文档</Button>
+        <Button v-if="state.status === 'conflict'" :disabled="busy" @click="conflictChoice = 'remote'">采用服务版本</Button>
+        <Button v-if="state.status === 'conflict'" :disabled="busy || !policy?.capabilities.edit" @click="conflictChoice = 'local'">以当前内容合并</Button>
+      </Space>
+    </template>
     <template v-else>
       <Form layout="vertical"><FormItem label="共享文档标识"><Input :value="unitId" readonly /></FormItem></Form>
       <p role="status">已确认版本 {{ state.serverRevision }} · 待确认 {{ state.pendingCount }} 项 · {{ state.durable ? '本地日志已保存' : '正在保存本地日志' }}</p>

@@ -132,7 +132,7 @@ const menuItems = computed<MenuProps['items']>(() => [
   ...(props.parserStatus === 'loading' ? [{ key: 'cancel-import', label: t('workspace.cancel-import') }] : []),
   ...(props.exportTask ? [{ key: 'cancel-export', label: t('workspace.cancel-export') }] : []),
   { type: 'divider' },
-  ...(pdfActive.value ? [] : [{ key: 'service', label: '协作与版本' }]),
+  { key: 'service', label: '协作与版本' },
   { key: 'diagnostics', label: `${t('workspace.diagnostics')}${props.diagnosticCount ? ` (${props.diagnosticCount})` : ''}` },
 ])
 const statusText = computed(() => props.exportTask?.message || (props.parserStatus === 'loading' ? props.parserMessage : props.modified ? t('workspace.unsaved') : t('workspace.saved')))

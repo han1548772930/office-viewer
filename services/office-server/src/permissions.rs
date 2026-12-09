@@ -311,6 +311,11 @@ pub fn authorize_mutations(
     after: &Value,
     changes: &[Mutation],
 ) -> Result<()> {
+    let pdf = action == Action::Edit && before["kind"] == "pdf";
+    if pdf && before["source"] != after["source"] {
+        // Replacing the native stream can change any page, field or object.
+        authorize(connection, unit, user, action.clone(), &Targets::whole())?;
+    }
     let sheet_comments = action == Action::Edit && before["kind"] == "workbook";
     if sheet_comments
         && before["nativeProtection"]["flags"]["revisions"] == true
@@ -334,12 +339,19 @@ pub fn authorize_mutations(
     } else {
         Vec::new()
     };
+    let mut pdf_page_replacement = false;
     for change in changes {
         let direct = sheet_comments && crate::sheet_thread_contract::direct_comment(change);
         let writes_comment =
             sheet_comments && crate::sheet_thread_contract::writes_comment_content(change);
         for path in mutations::permission_paths(change) {
             let target = targets_for_paths(before, after, &[path])?;
+            let path = &target.paths[0];
+            if pdf && crate::pdf_model::annotation_path(path) {
+                authorize(connection, unit, user, Action::Comment, &target)?;
+                continue;
+            }
+            pdf_page_replacement |= pdf && crate::pdf_model::changes_page_owner(path);
             let denied = writes_comment
                 && comment_grants
                     .iter()
@@ -378,6 +390,12 @@ pub fn authorize_mutations(
             {
                 return Err(ApiError::forbidden());
             }
+        }
+    }
+    if pdf_page_replacement {
+        for path in crate::pdf_model::replaced_annotations(before, after) {
+            let target = targets_for_paths(before, after, &[path])?;
+            authorize(connection, unit, user, Action::Comment, &target)?;
         }
     }
     Ok(())

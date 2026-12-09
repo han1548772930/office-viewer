@@ -6,6 +6,7 @@ use crate::content::content_objects::{self, PdfNativeContentObject};
 use crate::content::ocr;
 use crate::document::page_tree::{self, PdfError, PdfPageGeometry};
 use crate::forms::form::{self, PdfNativeFormField};
+use crate::forms::form_action::PdfNativeFormSubmission;
 use crate::navigation::links::{self, PdfNativeLink};
 use crate::navigation::outline::{self, PdfOutlineItem};
 use crate::security::protection::{self, PdfFilePermissions, PdfPermissionSettings};
@@ -43,6 +44,7 @@ pub struct PdfInspection {
     pub links: Vec<PdfNativeLink>,
     pub annotations: Vec<PdfNativeAnnotation>,
     pub fields: Vec<PdfNativeFormField>,
+    pub form_submission: PdfNativeFormSubmission,
     pub content_objects: Vec<PdfNativeContentObject>,
 }
 
@@ -128,7 +130,7 @@ pub fn inspect_pdf_document_with_password(
     let outline = outline::read_outline(&document, &ids)?;
     let links = links::read_links(&document, &ids)?;
     let annotations = annotation::read_annotations(&document, &ids)?;
-    let fields = form::read_form_fields(&document, &ids)?;
+    let (fields, form_submission) = form::inspect_forms(&document, &ids)?;
     let content_objects = content_objects::read_content_objects(&document, &ids)?;
     let ocr_pages = ids
         .iter()
@@ -145,6 +147,7 @@ pub fn inspect_pdf_document_with_password(
         links,
         annotations,
         fields,
+        form_submission,
         content_objects,
         information: information(&document, bytes.len(), permissions, ocr_pages)?,
     })

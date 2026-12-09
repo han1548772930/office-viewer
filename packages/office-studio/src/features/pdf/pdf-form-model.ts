@@ -21,6 +21,7 @@ export interface PdfFormField {
   readonly defaultValue: PdfFormValue | null
   readonly readOnly: boolean
   readonly required: boolean
+  readonly noExport?: boolean
   readonly multiline: boolean
   readonly password: boolean
   readonly comb?: boolean
@@ -29,6 +30,7 @@ export interface PdfFormField {
   readonly multiSelect: boolean
   readonly options: readonly { readonly value: string; readonly label: string }[]
   readonly onValue: string | null
+  readonly exportValue?: string | null
   readonly noToggleToOff: boolean
 }
 
@@ -55,6 +57,7 @@ export interface PdfFormDesignField {
   readonly label?: string
   readonly kind: PdfFormKind
   readonly required?: boolean
+  readonly noExport?: boolean
   readonly readOnly?: boolean
   readonly multiline?: boolean
   readonly comb?: boolean
@@ -134,9 +137,9 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       return { pageIndex: page.index, bounds, basisRotation: page.rotation,
         ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
     })
-    const { id, name, kind, required = false, readOnly = false, multiline = false, comb, maxLength,
+    const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
       editable = false, multiSelect = false, noToggleToOff = false } = field
-    if (![required, readOnly, multiline, editable, multiSelect, noToggleToOff].every(value => typeof value === 'boolean')
+    if (![required, noExport, readOnly, multiline, editable, multiSelect, noToggleToOff].every(value => typeof value === 'boolean')
       || comb !== undefined && typeof comb !== 'boolean') {
       throw new TypeError('Invalid PDF form field flags.')
     }
@@ -144,7 +147,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
       throw new TypeError('PDF comb fields require single-line text and a character limit.')
     }
     return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options,
-      widgets: placements, ...(comb ? { comb } : {}), ...(maxLength === undefined ? {} : { maxLength }),
+      widgets: placements, ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }
   })
   return { fields: result, removeFieldIds: [...remove] }

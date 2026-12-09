@@ -114,11 +114,11 @@ fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control)
 }
 
-fn input_limit(working_bytes: usize) -> usize {
+pub(super) fn input_limit(working_bytes: usize) -> usize {
     MAX_INPUT_BYTES.min(working_bytes / 8)
 }
 
-fn pixel_count(width: u32, height: u32, max: usize) -> Result<usize, PdfError> {
+pub(super) fn pixel_count(width: u32, height: u32, max: usize) -> Result<usize, PdfError> {
     if width == 0 || height == 0 {
         return Err(PdfError::Invalid("PDF image has empty dimensions"));
     }
@@ -131,7 +131,7 @@ fn pixel_count(width: u32, height: u32, max: usize) -> Result<usize, PdfError> {
     Ok(pixels)
 }
 
-fn asset_pixels(working_bytes: usize) -> usize {
+pub(super) fn asset_pixels(working_bytes: usize) -> usize {
     MAX_PIXELS.min(working_bytes / 48)
 }
 
@@ -514,6 +514,33 @@ pub(crate) struct NativeImage {
     pub(crate) id: ObjectId,
     pub(crate) info: PdfContentImageInfo,
     pub(crate) orientation: u8,
+}
+
+pub(super) fn validate_embedded_jpeg(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    components: usize,
+    orientation: u8,
+    working_bytes: usize,
+) -> Result<(), PdfError> {
+    let decoded = decode(
+        PdfContentImageFormat::Jpeg,
+        bytes,
+        working_bytes,
+        MAX_PIXELS,
+    )?;
+    if !decoded.dct
+        || decoded.width != width
+        || decoded.height != height
+        || decoded.components != components
+        || decoded.orientation != orientation
+    {
+        return Err(PdfError::Invalid(
+            "Authored PDF JPEG data differs from its image dictionary",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn read_embedded(document: &Document, id: ObjectId) -> Result<NativeImage, PdfError> {

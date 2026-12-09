@@ -14,18 +14,25 @@ mod security;
 pub use annotations::annotation::{
     PdfAnnotationKind, PdfAnnotationReviewState, PdfAnnotationSpec, PdfNativeAnnotation,
 };
+pub use content::content_image_extract::PdfContentImageData;
 pub use content::content_images::{
     PdfContentImageAssetSpec, PdfContentImageFormat, PdfContentImageInfo, PdfContentImageSpec,
     PdfVisualSignatureMethod, inspect_content_image,
 };
 pub use content::content_objects::{
     PdfContentAlignment, PdfContentDirection, PdfContentObjectKind, PdfContentObjectSpec,
-    PdfNativeContentObject,
+    PdfNativeContentObject, read_authored_pdf_image,
 };
 pub use content::divider::{PdfDividerLineCap, PdfDividerLineJoin, PdfDividerStrokeStyle};
 pub use content::ocr::{PdfOcrPage, PdfOcrSpan, apply_pdf_ocr};
 pub use content::search::{
     PdfSearch, PdfSearchMatch, PdfSearchOutcome, PdfSearchPage, PdfSearchRectangle,
+};
+pub use content::structured_content::{
+    PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
+    PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
+    PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions,
+    PdfTableVerticalAlign,
 };
 pub use content::text_edit::PdfTextEdit;
 pub use content::text_layer::{PdfTextGlyph, PdfTextSpan, read_pdf_text};
@@ -44,6 +51,10 @@ pub use export::pdfa::PdfArchiveDownload;
 pub use export::rtf::{PdfRtfDownload, download_pdf_rtf};
 pub use forms::form::{
     PdfFormChoice, PdfFormValue, PdfFormValueSpec, PdfFormWidgetKind, PdfNativeFormField,
+};
+pub use forms::form_action::{
+    PdfFormActionProblem, PdfNativeFormAction, PdfNativeFormSubmission, PdfNativeSubmissionField,
+    PdfSubmissionButtonExport, PdfSubmissionSelector,
 };
 pub use forms::form_design::{
     PdfFormDesignChoiceSpec, PdfFormDesignFieldSpec, PdfFormDesignKind, PdfFormDesignPlan,

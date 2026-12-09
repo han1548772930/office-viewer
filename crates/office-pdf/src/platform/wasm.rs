@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::annotations::annotation::PdfNativeAnnotation;
 use crate::content::content_images::{self, PdfContentImageAssetSpec, PdfContentImageFormat};
-use crate::content::content_objects::PdfNativeContentObject;
+use crate::content::content_objects::{self, PdfNativeContentObject};
 use crate::content::ocr::{self, PdfOcrPage};
 use crate::content::search::{PdfSearch, PdfSearchOutcome, PdfSearchPage};
 use crate::content::text_edit::{self, PageTextEditRequest, PageTextEditResult};
@@ -27,6 +27,7 @@ use crate::export::download::{
 use crate::export::pdfa::PdfArchiveDownload;
 use crate::export::rtf::PdfRtfDownload;
 use crate::forms::form::PdfNativeFormField;
+use crate::forms::form_action::PdfNativeFormSubmission;
 use crate::forms::form_design::{self, PdfFormDesignPlan};
 use crate::navigation::links::PdfNativeLink;
 use crate::navigation::outline::{self, PdfOutlineItem};
@@ -46,6 +47,7 @@ struct NativeResult<'a> {
     links: Option<&'a [PdfNativeLink]>,
     annotations: Option<&'a [PdfNativeAnnotation]>,
     fields: Option<&'a [PdfNativeFormField]>,
+    form_submission: Option<&'a PdfNativeFormSubmission>,
     content_objects: Option<&'a [PdfNativeContentObject]>,
     transfer: &'a BoundaryCopyStats,
 }
@@ -232,6 +234,7 @@ pub async fn inspect_native_pdf(
         links: Some(&inspection.links),
         annotations: Some(&inspection.annotations),
         fields: Some(&inspection.fields),
+        form_submission: Some(&inspection.form_submission),
         content_objects: Some(&inspection.content_objects),
         transfer: &stats,
     })
@@ -286,6 +289,7 @@ pub async fn write_native_pdf(
         links: None,
         annotations: None,
         fields: None,
+        form_submission: None,
         content_objects: None,
         transfer: &stats,
     })?;
@@ -1019,6 +1023,59 @@ pub async fn inspect_native_pdf_image(
         width: image.width,
         height: image.height,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeObjectImageRequest {
+    source_index: usize,
+    object_id: String,
+}
+
+#[derive(Serialize)]
+struct NativeObjectImageResult<'a> {
+    context: &'a TaskControl,
+    transfer: &'a BoundaryCopyStats,
+    format: PdfContentImageFormat,
+}
+
+#[wasm_bindgen]
+pub async fn read_native_pdf_object_image(
+    control: JsValue,
+    source: Uint8Array,
+    request: JsValue,
+    password: Option<Uint8Array>,
+) -> Result<JsValue, JsValue> {
+    let context = validate_control(control, TaskKind::Parse)?;
+    let request: NativeObjectImageRequest = bridge::from_control(request)?;
+    let mut stats = BoundaryCopyStats {
+        control_dto_conversions: 3,
+        ..Default::default()
+    };
+    let source = bridge::copy_bytes_in(&source, input_limit(&context), &mut stats)?;
+    let password = copy_password(password, &mut stats)?;
+    let password = password
+        .as_ref()
+        .map(|bytes| password_text(bytes))
+        .transpose()?;
+    bridge::yield_to_browser().await?;
+    let image = content_objects::read_authored_pdf_image(
+        source.as_slice(),
+        request.source_index,
+        &request.object_id,
+        password,
+        context.budget.max_working_bytes as usize,
+        context.budget.max_output_bytes as usize,
+    )
+    .map_err(pdf_error)?;
+    let bytes = bridge::copy_bytes_out(&image.bytes, &mut stats)?;
+    let result = bridge::to_control(&NativeObjectImageResult {
+        context: &context,
+        transfer: &stats,
+        format: image.format,
+    })?;
+    Reflect::set(&result, &JsValue::from_str("bytes"), bytes.as_ref())?;
+    Ok(result)
 }
 
 #[derive(Serialize)]

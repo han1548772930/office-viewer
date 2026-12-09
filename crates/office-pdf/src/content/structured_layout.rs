@@ -1,0 +1,707 @@
+//! Native text and vector layout for PDF paragraph, list, and table elements.
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use lopdf::{Dictionary, Document, ObjectId};
+
+use crate::content::content_objects::{
+    self, FontStyle, ObjectPlacement, PdfContentAlignment, PdfContentObjectSpec, TextLine,
+};
+use crate::content::structured_content::{
+    PdfBlockTextStyle, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent,
+    PdfTableCell, PdfTableCellPadding, PdfTableCellStroke, PdfTableRange, PdfTableTheme,
+    PdfTableThemeId, PdfTableVerticalAlign,
+};
+use crate::document::page_tree::PdfError;
+use crate::forms::form;
+
+const MAX_LAYOUT_LINES: usize = 65_536;
+const MAX_LAYOUT_FONTS: usize = 256;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Rect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Rect {
+    fn inset(self, [top, right, bottom, left]: [f64; 4]) -> Self {
+        Self {
+            x: self.x + left,
+            y: self.y + bottom,
+            width: self.width - left - right,
+            height: self.height - top - bottom,
+        }
+    }
+
+    fn clip(self, output: &mut String) {
+        let Self {
+            x,
+            y,
+            width,
+            height,
+        } = self;
+        writeln!(output, "q {x:.6} {y:.6} {width:.6} {height:.6} re W n")
+            .expect("writing a String cannot fail");
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TextStyle<'spec> {
+    font: FontStyle<'spec>,
+    size: f64,
+    color: [f64; 3],
+    underline: bool,
+    strikeout: bool,
+}
+
+struct TextCommand<'spec> {
+    style: TextStyle<'spec>,
+    position: [f64; 2],
+    encoding_index: usize,
+    original: Option<String>,
+    width: f64,
+    word_spacing: f64,
+    clip: Rect,
+}
+
+enum Command<'spec> {
+    Text(TextCommand<'spec>),
+    Graphics(String),
+}
+
+struct Layout<'spec> {
+    spec: &'spec PdfContentObjectSpec,
+    unit: f64,
+    commands: Vec<Command<'spec>>,
+    texts_by_font: BTreeMap<FontStyle<'spec>, Vec<String>>,
+    lines: usize,
+}
+
+impl<'spec> Layout<'spec> {
+    fn font(&self, style: Option<&'spec PdfBlockTextStyle>) -> TextStyle<'spec> {
+        let font = FontStyle {
+            name: style
+                .and_then(|style| style.font_family.as_deref())
+                .unwrap_or(&self.spec.font_name),
+            bold: style.and_then(|style| style.bold).unwrap_or(self.spec.bold),
+            italic: style
+                .and_then(|style| style.italic)
+                .unwrap_or(self.spec.italic),
+        };
+        TextStyle {
+            font,
+            size: style
+                .and_then(|style| style.font_size)
+                .unwrap_or(self.spec.font_size)
+                / self.unit,
+            color: style
+                .and_then(|style| style.fill)
+                .unwrap_or(self.spec.text_color),
+            underline: style.and_then(|style| style.underline).unwrap_or(false),
+            strikeout: style.and_then(|style| style.strikeout).unwrap_or(false),
+        }
+    }
+
+    fn text(
+        &mut self,
+        line: String,
+        style: TextStyle<'spec>,
+        position: [f64; 2],
+        word_spacing: f64,
+        clip: Rect,
+    ) -> Result<(), PdfError> {
+        if line.is_empty() {
+            return Ok(());
+        }
+        if self.lines == MAX_LAYOUT_LINES
+            || !self.texts_by_font.contains_key(&style.font)
+                && self.texts_by_font.len() == MAX_LAYOUT_FONTS
+        {
+            return Err(PdfError::Limit);
+        }
+        let visual = content_objects::visual_line(&line, self.spec.direction);
+        let width = form::approximate_width(&visual) * style.size
+            + visual.chars().filter(|ch| *ch == ' ').count() as f64 * word_spacing;
+        let strings = self.texts_by_font.entry(style.font).or_default();
+        let encoding_index = strings.len();
+        let original = (line != visual).then_some(line);
+        strings.push(visual);
+        self.commands.push(Command::Text(TextCommand {
+            style,
+            position,
+            encoding_index,
+            original,
+            width,
+            word_spacing,
+            clip,
+        }));
+        self.lines += 1;
+        Ok(())
+    }
+
+    fn lines(
+        &mut self,
+        lines: Vec<TextLine>,
+        style: TextStyle<'spec>,
+        frame: Rect,
+        line_height: f64,
+        first_indent: f64,
+        align: PdfContentAlignment,
+        top_offset: f64,
+    ) -> Result<(), PdfError> {
+        let mut y = frame.y + frame.height - top_offset - style.size * 0.85;
+        for (index, line) in lines.into_iter().enumerate() {
+            if y + style.size * 0.25 < frame.y {
+                break;
+            }
+            let indent = if index == 0 { first_indent } else { 0.0 };
+            let width = frame.width - indent;
+            let measured = form::approximate_width(&line.logical) * style.size;
+            let x = frame.x
+                + indent
+                + match align {
+                    PdfContentAlignment::Center => (width - measured) / 2.0,
+                    PdfContentAlignment::Right => width - measured,
+                    _ => 0.0,
+                };
+            let spaces = line
+                .logical
+                .chars()
+                .filter(|character| *character == ' ')
+                .count();
+            let spacing =
+                if align == PdfContentAlignment::Justify && !line.final_line && spaces != 0 {
+                    ((width - measured) / spaces as f64).max(0.0)
+                } else {
+                    0.0
+                };
+            self.text(line.logical, style, [x, y], spacing, frame)?;
+            y -= line_height;
+        }
+        Ok(())
+    }
+
+    fn blocks(
+        &mut self,
+        blocks: &'spec [PdfParagraphBlock],
+        frame: Rect,
+        list: Option<(PdfListPreset, usize)>,
+    ) -> Result<(), PdfError> {
+        let mut bottom = frame.y + frame.height;
+        let mut counters = [0; 9];
+        if let Some((_, start)) = list {
+            counters[0] = start - 1;
+        }
+        for block in blocks {
+            if bottom <= frame.y {
+                break;
+            }
+            let style = self.font(block.text_style.as_ref());
+            let defaults = PdfParagraphStyle::default();
+            let paragraph = block.style.as_ref().unwrap_or(&defaults);
+            let level = block.level.unwrap_or(0);
+            let mut indent = paragraph.indent.unwrap_or(0.0) / self.unit;
+            let first_indent = paragraph.first_line_indent.unwrap_or(0.0) / self.unit;
+            let right = paragraph.right_indent.unwrap_or(0.0) / self.unit;
+            let line_height = paragraph
+                .line_height
+                .map_or(style.size * 1.2, |height| height / self.unit);
+            bottom -= paragraph.spacing_before.unwrap_or(0.0) / self.unit;
+            if let Some((preset, _)) = list {
+                indent += f64::from(level as u8) * 18.0 / self.unit;
+                counters[level] += 1;
+                counters[level + 1..].fill(0);
+                let x = frame.x + indent;
+                let y = bottom - style.size * 0.85;
+                if preset.ordered() {
+                    let mark = ordinal_label(preset, &counters[..=level]);
+                    indent += (form::approximate_width(&mark) + 0.6) * style.size;
+                    self.text(mark, style, [x, y], 0.0, frame)?;
+                } else {
+                    self.commands
+                        .push(Command::Graphics(vector_marker(preset, x, y, style)));
+                    indent += style.size * 1.2;
+                }
+            }
+            let content = Rect {
+                x: frame.x + indent,
+                width: frame.width - indent - right,
+                height: bottom - frame.y,
+                ..frame
+            };
+            if content.width > 0.0 && content.height > 0.0 {
+                let lines = content_objects::text_lines_with_indent(
+                    &block.text,
+                    self.spec.wrap,
+                    content.width,
+                    style.size,
+                    first_indent,
+                );
+                let used = lines.len() as f64 * line_height;
+                self.lines(
+                    lines,
+                    style,
+                    content,
+                    line_height,
+                    first_indent,
+                    paragraph.align.unwrap_or(self.spec.alignment),
+                    0.0,
+                )?;
+                bottom -= used;
+            } else {
+                bottom -= line_height;
+            }
+            bottom -= paragraph.spacing_after.unwrap_or(0.0) / self.unit;
+        }
+        Ok(())
+    }
+
+    fn cell_text(
+        &mut self,
+        cell: &PdfTableCell,
+        rect: Rect,
+        ink: [f64; 3],
+    ) -> Result<(), PdfError> {
+        let local = cell.style.as_ref();
+        let mut style = self.font(None);
+        style.color = local.and_then(|style| style.font_color).unwrap_or(ink);
+        let padding = local
+            .and_then(|style| style.padding)
+            .unwrap_or(PdfTableCellPadding {
+                top: 3.0,
+                right: 3.0,
+                bottom: 3.0,
+                left: 3.0,
+            });
+        let content = rect.inset([
+            padding.top / self.unit,
+            padding.right / self.unit,
+            padding.bottom / self.unit,
+            padding.left / self.unit,
+        ]);
+        if content.width <= 0.0 || content.height <= 0.0 {
+            return Ok(());
+        }
+        let lines = content_objects::text_lines_with_indent(
+            &cell.text,
+            self.spec.wrap,
+            content.width,
+            style.size,
+            0.0,
+        );
+        let line_height = style.size * 1.2;
+        let remaining = (content.height - lines.len() as f64 * line_height).max(0.0);
+        let offset = match local
+            .and_then(|style| style.vertical_align)
+            .unwrap_or_default()
+        {
+            PdfTableVerticalAlign::Top => 0.0,
+            PdfTableVerticalAlign::Middle => remaining / 2.0,
+            PdfTableVerticalAlign::Bottom => remaining,
+        };
+        self.lines(
+            lines,
+            style,
+            content,
+            line_height,
+            0.0,
+            local
+                .and_then(|style| style.horizontal_alignment)
+                .unwrap_or(self.spec.alignment),
+            offset,
+        )
+    }
+}
+
+fn alpha(mut ordinal: usize) -> String {
+    let mut output = Vec::new();
+    while ordinal != 0 {
+        ordinal -= 1;
+        output.push(char::from(b'a' + (ordinal % 26) as u8));
+        ordinal /= 26;
+    }
+    output.into_iter().rev().collect()
+}
+
+fn ordinal_label(preset: PdfListPreset, counters: &[usize]) -> String {
+    let value = *counters.last().unwrap_or(&1);
+    match preset {
+        PdfListPreset::OrderedDecimalParen => format!("{value})"),
+        PdfListPreset::OrderedMultilevel => format!(
+            "{}.",
+            counters
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(".")
+        ),
+        PdfListPreset::OrderedAlpha => format!("{}.", alpha(value)),
+        PdfListPreset::OrderedNumberAlpha if counters.len() % 2 == 0 => {
+            format!("{}.", alpha(value))
+        }
+        PdfListPreset::OrderedDecimalZero => format!("{value:02}."),
+        _ => format!("{value}."),
+    }
+}
+
+fn vector_marker(preset: PdfListPreset, x: f64, y: f64, style: TextStyle<'_>) -> String {
+    let mut output = String::from("q\n");
+    content_objects::paint_color(&mut output, style.color, false);
+    content_objects::paint_color(&mut output, style.color, true);
+    let radius = style.size * 0.15;
+    let cx = x + radius * 2.0;
+    let cy = y + style.size * 0.3;
+    let left = cx - radius;
+    let right = cx + radius;
+    let top = cy + radius;
+    let bottom = cy - radius;
+    match preset {
+        PdfListPreset::UnorderedSquare => writeln!(output, "{left:.6} {bottom:.6} {:.6} {:.6} re f", radius * 2.0, radius * 2.0),
+        PdfListPreset::UnorderedDiamond => writeln!(output, "{left:.6} {cy:.6} m {cx:.6} {top:.6} l {right:.6} {cy:.6} l {cx:.6} {bottom:.6} l h f"),
+        PdfListPreset::UnorderedCheck => writeln!(output, "{:.6} w {left:.6} {cy:.6} m {cx:.6} {bottom:.6} l {right:.6} {top:.6} l S", radius / 2.0),
+        PdfListPreset::UnorderedArrow => writeln!(output, "{:.6} w {left:.6} {cy:.6} m {right:.6} {cy:.6} l {cx:.6} {top:.6} m {right:.6} {cy:.6} l {cx:.6} {bottom:.6} l S", radius / 2.0),
+        _ => {
+            let k = radius * 0.552_284_75;
+            let command = if preset == PdfListPreset::UnorderedCircle { "S" } else { "f" };
+            writeln!(output, "{:.6} w {right:.6} {cy:.6} m {right:.6} {:.6} {:.6} {top:.6} {cx:.6} {top:.6} c \
+                {:.6} {top:.6} {left:.6} {:.6} {left:.6} {cy:.6} c {left:.6} {:.6} {:.6} {bottom:.6} {cx:.6} {bottom:.6} c \
+                {:.6} {bottom:.6} {right:.6} {:.6} {right:.6} {cy:.6} c h {command}",
+                radius / 2.0, cy + k, cx + k, cx - k, cy + k, cy - k, cx - k, cx + k, cy - k)
+        }
+    }.expect("writing a String cannot fail");
+    output.push_str("Q\n");
+    output
+}
+
+fn table_palette(
+    theme: Option<&PdfTableTheme>,
+    row: usize,
+    col: usize,
+    [rows, cols]: [usize; 2],
+) -> ([f64; 3], [f64; 3]) {
+    let options = theme.and_then(|theme| theme.options).unwrap_or_default();
+    let edge = options.first_row && row == 0
+        || options.first_col && col == 0
+        || options.last_row && row + 1 == rows
+        || options.last_col && col + 1 == cols;
+    let stripe = options.band_row && row % 2 == 1 || options.band_col && col % 2 == 1;
+    match (
+        theme.and_then(|theme| theme.style_id).unwrap_or_default(),
+        edge,
+        stripe,
+    ) {
+        (PdfTableThemeId::Dark, true, _) => ([0.11, 0.2, 0.38], [1.0; 3]),
+        (PdfTableThemeId::Medium, true, _) => ([0.17, 0.38, 0.72], [1.0; 3]),
+        (PdfTableThemeId::Light, true, _) => ([0.75, 0.83, 0.95], [0.04, 0.12, 0.24]),
+        (PdfTableThemeId::Dark, _, true) => ([0.24, 0.31, 0.44], [1.0; 3]),
+        (PdfTableThemeId::Dark, _, _) => ([0.19, 0.25, 0.35], [1.0; 3]),
+        (PdfTableThemeId::Medium, _, true) => ([0.83, 0.90, 0.98], [0.04, 0.12, 0.24]),
+        (PdfTableThemeId::Medium, _, _) => ([0.92, 0.95, 0.99], [0.04, 0.12, 0.24]),
+        (PdfTableThemeId::Light, _, true) => ([0.92, 0.95, 0.99], [0.04, 0.12, 0.24]),
+        (PdfTableThemeId::Light, _, _) => ([0.97, 0.98, 1.0], [0.04, 0.12, 0.24]),
+        (PdfTableThemeId::Plain, true, _) | (PdfTableThemeId::Plain, _, true) => {
+            ([0.95; 3], [0.0; 3])
+        }
+        _ => ([1.0; 3], [0.0; 3]),
+    }
+}
+
+fn cell_background(output: &mut String, rect: Rect, fill: [f64; 3]) {
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = rect;
+    content_objects::paint_color(output, fill, false);
+    writeln!(output, "{x:.6} {y:.6} {width:.6} {height:.6} re f")
+        .expect("writing a String cannot fail");
+}
+
+#[derive(Clone, Copy)]
+enum Edge {
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
+fn edge_style(cell: &PdfTableCell, edge: Edge) -> Option<PdfTableCellStroke> {
+    let borders = cell.style.as_ref()?.borders?;
+    match edge {
+        Edge::Top => borders.top,
+        Edge::Right => borders.right,
+        Edge::Bottom => borders.bottom,
+        Edge::Left => borders.left,
+    }
+}
+
+fn cell_boundary(
+    output: &mut String,
+    [x1, y1, x2, y2]: [f64; 4],
+    unit: f64,
+    cells: &[PdfTableCell],
+    first: Option<(usize, Edge)>,
+    second: Option<(usize, Edge)>,
+) {
+    if first.is_some() && first.map(|(index, _)| index) == second.map(|(index, _)| index) {
+        return;
+    }
+    let before = first.and_then(|(index, edge)| edge_style(&cells[index], edge));
+    let after = second.and_then(|(index, edge)| edge_style(&cells[index], edge));
+    let stroke = match (before, after) {
+        (Some(before), Some(after)) => {
+            if after.width > before.width {
+                after
+            } else {
+                before
+            }
+        }
+        (Some(stroke), None) | (None, Some(stroke)) => stroke,
+        (None, None) => PdfTableCellStroke {
+            color: [0.69, 0.73, 0.80],
+            width: 0.6,
+        },
+    };
+    if stroke.width == 0.0 {
+        return;
+    }
+    content_objects::paint_color(output, stroke.color, true);
+    writeln!(
+        output,
+        "{:.6} w {x1:.6} {y1:.6} m {x2:.6} {y2:.6} l S",
+        stroke.width / unit
+    )
+    .expect("writing a String cannot fail");
+}
+
+fn table_boundaries(
+    output: &mut String,
+    cells: &[PdfTableCell],
+    anchors: &[usize],
+    rows: &[f64],
+    columns: &[f64],
+    unit: f64,
+) {
+    let row_count = rows.len() - 1;
+    let column_count = columns.len() - 1;
+    for (row, &y) in rows.iter().enumerate() {
+        for (column, x) in columns.windows(2).enumerate() {
+            let above = row
+                .checked_sub(1)
+                .map(|previous| (anchors[previous * column_count + column], Edge::Bottom));
+            let below =
+                (row < row_count).then(|| (anchors[row * column_count + column], Edge::Top));
+            cell_boundary(output, [x[0], y, x[1], y], unit, cells, above, below);
+        }
+    }
+    for (column, &x) in columns.iter().enumerate() {
+        for (row, y) in rows.windows(2).enumerate() {
+            let left = column
+                .checked_sub(1)
+                .map(|previous| (anchors[row * column_count + previous], Edge::Right));
+            let right =
+                (column < column_count).then(|| (anchors[row * column_count + column], Edge::Left));
+            cell_boundary(output, [x, y[0], x, y[1]], unit, cells, left, right);
+        }
+    }
+}
+
+fn page_axis(sizes: &[f64], extent: f64) -> Vec<f64> {
+    let total: f64 = sizes.iter().sum();
+    let mut offsets = Vec::with_capacity(sizes.len() + 1);
+    offsets.push(0.0);
+    let mut current = 0.0;
+    for size in sizes {
+        current += size;
+        offsets.push(current / total * extent);
+    }
+    offsets
+}
+
+fn table(
+    layout: &mut Layout<'_>,
+    body: &PdfStructuredContent,
+    frame: Rect,
+) -> Result<(), PdfError> {
+    let PdfStructuredContent::Table {
+        row_count,
+        column_count,
+        row_sizes,
+        column_sizes,
+        cells,
+        merges,
+        theme,
+    } = body
+    else {
+        return Err(PdfError::Invalid("Expected a PDF table object"));
+    };
+    let rows: Vec<_> = page_axis(row_sizes, frame.height)
+        .into_iter()
+        .map(|offset| frame.y + frame.height - offset)
+        .collect();
+    let cols: Vec<_> = page_axis(column_sizes, frame.width)
+        .into_iter()
+        .map(|offset| frame.x + offset)
+        .collect();
+    let mut merge_indices = vec![None; cells.len()];
+    for (index, range) in merges.iter().enumerate() {
+        for row in range.top..=range.bottom {
+            for column in range.left..=range.right {
+                merge_indices[row * column_count + column] = Some(index);
+            }
+        }
+    }
+    let mut graphics = String::new();
+    let mut texts = Vec::new();
+    let mut anchors = Vec::with_capacity(cells.len());
+    for (index, cell) in cells.iter().enumerate() {
+        let row = index / column_count;
+        let column = index % column_count;
+        let range = merge_indices[index].map_or(
+            PdfTableRange {
+                top: row,
+                left: column,
+                bottom: row,
+                right: column,
+            },
+            |merge| merges[merge],
+        );
+        anchors.push(range.top * column_count + range.left);
+        if row != range.top || column != range.left {
+            continue;
+        }
+        let rect = Rect {
+            x: cols[column],
+            y: rows[range.bottom + 1],
+            width: cols[range.right + 1] - cols[column],
+            height: rows[row] - rows[range.bottom + 1],
+        };
+        let (fill, ink) = table_palette(theme.as_ref(), row, column, [*row_count, *column_count]);
+        cell_background(
+            &mut graphics,
+            rect,
+            cell.style
+                .as_ref()
+                .and_then(|style| style.fill)
+                .unwrap_or(fill),
+        );
+        if !cell.text.is_empty() {
+            texts.push((cell, rect, ink));
+        }
+    }
+    table_boundaries(&mut graphics, cells, &anchors, &rows, &cols, layout.unit);
+    layout.commands.push(Command::Graphics(graphics));
+    for (cell, rect, ink) in texts {
+        layout.cell_text(cell, rect, ink)?;
+    }
+    Ok(())
+}
+
+pub(super) fn paint(
+    document: &Document,
+    page: ObjectId,
+    spec: &PdfContentObjectSpec,
+    placement: &ObjectPlacement,
+    body: &PdfStructuredContent,
+    output: &mut String,
+    copy_budget: &mut usize,
+) -> Result<Dictionary, PdfError> {
+    let mut layout = Layout {
+        spec,
+        unit: placement.user_unit,
+        commands: Vec::new(),
+        texts_by_font: BTreeMap::new(),
+        lines: 0,
+    };
+    let frame = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: placement.width,
+        height: placement.height,
+    };
+    let padding = (3.0 / layout.unit).min(frame.width.min(frame.height) / 4.0);
+    match body {
+        PdfStructuredContent::Paragraph { blocks } => {
+            layout.blocks(blocks, frame.inset([padding; 4]), None)?
+        }
+        PdfStructuredContent::List {
+            items,
+            preset,
+            start_number,
+            ..
+        } => layout.blocks(
+            items,
+            frame.inset([padding; 4]),
+            Some((*preset, *start_number)),
+        )?,
+        PdfStructuredContent::Table { .. } => table(&mut layout, body, frame)?,
+    }
+    let mut plans = BTreeMap::new();
+    for (index, (style, texts)) in layout.texts_by_font.into_iter().enumerate() {
+        plans.insert(
+            style,
+            (
+                format!("OF{index}"),
+                content_objects::choose_font(document, page, style, &texts, copy_budget)?,
+            ),
+        );
+    }
+    for command in layout.commands {
+        match command {
+            Command::Graphics(value) => output.push_str(&value),
+            Command::Text(line) => {
+                let Some((key, font)) = plans.get(&line.style.font) else {
+                    return Err(PdfError::Invalid("Missing PDF structured font"));
+                };
+                line.clip.clip(output);
+                content_objects::paint_color(output, line.style.color, false);
+                content_objects::paint_color(output, line.style.color, true);
+                if let Some(original) = &line.original {
+                    content_objects::actual_text(output, original);
+                }
+                let [x, y] = line.position;
+                content_objects::show_text(
+                    output,
+                    &font.encoded[line.encoding_index],
+                    x,
+                    y,
+                    line.style.size,
+                    font,
+                    key,
+                    line.word_spacing,
+                );
+                if line.original.is_some() {
+                    output.push_str("EMC\n");
+                }
+                for (enabled, offset) in
+                    [(line.style.underline, -0.13), (line.style.strikeout, 0.29)]
+                {
+                    if enabled && line.width > 0.0 {
+                        let y = y + line.style.size * offset;
+                        writeln!(
+                            output,
+                            "{:.6} w {x:.6} {y:.6} m {:.6} {y:.6} l S",
+                            line.style.size * 0.055,
+                            x + line.width
+                        )
+                        .expect("writing a String cannot fail");
+                    }
+                }
+                output.push_str("Q\n");
+            }
+        }
+        if output.len() > MAX_OUTPUT_BYTES {
+            return Err(PdfError::Limit);
+        }
+    }
+    let mut fonts = Dictionary::new();
+    for (_, (key, plan)) in plans {
+        fonts.set(key, plan.font);
+    }
+    Ok(fonts)
+}

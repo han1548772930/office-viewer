@@ -191,5 +191,5 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
   }
 
   return { activePdf, visible, documents, canView, canSave, canExport, name, modified, focusRequest, pendingClose,
-    passwordRequest, submitPassword, cancelPassword, open, create, show, requestClose, close, captureOutput, report, dispose }
+    passwordRequest, submitPassword, cancelPassword, open, create, show, adopt, requestClose, close, captureOutput, report, dispose }
 }

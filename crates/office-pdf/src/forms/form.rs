@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::annotations::annotation::PageFrame;
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
+use crate::forms::form_action::{self, PdfNativeFormSubmission};
 use crate::forms::form_design;
 use crate::navigation::link_write;
 
@@ -14,17 +15,18 @@ const MAX_FIELD_NODES: usize = 32_000;
 const MAX_FIELD_DEPTH: usize = 64;
 const MAX_WIDGETS: usize = 16_000;
 const MAX_PAGE_WIDGETS: usize = 1024;
-const MAX_PAGE_ANNOTATIONS: usize = 131_072;
+pub(super) const MAX_PAGE_ANNOTATIONS: usize = 131_072;
 const MAX_OPTIONS: usize = 1024;
-const MAX_VALUE_BYTES: usize = 65_536;
-const MAX_NAME_BYTES: usize = 1024;
+pub(super) const MAX_VALUE_BYTES: usize = 65_536;
+pub(super) const MAX_NAME_BYTES: usize = 1024;
 const MAX_READ_BYTES: usize = 4 * 1024 * 1024;
 const MAX_EDITS: usize = 1024;
 const MAX_EDIT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_AP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COPY_BYTES: usize = 8 * 1024 * 1024;
 const FLAG_READ_ONLY: i64 = 1;
-const FLAG_REQUIRED: i64 = 1 << 1;
+pub(super) const FLAG_REQUIRED: i64 = 1 << 1;
+pub(super) const FLAG_NO_EXPORT: i64 = 1 << 2;
 const FLAG_MULTILINE: i64 = 1 << 12;
 const FLAG_PASSWORD: i64 = 1 << 13;
 const FLAG_NO_TOGGLE_TO_OFF: i64 = 1 << 14;
@@ -32,7 +34,7 @@ const FLAG_RADIO: i64 = 1 << 15;
 const FLAG_PUSHBUTTON: i64 = 1 << 16;
 const FLAG_COMBO: i64 = 1 << 17;
 const FLAG_EDITABLE: i64 = 1 << 18;
-const FLAG_FILE_SELECT: i64 = 1 << 20;
+pub(super) const FLAG_FILE_SELECT: i64 = 1 << 20;
 const FLAG_MULTI_SELECT: i64 = 1 << 21;
 pub(crate) const FLAG_COMB: i64 = 1 << 24;
 const FLAG_RADIOS_IN_UNISON: i64 = 1 << 25;
@@ -62,7 +64,7 @@ impl PdfFormWidgetKind {
         }
     }
 
-    fn is_button(self) -> bool {
+    pub(super) fn is_button(self) -> bool {
         matches!(self, Self::Checkbox | Self::Radio)
     }
 }
@@ -83,7 +85,7 @@ pub enum PdfFormValue {
 }
 
 impl PdfFormValue {
-    fn text_bytes(&self) -> usize {
+    pub(super) fn text_bytes(&self) -> usize {
         match self {
             Self::Text { text } => text.len(),
             Self::Button { name } => name.as_ref().map_or(0, String::len),
@@ -121,6 +123,7 @@ pub struct PdfNativeFormField {
     pub default_value: Option<PdfFormValue>,
     pub read_only: bool,
     pub required: bool,
+    pub no_export: bool,
     pub multiline: bool,
     pub password: bool,
     pub comb: bool,
@@ -130,6 +133,7 @@ pub struct PdfNativeFormField {
     pub no_toggle_to_off: bool,
     pub options: Vec<PdfFormChoice>,
     pub on_value: Option<String>,
+    pub export_value: Option<String>,
 }
 
 /// A value change addressed to the native terminal field, independent of page order.
@@ -143,7 +147,7 @@ pub struct PdfFormValueSpec {
     pub reset: bool,
 }
 
-fn charge(remaining: &mut usize, used: usize) -> Result<(), PdfError> {
+pub(super) fn charge(remaining: &mut usize, used: usize) -> Result<(), PdfError> {
     *remaining = remaining.checked_sub(used).ok_or(PdfError::Limit)?;
     Ok(())
 }
@@ -152,15 +156,15 @@ fn reference(document: &Document, value: &Object) -> Option<ObjectId> {
     document.dereference(value).ok()?.0
 }
 
-fn field_name(id: ObjectId) -> String {
+pub(super) fn field_name(id: ObjectId) -> String {
     format!("field-{}-{}", id.0, id.1)
 }
 
-fn widget_name(id: ObjectId) -> String {
+pub(super) fn widget_name(id: ObjectId) -> String {
     format!("widget-{}-{}", id.0, id.1)
 }
 
-fn array<'doc>(
+pub(super) fn array<'doc>(
     document: &'doc Document,
     dict: &'doc Dictionary,
     key: &[u8],
@@ -172,7 +176,7 @@ fn array<'doc>(
         .map(Vec::as_slice)
 }
 
-fn dict<'doc>(
+pub(super) fn dict<'doc>(
     document: &'doc Document,
     object: &'doc Dictionary,
     key: &[u8],
@@ -189,7 +193,7 @@ fn integer(document: &Document, value: &Object) -> Option<i64> {
     document.dereference(value).ok()?.1.as_i64().ok()
 }
 
-fn text(value: &Object, limit: usize) -> Result<String, PdfError> {
+pub(super) fn text(value: &Object, limit: usize) -> Result<String, PdfError> {
     let Ok(bytes) = value.as_str() else {
         return Ok(String::new());
     };
@@ -203,7 +207,7 @@ fn text(value: &Object, limit: usize) -> Result<String, PdfError> {
     Ok(result)
 }
 
-fn name_bytes(bytes: &[u8]) -> String {
+pub(super) fn name_bytes(bytes: &[u8]) -> String {
     if let Ok(name) = std::str::from_utf8(bytes) {
         return name.to_owned();
     }
@@ -221,11 +225,12 @@ fn widget_subtype(document: &Document, object: &Dictionary) -> bool {
         .is_ok_and(|name| name == b"Widget")
 }
 
-struct FieldTree {
-    parents: BTreeMap<ObjectId, Option<ObjectId>>,
-    widgets: BTreeMap<ObjectId, Vec<ObjectId>>,
-    widget_fields: BTreeMap<ObjectId, ObjectId>,
-    widget_indices: BTreeMap<ObjectId, usize>,
+pub(super) struct FieldTree {
+    pub(super) parents: BTreeMap<ObjectId, Option<ObjectId>>,
+    pub(super) widgets: BTreeMap<ObjectId, Vec<ObjectId>>,
+    pub(super) widget_fields: BTreeMap<ObjectId, ObjectId>,
+    pub(super) widget_indices: BTreeMap<ObjectId, usize>,
+    pub(super) order: Vec<ObjectId>,
 }
 
 impl FieldTree {
@@ -235,6 +240,7 @@ impl FieldTree {
             widgets: BTreeMap::new(),
             widget_fields: BTreeMap::new(),
             widget_indices: BTreeMap::new(),
+            order: Vec::new(),
         };
         let Some(fields) = array(document, form, b"Fields") else {
             return Ok(tree);
@@ -263,6 +269,7 @@ impl FieldTree {
                 continue;
             }
             tree.parents.insert(id, parent);
+            tree.order.push(id);
             if widget_subtype(document, field) {
                 // A merged field/widget owns its value; a pure Widget child
                 // shares the parent field's value with its siblings.
@@ -291,7 +298,7 @@ impl FieldTree {
         Ok(tree)
     }
 
-    fn inherited<'doc>(
+    pub(super) fn inherited<'doc>(
         &self,
         document: &'doc Document,
         mut id: ObjectId,
@@ -309,7 +316,11 @@ impl FieldTree {
         None
     }
 
-    fn full_name(&self, document: &Document, field: ObjectId) -> Result<String, PdfError> {
+    pub(super) fn full_name(
+        &self,
+        document: &Document,
+        field: ObjectId,
+    ) -> Result<String, PdfError> {
         let mut parts = Vec::new();
         let mut id = Some(field);
         let mut bytes = MAX_NAME_BYTES;
@@ -447,7 +458,7 @@ fn button_states(document: &Document, widget: &Dictionary) -> Result<Vec<Vec<u8>
     Ok(states)
 }
 
-fn widget_on_state(
+pub(super) fn widget_on_state(
     document: &Document,
     widget: &Dictionary,
     kind: PdfFormWidgetKind,
@@ -476,13 +487,33 @@ fn widget_on_state(
     }))
 }
 
-struct FieldData {
-    kind: PdfFormWidgetKind,
-    flags: i64,
+pub(super) fn button_export(
+    document: &Document,
+    tree: &FieldTree,
+    owner: ObjectId,
+    index: usize,
+) -> Result<Option<String>, PdfError> {
+    let Some(option) = tree
+        .inherited(document, owner, b"Opt")
+        .and_then(|opt| opt.as_array().ok())
+        .and_then(|choices| choices.get(index))
+    else {
+        return Ok(None);
+    };
+    let (_, option) = document.dereference(option)?;
+    if !matches!(option, Object::String(..)) {
+        return Ok(None);
+    }
+    text(option, MAX_VALUE_BYTES).map(Some)
+}
+
+pub(super) struct FieldData {
+    pub(super) kind: PdfFormWidgetKind,
+    pub(super) flags: i64,
     design_id: Option<String>,
-    name: String,
-    label: String,
-    value: PdfFormValue,
+    pub(super) name: String,
+    pub(super) label: String,
+    pub(super) value: PdfFormValue,
     default_value: Option<PdfFormValue>,
     max_length: Option<usize>,
     options: Vec<PdfFormChoice>,
@@ -497,7 +528,7 @@ impl FieldData {
             .flatten()
     }
 
-    fn new(
+    pub(super) fn new(
         document: &Document,
         tree: &FieldTree,
         owner: ObjectId,
@@ -582,18 +613,18 @@ impl FieldData {
     }
 }
 
-fn widget_flags(document: &Document, widget: &Dictionary) -> i64 {
+pub(super) fn widget_flags(document: &Document, widget: &Dictionary) -> i64 {
     widget
         .get_deref(b"F", document)
         .and_then(Object::as_i64)
         .unwrap_or(0)
 }
 
-fn visible_widget(widget_flags: i64) -> bool {
+pub(super) fn visible_widget(widget_flags: i64) -> bool {
     widget_flags & (1 | 2 | 32) == 0
 }
 
-fn screen_bounds(
+pub(super) fn screen_bounds(
     document: &Document,
     page: ObjectId,
     widget: &Dictionary,
@@ -613,12 +644,12 @@ fn screen_bounds(
 /// Read the page Widgets and their inherited terminal field values. This
 /// models the parent/Widget separation used by ONLYOFFICE 17bd0351
 /// core/PdfFile/PdfEditor.cpp::EditWidgets and SrcWriter/Annotation.cpp::SetV.
-pub(crate) fn read_form_fields(
+pub(crate) fn inspect_forms(
     document: &Document,
     pages: &[ObjectId],
-) -> Result<Vec<PdfNativeFormField>, PdfError> {
+) -> Result<(Vec<PdfNativeFormField>, PdfNativeFormSubmission), PdfError> {
     let Some(form) = dict(document, document.catalog()?, b"AcroForm") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), PdfNativeFormSubmission::default()));
     };
     let tree = FieldTree::new(document, form)?;
     let mut output = Vec::new();
@@ -653,18 +684,20 @@ pub(crate) fn read_form_fields(
             let Some(field) = fields[&owner].as_ref() else {
                 continue;
             };
-            let on_value = if field.kind.is_button() {
+            let (on_value, export_value) = if field.kind.is_button() {
                 let index = tree.widget_indices[&widget_id];
-                Some(name_bytes(&widget_on_state(
-                    document, widget, field.kind, index,
-                )?))
+                let state = name_bytes(&widget_on_state(document, widget, field.kind, index)?);
+                let export =
+                    button_export(document, &tree, owner, index)?.unwrap_or_else(|| state.clone());
+                (Some(state), Some(export))
             } else {
-                None
+                (None, None)
             };
             charge(
                 &mut remaining,
                 field.bytes()
                     + on_value.as_ref().map_or(0, String::len)
+                    + export_value.as_ref().map_or(0, String::len)
                     + field.options.len() * 48
                     + 128,
             )?;
@@ -687,6 +720,7 @@ pub(crate) fn read_form_fields(
                 default_value: field.default_value.clone(),
                 read_only: field.flags & FLAG_READ_ONLY != 0 || flags & 64 != 0,
                 required: field.flags & FLAG_REQUIRED != 0,
+                no_export: field.flags & FLAG_NO_EXPORT != 0,
                 multiline: field.flags & FLAG_MULTILINE != 0,
                 password: field.flags & FLAG_PASSWORD != 0,
                 comb: field.comb_cells().is_some(),
@@ -697,10 +731,22 @@ pub(crate) fn read_form_fields(
                     && field.flags & FLAG_NO_TOGGLE_TO_OFF != 0,
                 options: field.options.clone(),
                 on_value,
+                export_value,
             });
         }
     }
-    Ok(output)
+    Ok((
+        output,
+        form_action::inspect(document, pages, &tree, &mut fields)?,
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn read_form_fields(
+    document: &Document,
+    pages: &[ObjectId],
+) -> Result<Vec<PdfNativeFormField>, PdfError> {
+    inspect_forms(document, pages).map(|(fields, _)| fields)
 }
 
 fn editing_value(field: &FieldData, value: &PdfFormValue, reset: bool) -> Result<(), PdfError> {
@@ -2115,6 +2161,150 @@ mod tests {
             .expect("normal appearance")
             .as_stream()
             .expect("real Form XObject appearance")
+    }
+
+    #[test]
+    fn submit_actions_and_native_export_values_survive_form_edits() {
+        let Fixture {
+            mut doc,
+            pages,
+            text_owner,
+            radio,
+            ..
+        } = fixture();
+        doc.get_dictionary_mut(text_owner)
+            .expect("text field")
+            .set("Ff", super::FLAG_REQUIRED);
+        doc.get_dictionary_mut(radio).expect("radio field").set(
+            "Opt",
+            vec![
+                lopdf::text_string("North parcel"),
+                lopdf::text_string("South parcel"),
+            ],
+        );
+        let action = doc.add_object(dictionary! {
+            "S" => "SubmitForm", "F" => dictionary! { "Type" => "Filespec", "FS" => "URL", "F" => lopdf::text_string("submit") },
+            "Fields" => vec![Object::Reference(text_owner), lopdf::text_string("region")], "Flags" => 4,
+        });
+        let widget = doc.add_object(dictionary! {
+            "Subtype" => "Widget", "FT" => "Btn", "Ff" => super::FLAG_PUSHBUTTON, "P" => pages[0],
+            "T" => lopdf::text_string("send"), "Rect" => rect([20, 230, 140, 255]),
+            "MK" => dictionary! { "CA" => lopdf::text_string("Submit application") }, "A" => action,
+        });
+        let catalog = doc
+            .trailer
+            .get(b"Root")
+            .and_then(Object::as_reference)
+            .expect("catalog identity");
+        let form = doc
+            .catalog()
+            .expect("catalog")
+            .get(b"AcroForm")
+            .and_then(Object::as_reference)
+            .expect("AcroForm identity");
+        doc.get_dictionary_mut(catalog)
+            .expect("catalog dictionary")
+            .set(
+                "URI",
+                dictionary! { "Base" => lopdf::text_string("https://example.test/forms/") },
+            );
+        for (owner, key) in [(form, b"Fields".as_slice()), (pages[0], b"Annots")] {
+            let dictionary = doc
+                .get_dictionary_mut(owner)
+                .expect("native action container");
+            let mut entries = dictionary
+                .get(key)
+                .and_then(Object::as_array)
+                .expect("field or Widget references")
+                .clone();
+            entries.push(Object::Reference(widget));
+            dictionary.set(key.to_vec(), entries);
+        }
+        let (fields, before) =
+            super::inspect_forms(&doc, &pages).expect("read explicit native submit action");
+        assert_eq!(before.actions.len(), 1);
+        let submit = &before.actions[0];
+        assert_eq!(submit.action_type, "SubmitForm");
+        assert_eq!(submit.label, "Submit application");
+        assert_eq!(submit.target.as_deref(), Some("submit"));
+        assert_eq!(
+            submit.base_url.as_deref(),
+            Some("https://example.test/forms/")
+        );
+        assert_eq!(submit.flags, 4);
+        assert!(
+            submit.diagnostic.is_none(),
+            "URL submission uses an explicit activation"
+        );
+        let selectors = submit.selectors.as_ref().expect("native field selection");
+        use crate::forms::form_action::PdfSubmissionSelector;
+        assert!(
+            matches!(&selectors[0], PdfSubmissionSelector::Field(id) if *id == super::field_name(text_owner)),
+            "selector keeps the field node identity"
+        );
+        assert!(
+            matches!(&selectors[1], PdfSubmissionSelector::Name(name) if name == "region"),
+            "selector keeps the fully qualified field name"
+        );
+        assert!(
+            before
+                .fields
+                .iter()
+                .any(|field| field.name == "hidden" && field.source_indices == [1]),
+            "hidden field values keep their source membership"
+        );
+        assert!(
+            fields.iter().any(|field| field.name == "region"
+                && field.export_value.as_deref() == Some("South parcel")),
+            "radio widgets expose export strings independently from appearance names"
+        );
+
+        let source = bytes(&mut doc);
+        let mut first = PdfPageSpec::new(Some(0), 200.0, 300.0, 90);
+        first.form_values = vec![
+            edit(text_owner, text("Updated")),
+            edit(radio, button(Some("South"))),
+        ];
+        let saved = page_tree::write_pdf(
+            Some(&source),
+            &[first, PdfPageSpec::new(Some(1), 200.0, 300.0, 0)],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("save field edits through the normal PDF writer");
+        let doc = Document::load_mem(&saved).expect("reopen native submission fixture");
+        let (_, after) =
+            super::inspect_forms(&doc, &pages).expect("read submit controls after native edits");
+        assert_eq!(after.actions[0].id, submit.id);
+        assert_eq!(after.actions[0].target, submit.target);
+        let name = after
+            .fields
+            .iter()
+            .find(|field| field.name == "contact.name")
+            .expect("terminal field");
+        assert!(
+            name.required,
+            "Required inherits native field flags on reopen"
+        );
+        assert_eq!(name.value, text("Updated"));
+        let region = after
+            .fields
+            .iter()
+            .find(|field| field.name == "region")
+            .expect("radio field");
+        assert_eq!(region.value, button(Some("South")));
+        assert_eq!(
+            region.selected_export_value.as_deref(),
+            Some("South parcel")
+        );
+        assert_eq!(
+            doc.get_dictionary(widget)
+                .expect("native push button")
+                .get(b"A")
+                .and_then(Object::as_reference)
+                .ok(),
+            Some(action)
+        );
     }
 
     #[test]

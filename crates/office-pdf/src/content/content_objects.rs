@@ -8,15 +8,19 @@ use lopdf::{self, Dictionary, Document, Encoding, Object, ObjectId, Stream, dict
 use serde::{Deserialize, Serialize};
 use unicode_bidi::{BidiInfo, Level};
 
+use crate::content::content_image_extract::{self, PdfContentImageData};
 use crate::content::content_images::{
     self, ImageAssets, NativeImage, PdfContentImageAssetSpec, PdfContentImageSpec,
     PdfVisualSignatureMethod,
 };
 use crate::content::divider::PdfDividerStrokeStyle;
+use crate::content::structured_content::{MAX_BODY_BYTES, PdfStructuredContent};
+use crate::content::structured_layout;
 use crate::document::page_boxes;
 use crate::document::page_tree::{self, PdfError, PdfPageSpec};
 use crate::forms::form;
 use crate::navigation::link_write;
+use crate::security::protection::{self, PdfAccess};
 
 const PRIVATE_KEY: &[u8] = b"OfficeViewerObjects";
 const MAX_PAGE_OBJECTS: usize = 512;
@@ -38,6 +42,9 @@ pub enum PdfContentObjectKind {
     Line,
     Image,
     Divider,
+    Paragraph,
+    List,
+    Table,
 }
 
 impl PdfContentObjectKind {
@@ -49,6 +56,9 @@ impl PdfContentObjectKind {
             Self::Line => "Line",
             Self::Image => "Image",
             Self::Divider => "Divider",
+            Self::Paragraph => "Paragraph",
+            Self::List => "List",
+            Self::Table => "Table",
         }
     }
 
@@ -60,6 +70,9 @@ impl PdfContentObjectKind {
             b"Line" => Some(Self::Line),
             b"Image" => Some(Self::Image),
             b"Divider" => Some(Self::Divider),
+            b"Paragraph" => Some(Self::Paragraph),
+            b"List" => Some(Self::List),
+            b"Table" => Some(Self::Table),
             _ => None,
         }
     }
@@ -153,6 +166,9 @@ pub struct PdfContentObjectSpec {
     pub image: Option<PdfContentImageSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub divider_style: Option<PdfDividerStrokeStyle>,
+    /// Paragraph, list, or table data with its own editable records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<PdfStructuredContent>,
 }
 
 /// The authoring record and current physical page identity. Its native Form
@@ -210,6 +226,27 @@ fn validate(spec: &PdfContentObjectSpec, budget: &mut usize) -> Result<(), PdfEr
     }
     if spec.kind == PdfContentObjectKind::Line && spec.stroke.is_none() {
         return Err(PdfError::Invalid("PDF line object requires a stroke"));
+    }
+    match (spec.kind, &spec.body) {
+        (PdfContentObjectKind::Paragraph, Some(body @ PdfStructuredContent::Paragraph { .. }))
+        | (PdfContentObjectKind::List, Some(body @ PdfStructuredContent::List { .. }))
+        | (PdfContentObjectKind::Table, Some(body @ PdfStructuredContent::Table { .. }))
+            if spec.text.is_empty() =>
+        {
+            body.validate(budget)?
+        }
+        (
+            PdfContentObjectKind::Paragraph
+            | PdfContentObjectKind::List
+            | PdfContentObjectKind::Table,
+            _,
+        )
+        | (_, Some(_)) => {
+            return Err(PdfError::Invalid(
+                "Structured PDF content differs from its element kind",
+            ));
+        }
+        _ => {}
     }
     if spec.kind == PdfContentObjectKind::Divider {
         if spec.stroke.is_none()
@@ -510,6 +547,18 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         basis_rotation: Some(rotation),
         image,
         divider_style: PdfDividerStrokeStyle::read(document, owner)?,
+        body: if owner.has(b"StructuredBody") {
+            let bytes = owner.get_deref(b"StructuredBody", document)?.as_str()?;
+            if bytes.len() > MAX_BODY_BYTES {
+                return Err(PdfError::Limit);
+            }
+            Some(
+                serde_json::from_slice(bytes)
+                    .map_err(|_| PdfError::Invalid("Invalid authored PDF content body"))?,
+            )
+        } else {
+            None
+        },
     })
 }
 
@@ -522,11 +571,66 @@ fn read_native_image(document: &Document, owner: &Dictionary) -> Result<NativeIm
     content_images::read_embedded(document, id)
 }
 
+/// Recover the source image and orientation of one native authored PDF object.
+///
+/// The selected physical page must own the object record. Encrypted files use
+/// the supplied credential and must grant copying before reading the asset.
+pub fn read_authored_pdf_image(
+    source: &[u8],
+    source_index: usize,
+    object_id: &str,
+    password: Option<&str>,
+    working_bytes: usize,
+    output_bytes: usize,
+) -> Result<PdfContentImageData, PdfError> {
+    if object_id.trim().is_empty() || object_id.len() > MAX_ID_BYTES {
+        return Err(PdfError::Invalid("Invalid authored PDF image ID"));
+    }
+    let (document, permissions) = protection::load_authenticated(source, password, working_bytes)?;
+    if permissions.is_some_and(|permission| !permission.grant(PdfAccess::Copy)) {
+        return Err(PdfError::PermissionDenied);
+    }
+    let root = page_tree::page_root(&document)?;
+    let pages = page_tree::source_pages(&document, root)?;
+    let page = pages
+        .get(source_index)
+        .ok_or(PdfError::Invalid("Missing PDF image source page"))?;
+    let layer = read_layer(&document, *page)?
+        .ok_or(PdfError::Invalid("Missing authored PDF image layer"))?;
+    let mut owner = None;
+    for value in layer.objects {
+        let candidate = document.dereference(value)?.1.as_dict()?;
+        if embedded_string(&document, candidate, b"ID", MAX_ID_BYTES)? == object_id
+            && owner.replace(candidate).is_some()
+        {
+            return Err(PdfError::Invalid("Duplicate authored PDF image ID"));
+        }
+    }
+    let owner = owner.ok_or(PdfError::Invalid("Missing authored PDF image"))?;
+    if PdfContentObjectKind::parse(owner.get_deref(b"Kind", &document)?.as_name()?)
+        != Some(PdfContentObjectKind::Image)
+    {
+        return Err(PdfError::Invalid("Selected PDF object is not an image"));
+    }
+    let image = read_native_image(&document, owner)?;
+    content_image_extract::extract(
+        &document,
+        image,
+        working_bytes.saturating_sub(source.len()),
+        output_bytes,
+    )
+}
+
 fn numbers<const N: usize>(values: [f64; N]) -> Vec<Object> {
     values.into_iter().map(Object::Real).collect()
 }
 
-fn write_spec(spec: &PdfContentObjectSpec, basis_rotation: i32, object: ObjectId) -> Dictionary {
+fn write_spec(
+    spec: &PdfContentObjectSpec,
+    basis_rotation: i32,
+    object: ObjectId,
+    budget: &mut usize,
+) -> Result<Dictionary, PdfError> {
     let mut metadata = dictionary! {
         "ID" => lopdf::text_string(&spec.id), "Kind" => spec.kind.name(), "Bounds" => numbers(spec.bounds),
         "Angle" => spec.angle.rem_euclid(360.0), "LineWidth" => spec.line_width,
@@ -544,6 +648,20 @@ fn write_spec(spec: &PdfContentObjectSpec, basis_rotation: i32, object: ObjectId
     if let Some(style) = &spec.divider_style {
         metadata.set("DividerStyle", style.metadata());
     }
+    if let Some(body) = &spec.body {
+        // File-private authoring data. The Worker control DTO stays typed and
+        // standard readers consume the separately written vector/text stream.
+        let encoded = serde_json::to_vec(body)
+            .map_err(|_| PdfError::Invalid("Invalid authored PDF content body"))?;
+        if encoded.len() > MAX_BODY_BYTES {
+            return Err(PdfError::Limit);
+        }
+        charge(budget, encoded.len())?;
+        metadata.set(
+            "StructuredBody",
+            Object::String(encoded, lopdf::StringFormat::Hexadecimal),
+        );
+    }
     if let Some(image) = &spec.image {
         metadata.set("ImageID", lopdf::text_string(&image.asset_id));
         metadata.set("Crop", numbers(image.crop));
@@ -551,7 +669,7 @@ fn write_spec(spec: &PdfContentObjectSpec, basis_rotation: i32, object: ObjectId
             metadata.set("VisualSignature", method.pdf_name());
         }
     }
-    metadata
+    Ok(metadata)
 }
 
 /// Read author objects while retaining the coordinate basis used for their
@@ -640,12 +758,12 @@ pub(crate) fn reframe_content_objects(
     Ok(())
 }
 
-struct ObjectPlacement {
-    width: f64,
-    height: f64,
+pub(super) struct ObjectPlacement {
+    pub(super) width: f64,
+    pub(super) height: f64,
     matrix: [f64; 6],
     basis_rotation: i32,
-    user_unit: f64,
+    pub(super) user_unit: f64,
 }
 
 impl ObjectPlacement {
@@ -707,7 +825,7 @@ impl ObjectPlacement {
     }
 }
 
-fn paint_color(output: &mut String, [r, g, b]: [f64; 3], stroke: bool) {
+pub(super) fn paint_color(output: &mut String, [r, g, b]: [f64; 3], stroke: bool) {
     writeln!(
         output,
         "{r:.6} {g:.6} {b:.6} {}",
@@ -800,8 +918,25 @@ fn font_family(value: &str) -> String {
     family.to_owned()
 }
 
-fn base14(spec: &PdfContentObjectSpec) -> &'static str {
-    let name = spec.font_name.to_ascii_lowercase();
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FontStyle<'text> {
+    pub(super) name: &'text str,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+}
+
+impl<'text> From<&'text PdfContentObjectSpec> for FontStyle<'text> {
+    fn from(spec: &'text PdfContentObjectSpec) -> Self {
+        Self {
+            name: &spec.font_name,
+            bold: spec.bold,
+            italic: spec.italic,
+        }
+    }
+}
+
+fn base14(spec: FontStyle<'_>) -> &'static str {
+    let name = spec.name.to_ascii_lowercase();
     let is_serif = name.contains("times")
         || name.contains("serif") && !name.contains("sans")
         || name.contains("georgia");
@@ -830,21 +965,21 @@ fn base14(spec: &PdfContentObjectSpec) -> &'static str {
     }
 }
 
-struct FontPlan {
-    font: Object,
-    encoded: Vec<Vec<u8>>,
+pub(super) struct FontPlan {
+    pub(super) font: Object,
+    pub(super) encoded: Vec<Vec<u8>>,
     synthetic_bold: bool,
     synthetic_italic: bool,
 }
 
-fn choose_font(
+pub(super) fn choose_font(
     document: &Document,
     page: ObjectId,
-    spec: &PdfContentObjectSpec,
+    spec: FontStyle<'_>,
     lines: &[String],
     budget: &mut usize,
 ) -> Result<FontPlan, PdfError> {
-    let family = font_family(&spec.font_name);
+    let family = font_family(spec.name);
     if let Some(fonts) =
         resources(document, page)?.and_then(|owner| dictionary(document, owner, b"Font"))
     {
@@ -903,12 +1038,22 @@ fn choose_font(
     })
 }
 
-struct TextLine {
-    logical: String,
-    final_line: bool,
+pub(super) struct TextLine {
+    pub(super) logical: String,
+    pub(super) final_line: bool,
 }
 
 fn text_lines(text: &str, wrap: bool, width: f64, size: f64) -> Vec<TextLine> {
+    text_lines_with_indent(text, wrap, width, size, 0.0)
+}
+
+pub(super) fn text_lines_with_indent(
+    text: &str,
+    wrap: bool,
+    width: f64,
+    size: f64,
+    first_indent: f64,
+) -> Vec<TextLine> {
     let normalized = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -924,28 +1069,35 @@ fn text_lines(text: &str, wrap: bool, width: f64, size: f64) -> Vec<TextLine> {
         }
         let mut line = String::new();
         let mut measured = 0.0;
+        let mut line_width = if output.is_empty() {
+            (width - first_indent).max(0.001)
+        } else {
+            width
+        };
         for token in paragraph.split_inclusive(char::is_whitespace) {
             let token_width = form::approximate_width(token) * size;
-            if !line.is_empty() && measured + token_width > width {
+            if !line.is_empty() && measured + token_width > line_width {
                 output.push(TextLine {
                     logical: std::mem::take(&mut line),
                     final_line: false,
                 });
                 measured = 0.0;
+                line_width = width;
             }
-            if token_width <= width {
+            if token_width <= line_width {
                 line.push_str(token);
                 measured += token_width;
                 continue;
             }
             for ch in token.chars() {
                 let next = form::approximate_width(ch.encode_utf8(&mut [0u8; 4])) * size;
-                if !line.is_empty() && measured + next > width {
+                if !line.is_empty() && measured + next > line_width {
                     output.push(TextLine {
                         logical: std::mem::take(&mut line),
                         final_line: false,
                     });
                     measured = 0.0;
+                    line_width = width;
                 }
                 line.push(ch);
                 measured += next;
@@ -959,7 +1111,7 @@ fn text_lines(text: &str, wrap: bool, width: f64, size: f64) -> Vec<TextLine> {
     output
 }
 
-fn visual_line(text: &str, direction: PdfContentDirection) -> String {
+pub(super) fn visual_line(text: &str, direction: PdfContentDirection) -> String {
     // Same unicode-bidi 0.3.18 as Docs. This supplies visual order, while
     // original complex-script glyph shaping still depends on available fonts.
     let level = if direction == PdfContentDirection::Rtl {
@@ -975,7 +1127,7 @@ fn visual_line(text: &str, direction: PdfContentDirection) -> String {
     reordered.as_deref().unwrap_or(text).chars().filter(|ch| !matches!(ch, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
 }
 
-fn actual_text(output: &mut String, actual: &str) {
+pub(super) fn actual_text(output: &mut String, actual: &str) {
     output.push_str("/Span << /ActualText <FEFF");
     for unit in actual.encode_utf16() {
         write!(output, "{unit:04X}").expect("writing a String cannot fail");
@@ -983,13 +1135,14 @@ fn actual_text(output: &mut String, actual: &str) {
     output.push_str("> >> BDC\n");
 }
 
-fn show_text(
+pub(super) fn show_text(
     output: &mut String,
     bytes: &[u8],
     x: f64,
     y: f64,
     size: f64,
     font: &FontPlan,
+    font_key: &str,
     spacing: f64,
 ) {
     let shear = if font.synthetic_italic { 0.2 } else { 0.0 };
@@ -999,7 +1152,7 @@ fn show_text(
     }
     write!(
         output,
-        "BT /OF0 {size:.6} Tf {render_mode} Tr {spacing:.6} Tw 1 0 {shear:.6} 1 {x:.6} {y:.6} Tm <"
+        "BT /{font_key} {size:.6} Tf {render_mode} Tr {spacing:.6} Tw 1 0 {shear:.6} 1 {x:.6} {y:.6} Tm <"
     )
     .expect("writing a String cannot fail");
     for byte in bytes {
@@ -1028,7 +1181,7 @@ fn horizontal_text(
         .iter()
         .map(|line| visual_line(&line.logical, spec.direction))
         .collect();
-    let font = choose_font(document, page, spec, &visual, budget)?;
+    let font = choose_font(document, page, spec.into(), &visual, budget)?;
     paint_color(output, spec.text_color, false);
     paint_color(output, spec.text_color, true);
     for (index, (line, visual_line)) in lines.iter().zip(&visual).enumerate() {
@@ -1050,12 +1203,56 @@ fn horizontal_text(
         if needs_actual {
             actual_text(output, &line.logical);
         }
-        show_text(output, &font.encoded[index], x, y, size, &font, spacing);
+        show_text(
+            output,
+            &font.encoded[index],
+            x,
+            y,
+            size,
+            &font,
+            "OF0",
+            spacing,
+        );
         if needs_actual {
             output.push_str("EMC\n");
         }
     }
     Ok(font.font)
+}
+
+/// Lay out the visible characters of each upright text column.
+pub(super) fn vertical_columns(
+    text: &str,
+    wrap: bool,
+    first_rows: usize,
+    standard_rows: usize,
+    max_columns: usize,
+) -> Vec<String> {
+    if max_columns == 0 {
+        return Vec::new();
+    }
+    let mut columns = vec![String::new()];
+    let mut rows = first_rows;
+    let mut row = 0;
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+    for character in normalized.chars() {
+        if character == '\n' || wrap && row >= rows {
+            if columns.len() == max_columns {
+                break;
+            }
+            columns.push(String::new());
+            rows = standard_rows;
+            row = 0;
+        }
+        if character == '\n' {
+            continue;
+        }
+        if row < rows {
+            columns.last_mut().expect("vertical layout starts with a column").push(character);
+        }
+        row += 1;
+    }
+    columns
 }
 
 fn vertical_text(
@@ -1073,38 +1270,21 @@ fn vertical_text(
     let max_columns = (((placement.width - padding * 2.0) / step).ceil() as usize).max(1);
     let mut glyphs = Vec::new();
     let mut positions = Vec::new();
-    let mut column = 0usize;
-    let mut row = 0usize;
-    let normalized = spec
-        .text
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\t', "    ");
-    for ch in normalized.chars() {
-        if ch == '\n' || spec.wrap && row == rows {
-            column += 1;
-            row = 0;
-        }
-        if column >= max_columns {
-            break;
-        }
-        if ch == '\n' {
-            continue;
-        }
-        if row < rows {
-            glyphs.push(ch.to_string());
+    let columns = vertical_columns(&spec.text, spec.wrap, rows, rows, max_columns);
+    for (column, text) in columns.iter().enumerate() {
+        for (row, character) in text.chars().enumerate() {
+            glyphs.push(character.to_string());
             positions.push((column, row));
         }
-        row += 1;
     }
-    let font = choose_font(document, page, spec, &glyphs, budget)?;
+    let font = choose_font(document, page, spec.into(), &glyphs, budget)?;
     paint_color(output, spec.text_color, false);
     paint_color(output, spec.text_color, true);
     for (index, &(column, row)) in positions.iter().enumerate() {
         let width = form::approximate_width(&glyphs[index]) * size;
         let x = placement.width - padding - (column as f64 + 1.0) * step + (step - width) / 2.0;
         let y = placement.height - padding - row as f64 * step - size;
-        show_text(output, &font.encoded[index], x, y, size, &font, 0.0);
+        show_text(output, &font.encoded[index], x, y, size, &font, "OF0", 0.0);
     }
     Ok(font.font)
 }
@@ -1154,6 +1334,19 @@ fn object_form(
     if let (Some(spec), Some(image)) = (&spec.image, image) {
         content_images::draw_image(&mut output, spec, image, w, h);
         resources.set("XObject", dictionary! { "Image" => image.id });
+    } else if let Some(body) = &spec.body {
+        writeln!(&mut output, "q 0 0 {w:.6} {h:.6} re W n").expect("writing a String cannot fail");
+        let fonts = structured_layout::paint(
+            document,
+            page,
+            spec,
+            placement,
+            body,
+            &mut output,
+            copy_budget,
+        )?;
+        resources.set("Font", fonts);
+        output.push_str("Q\n");
     } else if spec.kind == PdfContentObjectKind::Text && !spec.text.is_empty() {
         writeln!(&mut output, "q 0 0 {w:.6} {h:.6} re W n").expect("writing a String cannot fail");
         let font = if spec.direction == PdfContentDirection::Vertical {
@@ -1373,7 +1566,8 @@ fn build_layer(
             spec,
             placement.basis_rotation,
             id,
-        )));
+            &mut changes.output_budget,
+        )?));
     }
     let box_coordinates = page_tree::visible_page_box(document, page)?;
     let layer = Stream::new(
@@ -1619,20 +1813,25 @@ pub(crate) fn write_content_objects_with_images(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::io::Cursor;
+
     use lopdf::content::Content;
     use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
     use super::{
         PRIVATE_KEY, PdfContentAlignment, PdfContentDirection, PdfContentObjectKind,
-        PdfContentObjectSpec, dictionary as child_dict, owned_streams, read_content_objects,
-        read_native_image, write_content_objects_with_images,
+        PdfContentObjectSpec, dictionary as child_dict, owned_streams, read_authored_pdf_image,
+        read_content_objects, read_native_image, write_content_objects_with_images,
     };
     use crate::content::content_images::{
         PdfContentImageAssetSpec, PdfContentImageFormat, PdfContentImageSpec,
         PdfVisualSignatureMethod, rgba_png_fixture,
     };
     use crate::content::divider::{PdfDividerLineCap, PdfDividerStrokeStyle};
+    use crate::content::structured_content::PdfStructuredContent;
     use crate::document::page_tree::{self, PdfError, PdfImageInputs, PdfPageSpec};
+    use crate::security::protection::{self, PdfPermissionSettings};
 
     const WORKING_BYTES: usize = 16 * 1024 * 1024;
     const OUTPUT_BYTES: usize = 512 * 1024;
@@ -1711,6 +1910,7 @@ mod tests {
             basis_rotation: None,
             image: None,
             divider_style: None,
+            body: None,
         }
     }
 
@@ -1736,6 +1936,179 @@ mod tests {
             .get_plain_content()
             .expect("decode native content stream");
         Content::decode(&bytes).expect("parse standard PDF operations")
+    }
+
+    #[test]
+    fn structured_pdf_objects_keep_editable_records_and_native_appearance() {
+        let Fixture {
+            mut document,
+            pages,
+            ..
+        } = fixture();
+        let source = bytes(&mut document);
+        let structured = [
+            (
+                PdfContentObjectKind::Paragraph,
+                "paragraph",
+                [0.08, 0.06, 0.9, 0.3],
+                serde_json::json!({
+                    "kind": "paragraph",
+                    "blocks": [
+                        { "id": "heading", "text": "PDF paragraph", "style": { "align": "left", "spacingAfter": 3 },
+                          "textStyle": { "fontFamily": "Helvetica", "bold": false, "underline": true } },
+                        { "id": "body", "text": "Second block" }
+                    ]
+                }),
+            ),
+            (
+                PdfContentObjectKind::List,
+                "list",
+                [0.08, 0.32, 0.9, 0.56],
+                serde_json::json!({
+                    "kind": "list", "listKind": "ordered", "preset": "orderedMultilevel", "startNumber": 7,
+                    "items": [{ "id": "parent", "level": 0, "text": "List parent" }, { "id": "child", "level": 1, "text": "List child" }]
+                }),
+            ),
+            (
+                PdfContentObjectKind::Table,
+                "table",
+                [0.08, 0.58, 0.9, 0.94],
+                serde_json::json!({
+                    "kind": "table", "rowCount": 2, "columnCount": 2, "rowSizes": [2, 1], "columnSizes": [1, 2],
+                    "cells": [
+                        { "id": "heading-cell", "text": "Merged heading", "style": { "fill": [0.9, 0.9, 1.0], "borders": { "bottom": { "color": [1.0, 0.0, 0.0], "width": 6 } } } },
+                        { "id": "covered-cell", "text": "Recover after split" },
+                        { "id": "left-cell", "text": "Visible cell" },
+                        { "id": "right-cell", "text": "Another cell" }
+                    ],
+                    "merges": [{ "top": 0, "left": 0, "bottom": 0, "right": 1 }],
+                    "theme": { "styleId": "light", "options": { "firstRow": true, "bandRow": true } }
+                }),
+            ),
+        ];
+        let mut expected = Vec::new();
+        let objects = structured
+            .into_iter()
+            .map(|(kind, id, bounds, body)| {
+                let body: PdfStructuredContent =
+                    serde_json::from_value(body).expect("valid structured editor DTO");
+                expected.push(serde_json::to_value(&body).expect("capture editable element state"));
+                let mut object = spec(id, kind);
+                object.bounds = bounds;
+                object.stroke = None;
+                object.fill = None;
+                object.font_name = "Helvetica".into();
+                object.bold = false;
+                object.body = Some(body);
+                object
+            })
+            .collect();
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        first.content_objects = Some(objects);
+        let second = PdfPageSpec::new(Some(1), 400.0, 600.0, 0);
+        let saved =
+            page_tree::write_pdf(Some(&source), &[first, second], WORKING_BYTES, OUTPUT_BYTES)
+                .expect("write authored structures on the rotated physical page");
+
+        let reopened = Document::load_mem(&saved).expect("reopen authored PDF file");
+        let objects = read_content_objects(&reopened, &pages)
+            .expect("read structured metadata through the native reader");
+        assert_eq!(
+            objects.len(),
+            3,
+            "each structure has a separate editable identity"
+        );
+        for (object, expected) in objects.iter().zip(&expected) {
+            assert_eq!(object.object.basis_rotation, Some(90));
+            assert_eq!(
+                serde_json::to_value(&object.object.body).expect("serialize native DTO"),
+                *expected
+            );
+        }
+
+        let records = layer(&reopened, pages[0])
+            .get_deref(b"Objects", &reopened)
+            .and_then(Object::as_array)
+            .expect("native object Form references");
+        let native = |index: usize| {
+            let stream = records[index]
+                .as_dict()
+                .expect("native object record")
+                .get_deref(b"Form", &reopened)
+                .and_then(Object::as_stream)
+                .expect("load independently rendered Form");
+            content_operations(stream)
+        };
+        let text = |content: &Content<Vec<lopdf::content::Operation>>| {
+            content
+                .operations
+                .iter()
+                .filter(|operation| operation.operator == "Tj")
+                .map(|operation| {
+                    operation.operands[0]
+                        .as_str()
+                        .expect("native text byte string")
+                        .to_vec()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text(&native(0)),
+            [b"PDF paragraph".to_vec(), b"Second block".to_vec()]
+        );
+        assert_eq!(
+            text(&native(1)),
+            [
+                b"7.".to_vec(),
+                b"List parent".to_vec(),
+                b"7.1.".to_vec(),
+                b"List child".to_vec()
+            ]
+        );
+        let table = native(2);
+        assert_eq!(
+            text(&table),
+            [
+                b"Merged heading".to_vec(),
+                b"Visible cell".to_vec(),
+                b"Another cell".to_vec()
+            ]
+        );
+        assert!(
+            table
+                .operations
+                .iter()
+                .any(|operation| operation.operator == "f"),
+            "cell colors paint real PDF paths"
+        );
+        let boundaries = table
+            .operations
+            .iter()
+            .filter(|operation| operation.operator == "S")
+            .count();
+        assert_eq!(
+            boundaries, 11,
+            "the shared grid paints one edge per visible segment and skips the covered interior border"
+        );
+
+        let rotated = page_tree::write_pdf(
+            Some(&saved),
+            &[
+                PdfPageSpec::new(Some(0), 400.0, 600.0, 180),
+                PdfPageSpec::new(Some(1), 400.0, 600.0, 0),
+            ],
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("rotate without rebuilding the authored structures");
+        let rotated = Document::load_mem(&rotated).expect("reopen rotated result");
+        let objects = read_content_objects(&rotated, &pages)
+            .expect("recover authored structure basis after page rotation");
+        assert_eq!(objects[2].object.basis_rotation, Some(90));
+        assert_eq!(
+            serde_json::to_value(&objects[2].object.body).expect("serialize rotated table"),
+            expected[2]
+        );
     }
 
     #[test]
@@ -2216,5 +2589,160 @@ mod tests {
             .as_stream()
             .expect("native JPEG stream");
         assert_eq!(native.content.as_slice(), jpeg.as_slice());
+    }
+
+    #[test]
+    fn copy_authored_image_recovers_original_samples_and_respects_reader_permissions() {
+        const JPEG: &[u8] = include_bytes!("../../../office-writer/tests/fixtures/pdf-page.jpg");
+        const RGBA: [u8; 8] = [255, 0, 0, 128, 13, 42, 24, 255];
+        const EXIF: &[u8] = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+        let mut png = Vec::new();
+        let mut png_info = png::Info::with_size(2, 1);
+        png_info.color_type = png::ColorType::Rgba;
+        png_info.exif_metadata = Some(Cow::Borrowed(EXIF));
+        let mut writer = png::Encoder::with_info(&mut png, png_info)
+            .expect("encode the oriented fixture")
+            .write_header()
+            .expect("write the RGBA fixture header");
+        writer
+            .write_image_data(&RGBA)
+            .expect("write fixture colors and alpha");
+        writer.finish().expect("finish the oriented fixture");
+
+        let Fixture { mut document, .. } = fixture();
+        let source = bytes(&mut document);
+        let images = [
+            PdfContentImageAssetSpec {
+                id: "native-alpha".into(),
+                format: PdfContentImageFormat::Png,
+                offset: 0,
+                length: png.len(),
+            },
+            PdfContentImageAssetSpec {
+                id: "native-jpeg".into(),
+                format: PdfContentImageFormat::Jpeg,
+                offset: png.len(),
+                length: JPEG.len(),
+            },
+        ];
+        let mut first = PdfPageSpec::new(Some(0), 400.0, 600.0, 90);
+        let mut objects = Vec::new();
+        for asset in &images {
+            let mut object = spec(&asset.id, PdfContentObjectKind::Image);
+            object.image = Some(PdfContentImageSpec {
+                asset_id: asset.id.clone(),
+                crop: [0.2, 0.1, 0.8, 0.9],
+                width: None,
+                height: None,
+                visual_signature: None,
+            });
+            objects.push(object);
+        }
+        first.content_objects = Some(objects);
+        let packed = [png.as_slice(), JPEG].concat();
+        let saved = page_tree::write_pdf_with_images(
+            Some(&source),
+            &[first, PdfPageSpec::new(Some(1), 400.0, 600.0, 0)],
+            PdfImageInputs {
+                assets: &images,
+                bytes: &packed,
+            },
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("save a rotated transparent PNG and a native JPEG into the PDF");
+        let copy =
+            read_authored_pdf_image(&saved, 0, "native-alpha", None, WORKING_BYTES, OUTPUT_BYTES)
+                .expect("recover the full oriented PNG from a cropped page image");
+        assert_eq!(copy.format, PdfContentImageFormat::Png);
+        let mut reader = png::Decoder::new(Cursor::new(copy.bytes))
+            .read_info()
+            .expect("reopen the clipboard PNG");
+        let mut samples = [0; 8];
+        let frame = reader
+            .next_frame(&mut samples)
+            .expect("decode copied RGB and alpha");
+        assert_eq!(
+            (frame.width, frame.height, frame.color_type),
+            (2, 1, png::ColorType::Rgba)
+        );
+        assert_eq!(
+            samples, RGBA,
+            "native mask preserves the uncropped alpha and RGB samples"
+        );
+        assert_eq!(
+            reader.info().exif_metadata.as_deref(),
+            Some(EXIF),
+            "author orientation survives PNG reconstruction"
+        );
+        let copy =
+            read_authored_pdf_image(&saved, 0, "native-jpeg", None, WORKING_BYTES, OUTPUT_BYTES)
+                .expect("recover the embedded DCT JPEG");
+        assert_eq!(copy.format, PdfContentImageFormat::Jpeg);
+        assert_eq!(
+            copy.bytes, JPEG,
+            "native JPEG keeps the original byte stream"
+        );
+        assert!(
+            matches!(
+                read_authored_pdf_image(
+                    &saved,
+                    1,
+                    "native-alpha",
+                    None,
+                    WORKING_BYTES,
+                    OUTPUT_BYTES
+                ),
+                Err(PdfError::Invalid(_))
+            ),
+            "the image must be owned by the specified physical page"
+        );
+        assert!(
+            matches!(
+                read_authored_pdf_image(&saved, 0, "native-alpha", None, WORKING_BYTES, 20),
+                Err(PdfError::Limit)
+            ),
+            "PNG header and output writes share the same byte limit"
+        );
+
+        let encrypted = protection::protect_pdf(
+            saved,
+            "reader",
+            "owner",
+            PdfPermissionSettings {
+                copy: false,
+                ..PdfPermissionSettings::default()
+            },
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("restrict the PDF reader's Copy permission");
+        assert!(
+            matches!(
+                read_authored_pdf_image(
+                    &encrypted,
+                    0,
+                    "native-jpeg",
+                    Some("reader"),
+                    WORKING_BYTES,
+                    OUTPUT_BYTES
+                ),
+                Err(PdfError::PermissionDenied)
+            ),
+            "a reader may open the file while Copy stays restricted"
+        );
+        assert_eq!(
+            read_authored_pdf_image(
+                &encrypted,
+                0,
+                "native-jpeg",
+                Some("owner"),
+                WORKING_BYTES,
+                OUTPUT_BYTES
+            )
+            .expect("the authenticated owner can copy their image")
+            .bytes,
+            JPEG,
+        );
     }
 }

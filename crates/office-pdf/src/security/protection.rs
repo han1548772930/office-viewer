@@ -86,7 +86,7 @@ pub(crate) enum PdfAccess {
 }
 
 impl PdfFilePermissions {
-    fn grant(&self, access: PdfAccess) -> bool {
+    pub(crate) fn grant(&self, access: PdfAccess) -> bool {
         match access {
             PdfAccess::View | PdfAccess::Save => true,
             PdfAccess::Copy | PdfAccess::Export => self.copy,

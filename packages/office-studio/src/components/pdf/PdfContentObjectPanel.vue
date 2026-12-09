@@ -4,10 +4,15 @@ import { Alert, AutoComplete, Button, Checkbox, ColorPicker, Divider, Form, Form
 import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, ImageUp, RotateCcw, Trash2, X } from 'lucide-vue-next'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { normalizePdfStructuredContent, type PdfStructuredContent, type PdfTableContent } from '../../features/pdf/pdf-structured-content.ts'
+import { pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import PdfStructuredContentFields from './PdfStructuredContentFields.vue'
+import PdfTableContentFields from './PdfTableContentFields.vue'
 import { annotationHex, annotationRgb } from './pdf-annotation-tools.ts'
 
 const props = defineProps<{
   object?: PdfContentObject; page: PdfPage; revision: number; index: number; count: number; focusText: number; editable: boolean
+  tableCell?: PdfTableCellPosition
   applyPatch: (id: string, value: Partial<PdfContentObjectInput>, revision: number) => boolean
 }>()
 const emit = defineEmits<{
@@ -15,15 +20,21 @@ const emit = defineEmits<{
   remove: []
   layer: [direction: 'front' | 'back' | 'forward' | 'backward']
   replaceImage: []
+  selectTableCell: [cell: PdfTableCellPosition]
 }>()
 const { token } = theme.useToken()
 const fieldsId = useId()
 const host = ref<HTMLElement>()
+const tableEditor = ref<{ selectedId: () => string }>()
 const error = ref('')
 const composing = ref(false)
 const pageSize = computed(() => props.page.rotation % 180 === 0 ? { width: props.page.width, height: props.page.height } : { width: props.page.height, height: props.page.width })
-const labels: Record<PdfContentObject['kind'], string> = { text: '文本框', rectangle: '矩形', ellipse: '椭圆', line: '直线', divider: '分割线', image: '图片' }
+const labels: Record<PdfContentObject['kind'], string> = {
+  text: '文本框', rectangle: '矩形', ellipse: '椭圆', line: '直线', divider: '分割线', image: '图片',
+  paragraph: '段落', list: '列表', table: '表格',
+}
 const hasTextAndFill = computed(() => props.object?.kind === 'text' || props.object?.kind === 'rectangle' || props.object?.kind === 'ellipse')
+const tableAxesSwapped = computed(() => props.object && (props.page.rotation - props.object.basisRotation) % 180 !== 0)
 const cropLabels = ['左侧裁剪', '顶部裁剪', '右侧裁剪', '底部裁剪']
 const alignmentOptions = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
 const directionOptions = [{ value: 'ltr', label: '从左到右' }, { value: 'rtl', label: '从右到左' }, { value: 'vertical', label: '竖排' }]
@@ -35,6 +46,7 @@ interface Draft {
   text: string; fontName: string; fontSize: number | null; bold: boolean; italic: boolean; textColor: string
   alignment: PdfContentObject['alignment']; direction: PdfContentObject['direction']; wrap: boolean; flipX: boolean
   crop: [number | null, number | null, number | null, number | null]
+  body?: PdfStructuredContent
 }
 
 const draft = ref<Draft>()
@@ -62,14 +74,46 @@ watch([() => props.object, () => props.revision, () => props.page.id], ([object,
     lineWidth: object.lineWidth, text: object.text, fontName: object.fontName, fontSize: object.fontSize, bold: object.bold, italic: object.italic,
     textColor: annotationHex(object.textColor), alignment: object.alignment, direction: object.direction, wrap: object.wrap, flipX: object.flipX,
     crop: [rounded(crop[0] * 100), rounded(crop[1] * 100), rounded((1 - crop[2]) * 100), rounded((1 - crop[3]) * 100)],
+    body: object.body,
   }
   draft.value = { ...baseline, crop: [...baseline.crop] }
   owner = { pageId, objectId: object.id, revision }
 }, { immediate: true })
 
 watch(() => props.focusText, value => {
-  if (value && props.object?.kind === 'text') void nextTick(() => host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true }))
+  if (value && (props.object?.kind === 'text' || props.object?.body)) {
+    void nextTick(() => host.value?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: !props.object?.body }))
+  }
 }, { immediate: true, flush: 'post' })
+
+function selectSavedTableCell(id: string): void {
+  const table = props.object?.body
+  if (table?.kind !== 'table') return
+  const index = table.cells.findIndex(cell => cell.id === id)
+  if (index < 0) return
+  const row = Math.floor(index / table.columnCount), column = index % table.columnCount
+  const range = pdfTableRangeAtCell(table, { row, column })
+  if (range.top === row && range.left === column) emit('selectTableCell', { row, column })
+}
+
+function updateBody(body: PdfStructuredContent): void {
+  if (draft.value && props.editable) {
+    draft.value.body = body
+    error.value = ''
+  }
+}
+
+function resizeTable(body: PdfTableContent, axis: 'row' | 'column', extent: number): void {
+  if (!draft.value || !props.editable || composing.value) return
+  const dimension = (axis === 'row') !== Boolean(tableAxesSwapped.value) ? 'height' : 'width'
+  const offset = dimension === 'width' ? draft.value.x : draft.value.y
+  if (offset === null || offset + extent > pageSize.value[dimension] + .001) {
+    error.value = '调整后的表格超出页面范围。'
+    return
+  }
+  draft.value[dimension] = extent
+  updateBody(body)
+}
 
 function commitDraft(): boolean {
   if (applying) return false
@@ -110,6 +154,15 @@ function commitDraft(): boolean {
   if (value.alignment !== before.alignment) patch.alignment = value.alignment
   if (value.direction !== before.direction) patch.direction = value.direction
   if (value.flipX !== before.flipX) patch.flipX = value.flipX
+  if (value.body && value.body !== before.body) {
+    try {
+      const body = normalizePdfStructuredContent(value.body)
+      if (JSON.stringify(body) !== JSON.stringify(before.body)) patch.body = body
+    } catch {
+      error.value = '请检查内容长度、段落样式或表格尺寸。'
+      return false
+    }
+  }
   if (object.image && value.crop.some((edge, index) => before.crop[index] !== edge)) {
     const [left, top, right, bottom] = value.crop
     if (left == null || top == null || right == null || bottom == null || ![left, top, right, bottom].every(edge => Number.isFinite(edge) && edge >= 0)
@@ -117,13 +170,18 @@ function commitDraft(): boolean {
     patch.image = { ...object.image, crop: [left / 100, top / 100, 1 - right / 100, 1 - bottom / 100] }
   }
   error.value = ''
+  const selectedCell = tableEditor.value?.selectedId()
   applying = true
   try {
     if (Object.keys(patch).length && !props.applyPatch(object.id, patch, context.revision)) {
       error.value = '对象属性未能提交。'
       return false
     }
+    value.body = patch.body ?? before.body
     baseline = { ...value, crop: [...value.crop] }
+    if (selectedCell && patch.body?.kind === 'table') void nextTick(() => {
+      if (props.object?.id === context.objectId && props.page.id === context.pageId) selectSavedTableCell(selectedCell)
+    })
     return true
   } finally { applying = false }
 }
@@ -141,6 +199,15 @@ function resetCrop(): void {
     <header><span>{{ object ? labels[object.kind] : '对象属性' }}</span><Tooltip title="关闭对象属性"><Button type="text" size="small" aria-label="关闭对象属性" @click="emit('close')"><template #icon><X :size="15" /></template></Button></Tooltip></header>
     <Form v-if="object && draft" class="pdf-object-form" layout="vertical" :model="draft" :disabled="!editable" @submit.prevent="commitDraft"
       @compositionstart="composing = true" @compositionend="composing = false">
+      <template v-if="draft.body">
+        <PdfTableContentFields v-if="draft.body.kind === 'table' && object.body?.kind === 'table'" :key="'table-' + object.id" ref="tableEditor" :body="draft.body"
+          :saved-body="object.body" :selection="tableCell" :composing="composing" :width="tableAxesSwapped ? draft.height : draft.width"
+          :height="tableAxesSwapped ? draft.width : draft.height" @update="updateBody" @resize="resizeTable"
+          @select="selectSavedTableCell" @reject="error = $event" />
+        <PdfStructuredContentFields v-else-if="draft.body.kind !== 'table'" :key="'text-' + object.id" :body="draft.body" :composing="composing"
+          :bold="draft.bold" :italic="draft.italic" @update="updateBody" />
+        <Divider />
+      </template>
       <div class="pdf-object-number-grid">
         <FormItem v-for="entry in ([['x', '水平位置'], ['y', '垂直位置'], ['width', '宽度'], ['height', '高度']] as const)" :key="entry[0]" :label="entry[1]">
           <InputNumber v-model:value="draft[entry[0]]" :min="0" :step="1" suffix="pt" :aria-label="entry[1]" size="small" />
@@ -150,7 +217,7 @@ function resetCrop(): void {
       <FormItem v-if="object.kind === 'line'"><Checkbox v-model:checked="draft.flipX">反向斜线</Checkbox></FormItem>
 
       <Divider />
-      <div v-if="hasTextAndFill" class="pdf-object-color-row">
+      <div v-if="hasTextAndFill || draft.body?.kind === 'paragraph' || draft.body?.kind === 'list'" class="pdf-object-color-row">
         <FormItem><Checkbox v-model:checked="draft.fillEnabled">填充</Checkbox></FormItem>
         <FormItem><ColorPicker v-model:value="draft.fill" value-format="hex" disabled-alpha :disabled="!draft.fillEnabled" aria-label="对象填充色" size="small" /></FormItem>
       </div>
@@ -173,17 +240,17 @@ function resetCrop(): void {
         <Button type="text" size="small" :disabled="draft.crop.every(edge => edge === 0)" @click="resetCrop"><template #icon><RotateCcw :size="14" /></template>恢复整图</Button>
       </template>
 
-      <template v-if="hasTextAndFill">
+      <template v-if="hasTextAndFill || draft.body">
         <Divider />
-        <FormItem label="文字"><Input.TextArea v-model:value="draft.text" :rows="4" :maxlength="65536" aria-label="对象文字" /></FormItem>
+        <FormItem v-if="hasTextAndFill" label="文字"><Input.TextArea v-model:value="draft.text" :rows="4" :maxlength="65536" aria-label="对象文字" /></FormItem>
         <FormItem label="字体" :html-for="`${fieldsId}-font`"><AutoComplete :id="`${fieldsId}-font`" v-model:value="draft.fontName" :options="fontOptions" :virtual="false" size="small" /></FormItem>
         <div class="pdf-object-number-grid">
           <FormItem label="字号"><InputNumber v-model:value="draft.fontSize" :min="1" :max="288" suffix="pt" aria-label="对象字号" size="small" /></FormItem>
-          <FormItem label="文字颜色"><ColorPicker v-model:value="draft.textColor" value-format="hex" disabled-alpha aria-label="对象文字颜色" size="small" /></FormItem>
+          <FormItem v-if="draft.body?.kind !== 'table'" label="文字颜色"><ColorPicker v-model:value="draft.textColor" value-format="hex" disabled-alpha aria-label="对象文字颜色" size="small" /></FormItem>
         </div>
         <div class="pdf-object-font-flags"><FormItem><Checkbox v-model:checked="draft.bold">粗体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.italic">斜体</Checkbox></FormItem><FormItem><Checkbox v-model:checked="draft.wrap">自动换行</Checkbox></FormItem></div>
         <FormItem label="对齐" :html-for="`${fieldsId}-alignment`"><Select :id="`${fieldsId}-alignment`" v-model:value="draft.alignment" :options="alignmentOptions" :virtual="false" size="small" /></FormItem>
-        <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="directionOptions" :virtual="false" size="small" /></FormItem>
+        <FormItem label="方向" :html-for="`${fieldsId}-direction`"><Select :id="`${fieldsId}-direction`" v-model:value="draft.direction" :options="draft.body ? directionOptions.slice(0, 2) : directionOptions" :virtual="false" size="small" /></FormItem>
       </template>
       <Alert v-if="error" type="error" :title="error" show-icon />
       <Button type="primary" size="small" block :disabled="composing || !editable" @click="commitDraft">应用属性</Button>

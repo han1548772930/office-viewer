@@ -64,13 +64,15 @@ impl Store {
     }
     pub fn media(&self,unit:&str,user:&str,media_id:&str)->Result<(MediaInfo,Vec<u8>)> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
-        let row=connection.query_row("SELECT mime_type,name,sha256,bytes,created_at FROM media WHERE unit_id=? AND media_id=?",params![unit,media_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Vec<u8>>(3)?,row.get::<_,i64>(4)?))).optional()?.ok_or_else(ApiError::not_found)?;
+        let statement = format!("SELECT mime_type,name,sha256,bytes,created_at FROM media m WHERE unit_id=?1 AND media_id=?3 AND {}", crate::pdf_model::VISIBLE_MEDIA);
+        let row=connection.query_row(&statement,params![unit,user,media_id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,Vec<u8>>(3)?,row.get::<_,i64>(4)?))).optional()?.ok_or_else(ApiError::not_found)?;
         Ok((MediaInfo{media_id:media_id.into(),unit_id:unit.into(),mime_type:row.0,name:row.1,sha256:row.2,byte_length:row.3.len(),created_at:row.4},row.3))
     }
     pub fn media_manifest(&self,unit:&str,user:&str)->Result<Vec<MediaInfo>> {
         let connection=self.connection()?; Self::active(&connection,user)?; permissions::authorize(&connection,unit,user,Action::View,&Targets::whole())?;
-        let mut statement=connection.prepare("SELECT media_id,mime_type,name,sha256,length(bytes),created_at FROM media WHERE unit_id=? ORDER BY media_id LIMIT 10001")?;
-        let rows=statement.query_map([unit],|row|Ok(MediaInfo{media_id:row.get(0)?,unit_id:unit.into(),mime_type:row.get(1)?,name:row.get(2)?,sha256:row.get(3)?,byte_length:crate::sqlite_numbers::count(row, 4)?,created_at:row.get(5)?}))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let statement = format!("SELECT media_id,mime_type,name,sha256,length(bytes),created_at FROM media m WHERE unit_id=?1 AND {} ORDER BY media_id LIMIT 10001", crate::pdf_model::VISIBLE_MEDIA);
+        let mut statement=connection.prepare(&statement)?;
+        let rows=statement.query_map(params![unit,user],|row|Ok(MediaInfo{media_id:row.get(0)?,unit_id:unit.into(),mime_type:row.get(1)?,name:row.get(2)?,sha256:row.get(3)?,byte_length:crate::sqlite_numbers::count(row, 4)?,created_at:row.get(5)?}))?.collect::<std::result::Result<Vec<_>,_>>()?;
         if rows.len()>10000{return Err(ApiError::new(413,"RESOURCE_LIMIT","Media manifest exceeds its row budget."));} Ok(rows)
     }
     pub fn media_manifest_for_snapshot(&self,unit:&str,user:&str,model:&Value)->Result<Vec<MediaInfo>> {

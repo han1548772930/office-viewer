@@ -13,16 +13,19 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, index, stampName, zoom, layout, value: setting } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, index, stampName, zoom, layout, value: setting, at, rows, columns } = value as PdfWorkbenchActionParams
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
     || index !== undefined && !Number.isSafeInteger(index)
     || stampName !== undefined && typeof stampName !== 'string'
     || setting !== undefined && typeof setting !== 'string' && !Number.isFinite(setting)
     || zoom !== undefined && zoom !== 'fit-page' && zoom !== 'fit-width' && !Number.isFinite(zoom)
-    || layout !== undefined && layout !== 'single' && layout !== 'continuous') {
+    || layout !== undefined && layout !== 'single' && layout !== 'continuous'
+    || at !== undefined && (!Array.isArray(at) || at.length !== 2 || !at.every(point => Number.isFinite(point) && point >= 0 && point <= 1))
+    || rows !== undefined && (!Number.isSafeInteger(rows) || rows < 1)
+    || columns !== undefined && (!Number.isSafeInteger(columns) || columns < 1)) {
     throw new TypeError('Invalid PDF workbench parameters.')
   }
-  return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting })
+  return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns })
 }
 
 /** Routes view operations to a mounted workbench without storing view state in the PDF. */

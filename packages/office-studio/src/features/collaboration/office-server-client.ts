@@ -71,7 +71,7 @@ export class OfficeServerClient {
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, this.options.timeoutMs ?? 30_000)
     try {
       const token = await abortableToken(this.options.token, controller.signal)
-      if (!token || /[\r\n]/.test(token)) throw new OfficeServerError('AUTH_REQUIRED', '后端连接缺少有效登录凭据。')
+      if (!token || /[\r\n]/.test(token)) throw new OfficeServerError('AUTH_REQUIRED', '后端连接缺少有效登录凭据。', 401)
       if (this.loginToken !== undefined && token !== this.loginToken) throw new OfficeServerError('AUTH_CHANGED', '后端凭据已更换，请释放旧连接并重新登录。', 401)
       this.loginToken = token
       if (controller.signal.aborted) throw new DOMException('后端请求已取消。', 'AbortError')
@@ -105,10 +105,16 @@ export class OfficeServerClient {
       let data: unknown
       try { data = text ? JSON.parse(text) : null } catch { throw new OfficeServerError('PROTOCOL_INVALID', '后端响应不是有效 JSON。', response.status) }
       if (!response.ok) {
-        syncRecord(data, '后端错误')
-        const error = data.error && typeof data.error === 'object' && !Array.isArray(data.error) ? data.error : data
-        throw new OfficeServerError(syncString(error.code), syncString(error.message, '错误信息'), response.status, error.retryable === true,
-          error.details === undefined ? undefined : cloneSyncValue(error.details))
+        let failure: OfficeServerError
+        try {
+          syncRecord(data, '后端错误')
+          const error = data.error && typeof data.error === 'object' && !Array.isArray(data.error) ? data.error : data
+          failure = new OfficeServerError(syncString(error.code), syncString(error.message, '错误信息'), response.status, error.retryable === true,
+            error.details === undefined ? undefined : cloneSyncValue(error.details))
+        } catch {
+          failure = new OfficeServerError('PROTOCOL_INVALID', '后端错误响应的结构无效。', response.status)
+        }
+        throw failure
       }
       return data
     } catch (error) {
@@ -120,6 +126,18 @@ export class OfficeServerClient {
   private unit(unitId: string): string { return `units/${encodeURIComponent(syncIdentity(unitId))}` }
   async identity(options?: OfficeServerRequestOptions): Promise<OfficeServerIdentity> {
     return decodeServerIdentity(await this.request('me', 'GET', undefined, options))
+  }
+  /** Bind a previously authorized offline PDF to the same bearer credential. */
+  async pdfOfflineCredentialFingerprint(options: OfficeServerRequestOptions = {}): Promise<string> {
+    if (this.disposed) throw new OfficeServerError('DISPOSED', '后端连接已释放。')
+    const signal = options.signal ?? new AbortController().signal
+    const token = await abortableToken(this.options.token, signal)
+    signal.throwIfAborted()
+    if (!token || /[\r\n]/.test(token)) throw new OfficeServerError('AUTH_REQUIRED', '后端连接缺少有效登录凭据。', 401)
+    if (this.loginToken !== undefined && this.loginToken !== token) throw new OfficeServerError('AUTH_CHANGED', '后端凭据已更换。', 401)
+    const bytes = new TextEncoder().encode(JSON.stringify(['office-pdf-offline', this.baseUrl, token]))
+    try { return await officeOleDigest(bytes) }
+    finally { bytes.fill(0) }
   }
   async acceptExternalAccess(displayName: string, options?: OfficeServerRequestOptions): Promise<OfficeExternalAccess> {
     const value = await this.request('access/accept', 'POST', { protocolVersion: OFFICE_SERVER_PROTOCOL, displayName: externalDisplayName(displayName) }, options)
@@ -188,14 +206,32 @@ export class OfficeServerClient {
       throw new OfficeServerError('PROTOCOL_INVALID', '附件上传的目标、长度或 SHA-256 不一致。')
     return { unitId: targetUnitId, mediaId: syncIdentity(result.mediaId), size: bytes.length, sha256 }
   }
+  async stagePdfMedia(file: File, target: OfficeOleAttachmentRef, options?: OfficeServerRequestOptions): Promise<void> {
+    if (file.size !== target.size) throw new OfficeServerError('PROTOCOL_INVALID', '待上传的 PDF 资源长度不一致。')
+    const path = `${this.unit(target.unitId)}/media/${encodeURIComponent(syncIdentity(target.mediaId))}`
+    const value = await this.request(path, 'PUT', undefined, options, false, { body: file, mimeType: file.type, name: file.name })
+    syncRecord(value, 'PDF 资源暂存结果')
+    if (value.unitId !== target.unitId || value.mediaId !== target.mediaId || value.sha256 !== target.sha256 || value.byteLength !== target.size) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '服务端的 PDF 资源暂存确认与请求不一致。')
+    }
+  }
   async readMedia(reference: OfficeOleAttachmentRef, options?: OfficeServerRequestOptions): Promise<Uint8Array<ArrayBuffer>> {
     const result = await this.request(`${this.unit(reference.unitId)}/media/${encodeURIComponent(syncIdentity(reference.mediaId))}`, 'GET', undefined, options, true)
-    if (!(result instanceof Uint8Array) || result.byteLength !== reference.size) throw new OfficeServerError('PROTOCOL_INVALID', '附件原文件长度无效。')
-    // request() allocates an owned ArrayBuffer after the bounded stream read.
-    return new Uint8Array(result)
+    if (!(result instanceof Uint8Array) || !(result.buffer instanceof ArrayBuffer) || result.byteLength !== reference.size) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '附件原文件长度无效。')
+    }
+    return new Uint8Array(result.buffer, result.byteOffset, result.byteLength)
   }
   async snapshot(unitId: string, revision?: number, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
     return decodeSyncSnapshot(await this.request(this.unit(unitId) + '/snapshot' + (revision === undefined ? '' : `?revision=${syncInteger(revision)}`), 'GET', undefined, options))
+  }
+  async pdfExportSnapshot(unitId: string, revision?: number, options?: OfficeServerRequestOptions): Promise<SyncSnapshot> {
+    const query = revision === undefined ? '' : `&revision=${syncInteger(revision)}`
+    const confirmed = decodeSyncSnapshot(await this.request(`${this.unit(unitId)}/snapshot?purpose=pdf-export${query}`, 'GET', undefined, options))
+    if (confirmed.unitId !== unitId || confirmed.model.kind !== 'pdf' || revision !== undefined && confirmed.revision !== revision) {
+      throw new OfficeServerError('PROTOCOL_INVALID', '确认导出的 PDF 或修订不一致。')
+    }
+    return confirmed
   }
   async changesets(unitId: string, afterRevision: number, options?: OfficeServerRequestOptions): Promise<SyncChangesetPage> {
     return decodeSyncPage(await this.request(`${this.unit(unitId)}/changesets?afterRevision=${syncInteger(afterRevision)}&limit=100`, 'GET', undefined, options))

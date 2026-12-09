@@ -5,17 +5,19 @@ import type { MenuItemType } from 'antdv-next'
 import type { FPdf, PdfContentObject, PdfContentObjectInput, PdfFormField, PdfPageLink, PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import type { DrawCommand, RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import { interactionTint } from '../../rendering/interaction-colors.ts'
 import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { annotationHex, hitPdfAnnotation, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { hitContentObject, movedObjectBounds, objectDraftCommands, objectFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectDraftCommands, objectFrameCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
 import { usePdfObjectPointer } from './use-pdf-object-pointer.ts'
+import { PDF_WORKBENCH_ACTIONS } from '../../features/pdf/pdf-workbench-actions.ts'
 
 const props = defineProps<{
   pdf: FPdf
@@ -49,8 +51,13 @@ const props = defineProps<{
   activeFieldId?: string
   fieldFrames?: readonly PdfRectangle[]
   objectTool?: PdfObjectTool | null
+  paintingFormat?: boolean
   objects?: readonly PdfContentObject[]
   selectedObject?: PdfContentObject
+  selectedCell?: PdfTableCellPosition
+  copyObject?: boolean
+  cutObject?: boolean
+  pasteObject?: boolean
   contextItems?: readonly RibbonItem[]
 }>()
 const emit = defineEmits<{
@@ -69,7 +76,8 @@ const emit = defineEmits<{
   removeAnnotation: [annotation: PdfAnnotation]
   pickField: [id: string]
   releaseField: []
-  selectObject: [id: string, openPanel: boolean]
+  selectObject: [id: string, openPanel: boolean, cell?: PdfTableCellPosition]
+  editObject: [id: string]
   createObject: [input: PdfContentObjectInput, revision: number]
   transformObject: [id: string, bounds: PdfObjectBounds, revision: number]
   objectAction: [id: string, action: string]
@@ -105,6 +113,10 @@ const contextMenu = computed(() => {
 const menuItems = computed<MenuItemType[]>(() => {
   const items: MenuItemType[] = []
   if (pageMenu.value?.copy) items.push({ key: 'copy', label: '复制文字' })
+  if (pageMenu.value?.object) items.push({ key: 'copy-object', label: '复制', disabled: !props.copyObject },
+    { key: 'cut-object', label: '剪切', disabled: !props.cutObject })
+  if (pageMenu.value?.object?.kind === 'text') items.push({ key: 'edit-text', label: '编辑文字' })
+  if (props.pasteObject) items.push({ key: 'paste-object', label: '粘贴' })
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接' }, { key: 'remove', label: '删除链接', danger: true })
   if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注' }, { key: 'remove-annotation', label: '删除批注', danger: true })
   if (pageMenu.value?.object) items.push({ key: 'properties', label: '对象属性' }, { key: 'front', label: '置于顶层' }, { key: 'back', label: '置于底层' },
@@ -128,7 +140,7 @@ let drag: {
 const objectPointer = usePdfObjectPointer({
   tool: () => props.objectTool, objects: () => props.objects ?? [], selected: () => props.selectedObject,
   revision: () => props.revision, rotation: () => props.page.rotation, width: () => props.width, height: () => props.height,
-  select: (id, openPanel) => emit('selectObject', id, openPanel), create: (input, revision) => emit('createObject', input, revision),
+  select: (id, openPanel, cell) => emit('selectObject', id, openPanel, cell), create: (input, revision) => emit('createObject', input, revision),
   transform: (id, bounds, revision) => emit('transformObject', id, bounds, revision),
 })
 
@@ -165,6 +177,12 @@ function onPointerDown(event: PointerEvent): void {
   if (!point) return
   cancelPointer()
   pageMenu.value = undefined
+  if (props.paintingFormat && props.objectTool === 'select-object') {
+    const target = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
+    event.preventDefault()
+    if (target) emit('selectObject', target.id, false)
+    return
+  }
   if (props.objectTool && objectPointer.start(event, element, point)) return
   if (props.filling) {
     event.preventDefault()
@@ -300,17 +318,24 @@ function openPageMenu(event: MouseEvent): void {
   const point = pointAt(event, event.currentTarget)
   if (point && props.objectTool === 'select-object') {
     const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
-    if (object || contextMenu.value.items.length) { event.preventDefault(); event.stopPropagation(); pageMenu.value = { point, object } }
+    if (object || props.pasteObject || contextMenu.value.items.length) { event.preventDefault(); event.stopPropagation(); pageMenu.value = { point, object } }
     return
   }
   if (props.objectTool) return
   const link = props.editableLinks ? linkAt(event) : undefined
   const copy = point && props.textSelection?.some(rectangle => contains(rectangle, point))
   const annotation = point && props.editableAnnotations && props.annotations && hitPdfAnnotation(props.annotations, [point.x, point.y], props.page, props.width, props.height)
-  if (!point || (!link && !copy && !annotation && !contextMenu.value.items.length)) return
+  if (!point || (!link && !copy && !annotation && !props.pasteObject && !contextMenu.value.items.length)) return
   event.preventDefault()
   event.stopPropagation()
   pageMenu.value = { point, link, copy, annotation: annotation || undefined }
+}
+
+function editTextObject(event: MouseEvent): void {
+  if (!event.isTrusted || props.objectTool !== 'select-object' || !(event.currentTarget instanceof HTMLElement)) return
+  const point = pointAt(event, event.currentTarget)
+  const object = point && hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
+  if (object?.kind === 'text') { event.preventDefault(); emit('editObject', object.id) }
 }
 
 function openLinkMenu(link: PdfPageLink, event: KeyboardEvent): void {
@@ -328,6 +353,10 @@ function runPageMenu(action: string | number): void {
   if (extension) {
     const invocation = ribbonInvocation(extension)
     if (menu && invocation) emit('contextCommand', invocation.commandId, invocation.params)
+    return
+  }
+  if (action === 'paste-object' && menu && props.pasteObject) {
+    emit('contextCommand', PDF_WORKBENCH_ACTIONS.paste, { pageId: props.page.id, at: [menu.point.x, menu.point.y] })
     return
   }
   if (menu?.object && props.objectTool === 'select-object') { emit('objectAction', menu.object.id, String(action)); return }
@@ -499,6 +528,8 @@ function paint(current: RenderSurface): void {
       token.value.colorPrimary, interactionTint(token.value.colorPrimary, .14)))
   } else if (props.selectedObject && props.objectTool === 'select-object') {
     const bounds = objectPreview?.bounds ?? props.selectedObject.bounds
+    if (props.selectedCell) commands.push(...tableCellFrameCommands(props.selectedObject, bounds, props.selectedCell, width, height, props.page.rotation,
+      token.value.colorPrimary, interactionTint(token.value.colorPrimary, .12)))
     commands.push(...objectFrameCommands(bounds, props.selectedObject.angle, width, height, token.value.colorPrimary,
       token.value.colorBgContainer, Math.max(3, 6 * width / props.width)))
   }
@@ -509,7 +540,7 @@ watch([() => geometry.value.width, () => geometry.value.height, () => props.high
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
-  objectPointer.preview, () => props.selectedObject, () => props.objectTool], () => {
+  objectPointer.preview, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
   if (surface.value) paint(surface.value)
 }, { flush: 'post' })
 
@@ -544,13 +575,13 @@ onBeforeUnmount(() => {
     :style="{ width: `${width}px`, height: `${height}px` }"
     @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="hoverLink = false"
     @pointercancel="cancelPointer($event.pointerId)" @lostpointercapture="lostPointerCapture"
-    @click="onPageClick" @contextmenu="openPageMenu">
+    @click="onPageClick" @dblclick="editTextObject" @contextmenu="openPageMenu">
     <div ref="host" class="pdf-raster" :style="canvasStyle" />
     <div v-if="loading && !painted && !thumbnail" class="pdf-raster-state" role="status" aria-label="正在绘制 PDF 页面"><Spin /></div>
     <Alert v-if="error && !thumbnail" class="pdf-raster-error" type="error" :title="error" show-icon />
     <PdfPageLinkFocus v-if="painted && links?.length && !drawingRegion && !selectionRegion && !annotationTool && !markingText && !filling && !objectTool" :links="links" :page-number="pageNumber" :editable="editableLinks"
       @follow="(id, event) => emit('followLink', id, event)" @menu="openLinkMenu" />
-    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || contextMenu.items.length" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
+    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || pasteObject || contextMenu.items.length" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
       :menu="{ items: menuItems, onClick: ({ key }) => runPageMenu(key) }" @open-change="open => { if (!open) pageMenu = undefined }">
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>

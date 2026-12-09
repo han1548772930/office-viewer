@@ -12,6 +12,8 @@ export interface SyncJournal {
   write(record: SyncJournalRecord): Promise<void>
   /** Linked edits must persist every participant before any can be sent. */
   writeBatch?(records: readonly SyncJournalRecord[]): Promise<void>
+  readResource?(server: string, userId: string, unitId: string, resourceId: string): Promise<Blob | undefined>
+  writeResource?(server: string, userId: string, unitId: string, resourceId: string, blob: Blob): Promise<void>
   remove(server: string, userId: string, unitId: string): Promise<void>
   dispose(): void
 }
@@ -122,6 +124,14 @@ export class IndexedDbSyncJournal implements SyncJournal {
   async write(record: SyncJournalRecord): Promise<void> {
     const valid = decodeSyncJournal(cloneSyncValue(record, 256 * 1024 * 1024))
     await this.transact('readwrite', store => store.put(valid, this.key(valid.server, valid.userId, valid.unitId)))
+  }
+  async readResource(server: string, userId: string, unitId: string, resourceId: string): Promise<Blob | undefined> {
+    const value: unknown = await this.transact('readonly', store => store.get(JSON.stringify([server, userId, unitId, resourceId])))
+    if (value !== undefined && !(value instanceof Blob)) throw new OfficeServerError('OFFLINE_INVALID', '离线资源的内容无效。')
+    return value
+  }
+  async writeResource(server: string, userId: string, unitId: string, resourceId: string, blob: Blob): Promise<void> {
+    await this.transact('readwrite', store => store.put(blob, JSON.stringify([server, userId, unitId, resourceId])))
   }
   async writeBatch(records: readonly SyncJournalRecord[]): Promise<void> {
     if (!Array.isArray(records) || records.length < 2 || records.length > 100) throw new OfficeServerError('OFFLINE_INVALID', '联合日志需要 2 至 100 个文档。')

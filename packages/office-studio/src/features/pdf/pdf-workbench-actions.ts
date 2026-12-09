@@ -8,6 +8,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   quickPrint: 'pdf.ui.quick-print',
   information: 'pdf.ui.document-information',
   fileTools: 'pdf.ui.open-file-tools',
+  versionHistory: 'pdf.ui.version-history',
   formTools: 'pdf.ui.open-form-tools',
   redactionTools: 'pdf.ui.open-redaction-tools',
   find: 'pdf.ui.find',
@@ -20,6 +21,11 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   toggleEditMode: 'pdf.ui.toggle-edit-mode',
   selectAllText: 'pdf.ui.select-all-text',
   copyText: 'pdf.ui.copy-text',
+  copy: 'pdf.ui.copy',
+  cut: 'pdf.ui.cut',
+  paste: 'pdf.ui.paste',
+  formatPainter: 'pdf.ui.format-painter',
+  clearFormatting: 'pdf.ui.clear-formatting',
   annotationHighlight: 'pdf.ui.annotation-highlight',
   annotationUnderline: 'pdf.ui.annotation-underline',
   annotationStrikeout: 'pdf.ui.annotation-strikeout',
@@ -35,6 +41,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   previousField: 'pdf.ui.previous-field',
   nextField: 'pdf.ui.next-field',
   clearFields: 'pdf.ui.clear-fields',
+  submitForm: 'pdf.ui.submit-form',
   resetFields: 'pdf.ui.reset-fields',
   formProperties: 'pdf.ui.form-properties',
   designForm: 'pdf.ui.design-form',
@@ -46,6 +53,9 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   removeFormField: 'pdf.ui.remove-form-field',
   selectObject: 'pdf.ui.select-object',
   insertTextBox: 'pdf.ui.insert-text-box',
+  insertParagraph: 'pdf.ui.insert-paragraph',
+  insertTable: 'pdf.ui.insert-table',
+  insertContentList: 'pdf.ui.insert-content-list',
   insertDivider: 'pdf.ui.insert-divider',
   insertRectangle: 'pdf.ui.insert-rectangle',
   insertEllipse: 'pdf.ui.insert-ellipse',
@@ -121,6 +131,9 @@ export interface PdfWorkbenchActionParams {
   value?: string | number
   zoom?: PdfZoom
   layout?: PdfPageLayout
+  at?: readonly [number, number]
+  rows?: number
+  columns?: number
 }
 
 const actionIds: ReadonlySet<string> = new Set(Object.values(PDF_WORKBENCH_ACTIONS))

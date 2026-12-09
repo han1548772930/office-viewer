@@ -360,7 +360,15 @@ fn route(store: &Store, request: Request) -> Result<Output> {
             json_body::<crate::store::CreateUnitWithMedia>(&request.body)?,
         )?),
         ("GET", ["units", unit, "snapshot"]) => {
-            output(store.snapshot(unit, user, number(&query, "revision")?)?)
+            let revision = number(&query, "revision")?;
+            if query
+                .get("purpose")
+                .is_some_and(|purpose| purpose == "pdf-export")
+            {
+                output(store.pdf_export_snapshot(unit, user, revision)?)
+            } else {
+                output(store.snapshot(unit, user, revision)?)
+            }
         }
         ("GET", ["units", unit, "changesets"]) => output(store.changesets(
             unit,
@@ -461,6 +469,14 @@ fn route(store: &Store, request: Request) -> Result<Output> {
                 bytes,
             })
         }
+        ("PUT", ["units", unit, "media", media]) => output(store.stage_pdf_media(
+            unit,
+            user,
+            media,
+            &request.mime,
+            &decode(&request.name, false)?,
+            &request.body,
+        )?),
         ("DELETE", ["units", unit, "media", media]) => {
             store.delete_media(unit, user, media)?;
             Ok(Output::Empty)

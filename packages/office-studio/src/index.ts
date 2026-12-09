@@ -37,7 +37,16 @@ export type { OfficeExportCommandInput } from './api/office-export-commands'
 export * from './features/history/unit-comparison-types'
 export { FUnitComparison } from './api/facade'
 export { FPdf, FPdfPage, PDF_COMMANDS } from './api/pdf-facade.ts'
+export type { PdfObjectClipboardData } from './features/pdf/pdf-object-clipboard.ts'
+export type { PdfServerOptions, PdfServerOpenOptions, PdfConfirmedExportOptions } from './api/pdf-server-facade.ts'
+export { OfficeServerPdfTransport, type ConfirmedOfficePdf, type OfficePdfRevisionOptions } from './features/collaboration/pdf-server-document.ts'
 export { FPdfDivider, type PdfDividerInsertOptions, type PdfDividerStroke, type PdfDividerTransform } from './api/pdf-divider.ts'
+export { FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
+  type PdfParagraphInsertOptions, type PdfListInsertOptions, type PdfTableInsertOptions } from './api/pdf-structured-content.ts'
+export { PDF_LIST_PRESETS, PDF_TABLE_THEMES } from './features/pdf/pdf-structured-content.ts'
+export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfParagraphBlockInput, PdfParagraphStyle,
+  PdfBlockTextStyle, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
+  PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
 export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './features/pdf/pdf-content-object-model.ts'
 export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
@@ -51,6 +60,9 @@ export type { PdfDownloadFormat, PdfDownloadOptions } from './api/pdf-facade.ts'
 export type { PdfFilePermissions, PdfFilePermissionSettings, PdfProtectionOptions, PdfProtectionOutputOptions, PdfRedactionSelection } from './api/pdf-facade.ts'
 export type { PdfOcrOptions, PdfOcrSelection, PdfOcrService, PdfOcrServiceFactory, PdfOcrSpan } from './features/pdf/pdf-ocr-model.ts'
 export type { PdfFormDesignChange, PdfFormDesignField, PdfFormDesignWidget, PdfFormField, PdfFormKind, PdfFormValue } from './api/pdf-facade.ts'
+export type { PdfFormAction, PdfFormSubmissionDiagnosticCode, PdfFormSubmissionField, PdfFormSubmissionFormat, PdfFormSubmissionOptions,
+  PdfFormSubmissionRequest, PdfFormSubmissionResult, PdfFormSubmissionService } from './features/pdf/pdf-form-submission.ts'
+export { createBrowserPdfFormSubmissionService } from './features/pdf/pdf-browser-form-submission.ts'
 export type { PdfContentObject, PdfContentObjectInput, PdfContentObjectKind, PdfContentAlignment, PdfContentDirection } from './api/pdf-facade.ts'
 export type { PdfContentImage, PdfContentImageAsset, PdfContentImageFormat } from './api/pdf-facade.ts'
 export type { NativePdfTaskOptions, PdfDocumentInformation, PdfOutlineEntry, PdfRenderedPage, PdfSearchMatch,

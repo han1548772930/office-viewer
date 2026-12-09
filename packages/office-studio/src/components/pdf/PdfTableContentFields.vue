@@ -1,0 +1,266 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, useId, watch } from 'vue'
+import { Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
+import { MAX_PDF_TABLE_CELLS, PDF_TABLE_THEMES, pdfStructuredRgb,
+  type PdfBlockAlignment, type PdfTableCellStyle, type PdfTableContent, type PdfTableThemeId, type PdfTextFill } from '../../features/pdf/pdf-structured-content.ts'
+import { updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
+import { changePdfTableAxis, mergePdfTableCells, pdfTableAxisSize, pdfTableRangeAtCell, setPdfTableAxisSize, splitPdfTableCell,
+  type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
+import { annotationHex } from './pdf-annotation-tools.ts'
+
+type Axis = 'row' | 'column'
+type Edge = 'top' | 'right' | 'bottom' | 'left'
+const props = defineProps<{
+  body: PdfTableContent
+  savedBody: PdfTableContent
+  selection?: PdfTableCellPosition
+  width: number | null
+  height: number | null
+  composing: boolean
+}>()
+const emit = defineEmits<{
+  update: [body: PdfTableContent]
+  resize: [body: PdfTableContent, axis: Axis, extent: number]
+  select: [id: string]
+  reject: [reason: string]
+}>()
+const fieldsId = useId()
+const activeId = ref('')
+const editor = ref<{ nativeElement?: HTMLElement }>()
+const anchor = computed(() => {
+  const table = props.body, index = Math.max(0, table.cells.findIndex(cell => cell.id === activeId.value))
+  return pdfTableRangeAtCell(table, { row: Math.floor(index / table.columnCount), column: index % table.columnCount })
+})
+const selected = computed(() => props.body.cells[anchor.value.top * props.body.columnCount + anchor.value.left]!)
+const externalId = computed(() => {
+  const table = props.savedBody, cell = props.selection
+  return cell && table.cells[cell.row * table.columnCount + cell.column]?.id
+})
+watch(externalId, id => { if (id && props.body.cells.some(cell => cell.id === id)) activeId.value = id }, { immediate: true })
+defineExpose({ selectedId: () => selected.value.id })
+
+const tailRow = ref<number | null>(null), tailColumn = ref<number | null>(null)
+watch([() => selected.value.id, () => props.body.rowCount, () => props.body.columnCount], () => { tailRow.value = tailColumn.value = null })
+const merged = computed(() => anchor.value.top !== anchor.value.bottom || anchor.value.left !== anchor.value.right)
+const tail = computed(() => ({ row: (tailRow.value ?? anchor.value.top + 1) - 1, column: (tailColumn.value ?? anchor.value.left + 1) - 1 }))
+const hasMergeRange = computed(() => tail.value.row !== anchor.value.top || tail.value.column !== anchor.value.left)
+const rowExtent = computed(() => props.height === null ? null : pdfTableAxisSize(props.body.rowSizes, anchor.value.top, props.height))
+const columnExtent = computed(() => props.width === null ? null : pdfTableAxisSize(props.body.columnSizes, anchor.value.left, props.width))
+const themes = PDF_TABLE_THEMES.map((value, index) => ({ value, label: ['无强调', '浅色', '中等', '深色'][index] }))
+const regions = [
+  { key: 'firstRow', label: '首行' }, { key: 'firstCol', label: '首列' }, { key: 'lastRow', label: '末行' },
+  { key: 'lastCol', label: '末列' }, { key: 'bandRow', label: '交替行' }, { key: 'bandCol', label: '交替列' },
+] as const
+const horizontal = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
+const vertical = [{ value: 'top', label: '顶部' }, { value: 'middle', label: '居中' }, { value: 'bottom', label: '底部' }]
+const edges = [{ value: 'top', label: '上' }, { value: 'right', label: '右' }, { value: 'bottom', label: '下' }, { value: 'left', label: '左' }] as const
+const edge = ref<Edge>('top')
+const defaultPadding = { top: 3, right: 3, bottom: 3, left: 3 }
+const border = computed(() => selected.value.style?.borders?.[edge.value])
+const cellFill = computed(() => {
+  const fill = selected.value.style?.fill
+  return typeof fill === 'object' && 'color' in fill ? fill.color : fill
+})
+
+function colorHex(color?: PdfTextFill): string | undefined { return color ? annotationHex(pdfStructuredRgb(color)) : undefined }
+function colorValue(value: unknown): string | undefined { return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined }
+function select(row: number, column: number, table = props.body): void {
+  if (props.composing || !Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0 || row >= table.rowCount || column >= table.columnCount) return
+  const range = pdfTableRangeAtCell(table, { row, column })
+  activeId.value = table.cells[range.top * table.columnCount + range.left]!.id
+  emit('select', activeId.value)
+}
+
+function selectAxis(axis: Axis, value: unknown): void {
+  if (typeof value !== 'number') return
+  select(axis === 'row' ? value - 1 : anchor.value.top, axis === 'column' ? value - 1 : anchor.value.left)
+}
+
+function selectAdjacent(event: KeyboardEvent): void {
+  if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || props.composing) return
+  const table = props.body, { top, left } = anchor.value, delta = event.shiftKey ? -1 : 1
+  let index = top * table.columnCount + left + delta
+  while (index >= 0 && index < table.cells.length) {
+    const row = Math.floor(index / table.columnCount), column = index % table.columnCount
+    const range = pdfTableRangeAtCell(table, { row, column })
+    if (row !== range.top || column !== range.left) {
+      const next = delta > 0 ? range.right + 1 : range.left - (row === range.top ? 0 : 1)
+      index = row * table.columnCount + next
+      continue
+    }
+    event.preventDefault()
+    select(row, column)
+    void nextTick(() => editor.value?.nativeElement?.focus())
+    return
+  }
+}
+
+function setText(text: string): void {
+  if (text !== selected.value.text) emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, text })) })
+}
+
+function setStyle(style: PdfTableCellStyle | undefined): void {
+  emit('update', { ...props.body, cells: updatePdfRecord(props.body.cells, selected.value.id, cell => ({ ...cell, style })) })
+}
+function updateStyle(change: Partial<PdfTableCellStyle>): void { setStyle({ ...selected.value.style, ...change }) }
+
+function changeAxis(axis: Axis, action: 'insert' | 'remove'): void {
+  if (props.composing) return
+  const { top, left, bottom, right } = anchor.value
+  const index = axis === 'row' ? action === 'insert' ? bottom + 1 : top : action === 'insert' ? right + 1 : left
+  const table = changePdfTableAxis(props.body, axis, index, action)
+  emit('update', table)
+  const row = axis === 'row' ? Math.min(index, table.rowCount - 1) : top
+  const column = axis === 'column' ? Math.min(index, table.columnCount - 1) : left
+  select(row, column, table)
+}
+
+function setTrackSize(axis: Axis, value: unknown): void {
+  const extent = axis === 'row' ? props.height : props.width
+  if (typeof value !== 'number' || value <= 0 || extent === null || extent <= 0 || props.composing) return
+  const field = axis === 'row' ? 'rowSizes' : 'columnSizes'
+  try {
+    const next = setPdfTableAxisSize(props.body[field], axis === 'row' ? anchor.value.top : anchor.value.left, value, extent)
+    emit('resize', { ...props.body, [field]: next.sizes }, axis, next.extent)
+  } catch {
+    emit('reject', '请输入有效的行高或列宽。')
+  }
+}
+
+function merge(): void {
+  if (props.composing || !hasMergeRange.value) return
+  const { top, left, bottom, right } = anchor.value, { row, column } = tail.value
+  try {
+    const table = mergePdfTableCells(props.body, { top: Math.min(top, row), left: Math.min(left, column), bottom: Math.max(bottom, row), right: Math.max(right, column) })
+    emit('update', table)
+    select(top, left, table)
+  } catch {
+    emit('reject', '请完整选中相交的合并单元格。')
+  }
+}
+
+function split(): void {
+  if (props.composing || !merged.value) return
+  const { top, left } = anchor.value
+  emit('update', splitPdfTableCell(props.body, top, left))
+}
+
+function setTheme(value: unknown): void {
+  if (typeof value === 'string' && PDF_TABLE_THEMES.includes(value as PdfTableThemeId)) {
+    emit('update', { ...props.body, theme: { ...props.body.theme, styleId: value as PdfTableThemeId } })
+  }
+}
+
+function setPadding(side: Edge, value: unknown): void {
+  if (typeof value === 'number') updateStyle({ padding: { ...(selected.value.style?.padding ?? defaultPadding), [side]: value } })
+}
+
+function setBorder(change: { color?: string; width?: number }): void {
+  const next = { color: '#b0bacc', width: .6, ...border.value, ...change }
+  updateStyle({ borders: { ...selected.value.style?.borders, [edge.value]: next } })
+}
+</script>
+
+<template>
+  <div class="pdf-cell-editor-grid">
+    <FormItem label="表格行">
+      <InputNumber :value="anchor.top + 1" :min="1" :max="body.rowCount" :precision="0" size="small" :disabled="composing" aria-label="表格行" @update:value="value => selectAxis('row', value)" />
+    </FormItem>
+    <FormItem label="表格列">
+      <InputNumber :value="anchor.left + 1" :min="1" :max="body.columnCount" :precision="0" size="small" :disabled="composing" aria-label="表格列" @update:value="value => selectAxis('column', value)" />
+    </FormItem>
+  </div>
+  <FormItem label="单元格文字" :html-for="fieldsId + '-text'">
+    <Input.TextArea :id="fieldsId + '-text'" :key="selected.id" ref="editor" :value="selected.text" :rows="3" :maxlength="65536" size="small"
+      :change-on-composing="false" aria-label="单元格文字" @update:value="setText" @keydown="selectAdjacent" />
+  </FormItem>
+  <Collapse :items="[{ key: 'grid', label: '表格结构' }, { key: 'theme', label: '表格样式' }, { key: 'cell', label: '单元格格式' }]" ghost size="small">
+    <template #contentRender="{ item }">
+      <template v-if="item.key === 'grid'">
+        <div class="pdf-cell-editor-grid">
+          <FormItem label="行高">
+            <InputNumber :value="rowExtent" :min=".001" :max="14400" :precision="3" size="small" suffix="pt" aria-label="表格行高" @update:value="value => setTrackSize('row', value)" />
+          </FormItem>
+          <FormItem label="列宽">
+            <InputNumber :value="columnExtent" :min=".001" :max="14400" :precision="3" size="small" suffix="pt" aria-label="表格列宽" @update:value="value => setTrackSize('column', value)" />
+          </FormItem>
+        </div>
+        <div class="pdf-cell-editor-actions">
+          <Button size="small" :disabled="composing || body.cells.length + body.columnCount > MAX_PDF_TABLE_CELLS" @click="changeAxis('row', 'insert')">在下方插入行</Button>
+          <Button size="small" :disabled="composing || body.cells.length + body.rowCount > MAX_PDF_TABLE_CELLS" @click="changeAxis('column', 'insert')">在右侧插入列</Button>
+          <Button size="small" :disabled="composing || body.rowCount === 1" @click="changeAxis('row', 'remove')">删除行</Button>
+          <Button size="small" :disabled="composing || body.columnCount === 1" @click="changeAxis('column', 'remove')">删除列</Button>
+        </div>
+        <div class="pdf-cell-editor-grid">
+          <FormItem label="合并至行">
+            <InputNumber :value="tailRow ?? anchor.top + 1" :min="1" :max="body.rowCount" :precision="0" size="small" aria-label="合并至行" @update:value="value => tailRow = typeof value === 'number' ? value : null" />
+          </FormItem>
+          <FormItem label="合并至列">
+            <InputNumber :value="tailColumn ?? anchor.left + 1" :min="1" :max="body.columnCount" :precision="0" size="small" aria-label="合并至列" @update:value="value => tailColumn = typeof value === 'number' ? value : null" />
+          </FormItem>
+        </div>
+        <div class="pdf-cell-editor-actions">
+          <Button size="small" :disabled="composing || !hasMergeRange" @click="merge">合并单元格</Button>
+          <Button size="small" :disabled="composing || !merged" @click="split">拆分单元格</Button>
+        </div>
+      </template>
+      <template v-else-if="item.key === 'theme'">
+        <FormItem label="表格主题" :html-for="fieldsId + '-theme'">
+          <Select :id="fieldsId + '-theme'" :value="body.theme?.styleId ?? 'plain'" :options="themes" :virtual="false" size="small" @update:value="setTheme" />
+        </FormItem>
+        <div class="pdf-cell-editor-actions">
+          <Checkbox v-for="region in regions" :key="region.key" :checked="body.theme?.options?.[region.key] ?? false"
+            @update:checked="value => emit('update', { ...body, theme: { ...body.theme, options: { ...body.theme?.options, [region.key]: value } } })">{{ region.label }}</Checkbox>
+        </div>
+      </template>
+      <template v-else>
+        <div class="pdf-cell-editor-grid">
+          <FormItem label="填充">
+            <ColorPicker :value="colorHex(cellFill)" value-format="hex" disabled-alpha allow-clear size="small" aria-label="单元格填充"
+              @update:value="value => updateStyle({ fill: colorValue(value) })" @clear="updateStyle({ fill: undefined })" />
+          </FormItem>
+          <FormItem label="文字颜色">
+            <ColorPicker :value="colorHex(selected.style?.fontColor)" value-format="hex" disabled-alpha allow-clear size="small" aria-label="单元格文字颜色"
+              @update:value="value => updateStyle({ fontColor: colorValue(value) })" @clear="updateStyle({ fontColor: undefined })" />
+          </FormItem>
+          <FormItem label="水平对齐" :html-for="fieldsId + '-horizontal'">
+            <Select :id="fieldsId + '-horizontal'" :value="selected.style?.horizontalAlignment" :options="horizontal" :virtual="false" allow-clear placeholder="继承对象" size="small"
+              @update:value="value => updateStyle({ horizontalAlignment: value as PdfBlockAlignment | undefined })" />
+          </FormItem>
+          <FormItem label="垂直对齐" :html-for="fieldsId + '-vertical'">
+            <Select :id="fieldsId + '-vertical'" :value="selected.style?.verticalAlign ?? 'top'" :options="vertical" :virtual="false" size="small"
+              @update:value="value => updateStyle({ verticalAlign: value as PdfTableCellStyle['verticalAlign'] })" />
+          </FormItem>
+        </div>
+        <div class="pdf-cell-editor-grid">
+          <FormItem v-for="side in edges" :key="side.value" :label="side.label + '内边距'">
+            <InputNumber :value="selected.style?.padding?.[side.value] ?? defaultPadding[side.value]" :min="0" :max="14400" suffix="pt" size="small"
+              :aria-label="side.label + '内边距'" @update:value="value => setPadding(side.value, value)" />
+          </FormItem>
+        </div>
+        <FormItem label="边框位置" :html-for="fieldsId + '-edge'">
+          <Select :id="fieldsId + '-edge'" v-model:value="edge" :options="[...edges]" :virtual="false" size="small" />
+        </FormItem>
+        <div class="pdf-cell-editor-grid">
+          <FormItem label="边框颜色">
+            <ColorPicker :value="colorHex(border?.color) ?? '#b0bacc'" value-format="hex" disabled-alpha size="small" aria-label="单元格边框颜色"
+              @update:value="value => { const color = colorValue(value); if (color) setBorder({ color }) }" />
+          </FormItem>
+          <FormItem label="边框宽度">
+            <InputNumber :value="border?.width ?? .6" :min="0" :max="72" :step=".25" suffix="pt" size="small" aria-label="单元格边框宽度"
+              @update:value="value => { if (typeof value === 'number') setBorder({ width: value }) }" />
+          </FormItem>
+        </div>
+        <div class="pdf-cell-editor-actions">
+          <Button size="small" type="text" :disabled="!border" @click="updateStyle({ borders: { ...selected.style?.borders, [edge]: undefined } })">恢复主题边框</Button>
+          <Button size="small" type="text" :disabled="!selected.style" @click="setStyle(undefined)">清除单元格格式</Button>
+        </div>
+      </template>
+    </template>
+  </Collapse>
+</template>
+
+<style scoped>
+.pdf-cell-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+.pdf-cell-editor-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-block-end: 9px; }
+</style>

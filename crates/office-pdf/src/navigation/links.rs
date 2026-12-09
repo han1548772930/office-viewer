@@ -87,15 +87,8 @@ fn target(
     }
 }
 
-/// Read native Link annotations with the same crop-box coordinate convention
-/// as ONLYOFFICE 17bd0351 core/PdfFile/PdfReader.cpp GetLinks and GetAnnotations.
-pub(crate) fn read_links(
-    document: &Document,
-    pages: &[ObjectId],
-) -> Result<Vec<PdfNativeLink>, PdfError> {
-    let catalog = document.catalog()?;
-    let destinations = Destinations::new(document, catalog, pages)?;
-    let base_url = catalog
+pub(crate) fn document_base_url(catalog: &Dictionary, document: &Document) -> Option<String> {
+    catalog
         .get_deref(b"URI", document)
         .ok()
         .and_then(|uri| uri.as_dict().ok())
@@ -106,7 +99,22 @@ pub(crate) fn read_links(
                 .is_ok_and(|bytes| bytes.len() <= MAX_URL_BYTES)
         })
         .and_then(|value| lopdf::decode_text_string(value).ok())
-        .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control));
+        .filter(|value| {
+            value.len() <= MAX_URL_BYTES
+                && !value.trim().is_empty()
+                && !value.chars().any(char::is_control)
+        })
+}
+
+/// Read native Link annotations with the same crop-box coordinate convention
+/// as ONLYOFFICE 17bd0351 core/PdfFile/PdfReader.cpp GetLinks and GetAnnotations.
+pub(crate) fn read_links(
+    document: &Document,
+    pages: &[ObjectId],
+) -> Result<Vec<PdfNativeLink>, PdfError> {
+    let catalog = document.catalog()?;
+    let destinations = Destinations::new(document, catalog, pages)?;
+    let base_url = document_base_url(catalog, document);
     let mut links = Vec::new();
     let mut ids = BTreeSet::new();
     let mut bytes = 0;

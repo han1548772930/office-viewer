@@ -167,6 +167,7 @@ impl Store {
                 ],
             )?;
         }
+        crate::pdf_model::validate_bindings(&transaction, &request.unit_id, &request.model)?;
         transaction.commit()?;
         Ok(Snapshot {
             protocol_version: PROTOCOL_VERSION,

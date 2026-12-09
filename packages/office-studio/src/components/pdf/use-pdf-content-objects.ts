@@ -3,6 +3,8 @@ import { PDF_COMMANDS, type FPdf, type PdfContentObjectInput } from '../../api/p
 import { insertPdfDivider } from '../../api/pdf-divider.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { pdfStructuredKind } from '../../features/pdf/pdf-structured-content.ts'
+import { pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { movedObjectBounds, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 
@@ -23,6 +25,7 @@ export function usePdfContentObjects(options: {
 }) {
   const mode = options.mode
   const selectedId = ref('')
+  const selectedCellId = ref('')
   const panelOpen = ref(false)
   const focusText = ref(0)
   const imageRequest = shallowRef<{ owner: Context; target?: string }>()
@@ -38,6 +41,13 @@ export function usePdfContentObjects(options: {
     try { return pdf.getContentObjects(page.id) } catch { return [] }
   })
   const selected = computed(() => objects.value.find(object => object.id === selectedId.value))
+  const selectedCell = computed<PdfTableCellPosition | undefined>(() => {
+    const table = selected.value?.body
+    if (table?.kind !== 'table') return
+    const index = Math.max(0, table.cells.findIndex(cell => cell.id === selectedCellId.value))
+    const range = pdfTableRangeAtCell(table, { row: Math.floor(index / table.columnCount), column: index % table.columnCount })
+    return { row: range.top, column: range.left }
+  })
 
   function capture(): Context | undefined {
     const page = options.page(), studio = options.studio()
@@ -70,7 +80,9 @@ export function usePdfContentObjects(options: {
     if (mode.value === 'image') mode.value = null
   }
 
-  function stop(): void { cancelImage(); mode.value = null; selectedId.value = ''; panelOpen.value = false }
+  function clearSelection(): void { selectedId.value = ''; selectedCellId.value = ''; panelOpen.value = false }
+
+  function stop(): void { cancelImage(); mode.value = null; clearSelection() }
 
   function activate(tool: PdfObjectTool): void {
     const owner = capture()
@@ -80,19 +92,28 @@ export function usePdfContentObjects(options: {
     cancelImage()
     options.stopOtherTools()
     mode.value = tool
-    selectedId.value = ''
-    panelOpen.value = false
+    clearSelection()
     options.focus()
   }
 
-  function select(id: string, openPanel = true): boolean {
+  function selectCell(cell: PdfTableCellPosition): void {
+    const table = selected.value?.body
+    if (table?.kind !== 'table' || cell.row < 0 || cell.row >= table.rowCount || cell.column < 0 || cell.column >= table.columnCount) return
+    const range = pdfTableRangeAtCell(table, cell)
+    selectedCellId.value = table.cells[range.top * table.columnCount + range.left]?.id ?? ''
+  }
+
+  function select(id: string, openPanel = true, cell?: PdfTableCellPosition): boolean {
     const owner = capture()
     if (!owner || !owns(owner)) return false
     if (id && !objects.value.some(object => object.id === id)) return false
     mode.value = 'select-object'
-    selectedId.value = id
-    if (id && openPanel) panelOpen.value = true
-    if (!id) panelOpen.value = false
+    if (id) {
+      if (id !== selectedId.value) selectedCellId.value = ''
+      selectedId.value = id
+      if (cell) selectCell(cell)
+      if (openPanel) panelOpen.value = true
+    } else clearSelection()
     options.focus()
     return true
   }
@@ -109,7 +130,7 @@ export function usePdfContentObjects(options: {
       const id = owner.pdf.addContentObject(owner.pageId, input)
       if (!id || !sameView(owner)) return
       select(id)
-      if (input.kind === 'text') focusText.value++
+      if (input.kind === 'text' || pdfStructuredKind(input.kind)) focusText.value++
       else restoreSoon()
     } catch (reason) { options.report(reason) }
   }
@@ -204,7 +225,7 @@ export function usePdfContentObjects(options: {
     const owner = capture(), object = selected.value
     if (!owner || !object || !owns(owner)) return
     try {
-      if (owner.pdf.removeContentObject(owner.pageId, object.id)) { selectedId.value = ''; panelOpen.value = false; restoreSoon() }
+      if (owner.pdf.removeContentObject(owner.pageId, object.id)) { clearSelection(); restoreSoon() }
     } catch (reason) { options.report(reason) }
   }
 
@@ -225,13 +246,14 @@ export function usePdfContentObjects(options: {
     transform(object.id, movedObjectBounds(object.bounds, dx / width, dy / height, width, height), options.revision.value)
   }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, () => options.page()?.id, options.editable, options.visible], stop)
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.editable, options.visible], stop)
+  watch(() => options.page()?.id, () => { clearSelection(); cancelImage() }, { flush: 'sync' })
   watch(options.revision, () => {
-    if (selectedId.value && !selected.value) { selectedId.value = ''; panelOpen.value = false }
+    if (selectedId.value && !selected.value) clearSelection()
     if (!imageTask && (imageRequest.value && !owns(imageRequest.value.owner) || stagedImage && !owns(stagedImage.owner))) cancelImage()
   })
-  watch(mode, value => { if (!value) { selectedId.value = ''; panelOpen.value = false } })
+  watch(mode, value => { if (!value) clearSelection() })
   onBeforeUnmount(cancelImage)
-  return { mode, objects, selected, panelOpen, focusText, activate, select, create, insertDivider, patch, transform, remove, layer, nudge, stop,
+  return { mode, objects, selected, selectedCell, panelOpen, focusText, activate, select, selectCell, create, insertDivider, patch, transform, remove, layer, nudge, stop,
     imageRequest, imageBusy, imageError, chooseImage, confirmImage, cancelImage, imageDialogClosed }
 }

@@ -1,0 +1,537 @@
+//! Inspect explicit AcroForm submission targets without running native actions.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use serde::Serialize;
+
+use crate::document::page_tree::PdfError;
+use crate::forms::form::{
+    self, FLAG_FILE_SELECT, FLAG_NO_EXPORT, FLAG_REQUIRED, FieldData, FieldTree, MAX_NAME_BYTES,
+    MAX_PAGE_ANNOTATIONS, PdfFormValue,
+};
+use crate::navigation::links;
+
+const MAX_ACTIONS: usize = 4096;
+const MAX_SELECTORS: usize = 1024;
+const MAX_URI_BYTES: usize = 4096;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Native action inspection used by the fill surface and explicit submit command.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfNativeFormSubmission {
+    pub actions: Vec<PdfNativeFormAction>,
+    pub fields: Vec<PdfNativeSubmissionField>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfNativeFormAction {
+    pub id: String,
+    pub source_index: usize,
+    pub rotation: i32,
+    pub bounds: [f64; 4],
+    pub label: String,
+    pub action_type: String,
+    pub event: &'static str,
+    pub target: Option<String>,
+    pub base_url: Option<String>,
+    pub flags: u32,
+    pub selectors: Option<Vec<PdfSubmissionSelector>>,
+    pub diagnostic: Option<PdfFormActionProblem>,
+}
+
+/// The native /Fields array can refer to field nodes or fully-qualified names.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfSubmissionSelector {
+    Field(String),
+    Name(String),
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum PdfFormActionProblem {
+    InvalidAction,
+    InvalidFields,
+    InvalidTarget,
+    ActionChain,
+    UnsupportedAction,
+    PassiveTrigger,
+    ReadOnly,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfNativeSubmissionField {
+    pub field_id: String,
+    pub name: String,
+    pub label: String,
+    pub ancestor_ids: Vec<String>,
+    pub source_indices: Vec<usize>,
+    pub required: bool,
+    pub no_export: bool,
+    pub file_select: bool,
+    pub value: PdfFormValue,
+    pub button_exports: Vec<PdfSubmissionButtonExport>,
+    pub selected_export_value: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct PdfSubmissionButtonExport {
+    pub state: String,
+    pub value: String,
+    pub fdf_name: Option<String>,
+}
+
+fn target(document: &Document, action: &Dictionary) -> Option<String> {
+    let file = action.get_deref(b"F", document).ok()?;
+    let file = if let Ok(spec) = file.as_dict() {
+        if spec
+            .get_deref(b"FS", document)
+            .and_then(Object::as_name)
+            .is_ok_and(|fs| fs != b"URL")
+        {
+            return None;
+        }
+        spec.get_deref(b"UF", document)
+            .or_else(|_| spec.get_deref(b"F", document))
+            .ok()?
+    } else {
+        file
+    };
+    form::text(file, MAX_URI_BYTES)
+        .ok()
+        .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control))
+}
+
+fn selectors(
+    document: &Document,
+    tree: &FieldTree,
+    action: &Dictionary,
+) -> Result<Option<Vec<PdfSubmissionSelector>>, PdfFormActionProblem> {
+    let invalid = PdfFormActionProblem::InvalidFields;
+    if !action.has(b"Fields") {
+        return Ok(None);
+    }
+    let data = action.get_deref(b"Fields", document).map_err(|_| invalid)?;
+    if matches!(data, Object::Null) {
+        return Ok(None);
+    }
+    let entries = data.as_array().map_err(|_| invalid)?;
+    if entries.len() > MAX_SELECTORS {
+        return Err(invalid);
+    }
+    let mut result = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (id, object) = match document.dereference(entry) {
+            Ok(resolved) => resolved,
+            Err(_) if matches!(entry, Object::Reference(_)) => {
+                result.push(PdfSubmissionSelector::Field(form::field_name(
+                    entry.as_reference().map_err(|_| invalid)?,
+                )));
+                continue;
+            }
+            Err(_) => return Err(invalid),
+        };
+        if let Some(id) = id.filter(|id| tree.parents.contains_key(id)) {
+            let owner = tree.widget_fields.get(&id).copied().unwrap_or(id);
+            result.push(PdfSubmissionSelector::Field(form::field_name(owner)));
+        } else if matches!(object, Object::String(..)) {
+            let name = form::text(object, MAX_NAME_BYTES).map_err(|_| invalid)?;
+            if name.is_empty() {
+                return Err(invalid);
+            }
+            result.push(PdfSubmissionSelector::Name(name));
+        } else if let (Some(id), Object::Dictionary(_)) = (id, object) {
+            result.push(PdfSubmissionSelector::Field(form::field_name(id)));
+        } else {
+            return Err(invalid);
+        }
+    }
+    Ok(Some(result))
+}
+
+fn describe_action(
+    document: &Document,
+    tree: &FieldTree,
+    source: Option<&Dictionary>,
+    action: &mut PdfNativeFormAction,
+) {
+    let Some(source) = source else {
+        action.diagnostic = Some(PdfFormActionProblem::InvalidAction);
+        return;
+    };
+    action.action_type = source
+        .get_deref(b"S", document)
+        .and_then(Object::as_name)
+        .ok()
+        .filter(|name| name.len() <= 128)
+        .map_or_else(|| "Unknown".into(), form::name_bytes);
+    if action.action_type != "SubmitForm" {
+        action.diagnostic = Some(PdfFormActionProblem::UnsupportedAction);
+        return;
+    }
+    action.target = target(document, source);
+    if action.target.is_none() {
+        action.diagnostic = Some(PdfFormActionProblem::InvalidTarget);
+    }
+    if source.has(b"Flags") {
+        match source
+            .get_deref(b"Flags", document)
+            .and_then(Object::as_i64)
+            .ok()
+            .and_then(|value| u32::try_from(value).ok())
+        {
+            Some(flags) => action.flags = flags,
+            None => action.diagnostic = Some(PdfFormActionProblem::InvalidAction),
+        }
+    }
+    match selectors(document, tree, source) {
+        Ok(selectors) => action.selectors = selectors,
+        Err(problem) => action.diagnostic = Some(problem),
+    }
+    if source.has(b"Next") {
+        action.diagnostic = Some(PdfFormActionProblem::ActionChain);
+    }
+}
+
+fn widget_actions<'doc>(
+    document: &'doc Document,
+    widget: &'doc Dictionary,
+    owner: &'doc Dictionary,
+) -> Vec<(&'static str, Option<&'doc Dictionary>)> {
+    let mut actions = Vec::new();
+    if widget.has(b"A") {
+        actions.push(("activate", form::dict(document, widget, b"A")));
+    }
+    for (dictionary, descriptors) in [
+        (
+            widget,
+            &[
+                (b"D".as_slice(), "mouseDown"),
+                (b"U", "mouseUp"),
+                (b"E", "enter"),
+                (b"X", "exit"),
+                (b"Fo", "focus"),
+                (b"Bl", "blur"),
+                (b"PO", "pageOpen"),
+                (b"PC", "pageClose"),
+                (b"PV", "pageVisible"),
+                (b"PI", "pageInvisible"),
+            ][..],
+        ),
+        (
+            owner,
+            &[
+                (b"K".as_slice(), "keystroke"),
+                (b"F", "format"),
+                (b"V", "validate"),
+                (b"C", "calculate"),
+            ][..],
+        ),
+    ] {
+        if let Some(additional) = form::dict(document, dictionary, b"AA") {
+            for &(key, event) in descriptors {
+                if additional.has(key) {
+                    actions.push((event, form::dict(document, additional, key)));
+                }
+            }
+        }
+    }
+    actions
+}
+
+fn widget_label(
+    document: &Document,
+    tree: &FieldTree,
+    owner: ObjectId,
+    widget: &Dictionary,
+) -> Result<String, PdfError> {
+    let caption = form::dict(document, widget, b"MK")
+        .and_then(|appearance| appearance.get_deref(b"CA", document).ok());
+    if let Some(label) = caption.or_else(|| tree.inherited(document, owner, b"TU")) {
+        let label = form::text(label, MAX_NAME_BYTES)?;
+        if !label.is_empty() {
+            return Ok(label);
+        }
+    }
+    tree.full_name(document, owner)
+}
+
+fn inspect_actions(
+    document: &Document,
+    pages: &[ObjectId],
+    tree: &FieldTree,
+    budget: &mut usize,
+) -> Result<
+    (
+        Vec<PdfNativeFormAction>,
+        BTreeMap<ObjectId, BTreeSet<usize>>,
+    ),
+    PdfError,
+> {
+    let base_url = links::document_base_url(document.catalog()?, document);
+    let page_indices: BTreeMap<_, _> = pages
+        .iter()
+        .enumerate()
+        .map(|(index, &page)| (page, index))
+        .collect();
+    let mut memberships = BTreeMap::<ObjectId, BTreeSet<usize>>::new();
+    let mut actions = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut slots = MAX_PAGE_ANNOTATIONS;
+    for (source_index, &page) in pages.iter().enumerate() {
+        let Some(annotations) = form::array(document, document.get_dictionary(page)?, b"Annots")
+        else {
+            continue;
+        };
+        form::charge(&mut slots, annotations.len())?;
+        for annotation in annotations {
+            let Ok((Some(id), Object::Dictionary(widget))) = document.dereference(annotation)
+            else {
+                continue;
+            };
+            let Some(&owner) = tree.widget_fields.get(&id) else {
+                continue;
+            };
+            memberships.entry(owner).or_default().insert(source_index);
+            let widget_flags = form::widget_flags(document, widget);
+            if !form::visible_widget(widget_flags) || !seen.insert(id) {
+                continue;
+            }
+            let found = widget_actions(document, widget, document.get_dictionary(owner)?);
+            if found.is_empty() {
+                continue;
+            }
+            let Some((bounds, rotation)) = form::screen_bounds(document, page, widget)? else {
+                continue;
+            };
+            let label = widget_label(document, tree, owner, widget)?;
+            let field_flags = tree
+                .inherited(document, owner, b"Ff")
+                .and_then(|value| value.as_i64().ok())
+                .unwrap_or(0);
+            for (event, source) in found {
+                if actions.len() == MAX_ACTIONS {
+                    return Err(PdfError::Limit);
+                }
+                let mut action = PdfNativeFormAction {
+                    id: format!("{}-{event}", form::widget_name(id)),
+                    source_index,
+                    rotation,
+                    bounds,
+                    label: label.clone(),
+                    action_type: String::new(),
+                    event,
+                    target: None,
+                    base_url: base_url.clone(),
+                    flags: 0,
+                    selectors: None,
+                    diagnostic: None,
+                };
+                describe_action(document, tree, source, &mut action);
+                if action.diagnostic.is_none() {
+                    if !matches!(event, "activate" | "mouseDown" | "mouseUp") {
+                        action.diagnostic = Some(PdfFormActionProblem::PassiveTrigger);
+                    } else if widget_flags & 64 != 0 || field_flags & 1 != 0 {
+                        action.diagnostic = Some(PdfFormActionProblem::ReadOnly);
+                    }
+                }
+                let selector_cost = action.selectors.as_ref().map_or(0, |entries| {
+                    entries
+                        .iter()
+                        .map(|entry| match entry {
+                            PdfSubmissionSelector::Field(value)
+                            | PdfSubmissionSelector::Name(value) => value.len() + 24,
+                        })
+                        .sum()
+                });
+                form::charge(
+                    budget,
+                    128 + action.id.len()
+                        + label.len()
+                        + action.action_type.len()
+                        + selector_cost
+                        + action.target.as_ref().map_or(0, String::len)
+                        + action.base_url.as_ref().map_or(0, String::len),
+                )?;
+                actions.push(action);
+            }
+        }
+    }
+    for (&id, &owner) in &tree.widget_fields {
+        let widget = document.get_dictionary(id)?;
+        let page = widget
+            .get(b"P")
+            .ok()
+            .and_then(|value| document.dereference(value).ok())
+            .and_then(|(id, _)| id);
+        if let Some(index) = page.and_then(|page| page_indices.get(&page)) {
+            memberships.entry(owner).or_default().insert(*index);
+        }
+    }
+    Ok((actions, memberships))
+}
+
+fn button_exports(
+    document: &Document,
+    tree: &FieldTree,
+    id: ObjectId,
+    field: &FieldData,
+) -> Result<(Vec<PdfSubmissionButtonExport>, Option<String>), PdfError> {
+    if !field.kind.is_button() {
+        return Ok((Vec::new(), None));
+    }
+    let mut exports = Vec::new();
+    let mut selected = None;
+    for (index, &widget) in tree.widgets.get(&id).into_iter().flatten().enumerate() {
+        let widget = document.get_dictionary(widget)?;
+        let raw = form::widget_on_state(document, widget, field.kind, index)?;
+        let state = form::name_bytes(&raw);
+        let option = form::button_export(document, tree, id, index)?;
+        let fdf_name = option.is_none().then(|| fdf_name(&raw)).flatten();
+        let value = option.unwrap_or_else(|| state.clone());
+        if selected.is_none()
+            && matches!(&field.value, PdfFormValue::Button { name: Some(name) } if *name == state)
+            && widget
+                .get_deref(b"AS", document)
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name == raw.as_slice())
+        {
+            selected = Some(value.clone());
+        }
+        exports.push(PdfSubmissionButtonExport {
+            state,
+            value,
+            fdf_name,
+        });
+    }
+    if let PdfFormValue::Button { name: Some(state) } = &field.value
+        && !exports.iter().any(|entry| &entry.state == state)
+        && let Some(raw) = tree
+            .inherited(document, id, b"V")
+            .and_then(|value| value.as_name().ok())
+    {
+        exports.push(PdfSubmissionButtonExport {
+            state: state.clone(),
+            value: state.clone(),
+            fdf_name: fdf_name(raw),
+        });
+    }
+    Ok((exports, selected))
+}
+
+fn fdf_name(raw: &[u8]) -> Option<String> {
+    if raw.is_empty() || raw.contains(&0) {
+        return None;
+    }
+    let mut encoded = String::with_capacity(raw.len() * 3);
+    for byte in raw {
+        write!(&mut encoded, "#{byte:02X}").expect("writing a String cannot fail");
+    }
+    Some(encoded)
+}
+
+pub(super) fn inspect(
+    document: &Document,
+    pages: &[ObjectId],
+    tree: &FieldTree,
+    cached: &mut BTreeMap<ObjectId, Option<FieldData>>,
+) -> Result<PdfNativeFormSubmission, PdfError> {
+    let mut budget = MAX_BYTES;
+    let (actions, mut memberships) = inspect_actions(document, pages, tree, &mut budget)?;
+    if !actions
+        .iter()
+        .any(|action| action.action_type == "SubmitForm" && action.diagnostic.is_none())
+    {
+        return Ok(PdfNativeFormSubmission {
+            actions,
+            fields: Vec::new(),
+        });
+    }
+    let parents: BTreeSet<_> = tree
+        .parents
+        .iter()
+        .filter_map(|(id, parent)| {
+            let parent = (*parent)?;
+            (tree.widget_fields.get(id) != Some(&parent)).then_some(parent)
+        })
+        .collect();
+    let mut fields = Vec::new();
+    for &id in &tree.order {
+        if tree
+            .widget_fields
+            .get(&id)
+            .is_some_and(|owner| *owner != id)
+            || parents.contains(&id)
+        {
+            continue;
+        }
+        let field = match cached.entry(id) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(FieldData::new(document, tree, id)?)
+            }
+        };
+        let Some(field) = field else {
+            continue;
+        };
+        if field.name.is_empty() {
+            continue;
+        }
+        let source_indices: Vec<_> = memberships
+            .remove(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let mut ancestor_ids = Vec::new();
+        let mut parent = tree.parents.get(&id).copied().flatten();
+        while let Some(ancestor) = parent {
+            ancestor_ids.push(form::field_name(ancestor));
+            parent = tree.parents.get(&ancestor).copied().flatten();
+        }
+        let (button_exports, selected_export_value) = button_exports(document, tree, id, field)?;
+        form::charge(
+            &mut budget,
+            128 + field.name.len()
+                + field.label.len()
+                + field.value.text_bytes()
+                + source_indices.len() * 8
+                + ancestor_ids.iter().map(String::len).sum::<usize>()
+                + selected_export_value.as_ref().map_or(0, String::len)
+                + button_exports
+                    .iter()
+                    .map(|entry| {
+                        entry.state.len()
+                            + entry.value.len()
+                            + 24
+                            + entry.fdf_name.as_ref().map_or(0, String::len)
+                    })
+                    .sum::<usize>(),
+        )?;
+        fields.push(PdfNativeSubmissionField {
+            field_id: form::field_name(id),
+            name: field.name.clone(),
+            label: field.label.clone(),
+            ancestor_ids,
+            source_indices,
+            required: field.flags & FLAG_REQUIRED != 0,
+            no_export: field.flags & FLAG_NO_EXPORT != 0,
+            file_select: field.flags & FLAG_FILE_SELECT != 0,
+            value: field.value.clone(),
+            button_exports,
+            selected_export_value,
+        });
+    }
+    Ok(PdfNativeFormSubmission { actions, fields })
+}

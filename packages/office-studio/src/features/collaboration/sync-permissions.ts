@@ -193,5 +193,26 @@ export function assertSyncPolicyChange(policy: OfficeServerPolicy, userId: strin
 }
 export function assertSyncPolicyAction(policy: OfficeServerPolicy, action: OfficeServerAction): void {
   if (policy.validUntil !== undefined && Date.now() >= policy.validUntil) throw new OfficeServerError('EXTERNAL_ACCESS_EXPIRED', '外部访问已到期。', 401)
-  if (!policy.capabilities[action]) throw new OfficeServerError('PERMISSION_DENIED', '后端当前权限禁止执行此操作。', 403)
+  if (!policy.capabilities[action] || policy.actionCeiling && !policy.actionCeiling.includes(action)) {
+    throw new OfficeServerError('PERMISSION_DENIED', '后端当前权限禁止执行此操作。', 403)
+  }
+}
+
+/** Checks the actual author and its ancestors for one server-authorized action. */
+export function assertSyncPolicyPath(policy: OfficeServerPolicy, userId: string, action: OfficeServerAction, before: SyncRecord,
+  after: SyncRecord, path: SyncPath): void {
+  if (path.length === 1 || policy.capabilities[action] || policy.actionCeiling && !policy.actionCeiling.includes(action)) {
+    assertSyncPolicyAction(policy, action)
+    return
+  }
+  if (policy.validUntil !== undefined && Date.now() >= policy.validUntil) {
+    throw new OfficeServerError('EXTERNAL_ACCESS_EXPIRED', '外部访问已到期。', 401)
+  }
+  if (policy.ownerUserId === userId) return
+  const target = targets(before, after, path)
+  const applicable = policy.grants.filter(grant => (grant.userId === userId || grant.userId === '*') && grant.actions.includes(action))
+  if (applicable.some(grant => grant.deny && intersects(grant.scope, target))
+    || !applicable.some(grant => !grant.deny && covers(grant.scope, target))) {
+    throw new OfficeServerError('PERMISSION_DENIED', '本次修改包含后端权限禁止修改的范围或对象。', 403)
+  }
 }

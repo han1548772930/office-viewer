@@ -1,5 +1,5 @@
 import { OfficeServerClient } from './office-server-client'
-import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncRecord, type SyncSnapshot, type SyncValue } from './office-server-protocol'
+import { cloneSyncValue, decodeSyncMutation, OfficeServerError, syncRecord, type SyncChangeset, type SyncMutation, type SyncRecord, type SyncRequest, type SyncSnapshot, type SyncValue } from './office-server-protocol'
 import { applySyncMutations, diffSyncModels, prepareSyncTransaction, rebaseSyncMutations, syncEquivalent } from './sync-mutations'
 import { withSheetThreadSyncIdentities } from './sync-content-model'
 import { rebaseLiteralSheetCells } from './sync-sheet-cells'
@@ -9,14 +9,17 @@ import type { HistorySnapshotPublication } from '../../platform/history/history-
 
 export type SyncConnectionStatus = 'connecting' | 'ready' | 'syncing' | 'offline' | 'conflict' | 'error' | 'closed'
 export interface SyncConnectionState { status: SyncConnectionStatus; unitId: string; serverRevision: number; pendingCount: number; durable: boolean; error?: OfficeServerError }
-export interface SyncUnitHost { read(): SyncRecord; publish(model: SyncRecord): void; assertCurrent(): void; markSaved?(): void }
+export interface SyncUnitHost { read(): SyncRecord; publish(model: SyncRecord): void | Promise<void>; assertCurrent(): void; markSaved?(): void }
 export interface SyncUnitSessionOptions {
   client: OfficeServerClient; journal: SyncJournal; userId: string; unitId: string; host: SyncUnitHost
   onState?: (state: SyncConnectionState) => void
   onEvents?: (events: readonly SyncValue[], resyncRequired: boolean) => void
   onPolicyGeneration?: (generation: number) => void | Promise<void>
-  onViewRejected?: () => void
+  onViewRejected?: (reason: OfficeServerError) => void | Promise<void>
+  onWriteForbidden?: () => Promise<void>
   beforeSynchronize?: () => Promise<void>
+  beforeReceive?: () => Promise<void>
+  beforeSubmit?: (request: SyncRequest, signal: AbortSignal, confirmed: SyncSnapshot) => Promise<void>
   validatePending?: (before: SyncRecord, after: SyncRecord) => void
   linkedSession?: (unitId: string) => SyncUnitSession | undefined
 }
@@ -38,9 +41,11 @@ export class SyncUnitSession {
   private readonly lifetime = new AbortController()
   private releaseJournal?: () => void
   private persistence: Promise<void> = Promise.resolve()
+  private closing?: Promise<void>
   private work?: Promise<void>
   private watching = false
   private publishing = false
+  private observeAfterPublication = false
   private dirtyVersion = 0
   private durableVersion = 0
   private waitingForLinked = false
@@ -197,7 +202,7 @@ export class SyncUnitSession {
     for (const item of this.pending) model = withSheetThreadSyncIdentities(applySyncMutations(model, item.mutations))
     return model
   }
-  private publish(): void {
+  private async publish(): Promise<void> {
     this.current()
     const model = this.optimistic()
     if (this.displayed && syncEquivalent(this.displayed, model)) return
@@ -206,7 +211,8 @@ export class SyncUnitSession {
       // A confirmed signed snapshot may be a historical restore. Unconfirmed
       // local edits must still pass the current policy against that snapshot.
       if (this.pending.length) this.options.validatePending?.(this.confirmed!.model, model)
-      this.options.host.publish(model)
+      const publication = this.options.host.publish(model)
+      if (publication) { await publication; this.current() }
       const actual = this.localContent()
       // Author normalizers may add defaults or reconcile imported resources.
       // Those are real candidate changes and must be confirmed as a new local
@@ -220,7 +226,13 @@ export class SyncUnitSession {
         void this.persist().then(() => this.synchronize()).catch(error => this.failed(error))
       } else this.displayed = actual
     }
-    finally { this.publishing = false }
+    finally {
+      this.publishing = false
+      if (this.observeAfterPublication) {
+        this.observeAfterPublication = false
+        this.observe()
+      }
+    }
   }
   /** keepLocal explicitly imports an already open local author into the queue;
    * otherwise mismatching local content is retained and reported as a conflict. */
@@ -242,7 +254,7 @@ export class SyncUnitSession {
         else if (!cached && !sameRemote) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '当前文档与已确认版本不同，请明确采用本地或服务端内容。', 409)
       }
       await this.persist()
-      this.publish()
+      await this.publish()
       this.stateChanged(this.pending.length ? 'syncing' : 'ready')
       await this.synchronize()
       this.watch()
@@ -258,16 +270,30 @@ export class SyncUnitSession {
     }
   }
   observe(label?: string): void {
-    if (this.publishing || !this.confirmed || !this.displayed || this.lifetime.signal.aborted) return
+    if (this.publishing) { this.observeAfterPublication = true; return }
+    if (!this.confirmed || !this.displayed || this.lifetime.signal.aborted) return
     try {
       this.current()
-      const local = this.localContent(), mutations = diffSyncModels(this.displayed, local)
-      if (!mutations.length) return
-      if (this.pending.length >= 10_000) throw new OfficeServerError('RESOURCE_LIMIT', '离线编辑队列超过预算，当前内容仍保留在工作台。')
-      this.pending.push({ transactionId: crypto.randomUUID(), mutations, ...(label ? { label } : {}) }); this.displayed = local
+      const write = this.enqueueLocal(this.localContent(), label)
+      if (!write) return
       if (!this.blocked) this.stateChanged('syncing')
-      void this.persist().then(() => this.synchronize()).catch(error => this.failed(error))
+      void write.then(() => this.synchronize()).catch(error => this.failed(error))
     } catch (error) { this.failed(error) }
+  }
+  private enqueueLocal(local: SyncRecord, label?: string): Promise<void> | undefined {
+    const previous = this.displayed
+    if (!previous) return
+    const mutations = diffSyncModels(previous, local)
+    if (!mutations.length) return
+    if (this.pending.length >= 10_000) throw new OfficeServerError('RESOURCE_LIMIT', '离线编辑队列超过预算，当前内容仍保留在工作台。')
+    this.pending.push({ transactionId: crypto.randomUUID(), mutations, ...(label ? { label } : {}) })
+    this.displayed = local
+    try { return this.persist() }
+    catch (error) {
+      this.pending.pop()
+      this.displayed = previous
+      throw error
+    }
   }
   private failed(error: unknown): void {
     if (this.lifetime.signal.aborted) return
@@ -306,11 +332,12 @@ export class SyncUnitSession {
     this.confirmed = { protocolVersion: 1, unitId: confirmed.unitId, revision: changeset.serverRevision, model, timestamp: changeset.timestamp }
     this.pending = nextPending.filter(item => item.request || item.linked || item.mutations.length)
   }
-  private async readWithViewCheck<T>(request: Promise<T>): Promise<T> {
+  private async readWithViewCheck<T>(request: Promise<T>, checkForbidden = true): Promise<T> {
     try { return await request }
     catch (error) {
-      if (!this.lifetime.signal.aborted && error instanceof OfficeServerError && (error.status === 401 || error.status === 403)) {
-        this.options.onViewRejected?.()
+      if (!this.lifetime.signal.aborted && error instanceof OfficeServerError) {
+        if (error.status === 401 || checkForbidden && error.status === 403) await this.options.onViewRejected?.(error)
+        else if (error.status === 403) await this.options.onWriteForbidden?.()
       }
       throw error
     }
@@ -324,11 +351,12 @@ export class SyncUnitSession {
       const page = await this.readWithViewCheck(this.options.client.changesets(this.options.unitId, revision, { signal: this.lifetime.signal }))
       this.current()
       if (page.unitId !== this.options.unitId || page.afterRevision !== revision || page.revision < revision || page.hasMore && !page.changesets.length) throw new OfficeServerError('PROTOCOL_INVALID', '后端增量分页不匹配。')
+      if (page.changesets.length && this.options.beforeReceive) { await this.options.beforeReceive(); this.current() }
       this.observe()
       const previous = { confirmed: this.confirmed, pending: this.pending }
       try { for (const changeset of page.changesets) this.accept(changeset) }
       catch (error) { this.confirmed = previous.confirmed; this.pending = previous.pending; throw error }
-      if (page.changesets.length) { await this.persist(); this.publish() }
+      if (page.changesets.length) { await this.persist(); await this.publish() }
       if (!page.hasMore) { if (this.confirmed!.revision !== page.revision) throw new OfficeServerError('REVISION_GAP', '服务端增量未覆盖声明的当前版本。'); return }
       if (++pages > 10_000) throw new OfficeServerError('RESOURCE_LIMIT', '缺失增量超过恢复预算。')
     }
@@ -355,7 +383,7 @@ export class SyncUnitSession {
           this.current()
           if (receipt.changesets.some(change => change.userId !== this.options.userId)) throw new OfficeServerError('ACK_IDENTITY', '联合确认的用户身份不匹配。', 409)
           const acknowledgement = receipt.changesets.find(change => change.unitId === this.options.unitId)!
-          if (acknowledgement.serverRevision === this.confirmed!.revision + 1) { this.accept(acknowledgement); await this.persist(); this.publish() }
+          if (acknowledgement.serverRevision === this.confirmed!.revision + 1) { this.accept(acknowledgement); await this.persist(); await this.publish() }
           else await this.pull()
           if (this.pending[0]?.transactionId === first.transactionId) throw new OfficeServerError('ACK_MISSING', '联合确认未出现在当前文档的持久日志中。', 409)
           continue
@@ -370,10 +398,14 @@ export class SyncUnitSession {
         }
         // A retry sends this exact persisted request, including its original
         // base revision. The server owns idempotency and canonical rebase.
-        const acknowledgement = await this.options.client.submit(this.options.unitId, first.request, { signal: this.lifetime.signal })
+        if (this.options.beforeSubmit) { await this.readWithViewCheck(this.options.beforeSubmit(first.request, this.lifetime.signal, this.confirmed!), false); this.current() }
+        const acknowledgement = await this.readWithViewCheck(this.options.client.submit(this.options.unitId, first.request, { signal: this.lifetime.signal }), false)
         this.current()
         if (acknowledgement.clientId !== first.request.clientId || acknowledgement.transactionId !== first.transactionId || acknowledgement.userId !== this.options.userId) throw new OfficeServerError('ACK_IDENTITY', '事务确认身份不匹配。', 409)
-        if (acknowledgement.serverRevision === this.confirmed!.revision + 1) { this.accept(acknowledgement); await this.persist(); this.publish() }
+        if (acknowledgement.serverRevision === this.confirmed!.revision + 1) {
+          if (this.options.beforeReceive) { await this.options.beforeReceive(); this.current(); this.observe() }
+          this.accept(acknowledgement); await this.persist(); await this.publish()
+        }
         else await this.pull()
         if (this.pending[0]?.transactionId === first.transactionId) throw new OfficeServerError('ACK_MISSING', '已接收的确认未出现在持久增量日志中。', 409)
       }
@@ -419,14 +451,14 @@ export class SyncUnitSession {
       const sessions = this.linkedPersistenceFailure
       for (const session of sessions) session.current()
       await SyncUnitSession.persistLinked(sessions)
-      for (const session of sessions) { session.stateChanged('syncing'); session.publish() }
+      for (const session of sessions) { session.stateChanged('syncing'); await session.publish() }
       const results = await Promise.allSettled(sessions.map(session => session.synchronize()))
       for (const session of sessions) session.watch()
       const failure = results.find(result => result.status === 'rejected')
       if (failure?.status === 'rejected') throw failure.reason
       return
     }
-    this.stateChanged('syncing'); await this.persist(); this.publish(); await this.synchronize(); this.watch()
+    this.stateChanged('syncing'); await this.persist(); await this.publish(); await this.synchronize(); this.watch()
   }
   /** Opening another participant wakes parked queues without a polling loop. */
   resumeLinked(): void {
@@ -462,7 +494,8 @@ export class SyncUnitSession {
     }
     if (this.work) await this.work.catch(() => undefined)
     await this.persistence
-    const local = this.localContent(), old = this.record(), source = await this.options.client.snapshot(this.options.unitId, undefined, { signal: this.lifetime.signal })
+    const local = this.localContent(), old = this.record()
+    const source = await this.readWithViewCheck(this.options.client.snapshot(this.options.unitId, undefined, { signal: this.lifetime.signal }))
     const latest = { ...source, model: withSheetThreadSyncIdentities(source.model) }
     this.current()
     if (!syncEquivalent(local, this.localContent())) throw new OfficeServerError('LOCAL_RECOVERY_CONFLICT', '选择合并内容期间本地作者已更改。', 409)
@@ -474,7 +507,7 @@ export class SyncUnitSession {
     const next = decodeSyncJournal(cloneSyncValue({ ...old, confirmed: latest, pending, recoveries: [...this.recoveries, recovery] }, 256 * 1024 * 1024))
     await this.persist(next); this.current()
     this.confirmed = latest; this.pending = pending; this.recoveries = next.recoveries ?? []
-    this.publish(); this.stateChanged('syncing')
+    await this.publish(); this.stateChanged('syncing')
     await this.synchronize(); this.watch()
   }
   /** Resolve the entire connected queue component. Discarding only one side of
@@ -528,7 +561,7 @@ export class SyncUnitSession {
         const session = sessions[index]!, record = records[index]!
         session.current(); session.confirmed = record.confirmed; session.pending = record.pending; session.recoveries = record.recoveries ?? []
       }
-      for (const session of sessions) session.publish()
+      for (const session of sessions) await session.publish()
       for (const session of sessions) { session.recovering = false; session.stateChanged('syncing') }
       const outcomes = await Promise.allSettled(sessions.map(session => session.synchronize()))
       for (const session of sessions) session.watch()
@@ -537,13 +570,18 @@ export class SyncUnitSession {
     } catch (error) { for (const session of sessions) session.failed(error); throw error }
     finally { for (const session of sessions) session.recovering = false }
   }
-  dispose(): void {
+  dispose(finalLocal?: Promise<SyncRecord | undefined>): void {
     if (this.lifetime.signal.aborted) return
     this.lifetime.abort()
     const release = this.releaseJournal; this.releaseJournal = undefined
-    void this.persistence.then(() => release?.(), () => release?.())
+    const writes = finalLocal ? Promise.all([finalLocal, this.work?.catch(() => undefined)]).then(async ([local]) => {
+      if (local) await this.enqueueLocal(local)
+      await this.persistence
+    }) : this.persistence
+    this.closing = writes.finally(() => release?.())
+    void this.closing.catch(() => undefined)
     this.stateChanged('closed')
   }
   /** Wait for writes already accepted by this owner before closing its journal. */
-  drained(): Promise<void> { return this.persistence }
+  drained(): Promise<void> { return this.closing ?? this.persistence }
 }
