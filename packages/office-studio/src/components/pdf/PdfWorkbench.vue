@@ -10,7 +10,7 @@ import { PDF_COMMANDS, pdfUnitsFor, type FPdf, type PdfContentObjectInput, type 
 import type { PdfPage, PdfPageChange } from '../../features/pdf/pdf-page-plan.ts'
 import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfDestinationView, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
-import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
+import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
@@ -121,6 +121,7 @@ const root = ref<HTMLElement>()
 const viewport = ref<HTMLElement>()
 const viewportSize = shallowRef({ width: 0, height: 0 })
 const scrollTop = ref(0)
+const scrollLeft = ref(0)
 const scrollRequest = ref(0)
 let controlledScrollTop: number | undefined
 const pages = shallowRef<readonly PdfPage[]>([])
@@ -515,7 +516,10 @@ const pageSize = computed(() => continuous.value?.frames[selectedIndex.value]
   ?? (selected.value ? pdfPageSize(selected.value, viewportSize.value, zoom.value) : { width: 1, height: 1, percentage: 100 }))
 const mountedPages = computed(() => continuous.value
   ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height)
-  : selected.value ? [{ ...pageSize.value, id: selected.value.id, top: 0, index: selectedIndex.value }] : [])
+  : selected.value ? [{ ...pageSize.value, id: selected.value.id, top: PDF_PAGE_PADDING, index: selectedIndex.value }] : [])
+const visiblePageRegions = computed(() => pdfVisiblePageRegions(mountedPages.value, {
+  ...viewportSize.value, top: scrollTop.value, left: scrollLeft.value,
+}, continuous.value?.contentWidth ?? pageSize.value.width + 2 * PDF_PAGE_PADDING))
 watch(mountedPages, frames => { visibleTextPages.value = frames.flatMap(frame => pages.value[frame.index] ?? []) }, { immediate: true })
 const canvasContextItems = computed(() => {
   const position = objectMode.value === 'select-object' ? 'contextMenu.drawing' : 'contextMenu.mainArea'
@@ -588,6 +592,7 @@ function setScrollTop(top: number, resetLeft = false): void {
   const previous = element.scrollTop
   element.scrollTo({ top, ...(resetLeft ? { left: 0 } : {}) })
   scrollTop.value = element.scrollTop
+  scrollLeft.value = element.scrollLeft
   if (previous !== element.scrollTop) controlledScrollTop = element.scrollTop
 }
 
@@ -606,6 +611,7 @@ function onScroll(): void {
   const element = viewport.value
   if (!element) return
   scrollTop.value = element.scrollTop
+  scrollLeft.value = element.scrollLeft
   const controlled = controlledScrollTop === element.scrollTop
   controlledScrollTop = undefined
   if (controlled || !continuous.value || grabbing.value || modalOpen.value) return
@@ -816,12 +822,7 @@ function openInlineText(id: string, point?: { x: number; y: number }): void {
   if (!object || object.kind !== 'text' && !object.body || !content.select(id, false)) return
   if (object.wordArt) { contentPanelOpen.value = true; return }
   contentPanelOpen.value = false
-  const pdf = props.pdf, studio = props.studio, pageId = currentId.value, sourceRevision = revision.value, userId = studio.currentUserId
-  void inlineText.start(object, point, content.selectedCell.value).then(started => {
-    if (!started && props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === userId
-      && currentId.value === pageId && revision.value === sourceRevision && selectedObject.value?.id === id
-      && canEditContent.value && !inlineText.busy.value && !inlineDraft.value) contentPanelOpen.value = true
-  })
+  void inlineText.start(object, point, content.selectedCell.value)
 }
 
 function openChart(objectId?: string): void {
@@ -973,9 +974,9 @@ function createContentObject(input: PdfContentObjectInput, sourceRevision: numbe
     content.create({ ...input, body }, sourceRevision)
   } else if (!pdfStructuredKind(input.kind)) {
     content.create(input, sourceRevision)
-    const inserted = selectedObject.value
-    if (startTyping && input.kind === 'text' && inserted?.kind === 'text' && revision.value !== sourceRevision) openInlineText(inserted.id)
   }
+  const inserted = selectedObject.value
+  if (startTyping && input.kind === 'text' && inserted?.kind === 'text' && revision.value !== sourceRevision) openInlineText(inserted.id)
 }
 
 function saveCurrent(): void {
@@ -2275,6 +2276,7 @@ defineExpose({ save, saveCopy, focus })
         <WorkbenchUIPart part="left-sidebar" :unit-id="unitId" />
         <template v-if="extensions?.isUIVisible('left-sidebar') !== false">
           <PdfPageThumbnails v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
+            :viewport-regions="visiblePageRegions"
             :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
             :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
             @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />

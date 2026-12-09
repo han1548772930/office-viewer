@@ -99,7 +99,7 @@ export function usePdfObjectPointer(options: {
       const cell = !final && !owner.handle
         ? tableCellAtPoint(owner.object, owner.origin, owner.width, owner.height, options.rotation())
         : undefined
-      options.select(owner.object.id, true, cell)
+      options.select(owner.object.id, false, cell)
     } else if (final) options.create({ kind: final.kind, bounds: final.bounds, flipX: final.flipX }, owner.revision)
     return true
   }

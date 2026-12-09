@@ -28,6 +28,7 @@ const props = defineProps<{
   height: number
   queue: PdfRasterQueue
   thumbnail?: boolean
+  viewportRegion?: PdfRectangle
   backgroundPage?: boolean
   activatePage?: (pageId: string) => Promise<boolean>
   includeAnnotations?: boolean
@@ -520,6 +521,14 @@ function paint(current: RenderSurface): void {
   const commands: DrawCommand[] = [{
     kind: 'image', source, sourceVersion, x: 0, y: 0, width, height,
   }]
+  if (props.thumbnail && props.viewportRegion) {
+    const { x, y, width: w, height: h } = props.viewportRegion
+    // The inset keeps the outline visible even when the entire page is in view.
+    const stroke = Math.min(1.5, w * width, h * height)
+    commands.push({ kind: 'rect', x: x * width + stroke / 2, y: y * height + stroke / 2,
+      width: Math.max(0, w * width - stroke), height: Math.max(0, h * height - stroke),
+      fill: interactionTint(token.value.colorPrimary, .08), stroke: token.value.colorPrimary, strokeWidth: stroke })
+  }
   const fill = interactionTint(token.value.colorWarning, 0.38)
   for (const rectangle of props.highlights ?? []) {
     commands.push({ kind: 'rect', x: rectangle.x * width, y: rectangle.y * height,
@@ -583,7 +592,7 @@ function paint(current: RenderSurface): void {
   current.render({ width, height, background: '#fff', commands })
 }
 
-watch([() => geometry.value.width, () => geometry.value.height, () => props.highlights, () => token.value.colorWarning,
+watch([() => geometry.value.width, () => geometry.value.height, () => props.highlights, () => props.viewportRegion, () => token.value.colorWarning,
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
@@ -620,6 +629,7 @@ onBeforeUnmount(() => {
     'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== 'select-object' }" :aria-busy="loading"
     :data-pdf-find-highlights="highlights?.length || undefined" :data-pdf-text-selection="textSelection?.length || undefined" :data-pdf-annotation-tool="annotationTool"
     :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id"
+    :data-pdf-viewport-region="viewportRegion ? JSON.stringify(viewportRegion) : undefined"
     :data-pdf-redaction-marks="redactionMarks?.length || undefined"
     :style="{ width: `${width}px`, height: `${height}px` }"
     @pointerdown="activatePointer" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointerleave="hoverLink = false"

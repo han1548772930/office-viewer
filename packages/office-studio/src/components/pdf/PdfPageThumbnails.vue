@@ -4,6 +4,7 @@ import { Button, Dropdown, Tooltip, theme } from 'antdv-next'
 import { Plus, X } from 'lucide-vue-next'
 import type { FPdf } from '../../api/pdf-facade.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import type { PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
 import PdfPageCanvas from './PdfPageCanvas.vue'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import { PDF_WORKBENCH_ACTIONS as actions } from '../../features/pdf/pdf-workbench-actions.ts'
@@ -18,6 +19,7 @@ const props = defineProps<{
   exportable: boolean
   frameEditable?: boolean
   includeAnnotations?: boolean
+  viewportRegions?: ReadonlyMap<string, PdfVisiblePageRegion>
   isActionDisabled?: (action: string, pageId: string) => boolean
 }>()
 const emit = defineEmits<{
@@ -176,7 +178,7 @@ onBeforeUnmount(() => observer?.disconnect())
               :aria-label="`第 ${item.index + 1} 页`" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
-                  :include-annotations="includeAnnotations" thumbnail />
+                  :include-annotations="includeAnnotations" :viewport-region="viewportRegions?.get(item.page.id)" thumbnail />
               </span>
               <span class="pdf-thumbnail-number">{{ item.index + 1 }}</span>
             </Button>

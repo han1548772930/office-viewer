@@ -103,7 +103,10 @@ export function usePdfContentObjects(options: {
     selectedCellId.value = table.cells[range.top * table.columnCount + range.left]?.id ?? ''
   }
 
-  function select(id: string, openPanel = true, cell?: PdfTableCellPosition): boolean {
+  // Selection is a canvas operation. Opening the inspector is an explicit
+  // command (or a property menu item), so a normal click never steals space
+  // from the page with the right side panel.
+  function select(id: string, openPanel = false, cell?: PdfTableCellPosition): boolean {
     const owner = capture()
     if (!owner || !owns(owner)) return false
     if (id && !objects.value.some(object => object.id === id)) return false
@@ -129,7 +132,7 @@ export function usePdfContentObjects(options: {
     try {
       const id = owner.pdf.addContentObject(owner.pageId, input)
       if (!id || !sameView(owner)) return
-      select(id)
+      select(id, false)
       if (input.kind === 'text' || pdfStructuredKind(input.kind)) focusText.value++
       else restoreSoon()
     } catch (reason) { options.report(reason) }
@@ -149,7 +152,7 @@ export function usePdfContentObjects(options: {
       if (!sameView(owner)) return
       cancelImage()
       options.stopOtherTools()
-      select(divider.getId())
+      select(divider.getId(), false)
     } catch (reason) { options.report(reason) }
   }
 
@@ -190,7 +193,7 @@ export function usePdfContentObjects(options: {
         imageRequest.value = undefined
       } else if (typeof result === 'string') {
         stagedImage = undefined
-        select(result)
+        select(result, false)
         restoreSoon()
       }
     } catch (reason) {

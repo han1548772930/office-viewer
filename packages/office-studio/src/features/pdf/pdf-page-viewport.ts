@@ -7,6 +7,27 @@ const PAGE_GAP = 16
 interface ViewportSize { width: number; height: number }
 export interface PdfPageSize extends ViewportSize { percentage: number }
 export interface PositionedPdfPage extends PdfPageSize { id: string; top: number; index: number }
+export interface PdfVisiblePageRegion { x: number; y: number; width: number; height: number }
+
+/** Page fractions use the already rotated display frame, as do the thumbnails.
+ * Neighbors mounted for prefetch must not acquire a visible-region outline. */
+export function pdfVisiblePageRegions(frames: readonly PositionedPdfPage[], viewport: ViewportSize & { left: number; top: number },
+  contentWidth: number): ReadonlyMap<string, PdfVisiblePageRegion> {
+  const regions = new Map<string, PdfVisiblePageRegion>()
+  if (viewport.width <= 0 || viewport.height <= 0) return regions
+  const stripWidth = Math.max(contentWidth, viewport.width)
+  for (const frame of frames) {
+    if (frame.width <= 0 || frame.height <= 0) continue
+    const pageLeft = (stripWidth - frame.width) / 2
+    const left = Math.max(0, viewport.left - pageLeft), top = Math.max(0, viewport.top - frame.top)
+    const right = Math.min(frame.width, viewport.left + viewport.width - pageLeft)
+    const bottom = Math.min(frame.height, viewport.top + viewport.height - frame.top)
+    if (right > left && bottom > top) regions.set(frame.id, {
+      x: left / frame.width, y: top / frame.height, width: (right - left) / frame.width, height: (bottom - top) / frame.height,
+    })
+  }
+  return regions
+}
 
 function rotatedSize(page: PdfPage): ViewportSize {
   return page.rotation % 180 === 0 ? { width: page.width, height: page.height } : { width: page.height, height: page.width }
