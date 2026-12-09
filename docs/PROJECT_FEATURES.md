@@ -1,6 +1,6 @@
 # 本项目功能清单
 
-更新日期为 2026-12-09。保留 Sheets、Docs 的完整功能及 Pro 范围，新增独立 PDF 编辑器及其 Pro 能力。布局、功能导出和可定制化参考固定 Univer 源码，范围结合公开产品文档、API 和演示核对；具体实现可以参考 ONLYOFFICE，其补充功能也遵循相同的开放契约。 [对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)
+更新日期为 2026-12-09。保留 Sheets、Docs 与独立 PDF 编辑器的已有能力、Pro 范围及已确认纳入的 ONLYOFFICE 补充功能。三类工作台的布局、功能行为、Canvas 内部样式与交互、功能导出及可定制化统一按 Univer 核对。源码未公开的功能使用 Univer 公开文档、API 和演示。补充功能按 Univer 对应或最接近的模式实现和验收。ONLYOFFICE 源码仅用于 Rust/WASM 底层数据实现。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources) [对外可定制约定](PROJECT_CONSTRAINTS.md#office-extension-contract)
 
 状态：**已接通**＝已有生产实现、尚未验收；**部分实现**＝已知仍需补功能；**待核实**＝尚未确认完整实现；**已完成**＝实现及验收均完成。目前没有整组全部验收完成的证据。
 
@@ -161,7 +161,7 @@
 
 ## PDF 工作台与转换
 
-Univer 官方 PDF 对照表覆盖 15 类 70 项，列为支持 26 项、部分支持 8 项。支持项覆盖浏览与查找 4、文本与撤销 5、图像与对象 5、页面操作 5、标注 4、AcroForm 填写 1、保存和打印 2。部分支持项为书签和目标、链接和动作、查找替换、提取拆分、裁页及纸张、可搜索 OCR、可编辑 OCR、多文件批处理。OCR 与批处理仍有外部处理边界。公开指南还列出独立 PDF 单元、列表、表格、分隔线、原生文字、无界面 Facade 和工作台扩展。对照表中其余 36 项提供差异线索，按已核实的 ONLYOFFICE 补充入口进入项目范围。 [Univer PDF 功能对照](https://docs.univer.ai/overview/features/pdf) [Univer PDFs 集成指南](https://docs.univer.ai/guides/pdfs)
+Univer 官方 PDF 对照表覆盖 15 类 70 项，列为支持 26 项、部分支持 8 项。支持项覆盖浏览与查找 4、文本与撤销 5、图像与对象 5、页面操作 5、标注 4、AcroForm 填写 1、保存和打印 2。部分支持项为书签和目标、链接和动作、查找替换、提取拆分、裁页及纸张、可搜索 OCR、可编辑 OCR、多文件批处理。OCR 与批处理仍有外部处理边界。公开指南还列出独立 PDF 单元、列表、表格、分隔线、原生文字、无界面 Facade 和工作台扩展。项目继续保留清单中已接受的补充能力。 [Univer PDF 功能对照](https://docs.univer.ai/overview/features/pdf) [Univer PDFs 集成指南](https://docs.univer.ai/guides/pdfs)
 
 Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持久单元导出，独立 PDF Print，以及协作、持久历史和相关权限。导出处理当前已接纳的编辑，在线协作导出使用已确认的修订。本项目用已有 Worker/Rust/WASM 和 Rust/ntex 服务实现对应能力。Sheets 和 Docs 的公开 PDF 输出来自各自打印模块和浏览器保存，独立 PDF 的原生导入导出另有转换接口。 [转换总览](https://docs.univer.ai/overview/features/shared/file-conversion) [PDF 导入导出](https://docs.univer.ai/guides/pdfs/features/import-export) [PDF 打印](https://docs.univer.ai/guides/pdfs/features/print) [PDF 协作](https://docs.univer.ai/guides/pdfs/features/collaboration) [PDF 编辑历史](https://docs.univer.ai/guides/pdfs/features/edit-history) [Sheets 打印](https://docs.univer.ai/guides/sheets/features/print) [Docs 打印](https://docs.univer.ai/guides/docs/features/print)
 
@@ -185,22 +185,22 @@ Pro 范围包括 PDF Exchange 的导入、追加合并、按本地快照或持�
 | PDF-14 | PDF Pro 转换和公开 API | 部分实现 | 已接 PDF 单元与快照导入导出、无界面页/对象/标注操作、替换 Worker 和 OCR 服务。服务端已确认修订导出待接 |
 | PDF-15 | 编辑历史、协作、权限和版本 | 部分实现 | 已接文档隔离的撤销重做和文件/宿主操作权限。持久 PDF 快照、页/对象/字段 ACL、实时协作、离线和版本恢复待接 ntex |
 | PDF-16 | 配置、多实例和 UI 扩展 | 部分实现 | 已复用工作台注册、菜单/命令、主题宿主及权限，支持查看、编辑、批注和填写能力。宽窄屏、多实例、字体和扩展位置仍需完整验收 |
-| PDF-17 | ONLYOFFICE 页内对象和排版 | 部分实现 | 已接形状、原生文本框、图片、裁剪、几何与层序检查器。图表、艺术字、原生页码、行内文本标注和表格属性待补 |
-| PDF-18 | ONLYOFFICE 评论、盖章和签署外观 | 部分实现 | 已接便签回复、21 种内置图章及键入、手写、图片签署外观。已验图章移动和签署原生重开。自定义图章、提及、解决、过滤和证书待补 |
-| PDF-19 | ONLYOFFICE 表单设计与角色 | 部分实现 | 已接文本、下拉/组合框、列表、复选、单选和跨页共用字段的原生写出、历史和重开。高级字段、填表角色与顺序规则待补 |
-| PDF-20 | ONLYOFFICE 永久脱敏 | 部分实现 | 已接选区、页范围、查找和区域标记，应用后完整重写并移除受支持的原文字形和路径。复杂字体、图像、共享对象和交叠批注等会拒绝，需补原生安全处理 |
-| PDF-21 | ONLYOFFICE 隐藏数据与文件信息 | 部分实现 | 已接文件属性、Info/XMP 编辑，以及元数据、批注、附件、表单的选择性净化副本。隐藏图层、已裁内容清除与独立阅读器待补或待验 |
-| PDF-22 | ONLYOFFICE 文件保护和证书 | 部分实现 | 已接 AES-256 打开密码、所有者保护变更和解除、读者权限及加密文件保存。已验填表和批注可授权且保留加密。证书签署和验证待补 |
-| PDF-23 | ONLYOFFICE 文件交付选项 | 部分实现 | 已接 TXT、JPG、PNG、可编辑文字 RTF 和 DOCX，以及可搜索 PDF/A-2b 外观归档。浏览器下载样本通过 veraPDF。复杂格式保真、PDF/A-2a、在线副本与版本恢复待补 |
-| PDF-24 | ONLYOFFICE 工作台辅助能力 | 部分实现 | 已接缩略图管理、目录、查找、快捷操作和配置入口。宏、插件能力矩阵、在线分享、聊天、自动保存和恢复待补或待验 |
+| PDF-17 | 页内对象和排版 | 部分实现 | 已接形状、原生文本框、图片、裁剪、几何与层序检查器。图表、艺术字、原生页码、行内文本标注和表格属性待补 |
+| PDF-18 | 评论、盖章和签署外观 | 部分实现 | 已接便签回复、21 种内置图章及键入、手写、图片签署外观。已验图章移动和签署原生重开。自定义图章、提及、解决、过滤和证书待补 |
+| PDF-19 | 表单设计与角色 | 部分实现 | 已接文本、下拉/组合框、列表、复选、单选和跨页共用字段的原生写出、历史和重开。高级字段、填表角色与顺序规则待补 |
+| PDF-20 | 永久脱敏 | 部分实现 | 已接选区、页范围、查找和区域标记，应用后完整重写并移除受支持的原文字形和路径。复杂字体、图像、共享对象和交叠批注等会拒绝，需补原生安全处理 |
+| PDF-21 | 隐藏数据与文件信息 | 部分实现 | 已接文件属性、Info/XMP 编辑，以及元数据、批注、附件、表单的选择性净化副本。隐藏图层、已裁内容清除与独立阅读器待补或待验 |
+| PDF-22 | 文件保护和证书 | 部分实现 | 已接 AES-256 打开密码、所有者保护变更和解除、读者权限及加密文件保存。已验填表和批注可授权且保留加密。证书签署和验证待补 |
+| PDF-23 | 文件交付选项 | 部分实现 | 已接 TXT、JPG、PNG、可编辑文字 RTF 和 DOCX，以及可搜索 PDF/A-2b 外观归档。浏览器下载样本通过 veraPDF。复杂格式保真、PDF/A-2a、在线副本与版本恢复待补 |
+| PDF-24 | 工作台辅助能力 | 部分实现 | 已接缩略图管理、目录、查找、快捷操作和配置入口。宏、插件能力矩阵、在线分享、聊天、自动保存和恢复待补或待验 |
 
 本轮 PDF 通过 Rust 70 项、完整类型检查、前端契约 44 项和生产构建。图章、签署、PDF/A、受限保存和 OCR 的浏览器定向 6 项通过。原生和浏览器下载的 PDF/A-2b 样本均通过 veraPDF 1.28.2。报告见 `.codex-artifacts/pdf-20261209/verapdf-{native,browser}-2b.xml` 和 `test-results/pdf-final-features-20261209.json`。最终原生 API 复验及独立阅读器冒烟受系统可用内存影响，以实际后续结果为准。
 
-ONLYOFFICE 补充条目来自固定 PDF 工作台及原生核心。桌面、在线、授权和文档模式分别核对，实际入口随宿主能力变化。 [PDF 用户指南](https://helpcenter.onlyoffice.com/docs/userguides/pdf-editor) [文件保存与打印](https://helpcenter.onlyoffice.com/docs/userguides/pdf-editor/tools-and-settings/save-print-download) [脱敏和隐藏信息](https://helpcenter.onlyoffice.com/docs/userguides/pdf-editor/basic-operations/redact) [原生 PDF 编辑](https://github.com/ONLYOFFICE/core/blob/master/PdfFile/PdfEditor.cpp)
+PDF 的顶部工具栏、左右侧栏、中央画布、上下文和状态栏待按 Univer 重新清点。重点核对左侧导航滑动、选择与中央可视页联动，以及编辑状态、命令、撤销和文件重开。 [Univer PDF 演示](https://univer.ai/demo/pdf)
 
-### ONLYOFFICE PDF 入口清点
+### PDF 工作台历史入口记录
 
-计数采用固定 `web-apps f79972a4` 的源码位置，包含文字标签和占位插槽。不同模式可能复用位置。以下按区域给出已核对的经典布局、条件、控制器和命令。
+下表保留此前按固定 `web-apps f79972a4` 统计的入口数量和出处。当前布局、功能行为及画布验收采用新的 Univer 参考规则。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources)
 
 | 区域 | 固定源码位置与数量 | 条件、入口顺序与命令链路 |
 | --- | --- | --- |
@@ -213,7 +213,7 @@ ONLYOFFICE 补充条目来自固定 PDF 工作台及原生核心。桌面、在�
 | 扩展和溢出 | 3 个工具栏插件注册事件、1 个画布上下文扩展入口、动态插件标签及图表辅助标签。共享 More 工厂 1 个，左右侧栏各有 1 个溢出位 | `controller/Toolbar.js:401,677,1722,2985`、`controller/DocumentHolderExt.js:121,1469`。More 按标签和可用宽度生成，插件与图表随宿主和选择动态出现 |
 | 侧栏和右键菜单 | `template/LeftMenu.template` 有 7 个直接按钮、5 个面板，`template/RightMenu.template` 有 10 个对象/签署面板。 `view/DocumentHolderExt.js` 有 8 个顶层菜单、35 个菜单构造、147 个静态菜单项构造 | 按浏览、浏览页、编辑、表格、图片/形状、文字、编辑页和表单分派。动态列表、只读权限、对象锁和所选页面仍需实测 |
 
-工作台统一以固定路径为证据。完整逐入口菜单项、项目命令 ID、grid 位置、动态显隐与禁用，以及每项的撤销和文件重开继续核对。上表统计用于复查覆盖面，功能状态见 PDF 功能表。 [PDF 工作台源码](https://github.com/ONLYOFFICE/web-apps/tree/f79972a400c3a696490094961772d1f86fac1b82/apps/pdfeditor/main/app) [PDF 模式和权限](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/pdfeditor/main/app/controller/Main.js#L1339) [共享工具栏布局](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/common/main/lib/component/Mixtbar.js)
+历史出处见固定提交的工作台和布局记录。 [PDF 工作台源码](https://github.com/ONLYOFFICE/web-apps/tree/f79972a400c3a696490094961772d1f86fac1b82/apps/pdfeditor/main/app) [共享工具栏布局](https://github.com/ONLYOFFICE/web-apps/blob/f79972a400c3a696490094961772d1f86fac1b82/apps/common/main/lib/component/Mixtbar.js)
 
 ### Rust PDF 库核对
 
@@ -228,7 +228,9 @@ ONLYOFFICE 补充条目来自固定 PDF 工作台及原生核心。桌面、在�
 
 <a id="onlyoffice-additions"></a>
 
-## ONLYOFFICE 补充功能及纠错
+## 补充功能及纠错
+
+已确认纳入的 ONLYOFFICE 补充功能适用与其他功能相同的 Univer 布局、行为、Canvas 和公开扩展约定。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources)
 
 | 功能 | 状态 | 简短待办 |
 | --- | --- | --- |
@@ -298,9 +300,9 @@ ONLYOFFICE 补充条目来自固定 PDF 工作台及原生核心。桌面、在�
 
 已有验证按上述报告记录。当前先完成 PDF 清点和实现，类型、单元、Rust/WASM、浏览器和 Office 样本等统一后置，全部冒烟排在专项及回归之后。已有通过项仅覆盖对应版本和场景。
 
-入口清点直接读取固定 ONLYOFFICE 提交，覆盖 173 个源码文件和 15 条动态链路，包括布局、插件注册与卸载、上下文、溢出、外部 OLE 和图示。运行时布局、动态可用数量与 Pro 许可待核对。 [入口源码清单](../third_party/onlyoffice-ui/entry-inventory.json)
+旧版入口记录保留 173 个源码文件和 15 条动态链路的出处。各产品当前入口、Canvas 行为、运行时布局及 Pro 能力依据 Univer 重新核对。 [历史入口记录](../third_party/onlyoffice-ui/entry-inventory.json) [参考边界](PROJECT_CONSTRAINTS.md#reference-sources)
 
-- [ ] ONLYOFFICE 全部入口及已有行为对照收口。
+- [ ] 对照 Univer 收口全部入口、已有功能行为、Canvas 内部样式和交互。
 - [ ] 单元、契约、类型、前端构建及 Rust/WASM 检查。
 - [ ] 浏览器、真实 IME、主题、焦点、权限及多实例。
 - [ ] XLSX/DOCX 独立 Office 往返，Office 转 PDF 保真及原生 PDF 在独立阅读器中编辑、保存和重开。

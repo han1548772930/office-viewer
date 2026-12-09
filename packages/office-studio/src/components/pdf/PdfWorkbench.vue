@@ -13,7 +13,7 @@ import { provideWorkbenchRegionalSettings } from '../../i18n/office-i18n.ts'
 import WorkbenchRibbon from '../../platform/ribbon/WorkbenchRibbon.vue'
 import WorkbenchUIPart from '../../platform/ribbon/WorkbenchUIPart.vue'
 import WorkbenchExtensionHost from '../../platform/ribbon/WorkbenchExtensionHost.vue'
-import { WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
+import { INVOKE_WORKBENCH_MENU, WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
 import type { RibbonGroup, RibbonItem, RibbonTab, RibbonVariant } from '../../platform/ribbon/ribbon-schema.ts'
 import { WorkbenchThemeKey } from '../../platform/workbench-theme-colors.ts'
 import PdfInformationDialog from './PdfInformationDialog.vue'
@@ -348,8 +348,27 @@ watch(viewport, (element, _, cleanup) => {
 const pageSize = computed(() => selected.value ? pdfPageSize(selected.value, viewportSize.value, zoom.value) : { width: 1, height: 1, percentage: 100 })
 const continuous = computed(() => layout.value === 'continuous' ? positionPdfPages(pages.value, viewportSize.value, zoom.value) : undefined)
 const mountedPages = computed(() => continuous.value
-  ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height)
+  ? visiblePdfPages(continuous.value.frames, scrollTop.value, viewportSize.value.height, selectedIndex.value)
   : selected.value ? [{ ...pageSize.value, id: selected.value.id, top: 0, index: selectedIndex.value }] : [])
+const canvasContextItems = computed(() => {
+  const position = objectMode.value === 'select-object' ? 'contextMenu.drawing' : 'contextMenu.mainArea'
+  return extensions.value?.contextGroups(position, unitId.value).flatMap(group => group.hidden ? [] : group.items) ?? []
+})
+const activeCanvasTools = computed(() => ({
+  highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber,
+  drawingRegion: redactionDrawing.value ? 'redact' as const : drawingLink.value ? 'link' as const : designDrawing.value ? 'form' as const : undefined,
+  selectionRegion: linkDialog.value?.rectangle, editableLinks: canEditContent.value,
+  redactionMarks: pageRedactions.value, selectedRedaction: selectedRedactionMark.value?.region, textSelection: textRectangles.value,
+  startText: textReady.value && !drawingLink.value && !linkDialog.value && !annotationDialog.value && !annotationTool.value && !objectMode.value
+    && readingTool.value === 'select' ? text.start : undefined,
+  markingText: isPdfMarker(annotationMode.value), annotationTool: annotationDialog.value ? undefined : annotationTool.value, annotationStyle: annotationStyle.value,
+  annotations: showAnnotations.value ? annotations.value : [], selectedAnnotation: showAnnotations.value ? selectedAnnotation.value : undefined,
+  editableAnnotations: canEditAnnotations.value && showAnnotations.value, stampMovable: stampMovable.value,
+  filling: fillMode.value || formDesignActive.value && !designDrawing.value, formFields: fillMode.value || formDesignActive.value ? pageFormFields.value : undefined,
+  activeFieldId: fillMode.value ? activeField.value?.id : designSelection.value?.id, fieldFrames: designFrames.value,
+  objectTool: imageBusy.value ? undefined : objectMode.value, objects: contentObjects.value, selectedObject: selectedObject.value,
+  contextItems: modalOpen.value ? undefined : canvasContextItems.value,
+}))
 
 function scrollToPage(): void {
   const element = viewport.value
@@ -685,7 +704,9 @@ function openOcr(): void {
 function execute(command: string, input?: unknown): void {
   try {
     const params = { ...(input && typeof input === 'object' ? input : {}), unitId: unitId.value }
-    if (isPdfWorkbenchAction(command)) {
+    if (command === INVOKE_WORKBENCH_MENU) {
+      void extensions.value?.execute(input, unitId.value).catch(report)
+    } else if (isPdfWorkbenchAction(command)) {
       const owner = pdfUnitsFor(props.studio)
       props.studio.executeCommandSync(command, owner.workbench.forHost(params, commandHost))
     } else if (command === PDF_COMMANDS.undo) {
@@ -1315,28 +1336,19 @@ defineExpose({ save, saveCopy, focus })
           <div v-for="frame in mountedPages" :key="frame.id" class="pdf-page-layout" :data-pdf-page-id="frame.id"
             :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }"
             @pointerdown.capture="() => { if (continuous && frame.id !== currentId && !handEnabled() && !modalOpen) pick(frame.id, true, false) }">
-            <PdfPageCanvas v-if="frame.id === currentId && selected" :pdf="pdf" :page="selected" :revision="revision"
-              :width="frame.width" :height="frame.height" :queue="queue" :highlights="findRectangles" :links="pageLinks" :include-annotations="showAnnotations"
-              :page-number="linkedPageNumber" :drawing-region="redactionDrawing ? 'redact' : drawingLink ? 'link' : designDrawing ? 'form' : undefined" :selection-region="linkDialog?.rectangle" :editable-links="canEditContent"
-              :redaction-marks="pageRedactions" :selected-redaction="selectedRedactionMark?.region"
-              :text-selection="textRectangles" :start-text="textReady && !drawingLink && !linkDialog && !annotationDialog && !annotationTool && !objectMode && readingTool === 'select' ? text.start : undefined"
-              :marking-text="isPdfMarker(annotationMode)" :annotation-tool="annotationDialog ? undefined : annotationTool" :annotation-style="annotationStyle"
-              :annotations="showAnnotations ? annotations : []" :selected-annotation="showAnnotations ? selectedAnnotation : undefined"
-              :editable-annotations="canEditAnnotations && showAnnotations" :stamp-movable="stampMovable"
-              :filling="fillMode || formDesignActive && !designDrawing" :form-fields="fillMode || formDesignActive ? pageFormFields : undefined"
-              :active-field-id="fillMode ? activeField?.id : designSelection?.id" :field-frames="designFrames"
-              :object-tool="imageBusy ? undefined : objectMode" :objects="contentObjects" :selected-object="selectedObject"
+            <PdfPageCanvas v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
+              :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
+              v-bind="frame.id === currentId ? activeCanvasTools : {}"
               @follow-link="(id, event) => followLink(id, event, frame.id)" @place-region="placePageRegion" @edit-link="editLink" @remove-link="removeLink" @move-text="text.move" @copy-text="execute(actions.copyText)"
               @text-settled="annotation.applyMarker" @draw-ink="annotation.finishInk" @place-note="annotation.placeNote" @select-annotation="selectCanvasAnnotation"
               @move-stamp="annotation.moveStamp"
               @edit-annotation="annotation.edit" @remove-annotation="annotation.remove" @pick-field="pickFormWidget" @release-field="leaveFormWidget"
-              @select-object="content.select" @create-object="content.create" @transform-object="content.transform" @object-action="objectMenu">
-              <PdfFormControl v-if="fillMode && activeField && !activeField.readOnly && activeField.pageId === currentId && fieldDraft"
+              @select-object="content.select" @create-object="content.create" @transform-object="content.transform" @object-action="objectMenu"
+              @context-command="execute">
+              <PdfFormControl v-if="frame.id === currentId && fillMode && activeField && !activeField.readOnly && activeField.pageId === currentId && fieldDraft"
                 :key="activeField.id" :field="activeField" :value="fieldDraft" :width="pageSize.width" :height="pageSize.height" :focus-request="fieldFocusRequest" :error="formError"
                 @change="form.change" @commit="form.commit" @navigate="form.navigate" @cancel="form.cancelDraft" @composition="fieldComposing = $event" />
             </PdfPageCanvas>
-            <PdfPageCanvas v-else-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
-              :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" />
           </div>
           </div>
         </div>

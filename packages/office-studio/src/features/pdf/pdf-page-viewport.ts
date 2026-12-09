@@ -44,12 +44,12 @@ export function pdfPageIndexAt(frames: readonly PositionedPdfPage[], position: n
   return Math.min(low, frames.length - 1)
 }
 
-export function visiblePdfPages(frames: readonly PositionedPdfPage[], top: number, height: number): readonly PositionedPdfPage[] {
+export function visiblePdfPages(frames: readonly PositionedPdfPage[], top: number, height: number, selected?: number): readonly PositionedPdfPage[] {
   if (!frames.length) return []
   const first = Math.max(0, pdfPageIndexAt(frames, top) - 1)
   const last = Math.min(frames.length - 1, pdfPageIndexAt(frames, top + height) + 1)
   if (last - first < MAX_MOUNTED_PAGES) return frames.slice(first, last + 1)
-  const middle = pdfPageIndexAt(frames, top + height / 3)
+  const middle = selected !== undefined && selected >= first && selected <= last ? selected : pdfPageIndexAt(frames, top + height / 3)
   const start = Math.min(Math.max(first, middle - 1), last - MAX_MOUNTED_PAGES + 1)
   return frames.slice(start, start + MAX_MOUNTED_PAGES)
 }

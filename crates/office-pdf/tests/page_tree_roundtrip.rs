@@ -369,7 +369,12 @@ fn native_page_organization_preserves_destination_identity_and_releases_omitted_
     let fit = |page: Object| vec![page, Object::from("Fit")];
     let fit_h = document.add_object(Object::from("FitH"));
     let local_action = document.add_object(Object::from("GoTo"));
-    let shared_destination = document.add_object(vec![2.into(), fit_h.into(), 570.into()]);
+    let original_destination = vec![
+        Object::Integer(2),
+        Object::Reference(fit_h),
+        Object::Integer(570),
+    ];
+    let shared_destination = document.add_object(original_destination.clone());
     let remote_action = document.add_object(dictionary! {
         "S" => "GoToR", "D" => shared_destination, "F" => Object::string_literal("other.pdf")
     });
@@ -491,7 +496,11 @@ fn native_page_organization_preserves_destination_identity_and_releases_omitted_
         entry(&edited, action, b"D")
             .as_array()
             .expect("read local FitH destination"),
-        &vec![pages[&3].into(), fit_h.into(), 570.into()]
+        &vec![
+            Object::Reference(pages[&3]),
+            Object::Reference(fit_h),
+            Object::Integer(570),
+        ]
     );
     let action = edited
         .get_dictionary(remote_action)
@@ -500,7 +509,7 @@ fn native_page_organization_preserves_destination_identity_and_releases_omitted_
         entry(&edited, action, b"D")
             .as_array()
             .expect("read untouched remote destination"),
-        &vec![2.into(), fit_h.into(), 570.into()]
+        &original_destination
     );
     let names = entry(&edited, catalog, b"Names")
         .as_dict()

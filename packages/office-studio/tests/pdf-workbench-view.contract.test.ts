@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest'
+import { pdfPageIndexAt, pdfPageSize, positionPdfPages, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
+import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
+import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
+
+describe('PDF page viewport', () => {
+  const source: PdfPage = { id: 'paper', sourceIndex: 0, width: 240, height: 320, rotation: 0 }
+
+  it('fits rotated mixed paper sizes with the same geometry used for page lookup', () => {
+    const viewport = { width: 560, height: 520 }
+    const rotated = { ...source, id: 'landscape', rotation: 90 } satisfies PdfPage
+    expect(pdfPageSize(rotated, viewport, 'fit-width')).toMatchObject({ width: 520, height: 390 })
+    const { frames, contentWidth, contentHeight } = positionPdfPages([source, rotated], viewport, 'fit-page')
+    expect(contentWidth).toBe(560)
+    expect(frames.map(frame => [frame.id, frame.top, frame.height])).toEqual([['paper', 20, 480], ['landscape', 516, 390]])
+    expect(pdfPageIndexAt(frames, 500)).toBe(0)
+    expect(pdfPageIndexAt(frames, 509)).toBe(1)
+    expect(contentHeight).toBe(926)
+  })
+
+  it('mounts at most five pages in a large document even if many tiny pages fit at once', () => {
+    const pages = Array.from({ length: 4_000 }, (_, index): PdfPage => ({
+      id: String(index), sourceIndex: index, width: 1, height: 1, rotation: 0,
+    }))
+    const { frames } = positionPdfPages(pages, { width: 1200, height: 800 }, 10)
+    const visible = visiblePdfPages(frames, 1_000, 800)
+    expect(visible).toHaveLength(5)
+    expect(visible.some(frame => frame.index === pdfPageIndexAt(frames, 1_000 + 800 / 3))).toBe(true)
+    const selected = pdfPageIndexAt(frames, 1_000)
+    expect(visiblePdfPages(frames, 1_000, 800, selected).some(frame => frame.index === selected)).toBe(true)
+    expect(visiblePdfPages(frames, frames.at(-1)!.top, 800).at(-1)?.id).toBe('3999')
+  })
+})
+
+describe('PDF workbench command ownership', () => {
+  it('uses the focused view for public operations and honors the explicit source view for toolbar calls', () => {
+    const routing = new PdfWorkbenchHosts()
+    const calls: string[] = []
+    const host = (name: string, focused: boolean): PdfWorkbenchHost => ({
+      current: () => true, focused: () => focused, capture: () => () => true,
+      run: () => { calls.push(name); return true },
+    })
+    const first = host('first', false)
+    const second = host('second', true)
+    const registration = routing.bind('doc', first)
+    routing.bind('doc', second)
+    const explicit = routing.forHost({ unitId: 'doc' }, first)
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.next, { unitId: 'doc' })).toBe(true)
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.next, explicit)).toBe(true)
+    registration.dispose()
+    expect(routing.run(PDF_WORKBENCH_ACTIONS.next, explicit)).toBe(false)
+    expect(calls).toEqual(['second', 'first'])
+  })
+
+  it('rejects reentrant changes to the view, selected context or request before a command applies', () => {
+    const routing = new PdfWorkbenchHosts()
+    let selection = 0
+    const host: PdfWorkbenchHost = {
+      current: () => true, focused: () => true,
+      capture: () => { const before = selection; return () => selection === before }, run: () => true,
+    }
+    routing.bind('doc', host)
+    const input = { unitId: 'doc', index: 1 }
+    const first = routing.capture(input)
+    input.index = 2
+    expect(() => first.assertCurrent()).toThrow(/context changed/)
+    const second = routing.capture(input)
+    selection++
+    expect(() => second.assertCurrent()).toThrow(/context changed/)
+    const third = routing.capture(input)
+    routing.close('doc')
+    expect(() => third.assertCurrent()).toThrow(/context changed/)
+  })
+})

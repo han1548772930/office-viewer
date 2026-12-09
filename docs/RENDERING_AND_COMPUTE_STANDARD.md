@@ -1,13 +1,13 @@
 # Canvas / WebGPU 渲染与 Rust/WASM 计算执行标准
 
-更新日期：2026-12-04
+更新日期：2026-12-09
 用户明确要求：编辑器使用 Canvas，优先 WebGPU；可提升性能的重计算在 Rust/WASM 层完成，注意零内存拷贝；使用五个指定的 WASM 库，WASM 可以操作 DOM。
 
 本文件与[项目开发约束](PROJECT_CONSTRAINTS.md)、[唯一功能清单](PROJECT_FEATURES.md)共同执行。技术路径不能用来降低 Office 功能、布局、编辑与保真目标。
 
 模块和依赖见 [模块归属](PROJECT_CONSTRAINTS.md#workbench-architecture)；具体库调用、缓冲所有权与边界复制见 [WASM 平台与内存契约](#wasm-platform-contract)。
 
-布局、功能导出和可定制化参考固定 Univer 源码，具体功能实现可以参考 ONLYOFFICE，其补充功能也必须遵守相同的公开 API、命令、配置及扩展契约。可直接采用独立算法和格式代码，UI 迁移为 `antdv-next`；iframe/SDK/Editor.bin 不能成为第二份权威模型或历史。Worker、缓存和 WASM 先复用现有实现，不以参考项目存在某机制推定本项目缺失或性能更优。进度只记入[功能清单](PROJECT_FEATURES.md#wasm)。
+Sheets、Docs、PDF 的布局、功能行为、Canvas 内部样式与交互、功能导出和可定制化，统一以固定 Univer 源码为依据，通过 Univer 公开文档、API 和演示核对未公开部分。已纳入的 ONLYOFFICE 补充功能沿用 Univer 对应或最接近的模式。ONLYOFFICE 源码仅用于 Rust/WASM 数据内核的解析、写出、数据表示和纯计算。可替换交互控件使用 `antdv-next`，产品共用本项目模型、命令和历史。进度记入唯一功能清单。 [参考边界](PROJECT_CONSTRAINTS.md#reference-sources) [功能清单](PROJECT_FEATURES.md#wasm)
 
 适合的 C++ 实现允许直接移植为 Rust，按 [.agent/AGENTS.md](../.agent/AGENTS.md) 和既有计算域/IO职责接入；转换数值类型、编码、所有权与平台 API 时保留功能语义，不机械复制全局文件系统/指针生命周期。移植前后相同样本的功能、内存、取消和性能统一后置验证，不要求先引入 C++/Emscripten 运行时。
 
@@ -16,6 +16,7 @@
 ## 1. 渲染路径
 
 - Sheets 网格、表头、冻结和绘图，Docs 页面、文本和对象，以及 PDF 页面、选区、标注和对象，都用 Canvas 渲染。PDF 页内容解译和文本命中几何来自同一页框、旋转及缩放变换。
+- 按 Univer 核对内容的绘制顺序、文字和对象样式、选区、光标、命中、拖拽、缩放与滚动反馈。PDF 需覆盖左侧导航和中央可视页的联动。WebGPU 与 Canvas2D 共用同一布局、坐标和行为规则。
 - 默认优先 WebGPU：在 canvas 上使用 WebGPU 渲染后端。能力不可用、初始化失败或恢复失败时使用 Canvas 2D 后端；功能与数据模型一致。
 - GPU 后端必须真正提交绘图命令、缓冲/纹理与管线。仅检测 navigator.gpu 后继续全部用 2D 绘制不能标记为 WebGPU 渲染完成。
 - DOM 用于 Vue/antdv-next 应用壳、Ribbon、面板、弹层、最小文本/IME 输入桥和无障碍语义层。除 Canvas 绘制、命中测试、选区和拖拽等编辑器内核外，所有可替换交互控件均使用 `antdv-next`，包括画布内部或覆盖层中的单元格编辑、公式输入、文档输入、批注、内容控件和浮动操作区。不能逐单元格 DOM、组件库 Table 或整页 contenteditable 承担正文渲染。

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Alert, Dropdown, Spin, theme } from 'antdv-next'
+import type { MenuItemType } from 'antdv-next'
 import type { FPdf, PdfContentObject, PdfContentObjectInput, PdfFormField, PdfPageLink, PdfRectangle } from '../../api/pdf-facade.ts'
 import type { PdfAnnotation, PdfAnnotationBounds, PdfPoint } from '../../features/pdf/pdf-annotation-model.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { DrawCommand, RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import { interactionTint } from '../../rendering/interaction-colors.ts'
+import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { annotationHex, hitPdfAnnotation, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
 import { hitContentObject, movedObjectBounds, objectDraftCommands, objectFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
@@ -49,6 +51,7 @@ const props = defineProps<{
   objectTool?: PdfObjectTool | null
   objects?: readonly PdfContentObject[]
   selectedObject?: PdfContentObject
+  contextItems?: readonly RibbonItem[]
 }>()
 const emit = defineEmits<{
   followLink: [linkId: string, event: MouseEvent]
@@ -70,6 +73,7 @@ const emit = defineEmits<{
   createObject: [input: PdfContentObjectInput, revision: number]
   transformObject: [id: string, bounds: PdfObjectBounds, revision: number]
   objectAction: [id: string, action: string]
+  contextCommand: [commandId: string, params: unknown]
 }>()
 
 const { token } = theme.useToken()
@@ -87,14 +91,29 @@ const menuPosition = computed(() => {
   const point = pageMenu.value?.point
   return point && { left: `${point.x * 100}%`, top: `${point.y * 100}%` }
 })
-const menuItems = computed(() => {
-  const items: Array<{ key: string; label: string; danger?: boolean }> = []
+const contextMenu = computed(() => {
+  const actions = new Map<string, RibbonItem>()
+  const build = (entries: readonly RibbonItem[], prefix: string): MenuItemType[] => visibleRibbonItems(entries).map((item, index) => {
+    const key = `${prefix}-${index}`
+    if (item.separator) return { type: 'divider', key }
+    if (item.children?.length) return { key, label: item.title, disabled: item.disabled, children: build(item.children, key) }
+    actions.set(key, item)
+    return { key, label: item.title, disabled: item.disabled }
+  })
+  return { actions, items: build(props.contextItems ?? [], 'pdf-extension') }
+})
+const menuItems = computed<MenuItemType[]>(() => {
+  const items: MenuItemType[] = []
   if (pageMenu.value?.copy) items.push({ key: 'copy', label: '复制文字' })
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接' }, { key: 'remove', label: '删除链接', danger: true })
   if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注' }, { key: 'remove-annotation', label: '删除批注', danger: true })
   if (pageMenu.value?.object) items.push({ key: 'properties', label: '对象属性' }, { key: 'front', label: '置于顶层' }, { key: 'back', label: '置于底层' },
     { key: 'forward', label: '上移一层' }, { key: 'backward', label: '下移一层' }, { key: 'remove-object', label: '删除对象', danger: true })
   if (pageMenu.value?.object?.kind === 'image') items.push({ key: 'replace-image', label: '替换图片' })
+  if (contextMenu.value.items.length) {
+    if (items.length) items.push({ type: 'divider' })
+    items.push(...contextMenu.value.items)
+  }
   return items
 })
 let active = true
@@ -281,14 +300,14 @@ function openPageMenu(event: MouseEvent): void {
   const point = pointAt(event, event.currentTarget)
   if (point && props.objectTool === 'select-object') {
     const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
-    if (object) { event.preventDefault(); event.stopPropagation(); pageMenu.value = { point, object } }
+    if (object || contextMenu.value.items.length) { event.preventDefault(); event.stopPropagation(); pageMenu.value = { point, object } }
     return
   }
   if (props.objectTool) return
   const link = props.editableLinks ? linkAt(event) : undefined
   const copy = point && props.textSelection?.some(rectangle => contains(rectangle, point))
   const annotation = point && props.editableAnnotations && props.annotations && hitPdfAnnotation(props.annotations, [point.x, point.y], props.page, props.width, props.height)
-  if (!point || (!link && !copy && !annotation)) return
+  if (!point || (!link && !copy && !annotation && !contextMenu.value.items.length)) return
   event.preventDefault()
   event.stopPropagation()
   pageMenu.value = { point, link, copy, annotation: annotation || undefined }
@@ -305,6 +324,12 @@ function openLinkMenu(link: PdfPageLink, event: KeyboardEvent): void {
 function runPageMenu(action: string | number): void {
   const menu = pageMenu.value
   pageMenu.value = undefined
+  const extension = contextMenu.value.actions.get(String(action))
+  if (extension) {
+    const invocation = ribbonInvocation(extension)
+    if (menu && invocation) emit('contextCommand', invocation.commandId, invocation.params)
+    return
+  }
   if (menu?.object && props.objectTool === 'select-object') { emit('objectAction', menu.object.id, String(action)); return }
   if (action === 'copy' && menu?.copy) { emit('copyText'); return }
   if (menu?.annotation && props.editableAnnotations) {
@@ -318,7 +343,8 @@ function runPageMenu(action: string | number): void {
 }
 
 watch([() => props.pdf, () => props.page, () => props.revision, () => props.drawingRegion, () => props.editableLinks,
-  () => props.annotationTool, () => props.markingText, () => props.editableAnnotations, () => props.stampMovable, () => props.filling, () => props.objectTool], () => {
+  () => props.annotationTool, () => props.markingText, () => props.editableAnnotations, () => props.stampMovable, () => props.filling, () => props.objectTool,
+  () => props.contextItems], () => {
   hoverLink.value = false
   pageMenu.value = undefined
   cancelPointer()
@@ -524,7 +550,7 @@ onBeforeUnmount(() => {
     <Alert v-if="error && !thumbnail" class="pdf-raster-error" type="error" :title="error" show-icon />
     <PdfPageLinkFocus v-if="painted && links?.length && !drawingRegion && !selectionRegion && !annotationTool && !markingText && !filling && !objectTool" :links="links" :page-number="pageNumber" :editable="editableLinks"
       @follow="(id, event) => emit('followLink', id, event)" @menu="openLinkMenu" />
-    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object'" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
+    <Dropdown v-if="editableLinks || textSelection?.length || editableAnnotations || objectTool === 'select-object' || contextMenu.items.length" :open="!!pageMenu" :trigger="['click']" placement="bottomLeft" auto-focus destroy-on-hidden
       :menu="{ items: menuItems, onClick: ({ key }) => runPageMenu(key) }" @open-change="open => { if (!open) pageMenu = undefined }">
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>

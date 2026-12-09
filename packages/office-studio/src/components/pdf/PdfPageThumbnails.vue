@@ -68,7 +68,7 @@ function updateScroll(): void {
   visibleHeight.value = element.clientHeight
 }
 
-interface ThumbnailMenuItem {
+type ThumbnailMenuItem = {
   key: string
   label: string
   disabled?: boolean
