@@ -5,13 +5,15 @@
 ## 目标与执行
 
 - 实现 ONLYOFFICE 对应的 Sheets、Docs 和 PDF 功能，保留本项目原有功能及 Pro 范围。独立 PDF 工作台与 Sheets、Docs 转 PDF 都按原生文件和真实交互验收。 [PDF 范围](PROJECT_FEATURES.md#pdf)
-- 功能实现和已有行为纠错直接对照固定 ONLYOFFICE 源码。Univer 功能范围以公开规格、API 和演示核对，继续遵守禁止查看 Univer 源码的约定。对外兼容以本项目公共类型、现有实现和契约为准。
+- 布局、功能导出和可定制化参考固定 Univer 源码，功能范围结合公开规格、API 和演示核对；具体实现及已有行为纠错可以参考 ONLYOFFICE。包括 ONLYOFFICE 补充功能在内，所有能力都必须遵循统一功能导出和可定制化约定，保留本项目公共类型、现有实现和兼容契约。
 - 按完整目标批量推进。只开启一个 Docs 子任务，主任务负责 Sheets、PDF、共享边界、接口协调与唯一功能清单，共享文件提前协调归属。
 - 功能清单记录当前实现、具体待完成项和验收状态，不重复堆叠日期流水账，不另建功能专题或第二份进度表。
 - 当前先完成 PDF 功能清点和实现。类型、单元、组件、Canvas、Rust/WASM、浏览器、原生文件往返及性能统一后置，冒烟放在队尾。保留实际证据与未覆盖场景，Rust 格式化遵守 Rust 规范。
 - 包管理只用 pnpm；代码、Rust crate、Worker/WASM 协议和服务均在本项目。未经请求不发布、不安装商业 SDK。
 
 ## ONLYOFFICE 源码采用
+
+Univer 布局、导出与扩展参考仓库为 `../univer-reference`，固定提交 `6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68`。共享布局与扩展依据 `packages/ui/src/views/components/ribbon`、`services/ribbon`、`services/menu`、`facade/f-univer.ts` 和各功能公开入口；本地未提供的 PDF/Pro 实现按公开契约核对，不宣称已读私有源码。下表是具体功能实现的 ONLYOFFICE 参考。
 
 | 本地参考仓库 | 固定提交 | 职责 |
 | --- | --- | --- |
@@ -44,7 +46,7 @@
 | `src/features` | 各功能模型、服务、命令、控制器和界面，按职责拆分 |
 | `src/rendering`、`src/features/document/layout` | 度量、几何、布局、场景、命中、WebGPU/Canvas2D |
 | `src/compute`、`src/parser` | Worker 调度、版本化协议、预算、取消、错误与过期结果校验 |
-| `crates/office-parser` | 格式路由、duke-pages/rxls 和原生 PDF 适配、类型化 DTO、诊断及来源保留 |
+| `crates/office-parser` | Office 格式路由、duke-pages/rxls 适配、类型化 DTO、诊断及来源保留 |
 | `crates/office-writer` | 真正的 XLSX/DOCX/PDF 写出、关系与资源 |
 | `crates/office-pdf` | 原生 PDF 文档与页面、内容、批注、表单、导航、安全、导出和渲染，WASM 入口独立于领域模块 |
 | `crates/office-io-common` | 读写共享的格式、来源、范围与编码语义 |
@@ -55,6 +57,8 @@
 表中 `src/…` 相对 `packages/office-studio`。模型、mutation 和计算内核不依赖 Vue、Pinia、DOM 或组件实例。组件不解析 Office、不写文件、不实现公式引擎；store 不集中全部业务。超过 400 行的 SFC 或混合多项职责的模块要评估按 feature 拆分，不创建空转导出层。
 
 Rust crate 的 `src/lib.rs` 维护公开入口。解析器按 `pipeline`、`document`、`spreadsheet` 和共享格式能力组织，写出器分 `docx`、`xlsx`、`pdf` 与共用封装。计算按文档、表格、图表和绘制职责放置，WASM bridge 分浏览器、内存和协议。第三方声明及 Unicode 数据许可证统一在 [third_party](../third_party) 随来源归档。
+
+原生 PDF 的 `office-pdf/src` 按 `document`、`content`、`annotations`、`forms`、`navigation`、`security`、`export`、`rendering` 和 `platform` 分目录；各目录的 `mod.rs` 仅声明模块，公共类型和函数由 `lib.rs` 统一重导出。
 
 - 解析 DTO、领域模型、布局数据和渲染结果分开。持久模型保存内容、结构、作者样式、公式、来源和资源身份；DOM/GPU/Worker/WASM 句柄、指针、lease、未提交输入和面板状态不进入快照。
 - Sheets 采用稀疏格与尺寸/隐藏原因索引；原始值、公式、计算缓存、显示文本分开。Docs 保留独立 story 和真实块结构，不以页面像素或 HTML 代替模型。
@@ -83,7 +87,7 @@ command 组织业务事务，mutation 可序列化/可重放，operation 管理�
 
 ## 保留 Univer 对外可定制约定
 
-这里是本项目继续履行的公共契约，不要求重新读取 Univer。不得因功能参考切换而删除、收窄或用空方法替代既有 API。
+布局、功能导出与可定制化按固定 Univer 源码核对，同时保留本项目已接受的兼容契约。不得因功能参考切换而删除、收窄或用空方法替代既有 API。ONLYOFFICE 补充功能同样提供公开 Facade/API、稳定命令与类型，支持菜单配置、插件注册与卸载、权限、历史、保存重开和实例隔离，不能只增加私有 UI 入口。
 
 | 扩展面 | 必须保留的约定 |
 | --- | --- |
@@ -112,6 +116,7 @@ command 组织业务事务，mutation 可序列化/可重放，operation 管理�
 - Toolbar 操作保留逻辑选择；菜单状态由当前文档、选择、权限和输入会话反推。多原因锁互不误解锁；显隐不能删除文档或清空历史。
 - Sheets 公式栏和格编辑共用会话；原文/公式/显示分离，跨表拾取不丢引用。网格、冻结、对象、选区和输入坐标使用同一变换。Docs 传统分页/现代连续模式分开，页边距与画布留白分开。
 - 布局尺寸使用主题/布局 token，保留 classic/grid、RTL、溢出与窄屏能力；不因换参考源破坏现有配置。组件资料见 [llm.md](llm.md)。
+- PDF 与 Sheets、Docs 共用 classic/grid/collapsed/simple 布局设置和应用壳。首次进入 PDF 自动新建可编辑文档；返回时复用现有会话，导入仍是文件操作，查看/编辑权限不被默认行为绕过。
 
 ## 服务与持久协议
 

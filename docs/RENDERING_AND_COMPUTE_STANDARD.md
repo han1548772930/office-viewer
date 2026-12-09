@@ -7,7 +7,7 @@
 
 模块和依赖见 [模块归属](PROJECT_CONSTRAINTS.md#workbench-architecture)；具体库调用、缓冲所有权与边界复制见 [WASM 平台与内存契约](#wasm-platform-contract)。
 
-保留 Univer 对外可定制约定，功能及已有行为直接对照 ONLYOFFICE，不再查看 Univer 源码。可直接采用独立算法和格式代码，UI 迁移为 `antdv-next`；iframe/SDK/Editor.bin 不能成为第二份权威模型或历史。Worker、缓存和 WASM 先复用现有实现，不以参考项目存在某机制推定本项目缺失或性能更优。进度只记入[功能清单](PROJECT_FEATURES.md#wasm)。
+布局、功能导出和可定制化参考固定 Univer 源码，具体功能实现可以参考 ONLYOFFICE，其补充功能也必须遵守相同的公开 API、命令、配置及扩展契约。可直接采用独立算法和格式代码，UI 迁移为 `antdv-next`；iframe/SDK/Editor.bin 不能成为第二份权威模型或历史。Worker、缓存和 WASM 先复用现有实现，不以参考项目存在某机制推定本项目缺失或性能更优。进度只记入[功能清单](PROJECT_FEATURES.md#wasm)。
 
 适合的 C++ 实现允许直接移植为 Rust，按 [.agent/AGENTS.md](../.agent/AGENTS.md) 和既有计算域/IO职责接入；转换数值类型、编码、所有权与平台 API 时保留功能语义，不机械复制全局文件系统/指针生命周期。移植前后相同样本的功能、内存、取消和性能统一后置验证，不要求先引入 C++/Emscripten 运行时。
 

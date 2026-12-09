@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runWasmBuildQueue } from './wasm-build-queue.js'
 
 const workspace = dirname(fileURLToPath(new URL('../package.json', import.meta.url)))
 const pnpm = process.env.npm_execpath
@@ -14,7 +15,7 @@ const prefix = nodeCLI ? [pnpm] : []
 const scripts = ['build:wasm', 'build:compute', 'build:writer', 'build:bridge', 'build:pdf']
 const env = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '2' }
 
-for (const script of scripts) {
+process.exitCode = await runWasmBuildQueue(scripts, async script => {
   console.log(`[wasm] ${script}`)
   const code = await new Promise(resolve => {
     const child = spawn(command, [...prefix, 'run', script], { cwd: workspace, env, stdio: 'inherit' })
@@ -27,8 +28,5 @@ for (const script of scripts) {
       resolve(exitCode ?? 1)
     })
   })
-  if (code !== 0) {
-    process.exitCode = code
-    break
-  }
-}
+  return code
+})

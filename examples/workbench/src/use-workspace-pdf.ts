@@ -49,7 +49,9 @@ export function useWorkspacePdf(notify: (type: NoticeType, message: string) => v
   })
 
   function show(id = selectedId.value, focus = false): void {
+    if (!id) { create(); return }
     const session = id ? sessions.get(id) : undefined
+    if (!session) throw new Error('该 PDF 已关闭。')
     if (session?.pdf.can('view')) officeAPI.setActivePdf(session.pdf.getId())
     selectedId.value = id
     visible.value = true

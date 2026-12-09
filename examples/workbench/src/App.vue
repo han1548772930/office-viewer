@@ -191,14 +191,8 @@ onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown))
       </KeepAlive>
       <template v-if="activeKind === 'pdf'">
         <PdfWorkbench v-if="activePdf && pdfCanView" :key="activePdf.getId()" ref="pdfRef" :pdf="activePdf" :studio="studio"
-          class="workbench" @save="requestExport()" />
+          :ribbon-variant="ribbonVariant" :show-header="false" class="workbench" @save="requestExport()" />
         <Result v-else-if="activePdf" status="403" :title="t('workspace.pdf-view-denied', '无权查看该 PDF')" />
-        <Result v-else :title="t('workspace.pdf-no-file', '没有打开的 PDF')">
-          <template #extra>
-            <Button type="primary" @click="requestImport">{{ t('workspace.open') }}</Button>
-            <Button @click="requestNew('pdf')">{{ t('workspace.new-pdf', '新建 PDF') }}</Button>
-          </template>
-        </Result>
       </template>
     </main>
 

@@ -1,12 +1,12 @@
 # Office Viewer / Office Studio
 
-使用 Vue 3、TypeScript、Pinia 与 Rust/WASM 实现 Sheets / Docs 办公工作台。功能直接对照 ONLYOFFICE，保留 Univer 对外配置、插件、Facade、命令和多实例约定，不再查看 Univer 源码。原全部功能及 Pro 范围保留；控件统一 `antdv-next`，内容使用 Canvas，优先 WebGPU、回退 Canvas2D。功能和进度只见 [项目功能清单](docs/PROJECT_FEATURES.md)，架构及源码采用见 [项目开发约束](docs/PROJECT_CONSTRAINTS.md)。先完成实现，再统一验收。
+使用 Vue 3、TypeScript、Pinia 与 Rust/WASM 实现 Sheets / Docs / PDF 办公工作台。布局、功能导出和可定制化参考 Univer 源码，具体实现可以参考 ONLYOFFICE；包括 ONLYOFFICE 补充功能在内，都遵循统一的配置、插件、Facade、命令和多实例约定。原全部功能及 Pro 范围保留；控件统一 `antdv-next`，内容使用 Canvas，优先 WebGPU、回退 Canvas2D。功能和进度只见 [项目功能清单](docs/PROJECT_FEATURES.md)，架构及源码采用见 [项目开发约束](docs/PROJECT_CONSTRAINTS.md)。先完成实现，再统一验收。
 
 ## 开始开发
 
 先按 [AGENTS.md](AGENTS.md) 阅读功能清单、项目约束与渲染计算标准。JavaScript 包管理只使用 pnpm。
 
-准备支持 `--experimental-strip-types` 的 Node.js、pnpm 与 Rust 工具链。`wasm-pack` 已固定为项目开发依赖，`pnpm install` 会安装对应工具，无需全局安装。`pnpm dev` 会先并行打包 parser、compute、writer 和 bridge 四个 WASM 模块，全部成功后再启动开发服务器：
+准备支持 `--experimental-strip-types` 的 Node.js、pnpm 与 Rust 工具链。`wasm-pack` 已固定为项目开发依赖，`pnpm install` 会安装对应工具，无需全局安装。`pnpm dev` 会先以最多两个模块并发打包 parser、compute、writer、bridge 和 PDF 五个 WASM 模块，全部成功后再启动开发服务器：
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -14,24 +14,19 @@ rustup target add wasm32-unknown-unknown
 pnpm dev
 ```
 
-PowerShell 若禁止执行 `pnpm.ps1`，使用 `pnpm.cmd` 执行相同命令。开发工作台位于 `examples/workbench`，默认端口 5174。WASM 输出分别放在 `public/wasm`、`public/compute`、`public/wasm-writer` 和 `public/wasm-bridge`；任一模块构建失败都会中止启动。单独打包全部 WASM 可运行 `pnpm build:wasm:all`，各模块原有独立构建命令仍可使用。
+PowerShell 若禁止执行 `pnpm.ps1`，使用 `pnpm.cmd` 执行相同命令。开发工作台位于 `examples/workbench`，默认端口 5174。WASM 输出分别放在 `public/wasm`、`public/compute`、`public/wasm-writer`、`public/wasm-bridge` 和 `public/wasm-pdf`；任一模块构建失败后停止启动后续模块，等待已运行的构建结束并返回失败。单独打包全部 WASM 可运行 `pnpm build:wasm:all`，各模块原有独立构建命令仍可使用。每个 Cargo 进程默认使用两个编译任务，可通过 `CARGO_BUILD_JOBS` 调整。
 
 ## Netlify 示例站点
 
-仓库根目录的 [netlify.toml](netlify.toml) 已配置展示 `examples/workbench`。在 Netlify 导入此仓库并保留根目录作为 Base directory，即可使用文件中的构建命令和发布目录 `examples/workbench/dist`。
+先在本地生成完整静态站点：
 
-Netlify 按根 `packageManager` 使用 pnpm 12.4.1，并安装 Rust 1.100.1 的 wasm32 target。`build:wasm:all` 并行生成四个 WASM 包，全部成功后再构建工作台。Vite 直接引用本项目库源码，并将 `public/` 的 WASM 资源复制到发布目录。该站点运行浏览器中的工作台；协作服务仍通过工作台的服务连接配置使用。
+```powershell
+pnpm run build:site
+```
 
-已有站点若仍显示 `commandOrigin: ui`、Base 为 `packages/office-studio`，说明本次部署没有加载根配置。在 **Project configuration → Build settings** 核对部署仓库和分支，重新部署包含根 `netlify.toml` 的提交，并将旧设置改为：
+此命令以两个模块并发构建五个 WASM 包，全部成功后构建工作台，产物位于 `examples/workbench/dist`。将这个目录直接上传到 Netlify 的手动部署入口；上传内容包括 `index.html`、前端资源、五个 WASM 包及 OCR 资源。协作服务仍通过工作台的服务连接配置使用。
 
-| 设置 | 值 |
-| --- | --- |
-| Base directory | 留空（仓库根目录） |
-| Package directory | 留空 |
-| Build command | `pnpm run build:netlify` |
-| Publish directory | `examples/workbench/dist` |
-
-根配置生效后，构建日志应显示从配置文件读取命令，且发布路径位于 `/opt/build/repo/examples/workbench/dist`。示例构建只调用工作台的 Vite 入口；库的声明文件构建由根 `build` 脚本承担。若日志仍执行 `pnpm --filter @office-studio/office-studio... run build` 或发布 `dist/client`，先修正部署入口，再排查具体编译错误。仅凭退出码 134 无法确认中止原因，需要结合此前的内存或进程错误日志判断。
+根 [netlify.toml](netlify.toml) 的发布目录指向 `examples/workbench/dist`，构建命令为空；已移除云端 Rust、Node 和 pnpm 构建环境配置及 `build:netlify`。`public/_redirects` 随本地构建进入产物，供直接上传时保留单页应用路由。`dist` 仍为忽略的本地产物，提交源码本身不会上传这些文件；原有站点应停止 Git 自动构建，改用手动上传产物。
 
 ## 代码位置
 

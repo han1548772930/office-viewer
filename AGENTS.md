@@ -12,7 +12,7 @@
 
 按 [模块归属](docs/PROJECT_CONSTRAINTS.md#workbench-architecture) 和 [WASM 平台与内存契约](docs/RENDERING_AND_COMPUTE_STANDARD.md#wasm-platform-contract) 确认计算域及跨边界协议；Rust 代码同时遵守 [.agent/AGENTS.md](.agent/AGENTS.md)。
 
-直接对照 ONLYOFFICE 实现 Sheets、Docs 和 PDF 办公功能。保留已有完整功能和对外配置、插件、Facade、命令、主题、多实例及 UI 扩展。按 Univer 公开文档、API 和演示清点 PDF 与 Pro 能力，再纳入已核实的 ONLYOFFICE 补充功能。PDF 增加原生打开、编辑、保存重开及相关转换、打印和协作，沿用 Sheets 和 Docs 的完整交付标准。Vue 统一使用 `antdv-next`，计算按现有 Worker/Rust/WASM 架构组织。 [PDF 功能清单](docs/PROJECT_FEATURES.md#pdf)
+Sheets、Docs 和 PDF 的布局、功能导出和可定制化参考 Univer 源码；具体功能实现可以参考 ONLYOFFICE。保留已有完整功能和对外配置、插件、Facade、命令、主题、多实例及 UI 扩展。按 Univer 源码、公开文档、API 和演示清点 PDF 与 Pro 能力，再纳入已核实的 ONLYOFFICE 补充功能。ONLYOFFICE 新增功能同样遵循统一功能导出和可定制化契约。PDF 默认进入可编辑文档，布局模式与 Sheets、Docs 一致；原生打开、编辑、保存重开及相关转换、打印和协作沿用完整交付标准。Vue 统一使用 `antdv-next`，计算按现有 Worker/Rust/WASM 架构组织。 [PDF 功能清单](docs/PROJECT_FEATURES.md#pdf)
 
 执行 [对外可定制约定](docs/PROJECT_CONSTRAINTS.md#office-extension-contract)。现有功能同样对照 ONLYOFFICE，发现错误直接纠正，不能只补按钮。功能清单每项简短描述，标明状态和待办；不再新建分散的对照、功能证据或进度 Markdown。
 
@@ -28,11 +28,11 @@
 
 - 项目固定在本目录；Rust crate、WASM 协议、构建入口和必要的协作服务均放在本项目内。
 - JavaScript 包管理仅用 pnpm；不得生成 npm/yarn/bun 锁文件，不擅自打包发布或替用户安装商业 SDK。
-- 不再查看 Univer 源码。功能范围可查公开规格、API、示范和商业版说明，对外兼容以项目约束、公共类型和已接受契约为准。
+- 布局、功能导出和可定制化参考固定 Univer 源码，功能范围结合公开规格、API、示范和商业版说明；私有实现缺失时保留待核实，不推定完成。对外兼容保留项目公共类型和已接受契约。
 - ONLYOFFICE 参考仓库为 `E:\rust_test\web-apps`、`E:\rust_test\onlyoffice-x2t-wasm`、`E:\rust_test\onlyoffice-web-comp`，固定提交及职责见项目开发约束。用户已授权直接采用有用实现；源码及 third_party 保留来源、许可证、依赖、修改和适配，UI 迁移到 `antdv-next`，复用现有模型/命令/历史，不引入第二套权威引擎或强制 SDK 工作台。
 - 适合移植的 ONLYOFFICE C++ 算法和格式处理可以直接转为 Rust，放入项目内对应 parser/writer/compute/IO 模块，遵循 `.agent/AGENTS.md`。保留数值、边界、编码、错误和文件语义，移除平台/全局状态耦合并接统一 Worker/WASM 协议；按需移植真实功能，不要求引入整套 C++/Emscripten 运行时或全部从零重写。
 - 新增和已有功能都按唯一功能清单审阅，简短更新已实现部分、确认差异及验收状态；来源和适配细节放相关代码/许可声明。纯外观或架构差异不能自动算功能错误，可用实现直接采用，不要求全部重写。
-- 功能实现对照 ONLYOFFICE；公开配置、命令、状态与数据契约复用本项目现有约定。功能语义可按 Microsoft Office 公开行为解释，不要求复刻上游内部实现或像素细节，不凭按钮名称推断完成。
+- 功能实现可以参考 ONLYOFFICE；包括其补充功能在内，所有能力均须导出公开 Facade/API、稳定命令及类型，接入配置、菜单、插件、权限、历史和生命周期；不能只做工作台按钮。公开配置、命令、状态与数据契约复用本项目现有约定。功能语义可按 Microsoft Office 公开行为解释，不要求复刻上游内部实现或像素细节，不凭按钮名称推断完成。
 - 开始实现顶部工作区前，先按 Sheets、Docs、PDF、插件扩展和上下文工具栏分别清点入口。记录标签、分组顺序、菜单项、classic/grid 位置、显隐和禁用条件、命令 ID 与来源，并给出常驻、扩展、溢出和上下文入口的分类计数。逐入口追踪到命令、模型或服务、撤销重做和文件重开。
 - 三类工作台共用完整清点和实现标准。Pro 功能以及已核实的 ONLYOFFICE 补充能力均纳入。私有实现依据公开规格、演示、Office 或 PDF 样本复现，记录差异和未核实项，按真实链路验收。
 - Office 转换复用本项目前端 Worker/Rust/WASM 解析与写出链路，保留既有公开转换契约，不依赖外部商业服务或私有协议。协作、权限、持久历史和同步作业使用本项目 Rust/ntex 服务。

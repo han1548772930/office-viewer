@@ -13,7 +13,7 @@ import WorkbenchRibbon from '../../platform/ribbon/WorkbenchRibbon.vue'
 import WorkbenchUIPart from '../../platform/ribbon/WorkbenchUIPart.vue'
 import WorkbenchExtensionHost from '../../platform/ribbon/WorkbenchExtensionHost.vue'
 import { WorkbenchMenuRegistryKey } from '../../platform/ribbon/workbench-menu-registry.ts'
-import type { RibbonItem, RibbonTab } from '../../platform/ribbon/ribbon-schema.ts'
+import type { RibbonItem, RibbonTab, RibbonVariant } from '../../platform/ribbon/ribbon-schema.ts'
 import { WorkbenchThemeKey } from '../../platform/workbench-theme-colors.ts'
 import PdfInformationDialog from './PdfInformationDialog.vue'
 import PdfImageDialog from './PdfImageDialog.vue'
@@ -66,7 +66,8 @@ import { usePdfSanitize } from './use-pdf-sanitize.ts'
 import { usePdfSignature } from './use-pdf-signature.ts'
 
 defineOptions({ inheritAttrs: false })
-const props = withDefaults(defineProps<{ pdf: FPdf; studio: OfficeStudio; ocrLanguages?: readonly PdfOcrLanguage[] }>(), {
+const props = withDefaults(defineProps<{ pdf: FPdf; studio: OfficeStudio; ribbonVariant?: RibbonVariant; showHeader?: boolean; ocrLanguages?: readonly PdfOcrLanguage[] }>(), {
+  ribbonVariant: 'classic', showHeader: false,
   ocrLanguages: () => [{ value: 'eng', label: '英语' }, { value: 'chi_sim', label: '简体中文' }],
 })
 const emit = defineEmits<{ save: [] }>()
@@ -1036,7 +1037,7 @@ defineExpose({ save, focus })
       <WorkbenchUIPart part="unit" :unit-id="unitId" />
       <WorkbenchUIPart part="custom-header" :unit-id="unitId" />
       <WorkbenchUIPart part="header" :unit-id="unitId" />
-      <header v-if="canView && extensions?.isUIVisible('header') !== false" class="pdf-titlebar">
+      <header v-if="showHeader && canView && extensions?.isUIVisible('header') !== false" class="pdf-titlebar">
         <FileText :size="16" aria-hidden="true" /><span :title="name">{{ name }}</span>
         <Tooltip title="快速打印"><Button type="text" size="small" aria-label="快速打印" :disabled="!canPrint || printing" @click="execute(actions.quickPrint)">
           <template #icon><Printer :size="16" aria-hidden="true" /></template>
@@ -1044,7 +1045,7 @@ defineExpose({ save, focus })
       </header>
       <WorkbenchUIPart part="header-menu" :unit-id="unitId" />
       <WorkbenchUIPart part="toolbar" :unit-id="unitId" />
-      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :direction="direction"
+      <WorkbenchRibbon v-if="canView && extensions?.isUIVisible('toolbar') !== false" v-model="tab" :tabs="tabs" :variant="ribbonVariant" :direction="direction"
         :feature-search-scope="root" :ui-host="uiHost" :shortcuts="shortcuts" label="PDF 功能区"
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
