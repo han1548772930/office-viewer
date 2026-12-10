@@ -73,6 +73,20 @@ test('table context follows logical selection and exposes executable structural 
   assert.equal(ribbon.createDocumentRibbon({ ...context, state: plain, table: { ...context.table, selection: models.collapsedSelection({ blockId: 'before', offset: 0 }) } }).some((candidate) => candidate.id === 'table'), false)
 })
 
+test('Docs brush and clear formatting resolve the fixed UI keys, not Sheets item translations', () => {
+  const state = { marks: {}, mixedMarks: [], paragraph: {}, hasSelection: false }
+  const requested = []
+  const t = (key, fallback) => {
+    requested.push(key)
+    return ({ 'doc.ui.formatPainter': 'Brush override', 'doc.ui.clearFormatting': 'Clear override' })[key] ?? fallback
+  }
+  const tabs = ribbon.createDocumentRibbon({ state, paper: 'A4', orientation: 'portrait', zoom: 100 }, t)
+  const items = tabs.flatMap(tab => tab.groups.flatMap(group => group.items))
+  assert.equal(items.find(item => item.id === 'doc-format-painter').title, 'Brush override')
+  assert.equal(items.find(item => item.id === 'doc-clear-format').title, 'Clear override')
+  assert.ok(!requested.includes('items.sheet.operation.format-painter'))
+})
+
 test('table dropdown opens the source-matched size dialog and inserts the confirmed dimensions', () => {
   const state = { marks: {}, mixedMarks: [], paragraph: { align: 'left', indent: 0 }, hasSelection: false }
   const items = ribbon.createDocumentRibbon({ state, canUndo: false, canRedo: false, outline: false, focus: false, paper: 'A4', orientation: 'portrait', zoom: 100, contentControlsAvailable: false })
@@ -90,8 +104,8 @@ test('table dropdown opens the source-matched size dialog and inserts the confir
   assert.match(workbench, /DocumentTableInsertDialog v-model:open="tableInsertOpen"[^>]*@insert=/)
   assert.match(dialog, /reactive\(\{ rows: 3, columns: 5/)
   assert.match(dialog, /<Form :model="form"/)
-  assert.match(dialog, /v-model:value="form.rows" :min="1" :max="10000"/)
-  assert.match(dialog, /v-model:value="form.columns" :min="1" :max="512"/)
+  assert.match(dialog, /v-model:value="form.rows" :min="1" :max="rowLimit"/)
+  assert.match(dialog, /v-model:value="form.columns" :min="1" :max="columnLimit"/)
 
   const model = api.createBlankDocument()
   const point = models.collapsedSelection({ blockId: model.blocks[0].id, offset: 0 })
@@ -167,6 +181,24 @@ test('canonical table creation divides the page content width while legacy inser
     assert.equal(table.style.width, id === 'doc.command.create-table' ? 360 : 300)
     assert.deepEqual(command, before)
   }
+})
+
+test('canonical creation uses Docs cell spacing and auto rows without overriding explicit dimensions', () => {
+  const model = api.createBlankDocument()
+  const create = options => models.tableForBlock(tableInsertion.createDocumentTableBlock(model, { id: 'doc.command.create-table', rowCount: 2, colCount: 2, ...options }))
+  const table = create({})
+  assert.deepEqual(table.style.cellMargin, { top: 5, bottom: 5, left: 10, right: 10 })
+  for (const row of table.rows) {
+    assert.deepEqual([row.height, row.heightRule], [30, 'auto'])
+    for (const cell of row.cells) {
+      const style = cell.blocks[0].style
+      assert.deepEqual([style.spaceBefore, style.spacingRule, style.lineHeight, style.spaceAfter], [3, 'auto', 2, 0])
+    }
+  }
+  const margin = { top: 0, bottom: 1, left: 2, right: 3 }
+  const custom = create({ cellMargin: margin, rowHeights: [30, 40] })
+  assert.deepEqual(custom.style.cellMargin, margin)
+  assert.deepEqual(custom.rows.map(row => [row.height, row.heightRule]), [[30, 'atLeast'], [40, 'atLeast']])
 })
 
 test('canonical defaults use the actual insertion target and actual text-column width across sections and reversed selections', () => {

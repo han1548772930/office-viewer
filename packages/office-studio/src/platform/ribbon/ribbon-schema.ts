@@ -13,6 +13,7 @@ export interface RibbonItem {
   title: string
   /** Menu-only group separator; never an executable toolbar control. */
   separator?: boolean
+  titleArgs?: readonly (number | string)[]
   titleKey?: string
   tooltip?: string
   icon?: Component

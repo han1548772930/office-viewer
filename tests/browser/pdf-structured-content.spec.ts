@@ -31,7 +31,7 @@ test('PDF Ribbon structures edit through the Canvas and preserve cell identities
   await panel.getByRole('button', { name: '应用属性' }).click()
 
   await workbench.getByRole('button', { name: '表格', exact: true }).click()
-  await page.getByRole('button', { name: '2 行 2 列', exact: true }).click()
+  await page.getByRole('button', { name: '2 列，2 行', exact: true }).click()
   await expect(paper).toHaveAttribute('data-pdf-object-tool', 'table')
   await dragRegion(page, paper, [.15, .3], [.75, .53])
   const cellText = panel.getByRole('textbox', { name: '单元格文字' })
@@ -666,7 +666,7 @@ for (const direction of ['ltr', 'vertical'] as const) {
     const panel = workbench.getByRole('complementary', { name: 'PDF 对象属性' })
     await workbench.getByRole('tab', { name: '插入', exact: true }).click()
     await workbench.getByRole('button', { name: '表格', exact: true }).click()
-    await page.getByRole('button', { name: '2 行 2 列', exact: true }).click()
+    await page.getByRole('button', { name: '2 列，2 行', exact: true }).click()
     await dragRegion(page, paper, [.12, .12], [.85, .55])
     const original = await evaluateWorkbench(page, ({ officeAPI }, direction) => {
       const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!, table = first.getTables()[0]!

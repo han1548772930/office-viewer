@@ -1,0 +1,22 @@
+// Source: Univer 6a0969cc, packages/sheets-ui/src/locale/* rightClick.freezeCell/Col/Row (Apache-2.0).
+export const sheetFreezeLabels = {
+  "ar-SA": {"freeze.freezeCell": "تجميد عند الخلية النشطة ({0} صف {1} عمود)", "freeze.freezeCol": "تجميد حتى العمود {0}", "freeze.freezeRow": "تجميد حتى الصف {0}"},
+  "ca-ES": {"freeze.freezeCell": "Immobilitzar fins a la cel·la activa ({0} fila {1} columna)", "freeze.freezeCol": "Immobilitzar fins columna {0}", "freeze.freezeRow": "Immobilitzar fins fila {0}"},
+  "de-DE": {"freeze.freezeCell": "Bis zur aktiven Zelle einfrieren ({0}. Zeile {1}. Spalte)", "freeze.freezeCol": "Bis zur Spalte {0} einfrieren", "freeze.freezeRow": "Bis zur Zeile {0} einfrieren"},
+  "en-US": {"freeze.freezeCell": "Freeze to active cell ({0} row {1} column)", "freeze.freezeCol": "Freeze to column {0}", "freeze.freezeRow": "Freeze to row {0}"},
+  "es-ES": {"freeze.freezeCell": "Inmovilizar hasta la celda activa ({0} fila {1} columna)", "freeze.freezeCol": "Inmovilizar hasta columna {0}", "freeze.freezeRow": "Inmovilizar hasta fila {0}"},
+  "fa-IR": {"freeze.freezeCell": "انجماد تا سلول فعال ({0} سطر {1} ستون)", "freeze.freezeCol": "انجماد تا ستون {0}", "freeze.freezeRow": "انجماد تا سطر {0}"},
+  "fr-FR": {"freeze.freezeCell": "Figer jusqu'à la cellule active ({0} ligne {1} colonne)", "freeze.freezeCol": "Figer jusqu'à la colonne {0}", "freeze.freezeRow": "Figer jusqu'à la ligne {0}"},
+  "id-ID": {"freeze.freezeCell": "Bekukan ke sel aktif ({0} baris {1} kolom)", "freeze.freezeCol": "Bekukan ke kolom {0}", "freeze.freezeRow": "Bekukan ke baris {0}"},
+  "it-IT": {"freeze.freezeCell": "Blocca fino alla cella attiva ({0} riga {1} colonna)", "freeze.freezeCol": "Blocca fino alla colonna {0}", "freeze.freezeRow": "Blocca fino alla riga {0}"},
+  "ja-JP": {"freeze.freezeCell": "アクティブセルまで固定（{0}行 {1}列）", "freeze.freezeCol": "列{0}まで固定", "freeze.freezeRow": "行{0}まで固定"},
+  "ko-KR": {"freeze.freezeCell": "활성 셀까지 고정 ({0}행 {1}열)", "freeze.freezeCol": "{0}열까지 고정", "freeze.freezeRow": "{0}행까지 고정"},
+  "pl-PL": {"freeze.freezeCell": "Zamroź do aktywnej komórki ({0} wiersz {1} kolumna)", "freeze.freezeCol": "Zamroź do kolumny {0}", "freeze.freezeRow": "Zamroź do wiersza {0}"},
+  "pt-BR": {"freeze.freezeCell": "Congelar até a célula ativa ({0} linha {1} coluna)", "freeze.freezeCol": "Congelar até a coluna {0}", "freeze.freezeRow": "Congelar até a linha {0}"},
+  "ru-RU": {"freeze.freezeCell": "Закрепить до активной ячейки ({0} строка {1} столбец)", "freeze.freezeCol": "Закрепить до {0} столбца", "freeze.freezeRow": "Закрепить до {0} строки"},
+  "sk-SK": {"freeze.freezeCell": "Zmraziť po aktívnu bunku ({0} riadok {1} stĺpec)", "freeze.freezeCol": "Zmraziť po stĺpec {0}", "freeze.freezeRow": "Zmraziť po riadok {0}"},
+  "vi-VN": {"freeze.freezeCell": "Đóng băng đến ô hiện tại ({0} hàng {1} cột)", "freeze.freezeCol": "Đóng băng đến cột {0}", "freeze.freezeRow": "Đóng băng đến hàng {0}"},
+  "zh-CN": {"freeze.freezeCell": "冻结至活动单元格（{0}行{1}列）", "freeze.freezeCol": "冻结至第 {0} 列", "freeze.freezeRow": "冻结至第 {0} 行"},
+  "zh-HK": {"freeze.freezeCell": "凍結至目前儲存格（第 {0} 列 {1} 欄）", "freeze.freezeCol": "凍結至第 {0} 欄", "freeze.freezeRow": "凍結至第 {0} 列"},
+  "zh-TW": {"freeze.freezeCell": "凍結至目前儲存格（第 {0} 列 {1} 欄）", "freeze.freezeCol": "凍結至第 {0} 欄", "freeze.freezeRow": "凍結至第 {0} 列"},
+} as const

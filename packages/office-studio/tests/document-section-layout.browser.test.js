@@ -240,6 +240,26 @@ test('Canvas input in the second column retains logical positions through edit, 
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
 })
 
+test('a cancelled paragraph word-wrap command leaves the checkbox and history unchanged and can be retried', async () => {
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInBlock('body'))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '段落设置', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  const wrap = panel.getByRole('checkbox', { name: '允许西文在单词中间换行' })
+  await expect(wrap).toBeChecked()
+  const before = await page.evaluate(() => window.documentSectionFixture.snapshot())
+  const history = await page.evaluate(() => window.documentSectionFixture.history())
+  await page.evaluate(() => window.documentSectionFixture.cancelParagraphCommands(true))
+  await wrap.click()
+  await expect(wrap).toBeChecked()
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.snapshot()), before)
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), history)
+  await page.evaluate(() => window.documentSectionFixture.cancelParagraphCommands(false))
+  await wrap.click()
+  await expect(wrap).not.toBeChecked()
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().blocks[0].style.wordWrap)).toBe(false)
+})
+
 test('clearing a section width does not block the next margin edit or author the inherited width', async () => {
   const point = await page.evaluate(() => window.documentSectionFixture.pointInBlock('body'))
   await page.mouse.click(point.x, point.y, { button: 'right' })

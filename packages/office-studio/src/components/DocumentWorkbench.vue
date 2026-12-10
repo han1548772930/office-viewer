@@ -1027,7 +1027,10 @@ const baseContextMenuActions = computed(() => {
   const paragraphActions = !selection.value.tableSelection && paragraph ? [
     documentStructuredParagraphMenuItems({ paragraphId, disabled: menuContext.disabled, inColumns: menuContext.inColumns })[0]!,
     ...(isDocumentTextBlock(paragraph) && runText(paragraph.runs).length === 0 ? [{ id: 'doc-context-empty-paragraph-insert', type: 'menu' as const, title: '插入内容',
-      children: documentStructuredMountedMenuItems(menuContext, 'empty-paragraph') }] : []),
+      children: [...documentStructuredMountedMenuItems(menuContext, 'empty-paragraph'), {
+        id: 'doc-context-empty-default-table', type: 'button' as const, title: translate('doc.table-insert.title', '插入表格'),
+        commandId: 'doc.command.create-table', params: { rowCount: 3, colCount: 5 }, disabled: tableInsertionDisabled.value,
+      }] }] : []),
     { id: 'doc-context-layout-insert-below', type: 'menu' as const, title: '在下方插入', children: documentStructuredMountedMenuItems(menuContext, 'layout-below') },
   ].map(action => ({ ...action, group: 'layout' as const })) : selection.value.tableSelection ? [
     { id: 'doc-context-table-structured-insert-below', type: 'menu' as const, title: '在表格下方插入',
@@ -2887,6 +2890,13 @@ function runContextMenuAction(action: { id: string; commandId?: string; params?:
     if (!item || item.rangeId !== action.params.rangeId) return
     const command = action.commandId && documentLatexCommandFromMenu(action.commandId, action.params)
     if (command) execute(command)
+    return
+  }
+  if (action.id === 'doc-context-empty-default-table') {
+    const target = context?.structuredTarget
+    documentContextMenu.value = undefined
+    if (target && structuredCanvasTargetCurrent(target) && !tableInsertionDisabled.value)
+      onRibbonExecute('doc.command.create-table', action.params)
     return
   }
   const structure = action.commandId && documentStructureCommandFromMenu(action.commandId, action.params)

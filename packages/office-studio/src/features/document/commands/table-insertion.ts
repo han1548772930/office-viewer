@@ -73,22 +73,29 @@ export function createDocumentTableBlock(
 ): DocumentBlock {
   const { rows, columns } = assertDocumentTableInsertion(model, request)
   const options = { ...request }
-  if (options.id === 'doc.command.create-table' && options.width === undefined) {
+  const canonical = options.id === 'doc.command.create-table'
+  if (canonical && options.width === undefined) {
     const target = point?.cellBlockId ?? point?.blockId ?? model.blocks[0]?.id
     if (!target) throw new RangeError('表格插入需要真实内容区定位点。')
     options.width = documentBlockReferenceWidth(model, target)
   }
   const table: DocumentTable = createTable(rows, columns)
   table.columnWidths = Array.from({ length: columns }, (_, column) => options.columnWidths?.[column] ?? (options.width === undefined ? 100 : options.width / columns))
+  // Fixed docs-ui/table/table.ts: genTableSource and genEmptyTable, not the legacy insert defaults.
+  const margin = options.cellMargin ?? (canonical ? { top: 5, bottom: 5, left: 10, right: 10 } : undefined)
   table.style = { width: table.columnWidths.reduce((sum, width) => sum + width, 0), layout: 'fixed',
-    ...(options.cellMargin ? { cellMargin: { ...options.cellMargin } } : {}) }
+    ...(margin ? { cellMargin: { ...margin } } : {}) }
   table.headerRowCount = options.headerRowCount ?? (options.titleRow ? 1 : 0)
   table.titleRow = options.titleRow ?? false
   if (options.columnTypes) table.columnTypes = cloneModel(options.columnTypes)
   for (const [row, source] of table.rows.entries()) {
     source.height = options.rowHeights?.[row] ?? 30
-    source.heightRule = 'atLeast'
-    for (const [column, cell] of source.cells.entries()) cell.blocks = (options.values?.[row]?.[column] ?? '').replace(/\r\n?/g, '\n').split('\n').map(text => createParagraph(text))
+    source.heightRule = canonical && options.rowHeights?.[row] === undefined ? 'auto' : 'atLeast'
+    for (const [column, cell] of source.cells.entries()) cell.blocks = (options.values?.[row]?.[column] ?? '').replace(/\r\n?/g, '\n').split('\n').map(text => {
+      const paragraph = createParagraph(text)
+      if (canonical) Object.assign(paragraph.style, { spaceBefore: 3, lineHeight: 2, spacingRule: 'auto', spaceAfter: 0 })
+      return paragraph
+    })
   }
   if (table.titleRow) {
     const title = table.rows[0]!.cells[0]!, content = table.rows[0]!.cells.flatMap(cell => cell.blocks).filter(paragraph => runText(paragraph.runs).length)

@@ -178,7 +178,7 @@ test('PDF zoom buttons preserve odd percentages and the slider uses bounded keyb
   await expect(slider).toHaveAttribute('aria-valuenow', '124')
   await status.getByRole('button', { name: '缩小', exact: true }).click()
   for (const [key, percentage] of [['ArrowLeft', '104'], ['PageUp', '204'], ['ArrowUp', '214'],
-    ['End', '400'], ['PageDown', '300'], ['Home', '10'], ['PageDown', '10']] as const) {
+    ['End', '400'], ['PageDown', '300'], ['Home', '35'], ['PageDown', '35']] as const) {
     await slider.press(key)
     await expect(slider).toHaveAttribute('aria-valuenow', percentage)
   }
@@ -196,8 +196,8 @@ test('PDF percent entry commits once, restores rejected values and shares its co
   await expect(input).toHaveValue('125%')
   const preset = workbench.getByRole('button', { name: 'PDF 缩放百分比预设' })
   await preset.click()
-  await page.getByRole('menuitem', { name: '170%', exact: true }).click()
-  await expect(input).toHaveValue('170%')
+  await page.getByRole('menuitem', { name: '250%', exact: true }).click()
+  await expect(input).toHaveValue('250%')
   const calls = await evaluateWorkbench(page, ({ studio }) => {
     const seen: string[] = []
     studio.events.addEvent('BeforeCommandExecute', event => {
@@ -209,7 +209,7 @@ test('PDF percent entry commits once, restores rejected values and shares its co
   expect(calls).toBe(0)
   await input.fill('200%')
   await input.press('Enter')
-  await expect(input).toHaveValue('170%')
+  await expect(input).toHaveValue('250%')
   expect(await page.evaluate(() => (window as Window & { readZoomCalls(): number }).readZoomCalls())).toBe(1)
 })
 
@@ -254,7 +254,7 @@ test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only
     !el.dispatchEvent(new WheelEvent('wheel', { ...init, bubbles: true, cancelable: true })), { ctrlKey, metaKey, deltaY })
   expect(await wheel(false, false, -80)).toBe(false)
   expect(await wheel(true, false, -80)).toBe(true)
-  await expect(percentage).toHaveText('114%')
+  await expect(percentage).toHaveText('190%')
   expect(await wheel(false, true, 80)).toBe(true)
   await expect(percentage).toHaveText('100%')
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)

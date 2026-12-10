@@ -1,7 +1,7 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
-import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfTextPlacementBounds, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfPlacementBounds, type PdfPlacement, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import { bindPdfPointerLifetime, capturePdfPointer, releasePdfPointer, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 
@@ -20,6 +20,7 @@ export function usePdfObjectPointer(options: {
   rotation: () => number
   width: () => number
   height: () => number
+  placement?: () => PdfPlacement | undefined
   verticalText?: () => boolean
   pageSize?: () => { width: number; height: number }
   select: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean | void
@@ -51,7 +52,7 @@ export function usePdfObjectPointer(options: {
 
   function start(event: PointerEvent, element: HTMLElement, origin: PdfPagePoint): boolean {
     const tool = options.tool()
-    if (!tool) return false
+    if (!tool || event.pointerType === 'touch' && options.placement?.()) return false
     cancel()
     event.preventDefault()
     const width = options.width(), height = options.height(), selected = options.selected()
@@ -99,8 +100,9 @@ export function usePdfObjectPointer(options: {
         { keepRatio: true, minimumWidth: 20 / owner.pageWidth, minimumHeight: 20 / owner.pageHeight }), angle, flipX, moving: true }
     }
     if (owner.tool === 'select-object') return undefined
-    const bounds = owner.tool === 'text'
-      ? pdfTextPlacementBounds(owner.origin, owner.pageWidth, owner.pageHeight, owner.dragged ? owner.point : undefined, options.verticalText?.())
+    const spec = options.placement?.() ?? (owner.tool === 'text' ? { kind: 'text' as const, vertical: options.verticalText?.() } : undefined)
+    const bounds = spec && spec.kind === owner.tool
+      ? pdfPlacementBounds(spec, owner.origin, owner.pageWidth, owner.pageHeight, owner.dragged ? owner.point : undefined, owner.rotation)
       : objectDrawBounds(owner.origin, owner.point, owner.width, owner.height, owner.tool === 'line')
     if (bounds) return { kind: owner.tool, bounds, angle: 0, flipX: owner.tool === 'line' && dx * dy < 0, moving: false }
   }
@@ -131,7 +133,8 @@ export function usePdfObjectPointer(options: {
     const owner = gesture
     if (!owner || owner.pointerId !== event.pointerId) return false
     if (!current(owner) || !point(event, owner)) { cancel(); return true }
-    const final = project(owner)
+    const outside = owner.point.x < 0 || owner.point.x > 1 || owner.point.y < 0 || owner.point.y > 1
+    const final = !owner.object && outside && (options.placement?.() || owner.tool === 'text') ? undefined : project(owner)
     cancel()
     if (owner.object) {
       if (final) { options.transform(owner.object.id, final.bounds, owner.revision, final.angle, owner.owner); return true }

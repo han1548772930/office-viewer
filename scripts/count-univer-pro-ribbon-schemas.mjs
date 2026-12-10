@@ -2,13 +2,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 
-const packagesRoot = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? '.research.local/univer/packages')
+const packagesRoot = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? '.codex-artifacts/univer-1.5.2')
 const bundleOnly = process.argv.includes('--bundle-only')
 const inventory = process.argv.includes('--inventory')
+function packageDir(name) {
+  const folder = path.join(packagesRoot, name)
+  return fs.existsSync(path.join(folder, 'package/package.json')) ? path.join(folder, 'package') : folder
+}
 const packages = fs.readdirSync(packagesRoot, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .filter((entry) => inventory || /^(docs|sheets)-.*-ui$/.test(entry.name))
-  .filter((entry) => bundleOnly || fs.existsSync(path.join(packagesRoot, entry.name, 'lib/types/menu/schema.d.ts')))
+  .filter((entry) => bundleOnly || fs.existsSync(path.join(packageDir(entry.name), 'lib/types/menu/schema.d.ts')))
 
 function importedNames(source) {
   const names = new Map()
@@ -100,7 +104,7 @@ function lookup(node, context, seen = new Set()) {
   if (local) return lookup(local, context, seen)
   const imported = context.imports.get(node.text)
   if (imported?.module.startsWith('@univerjs-pro/')) {
-    const dependency = readModule(path.join(packagesRoot, imported.module.split('/')[1]))
+    const dependency = readModule(packageDir(imported.module.split('/')[1]))
     const binding = dependency?.bindings.get(dependency.exports.get(imported.name) ?? imported.name)
     if (binding) return lookup(binding, dependency, seen)
   }
@@ -243,7 +247,7 @@ if (inventory) {
   const report = []
   const unverified = []
   for (const entry of packages) {
-    const directory = path.join(packagesRoot, entry.name)
+    const directory = packageDir(entry.name)
     if (!fs.existsSync(path.join(directory, 'lib/es/index.js'))) continue
     const manifestPath = path.join(directory, 'package.json')
     if (!fs.existsSync(manifestPath)) {
@@ -266,7 +270,7 @@ if (inventory) {
 }
 
 for (const entry of packages) {
-  const indexPath = path.join(packagesRoot, entry.name, 'lib/es/index.js')
+  const indexPath = path.join(packageDir(entry.name), 'lib/es/index.js')
   if (!fs.existsSync(indexPath)) continue
   const text = fs.readFileSync(indexPath, 'utf8')
   const source = ts.createSourceFile(indexPath, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)

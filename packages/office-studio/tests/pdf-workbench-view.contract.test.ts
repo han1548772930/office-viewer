@@ -4,6 +4,28 @@ import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
+import { pdfInputPageIndex, pdfWheelPercent, pdfWheelPage } from '../src/features/pdf/pdf-view-input.ts'
+
+describe('PDF-specific viewport input (Ml, Nl, Kl)', () => {
+  it('scales multiplicatively, ignores lateral deltas and honors wheel units and limits', () => {
+    const wheel = (deltaY: number, deltaMode = 0, deltaX = 0) => ({ deltaX, deltaY, deltaMode })
+    const up = pdfWheelPercent(100, wheel(-80))
+    expect(up).toBeCloseTo(189.648, 2)
+    expect(pdfWheelPercent(up, wheel(80))).toBeCloseTo(100)
+    expect(pdfWheelPercent(137, wheel(0, 0, 80))).toBe(137)
+    expect(pdfWheelPercent(100, wheel(-1, 1))).toBeCloseTo(pdfWheelPercent(100, wheel(-16)))
+    expect(pdfWheelPercent(100, wheel(1, 2))).toBe(35)
+    expect(pdfWheelPercent(100, { ...wheel(0), wheelDelta: 900 })).toBe(400)
+  })
+  it('turns only at a vertical page edge and clamps entered page numbers', () => {
+    expect(pdfWheelPage(1, 3, 0, 1, 99.7, 100, 200)).toBe(2)
+    expect(pdfWheelPage(1, 3, 2, -1, 0, 100, 200)).toBeUndefined()
+    expect(pdfWheelPage(1, 3, 0, -1, 0, 100, 200)).toBe(0)
+    expect(pdfWheelPage(2, 3, 0, 1, 100, 100, 200)).toBeUndefined()
+    expect(['', 0, 2.5, 999].map(n => pdfInputPageIndex(n, 3))).toEqual([undefined, 0, undefined, 2])
+  })
+})
+
 describe('PDF page viewport', () => {
   const source: PdfPage = { id: 'paper', sourceIndex: 0, width: 240, height: 320, rotation: 0 }
 

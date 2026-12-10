@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import WorkbenchZoomInput from '../WorkbenchZoomInput.vue'
-import { DOCUMENT_VIEW_ZOOM_PRESETS } from '../../domain/view-zoom.ts'
+import { PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS, pdfInputPageIndex } from '../../features/pdf/pdf-view-input.ts'
 import { handleZoomSliderKey } from '../../platform/dom/zoom-slider-key.ts'
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Button, Form, FormItem, InputNumber, Select, Slider, Tooltip, theme } from 'antdv-next'
 import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
@@ -12,9 +12,11 @@ const emit = defineEmits<{ navigate: [index: number]; navigateLabel: [pageId: st
 const { token } = theme.useToken()
 const number = ref<number | string | null>(1)
 const composing = ref(false)
+let pageTimer: ReturnType<typeof setTimeout> | undefined
 let dirty = false
 let editVersion = 0
 function resetNumber(): void {
+  clearTimeout(pageTimer)
   dirty = false
   editVersion++
   number.value = props.index + 1
@@ -27,24 +29,33 @@ function editNumber(value: number | string | null): void {
   editVersion++
   dirty = true
   number.value = value
+  schedulePageCommit()
 }
 
+function schedulePageCommit() {
+  clearTimeout(pageTimer)
+  if (dirty && !composing.value) pageTimer = setTimeout(commit, 500)
+}
+watch(composing, schedulePageCommit, { flush: 'sync' })
+watch(() => props.navigationDisabled, resetNumber, { flush: 'sync' })
+onBeforeUnmount(() => clearTimeout(pageTimer))
 function commit(event?: KeyboardEvent): void {
   if (composing.value || event?.isComposing || event?.keyCode === 229) return
   event?.preventDefault()
   if (!dirty) return
-  const index = Number(number.value) - 1
+  clearTimeout(pageTimer)
+  const index = pdfInputPageIndex(number.value, props.count)
   // Consume before dispatch: listeners can blur the input synchronously.
   dirty = false
   const version = editVersion
-  if (!props.navigationDisabled && Number.isInteger(index) && index >= 0 && index < props.count) emit('navigate', index)
+  if (!props.navigationDisabled && index !== undefined && index !== props.index) emit('navigate', index)
   if (editVersion === version) void nextTick(() => {
     if (editVersion === version) resetNumber()
   })
 }
 
 function onZoomKey(event: KeyboardEvent): void {
-  handleZoomSliderKey(event, props.percentage, props.zoomDisabled, value => emit('zoom', value))
+  handleZoomSliderKey(event, props.percentage, props.zoomDisabled, value => emit('zoom', Math.max(PDF_MIN_VIEW_PERCENT, value)))
 }
 </script>
 
@@ -59,15 +70,15 @@ function onZoomKey(event: KeyboardEvent): void {
         @update:value="id => { if (!navigationDisabled && typeof id === 'string' && labelChoices?.some(choice => choice.value === id)) emit('navigateLabel', id) }" /></FormItem>
     </Form>
     <div class="pdf-status-zoom" @keydown.capture="onZoomKey">
-      <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || zoomOutDisabled || percentage <= 10" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
+      <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || zoomOutDisabled || percentage <= PDF_MIN_VIEW_PERCENT" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
       <Tooltip title="重置缩放">
         <Button type="text" size="small" aria-label="重置缩放" :disabled="zoomDisabled" @click="emit('zoom', 100)">{{ percentage }}%</Button>
       </Tooltip>
-      <Form layout="inline"><FormItem><Slider class="pdf-zoom-slider" :min="10" :max="400" :step="1" :value="percentage" :disabled="zoomDisabled"
+      <Form layout="inline"><FormItem><Slider class="pdf-zoom-slider" :min="PDF_MIN_VIEW_PERCENT" :max="400" :step="1" :value="percentage" :disabled="zoomDisabled"
         aria-label-for-handle="PDF 缩放" :tooltip="{ formatter: (value?: number) => `${value}%` }"
         @change="value => { if (typeof value === 'number') emit('zoom', value) }" /></FormItem></Form>
       <Button type="text" size="small" title="放大" aria-label="放大" :disabled="zoomDisabled || zoomInDisabled || percentage >= 400" @click="emit('zoomStep', 10)"><template #icon><Plus :size="15" /></template></Button>
-      <WorkbenchZoomInput :get-owner="getZoomOwner" :value="percentage" :presets="DOCUMENT_VIEW_ZOOM_PRESETS" :disabled="zoomDisabled" label="PDF 缩放百分比" @change="value => emit('zoom', value)" />
+      <WorkbenchZoomInput :get-owner="getZoomOwner" :value="percentage" :presets="PDF_ZOOM_PRESETS" :disabled="zoomDisabled" label="PDF 缩放百分比" @change="value => emit('zoom', Math.max(PDF_MIN_VIEW_PERCENT, value))" />
       <Tooltip v-if="sidebarVisible" :title="sidebarOpen ? '隐藏页面导航' : '打开页面导航'">
         <Button type="text" size="small" aria-label="页面导航" :aria-pressed="sidebarOpen" :disabled="sidebarDisabled" @click="emit('sidebar')"><template #icon><PanelLeft :size="15" /></template></Button>
       </Tooltip>
@@ -76,11 +87,11 @@ function onZoomKey(event: KeyboardEvent): void {
 </template>
 
 <style scoped>
-.pdf-status { display: flex; min-height: 33px; align-items: center; justify-content: space-between; gap: 2px 8px; flex-wrap: wrap; padding-inline: 8px; border-top: 1px solid v-bind('token.colorBorderSecondary'); }
+.pdf-status { display: flex; min-height: 36px; align-items: center; justify-content: space-between; gap: 2px 8px; flex-wrap: wrap; padding-inline: 20px; border-top: 1px solid v-bind('token.colorBorderSecondary'); }
 .pdf-status-zoom { display: flex; flex-wrap: wrap; }
 .pdf-status-pages, .pdf-status-zoom { align-items: center; gap: 4px; }
 .pdf-status :deep(.ant-form-item) { margin: 0; }
-.pdf-status-pages :deep(.ant-input-number) { width: 60px; }
+.pdf-status-pages :deep(.ant-input-number) { width: 40px; }
 .pdf-status-label { width: clamp(90px, 12vw, 160px); }
 .pdf-zoom-slider { width: clamp(60px, 12vw, 126px); }
 .pdf-count { color: v-bind('token.colorTextSecondary'); font-size: 12px; white-space: nowrap; }

@@ -6,6 +6,12 @@
 
 本文件是唯一功能进度清单。当前优先完成 PDF 从左到右、从上到下的清点与实现；三类工作台的测试草稿随修复补齐，所有测试在实现结束后串行执行；历史验证不覆盖新增改动。共享 12、Sheets 30、Docs 23 为基础分组，下面的专项是补充细项，不相加作为完成数量。
 
+## 当前批次：固定版本入口复核（实现中，未验收）
+
+- **清点基线**：OSS 工作台审计和 grid 排位脚本现从参考库按固定提交 `git show` 取源，不再读取浮动 HEAD 或其他版本缓存。见本机 `.codex-artifacts/univer-1.5.2/{oss-ribbon.json,ribbon-source-inventory.md}`。本次识别 Sheets 常规根 63、Docs 常规根 38 / 上下文根 7；1.5.2 PDF UI 制品识别到常规根声明 23 / 上下文根 5，另有 2 个 schema 表达式未解析。注册声明不等于实际可见按钮或已交付功能；响应式条件和各宿主启用的插件仍需逐入口追踪。
+- **PDF 插入**：对照同版 `pdfs-ui` 的 `N_/es/Ku/ju` 和 `pdfs` 的 `Xg/Yg`。段落、列表、表格与文本框共用点按、拖绘、键盘和从功能区拖入当前页的放置流程；先按未旋转页的物理尺寸算框，再投影到 Canvas。表格尺寸选择为 8 行 × 10 列，默认 3 行 4 列，手动输入每轴 1–50；不改 Facade 表格数据上限。列表 12 项预设实际传入对象模型。落点、旋转页、触控滚动、编辑焦点、撤销和原生重开仍待最后验证。
+- **PDF 状态栏与视口**：按 `pdfs-ui Jl/Kl/Ml/Nl/jl` 复核，页码停输 500 ms 或 Enter/失焦提交；PDF 状态栏 35–400%，预设 50/80/100/130/150/200/250%。Ctrl/⌘ 滚轮使用 PDF 的指数倍率与指针锚点；单页模式只在垂直边界翻页。此处取代借用 Docs 滚轮规则的旧依据；公开命令已有倍率范围未收窄。三端滑轨的 100% 中点、拖动提交时序另行核对；这些变更未跑浏览器或性能验证。
+
 ## 已有验证记录
 
 - Sheets 原生打印页眉修复了字体名与粗斜体状态、普通页眉的物理边距和工作表页码。两后端图片裁剪、首页/偶数页和 WebGPU 当前帧编码通过。使用 Excel 自己生成的裁剪页眉样本，经生产 Worker 导出、Excel 16.0.20625 打开另存及 Worker 回读，页码、变体和裁剪保留。点胶首件原文件和实际打印仍未验。续接报告见 `.codex-artifacts/validation-20261208-cont/{sheet-native-header-excel,sheet-native-header-excel-reimport,sheet-print-frame-browser}.json`。
@@ -77,7 +83,7 @@
 
 ## 共享功能
 
-三类状态栏的缩放滑柄共用固定 Univer `packages/ui/src/views/slider/Slider.tsx` 的键盘步长：方向键 10、翻页键 100、首末键 10/400。指针仍可按 1% 调节，不改变已有视图命令。Docs 加减按钮也按边界钳制。按同目录 `ZoomInput.tsx` 接入共享百分比输入及对应产品的 8 项预设：Enter/失焦按当前宿主命令提交，非法输入或取消后显示实际倍率，宿主变更丢弃草稿。Docs 工具栏及底栏复核文档的缩放操作锁（可经 FDocument.getCommandDisabledReasons 查询）。PDF 沿用 Docs 预设作为最近公开参照；滑轨中点仍待对齐，实机、输入法及多宿主行为未验收。
+三类状态栏的缩放滑柄共用固定 Univer `packages/ui/src/views/slider/Slider.tsx` 的键盘步长：方向键 10、翻页键 100、首末键为各端下限/400。指针仍可按 1% 调节，不改变已有视图命令。Docs 加减按钮也按边界钳制。按同目录 `ZoomInput.tsx` 接入共享百分比输入及对应产品的缩放预设：Enter/失焦按当前宿主命令提交，非法输入或取消后显示实际倍率，宿主变更丢弃草稿。Docs 工具栏及底栏复核文档的缩放操作锁（可经 FDocument.getCommandDisabledReasons 查询）。PDF 已按下列同版发行物改为 7 项专用预设；滑轨中点仍待对齐，实机、输入法及多宿主行为未验收。
 
 搜索功能：按固定 Univer `ui/src/views/components/feature-search/FeatureSearch.tsx` 显示父项/选项名及路径。恢复编辑器焦点后重新读取当前入口与命令参数，不再分派已隐藏、卸载或替换的旧命令。保留对上下文和插件菜单的路由；契约草稿未运行。
 
@@ -264,7 +270,7 @@ PDF 查找／替换：固定 Univer `find-replace/src/views/dialog/FindReplaceDi
 缩略图拖动可视区域：按同版 pdfs-ui 的 Mv / jv / w_ / E_，活动页可视框内拖动保留双轴抓取偏移，落点不叠加链接跳转留白；其余页卡区域保留选页和原生拖序。按 Mv 的 ue / O_，选页时以旋转后的页宽高及视口减 48px 求适页百分比；独立锁定缩放时仍允许单纯跳页。按 D_ / T_ 增加可视框右下角 14px 抓柄，向内拖放大、向外拖缩小，主变化轴按相对尺寸选择；每帧走已有 set-zoom 命令，视图预览复用背板，结束后按最终分辨率绘制。侧栏行高 210、页卡 202、预览容器 166、预览图上限 148×156。已补几何与浏览器草稿，未运行。已按 Mv / y_ / b_ 接 Ctrl/⌘ 切换、Shift 锚点连续选择、Delete 和菜单批量旋转/移动/删除；拖动已选多个页卡保留文档顺序，通过一次 reorder-pages 事务提交，选区变化、落在组内或无效载荷不提交。多选、拖序和撤销草稿未运行；真实文件重开、窄屏/高 DPI 实际命中仍未验收。
 
 本批源码核对（均未验收）：
-- Sheets 视图→显示→冻结窗格：固定提交 `packages/sheets-ui/src/menu/frozen.menu.ts` 的工具栏入口为 SUBITEMS，不是立即冻结的分裂按钮。现在点击主入口只展开六项菜单，选择后才走原冻结命令和工作簿历史；保留原命令 ID。已补菜单契约和浏览器草稿，动态行列标签仍待对齐。
+- Sheets 视图→显示→冻结窗格：固定提交 `packages/sheets-ui/src/menu/frozen.menu.ts` 的工具栏入口为 SUBITEMS，不是立即冻结的分裂按钮。现在点击主入口只展开六项菜单，选择后才走原冻结命令和工作簿历史；保留原命令 ID。按 MenuItemFrozen.tsx 用主单元格之前的行号和列字母显示冻结边界（首格 1/A），19 个语言模板来自同提交 sheets-ui/src/locale。已有命令参数不变。已补菜单契约和浏览器草稿，未运行。
 - Docs 插入评论、视图页面设置：按固定提交的 `docs-thread-comment-ui` 菜单/面板及 `docs-ui/src/views/PageSettings.tsx`，页眉页脚选区不能新建评论但仍可打开面板，面板初始宽 320；页边距保留两位小数，清空按 0。页眉页脚导航的 Tab 顺序按转到页眉、链接到前一节、转到页脚；独立面板首节隐藏链接，首页不同和奇偶页不同用复选框，页码按钮使用当前语言。依据同提交 DocHeaderFooterFields / DocHeaderFooterRibbonControl / DocHeaderFooterOptions。草稿未运行。另按同提交 section-setting/Setting.tsx 和 paragraph-setting/line-spacing.ts 修正分节数字框空值与 0 的区分、节起始选项和表单行布局；切换行距规则取 Canvas 实际行高/字形高度，缺布局才用回退值。用例未运行。
 - PDF 文本框：按发行包 N_ 的 palette 分支，由本工作台的主按钮拖到当前页时以松手点放置，沿用上次文字方向、命令和内联编辑；不足 4 CSS px 的普通点击和菜单箭头不走拖放，落在页外取消。旋转页和跨页交互待核实。另按固定提交 `engine-render/src/engine.ts` 的分辨率监听，当前页原生栅格和选框背板响应屏幕 DPR 切换，手柄命中仍使用 CSS 像素。已补草稿，不作为手柄和字体已验收的证据。
 

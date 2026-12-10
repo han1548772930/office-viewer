@@ -12,10 +12,10 @@ import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
-import { viewWheelZoomRatio } from '../../domain/view-zoom.ts'
+import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT } from '../../features/pdf/pdf-view-input.ts'
 import { PDF_PAGE_PADDING, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
-import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import { defaultPdfStructuredContent, newPdfTable, PDF_LIST_PRESETS, type PdfListPreset, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
 import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf/pdf-form-submission.ts'
@@ -70,8 +70,8 @@ import PdfStatusBar from './PdfStatusBar.vue'
 import PdfTablePicker from './PdfTablePicker.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 import { annotationHex, isPdfMarker } from './pdf-annotation-tools.ts'
-import { bindPdfRibbonTextDrag } from './pdf-ribbon-text-drag.ts'
-import { movedObjectBounds, pdfTextPlacementBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { bindPdfRibbonPlacementDrag } from './pdf-ribbon-text-drag.ts'
+import { movedObjectBounds, pdfPlacementBounds, type PdfPlacement, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfAppendPlacement } from './pdf-page-file-plan.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS as actions, type PdfPageLayout, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfZoom } from '../../features/pdf/pdf-workbench-actions.ts'
 import type { PdfWorkbenchHost } from '../../features/pdf/pdf-workbench-hosts.ts'
@@ -274,7 +274,14 @@ const content = usePdfContentObjects({
 })
 const { objects: contentObjects, selected: selectedObject, panelOpen: contentPanelOpen, focusText: contentFocusText,
   imageRequest, imageBusy, imageError } = content
-let stagedStructuredContent: PdfStructuredContent | undefined
+const stagedStructuredContent = shallowRef<PdfStructuredContent>()
+const placementSpec = computed<PdfPlacement | undefined>(() => {
+  const kind = objectMode.value, body = stagedStructuredContent.value
+  if (kind === 'text') return { kind, vertical: textWritingMode.value === 'vertical-rl' }
+  if (kind === 'paragraph') return { kind }
+  if (kind === 'table' && body?.kind === kind) return { kind, rows: body.rowCount, columns: body.columnCount }
+  if (kind === 'list' && body?.kind === kind) return { kind, preset: body.preset }
+})
 const selectedObjectIndex = computed(() => contentObjects.value.findIndex(object => object.id === selectedObject.value?.id))
 const formatPainter = shallowRef<{ pdf: FPdf; studio: OfficeStudio; userId: string; revision: number; sourceId: string; sourcePage: string;
   sourceRecordId?: string; format?: PdfObjectFormatting; continuous: boolean; task?: AbortController }>()
@@ -632,7 +639,7 @@ const activeCanvasTools = computed(() => ({
   designingFields: formDesignActive.value, filling: fillMode.value || formDesignActive.value && !designDrawing.value, formFields: fillMode.value || formDesignActive.value ? pageFormFields.value : undefined,
   activeFieldId: fillMode.value ? activeField.value?.id : designSelection.value?.id, fieldFrames: designFrames.value,
   transformLocked: !canEditContent.value || actionLocked(PDF_COMMANDS.updateContentObject),
-  verticalText: textWritingMode.value === 'vertical-rl', objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
+  placementSpec: placementSpec.value, verticalText: textWritingMode.value === 'vertical-rl', objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
   objects: contentObjects.value, selectedObject: inlineDraft.value?.body
     ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
   selectedCell: inlineTableCell.value ?? content.selectedCell.value,
@@ -916,18 +923,71 @@ function setZoom(value: unknown): boolean {
   return true
 }
 
+let wheelPageAt = -Infinity
+let wheelPreviewTimer: ReturnType<typeof setTimeout> | undefined
+const wheelPreview = ref(false)
+let pendingWheel: { percent: number; x: number; y: number; base: PdfZoom } | undefined
+let wheelFrame: number | undefined
+let wheelGeneration = 0
+function finishWheel() {
+  wheelGeneration++
+  if (wheelFrame !== undefined) cancelAnimationFrame(wheelFrame)
+  clearTimeout(wheelPreviewTimer)
+  pendingWheel = undefined; wheelFrame = undefined; wheelPreview.value = false
+}
+watch([canvasInteractionOwner, currentId, layout, modalOpen], () => { finishWheel(); wheelPageAt = -Infinity }, { flush: 'sync' })
+onBeforeUnmount(finishWheel)
 function onViewportWheel(event: WheelEvent): void {
   const element = viewport.value
-  if (!element || !element.contains(element.ownerDocument.activeElement) || event.defaultPrevented
-    || !(event.ctrlKey || event.metaKey) || modalOpen.value || !canView.value || !commandHost.current()) return
-  event.preventDefault()
+  if (!element || event.defaultPrevented || modalOpen.value || !canView.value || !commandHost.current()) return
+  if (!event.ctrlKey && !event.metaKey) {
+    if (continuous.value) return
+    const from = selectedIndex.value, index = pdfWheelPage(from, pages.value.length, event.deltaX, event.deltaY,
+      element.scrollTop, element.clientHeight, element.scrollHeight)
+    if (index === undefined) return
+    const now = Date.now(), elapsed = now - wheelPageAt
+    if (elapsed < 180) { wheelPageAt = now; return }
+    const page = pages.value[index]!, owner = canvasInteractionOwner.value
+    if (!execute(actions.goToPage, { pageId: page.id })) return
+    wheelPageAt = now
+    if (index < from) void nextTick(() => {
+      if (owner === canvasInteractionOwner.value && viewport.value === element && !continuous.value && currentId.value === page.id)
+        setScrollTop(element.scrollHeight)
+    })
+    return
+  }
+  event.preventDefault(); event.stopPropagation()
   if (actionLocked(actions.setZoom)) return
-  const current = pageSize.value.percentage
-  const next = Math.round(viewWheelZoomRatio(current / 100, event) * 100)
-  if (next !== current) execute(actions.setZoom, { zoom: next })
+  if (pendingWheel && pendingWheel.base !== zoom.value) finishWheel()
+  const current = pendingWheel?.percent ?? (typeof zoom.value === 'number' ? zoom.value : pageSize.value.percentage)
+  const percent = pdfWheelPercent(current, event)
+  if (!pendingWheel && percent === current) return
+  pendingWheel = { percent, x: event.clientX, y: event.clientY, base: zoom.value }
+  clearTimeout(wheelPreviewTimer)
+  wheelPreviewTimer = setTimeout(finishWheel, 180)
+  if (wheelFrame !== undefined) return
+  wheelFrame = requestAnimationFrame(() => {
+    wheelFrame = undefined
+    const sample = pendingWheel
+    pendingWheel = undefined
+    if (!sample || zoom.value !== sample.base || viewport.value !== element || !commandHost.current()) return
+    const hit = Array.from(element.querySelectorAll<HTMLElement>('[data-pdf-page-id]')).find(node => {
+      const r = node.getBoundingClientRect()
+      return sample.x >= r.left && sample.x <= r.right && sample.y >= r.top && sample.y <= r.bottom
+    }) ?? activePaper()
+    const r = hit?.getBoundingClientRect(), generation = wheelGeneration
+    const x = r?.width ? (sample.x - r.left) / r.width : 0, y = r?.height ? (sample.y - r.top) / r.height : 0
+    wheelPreview.value = true
+    if (!execute(actions.setZoom, { zoom: sample.percent })) { finishWheel(); return }
+    void nextTick(() => {
+      if (!hit?.isConnected || !element.contains(hit) || generation !== wheelGeneration || zoom.value !== sample.percent) return
+      const after = hit.getBoundingClientRect()
+      setScrollTop(element.scrollTop + after.top + after.height * y - sample.y, element.scrollLeft + after.left + after.width * x - sample.x)
+    })
+  })
 }
 
-function stepZoom(step: number): boolean { return execute(actions.setZoom, { zoom: pageSize.value.percentage + step }) }
+function stepZoom(step: number): boolean { return execute(actions.setZoom, { zoom: Math.max(PDF_MIN_VIEW_PERCENT, pageSize.value.percentage + step) }) }
 
 function prepareCurrentInput(): boolean {
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
@@ -1171,20 +1231,32 @@ function clearSelectedFormatting(): boolean {
   return content.patch(object.id, patch, revision.value, true)
 }
 
+// N_ remembers each palette preset independently for the lifetime of its page.
+let paletteListPreset: PdfListPreset = 'unorderedDisc'
+let paletteTableSize = { rows: 3, columns: 4 }
+watch([canvasInteractionOwner, currentId], () => {
+  paletteListPreset = 'unorderedDisc'; paletteTableSize = { rows: 3, columns: 4 }
+  textWritingMode.value = 'horizontal-tb'
+}, { flush: 'sync' })
+
 function startStructuredTool(body: PdfStructuredContent): boolean {
   formatPainter.value = undefined
   if (objectMode.value === body.kind) content.stop()
-  stagedStructuredContent = body
-  return content.activate(body.kind)
+  stagedStructuredContent.value = body
+  if (!content.activate(body.kind)) return false
+  if (body.kind === 'list') paletteListPreset = body.preset
+  if (body.kind === 'table') paletteTableSize = { rows: body.rowCount, columns: body.columnCount }
+  return true
 }
 
 function createContentObject(input: PdfContentObjectInput, sourceRevision: number, startTyping = true): boolean {
-  const body = stagedStructuredContent
+  const body = stagedStructuredContent.value
   if (pdfStructuredKind(input.kind) && body?.kind !== input.kind) return false
-  if (input.kind === 'text' && actionLocked(actions.insertTextBox)) return false
+  const placementAction = placementActions.find(([kind]) => kind === input.kind)?.[1]
+  if (placementAction && (!canEditContent.value || actionLocked(placementAction))) return false
   const data = input.kind === 'text' && textWritingMode.value === 'vertical-rl' ? { ...input, direction: 'vertical' as const } : input
   const id = content.create(pdfStructuredKind(input.kind) ? { ...input, body } : data, sourceRevision)
-  if (startTyping && input.kind === 'text' && id) requestObjectEditor(id)
+  if (startTyping && id && placementAction) requestObjectEditor(id)
   return !!id
 }
 
@@ -1447,32 +1519,41 @@ function setReadingTool(tool: 'select' | 'hand'): boolean {
 
 let placementPoint: { x: number; y: number } | undefined
 const palettePoint = shallowRef<{ x: number; y: number }>()
+const placementActions = [
+  ['text', actions.insertTextBox], ['paragraph', actions.insertParagraph],
+  ['list', actions.insertContentList], ['table', actions.insertTable],
+] as const
 watch(root, (host, _, cleanup) => {
   if (!host) return
-  cleanup(bindPdfRibbonTextDrag(host, {
-    action: actions.insertTextBox, owner: ribbonEditorOwner, paper: activePaper,
-    target() {
+  cleanup(bindPdfRibbonPlacementDrag(host, {
+    owner: ribbonEditorOwner, paper: activePaper,
+    target(action) {
+      const kind = placementActions.find(([, id]) => id === action)?.[0]
+      if (!kind) return
       const owner = canvasInteractionOwner.value, pageId = currentId.value
       const owns = () => owner === canvasInteractionOwner.value && pageId === currentId.value
-      return { owns, current: () => owns() && commandHost.current() && !modalOpen.value && canEditContent.value && !actionLocked(actions.insertTextBox),
-        begin: () => execute(actions.insertTextBox, { pageId, value: textWritingMode.value }) }
+      return { owns, current: () => owns() && commandHost.current() && !modalOpen.value && canEditContent.value && !actionLocked(action),
+        active: () => kind === objectMode.value,
+        begin: () => execute(action, { pageId, ...(kind === 'text' ? { value: textWritingMode.value } :
+          kind === 'table' ? paletteTableSize : kind === 'list' ? { value: paletteListPreset } : {}) }) }
     },
-    active: () => objectMode.value === 'text', revision: () => revision.value,
+    revision: () => revision.value,
     hover: point => { palettePoint.value = point }, cancel: content.stop,
-    place: placeTextAt,
+    place: placePendingAt,
   }))
 })
-function placeTextAt(point: { x: number; y: number }, sourceRevision: number): boolean {
+function placePendingAt(point: { x: number; y: number }, sourceRevision: number): boolean {
   const page = selected.value
-  if (!page) return false
+  const spec = placementSpec.value
+  if (!page || !spec) return false
   const turned = page.rotation % 180 !== 0
-  const bounds = pdfTextPlacementBounds(point, turned ? page.height : page.width, turned ? page.width : page.height,
-    undefined, textWritingMode.value === 'vertical-rl')
+  const bounds = pdfPlacementBounds(spec, point, turned ? page.height : page.width, turned ? page.width : page.height,
+    undefined, page.rotation)
   if (!bounds) return false
-  return createContentObject({ kind: 'text', bounds }, sourceRevision)
+  return createContentObject({ kind: spec.kind, bounds }, sourceRevision)
 }
 function onPlacementHover(page: string, point?: { x: number; y: number }): void {
-  if (page === currentId.value && objectMode.value === 'text') placementPoint = point
+  if (page === currentId.value && placementSpec.value) placementPoint = point
 }
 watch([canvasInteractionOwner, currentId, revision, objectMode, zoom], () => { placementPoint = undefined }, { flush: 'sync' })
 function visiblePageCenter(): PdfPoint | undefined {
@@ -1978,8 +2059,8 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       && (command !== actions.replaceImage && command !== actions.insertImage || !imageBusy.value && !imageRequest.value)
     if (!permitted()) return false
     if (command === actions.insertTextBox && params.value !== undefined && params.value !== 'horizontal-tb' && params.value !== 'vertical-rl') return false
-    if (command === actions.insertTable) pdfTableSize(params.rows ?? 2, params.columns ?? 2)
-    if (command === actions.insertContentList && params.value !== undefined && params.value !== 'ordered' && params.value !== 'unordered') return false
+    if (command === actions.insertTable) pdfTableSize(params.rows ?? 3, params.columns ?? 4)
+    if (command === actions.insertContentList && params.value !== undefined && params.value !== 'ordered' && params.value !== 'unordered' && !PDF_LIST_PRESETS.includes(params.value as PdfListPreset)) return false
     if (!prepareCurrentInput() || !permitted()) return false
     switch (command) {
       case actions.insertWordArt: {
@@ -2010,14 +2091,15 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       case actions.insertDivider: return content.insertDivider()
       case actions.insertParagraph: return startStructuredTool(defaultPdfStructuredContent('paragraph'))
       case actions.insertContentList: {
-        const ordered = params.value === 'ordered'
+        const preset = params.value === 'ordered' ? 'orderedDecimalDot' : !params.value || params.value === 'unordered' ? 'unorderedDisc' : params.value as PdfListPreset
+        const ordered = preset.startsWith('ordered')
         return startStructuredTool({ kind: 'list', listKind: ordered ? 'ordered' : 'unordered',
-          preset: ordered ? 'orderedDecimalDot' : 'unorderedDisc', startNumber: 1,
+          preset, startNumber: 1,
           items: [{ id: 'item-1', text: '', level: 0 }] })
       }
       case actions.insertTable: {
-        const rows = params.rows ?? 2, columns = params.columns ?? 2
-        return startStructuredTool(newPdfTable(rows, columns))
+        const rows = params.rows ?? 3, columns = params.columns ?? 4
+        return startStructuredTool(newPdfTable(rows, columns, [], { padding: { top: 4.5, right: 4.5, bottom: 4.5, left: 4.5 } }))
       }
     }
   }
@@ -2441,10 +2523,12 @@ const tabs = computed<RibbonTab[]>(() => {
           popupComponent: PdfTablePicker, activated: objectMode.value === 'table' }, 1, 4),
         placed(item(actions.insertDivider, '分割线', Minus, !editing), 2, 3),
         placed({ ...item(actions.insertContentList, '列表', List, !editing, true), type: 'split', activated: objectMode.value === 'list',
-          children: [
-            { ...item(actions.insertContentList, '项目符号列表', List), id: 'pdf-list-unordered', params: { unitId: unitId.value, value: 'unordered' } },
-            { ...item(actions.insertContentList, '编号列表', List), id: 'pdf-list-ordered', params: { unitId: unitId.value, value: 'ordered' } },
-          ] }, 2, 4),
+          children: PDF_LIST_PRESETS.map((value, index) => ({
+            ...item(actions.insertContentList, ['项目符号', '空心圆点', '方块', '菱形', '对勾', '箭头',
+              '1. 2. 3.', '1) 2) 3)', '1.1. 1.2.', 'A. B. C.', '1. a. 2. b.', '01. 02. 03.'][index]!, List),
+            id: value === 'unorderedDisc' ? 'pdf-list-unordered' : value === 'orderedDecimalDot' ? 'pdf-list-ordered' : 'pdf-list-' + value,
+            params: { unitId: unitId.value, value },
+          })) }, 2, 4),
       ] },
       { id: 'pdf-insert-supplemental', items: [
         { id: 'pdf-insert-shape-menu', title: '形状', icon: Square, type: 'menu', showLabel: true, disabled: shapeItems.every(child => child.disabled), children: shapeItems },
@@ -2588,10 +2672,10 @@ function onKeydown(event: KeyboardEvent): void {
         event.preventDefault(); execute(actions.nudgeObject, { direction, step: event.shiftKey ? 10 : 1 }); return
       }
     } else if (objectMode.value !== 'select-object' && key === 'enter' && !imageBusy.value) {
-      if (objectMode.value === 'text') {
+      if (placementSpec.value) {
         event.preventDefault()
         const center = visiblePageCenter()
-        if (placementPoint || center) placeTextAt(placementPoint ?? { x: center![0], y: center![1] }, revision.value)
+        if (placementPoint || center) placePendingAt(placementPoint ?? { x: center![0], y: center![1] }, revision.value)
         return
       }
       event.preventDefault(); createContentObject({ kind: objectMode.value, bounds: [.25, .25, .65, .45] }, revision.value); return
@@ -2751,7 +2835,7 @@ defineExpose({ save, saveCopy, focus })
             :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }">
             <PdfPageCanvas v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
               :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
-              :palette-point="frame.id === currentId ? palettePoint : undefined" :zoom-preview="!!thumbnailZoomPreview" :activate-page="activateCanvasPage" v-slot="{ textBackdropId }"
+              :palette-point="frame.id === currentId ? palettePoint : undefined" :zoom-preview="!!thumbnailZoomPreview || wheelPreview" :activate-page="activateCanvasPage" v-slot="{ textBackdropId }"
               :editing-text-box-id="frame.id === currentId && inlineDraft?.object.kind === 'text' && !inlineDraft.object.wordArt && inlineDraft.object.text && !inlineText.locked.value ? inlineDraft.object.id : undefined"
               :interaction-owner="canvasInteractionOwner" :viewport-region="visiblePageRegions.get(frame.id)"
               :interaction-current="canvasInteractionCurrent"
@@ -2827,7 +2911,7 @@ defineExpose({ save, saveCopy, focus })
       </main>
       <WorkbenchUIPart part="floating" :unit-id="unitId" />
       <WorkbenchUIPart part="footer" :unit-id="unitId" />
-      <PdfStatusBar :label-choices="labelChoices" :page-id="currentId" @navigate-label="pageId => execute(actions.goToPage, { pageId })" :owner="canvasInteractionOwner" :get-zoom-owner="() => canvasInteractionOwner" v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
+      <PdfStatusBar :label-choices="labelChoices" :page-id="currentId" @navigate-label="pageId => execute(actions.goToPage, { pageId })" :owner="canvasInteractionOwner" :get-zoom-owner="() => canvasInteractionOwner" v-if="canView && !organizerOpen && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
         :percentage="pageSize.percentage" :navigation-disabled="actionLocked(actions.goToPage)" :zoom-disabled="actionLocked(actions.setZoom)"
         :zoom-in-disabled="actionLocked(actions.zoomIn)" :zoom-out-disabled="actionLocked(actions.zoomOut)"
         :sidebar-disabled="actionLocked(sidebar === 'outline' ? actions.outline : actions.thumbnails)"

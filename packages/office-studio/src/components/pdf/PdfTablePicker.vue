@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { Button, Form, FormItem, InputNumber, theme } from 'antdv-next'
-import { computed, reactive, watch } from 'vue'
-import { MAX_PDF_TABLE_CELLS } from '../../features/pdf/pdf-structured-content.ts'
+import { computed, reactive, ref, watch } from 'vue'
 
 const props = defineProps<{ open?: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ insert: [size: { rows: number; columns: number }] }>()
 const { token } = theme.useToken()
-const sizes = Array.from({ length: 64 }, (_, index) => ({ rows: Math.floor(index / 8) + 1, columns: index % 8 + 1 }))
-const grid = reactive({ rows: 2, columns: 2 })
-const form = reactive({ rows: 2, columns: 2 })
-const valid = computed(() => Number.isSafeInteger(form.rows) && Number.isSafeInteger(form.columns)
-  && form.rows > 0 && form.columns > 0 && form.rows * form.columns <= MAX_PDF_TABLE_CELLS)
-
-watch(() => props.open, open => { if (open) { Object.assign(grid, { rows: 2, columns: 2 }); Object.assign(form, grid) } })
+// pdfs-ui 1.5.2 Ku: hovering previews a size, it does not overwrite the numeric inputs.
+const sizes = Array.from({ length: 80 }, (_, index) => ({ rows: Math.floor(index / 10) + 1, columns: index % 10 + 1 }))
+const form = reactive({ rows: 3, columns: 4 })
+const hover = ref<{ rows: number; columns: number }>()
+const grid = computed(() => hover.value ?? form)
+function dimension(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(50, Math.max(1, Math.floor(value))) : 1
+}
+watch(() => props.open, open => { hover.value = undefined; if (open) Object.assign(form, { rows: 3, columns: 4 }) })
 
 function insert(rows: number, columns: number): void {
   if (!props.disabled) emit('insert', { rows, columns })
@@ -20,31 +21,33 @@ function insert(rows: number, columns: number): void {
 </script>
 
 <template>
-  <div class="pdf-table-picker">
-    <output>{{ grid.rows }} 行 × {{ grid.columns }} 列</output>
+  <div class="pdf-table-picker" @pointerleave="hover = undefined">
     <div class="pdf-table-picker-grid" role="group" aria-label="表格尺寸">
       <Button v-for="size in sizes" :key="`${size.rows}x${size.columns}`" size="small"
-        :disabled="disabled" :aria-label="`${size.rows} 行 ${size.columns} 列`"
+        :disabled="disabled" :aria-label="`${size.columns} 列，${size.rows} 行`"
         :style="size.rows <= grid.rows && size.columns <= grid.columns ? { background: token.colorPrimaryBg, borderColor: token.colorPrimary } : undefined"
-        @focus="Object.assign(grid, size)" @pointerenter="Object.assign(grid, size)" @click="insert(size.rows, size.columns)" />
+        @focus="hover = size" @pointerenter="hover = size" @click="insert(size.rows, size.columns)" />
     </div>
-    <Form :model="form" :disabled="disabled" layout="inline" class="pdf-table-picker-form" @finish="insert(form.rows, form.columns)">
-      <FormItem name="rows" label="行">
-        <InputNumber v-model:value="form.rows" :min="1" :max="MAX_PDF_TABLE_CELLS" :precision="0" />
+    <output>{{ grid.columns }} × {{ grid.rows }}</output>
+    <Form :model="form" :disabled="disabled" layout="vertical" class="pdf-table-picker-form" @finish="insert(form.rows, form.columns)">
+      <FormItem name="rows" label="行数">
+        <InputNumber :value="form.rows" @update:value="v => { form.rows = dimension(v) }" :min="1" :max="50" :precision="0" />
       </FormItem>
-      <FormItem name="columns" label="列">
-        <InputNumber v-model:value="form.columns" :min="1" :max="MAX_PDF_TABLE_CELLS" :precision="0" />
+      <FormItem name="columns" label="列数">
+        <InputNumber :value="form.columns" @update:value="v => { form.columns = dimension(v) }" :min="1" :max="50" :precision="0" />
       </FormItem>
-      <Button type="primary" html-type="submit" size="small" :disabled="!valid || disabled">插入</Button>
+      <Button type="primary" html-type="submit" size="small" :disabled="disabled">插入</Button>
     </Form>
   </div>
 </template>
 
 <style scoped>
-.pdf-table-picker { display: grid; gap: 8px; padding: 4px; }
-.pdf-table-picker-grid { display: grid; grid-template-columns: repeat(8, 24px); gap: 4px; }
-.pdf-table-picker-grid :deep(.ant-btn) { width: 24px; padding: 0; }
-.pdf-table-picker-form { gap: 8px; align-items: center; }
+.pdf-table-picker { display: grid; box-sizing: border-box; width: 250px; gap: 8px; padding: 8px; }
+.pdf-table-picker-grid { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 2px; }
+.pdf-table-picker-grid :deep(.ant-btn) { width: 20px; height: 20px; padding: 0; }
+.pdf-table-picker output { text-align: center; }
+.pdf-table-picker-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pdf-table-picker-form > :last-child { grid-column: span 2; }
 .pdf-table-picker-form :deep(.ant-form-item) { margin: 0; }
-.pdf-table-picker-form :deep(.ant-input-number) { width: 64px; }
+.pdf-table-picker-form :deep(.ant-input-number) { width: 100%; }
 </style>

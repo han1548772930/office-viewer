@@ -269,6 +269,7 @@ test.each([[false, 'classic', 'permission'], [true, 'grid', 'permission'], [fals
   await page.locator('[data-ribbon-item="doc-table"]:visible button, .ribbon-grid-group:not(.is-hidden) [data-ribbon-item="doc-table"] button').click()
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
+  await dialog.getByRole('switch', { name: '扩展插入选项' }).click()
   await dialog.getByRole('switch', { name: '指定表格宽度', exact: true }).click()
   await dialog.getByLabel('表格宽度（px）', { exact: true }).fill('600')
   const input = page.locator('textarea.document-input-bridge, .document-input-bridge textarea')

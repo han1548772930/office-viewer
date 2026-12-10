@@ -169,6 +169,7 @@ export interface SheetRibbonState {
   shrinkToFit?: boolean
   gridlines: boolean
   canEditView?: boolean
+  freezeBoundary?: { row: number; column: string }
   frozen: boolean
   zoom: number
   zoomBlocked?: boolean
@@ -205,6 +206,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
   const button = (id: string, title: string, extra: Partial<RibbonItem> = {}): RibbonItem => ({
     id, title, commandId: id, type: 'button', disabled: !state.hasSheet, ...extra,
   })
+  const { row: frozenRow, column: frozenCol } = state.freezeBoundary ?? { row: 1, column: 'A' }
   const clipboardButton = (id: string, title: string, extra: Partial<RibbonItem> = {}): RibbonItem => {
     const entry = state.clipboardCapabilities && sheetClipboardCommandCapability(state.clipboardCapabilities, extra.commandId ?? id)
     return button(id, title, { ...extra, ...(entry ? { hidden: entry.hidden, disabled: !state.hasSheet || entry.disabled, disabledReason: entry.reason } : {}) })
@@ -638,9 +640,9 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
       id: 'view', title: '视图', order: 40, groups: [
         { id: 'display', title: '显示', order: 0, items: [
           { ...button('sheet.command.freeze-selection', '冻结窗格', { icon: Pin, showLabel: true, disabled: state.canEditView === false, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'menu', children: [
-            button('sheet.menu.freeze.selection', '冻结到当前单元格', { commandId: 'sheet.command.freeze-selection', icon: Pin }),
-            button('sheet.command.set-row-frozen', '冻结至当前行', { icon: Rows3 }),
-            button('sheet.command.set-col-frozen', '冻结至当前列', { icon: Columns3 }),
+            button('sheet.menu.freeze.selection', `冻结至活动单元格（${frozenRow}行${frozenCol}列）`, { titleKey: 'freeze.freezeCell', titleArgs: [frozenRow, frozenCol], commandId: 'sheet.command.freeze-selection', icon: Pin }),
+            button('sheet.command.set-row-frozen', `冻结至第 ${frozenRow} 行`, { titleKey: 'freeze.freezeRow', titleArgs: [frozenRow], icon: Rows3 }),
+            button('sheet.command.set-col-frozen', `冻结至第 ${frozenCol} 列`, { titleKey: 'freeze.freezeCol', titleArgs: [frozenCol], icon: Columns3 }),
             button('sheet.command.freeze-first-row', '冻结首行', { icon: PanelTop }),
             button('sheet.command.freeze-first-column', '冻结首列', { icon: PanelLeft }),
             button('sheet.command.unfreeze', '取消冻结', { icon: PinOff, disabled: !state.frozen }),

@@ -10,17 +10,34 @@ export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
 
 const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
 
-/** Materialized PDF 1.5.2 placement: preset dimensions in points, drag minima
- * in CSS pixels converted to points (16 x 20 px at 96 dpi). */
-export function pdfTextPlacementBounds(at: PdfPagePoint, pageWidth: number, pageHeight: number, end?: PdfPagePoint, vertical = false): PdfObjectBounds | undefined {
-  if (pageWidth < 12 || pageHeight < 15) return
-  const presetWidth = Math.min(132, Math.max(1, pageWidth - 72))
-  const presetHeight = Math.min(33, Math.max(1, pageHeight - 72))
-  const w = clamp(end ? Math.abs(end.x - at.x) : (vertical ? presetHeight : presetWidth) / pageWidth, 12 / pageWidth, 1)
-  const h = clamp(end ? Math.abs(end.y - at.y) : (vertical ? presetWidth : presetHeight) / pageHeight, 15 / pageHeight, 1)
-  const left = clamp(Math.min(at.x, end?.x ?? at.x), 0, 1 - w)
-  const top = clamp(Math.min(at.y, end?.y ?? at.y), 0, 1 - h)
-  return [left, top, left + w, top + h]
+export type PdfPlacement = { kind: 'text'; vertical?: boolean } | { kind: 'paragraph' } |
+  { kind: 'list'; preset: import('../../features/pdf/pdf-structured-content.ts').PdfListPreset } |
+  { kind: 'table'; rows: number; columns: number }
+
+/** pdfs-ui es + pdfs Xg / Yg: preset sizes and minimum drag sizes are in
+ * unrotated PDF points. Canvas consumes normalized, rotated display bounds. */
+export function pdfPlacementBounds(spec: PdfPlacement, start: PdfPagePoint, displayWidth: number, displayHeight: number,
+  end?: PdfPagePoint, rotation = 0): PdfObjectBounds | undefined {
+  if ([start, ...(end ? [end] : [])].some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1)) return
+  const turned = rotation % 180 !== 0, width = turned ? displayHeight : displayWidth, height = turned ? displayWidth : displayHeight
+  const minW = spec.kind === 'table' ? spec.columns * 24 : 12, minH = spec.kind === 'table' ? spec.rows * 18 : 15
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < minW || height < minH) return
+  const mx = Math.min(36, Math.max(0, (width - 1 / 12700) / 2)), my = Math.min(36, Math.max(0, (height - 1 / 12700) / 2))
+  const available = width - 2 * mx
+  let w = Math.min(available, spec.kind === 'text' ? 132 : spec.kind === 'list' ? 270 : spec.kind === 'table' ? spec.columns * 72 : Infinity)
+  let h = spec.kind === 'table' ? Math.min(spec.rows * 27, Math.max(0, height - my - clamp(height * .28, my, height - my)))
+    : Math.min(height - 2 * my, spec.kind === 'text' ? 33 : spec.kind === 'paragraph' ? 54 : 135)
+  if (spec.kind === 'text' && spec.vertical) [w, h] = [h, w]
+  const a = rotateFraction(start, -rotation), b = end ? rotateFraction(end, -rotation) : a
+  w = clamp(end ? Math.abs(b.x - a.x) : w / width, minW / width, 1)
+  h = clamp(end ? Math.abs(b.y - a.y) : h / height, minH / height, 1)
+  const left = clamp(Math.min(a.x, b.x), 0, 1 - w), top = clamp(Math.min(a.y, b.y), 0, 1 - h)
+  const tl = rotateFraction({ x: left, y: top }, rotation), br = rotateFraction({ x: left + w, y: top + h }, rotation)
+  return [Math.min(tl.x, br.x), Math.min(tl.y, br.y), Math.max(tl.x, br.x), Math.max(tl.y, br.y)]
+}
+
+export function pdfTextPlacementBounds(at: PdfPagePoint, width: number, height: number, end?: PdfPagePoint, vertical = false) {
+  return pdfPlacementBounds({ kind: 'text', vertical }, at, width, height, end)
 }
 
 export function objectDrawBounds(origin: PdfPagePoint, current: PdfPagePoint, width: number, height: number, line: boolean): PdfObjectBounds | undefined {
@@ -210,6 +227,44 @@ export function pdfTextPreviewCommands(bounds: PdfObjectBounds, width: number, h
       const right = x + w - pad, left = right - Math.min(12 * pointScale, w - 2 * pad)
       return [line(left, start, right, start), line(left, start - cap, left, start + cap), line(right, start - cap, right, start + cap)]
     })() : [line(cx, start, cx, end), line(cx - cap, start, cx + cap, start), line(cx - cap, end, cx + cap, end)])]
+}
+
+/** N_ preview marks are constructed in page orientation and then projected into the Canvas. */
+export function pdfPlacementPreview(spec: PdfPlacement, bounds: PdfObjectBounds, width: number, height: number,
+  css: number, point: number, color: string, tint: string, muted: string, rotation: number): DrawCommand[] {
+  const x = bounds[0] * width, y = bounds[1] * height, w = (bounds[2] - bounds[0]) * width, h = (bounds[3] - bounds[1]) * height
+  const turned = rotation % 180 !== 0, u = turned ? h : w, v = turned ? w : h
+  const pos = (a: number, b: number) => {
+    const p = rotateFraction({ x: a / u, y: b / v }, rotation)
+    return { x: x + p.x * w, y: y + p.y * h }
+  }
+  const cmds: DrawCommand[] = [{ kind: 'rect', x, y, width: w, height: h, fill: spec.kind === 'text' ? 'transparent' : tint,
+    stroke: color, strokeWidth: css, dash: [5 * css, 3 * css] }]
+  const line = (a: number, b: number, c: number, d: number) => {
+    const from = pos(a, b), to = pos(c, d)
+    cmds.push({ kind: 'line', x1: from.x, y1: from.y, x2: to.x, y2: to.y, width: css, color: muted })
+  }
+  if (spec.kind === 'text') {
+    for (const cmd of pdfTextPreviewCommands([0, 0, 1, 1], u, v, css, point, color, spec.vertical)) {
+      if (cmd.kind === 'line') line(cmd.x1, cmd.y1, cmd.x2, cmd.y2)
+    }
+  } else if (spec.kind === 'table') {
+    for (let i = 1; i < spec.columns; i++) line(u * i / spec.columns, 0, u * i / spec.columns, v)
+    for (let i = 1; i < spec.rows; i++) line(0, v * i / spec.rows, u, v * i / spec.rows)
+  } else {
+    const pad = Math.min(6 * point, u / 8)
+    for (let i = 1; i <= 3; i++) {
+      const row = v * i / 4
+      if (spec.kind === 'list') {
+        const bullets: Record<string, string> = { unorderedDisc: '•', unorderedCircle: '◦', unorderedSquare: '▪', unorderedDiamond: '◆', unorderedCheck: '✓', unorderedArrow: '➜' }
+        const marker = bullets[spec.preset] ?? (spec.preset === 'orderedAlpha' ? String.fromCharCode(64 + i) + '.' :
+          spec.preset === 'orderedDecimalZero' ? '0' + i + '.' : i + (spec.preset === 'orderedDecimalParen' ? ')' : '.'))
+        cmds.push({ kind: 'text', ...pos(pad, row), text: marker, color, font: (9 * point) + 'px sans-serif', baseline: 'alphabetic', rotation })
+      }
+      line(spec.kind === 'list' ? pad * 4 : pad, row, u - pad * (spec.kind === 'paragraph' && i === 3 ? 3 : 1), row)
+    }
+  }
+  return cmds
 }
 
 export function objectDraftCommands(bounds: PdfObjectBounds, kind: PdfContentObject['kind'], flipX: boolean, width: number, height: number, color: string, fill: string): DrawCommand[] {

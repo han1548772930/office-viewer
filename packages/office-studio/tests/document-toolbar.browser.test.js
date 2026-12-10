@@ -306,6 +306,12 @@ test('the table Ribbon operation opens the size dialog and retains an undoable t
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   await expect(dialog.getByLabel('行数', { exact: true })).toHaveValue('3')
   await expect(dialog.getByLabel('列数', { exact: true })).toHaveValue('5')
+  for (const label of ['行数', '列数']) await expect(dialog.getByLabel(label, { exact: true })).toHaveAttribute('aria-valuemax', '20')
+  await expect(dialog.getByRole('switch', { name: '指定表格宽度' })).toHaveCount(0)
+  const extended = dialog.getByRole('switch', { name: '扩展插入选项' })
+  await extended.click()
+  await expect(dialog.getByLabel('行数', { exact: true })).toHaveAttribute('aria-valuemax', '10000')
+  await extended.click()
   await dialog.getByLabel('行数', { exact: true }).fill('4')
   await dialog.getByLabel('列数', { exact: true }).fill('7')
   await dialog.getByRole('button', { name: /^插\s*入$/ }).click()
@@ -336,6 +342,7 @@ test.each([['columns', false, 390], ['continuous', false, 320], ['continuous', t
   await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
   if (specifyWidth) {
+    await dialog.getByRole('switch', { name: '扩展插入选项' }).click()
     await dialog.getByRole('switch', { name: '指定表格宽度', exact: true }).click()
     await dialog.getByLabel('表格宽度（px）', { exact: true }).fill('640')
   }

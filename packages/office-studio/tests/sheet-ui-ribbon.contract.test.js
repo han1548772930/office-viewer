@@ -264,6 +264,16 @@ test('the View tab groups display and visibility controls and binds zoom to the 
   assert.deepEqual(ribbonInvocation(zoom, 150), { commandId: 'sheet.command.set-zoom-ratio-from-toolbar', params: { value: 150 } })
 })
 
+test('freeze menu describes the boundary before the primary cell in translated labels', () => {
+  const tr = (key, fallback) => ({
+    'sheet.freeze.freezeCell': 'Freeze to active cell ({0} row {1} column)',
+    'sheet.freeze.freezeRow': 'Freeze to row {0}', 'sheet.freeze.freezeCol': 'Freeze to column {0}',
+  })[key] ?? fallback
+  const tabs = createSheetRibbon({ ...state, freezeBoundary: { row: 8, column: 'AA' } }, tr)
+  const items = tabs.find(tab => tab.id === 'view').groups[0].items[0].children
+  assert.deepEqual(items.slice(0, 3).map(item => item.title), ['Freeze to active cell (8 row AA column)', 'Freeze to row 8', 'Freeze to column AA'])
+})
+
 test('format activation and mixed selectors reflect supplied selection state', () => {
   const items = flatten(createSheetRibbon({ ...state, fontFamily: null, fontSize: null, numberFormat: null, bold: undefined, align: undefined }))
   assert.equal(items.find(item => item.title === '字体').value, null)

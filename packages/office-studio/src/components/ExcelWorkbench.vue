@@ -2374,6 +2374,11 @@ const chartSheetTypeTarget = computed(() => {
 const ribbonTranslator = computed(() => createRibbonTranslator(officeLocale.value, 'sheet'))
 // ONLYOFFICE SDK WorksheetView updates its selection overlay during the
 // pointer gesture and publishes the selection details when that gesture ends.
+const freezeBoundary = computed(() => {
+  const primary = parseAddress(selectedKey.value), last = selectedRanges.value.at(-1)
+  return { row: Math.max(1, primary?.row ?? last?.startRow ?? 0),
+    column: columnName(Math.max(0, (primary?.column ?? last?.startCol ?? 0) - 1)) }
+})
 const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => selecting.value && previous ? previous : createSheetRibbon({
   workbookReviewAvailable: hasWorkbookReview(workbook.value),
   freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
@@ -2439,7 +2444,7 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
   filterCanToggle: canUseDataRange.value,
-  frozen: isFrozen.value, zoom: zoom.value, zoomBlocked: toolbarZoomBlocked.value, fullscreen: isFullscreen.value,
+  frozen: isFrozen.value, freezeBoundary: freezeBoundary.value, zoom: zoom.value, zoomBlocked: toolbarZoomBlocked.value, fullscreen: isFullscreen.value,
   crosshairEnabled: crosshair.value.enabled, crosshairToken: crosshair.value.token, crosshairPalette: crosshairPalette.value,
   calculationMode: workbook.value.calculationMode ?? 'automatic',
   wrapStrategy: selectionFormat.value.wrapStrategy ?? null,

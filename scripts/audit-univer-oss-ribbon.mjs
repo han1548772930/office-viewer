@@ -3,7 +3,12 @@ import path from 'node:path'
 import ts from 'typescript'
 import { execFileSync } from 'node:child_process'
 
-const root = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? 'E:/rust_test/univer')
+const root = path.resolve(process.argv.slice(2).find((argument) => !argument.startsWith('--')) ?? '../univer-reference')
+
+const commit = '6a0969cc3f1c4ad078a0f80eda0c5e61ec7b2c68'
+function pinned(file) {
+  return execFileSync('git', ['-C', root, 'show', commit + ':' + file], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+}
 
 const products = {
   sheets: [
@@ -168,7 +173,7 @@ function collectEntries(product, relativePath, source) {
 
 function assembly(product) {
   const mount = `examples/src/${product}/mount.ts`
-  const text = fs.readFileSync(path.join(root, mount), 'utf8')
+  const text = pinned(mount)
   const source = ts.createSourceFile(mount, text, ts.ScriptTarget.Latest, true)
   const presets = []
   for (const statement of source.statements) {
@@ -177,7 +182,7 @@ function assembly(product) {
       if (!element.name.text.endsWith('Preset')) continue
       const name = statement.moduleSpecifier.text.replace('@univerjs/', '')
       const presetPath = `presets/packages/${name}/src/preset.ts`
-      const presetText = fs.readFileSync(path.join(root, presetPath), 'utf8')
+      const presetText = pinned(presetPath)
       const pluginImports = [...presetText.matchAll(/import \{([^}]+)\} from '(@univerjs\/[^']+)';/g)]
         .filter((match) => /Univer\w+Plugin/.test(match[1]))
         .map((match) => ({ package: match[2], plugins: match[1].trim().split(/,\s*/) }))
@@ -189,7 +194,7 @@ function assembly(product) {
 
 function contextEntries(relativePath) {
   const file = path.join(root, relativePath)
-  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+  const source = ts.createSourceFile(file, pinned(relativePath), ts.ScriptTarget.Latest, true)
   const entries = []
   const generators = []
   function visit(object, keys) {
@@ -218,7 +223,7 @@ function extract(product) {
   const records = []
   for (const relativePath of products[product]) {
     const file = path.join(root, relativePath)
-    const text = fs.readFileSync(file, 'utf8')
+    const text = pinned(relativePath)
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
     records.push(...collectEntries(product, relativePath, source))
   }
@@ -239,7 +244,7 @@ function summarize(records, product) {
 }
 
 const results = Object.fromEntries(Object.keys(products).map((product) => [product, summarize(extract(product), product)]))
-results.reference = { root, commit: execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), tag: execFileSync('git', ['-C', root, 'describe', '--tags', '--exact-match'], { encoding: 'utf8' }).trim(), method: 'Static AST registration inventory. Product schemas are projected by ownership. Source expressions are preserved. Factories and their dynamic option lists are not executed.' }
+results.reference = { root, commit, version: JSON.parse(pinned('packages/ui/package.json')).version, method: 'Static AST registration inventory. Product schemas are projected by ownership. Source expressions are preserved. Factories and their dynamic option lists are not executed.' }
 const output = `${JSON.stringify(results, null, 2)}\n`
 const outputPath = process.argv.find((argument) => argument.startsWith('--output='))?.slice('--output='.length)
 if (outputPath) fs.writeFileSync(outputPath, output, 'utf8')

@@ -47,6 +47,24 @@ async function contextProperty(blockId, name) {
   return page.getByRole('dialog')
 }
 
+test('empty paragraph context inserts the fixed 3 by 5 table directly without a size dialog', async () => {
+  await page.goto(baseURL + '?blank')
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
+  await page.evaluate(() => window.documentStructuredFixture.select('empty'))
+  const before = await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks)
+  const previous = await history()
+  const point = await page.evaluate(() => window.documentStructuredFixture.point('empty'))
+  await page.mouse.click(point.x + 2, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '插入内容', exact: true }).hover()
+  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.documentStructuredFixture.snapshot().blocks
+    .find(block => block.type === 'table')?.metadata?.table?.rows.map(row => row.cells.length))).toEqual([5, 5, 5])
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  assert.equal((await history()).undo, previous.undo + 1)
+  await page.evaluate(() => window.documentStructuredFixture.undo())
+  assert.deepEqual(await page.evaluate(() => window.documentStructuredFixture.snapshot().blocks), before)
+})
+
 test('section settings follows the start of a traditional body selection and rejects delayed operations from a table', async () => {
   await page.goto(baseURL + '?table')
   await page.waitForFunction(() => window.documentStructuredFixture.ready())

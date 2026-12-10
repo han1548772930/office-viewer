@@ -14,7 +14,7 @@ import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../pla
 import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { annotationHex, hitPdfAnnotation, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfTextPlacementBounds, pdfTextPreviewCommands, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfPlacementBounds, pdfPlacementPreview, type PdfPlacement, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
@@ -69,6 +69,7 @@ const props = defineProps<{
   formFields?: readonly PdfFormField[]
   activeFieldId?: string
   fieldFrames?: readonly PdfRectangle[]
+  placementSpec?: PdfPlacement
   verticalText?: boolean
   objectTool?: PdfObjectTool | null
   transformLocked?: boolean
@@ -137,7 +138,7 @@ const objectCursor = computed(() => {
   const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
   return object ? (props.paintingFormat ? 'copy' : props.transformLocked ? 'pointer' : 'move') : 'default'
 })
-const textPlacementHover = computed(() => props.objectTool === 'text' && !props.backgroundPage && !props.thumbnail && painted.value ? props.palettePoint ?? hoverPoint.value : undefined)
+const textPlacementHover = computed(() => props.placementSpec && !props.backgroundPage && !props.thumbnail && painted.value ? props.palettePoint ?? hoverPoint.value : undefined)
 function clearHover(): void { hoverPoint.value = undefined; hoverLink.value = undefined }
 const pageMenu = shallowRef<{ current: () => boolean; point: PdfPagePoint; link?: PdfPageLink; copy?: boolean; annotation?: PdfAnnotation; object?: PdfContentObject }>()
 const menuPosition = computed(() => {
@@ -178,6 +179,7 @@ const menuItems = computed<MenuItemType[]>(() => {
 })
 let active = true
 const objectPointer = usePdfObjectPointer({
+  placement: () => props.placementSpec,
   transformLocked: () => !!props.transformLocked || !!props.paintingFormat, tool: () => props.objectTool, objects: () => props.objects ?? [], selected: () => props.selectedObject,
   controls: () => objectControls.value, owner: () => props.interactionOwner ?? props.pdf, pageId: () => props.page.id,
   valid: currentInteraction,
@@ -307,6 +309,7 @@ function onPointerDown(event: PointerEvent, element: HTMLElement): void {
     if (target) emit('selectObject', target.id, false)
     return
   }
+  if (props.placementSpec && event.pointerType === 'touch') return
   if (props.objectTool && objectPointer.start(event, element, point)) return
   if (props.filling) {
     event.preventDefault()
@@ -607,10 +610,12 @@ function paint(current: RenderSurface): void {
   const objectPreview = objectPointer.preview.value
   const pageWidth = props.page.rotation % 180 === 0 ? props.page.width : props.page.height
   const pageHeight = props.page.rotation % 180 === 0 ? props.page.height : props.page.width
-  const textBounds = props.objectTool !== 'text' ? undefined : objectPreview?.bounds ?? (textPlacementHover.value &&
-    pdfTextPlacementBounds(textPlacementHover.value, pageWidth, pageHeight, undefined, props.verticalText))
-  if (textBounds) {
-    commands.push(...pdfTextPreviewCommands(textBounds, width, height, width / props.width, width / pageWidth, token.value.colorPrimary, props.verticalText))
+  const spec = props.placementSpec
+  const bounds = spec && (objectPreview?.bounds ?? (textPlacementHover.value &&
+    pdfPlacementBounds(spec, textPlacementHover.value, pageWidth, pageHeight, undefined, props.page.rotation)))
+  if (spec && bounds) {
+    commands.push(...pdfPlacementPreview(spec, bounds, width, height, width / props.width, width / pageWidth, token.value.colorPrimary,
+      interactionTint(token.value.colorPrimary, .06), interactionTint(token.value.colorPrimary, spec.kind === 'text' ? .85 : .4), props.page.rotation))
   } else if (objectPreview && !objectPreview.moving) {
     commands.push(...objectDraftCommands(objectPreview.bounds, objectPreview.kind, objectPreview.flipX, width, height,
       token.value.colorPrimary, interactionTint(token.value.colorPrimary, .14)))
@@ -628,7 +633,7 @@ watch([() => geometry.value.width, () => geometry.value.height, () => props.high
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
-  raster.frame, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
+  raster.frame, () => props.placementSpec, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
   if (surface.value) paint(surface.value)
 }, { flush: 'post' })
 
@@ -656,7 +661,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="pdf-page-canvas" :class="{ 'has-link': hoverLink && !followDisabled?.(hoverLink.target), 'is-drawing-link': drawingRegion === 'link', 'is-drawing-form': drawingRegion === 'form', 'is-drawing-redaction': drawingRegion === 'redact', 'is-selecting-text': !!startText, 'is-annotating': !!annotationTool,
-    'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== 'select-object' }" :aria-busy="loading"
+    'is-pending-placement': !!placementSpec, 'is-object-tool': !!objectTool, 'is-object-drawing': objectTool && objectTool !== 'select-object' }" :aria-busy="loading"
     :data-pdf-find-highlights="highlights?.length || undefined" :data-pdf-text-selection="textSelection?.length || undefined" :data-pdf-annotation-tool="annotationTool"
     :data-pdf-object-tool="objectTool ?? undefined" :data-pdf-selected-object="selectedObject?.id"
     :data-pdf-object-controls="objectControls ? JSON.stringify(objectControls) : undefined"
@@ -689,6 +694,7 @@ onBeforeUnmount(() => {
 .pdf-page-canvas.has-link { cursor: pointer; }
 .pdf-page-canvas.is-drawing-link, .pdf-page-canvas.is-drawing-form, .pdf-page-canvas.is-drawing-redaction, .pdf-page-canvas.is-annotating, .pdf-page-canvas.is-object-drawing { cursor: crosshair; touch-action: none; user-select: none; }
 .pdf-page-canvas.is-object-tool { touch-action: none; user-select: none; }
+.pdf-page-canvas.is-pending-placement { touch-action: pan-x pan-y pinch-zoom; }
 .pdf-page-menu-anchor { position: absolute; width: 1px; height: 1px; pointer-events: none; }
 .pdf-raster { position: absolute; inset: 0 auto auto 0; transform-origin: top left; }
 .pdf-raster-state { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }

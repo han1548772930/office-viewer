@@ -44,13 +44,14 @@ const fieldCacheAdapter = shallowRef(studio.getDocumentFieldCacheAdapter(initial
 const dark = ref(false), variant = ref('classic'), locale = ref('zh-CN'), notices = [], commands = [], cacheEvents = [], contentEvents = []
 const primary = ref('#3064c7'), mountedWorkbench = ref(null), display = ref({ chrome: 'full', zoom: 100 })
 let reentrantReplacements = 0
-let cancelTocCommands = false
+let cancelTocCommands = false, cancelParagraphCommands = false
 let stopWatching
 function observe() {
   stopWatching?.()
   stopWatching = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
   studio.events.addEvent('CommandExecuted', event => commands.push(copy(event)))
   studio.events.addEvent('BeforeCommandExecute', event => {
+    if (cancelParagraphCommands && event.id === 'doc.command.format-paragraph') event.cancel = true
     if (cancelTocCommands && ['doc.command.insert-table-of-contents', 'doc.command.update-table-of-contents'].includes(event.id)) event.cancel = true
   })
 }
@@ -221,6 +222,7 @@ window.documentSectionFixture = {
       { ...createParagraph('Beta'), id: 'heading-beta', type: 'heading', level: level + 1 }]
     return resetDocumentHost(source, false, api => api.setInputSelection({ anchor: { blockId: 'body', offset: 6 }, focus: { blockId: 'body', offset: 6 } }))
   },
+  cancelParagraphCommands: value => { cancelParagraphCommands = value },
   cancelTocCommands: value => { cancelTocCommands = value },
   history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: studio.editor.history.isDirty(documentApi.value.id) } },
   geometry: async () => (await currentCanvasLayout()).pages.map(page => ({ x: page.x, y: page.y, width: page.width, height: page.height, number: page.pageNumber, blank: page.isParityBlank, sectionId: page.sectionId })),

@@ -35,6 +35,7 @@ import { sheetFormulaClipboardLocales } from './sheets/locales/formula-clipboard
 import { sheetQuickValidationLocales } from './sheets/locales/quick-validation.ts'
 import { sheetValidationInputLocales } from './sheets/locales/validation-input.ts'
 import { sheetTabContextLocales } from './sheets/locales/sheet-tab-context.ts'
+import { sheetFreezeLabels } from './sheets/locales/freeze.ts'
 import { sheetFilterMenuLocales } from './sheets/locales/filter-menu.ts'
 import { conditionalFormattingLocaleMessages } from './sheets/locales/conditional-formatting.ts'
 import { sheetCrosshairHighlightLocales } from './sheets/locales/crosshair-highlight.ts'
@@ -209,6 +210,7 @@ export function createOfficeMessages(): Record<OfficeLocale, Record<string, stri
       ...sheetValidationInputLocales[locale],
       ...sheetTabContextLocales[locale],
       ...sheetFilterMenuLocales[locale],
+      ...sheetFreezeLabels[locale],
       'groups.rules': sheetRibbonRuleGroupLabels[locale],
       ...conditionalFormattingLocaleMessages[locale],
       ...sheetCrosshairHighlightLocales[locale],
@@ -305,9 +307,10 @@ export function localizeRibbon(tabs: RibbonTab[], namespace: 'sheet' | 'doc', tr
       ...option,
       label: localized(`options.${namespace}.${item.id}.${String(option.value)}`, option.label),
     }))
-    const title = item.titleKey?.startsWith('common.')
+    const template = item.titleKey?.startsWith('common.')
       ? translate(item.titleKey, item.title)
       : localized(item.titleKey ?? `items.${item.id}`, item.title)
+    const title = item.titleArgs ? template.replace(/\{(\d+)\}/g, (part, index) => String(item.titleArgs?.[Number(index)] ?? part)) : template
     return {
       ...item,
       title,

@@ -35,5 +35,28 @@ const outlineTitles: Record<string, string> = {
   'zh-TW': '文件大綱',
 }
 
+// Fixed Univer ui/src/menu/format-painter.menu.ts and ui/src/locale @ 6a0969cc.
+const formatLabels: Record<string, Record<string, string>> = {
+  'ar-SA': { 'ui.formatPainter': 'نسخ التنسيق', 'ui.clearFormatting': 'مسح التنسيق' },
+  'ca-ES': { 'ui.formatPainter': 'Copia el format', 'ui.clearFormatting': 'Esborra el format' },
+  'de-DE': { 'ui.formatPainter': 'Format übertragen', 'ui.clearFormatting': 'Formatierung löschen' },
+  'en-US': { 'ui.formatPainter': 'Format Painter', 'ui.clearFormatting': 'Clear formatting' },
+  'es-ES': { 'ui.formatPainter': 'Copiar formato', 'ui.clearFormatting': 'Borrar formato' },
+  'fa-IR': { 'ui.formatPainter': 'کپی قالب‌بندی', 'ui.clearFormatting': 'پاک کردن قالب\u200Cبندی' },
+  'fr-FR': { 'ui.formatPainter': 'Reproduire la mise en forme', 'ui.clearFormatting': 'Effacer la mise en forme' },
+  'id-ID': { 'ui.formatPainter': 'Salin Format', 'ui.clearFormatting': 'Hapus pemformatan' },
+  'it-IT': { 'ui.formatPainter': 'Copia formato', 'ui.clearFormatting': 'Cancella formattazione' },
+  'ja-JP': { 'ui.formatPainter': '書式のコピー', 'ui.clearFormatting': '書式をクリア' },
+  'ko-KR': { 'ui.formatPainter': '서식 복사', 'ui.clearFormatting': '서식 지우기' },
+  'pl-PL': { 'ui.formatPainter': 'Malarz formatów', 'ui.clearFormatting': 'Wyczyść formatowanie' },
+  'pt-BR': { 'ui.formatPainter': 'Pincel de Formatação', 'ui.clearFormatting': 'Limpar formatação' },
+  'ru-RU': { 'ui.formatPainter': 'Формат по образцу', 'ui.clearFormatting': 'Очистить форматирование' },
+  'sk-SK': { 'ui.formatPainter': 'Kopírovať formát', 'ui.clearFormatting': 'Vymazať formátovanie' },
+  'vi-VN': { 'ui.formatPainter': 'Sao chép định dạng', 'ui.clearFormatting': 'Xóa định dạng' },
+  'zh-CN': { 'ui.formatPainter': '格式刷', 'ui.clearFormatting': '清除格式' },
+  'zh-HK': { 'ui.formatPainter': '複製格式', 'ui.clearFormatting': '清除格式' },
+  'zh-TW': { 'ui.formatPainter': '複製格式', 'ui.clearFormatting': '清除格式' },
+}
+
 export const reviewedDocsTranslations = Object.fromEntries(Object.entries(headerFooterRibbonMessages)
-  .map(([locale, messages]) => [locale, { ...reviewed[locale], ...messages, 'docs-ui.outline.title': outlineTitles[locale]! }]))
+  .map(([locale, messages]) => [locale, { ...reviewed[locale], ...formatLabels[locale], ...messages, 'docs-ui.outline.title': outlineTitles[locale]! }]))
