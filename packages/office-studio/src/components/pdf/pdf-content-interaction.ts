@@ -10,6 +10,14 @@ export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
 
 const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
 
+/** Click placement is a workbench convenience. Size in PDF points, not CSS pixels:
+ * the public Univer Text and Lists example uses a 280 × 48 point frame. */
+export function pdfClickTextBounds(at: PdfPagePoint, pageWidth: number, pageHeight: number): PdfObjectBounds {
+  const w = Math.min(1, 280 / pageWidth), h = Math.min(1, 48 / pageHeight)
+  const left = clamp(at.x, 0, 1 - w), top = clamp(at.y, 0, 1 - h)
+  return [left, top, left + w, top + h]
+}
+
 export function objectDrawBounds(origin: PdfPagePoint, current: PdfPagePoint, width: number, height: number, line: boolean): PdfObjectBounds | undefined {
   const left = clamp(Math.min(origin.x, current.x)), top = clamp(Math.min(origin.y, current.y))
   const right = clamp(Math.max(origin.x, current.x)), bottom = clamp(Math.max(origin.y, current.y))

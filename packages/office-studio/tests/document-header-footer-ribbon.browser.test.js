@@ -9,8 +9,10 @@ const fixture = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><
 import 'antdv-next/dist/reset.css'
 import 'antdv-next/dist/antd.css'
 import { createApp, computed, h, ref } from 'vue'
-import { createOfficeI18n as createDocsFixtureI18n } from '/packages/office-studio/src/i18n/office-i18n'
+import { createOfficeI18n as createDocsFixtureI18n, createOfficeTranslator, OfficeTranslatorKey } from '/packages/office-studio/src/i18n/office-i18n'
 import { ConfigProvider, theme } from 'antdv-next'
+import DocumentHeaderFooterPanel from '/packages/office-studio/src/components/document/DocumentHeaderFooterPanel.vue'
+import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import WorkbenchRibbon from '/packages/office-studio/src/platform/ribbon/WorkbenchRibbon.vue'
 import { createDocumentRibbon } from '/packages/office-studio/src/components/document/document-ribbon'
 const variant = ref('grid'), dark = ref(false), locked = ref(false), longTitle = ref(false)
@@ -38,9 +40,13 @@ const tabs = computed(() => {
 })
 window.headerFooterFixture = { variant, dark, locked, longTitle, requestScope }
 window.headerFooterInvocations = []
-createApp({ render: () => h(ConfigProvider, {
+const showPanel = new URLSearchParams(location.search).has('panel'), panelModel = createBlankDocument()
+const app = createApp({ render: () => h(ConfigProvider, {
   theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#315bc2' } },
-}, { default: () => h(WorkbenchRibbon, {
+}, { default: () => showPanel ? h(DocumentHeaderFooterPanel, {
+  open: true, model: panelModel, sectionId: 'first', setup: margins.value, positionLocked: locked.value,
+  onPosition: patch => { window.headerFooterInvocations.push(patch); margins.value = { ...margins.value, ...patch } },
+}) : h(WorkbenchRibbon, {
   tabs: tabs.value, variant: variant.value, modelValue: 'header-footer',
   onExecute: (id, value) => {
     const action = typeof value === 'string' ? JSON.parse(value) : value
@@ -48,7 +54,10 @@ createApp({ render: () => h(ConfigProvider, {
     if (action?.action === 'navigate') area.value = action.area
     if (action?.action === 'set-options') margins.value = { ...margins.value, ...action.patch }
   },
-}) }) }).use(createDocsFixtureI18n()).mount('#app')
+}) }) })
+const locale = new URLSearchParams(location.search).get('labels')
+if (locale) app.provide(OfficeTranslatorKey, createOfficeTranslator(locale))
+app.use(createDocsFixtureI18n()).mount('#app')
 </script></body></html>`
 
 let server
@@ -163,6 +172,32 @@ for (const variant of ['classic', 'grid']) test(`${variant} header/footer contro
     ['doc.operation.header-footer-control', { action: 'navigate', area: 'header', requestScope: 7 }],
   ])
   assert.deepEqual(errors, [])
+})
+
+test('the English header/footer fields show the same localized labels in the toolbar, popup and date dialog', async () => {
+  await page.goto(baseURL + '?labels=en-US')
+  const insertion = page.locator('[data-control-kind="insertion"]:visible')
+  await insertion.getByRole('button', { name: 'Page number', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: 'Current page', exact: true })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Total pages', exact: true })).toBeVisible()
+  await insertion.getByRole('button', { name: 'Page number', exact: true }).click()
+  await insertion.getByRole('button', { name: 'Date & time', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Date & time', exact: true })
+  await expect(dialog.getByRole('checkbox', { name: 'Update automatically' })).toBeChecked()
+  await expect(dialog.getByRole('combobox', { name: 'Date & time' })).toBeVisible()
+  assert.deepEqual(await page.evaluate(() => window.headerFooterInvocations), [])
+})
+
+test('clearing a header distance emits zero; a geometry lock disables only the two distance fields', async () => {
+  await page.goto(baseURL + '?panel')
+  const panel = page.locator('.header-footer-panel:visible')
+  const distances = panel.getByRole('spinbutton')
+  await expect(distances).toHaveCount(2)
+  await distances.first().fill(''); await distances.first().press('Tab')
+  await expect.poll(() => page.evaluate(() => window.headerFooterInvocations)).toEqual([{ marginHeader: 0 }])
+  await page.evaluate(() => { window.headerFooterFixture.locked.value = true })
+  await expect(distances.first()).toBeDisabled(); await expect(distances.last()).toBeDisabled()
+  await expect(panel.getByRole('switch').first()).toBeEnabled()
 })
 
 test('the compact title and chevron share a centered caption and hover stays inside the trigger', async () => {

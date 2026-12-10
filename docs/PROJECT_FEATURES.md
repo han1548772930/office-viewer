@@ -261,6 +261,8 @@ PDF 页面调整与 OCR：裁剪／尺寸输入组字时不提交或退出，锁
 
 PDF 查找／替换：固定 Univer `find-replace/src/views/dialog/FindReplaceDialog.tsx` 以输入长度而非去除首尾空格决定是否可查找。工作台、Facade、Rust 搜索现在保留字面空格，与原生替换使用同一输入。替换排队或执行中取得作用域命令锁会取消该任务；写入守卫之后、内容和历史提交前再检查取消及原生命令锁。Rust、队列契约、原生 PDF 浏览器用例已补，未运行。
 
+PDF 插入→文本框：固定提交没有 PDF 文本框实现，公开的 Docs `docs-drawing-ui/src/commands/commands/insert-shape.command.ts` 插入的是 inline SVG 图形，不作为 PDF 插字依据。[PDF 文本与列表](https://docs.univer.ai/guides/pdfs/features/core/text-and-lists)说明文本框是可编辑元素，[页面与元素](https://docs.univer.ai/guides/pdfs/features/core/pages-and-elements)说明 Facade 用 PDF 点。现保留拖绘指定大小，补单击落框直接输入（项目采用示例 280×48 点，不作为 Univer 默认值），键盘 Enter 建框也进入编辑。公开文档未说明工具点击/拖动手势、命中阈值或 IME 焦点时序，演示逐手势核验仍待办。黑块已调整原生文字绘制与字体写出，真实中西文保存重开、缩放手柄及缩略图拖动均未验收。浏览器草稿未运行。
+
 PDF 搜索功能读取当前 Canvas 的绘图／主区域插件入口；对象内置菜单共用同一命令清单，右键按命中对象判层序，搜索按已选对象取参数。已锁定、已隐藏、首尾层不可用的操作不会从菜单命令旁路提交草稿。依据固定 Univer `ui/src/views/components/feature-search/FeatureSearch.tsx` 的上下文索引模式；浏览器草稿未运行。
 
 插入页菜单、形状菜单按各子项独立判断；锁定“后插空白页”或“矩形”不锁其他子项。沿用 Univer Ribbon 的菜单分组模式，补浏览器草稿，未验收。

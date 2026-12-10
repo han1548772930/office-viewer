@@ -830,7 +830,7 @@ const sectionSettingsVisible = computed(() => pageMode.value === 'traditional' &
   && !selection.value.tableSelection && !!activeParagraphPoint.value && activeParagraphPoint.value.row == null)
 const sectionSettingsEditable = computed(() => sectionSettingsVisible.value && inputStateActive.value && !documentInputComposing.value
   && canEditContextSelection.value && nativeDocumentProtectionAllows(model.value, 'edit') && !documentCommandLocked('doc.command.set-section-setup'))
-watch(sectionSettingsEditable, editable => { if (!editable) sectionSettingsPanelOpen.value = false }, { flush: 'sync' })
+watch(() => sectionSettingsPanelOpen.value && !sectionSettingsEditable.value, unavailable => { if (unavailable) sectionSettingsPanelOpen.value = false }, { flush: 'sync' })
 const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value
   || !selectionCollapsed(selection.value) || !canEditContextSelection.value || documentCommandLocked('doc.command.create-table'))
 const contentControlInsertionLocked = computed(() => documentCommandLocked('doc.operation.insert-content-control')
@@ -1266,7 +1266,7 @@ const ribbonTabs = computed(() => {
       navigationDisabled: !headerFooterNavigationAvailable.value,
       headerDisabled: !canViewHeaderFooterStory({ page: storyLocation.value.page, area: 'header' }),
       footerDisabled: !canViewHeaderFooterStory({ page: storyLocation.value.page, area: 'footer' }),
-      sectionDisabled: !headerFooterNavigationAvailable.value || !canEditHeaderFooterSection.value,
+      sectionDisabled: !headerFooterNavigationAvailable.value || !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'),
       refreshDisabled: !headerFooterNavigationAvailable.value || storyComposing.value || !canRefreshFields.value,
       requestScope: storyActionVersion.value,
       locale: officeLocale.value.replaceAll('_', '-'),
@@ -2530,6 +2530,11 @@ function closeSectionSettings() {
 function applySectionSettings(sectionId: string, patch: Partial<ReturnType<typeof documentSectionSetup>>) {
   if (!sectionSettingsPanelOpen.value || !sectionSettingsEditable.value || sectionId !== headerFooterSectionId.value) return
   execute({ id: 'doc.command.set-section-setup', sectionId, patch }, false)
+}
+function applyHeaderFooterPosition(patch: Pick<ReturnType<typeof documentSectionSetup>, 'marginHeader' | 'marginFooter'>) {
+  if (!headerFooterPanelOpen.value || !inputStateActive.value || documentInputComposing.value || !canEditHeaderFooterSection.value
+    || !nativeDocumentProtectionAllows(model.value, 'edit') || documentCommandLocked('doc.command.set-section-setup')) return
+  execute({ id: 'doc.command.set-section-setup', sectionId: headerFooterSectionId.value, patch }, false)
 }
 function selectSection(sectionId: string) {
   if (!documentSectionIds(model.value).includes(sectionId)) return
@@ -4235,12 +4240,22 @@ function captureHeaderFooterDateTimeFocus(): () => void {
   const api = liveDocumentApi.value, source = model.value, epoch = inputStateEpoch, scope = storyActionVersion.value
   const location = storyLocation.value && { ...storyLocation.value }, host = editingHost.value && { ...editingHost.value }
   const range = { ...currentStorySelection.value }, generation = api?.getHistoryGeneration()
+  const root = workbenchRef.value
   return () => {
-    if (!inputStateActive.value || documentInputComposing.value || epoch !== inputStateEpoch || scope !== storyActionVersion.value
-      || api !== liveDocumentApi.value || source !== model.value || generation !== api?.getHistoryGeneration()
-      || !location || location.page !== storyLocation.value?.page || location.area !== storyLocation.value?.area
-      || !sameDocumentBlockHost(host, editingHost.value)) return
-    scheduleInputFocus(() => host?.kind === 'story' ? canvasRef.value?.focus() : canvasRef.value?.focusStory(range.start, range.end))
+    if (!root?.isConnected || root !== workbenchRef.value) return
+    const doc = root.ownerDocument, previous = doc.activeElement
+    scheduleInputFocus(() => {
+      const active = doc.activeElement
+      // Closing a teleported modal can release focus to body. Do not treat another editor as that fallback.
+      if (root !== workbenchRef.value || !root.isConnected || !doc.hasFocus() || active && active !== doc.body
+        && (active !== previous || !root.contains(active) || officeEmbedHasInnerBoundary(root, active))) return
+      if (documentInputComposing.value || epoch !== inputStateEpoch || scope !== storyActionVersion.value
+        || api !== liveDocumentApi.value || source !== model.value || generation !== api?.getHistoryGeneration()
+        || !location || location.page !== storyLocation.value?.page || location.area !== storyLocation.value?.area
+        || !sameDocumentBlockHost(host, editingHost.value)) return
+      if (host?.kind === 'story') canvasRef.value?.focus()
+      else canvasRef.value?.focusStory(range.start, range.end)
+    })
   }
 }
 function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
@@ -4264,7 +4279,7 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
   }
   if (!targetCurrent()) return
   if (action.action === 'navigate') { requestHeaderFooterOperation(DOCUMENT_HEADER_FOOTER_COMMANDS.open, { editArea: action.area === 'header' ? 'HEADER' : 'FOOTER' }); return }
-  if (headerFooterActionDisabled({ disabled: !canEditStory.value, sectionDisabled: !canEditHeaderFooterSection.value, contentDisabled: storyLinkedToPrevious.value,
+  if (headerFooterActionDisabled({ disabled: !canEditStory.value, sectionDisabled: !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'), contentDisabled: storyLinkedToPrevious.value,
     refreshDisabled: storyComposing.value || !canRefreshFields.value }, action)) return
   if (action.action === 'refresh-fields') {
     const range = canvasRef.value?.storyRange() ?? currentStorySelection.value
@@ -4332,7 +4347,7 @@ function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeade
     requestHeaderFooterOperation(DOCUMENT_HEADER_FOOTER_COMMANDS.open, { editArea: action.area === 'header' ? 'HEADER' : 'FOOTER' })
     return
   }
-  if (headerFooterActionDisabled({ disabled: !canEditStory.value, sectionDisabled: !canEditHeaderFooterSection.value, contentDisabled: storyLinkedToPrevious.value,
+  if (headerFooterActionDisabled({ disabled: !canEditStory.value, sectionDisabled: !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'), contentDisabled: storyLinkedToPrevious.value,
     refreshDisabled: documentInputComposing.value || !canRefreshFields.value }, action)) return
   const sectionId = headerFooterSectionId.value
   if (action.action === 'refresh-fields') {
@@ -4913,7 +4928,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       @update:open="open => { if (tableProperties) tableProperties = { ...tableProperties, open } }" @submit="applyTableProperties" @closed="closeTableProperties" />
     <DocumentPageSettings :open="pageSettingsOpen" :page="model.page" :mode="pageMode" :disabled="pageSettingsDisabled" :error="pageSettingsError"
       :document-id="model.id" :history-generation="fieldOpenHistoryGeneration" @update:open="setPageSettingsOpen" @apply="applyPageSetup" @closed="onPageSettingsClosed" />
-    <DocumentHeaderFooterPanel v-model:open="headerFooterPanelOpen" :model="model" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :read-only="!canEditHeaderFooterSection" :editable-stories="editableHeaderFooterStories" @apply="applyHeaderFooter" @position="applySectionSettings(headerFooterSectionId, $event)" @insert-page-field="insertPageField" @closed="canvasRef?.focus()" />
+    <DocumentHeaderFooterPanel :position-locked="documentCommandLocked('doc.command.set-section-setup')" v-model:open="headerFooterPanelOpen" :model="model" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :read-only="!canEditHeaderFooterSection" :editable-stories="editableHeaderFooterStories" @apply="applyHeaderFooter" @position="applyHeaderFooterPosition" @insert-page-field="insertPageField" @closed="canvasRef?.focus()" />
     <DocumentCodeBlockPanel v-model:open="codeBlockPanelOpen" :initial="codeDialogData" :initial-focus="codeDialogFocus" @apply="applyCodeBlock" @composition-change="value => codeDialogComposing = value" @closed="closeStructureDialog(codeDialogTarget)" />
     <DocumentStructuredBlockPanel v-if="structureDialog" :open="structureDialog.open" :kind="structureDialog.kind" :block="structureDialog.block"
       :read-only="!structureDialog.open || !canEditContextSelection || !structureTargetCurrent(structureDialog.target)" @submit="applyStructurePanel" @command="executeStructurePanelCommand"

@@ -691,7 +691,7 @@ async function openSecondSectionHeader() {
 
 test('header/footer navigation shows independent associations and Canvas edits survive undo and internal reopen', async () => {
   await openSecondSectionHeader()
-  const header = page.getByLabel('编辑页眉', { exact: true }), link = page.getByRole('checkbox', { name: '链接到前一节', exact: true })
+  const header = page.getByLabel('编辑页眉', { exact: true }), link = page.getByRole('checkbox', { name: '链接到上一节', exact: true })
   await expect(header).toHaveValue('Even'); await expect(header).toHaveJSProperty('readOnly', true)
   const linkedHistory = await page.evaluate(async () => window.documentSectionFixture.history())
   await page.keyboard.press('Control+b')
@@ -730,7 +730,7 @@ test('header/footer navigation shows independent associations and Canvas edits s
 test('first-page options retarget the public input story and keep variant associations separate', async () => {
   await openSecondSectionHeader()
   const header = page.getByLabel('编辑页眉', { exact: true }), first = page.getByRole('checkbox', { name: '首页不同', exact: true })
-  const link = page.getByRole('checkbox', { name: '链接到前一节', exact: true })
+  const link = page.getByRole('checkbox', { name: '链接到上一节', exact: true })
   await expect.poll(async () => (await inputState())?.location.range.story).toBe('evenPageHeader')
   await first.check()
   try { await expect.poll(async () => (await inputState())?.location.range.story).toBe('firstPageHeader') }
@@ -793,7 +793,7 @@ test('Canvas live field glyphs keep mixed cache formats through a story shortcut
 
 test('contextual PAGE and NUMPAGES insertion writes the current layout values into new field caches', async () => {
   const index = await openSecondSectionHeader(), geometry = await page.evaluate(async () => window.documentSectionFixture.geometry())
-  await page.getByRole('checkbox', { name: '链接到前一节', exact: true }).uncheck()
+  await page.getByRole('checkbox', { name: '链接到上一节', exact: true }).uncheck()
   const pageButton = page.getByRole('button', { name: /^页\s*码$/ })
   await expect(pageButton).toBeEnabled(); await pageButton.click()
   await page.getByRole('menuitem', { name: '当前页码', exact: true }).click()
@@ -889,6 +889,20 @@ test('date and page popups close on story or model changes and reject queued act
   currentHistory = await page.evaluate(async () => window.documentSectionFixture.history())
   assert.equal(currentHistory.undo, history.undo + 2)
   assert.deepEqual((await page.evaluate(async () => window.documentSectionFixture.section())).pageFields, before.pageFields)
+})
+
+test('closing a date dialog does not take focus back from another host', async () => {
+  await page.evaluate(async () => window.documentSectionFixture.seedMixedPageField()); await openSecondSectionHeader()
+  await page.getByRole('button', { name: '日期和时间', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '日期和时间', exact: true })
+  const before = await page.evaluate(() => window.documentSectionFixture.history())
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).evaluate(button => {
+    const outside = document.createElement('input'); outside.id = 'outside-date-owner'; document.body.append(outside)
+    button.click(); outside.focus()
+  })
+  await expect(dialog).toBeHidden()
+  await expect(page.locator('#outside-date-owner')).toBeFocused()
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), before)
 })
 
 test('a synchronous public selection observer replaces a story without letting an older date action overwrite it', async () => {

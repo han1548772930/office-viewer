@@ -6,7 +6,7 @@ import { DOCUMENT_STORY_KEYS, type DocumentStoryKey } from '../../features/docum
 import { documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../../features/document/services/section-header-footer'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 
-const props = defineProps<{ open: boolean; model: DocumentModel; sectionId: string; setup: DocumentSectionSetup; readOnly?: boolean; editableStories?: readonly DocumentStoryKey[] }>()
+const props = defineProps<{ open: boolean; model: DocumentModel; sectionId: string; setup: DocumentSectionSetup; readOnly?: boolean; positionLocked?: boolean; editableStories?: readonly DocumentStoryKey[] }>()
 const emit = defineEmits<{ 'update:open': [value: boolean]; closed: []; position: [patch: Pick<DocumentSectionSetup, 'marginHeader' | 'marginFooter'>]; apply: [patch: SectionHeaderFooterPatch]; 'insert-page-field': [story: DocumentStoryKey, field: 'PAGE' | 'NUMPAGES'] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
@@ -36,7 +36,9 @@ function setLinked(story: DocumentStoryKey, value: unknown) {
   if (canEdit(story) && sections.value.indexOf(props.sectionId) > 0 && typeof value === 'boolean') emit('apply', { storyLinkToPrevious: { [story]: value } })
 }
 function setDistance(key: 'marginHeader' | 'marginFooter', value: unknown) {
-  if (!props.readOnly && typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 200 && value !== (props.setup[key] ?? 48)) emit('position', { [key]: value })
+  const distance = value ?? 0
+  if (props.open && !props.readOnly && !props.positionLocked && typeof distance === 'number' && Number.isFinite(distance)
+    && distance >= 0 && distance <= 200 && distance !== (props.setup[key] ?? 48)) emit('position', { [key]: distance })
 }
 function clearUnlinkedStories() {
   const stories = editableUnlinkedStories.value
@@ -65,8 +67,8 @@ function clearUnlinkedStories() {
         </div>
       </FormItem>
       <span class="header-footer-panel__field-list">{{ (section.pageFields ?? []).map(item => `${storyLabel(item.story)}：${item.field === 'PAGE' ? '当前页码' : item.field === 'NUMPAGES' ? '总页数' : item.field === 'DATE' ? '日期' : '时间'}`).join(' · ') }}</span>
-      <FormItem :label="t('doc.header-footer.margin-header', '页眉距顶端')"><InputNumber :value="setup.marginHeader ?? 48" :min="0" :max="200" :precision="1" :disabled="readOnly" @change="setDistance('marginHeader', $event)" /></FormItem>
-      <FormItem :label="t('doc.header-footer.margin-footer', '页脚距底端')"><InputNumber :value="setup.marginFooter ?? 48" :min="0" :max="200" :precision="1" :disabled="readOnly" @change="setDistance('marginFooter', $event)" /></FormItem>
+      <FormItem :label="t('doc.header-footer.margin-header', '页眉距顶端')"><InputNumber :value="setup.marginHeader ?? 48" :min="0" :max="200" :precision="1" :disabled="readOnly || positionLocked" @change="setDistance('marginHeader', $event)" /></FormItem>
+      <FormItem :label="t('doc.header-footer.margin-footer', '页脚距底端')"><InputNumber :value="setup.marginFooter ?? 48" :min="0" :max="200" :precision="1" :disabled="readOnly || positionLocked" @change="setDistance('marginFooter', $event)" /></FormItem>
       <Button type="text" :disabled="!editableUnlinkedStories.length" @click="clearUnlinkedStories">{{ t('doc.header-footer.clear-unlinked', '清除本节未关联的页眉页脚内容') }}</Button>
     </Form>
   </Modal>

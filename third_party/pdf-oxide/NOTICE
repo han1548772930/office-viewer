@@ -7,3 +7,8 @@ The browser build includes upstream fallback fonts for color-independent text
 rendering. See LICENSE-DejaVu and LICENSE-fallback-fonts for the font notices.
 The project runs PDF Oxide within its PDF Worker, uses lopdf for modifying the
 file structure, and owns page history, permissions and format validation.
+
+The native authored-text writer also subsets the bundled DejaVu Sans, Droid
+Sans Fallback and Noto Emoji fonts when an existing PDF font cannot encode
+the requested text. Embedded subsets retain upstream licensing; see the
+font notices above.

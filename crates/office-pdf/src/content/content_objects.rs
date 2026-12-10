@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use lopdf::content::Content;
-use lopdf::{self, Dictionary, Document, Encoding, Object, ObjectId, Stream, dictionary};
+use lopdf::{self, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use serde::{Deserialize, Serialize};
 use unicode_bidi::{BidiInfo, Level};
 
@@ -1017,41 +1017,73 @@ impl<'text> From<&'text PdfContentObjectSpec> for FontStyle<'text> {
     }
 }
 
-fn base14(spec: FontStyle<'_>) -> &'static str {
-    let name = spec.name.to_ascii_lowercase();
-    let is_serif = name.contains("times")
-        || name.contains("serif") && !name.contains("sans")
-        || name.contains("georgia");
-    let is_mono = name.contains("courier") || name.contains("mono") || name.contains("consolas");
-    if is_mono {
-        match (spec.bold, spec.italic) {
-            (true, true) => "Courier-BoldOblique",
-            (true, false) => "Courier-Bold",
-            (false, true) => "Courier-Oblique",
-            _ => "Courier",
-        }
-    } else if is_serif {
-        match (spec.bold, spec.italic) {
-            (true, true) => "Times-BoldItalic",
-            (true, false) => "Times-Bold",
-            (false, true) => "Times-Italic",
-            _ => "Times-Roman",
-        }
-    } else {
-        match (spec.bold, spec.italic) {
-            (true, true) => "Helvetica-BoldOblique",
-            (true, false) => "Helvetica-Bold",
-            (false, true) => "Helvetica-Oblique",
-            _ => "Helvetica",
-        }
-    }
-}
-
 pub(super) struct FontPlan {
-    pub(super) font: Object,
+    pub(super) fonts: Vec<Object>,
+    // Fallback runs are stored internally as [face, CID high, CID low].
+    // Only the two-byte CID is emitted into a PDF text-show operator.
+    pub(super) multiplex: bool,
     pub(super) encoded: Vec<Vec<u8>>,
     pub(super) synthetic_bold: bool,
     pub(super) synthetic_italic: bool,
+}
+
+impl FontPlan {
+    fn key(key: &str, index: usize) -> String {
+        if index == 0 {
+            key.to_owned()
+        } else {
+            format!("{key}F{index}")
+        }
+    }
+    pub(super) fn install(self, key: &str, fonts: &mut Dictionary) {
+        for (index, font) in self.fonts.into_iter().enumerate() {
+            fonts.set(Self::key(key, index), font);
+        }
+    }
+    pub(super) fn resources(self) -> Dictionary {
+        let mut fonts = Dictionary::new();
+        self.install("OF0", &mut fonts);
+        fonts
+    }
+    pub(super) fn emit(
+        &self,
+        output: &mut String,
+        bytes: &[u8],
+        key: &str,
+        size: f64,
+        spacing: f64,
+    ) {
+        if !self.multiplex {
+            output.push('<');
+            for byte in bytes {
+                write!(output, "{byte:02X}").unwrap();
+            }
+            output.push_str("> Tj\n");
+            return;
+        }
+        let mut active = None;
+        for entry in bytes.chunks_exact(3) {
+            if active != Some(entry[0]) {
+                if active.is_some() {
+                    output.push_str("> Tj ");
+                }
+                write!(
+                    output,
+                    "/{} {size:.6} Tf <",
+                    Self::key(key, usize::from(entry[0]))
+                )
+                .unwrap();
+                active = Some(entry[0]);
+            }
+            write!(output, "{:02X}{:02X}", entry[1], entry[2]).unwrap();
+            if spacing != 0.0 && entry[1..] == [0, 32] {
+                write!(output, "> Tj [{}] TJ <", -1000.0 * spacing / size).unwrap();
+            }
+        }
+        if active.is_some() {
+            output.push_str("> Tj\n");
+        }
+    }
 }
 
 pub(super) fn choose_font(
@@ -1096,7 +1128,8 @@ pub(super) fn choose_font(
             {
                 link_write::charge_inline(value, budget, 0)?;
                 return Ok(FontPlan {
-                    font: value.clone(),
+                    fonts: vec![value.clone()],
+                    multiplex: false,
                     encoded,
                     synthetic_bold: spec.bold && !bold,
                     synthetic_italic: spec.italic && !italic,
@@ -1104,20 +1137,7 @@ pub(super) fn choose_font(
             }
         }
     }
-    let encoding = Encoding::SimpleEncoding(b"WinAnsiEncoding");
-    if let Some(encoded) = form::encoded_lines(&encoding, lines) {
-        return Ok(FontPlan { font: dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base14(spec), "Encoding" => "WinAnsiEncoding" }.into(),
-            encoded, synthetic_bold: false, synthetic_italic: false });
-    }
-    let (font, encoded) = form::predefined_cjk_font(lines).ok_or(PdfError::Invalid(
-        "PDF content object text cannot be encoded by available fonts",
-    ))?;
-    Ok(FontPlan {
-        font,
-        encoded,
-        synthetic_bold: spec.bold,
-        synthetic_italic: spec.italic,
-    })
+    crate::content::authored_fonts::plan(lines, spec.bold, spec.italic, budget)
 }
 
 pub(super) struct TextLine {
@@ -1234,13 +1254,11 @@ pub(super) fn show_text(
     }
     write!(
         output,
-        "BT /{font_key} {size:.6} Tf {render_mode} Tr {spacing:.6} Tw 1 0 {shear:.6} 1 {x:.6} {y:.6} Tm <"
+        "BT /{font_key} {size:.6} Tf {render_mode} Tr {spacing:.6} Tw 1 0 {shear:.6} 1 {x:.6} {y:.6} Tm "
     )
     .expect("writing a String cannot fail");
-    for byte in bytes {
-        write!(output, "{byte:02X}").expect("writing a String cannot fail");
-    }
-    output.push_str("> Tj ET\n");
+    font.emit(output, bytes, font_key, size, spacing);
+    output.push_str("ET\n");
 }
 
 /// Uses the same physical offsets for plain and structured text decorations.
@@ -1268,8 +1286,12 @@ pub(super) fn decorate_text(
             let y = y + size * offset;
             [x, y, x + width, y]
         };
-        writeln!(output, "{:.6} w {x1:.6} {y1:.6} m {x2:.6} {y2:.6} l S", size * 0.055)
-            .expect("writing a String cannot fail");
+        writeln!(
+            output,
+            "{:.6} w {x1:.6} {y1:.6} m {x2:.6} {y2:.6} l S",
+            size * 0.055
+        )
+        .expect("writing a String cannot fail");
     }
     output.push_str("Q\n");
 }
@@ -1329,10 +1351,17 @@ fn horizontal_text(
         if needs_actual {
             output.push_str("EMC\n");
         }
-        decorate_text(output, [x, y], size, measured + spaces as f64 * spacing,
-            spec.direction, spec.underline, spec.strikeout);
+        decorate_text(
+            output,
+            [x, y],
+            size,
+            measured + spaces as f64 * spacing,
+            spec.direction,
+            spec.underline,
+            spec.strikeout,
+        );
     }
-    Ok(font.font)
+    Ok(font.resources().into())
 }
 
 /// Lay out the visible characters of each upright text column.
@@ -1417,9 +1446,17 @@ fn vertical_text(
         let x = placement.width - padding - (column as f64 + 1.0) * step + (step - width) / 2.0;
         let y = placement.height - padding - row as f64 * step - size;
         show_text(output, &font.encoded[index], x, y, size, &font, "OF0", 0.0);
-        decorate_text(output, [x, y], size, width, spec.direction, spec.underline, spec.strikeout);
+        decorate_text(
+            output,
+            [x, y],
+            size,
+            width,
+            spec.direction,
+            spec.underline,
+            spec.strikeout,
+        );
     }
-    Ok(font.font)
+    Ok(font.resources().into())
 }
 
 /// Standard PDF path and text-show operators inside a Form XObject. The
@@ -1512,7 +1549,7 @@ fn object_form(
         } else {
             horizontal_text(document, page, spec, placement, &mut output, copy_budget)?
         };
-        resources.set("Font", dictionary! { "OF0" => font });
+        resources.set("Font", font);
         output.push_str("Q\n");
     }
     output.push_str("Q\n");
@@ -1555,6 +1592,35 @@ impl LayerChanges {
         let id = (self.next_id, 0);
         self.objects.insert(id, Object::Stream(stream));
         Ok(id)
+    }
+
+    // Streams (font programs, CID maps and ToUnicode) must be indirect in a
+    // serialized PDF. Stage them alongside the appearance so an error rolls
+    // back the complete edit, including its object-number allocation.
+    fn externalize_font(&mut self, object: &mut Object, depth: usize) -> Result<(), PdfError> {
+        if depth > 32 {
+            return Err(PdfError::Limit);
+        }
+        match object {
+            Object::Stream(_) => {
+                let Object::Stream(stream) = std::mem::replace(object, Object::Null) else {
+                    unreachable!()
+                };
+                *object = Object::Reference(self.add_stream(stream)?);
+            }
+            Object::Dictionary(dict) => {
+                for (_, value) in dict.iter_mut() {
+                    self.externalize_font(value, depth + 1)?;
+                }
+            }
+            Object::Array(values) => {
+                for value in values {
+                    self.externalize_font(value, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     fn copy_dictionary(
@@ -1704,7 +1770,7 @@ fn build_layer(
             .as_ref()
             .map(|image| images.resolve(page, &spec.id, image, changes))
             .transpose()?;
-        let form = object_form(
+        let mut form = object_form(
             document,
             page,
             spec,
@@ -1712,6 +1778,16 @@ fn build_layer(
             image,
             &mut changes.copy_budget,
         )?;
+        if let Ok(fonts) = form
+            .dict
+            .get_mut(b"Resources")?
+            .as_dict_mut()?
+            .get_mut(b"Font")
+        {
+            for (_, font) in fonts.as_dict_mut()?.iter_mut() {
+                changes.externalize_font(font, 0)?;
+            }
+        }
         let id = changes.add_stream(form)?;
         let name = format!("Obj{index}");
         resources.set(name.as_bytes().to_vec(), id);
@@ -2094,6 +2170,35 @@ mod tests {
         .expect("authored page layer metadata")
     }
 
+    /// Decode native text-show operations through their selected font, not as ASCII.
+    fn shown_text(document: &Document, form: &Stream) -> String {
+        let resources = child_dict(document, &form.dict, b"Resources").unwrap();
+        let fonts = child_dict(document, resources, b"Font").unwrap();
+        let mut encoding = None;
+        let mut text = String::new();
+        for op in content_operations(form).operations {
+            match op.operator.as_str() {
+                "Tf" => {
+                    let name = op.operands[0].as_name().unwrap();
+                    let font = child_dict(document, fonts, name).unwrap();
+                    encoding = Some(
+                        font.get_font_encoding_with_limit(document, 1024 * 1024)
+                            .unwrap(),
+                    );
+                }
+                "Tj" => text.push_str(
+                    &encoding
+                        .as_ref()
+                        .unwrap()
+                        .bytes_to_string(op.operands[0].as_str().unwrap())
+                        .unwrap(),
+                ),
+                _ => {}
+            }
+        }
+        text
+    }
+
     fn content_operations(stream: &Stream) -> Content<Vec<lopdf::content::Operation>> {
         let bytes = stream
             .get_plain_content()
@@ -2405,26 +2510,24 @@ mod tests {
                 .any(|operation| operation.operator == "BDC"),
             "vertical columns carry logical reading text"
         );
-        let glyphs = |index| {
-            operations(index)
-                .iter()
-                .filter(|operation| operation.operator == "Tj")
-                .flat_map(|operation| {
-                    operation.operands[0]
-                        .as_str()
-                        .expect("encoded native glyph")
-                        .to_vec()
-                })
-                .collect::<Vec<_>>()
+        let glyphs = |index: usize| {
+            let form = records[index]
+                .as_dict()
+                .unwrap()
+                .get_deref(b"Form", &reopened)
+                .unwrap()
+                .as_stream()
+                .unwrap();
+            shown_text(&reopened, form)
         };
         assert_eq!(
             glyphs(1),
-            b"4.Go",
+            "4.Go",
             "the ordered marker remains native editable text"
         );
         assert_eq!(
             glyphs(2),
-            b"AA",
+            "AA",
             "the table cell writes native text within its clipped region"
         );
     }
@@ -2509,6 +2612,70 @@ mod tests {
         assert!(
             operation("S").operands.is_empty(),
             "the path uses native stroke semantics"
+        );
+    }
+
+    #[test]
+    fn mixed_script_text_box_reopens_with_embedded_glyphs_and_unicode() {
+        // A blank source has no fonts to borrow. Do not rely on fonts
+        // installed on the test machine or on private authoring metadata.
+        let mut object = spec("mixed", PdfContentObjectKind::Text);
+        object.text = "编辑 ABC".into();
+        object.fill = None;
+        object.stroke = None;
+        let mut page = PdfPageSpec::new(None, 400.0, 600.0, 0);
+        page.content_objects = Some(vec![object]);
+        let bytes = page_tree::write_pdf(None, &[page], WORKING_BYTES, OUTPUT_BYTES)
+            .expect("write a native mixed-script text box");
+        let saved = Document::load_mem(&bytes).unwrap();
+        let page_id = *saved.get_pages().get(&1).unwrap();
+        let records = layer(&saved, page_id)
+            .get_deref(b"Objects", &saved)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let form = records[0]
+            .as_dict()
+            .unwrap()
+            .get_deref(b"Form", &saved)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let resources = child_dict(&saved, &form.dict, b"Resources").unwrap();
+        let fonts = child_dict(&saved, resources, b"Font").unwrap();
+        assert_eq!(fonts.len(), 2);
+        for (_, font) in fonts.iter() {
+            let font = font.as_dict().unwrap();
+            let child = &font.get(b"DescendantFonts").unwrap().as_array().unwrap()[0];
+            let descriptor =
+                child_dict(&saved, child.as_dict().unwrap(), b"FontDescriptor").unwrap();
+            let program = descriptor
+                .get_deref(b"FontFile2", &saved)
+                .unwrap()
+                .as_stream()
+                .unwrap();
+            assert!(!program.content.is_empty());
+            assert!(
+                font.get_deref(b"ToUnicode", &saved)
+                    .unwrap()
+                    .as_stream()
+                    .is_ok()
+            );
+        }
+        let spans = crate::read_pdf_text(
+            bytes,
+            crate::PdfSearchPage::new(0, 0),
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>()
+                .replace(' ', ""),
+            "编辑ABC"
         );
     }
 
@@ -2619,12 +2786,7 @@ mod tests {
                 .as_stream()
                 .expect("native object form")
         };
-        let text = content_operations(object_form(1));
-        assert!(
-            text.operations.iter().any(|op| op.operator == "Tj"
-                && op.operands[0].as_str().ok() == Some(b"Native PDF".as_slice())),
-            "the authored textbox contains visible, extractable PDF text operators"
-        );
+        assert_eq!(shown_text(&saved, object_form(1)), "Native PDF");
         assert!(
             content_operations(object_form(2))
                 .operations

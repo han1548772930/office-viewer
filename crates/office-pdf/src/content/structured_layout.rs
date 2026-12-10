@@ -297,8 +297,12 @@ impl<'spec> Layout<'spec> {
             color: style
                 .and_then(|style| style.fill)
                 .unwrap_or(self.spec.text_color),
-            underline: style.and_then(|style| style.underline).unwrap_or(self.spec.underline),
-            strikeout: style.and_then(|style| style.strikeout).unwrap_or(self.spec.strikeout),
+            underline: style
+                .and_then(|style| style.underline)
+                .unwrap_or(self.spec.underline),
+            strikeout: style
+                .and_then(|style| style.strikeout)
+                .unwrap_or(self.spec.strikeout),
         }
     }
 
@@ -1911,8 +1915,15 @@ pub(super) fn paint(
                 if line.original.is_some() {
                     output.push_str("EMC\n");
                 }
-                content_objects::decorate_text(output, [x, y], line.style.size, line.width,
-                    spec.direction, line.style.underline, line.style.strikeout);
+                content_objects::decorate_text(
+                    output,
+                    [x, y],
+                    line.style.size,
+                    line.width,
+                    spec.direction,
+                    line.style.underline,
+                    line.style.strikeout,
+                );
                 output.push_str("Q\n");
             }
         }
@@ -1922,7 +1933,7 @@ pub(super) fn paint(
     }
     let mut fonts = Dictionary::new();
     for (_, (key, plan)) in plans {
-        fonts.set(key, plan.font);
+        plan.install(&key, &mut fonts);
     }
     Ok(fonts)
 }

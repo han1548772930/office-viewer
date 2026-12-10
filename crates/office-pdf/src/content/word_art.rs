@@ -355,12 +355,9 @@ fn glyphs(
     for index in range {
         let [a, b, c, d, x, y] = layout.matrices[index];
         let (c, d) = (c + a * shear, d + b * shear);
-        write!(output, "{a:.7} {b:.7} {c:.7} {d:.7} {x:.7} {y:.7} Tm <")
+        write!(output, "{a:.7} {b:.7} {c:.7} {d:.7} {x:.7} {y:.7} Tm ")
             .expect("writing a String cannot fail");
-        for byte in &font.encoded[index] {
-            write!(output, "{byte:02X}").expect("writing a String cannot fail");
-        }
-        output.push_str("> Tj\n");
+        font.emit(output, &font.encoded[index], "OF0", layout.size, 0.0);
         if output.len() > MAX_OPERATORS_BYTES {
             return Err(PdfError::Limit);
         }
@@ -505,7 +502,7 @@ pub(super) fn paint(
     if !states.is_empty() {
         resources.set("ExtGState", states);
     }
-    resources.set("Font", dictionary! { "OF0" => font.font });
+    resources.set("Font", font.resources());
     Ok(resources)
 }
 

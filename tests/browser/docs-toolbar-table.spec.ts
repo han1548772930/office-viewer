@@ -94,6 +94,23 @@ test('compact position control edits the active section without closing the stor
   await expect(page.getByRole('textbox', { name: '编辑页眉' })).toBeVisible()
 })
 
+test('a geometry command lock closes the compact position popup without exiting header editing', async ({ page }) => {
+  await ribbon(page).getByRole('tab', { name: '开始', exact: true }).click()
+  await ribbon(page).getByRole('button', { name: '页眉和页脚', exact: true }).click()
+  await page.setViewportSize({ width: 820, height: 900 })
+  const position = ribbon(page).getByRole('button', { name: '位置', exact: true })
+  await position.click()
+  const margin = page.getByRole('spinbutton', { name: '页眉距顶端' }).filter({ visible: true })
+  await expect(margin).toBeVisible()
+  const before = await state(page)
+  await evaluateWorkbench(page, ({ studio }) => {
+    studio.acquireCommandLock(['doc.command.set-section-setup'], { id: 'fixture-position', message: '位置已锁定' }, { unitId: studio.activeDocumentId })
+  })
+  await expect(position).toBeDisabled(); await expect(margin).toBeHidden()
+  await expect(page.getByRole('textbox', { name: '编辑页眉' })).toBeVisible()
+  expect(await state(page)).toEqual(before)
+})
+
 test('table context edits real rows and columns, restores a valid caret, and records structural undo', async ({ page }) => {
   await insertTable(page)
   await tableAction(page, '在下方插入行')

@@ -2281,7 +2281,7 @@ const tabs = computed<RibbonTab[]>(() => {
   const afterPage = item(actions.insertAfter, '在后面插入空白页', Plus, !organizing || pages.value.length >= 4000, true)
   const appendPage = item(actions.appendAfter, '从 PDF 插入页面', FileUp, !nativeAppendEnabled.value, true)
   const pageItems = [beforePage, afterPage, appendPage, item(actions.pageNumbers, '页码', FileText, !editing, true)]
-  const textBox = { ...item(actions.insertTextBox, '插入文本框', Type, !editing, true), activated: objectMode.value === 'text' }
+  const textBox = { ...item(actions.insertTextBox, '插入文本框', Type, !editing, true), activated: objectMode.value === 'text', tooltip: '单击页面开始输入，或拖动指定文本框大小' }
   const image = { ...item(actions.insertImage, '插入图片', ImagePlus, !editing || imageBusy.value, true), activated: objectMode.value === 'image' }
   const shapeItems = [
     { ...item(actions.insertRectangle, '矩形', Square, !editing, true), activated: objectMode.value === 'rectangle' },
@@ -2514,7 +2514,7 @@ function onKeydown(event: KeyboardEvent): void {
         event.preventDefault(); execute(actions.nudgeObject, { direction, step: event.shiftKey ? 10 : 1 }); return
       }
     } else if (objectMode.value !== 'select-object' && key === 'enter' && !imageBusy.value) {
-      event.preventDefault(); createContentObject({ kind: objectMode.value, bounds: [.25, .25, .65, .45] }, revision.value, false); return
+      event.preventDefault(); createContentObject({ kind: objectMode.value, bounds: [.25, .25, .65, .45] }, revision.value); return
     }
   }
   if (fillMode.value && (target === viewport.value || target.closest('.pdf-form-submit-widget')) && !modifier && !event.altKey) {

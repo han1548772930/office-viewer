@@ -115,6 +115,19 @@ test('object property conflicts keep the local input until an explicit reload wi
   expect((await objects(page)).find(object => object.id === id)?.text).toBe('Changed through API')
 })
 
+test('single click places one editable text box and immediately gives it keyboard focus', async ({ page }) => {
+  const { workbench, canvas } = await open(page)
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入文本框', exact: true }).click()
+  const size = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: .2 * size.width, y: .25 * size.height } })
+  const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(editor).toBeFocused()
+  await editor.fill('页内输入 ABC')
+  await editor.press('ControlOrMeta+Enter')
+  await expect.poll(async () => (await objects(page)).map(o => o.text)).toEqual(['页内输入 ABC'])
+})
+
 test('pointer insertion opens the Canvas text input and its edit uses the native history', async ({ page }) => {
   const { workbench, canvas, viewport } = await open(page)
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()

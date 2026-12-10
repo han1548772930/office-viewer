@@ -1,7 +1,7 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
-import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfClickTextBounds, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import { bindPdfPointerLifetime, capturePdfPointer, releasePdfPointer, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 
@@ -136,6 +136,9 @@ export function usePdfObjectPointer(options: {
         : undefined
       options.select(owner.object.id, false, cell)
     } else if (final) options.create({ kind: final.kind, bounds: final.bounds, flipX: final.flipX }, owner.revision)
+    else if (owner.tool === 'text' && Math.hypot((owner.point.x - owner.origin.x) * owner.width, (owner.point.y - owner.origin.y) * owner.height) < 3) {
+      options.create({ kind: 'text', bounds: pdfClickTextBounds(owner.origin, owner.pageWidth, owner.pageHeight) }, owner.revision)
+    }
     return true
   }
 

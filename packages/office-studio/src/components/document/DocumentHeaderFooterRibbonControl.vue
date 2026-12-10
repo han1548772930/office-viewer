@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Alert, Button, Checkbox, Form, FormItem, InputNumber, Select, Popover, Modal, Menu } from 'antdv-next'
 import { CalendarClock, ChevronDown, Hash } from 'lucide-vue-next'
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { headerFooterActionDisabled, headerFooterControlDisabled, headerFooterRequestScopeMatches } from './document-header-footer-capabilities'
+import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 import { CLASSIC_RIBBON, GRID_RIBBON } from '../../platform/ribbon/ribbon-schema'
 import { useRibbonTheme } from '../../platform/ribbon/ribbon-theme'
 import { createDocumentDateTimeField } from '../../features/document/services/document-date-time-field'
@@ -43,6 +44,8 @@ export type HeaderFooterAction = (
 const props = defineProps<{ kind: HeaderFooterRibbonKind; state: HeaderFooterRibbonState; classic?: boolean }>()
 const emit = defineEmits<{ insert: [value: string] }>()
 const themeStyle = useRibbonTheme()
+const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
+const fieldLabel = (key: string, fallback: string) => t(`doc.header-footer.ribbon.${key}`, fallback)
 const controlStyle = computed(() => ({
   '--header-footer-control-height': `${props.classic ? CLASSIC_RIBBON.buttonHeight : GRID_RIBBON.rowHeight}px`,
   '--header-footer-row-gap': `${GRID_RIBBON.rowGap}px`,
@@ -63,10 +66,10 @@ const pageActionDisabled = computed(() => insertionDisabled.value || !headerFoot
 const dateActionDisabled = computed(() => insertionDisabled.value || !headerFooterRequestScopeMatches(props.state, dateRequest.value))
 const refreshActionDisabled = computed(() => headerFooterActionDisabled(props.state, { action: 'refresh-fields' }) || !headerFooterRequestScopeMatches(props.state, pageRequest.value))
 const pageItems = computed(() => [
-  { key: 'PAGE', label: '当前页码', disabled: pageActionDisabled.value },
-  { key: 'NUMPAGES', label: '总页数', disabled: pageActionDisabled.value },
+  { key: 'PAGE', label: fieldLabel('currentPage', '当前页码'), disabled: pageActionDisabled.value },
+  { key: 'NUMPAGES', label: fieldLabel('totalPages', '总页数'), disabled: pageActionDisabled.value },
   { type: 'divider' as const },
-  { key: 'refresh', label: '更新字段', disabled: refreshActionDisabled.value },
+  { key: 'refresh', label: fieldLabel('refreshFields', '更新字段'), disabled: refreshActionDisabled.value },
 ])
 watch(pageOpen, open => { pageRequest.value = open ? { requestScope: props.state.requestScope } : undefined }, { flush: 'sync' })
 watch(dateOpen, open => {
@@ -101,10 +104,10 @@ function insertDateTime(): void {
   if (!props.state.insertDateTime) { emitAction(action, dateRequest.value); return }
   dateError.value = ''
   try {
-    if (!props.state.insertDateTime(action)) { dateError.value = '日期和时间未插入，请检查输入位置和编辑权限。'; return }
+    if (!props.state.insertDateTime(action)) { dateError.value = fieldLabel('insertFailed', '日期和时间未插入，请检查输入位置和编辑权限。'); return }
     dateClosingFocus = props.state.captureDateTimeFocus?.()
     dateOpen.value = false
-  } catch (error) { dateError.value = error instanceof Error ? error.message : '日期和时间未插入。' }
+  } catch (error) { dateError.value = error instanceof Error ? error.message : fieldLabel('insertFailed', '日期和时间未插入。') }
 }
 
 function onDateClosed(): void {
@@ -125,37 +128,37 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
   <div class="header-footer-ribbon-control" :class="{ 'is-classic': classic }" :data-control-kind="kind" :style="[themeStyle, controlStyle]">
     <div v-if="kind === 'insertion'" class="header-footer-ribbon-control__fields">
       <Popover v-model:open="pageOpen" placement="bottomLeft" trigger="click">
-        <Button type="text" size="small" :styles="{ root: { border: 0 } }" aria-label="页码" :aria-expanded="pageOpen" :disabled="pageControlDisabled" @mousedown.prevent><span class="header-footer-ribbon-control__caption"><Hash :size="14" /><span>页码</span><ChevronDown :size="12" /></span></Button>
+        <Button type="text" size="small" :styles="{ root: { border: 0 } }" aria-label="页码" :aria-expanded="pageOpen" :disabled="pageControlDisabled" @mousedown.prevent><span class="header-footer-ribbon-control__caption"><Hash :size="14" /><span>{{ fieldLabel('pageNumber', '页码') }}</span><ChevronDown :size="12" /></span></Button>
         <template #content><Menu class="office-command-menu" :selectable="false" :items="pageItems" @click="({ key }) => runPageAction(key)" /></template>
       </Popover>
-      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="insertionDisabled" @mousedown.prevent @click="dateOpen = true"><span class="header-footer-ribbon-control__caption"><CalendarClock :size="14" /><span>日期和时间</span></span></Button>
-      <Modal :closable="{ afterClose: onDateClosed }" v-model:open="dateOpen" :width="360" title="日期和时间" ok-text="插入" :ok-button-props="{ disabled: dateActionDisabled }"
+      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="insertionDisabled" @mousedown.prevent @click="dateOpen = true"><span class="header-footer-ribbon-control__caption"><CalendarClock :size="14" /><span>{{ fieldLabel('dateTime', '日期和时间') }}</span></span></Button>
+      <Modal :closable="{ afterClose: onDateClosed }" v-model:open="dateOpen" :width="360" :title="fieldLabel('dateTime', '日期和时间')" :ok-text="t('common.insert', '插入')" :ok-button-props="{ disabled: dateActionDisabled }"
         :focus-trigger-after-close="false" @ok="insertDateTime">
         <Form :model="{ format: dateFormat, automatic: automaticDateTime }" layout="vertical" @finish="insertDateTime">
-          <FormItem name="format" label="日期和时间格式"><Select v-model:value="dateFormat" :options="dateFormatOptions" :disabled="dateActionDisabled" aria-label="日期和时间格式" /></FormItem>
-          <FormItem name="automatic"><Checkbox v-model:checked="automaticDateTime" :disabled="dateActionDisabled">自动更新</Checkbox></FormItem>
+          <FormItem name="format" :label="fieldLabel('dateTime', '日期和时间格式')"><Select v-model:value="dateFormat" :options="dateFormatOptions" :disabled="dateActionDisabled" :aria-label="fieldLabel('dateTime', '日期和时间格式')" /></FormItem>
+          <FormItem name="automatic"><Checkbox v-model:checked="automaticDateTime" :disabled="dateActionDisabled">{{ fieldLabel('updateAutomatically', '自动更新') }}</Checkbox></FormItem>
           <Alert v-if="dateError" type="error" :title="dateError" show-icon />
         </Form>
       </Modal>
     </div>
 
     <template v-else-if="kind === 'navigation'">
-      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'header' || state.navigationDisabled || state.headerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'header' })">转到页眉</Button>
-      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'footer' || state.navigationDisabled || state.footerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'footer' })">转到页脚</Button>
-      <Checkbox :checked="state.linkedToPrevious" :disabled="state.disabled || !state.canLinkToPrevious" @change="setOptions({ linkToPrevious: checkboxValue($event) })">链接到前一节</Checkbox>
+      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'header' || state.navigationDisabled || state.headerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'header' })">{{ fieldLabel('goToHeader', '转到页眉') }}</Button>
+      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'footer' || state.navigationDisabled || state.footerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'footer' })">{{ fieldLabel('goToFooter', '转到页脚') }}</Button>
+      <Checkbox :checked="state.linkedToPrevious" :disabled="state.disabled || !state.canLinkToPrevious" @change="setOptions({ linkToPrevious: checkboxValue($event) })">{{ t('doc.header-footer.link-previous', '链接到前一节') }}</Checkbox>
     </template>
 
     <template v-else-if="kind === 'options'">
-      <Checkbox :checked="state.differentFirstPage" :disabled="state.disabled" @change="setOptions({ differentFirstPage: checkboxValue($event) })">首页不同</Checkbox>
-      <Checkbox :checked="state.differentOddEven" :disabled="state.disabled" @change="setOptions({ differentOddEven: checkboxValue($event) })">奇偶页不同</Checkbox>
+      <Checkbox :checked="state.differentFirstPage" :disabled="state.disabled" @change="setOptions({ differentFirstPage: checkboxValue($event) })">{{ t('doc.header-footer.different-first', '首页不同') }}</Checkbox>
+      <Checkbox :checked="state.differentOddEven" :disabled="state.disabled" @change="setOptions({ differentOddEven: checkboxValue($event) })">{{ t('doc.header-footer.different-odd-even', '奇偶页不同') }}</Checkbox>
     </template>
 
     <Form v-else layout="horizontal" size="small" :colon="false" class="header-footer-ribbon-control__form" @submit.prevent>
-      <FormItem label="页眉距顶端">
-        <InputNumber :value="state.marginHeader" aria-label="页眉距顶端" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginHeader: Number($event ?? 0) })" />
+      <FormItem :label="t('doc.header-footer.margin-header', '页眉距顶端')">
+        <InputNumber :value="state.marginHeader" :aria-label="t('doc.header-footer.margin-header', '页眉距顶端')" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginHeader: Number($event ?? 0) })" />
       </FormItem>
-      <FormItem label="页脚距底端">
-        <InputNumber :value="state.marginFooter" aria-label="页脚距底端" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginFooter: Number($event ?? 0) })" />
+      <FormItem :label="t('doc.header-footer.margin-footer', '页脚距底端')">
+        <InputNumber :value="state.marginFooter" :aria-label="t('doc.header-footer.margin-footer', '页脚距底端')" :min="0" :max="200" :precision="1" size="small" :disabled="positionDisabled" @change="setOptions({ marginFooter: Number($event ?? 0) })" />
       </FormItem>
     </Form>
   </div>
