@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { Alert, Drawer, Form, FormItem, InputNumber, Select, Switch } from 'antdv-next'
+import { Alert, Button, Card, Form, FormItem, InputNumber, Select, Switch } from 'antdv-next'
 import { computed, inject, ref, watch } from 'vue'
+import { X } from 'lucide-vue-next'
 import type { DocumentSectionBreakType, DocumentSectionSetup } from '../../domain/model.ts'
-import { validateDocumentSectionSetupPatch } from '../../features/document/services/document-settings.ts'
+import { documentSectionSettingsDelta, validateDocumentSectionSetupPatch } from '../../features/document/services/document-settings.ts'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import { cloneModel } from '../../domain/serialization'
 import { documentSectionColumns } from '../../features/document/model/document-section-columns'
@@ -12,6 +13,11 @@ const emit = defineEmits<{ 'update:open': [open: boolean]; apply: [sectionId: st
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const draft = ref(cloneModel(props.setup))
 const error = ref('')
+function onPanelKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
+  if (event.target instanceof Element && event.target.closest('[aria-expanded="true"]')) return
+  event.preventDefault(); event.stopPropagation(); emit('update:open', false)
+}
 const orientations = computed(() => (['portrait', 'landscape'] as const).map(value => ({ value, label: t(`doc.section-settings.orientation.${value}`, value) })))
 const separators = computed(() => (['none', 'line'] as const).map(value => ({ value, label: t(`doc.section-settings.separator.${value}`, value) })))
 const sectionStarts = computed(() => ([
@@ -59,12 +65,12 @@ watch(() => [props.open, props.sectionId] as const, ([open]) => { if (open) { dr
 watch(() => props.setup, setup => { if (props.open) draft.value = cloneModel(setup) }, { deep: true })
 watch(draft, value => {
   if (!props.open) return
-  const changed = JSON.stringify(value) !== JSON.stringify(props.setup)
-  if (!changed) return
+  const patch = documentSectionSettingsDelta(props.setup, value)
+  if (!Object.keys(patch).length) return
   try {
     validateDocumentSectionSetupPatch(value)
     error.value = ''
-    emit('apply', props.sectionId, { ...value })
+    emit('apply', props.sectionId, patch)
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : t('doc.section-settings.invalid', 'Invalid section settings')
   }
@@ -72,7 +78,8 @@ watch(draft, value => {
 </script>
 
 <template>
-  <Drawer :open="open" :title="t('doc.section-settings.title', 'Section settings')" :size="300" placement="right" :mask="false" :destroy-on-hidden="true" @close="emit('update:open', false)">
+  <Card v-if="open" class="section-settings-card" data-document-section-settings @keydown="onPanelKeydown" :title="t('doc.section-settings.title', 'Section settings')" size="small" variant="borderless">
+    <template #extra><Button type="text" size="small" data-close-section-settings :aria-label="t('common.close', 'Close')" @click="emit('update:open', false)"><X :size="16" /></Button></template>
     <Form :model="draft" layout="horizontal" class="section-settings">
       <FormItem v-if="sectionOptions.length" :label="t('doc.section-settings.section', 'Section')">
         <Select :value="sectionId" :options="sectionOptions" @change="emit('selectSection', String($event))" />
@@ -129,11 +136,13 @@ watch(draft, value => {
       </FormItem>
       <Alert v-if="error" class="settings-error" type="error" :title="error" show-icon role="alert" />
     </Form>
-  </Drawer>
+  </Card>
 </template>
 
 <style scoped>
-.section-settings { display: grid; gap: 10px; max-height: calc(100vh - 120px); overflow-y: auto; padding-inline-end: 2px; }
+.section-settings-card { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.section-settings-card :deep(.ant-card-body) { min-height: 0; overflow: auto; }
+.section-settings { display: grid; gap: 10px; padding-inline-end: 2px; }
 .section-settings :deep(.ant-form-item) { margin-bottom: 0; }
 .section-settings :deep(.ant-form-item-row) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 130px); align-items: center; gap: 8px; }
 .section-settings :deep(.ant-form-item-label) { text-align: start; }

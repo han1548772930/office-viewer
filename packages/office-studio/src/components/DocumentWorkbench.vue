@@ -24,6 +24,7 @@ import WorkbenchUIPart from '../platform/ribbon/WorkbenchUIPart.vue'
 import WorkbenchExtensionHost from '../platform/ribbon/WorkbenchExtensionHost.vue'
 import { workbenchMenuRegistryFor, WorkbenchMenuRegistryKey, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { createRibbonMenuModel, ribbonMenuInvocation } from '../platform/ribbon/ribbon-command-menu'
+import { CONTENT_HISTORY_COMMANDS, type ContentHistoryDirection } from '../api/content-history-commands'
 import { prepareCollapsedDocumentInputFormat, prepareDocumentClearFormattingInput } from '../api/document-input-commands'
 import type { DocumentBlock, DocumentContentControl, DocumentContentControlType, DocumentModel, DocumentPageSetup, DocumentParagraphStyle, DocumentPermissionRule } from '../domain/model'
 import type { SheetWatermarkModel, SheetWatermarkUser } from '../domain/sheet-watermark'
@@ -210,7 +211,7 @@ const documentSplitterStyles: { root: CSSProperties; panel: CSSProperties } = {
   panel: { position: 'relative', display: 'flex', height: 'auto', minWidth: 0, minHeight: 0, overflow: 'hidden' },
 }
 
-const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
+const props = withDefaults(defineProps<{ studio?: OfficeStudio; chartThemes?: ChartThemeRegistry; remotePresence?: readonly OfficePresenceMember[]; modelValue?: DocumentModel | string; fileName?: string; canUndo?: boolean; canRedo?: boolean; documentApi?: FDocument; fieldCacheAdapter?: DocumentFieldCacheAdapter; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; showHeader?: boolean; showOutline?: boolean; permissionUserId?: string; permissionAdminUserId?: string; permissionDefaultAllow?: boolean; ribbonVariant?: RibbonVariant }>(), { canUndo: undefined, canRedo: undefined, showHeader: false, showOutline: undefined, permissionUserId: 'local-user', permissionDefaultAllow: true, ribbonVariant: 'classic' })
 // Unit disposal can invalidate reactive revision readers before Vue replaces the prop.
 const liveDocumentApi = computed(() => {
   const api = props.documentApi
@@ -578,8 +579,8 @@ watch([notesPanelOpen, noteSettings], () => { noteUiVersion++ }, { flush: 'sync'
 const permissionPanelOpen = ref(false)
 const commentsPanelOpen = ref(false)
 const commentFocusRequest = ref(0)
-const documentDockWidth = ref(384)
-const documentDockOpen = computed(() => paragraphSettingsPanelOpen.value || commentsPanelOpen.value)
+const documentDockWidth = ref(384), settingsDockWidth = ref(300)
+const documentDockOpen = computed(() => paragraphSettingsPanelOpen.value || sectionSettingsPanelOpen.value || commentsPanelOpen.value)
 const activeCommentId = ref('')
 const commentDraftSelection = shallowRef<DocumentSelection>()
 const commentDraftHost = shallowRef<DocumentAuxiliaryBlockHost>()
@@ -704,7 +705,7 @@ const printDisabled = computed(() => !printEditor.canOpen())
 const permissionPanelDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
 watch(permissionPanelDisabled, disabled => { if (disabled) permissionPanelOpen.value = false })
-const pageSettingsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
+const pageSettingsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || documentCommandLocked('docs.command.page-setup')
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
 const zoomOwner = computed(() => [liveDocumentApi.value, props.studio, model.value.id, permissionContext.value.userId])
 const zoomDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
@@ -822,8 +823,19 @@ const canEditContextSelection = computed(() => resolveDocumentPermission(
 ).allowed && !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value))
 const editingDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || (legacyStoryActive.value ? !canEditStory.value || storyLinkedToPrevious.value : !canEditContextSelection.value))
+function documentCommandLocked(command: string) {
+  return !!(liveDocumentApi.value?.getCommandDisabledReasons(command) ?? props.studio?.getCommandDisabledReasons(command, model.value.id))?.length
+}
+const sectionSettingsVisible = computed(() => pageMode.value === 'traditional' && !editingHost.value && !legacyStoryActive.value
+  && !selection.value.tableSelection && !!activeParagraphPoint.value && activeParagraphPoint.value.row == null)
+const sectionSettingsEditable = computed(() => sectionSettingsVisible.value && inputStateActive.value && !documentInputComposing.value
+  && canEditContextSelection.value && nativeDocumentProtectionAllows(model.value, 'edit') && !documentCommandLocked('doc.command.set-section-setup'))
+watch(sectionSettingsEditable, editable => { if (!editable) sectionSettingsPanelOpen.value = false }, { flush: 'sync' })
 const tableInsertionDisabled = computed(() => !inputStateActive.value || documentInputComposing.value || legacyStoryActive.value
-  || !selectionCollapsed(selection.value) || !canEditContextSelection.value)
+  || !selectionCollapsed(selection.value) || !canEditContextSelection.value || documentCommandLocked('doc.command.create-table'))
+const contentControlInsertionLocked = computed(() => documentCommandLocked('doc.operation.insert-content-control')
+  || documentCommandLocked('doc.command.add-content-control'))
+const openTableInsertionDisabled = computed(() => tableInsertionDisabled.value || documentCommandLocked('doc.operation.create-table'))
 const flowBreakTargetDisabled = computed(() => !documentFlowBreakTarget(editingModel.value, selection.value).allowed)
 const openEmbeddingTarget = ref<{ blockId: string; host?: DocumentAuxiliaryBlockHost }>()
 function embeddingAtTarget(blockId: string, host?: DocumentAuxiliaryBlockHost) {
@@ -961,10 +973,10 @@ const baseContextMenuActions = computed(() => {
     disabled: paragraphFormattingDisabled.value, group: 'layout' as const,
   }
   const layoutActions = [paragraphSettings]
-  if (!editingHost.value && supportsDocumentTableOfContents(model.value) && selection.value.focus.row == null) layoutActions.push({
+  if (sectionSettingsVisible.value) layoutActions.push({
     id: 'doc-context-section-settings', title: translate('doc.context.section-settings', 'Section settings'),
     commandId: 'sidebar.operation.doc-section-setting-panel', params: undefined,
-    disabled: !canEditContextSelection.value, group: 'layout' as const,
+    disabled: !sectionSettingsEditable.value || documentCommandLocked('sidebar.operation.doc-section-setting-panel'), group: 'layout' as const,
   })
   const tableActions = toolbarState.value.table
     ? tableContextActions.value.map(action => ({ ...action, group: 'table' as const }))
@@ -1115,6 +1127,7 @@ function onFontsPanelClosed() {
   const source = model.value, api = liveDocumentApi.value
   scheduleInputFocus(() => { if (!fontsPanelOpen.value && source === model.value && api === liveDocumentApi.value) canvasRef.value?.focus() })
 }
+let applyingPainter = false
 const painter = shallowRef<{ format: DocumentPainterFormat; continuous: boolean }>()
 const modalTitle = computed(() => modalKind.value === 'link'
   ? hyperlinkDialog.value?.link ? t('document.hyperlink.edit', '编辑链接') : t('document.hyperlink.insert', '插入链接')
@@ -1171,6 +1184,8 @@ const imageInsertionDisabled = computed(() => {
   const range = selection.value
   return !!range.tableSelection || range.anchor.row != null || range.focus.row != null || !imageEditor.editable()
 })
+const undoDisabledReason = computed(() => historyDisabledReason('undo'))
+const redoDisabledReason = computed(() => historyDisabledReason('redo'))
 const ribbonTabs = computed(() => {
   void storyActionVersion.value
   const control = selectedContentControl.value
@@ -1192,7 +1207,7 @@ const ribbonTabs = computed(() => {
     { id: 'doc.command.delete-repeating-section-item', params: { controlId: control.id } }, repeatingOptions)
   return createDocumentRibbon({
     freehand: { tool: freehandTool.value, editable: freehandEditable.value, styles: freehandStyles.value },
-    printDisabled: printDisabled.value, permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: searchDisabled.value || searchInputComposing.value,
+    printDisabled: printDisabled.value, permissionPanelDisabled: permissionPanelDisabled.value, findDisabled: cannotOpenSearchPanel(),
     mailMergeDisabled: mailMergeDisabled.value,
     reviewDisabled: documentReviewDisabled.value, reviewReadOnly: reviewWritesDisabled.value,
     reviewTracking: documentReviewTracking.value,
@@ -1229,12 +1244,12 @@ const ribbonTabs = computed(() => {
     editingDisabled: editingDisabled.value,
     selectionHasCode: selectionHasCode.value,
     flowBreakTargetDisabled: flowBreakTargetDisabled.value,
-    tableInsertionDisabled: tableInsertionDisabled.value,
+    tableInsertionDisabled: openTableInsertionDisabled.value,
     structureInsertion: structureInsertion.value, chartInsertionDisabled: !chartEditor.canInsert.value,
-    controlInsertionDisabled: !nativeDocumentProtectionAllows(model.value, 'edit'), textControlInsertion: textControlInsertion.value, tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
+    controlInsertionDisabled: contentControlInsertionLocked.value || !nativeDocumentProtectionAllows(model.value, 'edit'), textControlInsertion: textControlInsertion.value, tableControlInsertion: tableControlInsertion.value, latexInsertion: latexInsertion.value,
     imageInsertionDisabled: imageInsertionDisabled.value,
     codeInsertionDisabled: codeDialogComposing.value || !!paragraphContext.value.selection.tableSelection,
-    pageSettingsDisabled: pageSettingsDisabled.value,
+    pageSettingsDisabled: pageSettingsDisabled.value || documentCommandLocked('doc.operation.open-page-settings'),
     headerFooterOpenDisabled: !headerFooterNavigationAvailable.value || !headerFooterDefaultLocation.value
       || !canViewHeaderFooterStory(headerFooterDefaultLocation.value),
     textFormattingDisabled: !inputStateActive.value || !textFormattingState.value.available,
@@ -1267,8 +1282,8 @@ const ribbonTabs = computed(() => {
       marginFooter: activeSectionSetup.value.marginFooter ?? 48,
     },
     state: toolbarState.value,
-    canUndo: !permissionContext.value.readOnly && !!props.canUndo,
-    canRedo: !permissionContext.value.readOnly && !!props.canRedo,
+    canUndo: !undoDisabledReason.value, undoDisabledReason: undoDisabledReason.value,
+    canRedo: !redoDisabledReason.value, redoDisabledReason: redoDisabledReason.value,
     outline: showOutline.value,
     focus: isFocusMode.value,
     fullscreen: isFullscreen.value,
@@ -1751,7 +1766,7 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     const state = documentTableCommandState(editingModel.value, selection.value, command, permissionContext.value)
     if (!state.available) { if (state.reason) notify(state.reason); return false }
   }
-  if (command.id === 'doc.command.clear-formatting' && !clearFormattingState.value.available) return false
+  if (command.id === 'doc.command.clear-formatting' && (applyingPainter || !clearFormattingState.value.available)) return false
   if (command.id === 'doc.command.change-font-size' && !fontSizeFormattingState.value.available) return false
   const documentApi = liveDocumentApi.value
   const fieldRefresh = command.id === 'doc.command.refresh-header-footer-fields' || command.id === 'doc.command.update-selected-fields'
@@ -1764,8 +1779,10 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     : 'sectionId' in command ? [{ scope: 'section' as const, id: command.sectionId }] : permissionTargetsForSelection(editingModel.value, selection.value)
   if (command.id !== 'doc.command.set-document-permission-rules' && command.id !== 'doc.command.insert-table' && command.id !== 'doc.command.create-table' && command.id !== 'docs.command.page-setup' && command.id !== DOCUMENT_WATERMARK_COMMAND && !isDocumentBookmarkCommand(command) && !isDocumentTableCommand(command) && !isDocumentImageCommand(command) && !isDocumentShapeCommand(command) && !isDocumentChartCommand(command) && !isDocumentDrawingCommand(command) && !fieldRefresh && !canDocumentPermission('edit', targets)) return false
   // Clear exits the local painter session even if the content command is later cancelled.
-  if (command.id === 'doc.command.clear-formatting') painter.value = undefined
+  const clearing = command.id === 'doc.command.clear-formatting'
+  if (clearing) applyingPainter = true
   try {
+    if (clearing) painter.value = undefined
     if (derivedFieldRefresh && !documentApi) {
       if (command.id !== 'doc.command.refresh-header-footer-fields') return false
       return refreshStandaloneDocumentFieldCaches(command.locale, command.timestamp, feedback)
@@ -1860,6 +1877,8 @@ function execute(command: DocumentCommand, restoreFocus = true, feedback?: { sel
     notify(error instanceof Error ? error.message : String(error))
     if (restoreFocus) scheduleInputFocus(() => canvasRef.value?.focus())
     return false
+  } finally {
+    if (clearing) applyingPainter = false
   }
 }
 function captureStructureTarget(requireEdit = true): StructureDialogTarget | undefined {
@@ -2392,15 +2411,39 @@ function toggleFormat(field: 'bold' | 'italic' | 'underline' | 'strike' | 'subsc
   }
   execute({ id: 'doc.command.format-text', ...(story ? { story } : {}), patch: { [field]: marks[field] !== true } })
 }
-function undo() {
-  if (!inputStateActive.value || permissionContext.value.readOnly || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
-  emit('undo', model.value.id)
-  scheduleInputFocus(() => canvasRef.value?.focus())
+function historyHostCurrent() {
+  const studio = props.studio, api = props.documentApi, id = model.value.id
+  return inputStateActive.value && (!api || !api.isDisposed && api.id === id)
+    && (!studio || !studio.isDisposed && studio.editor.state.activeKind === 'document'
+      && studio.activeDocumentId === id && studio.editor.history.activeUnit === id)
 }
-function redo() {
-  if (!inputStateActive.value || permissionContext.value.readOnly || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
-  emit('redo', model.value.id)
-  scheduleInputFocus(() => canvasRef.value?.focus())
+function historyDisabledReason(direction: ContentHistoryDirection, canvasRequest = false): string | undefined {
+  if (!historyHostCurrent()) return '文档工作台已切换或关闭'
+  if (permissionContext.value.readOnly || !canViewDocument.value) return '当前文档不可更改'
+  if (documentInputComposing.value || searchInputComposing.value || insertModalComposing.value || bookmarkPanelComposing.value
+    || codeDialogComposing.value || latexComposing.value || imageOverlayActive.value || shapeEditor.textOpen.value) return '请先完成当前输入'
+  const command = CONTENT_HISTORY_COMMANDS[direction]
+  const reasons = liveDocumentApi.value?.getCommandDisabledReasons(command) ?? props.studio?.getCommandDisabledReasons(command, model.value.id)
+  if (reasons?.length) return reasons.map(reason => reason.message).join('；')
+  const reported = direction === 'undo' ? props.canUndo : props.canRedo
+  const stack = props.studio?.editor.history.units[model.value.id ?? '']?.[direction]
+  // Standalone hosts may handle Canvas requests without publishing Ribbon stack counts.
+  if (reported === false || (!canvasRequest && !reported) || (props.studio && !stack?.length))
+    return direction === 'undo' ? '没有可撤销的文档更改' : '没有可重做的文档更改'
+}
+function requestHistory(direction: ContentHistoryDirection, canvasRequest = false) {
+  if (historyDisabledReason(direction, canvasRequest)) return
+  const root = workbenchRef.value, doc = root?.ownerDocument, previous = doc?.activeElement
+  const unit = model.value.id, api = props.documentApi, studio = props.studio, user = permissionContext.value.userId
+  if (direction === 'undo') emit('undo', unit)
+  else emit('redo', unit)
+  if (previous && previous !== doc?.body && !root?.contains(previous)) return
+  scheduleInputFocus(() => {
+    if (!root?.isConnected || root !== workbenchRef.value || !doc || unit !== model.value.id || api !== props.documentApi
+      || studio !== props.studio || user !== permissionContext.value.userId || !historyHostCurrent() || !canViewDocument.value
+      || (doc.activeElement !== previous && !(doc.activeElement === doc.body && !previous?.isConnected))) return
+    canvasRef.value?.focus()
+  })
 }
 function pageSettingsTargetCurrent() {
   const target = pageSettingsTarget.value
@@ -2409,7 +2452,7 @@ function pageSettingsTargetCurrent() {
 }
 function setPageSettingsOpen(open: boolean, restoreFocus = true) {
   if (open) {
-    if (pageSettingsDisabled.value || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
+    if (pageSettingsDisabled.value || documentCommandLocked('doc.operation.open-page-settings') || liveDocumentApi.value && liveDocumentApi.value.id !== model.value.id) return
     pageSettingsClosingFocus = undefined
     pageSettingsError.value = ''
     pageSettingsTarget.value = { unitId: model.value.id, api: liveDocumentApi.value, adapter: props.fieldCacheAdapter,
@@ -2433,7 +2476,7 @@ function changePageSetup(paper = paperSize.value, direction = orientation.value)
 function applyPageSetup(page: DocumentPageSetup, mode: DocumentPageMode = pageMode.value,
   direction: 'portrait' | 'landscape' = mode === 'modern' ? orientation.value : page.width > page.height ? 'landscape' : 'portrait') {
   if (pageSettingsOpen.value && !pageSettingsTargetCurrent()) { setPageSettingsOpen(false, false); return }
-  if (!inputStateActive.value || documentInputComposing.value) return
+  if (pageSettingsDisabled.value) return
   const api = liveDocumentApi.value, unitId = model.value.id, generation = api?.getHistoryGeneration() ?? fieldOpenHistoryGeneration.value
   const target = pageSettingsOpen.value ? pageSettingsTarget.value : undefined
   const feedback: { selectionCurrent: boolean; modelRevision?: number; error?: string } = { selectionCurrent: true }
@@ -2465,14 +2508,27 @@ function applyParagraphSettings(patch: Partial<DocumentParagraphStyle>) {
 function setParagraphSettingsPanelOpen(open: boolean) {
   if (open && paragraphFormattingDisabled.value) return
   if (open && legacyStoryActive.value) activateStoryBlockEditing()
+  if (open) sectionSettingsPanelOpen.value = false
   paragraphSettingsPanelOpen.value = open
   if (!open) { scheduleInputFocus(() => canvasRef.value?.focus()); return }
   commentsPanelOpen.value = false
 }
 function resizeDocumentDock(sizes: number[]) {
-  if (documentDockOpen.value && sizes[1] !== undefined && Number.isFinite(sizes[1])) documentDockWidth.value = Math.max(280, Math.min(800, sizes[1]))
+  if (!documentDockOpen.value || sizes[1] === undefined || !Number.isFinite(sizes[1])) return
+  const width = commentsPanelOpen.value ? documentDockWidth : settingsDockWidth
+  width.value = Math.max(280, Math.min(800, sizes[1]))
+}
+function closeSectionSettings() {
+  if (!sectionSettingsPanelOpen.value) return
+  const root = workbenchRef.value, doc = root?.ownerDocument, previous = doc?.activeElement
+  sectionSettingsPanelOpen.value = false
+  scheduleInputFocus(() => {
+    if (root === workbenchRef.value && !documentDockOpen.value && doc && (doc.activeElement === previous
+      || doc.activeElement === doc.body && previous && !previous.isConnected)) canvasRef.value?.focus()
+  })
 }
 function applySectionSettings(sectionId: string, patch: Partial<ReturnType<typeof documentSectionSetup>>) {
+  if (!sectionSettingsPanelOpen.value || !sectionSettingsEditable.value || sectionId !== headerFooterSectionId.value) return
   execute({ id: 'doc.command.set-section-setup', sectionId, patch }, false)
 }
 function selectSection(sectionId: string) {
@@ -2487,7 +2543,7 @@ function selectSection(sectionId: string) {
   }
 }
 function insertContentControl(type: DocumentContentControlType | 'signature') {
-  if (!liveDocumentApi.value || editingDisabled.value || !nativeDocumentProtectionAllows(model.value, 'edit')) return
+  if (!liveDocumentApi.value || contentControlInsertionLocked.value || editingDisabled.value || !nativeDocumentProtectionAllows(model.value, 'edit')) return
   if (legacyStoryActive.value) activateStoryBlockEditing()
   if (!inputStateActive.value || !canEditContextSelection.value || documentInputComposing.value) return
   const api = liveDocumentApi.value, source = model.value, host = editingHost.value && { ...editingHost.value }
@@ -2543,7 +2599,7 @@ function saveDocument() { emit('save', { fileName: documentTitle.value, html: do
 function toggleCommentsPanel() {
   if (!inputStateActive.value || !canViewDocument.value) return
   commentsPanelOpen.value = !commentsPanelOpen.value
-  if (commentsPanelOpen.value) paragraphSettingsPanelOpen.value = false
+  if (commentsPanelOpen.value) { paragraphSettingsPanelOpen.value = false; sectionSettingsPanelOpen.value = false }
   else { activeCommentId.value = ''; scheduleInputFocus(() => { if (!documentDockOpen.value) canvasRef.value?.focus() }) }
 }
 function startAddComment() {
@@ -2558,6 +2614,7 @@ function startAddComment() {
   commentDraftReference.value = selectedPlainText(editingModel.value, selection.value)
   activeCommentId.value = ''
   paragraphSettingsPanelOpen.value = false
+  sectionSettingsPanelOpen.value = false
   commentsPanelOpen.value = true
   commentFocusRequest.value++
 }
@@ -2962,7 +3019,7 @@ function dismissTableContextMenu(event?: Event) {
   if (event?.target instanceof HTMLElement && event.target.closest('.document-context-menu')) return
   documentContextMenu.value = undefined
 }
-function searchShortcutsEnabled() { return menuExtensions.value?.shortcuts.isEnabled() !== false }
+function documentShortcutsEnabled() { return menuExtensions.value?.shortcuts.isEnabled() !== false }
 function scheduleSearchFocus(open: boolean) {
   const root = workbenchRef.value, doc = root?.ownerDocument, previous = doc?.activeElement
   if (!root || !doc) return
@@ -2977,8 +3034,12 @@ function scheduleSearchFocus(open: boolean) {
     else canvasRef.value?.focus()
   })
 }
+function cannotOpenSearchPanel(replace = false) {
+  const id = replace ? 'ui.operation.open-replace-dialog' : 'ui.operation.open-find-dialog'
+  return searchDisabled.value || searchInputComposing.value || documentCommandLocked(id)
+}
 function openSearchPanel(replace = false) {
-  if (searchDisabled.value || searchInputComposing.value) return
+  if (cannotOpenSearchPanel(replace)) return
   replaceRevealed.value = replace || (showFind.value && replaceRevealed.value)
   showFind.value = true
   scheduleSearchFocus(true)
@@ -2994,7 +3055,7 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
     if (!inputStateActive.value || documentInputComposing.value || searchInputComposing.value) return
     if (key === 'f' || key === 'h') {
       const mac = /Mac|iPhone|iPad/u.test(workbenchRef.value?.ownerDocument.defaultView?.navigator.platform ?? '')
-      if (searchDisabled.value || !searchShortcutsEnabled() || event.repeat || (event.ctrlKey === event.metaKey)
+      if (cannotOpenSearchPanel(key === 'h') || !documentShortcutsEnabled() || event.repeat || (event.ctrlKey === event.metaKey)
         || event.metaKey && !(mac && key === 'f') || inSearchPanel && (key === 'f' || replaceRevealed.value)) return
     }
     event.preventDefault(); event.stopPropagation()
@@ -3004,8 +3065,9 @@ function onWorkbenchKeydown(event: KeyboardEvent) {
     else saveDocument()
     return
   }
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k'
-    && event.target instanceof HTMLElement && event.target === document.activeElement
+  if (event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && !event.repeat
+    && (event.keyCode ? event.keyCode === 75 : key === 'k') && documentShortcutsEnabled() && hyperlinkState.value.available
+    && event.target instanceof HTMLElement && event.target === workbenchRef.value?.ownerDocument.activeElement
     && event.target.closest('.document-input-bridge, .document-story-bridge')) {
     event.preventDefault(); event.stopPropagation(); onRibbonExecute('doc.operation.show-hyper-link-edit-popup'); return
   }
@@ -3714,6 +3776,8 @@ function changeRecentPasteMode(mode: DocumentPasteMode): void {
     }
     recentPaste.value = { ...paste, revision: result.modelRevision ?? paste.revision, mode, selection: cloneDocumentSelection(selection.value) }
   } catch (error) {
+    // Dismiss the failed choice, not a replacement receipt published by a command observer.
+    if (recentPaste.value === paste) recentPaste.value = undefined
     notify(error instanceof Error ? error.message : String(error))
   } finally {
     scheduleInputFocus(() => canvasRef.value?.focus())
@@ -3805,7 +3869,7 @@ async function publishClipboardData(data: DocumentClipboardData, mode: DocumentP
   }
 }
 function savePermissionRules(rules: DocumentPermissionRule[]) {
-  if (!canManagePermissionRules.value) return
+  if (!permissionPanelOpen.value || permissionPanelDisabled.value || !canManagePermissionRules.value) return
   execute({ id: 'doc.command.set-document-permission-rules', rules })
 }
 function setZoom(value: number): boolean {
@@ -4327,9 +4391,17 @@ function activatePainter(continuous: boolean) {
   }
   if (!documentInputComposing.value && inputStateActive.value) canvasRef.value?.focus()
 }
-function applyPainter(format?: DocumentPainterFormat) {
-  if (!format || !canSamplePainter.value || !documentPainterTarget(editingModel.value, selection.value)) return
-  if (execute({ id: 'doc.command.apply-format-painter', format }) && !painter.value?.continuous) painter.value = undefined
+function applyPainter() {
+  const session = painter.value
+  if (!session || applyingPainter || !canSamplePainter.value || !documentPainterTarget(editingModel.value, selection.value)) return
+  // Command observers run synchronously and can activate another painter before this apply returns.
+  applyingPainter = true
+  try {
+    if (execute({ id: 'doc.command.apply-format-painter', format: session.format })
+      && painter.value === session && !session.continuous) painter.value = undefined
+  } finally {
+    applyingPainter = false
+  }
 }
 function openDocumentSpelling(point = selection.value.focus): void {
   if (!inputStateActive.value || legacyStoryActive.value || documentInputComposing.value) return
@@ -4374,10 +4446,12 @@ function onRibbonExecute(id: string, params?: unknown) {
   }
   if (id === 'ui.operation.activate-format-painter' || id === 'ui.operation.continuous-format-painter') { activatePainter(id === 'ui.operation.continuous-format-painter'); return }
   if (id === 'doc.operation.header-footer-control') { handleStoryAction(params); return }
-  if (id === 'core.command.undo') { if (props.canUndo) undo(); return }
-  if (id === 'core.command.redo') { if (props.canRedo) redo(); return }
+  if (id === CONTENT_HISTORY_COMMANDS.undo) { requestHistory('undo'); return }
+  if (id === CONTENT_HISTORY_COMMANDS.redo) { requestHistory('redo'); return }
   if ((id === 'doc.command.insert-page-break' || id === 'doc.command.insert-column-break' || id === 'doc.command.insert-section-break')
     && (!inputStateActive.value || documentInputComposing.value || selectionHasCode.value || toolbarState.value.table)) return
+  if ((id === 'doc.command.insert-column-break' || id === 'doc.command.insert-section-break')
+    && (pageMode.value === 'modern' || legacyStoryActive.value || editingHost.value || toolbarState.value.hasSelection || flowBreakTargetDisabled.value)) return
   const command = documentCommandFromRibbon(id, params)
   if (command) {
     const specialCharacter = id === 'doc.command.insert-special-character'
@@ -4469,7 +4543,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.command.update-selected-fields': refreshSelectedFields(model.value, currentStoryRange.value); break
     case 'doc.operation.create-table':
     case 'doc.operation.open-table':
-      if (tableInsertionDisabled.value) break
+      if (openTableInsertionDisabled.value || documentCommandLocked(id)) break
       tableInsertOpen.value = true
       break
     case 'doc.operation.open-image':
@@ -4622,7 +4696,11 @@ function onRibbonExecute(id: string, params?: unknown) {
       setPageSettingsOpen(true)
       break
     case 'sidebar.operation.doc-paragraph-setting-panel': setParagraphSettingsPanelOpen(true); break
-    case 'sidebar.operation.doc-section-setting-panel': sectionSettingsPanelOpen.value = true; break
+    case 'sidebar.operation.doc-section-setting-panel':
+      if (sectionSettingsEditable.value && !documentCommandLocked(id)) {
+        paragraphSettingsPanelOpen.value = false; commentsPanelOpen.value = false; sectionSettingsPanelOpen.value = true
+      }
+      break
     case 'doc.command.set-paper-size':
       if (pageSettingsDisabled.value) break
       if (params === 'Custom') { setPageSettingsOpen(true); break }
@@ -4668,7 +4746,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       @context-command="(key, commandId, params) => selectDocumentContextMenuItem({ key, commandId, params }, featureSearchTarget)"
       @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="onRibbonExecute">
       <template #tab-extra>
-        <DocumentFindReplacePanel v-if="showFind && canViewDocument" ref="searchPanelRef" :replace-revealed="replaceRevealed" :is-shortcut-enabled="searchShortcutsEnabled"
+        <DocumentFindReplacePanel v-if="showFind && canViewDocument" ref="searchPanelRef" :replace-revealed="replaceRevealed" :reveal-disabled="cannotOpenSearchPanel(true)" :is-shortcut-enabled="documentShortcutsEnabled"
           @reveal-replace="onRibbonExecute('ui.operation.open-replace-dialog')" v-model:query="searchText" v-model:replacement="replaceText"
           v-model:case-sensitive="searchCaseSensitive" v-model:whole-word="searchWholeWord" v-model:in-selection="searchInSelection" v-model:scope="searchScope"
           :matches="searchMatches" :selected-index="currentSearchMatchIndex()" :disabled="searchDisabled" :selection-available="!selectionCollapsed(selection)"
@@ -4710,14 +4788,17 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
             :permission-context="permissionContext" :table-floating-toolbar="tableFloatingToolbarOpen" @operation="onRibbonExecute"
             @clipboard-copy="onNativeClipboardCopy" @clipboard-paste="pasteFromCanvas"
             :paste-options-mode="visiblePasteOptions?.mode" @change-paste-mode="changeRecentPasteMode" @dismiss-paste-options="recentPaste = undefined"
-            @selection-committed="applyPainter(painter?.format)"
+            @selection-committed="applyPainter"
             :stories-enabled="pageMode === 'traditional'" :story="storyLocation" :story-value="storyValue" :story-selection="currentStorySelection" :story-readonly="!canEditStory || storyLinkedToPrevious" :typing-marks="pendingMarks" :capture-input-session="props.documentApi ? captureInputSession : undefined"
-            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @active-page="activePageIndex = $event" @viewport-change="onViewportChange" @undo="undo" @redo="redo" @save="saveDocument" @notify="notify" />
+            @open-story="openStory" @close-story="closeActiveStory()" @edit-story="editStory" @update:story-selection="onStorySelection" @story-composing="storyComposing = $event" @command="execute" @refresh-fields="refreshSelectedFields" @code-block-exit="leaveCodeBlock" @toggle-format="toggleFormat" @update:selection="onSelection" @navigate-to-heading="jumpToHeading" @context-menu="openDocumentContextMenu" @layout="onDocumentLayout" @layout-state="onDocumentLayoutState" @active-page="activePageIndex = $event" @viewport-change="onViewportChange" @undo="requestHistory('undo', true)" @redo="requestHistory('redo', true)" @save="saveDocument" @notify="notify" />
         </SplitterPanel>
-        <SplitterPanel :size="documentDockOpen ? documentDockWidth : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
+        <SplitterPanel :size="documentDockOpen ? (commentsPanelOpen ? documentDockWidth : settingsDockWidth) : 0" :min="documentDockOpen ? 280 : 0" :max="800" :resizable="documentDockOpen" :destroy-on-hidden="false">
           <aside v-if="paragraphSettingsPanelOpen" class="document-settings-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.paragraph-settings.title', 'Paragraph settings')">
             <DocumentParagraphSettingsPanel :open="paragraphSettingsPanelOpen" :style="paragraphSettingsStyle" :mixed="toolbarState.mixedParagraph" :font-size="paragraphSettingsFontSize"
               :line-metrics="paragraphSettingsLineMetrics" :selection-key="paragraphSettingsSelectionKey" :read-only="paragraphFormattingDisabled" @apply="applyParagraphSettings" @update:open="setParagraphSettingsPanelOpen" />
+          </aside>
+          <aside v-else-if="sectionSettingsPanelOpen" class="document-settings-dock" :aria-label="t('doc.section-settings.title', 'Section settings')">
+            <DocumentSectionSettingsPanel :open="sectionSettingsPanelOpen" @update:open="closeSectionSettings" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :section-options="sectionOptions" @apply="applySectionSettings" @select-section="selectSection" />
           </aside>
           <aside v-else-if="commentsPanelOpen" class="document-comments-dock" :aria-label="createRibbonTranslator(officeLocale, 'doc')('doc.comments.title', 'Comments')">
             <DocumentCommentsPanel :key="permissionContext.userId" :create-focus-request="commentDraftSelection ? commentFocusRequest : undefined"
@@ -4833,7 +4914,6 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
     <DocumentPageSettings :open="pageSettingsOpen" :page="model.page" :mode="pageMode" :disabled="pageSettingsDisabled" :error="pageSettingsError"
       :document-id="model.id" :history-generation="fieldOpenHistoryGeneration" @update:open="setPageSettingsOpen" @apply="applyPageSetup" @closed="onPageSettingsClosed" />
     <DocumentHeaderFooterPanel v-model:open="headerFooterPanelOpen" :model="model" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :read-only="!canEditHeaderFooterSection" :editable-stories="editableHeaderFooterStories" @apply="applyHeaderFooter" @position="applySectionSettings(headerFooterSectionId, $event)" @insert-page-field="insertPageField" @closed="canvasRef?.focus()" />
-    <DocumentSectionSettingsPanel v-model:open="sectionSettingsPanelOpen" :section-id="headerFooterSectionId" :setup="activeSectionSetup" :section-options="sectionOptions" @apply="applySectionSettings" @select-section="selectSection" />
     <DocumentCodeBlockPanel v-model:open="codeBlockPanelOpen" :initial="codeDialogData" :initial-focus="codeDialogFocus" @apply="applyCodeBlock" @composition-change="value => codeDialogComposing = value" @closed="closeStructureDialog(codeDialogTarget)" />
     <DocumentStructuredBlockPanel v-if="structureDialog" :open="structureDialog.open" :kind="structureDialog.kind" :block="structureDialog.block"
       :read-only="!structureDialog.open || !canEditContextSelection || !structureTargetCurrent(structureDialog.target)" @submit="applyStructurePanel" @command="executeStructurePanelCommand"

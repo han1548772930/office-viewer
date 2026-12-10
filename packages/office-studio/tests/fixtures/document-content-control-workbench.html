@@ -180,7 +180,10 @@ function armParentSelectionObserver() {
     observerInputs.push({ before, after: copy(api.value.getInputState()), revisionBefore, revisionAfter: api.value.getModelRevision() })
   })
 }
+let insertionLock
 window.contentControlFixture = {
+  lockInsertion: command => { insertionLock?.dispose(); insertionLock = command ? studio.acquireCommandLock([command], { id: 'content-control-lock', message: 'Insertion locked' }, { unitId: api.value.id }) : undefined },
+  invokeInsert: type => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.insert-content-control', type),
   diagnose: () => {
     const state = workbench.value?.$.setupState
     return copy({ selection: state?.selection, host: state?.editingHost, activeControl: state?.activeContentControlId, input: api.value.getInputState(), notices, commands })

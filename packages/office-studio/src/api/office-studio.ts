@@ -90,7 +90,7 @@ import { withDeferredPivotRendering } from '../features/pivot/services/pivot-cal
 import { invalidateStaleOwnedPivotReports, pendingPivotReports, prepareCandidatePivotReports } from '../features/pivot/services/pivot-computation.ts'
 import { commandPreparesWorkbook } from './workbook-preparation-commands.ts'
 import { clonePivotCommandInput, pivotCommandParts } from './pivot-command-runtime.ts'
-import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL, type WorkbenchUiHost, type WorkbenchUiOperationHandler } from '../platform/ribbon/workbench-operations'
+import { OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL, WorkbenchUiBindings, type WorkbenchUiHost } from '../platform/ribbon/workbench-operations'
 import { workbenchMenuRegistryFor, disposeWorkbenchMenuRegistry, INVOKE_WORKBENCH_MENU } from '../platform/ribbon/workbench-menu-registry'
 import { registerSheetCustomMetadataCommands, sheetCustomMetadataCommandInput, SHEET_CUSTOM_METADATA_COMMANDS } from './sheet-custom-metadata-commands'
 import type { DocumentCommand } from '../features/document/commands/document-commands.ts'
@@ -255,7 +255,7 @@ import type { SheetTextMeasure } from '../features/sheet-workbench/sheet-cell-te
 import { measureSpreadsheetText } from '../rendering/spreadsheet/text-metrics.ts'
 import { registerSheetFormatPainterCommands } from './sheet-format-painter-commands.ts'
 import { OFFICE_EXPORT_COMMANDS, registerOfficeExportCommands, captureOfficeExportCommandTarget, officeExportCommandData } from './office-export-commands.ts'
-import { capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
+import { activePdfUnitId, pdfUnitsFor, capturePdfCommandTarget, deactivatePdfUnit, disposePdfUnit, disposePdfUnitsFor, hasPdfUnitId } from './pdf-facade.ts'
 import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store.ts'
 import { useSheetClipboardStore } from '../features/sheet-workbench/sheet-clipboard-store.ts'
@@ -541,7 +541,7 @@ export class OfficeStudio {
   private readonly commandAvailabilityRevision = shallowRef(0)
   private readonly commandAvailability = new CommandAvailability(() => { this.commandAvailabilityRevision.value++ })
   private readonly asynchronousCommands = new Set<string>()
-  private readonly workbenchUiOwners = new Map<string, WorkbenchUiOperationHandler>()
+  private readonly workbenchUiOwners = new WorkbenchUiBindings()
   private readonly workbookCreationTasks = new Set<AbortController>()
   private readonly documentCreationTasks = new Set<AbortController>()
   private _activeWorkbookId: string
@@ -2678,11 +2678,17 @@ export class OfficeStudio {
   }
   getCommandDisabledReasons(commandId: string, unitId?: string): readonly OfficeCommandDisableReason[] {
     void this.commandAvailabilityRevision.value
-    const target = unitId ?? (this.editor.state.activeKind === 'workbook' ? this.activeWorkbookId : this.activeDocumentId)
+    const history = contentHistoryCommandAction(commandId)
+    const kind = history?.kind ?? this.editor.state.activeKind
+    const target = unitId ?? (commandId === OPEN_FEATURE_SEARCH || commandId === TOGGLE_SHORTCUT_PANEL ? this.focusedWorkbenchUnitId
+      : kind === 'workbook' ? this.activeWorkbookId : this.activeDocumentId)
     const local = this.commandAvailability.reasons(commandId, target)
-    if (this.authority === this) return local
+    const canonical = history && CONTENT_HISTORY_COMMANDS[history.direction]
+    const shared = canonical && canonical !== commandId ? this.commandAvailability.reasons(canonical, target) : []
+    if (this.authority === this && !shared.length) return local
+    const inherited = this.authority === this ? [] : this.authority.getCommandDisabledReasons(commandId, target)
     const reasons = new Map<string, OfficeCommandDisableReason>()
-    for (const reason of [...this.authority.getCommandDisabledReasons(commandId, target), ...local]) reasons.set(JSON.stringify([reason.id, reason.message]), reason)
+    for (const reason of [...inherited, ...local, ...shared]) reasons.set(JSON.stringify([reason.id, reason.message]), reason)
     return Object.freeze([...reasons.values()])
   }
   private assertCommandEnabled(id: string, unitId?: string): void {
@@ -2691,7 +2697,7 @@ export class OfficeStudio {
   }
   executeCommandSync<P, R>(id: string, params: P): R {
     this.assertAlive()
-    this.assertCommandEnabled(id, commandUnitId(params))
+    if (!contentHistoryCommandAction(id)) this.assertCommandEnabled(id, commandUnitId(params))
     const handler = this.commands.get(id)
     if (!handler) throw new Error(`Unknown command: ${id}`)
     if (this.asynchronousCommands.has(id)) throw new Error(`命令 ${id} 必须通过 executeCommand 异步执行。`)
@@ -2702,7 +2708,7 @@ export class OfficeStudio {
     // Fixed Univer facade exposes history through its own BeforeUndo/Redo and
     // Undo/Redo events, excluding these commands from generic command events.
     if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P, R>)(params)
-    const commandTarget = capturePdfCommandTarget(this, id, params)
+    const commandTarget = this.captureWorkbenchUiCommandTarget(id, params) ?? capturePdfCommandTarget(this, id, params)
       ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
       ?? this.captureWorkbookCommandTarget(id, params)
     const event: ApiEventMap['BeforeCommandExecute'] = {
@@ -2729,13 +2735,13 @@ export class OfficeStudio {
       try {
         if (execution) execution.cancelled = false
         this.assertAlive()
-        this.assertCommandEnabled(id, commandUnitId(params))
+        if (!contentHistoryCommandAction(id)) this.assertCommandEnabled(id, commandUnitId(params))
         const handler = this.commands.get(id)
         if (!handler) throw new Error(`Unknown command: ${id}`)
         if (contentHistoryCommandAction(id)) return (handler as OfficeCommandHandler<P | undefined, R | Promise<R>>)(params)
         exportTarget = captureOfficeExportCommandTarget(this, id, params)
         signatureTarget = captureOfficeSignatureCommandTarget(this, id, params)
-        const commandTarget = capturePdfCommandTarget(this, id, params)
+        const commandTarget = this.captureWorkbenchUiCommandTarget(id, params) ?? capturePdfCommandTarget(this, id, params)
           ?? this.captureDocumentTransientCommandTarget(id, params) ?? this.captureChartPasteCommandTarget(id, params)
           ?? this.captureWorkbookCommandTarget(id, params) ?? exportTarget ?? signatureTarget
         const event: ApiEventMap['BeforeCommandExecute'] = { id, params: isOfficeSignatureCommand(id) ? officeSignatureCommandData(params) : params, unitId: commandTarget?.unitId ?? commandUnitId(params), kind: this.commandKind(id, params) }
@@ -3024,14 +3030,36 @@ export class OfficeStudio {
   }
   createComputeClient(options?: ComputeClientOptions): OfficeComputeClient { this.assertAlive(); return createStudioComputeClient(this, options) }
 
+  get focusedWorkbenchUnitId(): string {
+    // A scoped Sheets/Docs runtime keeps its own active unit even if the main
+    // studio is displaying a PDF.
+    return (this.authority === this ? activePdfUnitId(this) : undefined)
+      ?? (this.editor.state.activeKind === 'workbook' ? this.activeWorkbookId : this.activeDocumentId)
+  }
+
+  private captureWorkbenchUiCommandTarget(command: string, params: unknown) {
+    if (command !== OPEN_FEATURE_SEARCH && command !== TOGGLE_SHORTCUT_PANEL) return
+    const active = this.focusedWorkbenchUnitId, unitId = commandUnitId(params) ?? active, user = this.currentUserId
+    const binding = this.workbenchUiOwners.resolve(unitId, params)
+    const pdf = active === unitId && hasPdfUnitId(this, unitId) ? pdfUnitsFor(this).captureView(unitId) : undefined
+    return { unitId, assertCurrent: () => {
+      pdf?.assertCurrent()
+      if (this.isDisposed || this.currentUserId !== user || active !== this.focusedWorkbenchUnitId
+        || (commandUnitId(params) ?? active) !== unitId || binding !== this.workbenchUiOwners.resolve(unitId, params)) {
+        throw new DOMException('Workbench UI command target changed.', 'AbortError')
+      }
+    } }
+  }
+
   workbenchUiHost(unitId: string): WorkbenchUiHost {
     return {
       extensions: workbenchMenuRegistryFor(this),
       contextPosition: this.getDocumentModel(unitId) ? 'contextMenu.paragraph' : 'contextMenu.mainArea',
       ...(hasPdfUnitId(this, unitId) ? { menuUnitId: unitId } : {}),
-      bind: run => {
-        this.workbenchUiOwners.set(unitId, run)
-        return { dispose: () => { if (this.workbenchUiOwners.get(unitId) === run) this.workbenchUiOwners.delete(unitId) } }
+      canExecute: id => !this.isDisposed && unitId === this.focusedWorkbenchUnitId && !this.getCommandDisabledReasons(id, unitId).length,
+      bind: (run, context) => {
+        const mount = this.workbenchUiOwners.bind(unitId, run, context)
+        return { dispose: mount.dispose, execute: id => this.executeCommandSync<{ unitId: string }, boolean>(id, this.workbenchUiOwners.request(unitId, mount.binding)) }
       },
       execute: id => this.executeCommandSync<{ unitId: string }, boolean>(id, { unitId }),
     }
@@ -3045,13 +3073,15 @@ export class OfficeStudio {
     return this.executeCommandSync(CONTENT_HISTORY_COMMANDS.redo, { kind, unitId: id })
   }
 
-  private replayContentHistory(kind: OfficeKind, id: string, direction: 'undo' | 'redo'): boolean {
+  private replayContentHistory(kind: OfficeKind, id: string, direction: 'undo' | 'redo', command: string): boolean {
     this.assertAlive()
+    this.assertCommandEnabled(command, id)
+    const user = this.currentUserId
     if (kind === 'workbook') this.activateWorkbook(id)
     else this.activateDocument(id)
     const history = this.editor.history, stack = history.units[id], entry = stack?.[direction].at(-1)
     const revision = kind === 'workbook' ? this.getWorkbookRevision(id) : this.getDocumentRevision(id)
-    const hostCurrent = () => !this.disposed && this.editor.state.activeKind === kind && history.activeUnit === id
+    const hostCurrent = () => !this.disposed && this.currentUserId === user && this.editor.state.activeKind === kind && history.activeUnit === id
       && (kind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId) === id
     if (!hostCurrent()) return false
     const savepoint = history.captureSavepoint(id)
@@ -3062,6 +3092,7 @@ export class OfficeStudio {
     if (!stack || !entry || !model || !hostCurrent() || history.units[id] !== stack || stack.revision !== savepoint.revision
       || stack.generation !== savepoint.generation || stack[direction].at(-1) !== entry
       || (kind === 'workbook' ? this.getWorkbookRevision(id) : this.getDocumentRevision(id)) !== revision) return false
+    this.assertCommandEnabled(command, id)
     const generation = this.documentInput.get(id)?.generation
     const label = direction === 'undo' ? this.editor.undo() : this.editor.redo()
     if (!label) return false
@@ -3846,10 +3877,10 @@ export class OfficeStudio {
     this.stopModelSync.push(() => disposeOfficeOleFor(this))
     for (const id of [OPEN_FEATURE_SEARCH, TOGGLE_SHORTCUT_PANEL] as const) {
       this.registerCommand<unknown, boolean>(id, params => {
-        const activeId = this.editor.state.activeKind === 'workbook' ? this._activeWorkbookId : this._activeDocumentId
+        const activeId = this.focusedWorkbenchUnitId
         const requestedId = commandUnitId(params)
         if (requestedId !== undefined && requestedId !== activeId) return false
-        return this.workbenchUiOwners.get(activeId)?.(id) ?? false
+        return this.workbenchUiOwners.resolve(activeId, params)?.run(id) ?? false
       })
     }
     for (const id of CONTENT_HISTORY_COMMAND_IDS) {
@@ -3859,7 +3890,7 @@ export class OfficeStudio {
         const target = resolveContentHistoryTarget(id, params, {
           kind: this.editor.state.activeKind, workbookId: this._activeWorkbookId, documentId: this._activeDocumentId,
         }, (kind, unitId) => Boolean(kind === 'workbook' ? this.getWorkbookModel(unitId) : this.getDocumentModel(unitId)))
-        return this.replayContentHistory(target.kind, target.unitId, action.direction)
+        return this.replayContentHistory(target.kind, target.unitId, action.direction, id)
       })
     }
     this.registerCommand<DocumentInputSelectionRequest, boolean>(SET_DOCUMENT_INPUT_SELECTION_OPERATION, params => {

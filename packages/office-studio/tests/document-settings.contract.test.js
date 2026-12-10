@@ -5,7 +5,7 @@ import { createServer } from 'vite'
 import { createBlankDocument } from '../src/domain/model.ts'
 import { createParagraph, createTable, cloneDocument } from '../src/features/document/model/document-model.ts'
 import { documentPageSetupCommandState, executeDocumentCommand } from '../src/features/document/commands/document-commands.ts'
-import { applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, documentEffectiveSectionSetup, documentPageOrientation, documentSectionSetup, prepareDocumentPageSetup, DOCUMENT_MODERN_PAGE_MARGIN, validateDocumentParagraphStylePatch, validateDocumentSectionSetupPatch } from '../src/features/document/services/document-settings.ts'
+import { documentSectionSettingsDelta, applyDocumentParagraphStylePatch, applyDocumentSectionSetupPatch, documentEffectiveSectionSetup, documentPageOrientation, documentSectionSetup, prepareDocumentPageSetup, DOCUMENT_MODERN_PAGE_MARGIN, validateDocumentParagraphStylePatch, validateDocumentSectionSetupPatch } from '../src/features/document/services/document-settings.ts'
 import { saveDocumentSnapshot } from '../src/features/document/services/document-facade.ts'
 import { DOCUMENT_MODERN_WIDTHS, DOCUMENT_PAPER_SIZES, documentModernWidth, documentPaperSize } from '../src/components/document/document-page-settings.ts'
 import { layoutDocument } from '../src/features/document/layout/document-layout.ts'
@@ -233,6 +233,23 @@ test('default section page setup remains compatible with legacy document page fi
   assert.equal(saveDocumentSnapshot(cloneDocument(model)).sectionSetup.columnSeparator, 'line')
 })
 
+test('section settings authors only the edited field, keeping page defaults live and equal-column intent explicit', () => {
+  const model = createBlankDocument(), boundary = { ...createParagraph(), type: 'sectionBreak', runs: [], sectionBreak: { type: 'continuous' } }
+  model.blocks.push(boundary, createParagraph('Next'))
+  const previous = documentSectionSetup(model, boundary.id)
+  const patch = documentSectionSettingsDelta(previous, { ...previous, pageNumberStart: 7 })
+  assert.deepEqual(patch, { pageNumberStart: 7 })
+  applyDocumentSectionSetupPatch(model, boundary.id, patch)
+  assert.equal(boundary.sectionBreak.setup.width, undefined)
+  applyDocumentSectionSetupPatch(model, 'first', { width: model.page.width + 30 })
+  assert.equal(documentSectionSetup(model, boundary.id).width, model.page.width)
+  const explicit = { ...previous, columnCount: 2, columnProperties: [{ width: 100, paddingEnd: 10 }, { width: 120, paddingEnd: 0 }] }
+  assert.deepEqual(documentSectionSettingsDelta(explicit, { ...explicit, columnProperties: undefined }), { columnCount: 2 })
+  const gap = documentSectionSettingsDelta(explicit, { ...explicit, columnGap: 25 })
+  assert.deepEqual(gap, { columnGap: 25, columnProperties: explicit.columnProperties })
+  assert.notEqual(gap.columnProperties, explicit.columnProperties)
+})
+
 test('section settings preserve unused single-column gaps and enforce column and geometry budgets', () => {
   assert.doesNotThrow(() => validateDocumentSectionSetupPatch({ columnCount: 1, columnGap: 18, width: 1, height: 1 }))
   assert.doesNotThrow(() => validateDocumentSectionSetupPatch({ columnCount: 45, columnGap: 1000, sectionStart: 'unspecified' }))
@@ -278,7 +295,7 @@ test('paragraph and section settings operations open their real panels and commi
   assert.match(workbenchSource, /ribbonVariant: 'classic'/)
   assert.match(workbenchSource, /<DocumentSectionSettingsPanel[^>]*:section-options="sectionOptions"[^>]*@select-section="selectSection"/)
   assert.match(workbenchSource, /case 'sidebar\.operation\.doc-paragraph-setting-panel': setParagraphSettingsPanelOpen\(true\)/)
-  assert.match(workbenchSource, /case 'sidebar\.operation\.doc-section-setting-panel': sectionSettingsPanelOpen\.value = true/)
+  assert.match(workbenchSource, /case 'sidebar\.operation\.doc-section-setting-panel':\s+if \(sectionSettingsEditable\.value && !documentCommandLocked\(id\)\) \{[^}]*sectionSettingsPanelOpen\.value = true/)
   assert.match(workbenchSource, /<DocumentParagraphSettingsPanel[^>]*:style="paragraphSettingsStyle"[^>]*@apply="applyParagraphSettings"/)
   assert.match(workbenchSource, /<DocumentSectionSettingsPanel[^>]*:section-id="headerFooterSectionId"[^>]*:setup="activeSectionSetup"[^>]*@apply="applySectionSettings"/)
   assert.match(workbenchSource, /execute\(\{ id: 'doc\.command\.format-paragraph', patch \}, false\)/)

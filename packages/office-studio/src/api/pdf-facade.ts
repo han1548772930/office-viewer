@@ -1,3 +1,4 @@
+import { shallowRef, type ShallowRef } from 'vue'
 import type { Disposable } from './events.ts'
 import type { OfficeStudio } from './office-studio.ts'
 import { getPdfDividers, insertPdfDivider, type FPdfDivider, type PdfDividerInsertOptions } from './pdf-divider.ts'
@@ -52,6 +53,7 @@ import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.t
 import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS, type PdfObjectNudgeDirection } from '../features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts } from '../features/pdf/pdf-workbench-hosts.ts'
+import { OfficeCommandDisabledError } from '../platform/commands/command-availability.ts'
 import { createWasmTaskControl } from '../platform/wasm/task-protocol.ts'
 
 export const PDF_COMMANDS = Object.freeze({
@@ -221,6 +223,16 @@ const MAX_HISTORY = 100
 const MAX_SOURCE_HISTORY_BYTES = 256 * 1024 * 1024
 const DEFAULT_WIDTH = 595.28
 const DEFAULT_HEIGHT = 841.89
+// Keep focus observable even before the first PDF is opened. Merely observing
+// it must not create a PdfUnits registry or register any PDF commands.
+const pdfFocus = new WeakMap<OfficeStudio, ShallowRef<string | undefined>>()
+function pdfFocusFor(studio: OfficeStudio): ShallowRef<string | undefined> {
+  const owner = studio.authority
+  let focus = pdfFocus.get(owner)
+  if (!focus) { focus = shallowRef<string | undefined>(undefined); pdfFocus.set(owner, focus) }
+  return focus
+}
+
 const registries = new WeakMap<OfficeStudio, PdfUnits>()
 const defaultFormSubmission = createBrowserPdfFormSubmissionService()
 let nextUnit = 0
@@ -389,6 +401,11 @@ export class FPdf {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.nudgeObject, { unitId: this.unit.id, direction, step })
   }
+  /** Cancel the active workbench formatting gesture without changing PDF content. */
+  cancelFormatPainter(): boolean {
+    this.owner.assert(this.unit, 'view')
+    return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.cancelFormatPainter, { unitId: this.unit.id })
+  }
   /** Move the selected stamp's upper-left corner in normalized visible page coordinates. */
   moveSelectedStamp(at: PdfPoint): boolean {
     this.owner.assert(this.unit, 'annotate')
@@ -437,6 +454,7 @@ export class FPdf {
   }
   canRecognizeText(): boolean {
     return !!this.owner.commands.pdfOcrFactory && this.can('copy') && this.can('edit')
+      && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.recognizeText, this.unit.id).length
   }
   /** Add a searchable layer from a host-supplied recognition result. */
   applyOcr(selections: readonly PdfOcrSelection[], options: NativePdfTaskOptions = {}): Promise<boolean> {
@@ -448,6 +466,7 @@ export class FPdf {
   }
   canExportEditableOcr(): boolean {
     return !!this.owner.commands.pdfOcrFactory && this.can('copy') && this.can('export')
+      && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.exportEditableOcr, this.unit.id).length
   }
   exportEditableOcrAsync(options: PdfEditableOcrOptions = {}): Promise<File | null> {
     return this.owner.exportEditableOcrThroughCommand(this.unit, options)
@@ -554,11 +573,11 @@ export class FPdf {
   }
   canUndo(): boolean {
     const entry = this.unit.before.at(-1)
-    return !!entry && this.can(entry.action)
+    return !!entry && this.can(entry.action) && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.undo, this.unit.id).length
   }
   canRedo(): boolean {
     const entry = this.unit.after.at(-1)
-    return !!entry && this.can(entry.action)
+    return !!entry && this.can(entry.action) && !this.owner.commands.getCommandDisabledReasons(PDF_COMMANDS.redo, this.unit.id).length
   }
   subscribe(listener: () => void): Disposable { return this.owner.subscribe(this.unit, listener) }
   renderPage(pageId: string, options: PdfRenderOptions = {}): Promise<PdfRenderedPage> {
@@ -641,13 +660,14 @@ export class PdfUnits {
   private readonly credentials = new WeakMap<PdfUnit, Uint8Array<ArrayBuffer>>()
   private readonly newCredentials = new WeakMap<object, { opening: Uint8Array<ArrayBuffer>; owner: Uint8Array<ArrayBuffer> }>()
   private readonly subscriptions: Disposable[]
-  private active?: string
+  private readonly active: ShallowRef<string | undefined>
 
   readonly commands: OfficeStudio
   readonly workbench = new PdfWorkbenchHosts()
 
   constructor(commands: OfficeStudio) {
     this.commands = commands
+    this.active = pdfFocusFor(commands)
     this.subscriptions = [
       ...Object.values(PDF_WORKBENCH_ACTIONS).map(action =>
         commands.registerCommand(action, (input: unknown) => this.workbench.run(action, input))),
@@ -775,7 +795,7 @@ export class PdfUnits {
   }
 
   get(id?: string): FPdf | null {
-    const unit = this.units.get(id ?? this.active ?? '')
+    const unit = this.units.get(id ?? this.active.value ?? '')
     if (!unit) return null
     this.assert(unit, 'view')
     return new FPdf(this, unit)
@@ -1057,7 +1077,7 @@ export class PdfUnits {
 
   setActive(id: string): void {
     this.assert(this.requireUnit(id), 'view')
-    this.active = id
+    this.active.value = id
   }
 
   hasId(id: string): boolean { return this.units.has(id) || this.opening.has(id) }
@@ -1135,8 +1155,8 @@ export class PdfUnits {
     }
     return [rebase(unit.before), rebase(unit.after)]
   }
-  getActiveId(): string | undefined { return this.active }
-  deactivate(): void { this.active = undefined }
+  getActiveId(): string | undefined { return this.active.value }
+  deactivate(): void { this.active.value = undefined }
 
   private prepareOutput(unit: PdfUnit, action: 'save' | 'export' | 'print', signal?: AbortSignal): void {
     signal?.throwIfAborted()
@@ -1595,7 +1615,7 @@ export class PdfUnits {
     this.cancelTasks(unit)
     this.credentials.get(unit)?.fill(0)
     this.credentials.delete(unit)
-    if (this.active === id) this.active = Array.from(this.units.keys()).at(-1)
+    if (this.active.value === id) this.active.value = Array.from(this.units.keys()).at(-1)
     this.notify(unit)
     unit.listeners.clear()
     Object.assign(unit, inspectedState(null, []))
@@ -2238,7 +2258,7 @@ export class PdfUnits {
       paperSize: Object.freeze({ width: paperSize.width, height: paperSize.height }) }
     if (inspection?.information.permissions) this.credentials.set(unit, pdfPassword(password ?? ''))
     this.units.set(id, unit)
-    if (makeCurrent) this.active = id
+    if (makeCurrent) this.active.value = id
     return new FPdf(this, unit)
   }
 
@@ -2280,10 +2300,10 @@ export class PdfUnits {
     return true
   }
 
-  private commitPages(unit: PdfUnit, next: readonly PdfPage[], action: PdfMutationCapability = 'edit'): void {
+  private commitPages(unit: PdfUnit, next: readonly PdfPage[], action: PdfMutationCapability = 'edit', beforePublish?: () => void): void {
     const assets = contentImageAssets(next, unit.imageAssets)
     this.commitContent(unit, { ...capturePdfContent(unit), pages: adoptPages(next),
-      imageAssets: assets.length === unit.imageAssets.size ? unit.imageAssets : new Map(assets.map(asset => [asset.id, asset])) }, action)
+      imageAssets: assets.length === unit.imageAssets.size ? unit.imageAssets : new Map(assets.map(asset => [asset.id, asset])) }, action, beforePublish)
   }
 
   private changePageNumbers(unit: PdfUnit, change: PdfPageNumberChange): boolean {
@@ -2297,8 +2317,9 @@ export class PdfUnits {
     return true
   }
 
-  private commitContent(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability = 'edit'): void {
+  private commitContent(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability = 'edit', beforePublish?: () => void): void {
     this.assertWriteGuards(unit, content, action)
+    beforePublish?.()
     unit.before.push({ state: capturePdfContent(unit), action })
     const sources = new Set<Blob>()
     let bytes = 0
@@ -2323,6 +2344,11 @@ export class PdfUnits {
     this.publish(unit, content)
   }
 
+  private assertCommandAvailable(command: string, unitId: string): void {
+    const reasons = this.commands.getCommandDisabledReasons(command, unitId)
+    if (reasons.length) throw new OfficeCommandDisabledError(command, reasons)
+  }
+
   private assertWriteGuards(unit: PdfUnit, content: PdfContentState, action: PdfMutationCapability): void {
     if (!unit.writeGuards.size) return
     const previous = snapshotOfPdfUnit(unit), next = snapshotOfPdfUnit(unit, content)
@@ -2339,6 +2365,8 @@ export class PdfUnits {
     if (!next) return false
     this.assert(unit, next.action)
     this.assertWriteGuards(unit, next.state, next.action)
+    // Permission providers and synchronization guards can acquire a scoped lock.
+    this.assertCommandAvailable(PDF_COMMANDS[direction], id)
     from.pop()
     to.push({ state: capturePdfContent(unit), action: next.action })
     this.publish(unit, next.state)
@@ -2565,7 +2593,7 @@ export class PdfUnits {
       }
       edit = { type: 'resize', pageIndex, width, height }
     } else throw new TypeError('Invalid PDF page frame change.')
-    return this.applyNativeDocumentEdit(unit, base, { type: 'frame', edit }, options)
+    return this.applyNativeDocumentEdit(unit, base, { type: 'frame', edit }, options, PDF_COMMANDS.changePageFrame)
   }
 
   private async updateMetadata(unit: PdfUnit, patch: PdfMetadataPatch, options: NativePdfTaskOptions): Promise<boolean> {
@@ -2584,7 +2612,7 @@ export class PdfUnits {
       if (value !== (base.information?.[key] ?? '')) normalized[key] = value
     }
     if (Object.keys(normalized).length === 0) return false
-    return this.applyNativeDocumentEdit(unit, base, { type: 'metadata', patch: normalized }, options)
+    return this.applyNativeDocumentEdit(unit, base, { type: 'metadata', patch: normalized }, options, PDF_COMMANDS.updateMetadata)
   }
 
   private async designFormFields(unit: PdfUnit, change: PdfFormDesignChange, options: NativePdfTaskOptions): Promise<boolean> {
@@ -2593,7 +2621,7 @@ export class PdfUnits {
     const base = capturePdfContent(unit)
     const design = nativePdfFormDesign(change, base.pages)
     if (!design.fields.length && !design.removeFieldIds?.length) return false
-    return this.applyNativeDocumentEdit(unit, base, { type: 'formDesign', design }, options)
+    return this.applyNativeDocumentEdit(unit, base, { type: 'formDesign', design }, options, PDF_COMMANDS.designFormFields)
   }
 
   private async editOutline(unit: PdfUnit, changes: readonly PdfOutlineChange[], options: NativePdfTaskOptions): Promise<boolean> {
@@ -2602,7 +2630,7 @@ export class PdfUnits {
     const base = capturePdfContent(unit)
     const edits = nativePdfOutlineEdits(changes, base.pages)
     if (!edits.length) return false
-    return this.applyNativeDocumentEdit(unit, base, { type: 'outline', edits }, options)
+    return this.applyNativeDocumentEdit(unit, base, { type: 'outline', edits }, options, PDF_COMMANDS.editOutline)
   }
 
   private async applyRedactions(unit: PdfUnit, selections: readonly PdfRedactionSelection[], options: NativePdfTaskOptions): Promise<boolean> {
@@ -2636,7 +2664,7 @@ export class PdfUnits {
           ...(fill === undefined ? {} : { fill: [fill[0], fill[1], fill[2]] as const }) }
       }) }
     })
-    return pages.length !== 0 && this.applyNativeDocumentEdit(unit, base, { type: 'redact', pages }, options)
+    return pages.length !== 0 && this.applyNativeDocumentEdit(unit, base, { type: 'redact', pages }, options, PDF_COMMANDS.applyRedactions)
   }
 
   private async applyOcr(unit: PdfUnit, selections: readonly PdfOcrSelection[], options: NativePdfTaskOptions): Promise<boolean> {
@@ -2646,12 +2674,12 @@ export class PdfUnits {
     const known = new Set(base.information?.ocrPages)
     const pages = preparePdfOcr(selections, base.pages)
       .filter(result => result.spans.length > 0 || known.has(base.pages[result.sourceIndex]!.sourceIndex ?? -1))
-    return pages.length > 0 && this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages }, options)
+    return pages.length > 0 && this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages }, options, PDF_COMMANDS.applyOcr)
   }
 
   private async recognizeText(unit: PdfUnit, options: PdfOcrOptions): Promise<boolean> {
-    return this.withRecognizedPages(unit, 'edit', options, ({ base, recognized, signal }) =>
-      recognized.length > 0 ? this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages: recognized }, { ...options, signal }) : false)
+    return this.withRecognizedPages(unit, 'edit', options, ({ base, recognized, signal, check }) =>
+      recognized.length > 0 ? this.applyNativeDocumentEdit(unit, base, { type: 'ocr', pages: recognized }, { ...options, signal }, PDF_COMMANDS.recognizeText, check) : false)
   }
 
   private async exportEditableOcr(unit: PdfUnit, options: PdfEditableOcrOptions): Promise<File | false> {
@@ -2667,7 +2695,7 @@ export class PdfUnits {
 
   private async withRecognizedPages<T>(unit: PdfUnit, action: 'edit' | 'export', options: PdfOcrOptions,
     finish: (result: { base: PdfContentState; recognized: readonly NativePdfOcrPage[]; selection: readonly number[];
-      revision: number; signal: AbortSignal }) => T | Promise<T>): Promise<T> {
+      revision: number; signal: AbortSignal; check: () => void }) => T | Promise<T>): Promise<T> {
     this.assert(unit, action)
     this.assert(unit, 'copy')
     options.signal?.throwIfAborted()
@@ -2690,6 +2718,7 @@ export class PdfUnits {
       signal.throwIfAborted()
       this.assert(unit, action)
       this.assert(unit, 'copy')
+      this.assertCommandAvailable(action === 'export' ? PDF_COMMANDS.exportEditableOcr : PDF_COMMANDS.recognizeText, unit.id)
       if (unit.revision !== revision || this.commands.currentUserId !== userId || this.commands.pdfOcrFactory !== factory) throw cancelPdfTask()
     }
     try {
@@ -2713,7 +2742,7 @@ export class PdfUnits {
       } finally { service.dispose() }
       check()
       if (action === 'edit') unit.tasks.delete(controller)
-      const result = await finish({ base, recognized, selection: pages.map(page => page.sourceIndex), revision, signal })
+      const result = await finish({ base, recognized, selection: pages.map(page => page.sourceIndex), revision, signal, check })
       if (action === 'export') check()
       return result
     } finally { unit.tasks.delete(controller) }
@@ -2723,7 +2752,7 @@ export class PdfUnits {
     operation: { type: 'frame'; edit: NativePdfPageFrameEdit } | { type: 'metadata'; patch: PdfMetadataPatch }
       | { type: 'formDesign'; design: NativePdfFormDesign } | { type: 'outline'; edits: readonly NativePdfOutlineEdit[] }
       | { type: 'redact'; pages: readonly NativePdfRedactionPage[] } | { type: 'ocr'; pages: readonly NativePdfOcrPage[] },
-    options: NativePdfTaskOptions): Promise<boolean> {
+    options: NativePdfTaskOptions, command: typeof PDF_COMMANDS[keyof typeof PDF_COMMANDS], additionalCheck?: () => void): Promise<boolean> {
     const action = operation.type === 'outline' ? 'assemble' : 'edit'
     const revision = unit.revision, userId = this.commands.currentUserId
     const controller = new AbortController()
@@ -2732,7 +2761,9 @@ export class PdfUnits {
     const worker = () => this.commands.createAuxiliaryWorker('pdfNative', unit.id)
     const check = () => {
       signal.throwIfAborted()
+      additionalCheck?.()
       this.assert(unit, action)
+      this.assertCommandAvailable(command, unit.id)
       if (unit.revision !== revision || unit.pages !== base.pages || this.commands.currentUserId !== userId) throw cancelPdfTask()
     }
     try {
@@ -2747,7 +2778,7 @@ export class PdfUnits {
       if (inspection.pages.length !== base.pages.length) throw new Error('PDF edit changed the page count.')
       const pages = inspection.pages.map((geometry, sourceIndex) => ({ ...geometry, sourceIndex, id: base.pages[sourceIndex]!.id }))
       unit.tasks.delete(controller)
-      this.commitContent(unit, inspectedState(source, pages, inspection), action)
+      this.commitContent(unit, inspectedState(source, pages, inspection), action, check)
       return true
     } finally { unit.tasks.delete(controller) }
   }
@@ -2785,20 +2816,19 @@ export class PdfUnits {
     if (typeof query !== 'string' || query.length > 1024
       || (options.matchCase !== undefined && typeof options.matchCase !== 'boolean')
       || (options.wholeWord !== undefined && typeof options.wholeWord !== 'boolean')) throw new TypeError('Invalid PDF search options.')
-    const term = query.trim()
-    if (new TextEncoder().encode(term).length > 1024) throw new RangeError('PDF search query is too long.')
+    if (new TextEncoder().encode(query).length > 1024) throw new RangeError('PDF search query is too long.')
     const revision = unit.revision, userId = this.commands.currentUserId
     const modified = unit.pages.some(page => page.textEdits?.length || page.contentObjects !== undefined)
     const pages = unit.pages.flatMap((page, index) => page.sourceIndex === null && !page.contentObjects?.length ? [] :
       [{ id: page.id, sourceIndex: modified ? index : page.sourceIndex!, rotation: page.rotation }])
-    if (!term || !pages.length || !unit.source && !modified) return { matches: [], truncated: false }
+    if (!query || !pages.length || !unit.source && !modified) return { matches: [], truncated: false }
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
     try {
       const result = await runNativePdf(() => this.commands.createAuxiliaryWorker('pdfNative', unit.id), unit.id, revision,
         { type: 'search', source: unit.source, sourcePassword: this.credentials.get(unit), images: modified ? contentImageAssets(unit.pages, unit.imageAssets) : [],
-          input: { query: term, matchCase: options.matchCase ?? false,
+          input: { query, matchCase: options.matchCase ?? false,
           wholeWord: options.wholeWord ?? false, pages: pages.map(({ sourceIndex, rotation }) => ({ sourceIndex, rotation })),
           ...(modified ? { plan: unit.pages.map(textPagePlan) } : {}) } },
         { ...options, signal })
@@ -2863,7 +2893,10 @@ export class PdfUnits {
       // This task is complete before publication; publishing cancels any other
       // tasks based on the old revision, including an in-flight render.
       unit.tasks.delete(controller)
-      this.commitPages(unit, next)
+      this.commitPages(unit, next, 'edit', () => {
+        signal.throwIfAborted()
+        this.assertCommandAvailable(PDF_COMMANDS.replaceText, unit.id)
+      })
       return total
     } finally { unit.tasks.delete(controller) }
   }
@@ -3023,11 +3056,11 @@ export function hasPdfUnitId(studio: OfficeStudio, id: string): boolean {
 }
 
 export function activePdfUnitId(studio: OfficeStudio): string | undefined {
-  return registries.get(studio.authority)?.getActiveId()
+  return pdfFocusFor(studio).value
 }
 
 export function deactivatePdfUnit(studio: OfficeStudio): void {
-  registries.get(studio.authority)?.deactivate()
+  if (studio.authority === studio) registries.get(studio)?.deactivate()
 }
 
 export function disposePdfUnit(studio: OfficeStudio, id: string): boolean {

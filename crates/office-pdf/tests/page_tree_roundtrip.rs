@@ -754,6 +754,25 @@ fn searchable_page_number_preserves_the_extracted_pages_native_label() {
 }
 
 #[test]
+fn native_search_preserves_literal_spaces() {
+    for (query, expected) in [(" page ", 1), (" page  ", 0), (" ", 2)] {
+        let mut search = PdfSearch::new(
+            nested_source_pdf(),
+            query,
+            true,
+            false,
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .expect("create a literal query on 'Last page text'");
+        search.scan_page(PdfSearchPage::new(2, 0)).unwrap();
+        let matches = search.finish().matches;
+        assert_eq!(matches.len(), expected);
+        assert!(matches.iter().all(|hit| hit.text == query));
+    }
+}
+
+#[test]
 fn native_search_and_raster_use_the_same_moved_page_geometry() {
     let source = nested_source_pdf();
     let mut search = PdfSearch::new(

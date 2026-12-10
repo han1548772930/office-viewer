@@ -476,6 +476,29 @@ test('recent paste choices replace formatting in the same Canvas undo entry', as
   expect((await snapshot(page)).fontFamilies).not.toContain('Georgia')
 })
 
+test('a rejected change of paste mode dismisses the choice and preserves the original undo entry', async ({ page }) => {
+  const bridge = page.getByLabel('文档文字输入'), options = page.getByRole('button', { name: '粘贴选项', exact: true })
+  await bridge.focus()
+  await bridge.evaluate(element => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', '原格式')
+    clipboardData.setData('text/html', '<p><span style="font-family: Georgia">原格式</span></p>')
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  await expect(options).toBeVisible()
+  const pasted = await snapshot(page)
+  expect(pasted.fontFamilies).toContain('Georgia')
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.acquireCommandLock(['doc.command.change-paste-mode'], { id: 'draft-mode-lock', message: '粘贴模式已锁定' }, { unitId: officeAPI.getActiveDocument()!.id })
+  })
+  await options.click()
+  await page.getByRole('menuitem', { name: '仅保留文本', exact: true }).click()
+  await expect(options).toBeHidden()
+  expect(await snapshot(page)).toEqual(pasted)
+  await bridge.press('Control+z')
+  await expect.poll(async () => (await snapshot(page)).text).toBe('')
+})
+
 test('header paragraph settings retain the other paragraph and replay their own history', async ({ page }) => {
   await evaluateWorkbench(page, ({ officeAPI }) => {
     const base = officeAPI.getActiveDocument()!.getModel(), [paragraph] = base.blocks

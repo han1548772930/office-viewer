@@ -92,6 +92,35 @@ test.each(['page', 'document'] as const)('switching page before queued %s replac
 })
 
 
+test.each(['page', 'document'] as const)('revoking the %s replacement command cancels an already accepted job', async target => {
+  vi.useFakeTimers()
+  const scope = effectScope(), page = ref('a'), denied = ref('')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let queued = false, signal: AbortSignal | undefined, task: Promise<unknown> | undefined
+  const replaceText = vi.fn(async () => 1)
+  const pdf = { can: () => true, getRevision: () => 0, getPages: () => [{ id: 'a' }],
+    search: async () => ({ truncated: false, matches: [{ pageId: 'a', text: ' ', rectangles: [] }] }), replaceText } as unknown as FPdf
+  const find = scope.run(() => usePdfFind(() => pdf, ref(0), ref(true), () => 'reader', page, {
+    run: (run, abort) => { if (!queued) return run(); signal = abort; const pending = gate.then(run); task = pending; return pending },
+  }, () => true, ref(true), direction => denied.value !== direction))!
+  try {
+    find.open.value = true; find.replaceOpen.value = true; find.query.value = ' '
+    await vi.advanceTimersByTimeAsync(200)
+    queued = true
+    expect(find.replace(target)).toBe(true)
+    denied.value = target === 'page' ? 'document' : 'page'
+    expect(signal?.aborted).toBe(false)
+    denied.value = target
+    expect(signal?.aborted).toBe(true)
+    expect(find.replacing.value).toBe(false)
+    denied.value = ''
+    release()
+    await task?.catch(() => undefined)
+    expect(replaceText).not.toHaveBeenCalled()
+  } finally { release(); scope.stop(); vi.useRealTimers() }
+})
+
 test('PDF find rejects a stale native revision before queued search or result navigation', async () => {
   vi.useFakeTimers()
   const scope = effectScope(), revision = ref(0), currentId = ref('one')

@@ -17,7 +17,7 @@ import { isWorkbenchUiOperation, OPEN_FEATURE_SEARCH, OPEN_OFFICE_SIGNATURES, wo
 import { INVOKE_WORKBENCH_MENU } from './workbench-menu-registry'
 
 const props = withDefaults(defineProps<{ tabs: RibbonTab[]; modelValue?: string; direction?: 'ltr' | 'rtl'; label?: string; variant?: RibbonVariant;
-  featureSearchScope?: HTMLElement | null; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
+  featureSearchScope?: HTMLElement | null; contextPosition?: string; featureSearchContext?: () => readonly RibbonGroup[]; uiHost?: WorkbenchUiHost;
   shortcuts?: readonly { title: string; shortcut: string }[]; hidden?: boolean }>(), { modelValue: undefined, label: '功能区', variant: 'classic' })
 const emit = defineEmits<{
   'update:modelValue': [id: string]; execute: [commandId: string, params?: unknown]; contextCommand: [key: string, commandId: string, params?: unknown]; shortcutPanel: [open: boolean]
@@ -69,9 +69,10 @@ watch(shortcutPanelOpen, open => emit('shortcutPanel', open))
 function searchContextGroups() {
   const extensions = props.uiHost?.extensions, groups = props.featureSearchContext?.() ?? []
   return [...groups.map(group => ({ ...group, items: extensions?.decorateItems(group.items, props.uiHost?.menuUnitId) ?? group.items })),
-    ...(extensions?.contextGroups(props.uiHost?.contextPosition ?? 'contextMenu.mainArea', props.uiHost?.menuUnitId) ?? [])]
+    ...(extensions?.contextGroups(props.contextPosition ?? props.uiHost?.contextPosition ?? 'contextMenu.mainArea', props.uiHost?.menuUnitId) ?? [])]
 }
 const contextGroups = computed(() => featureSearchOpen.value ? searchContextGroups() : undefined)
+let boundUi: ReturnType<WorkbenchUiHost['bind']> | undefined
 let hostActive = true
 let observer: ResizeObserver | undefined
 let disposed = false
@@ -146,7 +147,11 @@ function execute(commandId: string, params?: unknown) {
     return
   }
   if (isWorkbenchUiOperation(commandId)) {
-    if (props.uiHost) props.uiHost.execute(commandId)
+    if (props.uiHost) {
+      if (props.uiHost.canExecute?.(commandId) === false) return
+      try { (boundUi?.execute ?? props.uiHost.execute)(commandId) }
+      catch (error) { if (props.uiHost.extensions) props.uiHost.extensions.reportError(error); else throw error }
+    }
     else openWorkbenchUi(commandId)
     return
   }
@@ -171,10 +176,12 @@ function executeSearchResult(selected: FeatureSearchResult) {
 }
 
 function onWorkbenchUiShortcut(event: KeyboardEvent) {
-  if (!hostActive || props.hidden || !(event.target instanceof Element)) return
+  if (!hostActive || props.hidden || props.uiHost?.extensions?.shortcuts.isEnabled() === false || !(event.target instanceof Element)) return
+  const scope = props.featureSearchScope, workbenches = '.excel-workbench,.document-workbench,.pdf-workbench'
+  if (scope?.matches(workbenches) && scope.contains(event.target) && event.target.closest(workbenches) !== scope) return
   if (event.target.closest('[role="dialog"]:not([data-office-shortcut-panel])')) return
   const id = workbenchUiShortcut(event)
-  if (!id) return
+  if (!id || props.uiHost?.canExecute?.(id) === false) return
   event.preventDefault()
   event.stopPropagation()
   execute(id)
@@ -240,8 +247,12 @@ watch(() => props.featureSearchScope, (scope, _previous, onCleanup) => {
 }, { immediate: true })
 watch(() => props.uiHost, (host, _previous, onCleanup) => {
   if (!host) return
-  const binding = host.bind(openWorkbenchUi)
-  onCleanup(() => binding.dispose())
+  const binding = host.bind(openWorkbenchUi, {
+    current: () => hostActive && !disposed && !props.hidden,
+    focused: () => !!props.featureSearchScope?.contains(props.featureSearchScope.ownerDocument.activeElement),
+  })
+  boundUi = binding
+  onCleanup(() => { binding.dispose(); if (boundUi === binding) boundUi = undefined })
 }, { immediate: true })
 onMounted(() => {
   observer = new ResizeObserver(() => { void measure() })

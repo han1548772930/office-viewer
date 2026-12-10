@@ -1588,6 +1588,30 @@ test('find open and close do not reclaim focus from a newer status input', async
   }
 })
 
+test('PDF search preserves a leading, trailing or standalone space through input, Worker and native replacement', async ({ page }) => {
+  await openSource(page)
+  await page.locator('.pdf-viewport').press('ControlOrMeta+h')
+  const toolbar = page.getByRole('search', { name: 'PDF 查找' }), input = toolbar.getByRole('textbox', { name: '在 PDF 中查找' })
+  await toolbar.getByRole('checkbox', { name: '区分大小写' }).check()
+  await input.fill(' Alpha ')
+  await expect(toolbar.getByText('无结果', { exact: true })).toBeVisible()
+  for (const literal of ['Alpha ', ' Alpha']) {
+    await input.fill(literal)
+    await expect(toolbar.getByText('1 / 1', { exact: true })).toBeVisible()
+    expect(await evaluateWorkbench(page, async ({ officeAPI }, text) => {
+      const outcome = await officeAPI.getActivePdf()!.search(text, { matchCase: true })
+      return outcome.matches.map(hit => hit.text)
+    }, literal)).toEqual([literal])
+  }
+  await input.fill(' ')
+  await expect(toolbar.getByText(/^[12] \/ 2$/)).toBeVisible()
+  await toolbar.getByRole('textbox', { name: '替换为' }).fill('_')
+  await toolbar.getByRole('button', { name: '替换全文档' }).click()
+  await expect.poll(() => pdfPagesText(page)).toEqual(['Alpha_alpha', 'alphabet_Alpha'])
+  await page.locator('.pdf-viewport').press('ControlOrMeta+z')
+  await expect.poll(() => pdfPagesText(page)).toEqual(['Alpha alpha', 'alphabet Alpha'])
+})
+
 test('PDF replace uses the active find settings, current page scope and one native history transaction per batch', async ({ page }) => {
   await openSource(page)
   const workbench = page.locator('.pdf-workbench')
@@ -2156,6 +2180,13 @@ test('PDF crop and paper resize use rotated page coordinates and reopen through 
   await crop.getByRole('spinbutton', { name: '左边裁剪' }).fill('10')
   await crop.getByRole('spinbutton', { name: '右边裁剪' }).fill('20')
   await crop.getByRole('spinbutton', { name: '上边裁剪' }).fill('10')
+  const left = crop.getByRole('spinbutton', { name: '左边裁剪' })
+  await left.dispatchEvent('compositionstart')
+  await expect(crop.getByRole('button', { name: '应用设置' })).toBeDisabled()
+  await left.press('Escape')
+  await expect(crop).toBeVisible()
+  await left.dispatchEvent('compositionend')
+  await expect(crop.getByRole('button', { name: '应用设置' })).toBeEnabled()
   const beforeCrop = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!
     const listener = studio.events.addEvent('BeforeCommandExecute', event => {
@@ -3077,6 +3108,21 @@ test('PDF OCR passes the selected languages to a registered recognizer and cance
   await expect(dialog).toBeHidden()
   await expect(viewport).toBeFocused()
   await expect.poll(progress).toEqual(['eng+chi_sim:200:image/png', 'abort', 'dispose'])
+  expect(await pdfSanitizeState(page)).toEqual(before)
+  // Revoking just one output mode cancels its in-flight recognizer even while
+  // the other mode keeps the overall OCR feature available.
+  await workbench.getByRole('button', { name: '识别文字', exact: true }).click()
+  await dialog.getByRole('button', { name: '生成可搜索文字' }).click()
+  await expect.poll(async () => (await progress())?.length).toBe(4)
+  const modes = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    studio.acquireCommandLock(['pdf.command.recognize-text'], { id: 'editable-only', message: '仅可导出可编辑副本' }, { unitId: pdf.getId() })
+    return [pdf.canRecognizeText(), pdf.canExportEditableOcr()]
+  })
+  expect(modes).toEqual([false, true])
+  await expect(dialog).toBeHidden()
+  await expect.poll(async () => (await progress())?.slice(-2)).toEqual(['abort', 'dispose'])
+  await expect(workbench.getByRole('button', { name: '识别文字', exact: true })).toBeEnabled()
   expect(await pdfSanitizeState(page)).toEqual(before)
   expect(await pdfPagesText(page)).toEqual(['', ''])
 })

@@ -73,11 +73,17 @@ export function useSheetFormatPainter(context: SheetFormatPainterContext) {
   const pending = shallowRef<PendingPaint | null>(null), painterError = ref('')
   const painterRequest = computed(() => pending.value?.request ?? null)
 
-  function clearPainterSession(): void { if (ownsRangeTask) rangeTask.cancel(); painter.value.cancel(); pending.value = null; painterError.value = '' }
-  watch([context.studio, unitId, context.active] as const, ([studio, currentUnitId, active], [previousStudio]) => {
-    if (previousStudio && previousStudio !== studio) previousStudio.sheetFormatPainter.cancel()
-    standalone.cancel()
-    if (!active || painterState.value.unitId !== currentUnitId) clearPainterSession()
+  function clearPainterSession(): void {
+    if (ownsRangeTask) rangeTask.cancel()
+    if (painter.value.state.unitId === unitId()) painter.value.cancel()
+    pending.value = null
+    painterError.value = ''
+  }
+  watch([context.studio, unitId, context.active, context.userId] as const, ([studio, id, active, user], [previous, previousId, , previousUser]) => {
+    if (previous !== studio || previousId !== id || previousUser !== user || !active) {
+      const store = previous?.sheetFormatPainter ?? standalone
+      if (store.state.unitId === previousId) store.cancel()
+    }
     pending.value = null
     painterError.value = ''
   }, { flush: 'sync' })

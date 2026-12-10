@@ -165,6 +165,32 @@ test('PDF selection nudges route keyboard and Facade through a cancellable comma
   expect((await objects(page))[0]?.bounds).toEqual([.2, .2, .6, .6])
 })
 
+test('PDF object context uses the hit layer; feature search uses the selected object without changing selection', async ({ page }) => {
+  const { canvas, viewport } = await open(page)
+  const id = await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, first = pdf.getPageByIndex(0)!
+    const id = first.addContentObject({ kind: 'text', bounds: [.1, .1, .4, .24], text: 'first' })!
+    first.addContentObject({ kind: 'rectangle', bounds: [.5, .5, .7, .7] })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+    studio.acquireCommandLock(['pdf.command.remove-content-object'], { id: 'keep', message: '锁定删除' }, { unitId: pdf.getId() })
+    return id
+  })
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const size = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: size.width * .2, y: size.height * .17 } })
+  await canvas.click({ button: 'right', position: { x: size.width * .6, y: size.height * .6 } })
+  await expect(page.getByRole('menuitem', { name: '置于顶层', exact: true })).toBeDisabled()
+  await expect(page.getByRole('menuitem', { name: '置于底层', exact: true })).toBeEnabled()
+  await expect(page.getByRole('menuitem', { name: '删除对象', exact: true })).toBeDisabled()
+  await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
+  await page.keyboard.press('Escape')
+  await viewport.press('ControlOrMeta+Shift+p')
+  const dialog = page.getByRole('dialog', { name: '搜索功能', exact: true })
+  await dialog.getByRole('combobox').fill('编辑文字')
+  await dialog.getByText('编辑文字', { exact: true }).click()
+  await expect(canvas.getByRole('textbox', { name: '编辑页内文字' })).toHaveValue('first')
+})
+
 test('clipboard uses selected PDF objects, and cut and paste retain author content and appearance', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const { workbench, canvas, viewport } = await open(page)
@@ -173,6 +199,7 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
     pdf.insertPage(1)
     const id = target.addContentObject({ kind: 'text', bounds: [.2, .2, .52, .32], text: '剪贴板保真',
       bold: true, fontSize: 18, textColor: [.15, .25, .75] })!
+    studio.executeCommandSync('pdf.ui.hand', { unitId: pdf.getId() })
     studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
     return id
   })
@@ -181,8 +208,8 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
   await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const pdf = officeAPI.getActivePdf()!, params = { unitId: pdf.getId(), pageId: pdf.getPageByIndex(1)!.id }
-    return ['pdf.ui.copy', 'pdf.ui.cut', 'pdf.ui.paste', 'pdf.ui.copy-text'].map(id => studio.executeCommandSync(id, params))
-  })).toEqual([false, false, false, false])
+    return ['pdf.ui.copy', 'pdf.ui.cut', 'pdf.ui.paste', 'pdf.ui.copy-text', 'pdf.ui.hand', 'pdf.ui.select-text', 'pdf.ui.select-object', 'pdf.ui.select-all-text'].map(id => studio.executeCommandSync(id, params))
+  })).toEqual(Array(8).fill(false))
   await expect(canvas).toHaveAttribute('data-pdf-selected-object', id)
   await workbench.getByRole('button', { name: '剪切', exact: true }).click()
   await expect.poll(async () => (await objects(page)).length).toBe(0)

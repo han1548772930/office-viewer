@@ -1033,18 +1033,28 @@ const totalRows = computed(() => activeSheet.value?.rowCount ?? 100)
 const freezeRows = computed(() => activeSheet.value?.freeze?.rows ?? 0)
 const freezeColumnsCount = computed(() => activeSheet.value?.freeze?.columns ?? 0)
 const isFrozen = computed(() => freezeRows.value > 0 || freezeColumnsCount.value > 0)
-const canUndo = computed(() => {
-  editFontRevision.value
-  if (contextReadOnly.value) return false
-  return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canUndoDraft
-    || editInlineDraft?.hasFormatting === true && editInlineDraft.canUndoRecorder(editRecorder)) : props.canUndo ?? false
-})
-const canRedo = computed(() => {
-  editFontRevision.value
-  if (contextReadOnly.value) return false
-  return editingKey.value && editRecorder ? !editComposing.value && (editRecorder.canRedoDraft
-    || editInlineDraft?.hasFormatting === true && editInlineDraft.canRedoRecorder(editRecorder)) : props.canRedo ?? false
-})
+type SheetHistoryDirection = 'undo' | 'redo'
+function sheetHistoryLocked(direction: SheetHistoryDirection): boolean {
+  const studio = props.studio, unitId = workbook.value.id
+  return !workbenchActive.value || contextReadOnly.value || !!studio && (studio.isDisposed
+    || studio.editor.state.activeKind !== 'workbook' || !unitId || studio.focusedWorkbenchUnitId !== unitId || studio.editor.history.activeUnit !== unitId
+    || studio.getCommandDisabledReasons(`sheet.command.${direction}`, unitId).length > 0)
+}
+function sheetHistoryAvailable(direction: SheetHistoryDirection, fromGrid = false): boolean {
+  void editFontRevision.value
+  if (sheetHistoryLocked(direction)) return false
+  if (editingKey.value) {
+    if (editComposing.value || !editRecorder) return false
+    return direction === 'undo' ? editRecorder.canUndoDraft || editInlineDraft?.hasFormatting === true && editInlineDraft.canUndoRecorder(editRecorder)
+      : editRecorder.canRedoDraft || editInlineDraft?.hasFormatting === true && editInlineDraft.canRedoRecorder(editRecorder)
+  }
+  const reported = direction === 'undo' ? props.canUndo : props.canRedo
+  if (reported === false) return false
+  const id = workbook.value.id
+  return props.studio ? !!(id && props.studio.editor.history.units[id]?.[direction].length) : reported ?? fromGrid
+}
+const canUndo = computed(() => sheetHistoryAvailable('undo'))
+const canRedo = computed(() => sheetHistoryAvailable('redo'))
 const selectedStatistics = computed<ReturnType<typeof calculateSelectionStatistics>>(previous => selecting.value && previous ? previous
   : calculateSelectionStatistics(activeSheet.value ?? { id: '', name: '', cells: {}, rowCount: 0, columnCount: 0 }, selectedRanges.value))
 const inlineSourceCell = computed(() => {
@@ -1829,7 +1839,8 @@ const { painterActive, painterUnavailable, formatPainterCanvas, painterRequest, 
   editing: () => Boolean(editingKey.value) || editComposing.value,
   canStart: () => {
     const sheet = activeSheet.value, source = selectedModelRanges().at(-1)
-    return !!sheet && !sheet.chartSheet && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'formatCells')
+    return !contextReadOnly.value && (!props.studio || props.studio.focusedWorkbenchUnitId === workbook.value.id)
+      && !!sheet && !sheet.chartSheet && !nativeSheetRestriction(sheet.nativeProtection ?? undefined, 'formatCells')
       && !!source && canEditWorksheetProtection(sheet, userId.value) && canEditProtectedRanges(sheet, [source], userId.value)
   },
   hasObjectSelection: () => selectedDrawingRefs.value.length > 0 || Boolean(focusedChart.value || selectedImageId.value || slicerControls.value.some(({ model }) => model.id === selectedSlicerId.value)),
@@ -3626,6 +3637,15 @@ function handleGridKeydown(event: KeyboardEvent) {
     switchNextSheet()
     return
   }
+  const historyDirection = sheetHistoryDirection(event)
+  if (!editingKey.value && historyDirection) {
+    const grid = target.closest('.spreadsheet-canvas'), focused = target.ownerDocument.activeElement
+    if (!workbenchActive.value || menuExtensions.value?.shortcuts.isEnabled() === false
+      || !grid?.contains(focused) || focused?.closest('input,textarea,select,[contenteditable="true"],[role="combobox"]')) return
+    event.preventDefault()
+    requestSheetHistory(historyDirection < 0 ? 'undo' : 'redo', true)
+    return
+  }
   if (activeSheet.value?.chartSheet) {
     if (!selectedImageIds.value.length && (event.ctrlKey || event.metaKey) && ['c', 'x'].includes(event.key.toLowerCase())
       && chartOverlay.value?.routeClipboardCommand(event.key.toLowerCase() === 'x' ? 'cut' : 'copy')) {
@@ -3660,12 +3680,6 @@ function handleGridKeydown(event: KeyboardEvent) {
         action === 'previous-column' || action === 'previous-row', action === 'next-column' || action === 'previous-column')
       spreadsheetCanvas.value?.focus()
     }
-    return
-  }
-  const historyDirection = sheetHistoryDirection(event)
-  if (historyDirection) {
-    event.preventDefault()
-    if (historyDirection < 0) undo(); else redo()
     return
   }
   if (handleClipboardKeydown(event)) return
@@ -3716,14 +3730,12 @@ function handleGridKeydown(event: KeyboardEvent) {
 function selectedExistingKeys(): string[] {
   return Object.keys(sheetCells.value).filter(key => { const [column, row] = splitKey(key); return containsCell(selectedRanges.value, row - 1, column) })
 }
-function undo() {
-  if (editingKey.value) { runCellDraftHistory(-1, true); return }
-  emit('undo', workbook.value.id ? { workbookId: workbook.value.id } : undefined)
-}
-
-function redo() {
-  if (editingKey.value) { runCellDraftHistory(1, true); return }
-  emit('redo', workbook.value.id ? { workbookId: workbook.value.id } : undefined)
+function requestSheetHistory(direction: SheetHistoryDirection, fromGrid = false) {
+  if (!sheetHistoryAvailable(direction, fromGrid)) return
+  if (editingKey.value) { runCellDraftHistory(direction === 'undo' ? -1 : 1, true); return }
+  const source = workbook.value.id ? { workbookId: workbook.value.id } : undefined
+  if (direction === 'undo') emit('undo', source)
+  else emit('redo', source)
 }
 
 function keepCellEditFocus(target: Element | null): boolean {
@@ -3775,7 +3787,11 @@ function runCellDraftHistory(direction: -1 | 1, includeText = false): boolean {
 function handleInlineFormatHistoryKey(event: KeyboardEvent): boolean {
   if (!editingKey.value || editComposing.value) return false
   const direction = sheetHistoryDirection(event)
-  if (!direction || !runCellDraftHistory(direction, true)) return false
+  if (!direction) return false
+  if (menuExtensions.value?.shortcuts.isEnabled() === false || sheetHistoryLocked(direction < 0 ? 'undo' : 'redo')) {
+    event.preventDefault(); event.stopPropagation(); return true
+  }
+  if (!runCellDraftHistory(direction, true)) return false
   event.preventDefault(); event.stopPropagation(); return true
 }
 
@@ -5206,7 +5222,7 @@ async function executeRibbon(commandId: string, params?: unknown) {
     return
   }
   const commands: Record<string, () => unknown> = {
-    'sheet.command.undo': undo, 'sheet.command.redo': redo,
+    'sheet.command.undo': () => requestSheetHistory('undo'), 'sheet.command.redo': () => requestSheetHistory('redo'),
     'sheet.command.set-calculation-mode': () => {
       if ((params !== 'automatic' && params !== 'manual') || !props.studio || !workbook.value.id) return
       const book = FOffice.newAPI(props.studio).getWorkbook(workbook.value.id)

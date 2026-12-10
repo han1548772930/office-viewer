@@ -203,6 +203,20 @@ function insertCustom(event?: KeyboardEvent): void {
 }
 function insertVariant(value: DocumentEmojiVariant, key: string): void { if (!controlsDisabled.value) { closeVariantMenu(key, true); insert(value.emoji) } }
 function insertRandom(): void { if (!controlsDisabled.value) insert(randomDocumentEmoji(Math.random, preferences.value.skinTone).emoji) }
+function onToneKeydown(event: KeyboardEvent): void {
+  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
+    : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0
+  if (!step || !toneMenuOpen.value || controlsDisabled.value || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+  const menu = event.currentTarget, input = event.target
+  if (!(menu instanceof HTMLElement) || !(input instanceof HTMLInputElement)) return
+  const radios = Array.from(menu.querySelectorAll<HTMLInputElement>('input[type="radio"]'))
+  const index = radios.indexOf(input)
+  if (index < 0 || radios.length !== skinToneOptions.value.length) return
+  event.preventDefault(); event.stopPropagation()
+  const next = (index + step + radios.length) % radios.length
+  preferences.value.setSkinTone(skinToneOptions.value[next]!.value)
+  radios[next]!.focus({ preventScroll: true })
+}
 function setSkinTone(value: DocumentEmojiSkinTone): void { if (!controlsDisabled.value) { preferences.value.setSkinTone(value); closeToneMenu(true); variantMenuKey.value = undefined } }
 function openVariants(event: MouseEvent, item: DocumentCharacterItem): void {
   if (controlsDisabled.value) return
@@ -330,7 +344,7 @@ onBeforeUnmount(() => { disposed = true; localeGeneration++; invalidateNavigatio
           <Popover :open="toneMenuOpen && !controlsDisabled" trigger="click" placement="bottomRight" @open-change="value => { if (!controlsDisabled || !value) toneMenuOpen = value }">
             <Tooltip :title="text('skin-tone', labels.skinTone)" :trigger="['hover', 'focus']"><Button type="text" class="document-character-picker__utility" icon-placement="end" :disabled="controlsDisabled" :aria-label="text('skin-tone', labels.skinTone)" data-tone-trigger="tone">{{ currentSkinTone.emoji }}<template #icon><ChevronDown :size="10" /></template></Button></Tooltip>
             <template #content>
-              <Form class="document-character-picker__tone-menu" layout="vertical" :disabled="controlsDisabled" :style="pickerStyle" @submit.prevent @keydown.esc.stop.prevent="closeToneMenu(true)">
+              <Form class="document-character-picker__tone-menu" layout="vertical" :disabled="controlsDisabled" :style="pickerStyle" @submit.prevent @keydown.capture="onToneKeydown" @keydown.esc.stop.prevent="closeToneMenu(true)">
                 <FormItem :label="text('skin-tone', labels.skinTone)">
                   <RadioGroup :value="preferences.skinTone" :disabled="controlsDisabled" size="small" @update:value="setSkinTone">
                     <Tooltip v-for="tone in skinToneOptions" :key="tone.value" :title="tone.title" :trigger="['hover', 'focus']"><RadioButton :value="tone.value" :disabled="controlsDisabled"><span>{{ tone.emoji }}</span><span class="document-character-picker__sr-only">{{ tone.title }}</span></RadioButton></Tooltip>

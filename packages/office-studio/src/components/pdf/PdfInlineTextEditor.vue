@@ -44,7 +44,7 @@ const placement = computed<CSSProperties>(() => {
   const { object, scale } = props
   const box = frame.value
   return { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
-    transform: `rotate(${box.angle}deg)`, outlineColor: token.value.colorPrimary,
+    transform: `rotate(${box.angle}deg)`,
     '--pdf-inline-size': `${Math.max(.1, scale * object.fontSize)}px`,
     '--pdf-inline-color': annotationHex(object.textColor), '--pdf-inline-fill': object.fill ? annotationHex(object.fill) : '#fff' }
 })
@@ -296,12 +296,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.pdf-inline-text { position: absolute; z-index: 3; outline: 1px solid; min-width: 1px; min-height: 1px; cursor: text; background: var(--pdf-inline-fill); }
+.pdf-inline-text { position: absolute; z-index: 3; min-width: 1px; min-height: 1px; cursor: text; background: var(--pdf-inline-fill); }
 .pdf-inline-canvas-host { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .pdf-inline-text :deep(textarea) {
   display: block; width: 100%; height: 100%; min-height: 0; padding: 2px; resize: none;
   font-size: var(--pdf-inline-size); color: var(--pdf-inline-color); background: var(--pdf-inline-fill);
-  border: 0; border-radius: 0; box-shadow: none;
+  border: 0; border-radius: 0; box-shadow: none; outline: none;
 }
 .pdf-inline-canvas :deep(textarea) { color: transparent; caret-color: transparent; background: transparent; -webkit-text-fill-color: transparent; }
 .pdf-inline-canvas :deep(textarea::selection) { color: transparent; background: transparent; }

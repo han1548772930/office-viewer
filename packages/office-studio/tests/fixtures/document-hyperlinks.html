@@ -49,6 +49,7 @@ function replace(next) {
   studio.editor.document.replace(normalizeDocument(next)); model.value = documentApi.value.getModel()
 }
 window.documentHyperlinkFixture = {
+  enableShortcuts: enabled => documentApi.value.workbenchUiHost().extensions.shortcuts.setEnabled(enabled),
   diagnose: () => { const state = workbench.value.$.setupState; return copy({ modal: state.modalOpen, story: state.currentStoryRange, hyperlink: state.hyperlinkState,
     host: state.editingHost, target: state.hyperlinkDialog, selection: state.selection, input: documentApi.value.getInputState() }) },
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },

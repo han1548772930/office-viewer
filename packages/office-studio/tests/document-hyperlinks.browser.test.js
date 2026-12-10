@@ -58,6 +58,20 @@ async function submit(target) {
   await dialog().getByRole('button', { name: /^应\s*用$/ }).click()
 }
 
+test('hyperlink shortcut requires one modifier and respects the public switch without disabling the toolbar', async () => {
+  await page.evaluate(() => window.documentHyperlinkFixture.select(0, 5))
+  await bridge().focus()
+  await bridge().dispatchEvent('keydown', { key: 'k', keyCode: 75, ctrlKey: true, metaKey: true, bubbles: true })
+  await expect(dialog()).toBeHidden()
+  await page.evaluate(() => window.documentHyperlinkFixture.enableShortcuts(false))
+  await bridge().press('Control+k'); await expect(dialog()).toBeHidden()
+  await (await linkButton()).click(); await expect(dialog()).toBeVisible()
+  await dialog().getByRole('button', { name: /^取\s*消$/ }).click()
+  await page.evaluate(() => window.documentHyperlinkFixture.enableShortcuts(true))
+  await openByShortcut()
+  assert.deepEqual(await history(), { undo: 0, redo: 0 })
+})
+
 for (const variant of ['classic', 'grid']) test(`${variant} toolbar and Ctrl+K edit one real hyperlink with history, style preservation and reopen`, async () => {
   await page.evaluate(value => { window.documentHyperlinkFixture.appearance(false, value); window.documentHyperlinkFixture.select(0, 10) }, variant)
   const original = authoredRuns(await snapshot())

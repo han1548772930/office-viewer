@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest'
-import { pdfClipboardHtml, pdfObjectFromClipboardHtml } from '../src/components/pdf/pdf-browser-clipboard.ts'
+import { expect, test, vi } from 'vitest'
+import { pdfClipboardHtml, pdfObjectFromClipboardHtml, writePdfObjectClipboard } from '../src/components/pdf/pdf-browser-clipboard.ts'
 import { normalizeContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { normalizePdfObjectClipboard, pdfClipboardObjectBounds } from '../src/features/pdf/pdf-object-clipboard.ts'
 import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from '../src/features/pdf/pdf-object-formatting.ts'
@@ -17,6 +17,22 @@ test('clipboard data preserves editable content and appearance while dropping ob
   expect(pdfObjectFromClipboardHtml('<p>external text</p>')).toBeUndefined()
   expect(() => pdfObjectFromClipboardHtml(html.replace('%221%2C', '%222%2C')
     .replace('version%22%3A1', 'version%22%3A2'))).toThrow(/format/)
+})
+
+test('both pending object clipboard representations reject when the source is no longer authorized', async () => {
+  let current = true
+  let accepted: Record<string, Promise<Blob>> | undefined
+  vi.stubGlobal('ClipboardItem', class {
+    constructor(readonly bodies: Record<string, Promise<Blob>>) { accepted = bodies }
+  })
+  try {
+    const clipboard = { write: async () => { await Promise.all(Object.values(accepted!)) } } as unknown as Clipboard
+    const writing = writePdfObjectClipboard(clipboard, Promise.resolve({ object: { kind: 'text', bounds: [0, 0, 1, 1], text: 'old' } }), 'old', () => current)
+    expect(Object.keys(accepted!)).toEqual(['text/html', 'text/plain'])
+    current = false
+    await expect(writing).rejects.toMatchObject({ name: 'AbortError' })
+    for (const body of Object.values(accepted!)) await expect(body).rejects.toMatchObject({ name: 'AbortError' })
+  } finally { vi.unstubAllGlobals() }
 })
 
 test('clipboard image normalization requires bounded bytes and a matching image object', () => {

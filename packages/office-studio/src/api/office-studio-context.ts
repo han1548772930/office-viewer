@@ -1,5 +1,6 @@
 import { createPinia, disposePinia } from 'pinia'
 import { shallowReactive, shallowRef, watch } from 'vue'
+import { WorkbenchUiBindings } from '../platform/ribbon/workbench-operations.ts'
 import { CommandAvailability } from '../platform/commands/command-availability.ts'
 import type { OfficeKind, DocumentModel, WorkbookModel } from '../domain/model'
 import { cloneModel } from '../domain/serialization'
@@ -7,6 +8,7 @@ import { equivalentModelData } from '../platform/commands/model-equivalence'
 import { applyExcelWorkbookView, toExcelWorkbookView } from '../services/excelViewAdapter'
 import { bindContentHistoryAuthority } from '../stores/historyStore'
 import { useEditorStore } from '../stores/editorStore'
+import { useSheetFormatPainterStore } from '../features/sheet-workbench/sheet-format-painter-store.ts'
 import { useSheetSelectionStore } from '../features/sheet-workbench/sheet-selection-store'
 import { canViewWorksheetProtection } from '../features/sheet-protection/range-protection'
 import { copyWorkbookFormulaClock } from '../features/formula/workbook-formula-clock'
@@ -78,9 +80,9 @@ export function createOfficeStudioContext(owner: OfficeStudio, kind: OfficeKind,
   const commandAvailabilityRevision = shallowRef(0)
   const commandAvailability = new CommandAvailability(() => { commandAvailabilityRevision.value++ })
   const local = new Map<PropertyKey, unknown>([
-    ['editor', editor], ['workbenchPinia', pinia], ['commands', commands], ['asynchronousCommands', asynchronousCommands],
+    ['editor', editor], ['workbenchPinia', pinia], ['sheetFormatPainter', useSheetFormatPainterStore(pinia)], ['commands', commands], ['asynchronousCommands', asynchronousCommands],
     ['commandAvailability', commandAvailability], ['commandAvailabilityRevision', commandAvailabilityRevision],
-    ['workbenchUiOwners', new Map()], ['stopModelSync', releases], ['recentDocumentPastes', new Map()],
+    ['workbenchUiOwners', new WorkbenchUiBindings()], ['stopModelSync', releases], ['recentDocumentPastes', new Map()],
     ['pendingDocumentInputPublications', new Set<string>()], ['pendingSheetSelection', undefined], ['publishedSheetSelection', undefined],
     ['_activeWorkbookId', kind === 'workbook' ? unitId : owner.activeWorkbookId],
     ['_activeDocumentId', kind === 'document' ? unitId : owner.activeDocumentId],

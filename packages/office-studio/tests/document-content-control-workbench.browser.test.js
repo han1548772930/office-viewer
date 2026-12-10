@@ -33,6 +33,23 @@ const control = (model, id) => model.contentControls.find(control => control.id 
 const blockText = (model, id) => model.blocks.find(block => block.id === id).runs.map(run => run.text).join('')
 const inputBridge = () => page.locator('.document-input-bridge')
 function valueButton(label) { return page.getByRole('button', { name: '编辑' + label, exact: true }) }
+test('the content control insertion operation and its add-command lock both stop delayed toolbar actions', async () => {
+  await page.evaluate(() => window.contentControlFixture.outside())
+  await page.setViewportSize({ width: 2800, height: 900 })
+  await page.getByRole('tab', { name: '插入', exact: true }).click()
+  const main = page.locator('[data-ribbon-item="doc-controls"]:visible').getByRole('button', { name: '内容控件', exact: true })
+  await expect(main).toBeEnabled()
+  const model = await snapshot(), before = await history()
+  for (const id of ['doc.operation.insert-content-control', 'doc.command.add-content-control']) {
+    await page.evaluate(cmd => window.contentControlFixture.lockInsertion(cmd), id)
+    await expect(main).toBeDisabled()
+    await page.evaluate(() => window.contentControlFixture.invokeInsert('checkbox'))
+    assert.deepEqual(await snapshot(), model); assert.deepEqual(await history(), before)
+    await page.evaluate(() => window.contentControlFixture.lockInsertion(null))
+    await expect(main).toBeEnabled()
+  }
+})
+
 async function openEditor(label) {
   await page.evaluate(label => window.contentControlFixture.selectValueLabel(label), label)
   await valueButton(label).click()

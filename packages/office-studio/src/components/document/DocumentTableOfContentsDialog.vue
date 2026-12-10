@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Alert, Checkbox, Form, FormItem, Modal, Select, theme } from 'antdv-next'
+import { Alert, Checkbox, Form, FormItem, Modal, RadioGroup, Select, theme } from 'antdv-next'
 import { computed, inject, ref, watch } from 'vue'
 import { OfficeTranslatorKey } from '../../i18n/office-i18n.ts'
 import type { DocumentTocOptions, DocumentTocUpdateMode } from '../../features/document/toc/document-toc.ts'
@@ -75,7 +75,7 @@ function apply() {
     :title="t(mode === 'insert' ? 'document.toc.custom' : 'document.toc.update', mode === 'insert' ? 'Custom table of contents' : 'Update Table of Contents')"
     :ok-text="t('common.apply', 'Apply')"
     :cancel-text="t('common.cancel', 'Cancel')"
-    :width="500"
+    :width="mode === 'insert' ? 520 : 420"
     :ok-button-props="{ disabled: disabled || composing || currentUpdateState?.available === false }"
     :focus-trigger-after-close="false"
     :keyboard="!composing" :closable="{ afterClose: () => emit('closed'), disabled: composing }" :mask-closable="!composing" :cancel-button-props="{ disabled: composing }"
@@ -105,7 +105,7 @@ function apply() {
       </div>
       <FormItem v-else class="toc-update-mode" :label="t('document.toc.update', 'Update Table of Contents')"
         :help="currentUpdateState?.reason" :validate-status="currentUpdateState?.available === false ? 'warning' : undefined">
-        <Select v-model:value="draftUpdateMode" :options="updateOptions" />
+        <RadioGroup v-model:value="draftUpdateMode" orientation="vertical" :options="updateOptions" :disabled="disabled" :aria-label="t('document.toc.update', 'Update Table of Contents')" />
       </FormItem>
       <section v-if="mode === 'insert'" class="toc-preview" :class="{ 'toc-preview-modern': draft.format === 'modern' }" :style="previewStyle" :aria-label="t('document.toc.preview', 'Preview')">
         <span class="toc-preview-title">{{ t('document.toc.preview', 'Preview') }}</span>
@@ -127,11 +127,11 @@ function apply() {
 .toc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .toc-dialog :deep(.ant-form-item) { min-width: 0; margin-bottom: 0; }
 .toc-options { display: grid; gap: 10px; }
-.toc-leader, .toc-update-mode { display: grid; grid-template-columns: minmax(0, 1fr) 190px; align-items: center; column-gap: 12px; }
-.toc-update-mode { grid-template-columns: minmax(0, 1fr) 240px; }
+.toc-leader { display: grid; grid-template-columns: minmax(0, 1fr) 190px; align-items: center; column-gap: 12px; }
+.toc-update-mode :deep(.ant-radio-group) { display: flex; flex-direction: column; gap: 12px; }
 .toc-leader :deep(.ant-form-item-label), .toc-update-mode :deep(.ant-form-item-label) { padding: 0; }
 .toc-leader :deep(.ant-form-item-control), .toc-update-mode :deep(.ant-form-item-control) { min-width: 0; }
-.toc-update-mode :deep(.ant-select) { width: 100%; }
+
 .toc-preview { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid; }
 .toc-preview-modern { gap: 8px; }
 .toc-preview-title { color: var(--toc-leader-color); font-size: 12px; }

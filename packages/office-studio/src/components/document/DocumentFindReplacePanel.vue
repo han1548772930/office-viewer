@@ -7,7 +7,7 @@ import type { DocumentSearchReplaceResult } from '../../api/document-search-comm
 
 const props = defineProps<{
   query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; inSelection: boolean; scope: DocumentSearchScope
-  replaceRevealed: boolean; isShortcutEnabled: () => boolean
+  replaceRevealed: boolean; revealDisabled: boolean; isShortcutEnabled: () => boolean
   matches: readonly DocumentContentSearchMatch[]; selectedIndex: number; disabled?: boolean; selectionAvailable: boolean
   canReplaceCurrent: boolean; canReplaceAll: boolean; error?: string; result?: Pick<DocumentSearchReplaceResult, 'success' | 'failure'>
   busy?: boolean; progress?: number; status?: string; label: (key: string, fallback: string) => string
@@ -79,7 +79,7 @@ defineExpose({ focus })
       </FormItem>
       <Button size="small" :disabled="!matches.length || composing" @click="resultsOpen = !resultsOpen">{{ label('results', '结果列表') }}</Button>
       <Button v-if="busy" size="small" @click="emit('cancel')">{{ label('cancel', '取消查找') }}{{ progress === undefined ? '' : ` ${Math.round(progress * 100)}%` }}</Button>
-      <Button v-if="!replaceRevealed" size="small" :disabled="disabled || composing" @click="emit('revealReplace')">{{ label('replace', 'Replace') }}</Button>
+      <Button v-if="!replaceRevealed" size="small" :disabled="revealDisabled || disabled || composing" @click="emit('revealReplace')">{{ label('replace', 'Replace') }}</Button>
       <Tooltip :title="label('close', 'Close find')"><Button type="text" size="small" :disabled="composing" :aria-label="label('close', 'Close find')" @click="emit('close')"><X :size="14" /></Button></Tooltip>
     </div>
     <div v-if="replaceRevealed" class="replace-row">

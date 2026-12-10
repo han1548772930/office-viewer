@@ -11,9 +11,10 @@ import type { DrawCommand, RenderSurface } from '../../rendering/contracts.ts'
 import { createRenderSurface } from '../../rendering/createRenderSurface.ts'
 import { interactionTint } from '../../rendering/interaction-colors.ts'
 import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
+import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { annotationHex, hitPdfAnnotation, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, objectDraftCommands, objectFrameCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
@@ -76,8 +77,7 @@ const props = defineProps<{
   selectedCell?: PdfTableCellPosition
   pickObject?: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean
   applyObjectTransform?: (id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown) => boolean
-  copyObject?: boolean
-  cutObject?: boolean
+  objectContextItems?: (object: PdfContentObject) => RibbonItem[]
   pasteObject?: boolean
   contextItems?: readonly RibbonItem[]
 }>()
@@ -153,18 +153,17 @@ const menuItems = computed<MenuItemType[]>(() => {
   const items: MenuItemType[] = []
   if (pageMenu.value?.copy) items.push({ key: 'copy', label: '复制文字' })
   if (pageMenu.value?.copy && props.replaceTextSelection) items.push({ key: 'replace-text-selection', label: '查找或替换选中文字' })
-  if (pageMenu.value?.object) items.push({ key: 'copy-object', label: '复制', disabled: !props.copyObject },
-    { key: 'cut-object', label: '剪切', disabled: !props.cutObject })
-  if (pageMenu.value?.object?.kind === 'text' || pageMenu.value?.object?.body) items.push({ key: 'edit-text', label: '编辑文字' })
-  if (pageMenu.value?.object?.chart) items.push({ key: 'edit-chart', label: '编辑图表数据' })
+  const object = pageMenu.value?.object
+  const objectEntries = object ? props.objectContextItems?.(object) ?? [] : []
+  const addObject = (item: RibbonItem) => items.push({ key: item.id, label: item.title, disabled: item.disabled, danger: item.commandId === PDF_WORKBENCH_ACTIONS.removeObject })
+  const split = objectEntries.findIndex(item => item.commandId === PDF_WORKBENCH_ACTIONS.objectProperties)
+  objectEntries.slice(0, split < 0 ? objectEntries.length : split).forEach(addObject)
   if (props.pasteObject) items.push({ key: 'paste-object', label: '粘贴' })
   if (pageMenu.value?.link) items.push({ key: 'edit', label: '编辑链接', disabled: !props.updateLink },
     { key: 'remove', label: '删除链接', danger: true, disabled: !props.removeLink })
   if (pageMenu.value?.annotation) items.push({ key: 'edit-annotation', label: '编辑批注', disabled: !props.updateAnnotation },
     { key: 'remove-annotation', label: '删除批注', danger: true, disabled: !props.removeAnnotation })
-  if (pageMenu.value?.object) items.push({ key: 'properties', label: '对象属性' }, { key: 'front', label: '置于顶层' }, { key: 'back', label: '置于底层' },
-    { key: 'forward', label: '上移一层' }, { key: 'backward', label: '下移一层' }, { key: 'remove-object', label: '删除对象', danger: true })
-  if (pageMenu.value?.object?.kind === 'image') items.push({ key: 'replace-image', label: '替换图片' })
+  if (split >= 0) objectEntries.slice(split).forEach(addObject)
   if (contextMenu.value.items.length) {
     if (items.length) items.push({ type: 'divider' })
     items.push(...contextMenu.value.items)
@@ -585,8 +584,7 @@ function paint(current: RenderSurface): void {
     const object = objectPreview ? { ...props.selectedObject, angle: objectPreview.angle } : props.selectedObject
     if (props.selectedCell) commands.push(...tableCellFrameCommands(object, bounds, props.selectedCell, width, height, props.page.rotation,
       token.value.colorPrimary, interactionTint(token.value.colorPrimary, .12)))
-    commands.push(...objectFrameCommands(bounds, object.angle, width, height, token.value.colorPrimary,
-      token.value.colorBgContainer, width / props.width, !props.transformLocked && !props.paintingFormat, objectControls.value))
+
   }
   current.render({ width, height, background: '#fff', commands })
 }
@@ -644,6 +642,9 @@ onBeforeUnmount(() => {
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>
     <slot />
+    <PdfTransformControls v-if="painted && objectControls && (!objectPointer.preview.value || objectPointer.preview.value.moving)" :controls="objectControls"
+      :region="viewportRegion" :bounds="objectPointer.preview.value?.bounds ?? selectedObject!.bounds" :angle="objectPointer.preview.value?.angle ?? selectedObject!.angle"
+      :color="token.colorPrimary" :paper="token.colorBgContainer" :handles="!transformLocked && !paintingFormat" />
   </div>
 </template>
 

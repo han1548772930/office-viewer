@@ -38,6 +38,8 @@ const userIds = ref('')
 const error = ref('')
 const selectedRule = computed(() => rules.value.find(rule => rule.id === selectedId.value))
 const scopedTargets = computed(() => props.targets.filter(target => target.scope === scope.value))
+const canSave = computed(() => props.open && !props.readOnly && (scope.value === 'document'
+  || scopedTargets.value.some(target => target.id === targetId.value)))
 const actionOptions = computed(() => scope.value === 'document'
   ? [
       { value: 'view', label: t('doc.permissions.action.view', 'View') },
@@ -82,6 +84,7 @@ function parseUserIds(value: string): string[] {
 }
 
 function saveRule() {
+  if (!canSave.value) return
   error.value = ''
   try {
     const draft = {
@@ -93,7 +96,7 @@ function saveRule() {
     }
     const current = selectedRule.value
     const rule = current
-      ? { ...draft, id: current.id } as DocumentPermissionRule
+      ? { ...draft, id: current.id, ...(current.exceptUserIds && { exceptUserIds: [...current.exceptUserIds] }) }
       : createDocumentPermissionRule(rules.value, draft)
     const next = upsertDocumentPermissionRule(rules.value, rule)
     validateDocumentPermissionRules(next)
@@ -106,7 +109,7 @@ function saveRule() {
 }
 
 function deleteRule() {
-  if (!selectedRule.value) return
+  if (!props.open || props.readOnly || !selectedRule.value) return
   try {
     rules.value = removeDocumentPermissionRule(rules.value, selectedRule.value.id)
     loadRule(rules.value[0])
@@ -165,7 +168,7 @@ function ruleLabel(rule: DocumentPermissionRule): string {
         </FormItem>
         <p v-if="error" class="permission-error" role="alert">{{ error }}</p>
         <div class="permission-actions">
-          <Button type="primary" :disabled="readOnly || (scope !== 'document' && !targetId)" @click="saveRule">{{ t('doc.permissions.save-rule', 'Save rule') }}</Button>
+          <Button type="primary" :disabled="!canSave" @click="saveRule">{{ t('doc.permissions.save-rule', 'Save rule') }}</Button>
           <Button v-if="selectedRule" danger :disabled="readOnly" @click="deleteRule">{{ t('doc.permissions.delete-rule', 'Delete rule') }}</Button>
         </div>
       </Form>

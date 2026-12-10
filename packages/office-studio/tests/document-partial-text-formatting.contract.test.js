@@ -78,6 +78,18 @@ test('half-open family changes preserve the other marks, links, source records, 
   assert.equal(uniform.marks.fontFamily, 'Tahoma'); assert.ok(uniform.mixedMarks.includes('fontSize'))
 })
 
+test('standalone tone marks do not select the East Asian font slot; Hangul and supplementary Han still do', () => {
+  for (const [text, east] of [['˪', false], ['〮', false], ['𖿰', false], ['한〮', true], ['𠀀', true]]) {
+    const model = bodyModel(), block = model.blocks[0]
+    block.runs = [createRun(text, { fontFamily: 'Georgia', eastAsiaFontFamily: 'SimSun' })]
+    const selection = range(block.id, 0, text.length)
+    assert.equal(documentToolbarState(model, selection).marks.fontFamily, east ? 'SimSun' : 'Georgia')
+    executeDocumentCommand(model, selection, { id: 'doc.command.format-text', patch: { fontFamily: 'Tahoma' } }, context(model))
+    assert.equal(block.runs[0].fontFamily, 'Tahoma')
+    assert.equal(block.runs[0].eastAsiaFontFamily, east ? 'Tahoma' : 'SimSun')
+  }
+})
+
 test('a size-only change and no-op formatting retain unrelated attributes and do not regenerate unaffected runs', () => {
   const runs = [createRun('A中', { fontFamily: 'Georgia', eastAsiaFontFamily: '宋体', fontSize: 18, bold: true, color: '#123456', href: 'https://example.org' }), createRun('tail')]
   const changed = formatDocumentRunRange(runs, 0, 2, { fontSize: 24 })

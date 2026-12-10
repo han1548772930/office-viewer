@@ -191,7 +191,9 @@ const codeFieldHost = () => {
   if (!sectionId) throw new Error('The current document must contain the actual field Code header')
   return { kind: 'story', sectionId, story: 'header' }
 }
+let pageSetupLock
 window.documentStructuredFixture = {
+  lockPageSetup: command => { pageSetupLock?.dispose(); pageSetupLock = command ? studio.acquireCommandLock([command], { id: 'draft-page-lock', message: 'Page settings locked' }, { unitId: api.value.id }) : undefined },
   ready: () => { const state = workbench.value?.$.setupState; return state?.footerLayoutPublication?.complete === true && state.footerLayoutPublication.source === state.model },
   codeControlValues,
   snapshot: () => copy(api.value?.getModel() ?? model.value), notices,

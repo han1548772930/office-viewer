@@ -47,6 +47,43 @@ async function contextProperty(blockId, name) {
   return page.getByRole('dialog')
 }
 
+test('section settings follows the start of a traditional body selection and rejects delayed operations from a table', async () => {
+  await page.goto(baseURL + '?table')
+  await page.waitForFunction(() => window.documentStructuredFixture.ready())
+  const open = () => page.evaluate(() => window.documentStructuredFixture.operation('sidebar.operation.doc-section-setting-panel'))
+  const select = (start, end) => page.evaluate(([a, b]) => window.documentStructuredFixture.select(a, 0, b, 1), [start, end])
+  const panel = page.locator('.section-settings:visible')
+  const before = await history()
+  await select('tail', 'tail'); await open(); await expect(panel).toBeVisible()
+  const dock = page.locator('.document-settings-dock')
+  const width = await dock.evaluate(node => node.getBoundingClientRect().width)
+  assert.ok(Math.abs(width - 300) <= 2)
+  await panel.getByRole('spinbutton').first().press('Escape'); await expect(panel).toBeHidden()
+  await expect(page.getByRole('textbox', { name: '文档文字输入', exact: true })).toBeFocused()
+  await open(); await expect(panel).toBeVisible()
+  await select('table-cell', 'tail'); await expect(panel).toBeHidden()
+  await open(); await expect(panel).toBeHidden()
+  await select('tail', 'table-cell'); await open(); await expect(panel).toBeHidden()
+  assert.deepEqual(await history(), before)
+})
+
+test('page settings keeps its draft when page setup is locked, without treating an open-operation lock as an edit lock', async () => {
+  const open = () => page.evaluate(() => window.documentStructuredFixture.operation('doc.operation.open-page-settings'))
+  const lock = id => page.evaluate(id => window.documentStructuredFixture.lockPageSetup(id), id)
+  const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
+  const before = await history()
+  await lock('doc.operation.open-page-settings'); await open(); await expect(dialog).toBeHidden()
+  await lock(null); await open()
+  const width = dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true })
+  await width.fill('855'); await width.press('Tab')
+  const apply = dialog.getByRole('button', { name: /^应\s*用$/ })
+  await lock('docs.command.page-setup'); await expect(apply).toBeDisabled()
+  await expect(width).toHaveValue(/^855(?:\.0)?$/); assert.deepEqual(await history(), before)
+  await lock('doc.operation.open-page-settings'); await expect(apply).toBeEnabled()
+  await apply.click(); await expect(dialog).toBeHidden()
+  assert.equal((await history()).undo, before.undo + 1)
+})
+
 const characterPopupCases = [
   ['classic', false, '', 'code-p', undefined],
   ['grid', true, '?auxiliary', 'header-code-p', { kind: 'story', sectionId: 'first', story: 'header' }],
@@ -123,6 +160,23 @@ async function openCharacterPicker(mode) {
 }
 const characterSearch = picker => picker.locator('.document-character-picker__search input.ant-input')
 const chosenCharacters = () => page.evaluate(() => window.documentStructuredFixture.characterPreferences())
+
+test('tone arrows wrap within the open chooser and change only the preference; Escape returns to its trigger', async () => {
+  await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))
+  const before = await source(), previous = await history(), picker = await openCharacterPicker('emoji')
+  const trigger = picker.locator('[data-tone-trigger]')
+  await trigger.click()
+  const radios = page.locator('.document-character-picker__tone-menu:visible').getByRole('radio')
+  await radios.first().focus()
+  for (const [key, index, value] of [['ArrowUp', 5, '🏿'], ['ArrowRight', 0, ''], ['ArrowDown', 1, '🏻'], ['ArrowLeft', 0, '']]) {
+    await page.keyboard.press(key)
+    await expect(radios.nth(index)).toBeFocused(); await expect(radios.nth(index)).toBeChecked()
+    assert.equal((await chosenCharacters()).skinTone, value)
+  }
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused(); await expect(picker).toBeVisible()
+  assert.equal(await source(), before); assert.deepEqual(await history(), previous)
+})
 
 test('catalog and uniform/mixed-tone inserts keep the real popup open, advance one caret and promote only accepted preferences', async () => {
   await page.evaluate(() => window.documentStructuredFixture.select('code-p', 1))

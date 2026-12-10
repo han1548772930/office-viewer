@@ -6,7 +6,7 @@ const vite = await createServer({ configFile: './vite.config.ts', server: { midd
 afterAll(() => vite.close())
 
 const { normalizeDocument } = await vite.ssrLoadModule('/packages/office-studio/src/parser/documentNormalizer.ts')
-const { createChecklistParagraph, documentHtml } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
+const { createChecklistParagraph, createParagraph, documentHtml } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/model/document-model.ts')
 const { executeDocumentCommand } = await vite.ssrLoadModule('/packages/office-studio/src/features/document/commands/document-commands.ts')
 
 function envelope(blocks) {
@@ -46,6 +46,16 @@ test('checklist mutations toggle one task and ordinary paragraphs can join a sha
   assert.equal(plain.type, 'checklist')
   assert.equal(plain.checklist.listId, 'tasks')
   assert.equal(plain.checklist.checked, false)
+})
+
+test('starting a checklist across mixed paragraphs creates one new unchecked group without modifying its neighbor', () => {
+  const neighbor = createChecklistParagraph('neighbor', true, 'existing'), task = createChecklistParagraph('task', true, 'existing'), plain = createParagraph('plain')
+  const model = { ...normalizeDocument(envelope([])), blocks: [neighbor, task, plain] }
+  executeDocumentCommand(model, { anchor: { blockId: plain.id, offset: 2 }, focus: { blockId: task.id, offset: 0 } }, { id: 'doc.command.set-block-type', type: 'checklist' })
+  assert.deepEqual(neighbor.checklist, { listId: 'existing', checked: true })
+  assert.notEqual(task.checklist.listId, 'existing')
+  assert.equal(task.checklist.checked, false)
+  assert.deepEqual(plain.checklist, task.checklist)
 })
 
 test('internal HTML snapshot keeps checklist state and list grouping', () => {

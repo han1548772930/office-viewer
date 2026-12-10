@@ -42,6 +42,25 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
 })
 
+test('a unit create-table lock acquired after opening disables confirmation without discarding the dialog', async ({ page }) => {
+  const before = await state(page)
+  await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
+  const button = ribbon(page).getByRole('button', { name: '表格', exact: true })
+  await button.click()
+  await page.getByRole('menuitem', { name: '插入表格', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '插入表格', exact: true })
+  const insert = dialog.getByRole('button', { name: /^插\s*入$/ })
+  await expect(insert).toBeEnabled()
+  await evaluateWorkbench(page, ({ studio }) => {
+    studio.acquireCommandLock(['doc.command.create-table'], { id: 'table-lock', message: '禁止创建表格' }, { unitId: studio.activeDocumentId })
+  })
+  await expect(insert).toBeDisabled()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: /^取\s*消$/ }).click()
+  await expect(button).toBeDisabled()
+  expect(await state(page)).toEqual(before)
+})
+
 test('header session preserves the body caret while inserting a field and restores the previous tab', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await bridge(page).focus(); await bridge(page).pressSequentially('Body')

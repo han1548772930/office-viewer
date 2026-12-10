@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { PDF_COMMANDS, pdfUnitsFor } from '../src/api/pdf-facade.ts'
 import * as api from '../src/index.ts'
 import { createWorkspaceHistoryOperations } from '../../../examples/workbench/src/workspace-history-operations.ts'
 
@@ -56,6 +57,55 @@ test('history command aliases replay the same unit stack and publish only histor
     assert.deepEqual(kind === 'workbook' ? doc.getModel() : studio.getWorkbookModel(book.id), neighbor)
     assert.deepEqual(observed, ['BeforeUndo', 'Undo', 'BeforeRedo', 'Redo'].map(name => [name, target.id, kind]))
     assert.deepEqual(generic, [])
+  }
+})
+
+test('history aliases resolve locks on the target unit and recheck leases acquired in BeforeUndo', async t => {
+  const { studio, office, book, doc } = runtime(t)
+  studio.setActiveKind('document')
+  const reason = { id: 'history-freeze', message: 'history frozen' }
+  const docLock = studio.acquireCommandLock(['core.command.undo'], reason, { unitId: doc.id })
+  assert.deepEqual(studio.getCommandDisabledReasons('sheet.command.undo'), [])
+  assert.deepEqual(studio.getCommandDisabledReasons('doc.command.undo'), [reason])
+  const original = snapshot(studio, book, doc)
+  assert.throws(() => office.executeCommandSync('doc.command.undo', undefined), /history frozen/)
+  await assert.rejects(office.executeCommand('univer.command.undo', { kind: 'document' }), /history frozen/)
+  assert.deepEqual(snapshot(studio, book, doc), original)
+  // No explicit unitId: the requested kind is authoritative even with Docs focused.
+  assert.equal(await office.executeCommand('core.command.undo', { kind: 'workbook' }), true)
+  docLock.dispose()
+  const before = snapshot(studio, book, doc)
+  let late
+  const hook = office.addEvent(office.Event.BeforeRedo, () => { late = studio.acquireCommandLock(['core.command.redo'], reason, { unitId: book.id }) })
+  try {
+    assert.throws(() => office.executeCommandSync('sheet.command.redo', { unitId: book.id }), /history frozen/)
+    assert.deepEqual(snapshot(studio, book, doc), before)
+  } finally { hook.dispose(); late?.dispose() }
+  assert.equal(office.executeCommandSync('sheet.command.redo', { unitId: book.id }), true)
+})
+
+test('PDF history rechecks a command lock acquired by a synchronous write guard before moving either stack', t => {
+  const studio = new api.OfficeStudio(), office = api.FOffice.newAPI(studio)
+  t.onTestFinished(() => studio.dispose())
+  const pdf = office.createPdf(), unitId = pdf.getId(), pageId = pdf.getPageByIndex(0).id
+  assert.equal(pdf.changePages({ type: 'rotate', pageId, degrees: 90 }), true)
+  for (const direction of ['undo', 'redo']) {
+    const revision = pdf.getRevision(), before = pdf.save()
+    const available = () => direction === 'undo' ? pdf.canUndo() : pdf.canRedo()
+    let lease
+    const hook = pdfUnitsFor(studio).captureSynchronizedUnit(unitId).guardWrite(() => {
+      lease = studio.acquireCommandLock([PDF_COMMANDS[direction]], { id: 'pdf-history', message: 'PDF history locked' }, { unitId })
+    })
+    try {
+      assert.equal(available(), true)
+      assert.throws(() => pdf[direction](), /PDF history locked/)
+      assert.equal(available(), false)
+      assert.equal(pdf.getRevision(), revision)
+      assert.deepEqual(pdf.save(), before)
+    } finally { hook.dispose(); lease?.dispose() }
+    assert.equal(available(), true)
+    assert.equal(pdf[direction](), true)
+    assert.equal(pdf.getPageByIndex(0).getGeometry().rotation, direction === 'undo' ? 0 : 90)
   }
 })
 

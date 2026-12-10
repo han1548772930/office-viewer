@@ -32,7 +32,11 @@ const direction = computed(() => ['ar-SA', 'fa-IR'].includes(studio.regionalSett
 watch(() => studio.editor.workbook.model, model => { view.value = toExcelWorkbookView(model) }, { flush: 'sync' })
 studio.events.addEvent('CommandExecuted', event => commands.push(copy(event)))
 studio.events.addEvent('BeforeCommandExecute', event => { if (canceled.value && ['sheet.command.set-font-family', 'sheet.command.set-font-size', 'sheet.command.increase-font-size', 'sheet.command.decrease-font-size'].includes(event.id)) { cancellations.push(event.id); event.cancel = true } })
+let historyLock, shortcutLease
 window.sheetFontFixture = {
+  activeKind: kind => studio.setActiveKind(kind),
+  lockHistory: id => { historyLock?.dispose(); historyLock = id ? studio.acquireCommandLock([id], { id: 'history-check', message: 'history locked' }, { unitId: initial.id }) : undefined },
+  shortcuts: disabled => { shortcutLease?.dispose(); shortcutLease = disabled ? api.getShortcut().disableShortcut() : undefined },
   snapshot: () => copy(studio.editor.workbook.model),
   history: (id = studio.activeWorkbookId) => { const unit = studio.editor.history.units[id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0 } },
   commands: () => copy(commands), notifications: () => copy(notifications), cancellations: () => [...cancellations],
@@ -208,6 +212,36 @@ test('grid history matches virtual Z/Y and leaves unrelated modified chords unto
   await key({ keyCode: 89, key: 'Y', shiftKey: true })
   assert.deepEqual(await history(), { undo: 0, redo: 1 })
   await key({ keyCode: 89 })
+  await expect.poll(history).toEqual({ undo: 1, redo: 0 })
+})
+
+test('sheet and core history locks apply to the Ribbon and grid without consuming the workbook entry', async () => {
+  await selectRange('A1'); await submitFont('size', '15')
+  const undo = (await homeItem('sheet.command.undo')).getByRole('button')
+  await page.evaluate(() => window.sheetFontFixture.activeKind('document'))
+  await expect(undo).toBeDisabled()
+  await grid().press('Control+z')
+  assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  await page.evaluate(() => window.sheetFontFixture.activeKind('workbook'))
+  await expect(undo).toBeEnabled()
+  // A stale key targeted at the Canvas must not replay while a Ribbon editor owns focus.
+  await (await fontInput('size')).focus()
+  await grid().dispatchEvent('keydown', { key: 'z', keyCode: 90, ctrlKey: true })
+  assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  for (const lock of ['sheet.command.undo', 'core.command.undo']) {
+    await page.evaluate(id => window.sheetFontFixture.lockHistory(id), lock)
+    await expect(undo).toBeDisabled()
+    await grid().press('Control+z')
+    assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  }
+  await page.evaluate(() => { window.sheetFontFixture.lockHistory(); window.sheetFontFixture.shortcuts(true) })
+  await expect(undo).toBeEnabled()
+  await grid().press('Control+z')
+  assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  await undo.click()
+  await expect.poll(history).toEqual({ undo: 0, redo: 1 })
+  await page.evaluate(() => window.sheetFontFixture.shortcuts(false))
+  await grid().press('Control+y')
   await expect.poll(history).toEqual({ undo: 1, redo: 0 })
 })
 

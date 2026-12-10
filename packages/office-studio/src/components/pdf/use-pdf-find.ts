@@ -24,6 +24,7 @@ export function firstPdfFindHit(
 export function usePdfFind(
   document: () => FPdf, revision: Ref<number>, canView: Ref<boolean>, currentUser: () => string,
   currentId: Ref<string>, queue: PdfRasterQueue, navigate: (id: string) => boolean, canEdit: Ref<boolean>,
+  replacementAllowed: (scope: 'page' | 'document') => boolean = () => true,
 ) {
   const open = ref(false)
   const replaceOpen = ref(false)
@@ -50,6 +51,7 @@ export function usePdfFind(
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: AbortController | undefined
+  const replacementScope = ref<'page' | 'document'>()
   let replacementPage: string | undefined
   let pendingReplacement: AbortController | undefined
 
@@ -78,7 +80,7 @@ export function usePdfFind(
   async function run(direction: 1 | -1 = 1): Promise<void> {
     clear()
     const pdf = document(), fromRevision = revision.value, userId = currentUser(), text = query.value
-    if (!open.value || !canView.value || !text.trim() || !pdf.can('view') || replacing.value || pdf.getRevision() !== fromRevision) return
+    if (!open.value || !canView.value || !text.length || !pdf.can('view') || replacing.value || pdf.getRevision() !== fromRevision) return
     const request = new AbortController()
     const { signal } = request
     const options = { matchCase: matchCase.value, wholeWord: wholeWord.value, signal }
@@ -102,7 +104,7 @@ export function usePdfFind(
 
   function step(direction: 1 | -1): boolean {
     const pdf = document()
-    if (busy.value || replacing.value || !open.value || !canView.value || !query.value.trim()
+    if (busy.value || replacing.value || !open.value || !canView.value || !query.value.length
       || !pdf.can('view') || pdf.getRevision() !== revision.value) return false
     const total = outcome.value?.matches.length ?? 0
     if (total) return choose(index.value < 0 ? firstPdfFindHit(outcome.value!.matches, document().getPages(), currentId.value, direction)
@@ -114,13 +116,14 @@ export function usePdfFind(
   function schedule(): void {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
-    if (open.value && canView.value && !replacing.value && query.value.trim()) timer = setTimeout(() => { void run() }, 180)
+    if (open.value && canView.value && !replacing.value && query.value.length) timer = setTimeout(() => { void run() }, 180)
   }
 
   function stopReplacement(): void {
     pendingReplacement?.abort()
     replacementPage = undefined
     pendingReplacement = undefined
+    replacementScope.value = undefined
     replacing.value = false
   }
 
@@ -132,7 +135,7 @@ export function usePdfFind(
   function replace(scope: 'page' | 'document'): boolean {
     const pdf = document(), userId = currentUser(), pageId = currentId.value, fromRevision = revision.value
     const text = query.value, nextText = replacement.value
-    if (!open.value || !replaceOpen.value || !text.trim() || busy.value || replacing.value || !canEdit.value || !canView.value
+    if (!replacementAllowed(scope) || !open.value || !replaceOpen.value || !text.length || busy.value || replacing.value || !canEdit.value || !canView.value
       || !(scope === 'page' ? hasPageHits.value : hasDocumentHits.value) || !pdf.can('edit') || !pdf.can('view') || pdf.getRevision() !== fromRevision) return false
     clear()
     replaced.value = undefined
@@ -147,8 +150,10 @@ export function usePdfFind(
     const { signal } = request
     replacementPage = scope === 'page' ? pageId : undefined
     pendingReplacement = request
+    replacementScope.value = scope
+    if (pendingReplacement !== request) return false
     replacing.value = true
-    const owns = () => pendingReplacement === request && !signal.aborted && open.value && replaceOpen.value && canEdit.value && canView.value
+    const owns = () => pendingReplacement === request && !signal.aborted && replacementAllowed(scope) && open.value && replaceOpen.value && canEdit.value && canView.value
       && document() === pdf && currentUser() === userId && pdf.can('edit') && pdf.can('view')
     const options = { pageIds: scope === 'page' ? [pageId] : undefined, matchCase: matchCase.value, wholeWord: wholeWord.value, signal }
     async function run(): Promise<void> {
@@ -166,6 +171,7 @@ export function usePdfFind(
         if (pendingReplacement === request) {
           replacementPage = undefined
           pendingReplacement = undefined
+          replacementScope.value = undefined
           replacing.value = false
           schedule()
         }
@@ -174,6 +180,10 @@ export function usePdfFind(
     void run()
     return true
   }
+
+  watch(() => !replacementScope.value || replacementAllowed(replacementScope.value), allowed => {
+    if (!allowed && pendingReplacement) cancelReplacement()
+  }, { flush: 'sync' })
 
   watch(currentId, page => {
     if (pendingReplacement && replacementPage !== undefined && replacementPage !== page) cancelReplacement()

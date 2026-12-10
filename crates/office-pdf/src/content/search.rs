@@ -64,8 +64,7 @@ pub struct PdfSearch {
 }
 
 impl PdfSearch {
-    /// Match literal text and the case/whole-word controls from ONLYOFFICE
-    /// web-apps f79972a4, apps/pdfeditor/main/app/controller/Search.js:206-218.
+    /// Match the literal query, including whitespace, just as a native text edit does.
     pub fn new(
         bytes: Vec<u8>,
         query: &str,
@@ -74,7 +73,6 @@ impl PdfSearch {
         working_bytes: usize,
         output_bytes: usize,
     ) -> Result<Self, PdfError> {
-        let query = query.trim();
         if query.is_empty() || query.len() > MAX_QUERY_BYTES {
             return Err(PdfError::Invalid("Invalid PDF search query length"));
         }

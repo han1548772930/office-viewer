@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue'
-import { PDF_COMMANDS, type FPdf } from '../../api/pdf-facade.ts'
+import type { FPdf } from '../../api/pdf-facade.ts'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
@@ -36,6 +36,7 @@ export function usePdfOcr(options: {
   const error = ref('')
   const progress = shallowRef<{ completed: number; total: number }>()
   let task: AbortController | undefined
+  let taskMode: 'editable' | 'searchable' | undefined
   let restore: (() => void) | undefined
 
   const modes = computed(() => {
@@ -43,8 +44,8 @@ export function usePdfOcr(options: {
     const pdf = options.pdf(), studio = options.studio()
     if (studio.isDisposed || !options.visible() || !options.pages.value.length) return { searchable: false, editable: false }
     return {
-      searchable: options.canEdit.value && pdf.canRecognizeText() && !studio.getCommandDisabledReasons(PDF_COMMANDS.recognizeText, pdf.getId()).length,
-      editable: pdf.canExportEditableOcr() && !studio.getCommandDisabledReasons(PDF_COMMANDS.exportEditableOcr, pdf.getId()).length,
+      searchable: options.canEdit.value && pdf.canRecognizeText(),
+      editable: pdf.canExportEditableOcr(),
     }
   })
   const enabled = computed(() => modes.value.searchable || modes.value.editable)
@@ -78,6 +79,7 @@ export function usePdfOcr(options: {
     const context = request.value, pending = task
     restore = focus && context && sameView(context) ? options.captureFocus() : undefined
     task = undefined
+    taskMode = undefined
     request.value = undefined
     busy.value = false
     error.value = ''
@@ -96,13 +98,14 @@ export function usePdfOcr(options: {
     const { mode = 'searchable', ...settings } = selection
     if (!context || !current(context) || !modes.value[mode] || task) return
     const execution = new AbortController(), { signal } = execution
+    taskMode = mode
     task = execution
     busy.value = true
     error.value = ''
     progress.value = { completed: 0, total: selection.pageIds.length }
     try {
       const output = await options.queue.run<boolean | File | null>(() => {
-        if (!current(context)) throw new DOMException('PDF 文字识别任务已过期。', 'AbortError')
+        if (!current(context) || !modes.value[mode]) throw new DOMException('PDF 文字识别任务已过期。', 'AbortError')
         const options = { ...settings, signal,
           onProgress(completed: number, total: number) { if (task === execution && current(context)) progress.value = { completed, total } },
         }
@@ -119,6 +122,7 @@ export function usePdfOcr(options: {
     } finally {
       if (task === execution) {
         task = undefined
+        taskMode = undefined
         busy.value = false
         progress.value = undefined
         if (!current(context)) close(false)
@@ -126,10 +130,10 @@ export function usePdfOcr(options: {
     }
   }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.revision, enabled], () => {
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.revision, modes], () => {
     const context = request.value
-    if (context && (!allowed(context) || !task && !current(context))) close(false)
-  })
+    if (context && (!allowed(context) || taskMode && !modes.value[taskMode] || !task && !current(context))) close(false)
+  }, { flush: 'sync' })
   onBeforeUnmount(() => close(false))
   return { enabled, modes, request, busy, error, progress, open, close, closed, recognize }
 }

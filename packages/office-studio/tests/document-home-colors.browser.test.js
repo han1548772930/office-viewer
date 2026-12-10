@@ -68,6 +68,22 @@ window.documentHomeFixture = {
   },
   apiCommands: () => copy(apiCommands.filter(event => !event.id.startsWith('doc.operation.'))),
   cancelClear: value => { cancelClear = value },
+  painterDocument: () => {
+    const next = copy(initial)
+    next.blocks = [createParagraph('source', { bold: true }), createParagraph('first'), createParagraph('second', { italic: true })]
+    replaceFixtureModel(next, true)
+  },
+  rearmDuringPaint: () => {
+    const listener = studio.events.addEvent('CommandExecuted', event => {
+      if (event.id !== 'doc.command.apply-format-painter') return
+      listener.dispose()
+      const ribbon = document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent
+      ribbon.emit('execute', 'ui.command.clear-formatting') // blocked while the paint is publishing
+      ribbon.emit('execute', 'ui.operation.activate-format-painter') // cancel the old session
+      ribbon.emit('execute', 'ui.operation.activate-format-painter') // start a fresh one-shot session
+      workbench.value.$refs.canvasRef.$emit('selection-committed')
+    })
+  },
   appearance: (isDark, language) => { dark.value = isDark; studio?.toggleDarkMode(isDark); locale.value = language },
   variant: value => { variant.value = value },
   show: value => { visible.value = value },
@@ -1253,6 +1269,27 @@ for (const variant of ['classic', 'grid']) test(`${variant} clear formatting use
   const inserted = (await snapshot()).blocks[0].runs.find(run => run.text === 'x')
   assert.deepEqual([inserted.bold, inserted.italic, inserted.fontFamily, inserted.fontSize, inserted.highlight], [false, false, 'Georgia', 15, undefined])
   await expect(page.locator('.document-surface canvas')).toHaveCount(1)
+})
+
+test('completing one paint does not replay a nested selection commit or consume a newly armed brush', async () => {
+  await page.goto(baseURL + '?api=1')
+  await page.evaluate(() => window.documentHomeFixture.painterDocument())
+  await clickParagraph(0)
+  const painter = (await homeItem('doc-format-painter')).getByRole('button')
+  await painter.click()
+  await expect(painter).toHaveAttribute('aria-pressed', 'true')
+  await page.evaluate(() => window.documentHomeFixture.rearmDuringPaint())
+  const paintCount = () => page.evaluate(() => window.documentHomeFixture.apiCommands().filter(e => e.id === 'doc.command.apply-format-painter').length)
+  await clickParagraph(1)
+  await expect.poll(paintCount).toBe(1)
+  assert.equal((await snapshot()).blocks[1].runs[0].bold, true)
+  assert.equal(await page.evaluate(() => window.documentHomeFixture.apiCommands().some(e => e.id === 'doc.command.clear-formatting')), false)
+  assert.equal((await history()).undo, 1)
+  await expect(painter).toHaveAttribute('aria-pressed', 'true')
+  await clickParagraph(2)
+  await expect.poll(paintCount).toBe(2)
+  assert.equal((await history()).undo, 2)
+  await expect(painter).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('a cancelled clear preserves pending typing format and restores the Canvas input focus', async () => {

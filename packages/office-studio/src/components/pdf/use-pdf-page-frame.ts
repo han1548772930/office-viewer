@@ -7,20 +7,20 @@ import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 export interface PdfPageFrameRequest {
   readonly mode: PdfPageFrameChange['type']; readonly page: PdfPage; readonly pdf: FPdf; readonly revision: number
 }
-interface Owner { pdf: FPdf; studio: OfficeStudio; user: string; revision: number }
+interface Owner { pdf: FPdf; studio: OfficeStudio; user: string; revision: number; mode: PdfPageFrameRequest['mode'] }
 
 export function usePdfPageFrame(options: {
   pdf: () => FPdf; studio: () => OfficeStudio; revision: Ref<number>; enabled: Ref<boolean>
-  visible: () => boolean; queue: PdfRasterQueue; captureFocus: () => () => void; navigate: (pageId: string) => void
+  visible: () => boolean; modeAllowed: (mode: PdfPageFrameRequest['mode']) => boolean; readingPage: () => string; queue: PdfRasterQueue; captureFocus: () => () => void; navigate: (pageId: string) => void
 }) {
   const request = shallowRef<PdfPageFrameRequest>()
   const busy = ref(false), error = ref('')
   let owner: Owner | undefined, restore: (() => void) | undefined
   let task: AbortController | undefined
 
-  function capture(): Owner {
+  function capture(mode: Owner['mode']): Owner {
     const studio = options.studio()
-    return { studio, pdf: options.pdf(), user: studio.currentUserId, revision: options.revision.value }
+    return { studio, mode, pdf: options.pdf(), user: studio.currentUserId, revision: options.revision.value }
   }
 
   function sameView(context: Owner): boolean {
@@ -29,7 +29,7 @@ export function usePdfPageFrame(options: {
   }
 
   function permitted(context: Owner): boolean {
-    return options.enabled.value && sameView(context) && context.pdf.can('edit')
+    return options.enabled.value && options.modeAllowed(context.mode) && sameView(context) && context.pdf.can('edit')
       && !context.studio.getCommandDisabledReasons(PDF_COMMANDS.changePageFrame, context.pdf.getId()).length
   }
 
@@ -38,7 +38,7 @@ export function usePdfPageFrame(options: {
   }
 
   function open(mode: PdfPageFrameRequest['mode'], pageId: string): boolean {
-    const context = capture()
+    const context = capture(mode)
     if (request.value || !current(context)) return false
     const page = context.pdf.getPages().find(page => page.id === pageId)
     if (!page) return false
@@ -69,7 +69,7 @@ export function usePdfPageFrame(options: {
   async function submit(change: PdfPageFrameChange): Promise<void> {
     const context = owner
     if (!context || task || request.value?.page.id !== change.pageId || request.value.mode !== change.type || !current(context)) return
-    const execution = new AbortController()
+    const reading = options.readingPage(), execution = new AbortController()
     const { signal } = execution
     task = execution
     busy.value = true
@@ -81,8 +81,13 @@ export function usePdfPageFrame(options: {
       }, signal, false)
       if (task !== execution || !permitted(context)) return
       if (!changed) { error.value = '页面设置未更改。'; return }
-      options.navigate(change.pageId)
-      if (task === execution && owner === context) close()
+      const follow = context.pdf.getRevision() === context.revision + 1 && options.readingPage() === reading
+      // The modal must relinquish ownership before navigation listeners run.
+      close(false)
+      if (follow) {
+        if (reading !== change.pageId) options.navigate(change.pageId)
+        if (!request.value && sameView(context) && context.pdf.getRevision() === context.revision + 1) restore = options.captureFocus()
+      }
     } catch (reason) {
       if (task === execution && current(context) && !(reason instanceof DOMException && reason.name === 'AbortError')) {
         error.value = reason instanceof Error ? reason.message : '无法设置 PDF 页面。'
@@ -96,9 +101,9 @@ export function usePdfPageFrame(options: {
     }
   }
 
-  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.revision, options.enabled, options.visible], () => {
+  watch([options.pdf, options.studio, () => options.studio().currentUserId, options.revision, options.enabled, options.visible, () => !request.value || options.modeAllowed(request.value.mode)], () => {
     if (owner && (!permitted(owner) || (!task && !current(owner)))) close(false)
-  })
+  }, { flush: 'sync' })
   onBeforeUnmount(() => close(false))
   return { request, busy, error, open, close, closed, submit }
 }

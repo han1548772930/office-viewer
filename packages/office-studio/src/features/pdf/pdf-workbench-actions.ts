@@ -34,6 +34,7 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   cut: 'pdf.ui.cut',
   paste: 'pdf.ui.paste',
   formatPainter: 'pdf.ui.format-painter',
+  cancelFormatPainter: 'pdf.ui.cancel-format-painter',
   formatPainterContinuous: 'pdf.ui.format-painter-continuous',
   clearFormatting: 'pdf.ui.clear-formatting',
   annotationHighlight: 'pdf.ui.annotation-highlight',

@@ -1,0 +1,30 @@
+import type { RibbonItem } from '../../platform/ribbon/ribbon-schema.ts'
+import type { PdfContentObject } from '../../features/pdf/pdf-content-object-model.ts'
+import { PDF_WORKBENCH_ACTIONS as actions, type PdfWorkbenchAction } from '../../features/pdf/pdf-workbench-actions.ts'
+
+/** Built-ins use the hit object for a pointer menu and the selected object for
+ * feature search. Neither lookup changes the Canvas selection. */
+export function pdfObjectMenuItems(object: PdfContentObject, context: {
+  unitId: string; pageId: string; index: number; count: number; editable: boolean; copy: boolean; imageBusy: boolean
+  locked: (command: PdfWorkbenchAction) => boolean
+}): RibbonItem[] {
+  if (context.index < 0 || context.index >= context.count) return []
+  const item = (id: string, title: string, command: PdfWorkbenchAction, enabled: boolean, value?: string): RibbonItem => ({
+    id: 'pdf.context.' + id, title, commandId: command, type: 'button', disabled: !enabled || context.locked(command),
+    params: { unitId: context.unitId, pageId: context.pageId, ...(value === undefined ? {} : { value }) },
+  })
+  const { editable, index, count } = context
+  return [
+    item('copy-object', '复制', actions.copy, context.copy),
+    item('cut-object', '剪切', actions.cut, context.copy && editable),
+    ...(object.kind === 'text' || object.body ? [item('edit-text', '编辑文字', actions.editTextBox, editable, object.id)] : []),
+    ...(object.chart ? [item('edit-chart', '编辑图表数据', actions.editChart, editable, object.id)] : []),
+    item('properties', '对象属性', actions.objectProperties, editable, 'open'),
+    item('front', '置于顶层', actions.objectFront, editable && index < count - 1),
+    item('back', '置于底层', actions.objectBack, editable && index > 0),
+    item('forward', '上移一层', actions.objectForward, editable && index < count - 1),
+    item('backward', '下移一层', actions.objectBackward, editable && index > 0),
+    item('remove-object', '删除对象', actions.removeObject, editable),
+    ...(object.kind === 'image' ? [item('replace-image', '替换图片', actions.replaceImage, editable && !context.imageBusy)] : []),
+  ]
+}

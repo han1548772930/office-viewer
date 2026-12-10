@@ -185,7 +185,7 @@ export function registerSheetFormatPainterCommands(api: OfficeStudio, compute?: 
         : painter.setMode(state.unitId!, state.sourceSheetId!, () => null, action.mode)
     }
     // Shared UI operations never fall through from a Docs/object context to stale cell coordinates.
-    if (api.editor.state.activeKind !== 'workbook') return false
+    if (api.editor.state.activeKind !== 'workbook' || api.focusedWorkbenchUnitId !== api.activeWorkbookId) return false
     const target = resolveSheetRangeCommandTarget(api, input), range = target.ranges.at(-1)
     if (!range || readChartSheet(target.sheet)) return false
     if (!input.range && !input.ranges && !input.selections && getSheetDrawingSelection(api, target.unitId, target.sheetId).length) return false
@@ -209,11 +209,12 @@ export function registerSheetFormatPainterCommands(api: OfficeStudio, compute?: 
     return painter.applyAsync(input.unitId ?? api.activeWorkbookId, (source, current) => applyCapturedFormatAsync(api, compute, input, source, current), input.sessionId)
   }, { asynchronous: true }))
   const stopState = watch(() => painter.state, state => api.events.emit('SheetFormatPainterStateChanged', { state: { ...state, sourceRange: state.sourceRange ? { ...state.sourceRange } : undefined } }), { flush: 'sync' })
-  const stopContext = watch([() => api.editor.workbook.model, () => api.editor.state.activeKind], () => {
+  const stopContext = watch([() => api.editor.workbook.model, () => api.editor.state.activeKind, () => api.focusedWorkbenchUnitId,
+    () => api.currentUserId] as const, ([workbook, kind, focused, user], [, , , previousUser]) => {
     const state = painter.state
     if (state.mode === 'off') return
-    const workbook = api.editor.workbook.model, source = workbook.sheets.find(sheet => sheet.id === state.sourceSheetId)
-    if (api.editor.state.activeKind !== 'workbook' || workbook.id !== state.unitId || !source || !canViewWorksheetProtection(source, api.currentUserId)) painter.cancel()
+    const source = workbook.sheets.find(sheet => sheet.id === state.sourceSheetId)
+    if (user !== previousUser || kind !== 'workbook' || focused !== state.unitId || workbook.id !== state.unitId || !source || !canViewWorksheetProtection(source, user)) painter.cancel()
   }, { flush: 'sync' })
   const disposed = api.events.addEvent('WorkbookDisposed', event => { if (event.workbookId === painter.state.unitId) painter.cancel() })
   const clear = api.events.addEvent('CommandExecuted', event => {

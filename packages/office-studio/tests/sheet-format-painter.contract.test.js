@@ -628,6 +628,29 @@ test('a successful redundant API paint consumes ONCE and emits the command witho
   assert.deepEqual(studio.editor.workbook.model, before); assert.deepEqual(events, [commands.apply])
 }))
 
+test('only activating a PDF cancels the Sheets source, and a scoped workbook cannot take main PDF focus', () => withStudio((studio, api) => {
+  assert.equal(activate(studio), true)
+  const bg = api.createPdf({ makeCurrent: false })
+  assert.equal(studio.sheetFormatPainter.state.mode, 'once')
+  const live = api.createPdf()
+  assert.equal(studio.focusedWorkbenchUnitId, live.getId())
+  assert.equal(studio.sheetFormatPainter.state.mode, 'off')
+  assert.equal(activate(studio), false)
+  const ctx = studio.createWorkbenchContext(studio.activeWorkbookId)
+  try {
+    ctx.setActiveKind('workbook')
+    assert.equal(ctx.focusedWorkbenchUnitId, studio.activeWorkbookId)
+    assert.equal(studio.focusedWorkbenchUnitId, live.getId())
+    assert.equal(activate(ctx), true)
+    assert.equal(studio.sheetFormatPainter.state.mode, 'off')
+    studio.setActiveKind('workbook')
+    assert.equal(activate(studio), true)
+    assert.notEqual(ctx.sheetFormatPainter.state.sessionId, studio.sheetFormatPainter.state.sessionId)
+  } finally { ctx.dispose() }
+  assert.equal(studio.sheetFormatPainter.state.mode, 'once')
+  assert.equal(bg.getRevision(), 0)
+}))
+
 test('target permission refusal leaves the sample available and allows a later authorized retry', () => withStudio(studio => {
   activate(studio, [range(0, 0)])
   const locked = cloneModel(studio.editor.workbook.model); locked.sheets[0].rangeProtectionRules = protection([range(3, 3)])

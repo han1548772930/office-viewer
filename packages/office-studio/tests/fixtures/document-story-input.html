@@ -34,6 +34,7 @@ const documentApi = shallowRef(new FDocument(studio, initial.id)), model = shall
 const visible = ref(true), dark = ref(false), variant = ref('classic'), locale = ref('zh-CN'), workbench = ref(), commands = [], notices = [], historyRequests = [], inputTrace = []
 let cancelEdits = false, cancelUndo = false, navigateAfterStoryInput = false, closeAfterStoryInput = false, stopWatching
 const closedDocumentIds = []
+const historyLocks = [], historyStudioHost = ref(false)
 let deactivatedRibbonDispatch
 function dispatchRibbon(commandId, params) {
   const dispatch = workbench.value?.$.setupState.onRibbonExecute ?? deactivatedRibbonDispatch
@@ -101,6 +102,17 @@ window.documentStoryFixture = {
   bodyText: () => runText(model.value.blocks[0].runs),
   history: () => { const unit = studio.editor.history.units[documentApi.value.id]; return { undo: unit?.undo.length ?? 0, redo: unit?.redo.length ?? 0, dirty: studio.editor.history.isDirty(documentApi.value.id) } },
   commands: () => copy(commands), notices: () => [...notices], historyRequests: () => copy(historyRequests),
+  replayFromRibbon: direction => dispatchRibbon('core.command.' + direction),
+  lockHistory: (direction, unitId = documentApi.value.id) => {
+    historyLocks.push(studio.acquireCommandLock(['core.command.' + direction], { id: 'fixture-' + historyLocks.length, message: 'Locked by fixture' }, { unitId }))
+  },
+  releaseHistoryLock: () => historyLocks.pop()?.dispose(),
+  useHistoryStudio: () => { historyStudioHost.value = true },
+  replayAfterWorkbookActivation: () => {
+    studio.activateWorkbook(studio.activeWorkbookId)
+    dispatchRibbon('core.command.undo')
+    return studio.editor.state.activeKind
+  },
   headerFooterOperation: (id, params) => studio.executeCommandSync(id, params),
   inputState: () => {
     const state = documentApi.value.getInputState()
@@ -241,7 +253,7 @@ window.documentStoryFixture = {
 const direction = computed(() => 'ltr'), messages = createOfficeMessages(), translate = (key, fallback) => messages[locale.value][key] ?? fallback
 const app = createApp({ render: () => h(ConfigProvider, { direction: direction.value, theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#3064c7' } } }, {
   default: () => h(KeepAlive, { max: 2 }, { default: () => visible.value ? h(DocumentWorkbench, {
-    key: 'workbench', ref: workbench, modelValue: model.value, documentApi: documentApi.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
+    key: 'workbench', ref: workbench, studio: historyStudioHost.value ? studio : undefined, modelValue: model.value, documentApi: documentApi.value, canUndo: studio.editor.canUndo, canRedo: studio.editor.canRedo, ribbonVariant: variant.value,
     'onUpdate:modelValue': value => { model.value = value },
     onUndo: unitId => { historyRequests.push({ direction: 'undo', unitId }); try { documentApi.value.undo() } catch (error) { notices.push(error instanceof Error ? error.message : String(error)) } },
     onRedo: unitId => { historyRequests.push({ direction: 'redo', unitId }); try { documentApi.value.redo() } catch (error) { notices.push(error instanceof Error ? error.message : String(error)) } },

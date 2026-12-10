@@ -412,6 +412,22 @@ test('insert media and adjacent menus expose the selection capabilities of their
   assert.ok(ordinary.children.every(child => !child.disabled))
 })
 
+test('section and column toolbar operations require a caret even when a selection stays inside one body paragraph', () => {
+  const model = createBlankDocument(), block = createParagraph('abcd')
+  model.blocks = [block]
+  const point = offset => ({ blockId: block.id, offset })
+  for (const [start, end] of [[1, 3], [3, 1], [2, 2]]) {
+    const selection = { anchor: point(start), focus: point(end) }
+    const tabs = createDocumentRibbon({ state: documentToolbarState(model, selection) })
+    const menu = tabs.find(tab => tab.id === 'insert').groups.flatMap(g => g.items).find(item => item.id === 'doc-breaks')
+    const [column, sections, page] = menu.children
+    assert.equal(column.disabled, start !== end)
+    assert.equal(sections.disabled, start !== end)
+    assert.ok(sections.children.every(child => child.disabled === (start !== end)))
+    assert.equal(page.disabled, false)
+  }
+})
+
 test('flow breaks reject cross-section ranges in both directions without disabling ordinary page breaks', () => {
   const model = createBlankDocument(), first = createParagraph('one'), last = createParagraph('two')
   model.blocks = [first, { ...createParagraph(), type: 'sectionBreak', sectionBreak: { type: 'nextPage' } }, last]

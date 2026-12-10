@@ -26,6 +26,7 @@ const props = defineProps<{
   includeAnnotations?: boolean
   viewportRegions?: ReadonlyMap<string, PdfVisiblePageRegion>
   isActionDisabled?: (action: string, pageId: string) => boolean
+  navigateRegion?: (pageId: string, x: number, y: number) => boolean
   navigatePage?: (pageId: string) => boolean
 }>()
 const emit = defineEmits<{
@@ -35,6 +36,41 @@ const emit = defineEmits<{
   execute: [action: string, pageId: string]
   move: [pageId: string, finalIndex: number]
 }>()
+
+// The raster navigates within the page; the caption and row margin remain drag handles for page ordering.
+let pan: { id: string; pointer: number; target: HTMLElement; dx: number; dy: number; width: number; height: number; owner: FPdf; revision: number; user: string } | undefined
+function stopPan() {
+  const old = pan
+  pan = undefined
+  if (old?.target.hasPointerCapture(old.pointer)) old.target.releasePointerCapture(old.pointer)
+}
+function moveRegion(event: PointerEvent) {
+  const p = pan
+  if (!p || p.pointer !== event.pointerId) return
+  if (props.pdf !== p.owner || props.revision !== p.revision || props.userId !== p.user || props.isActionDisabled?.(actions.goToPage, p.id)) { stopPan(); return }
+  const rect = p.target.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const clamp = (n: number, span: number) => Math.max(0, Math.min(1 - span, n))
+  const x = clamp((event.clientX - rect.left) / rect.width - p.dx, p.width)
+  const y = clamp((event.clientY - rect.top) / rect.height - p.dy, p.height)
+  if (!props.navigateRegion?.(p.id, x, y)) stopPan()
+}
+function startRegion(event: PointerEvent, id: string) {
+  if (!event.isPrimary || event.button !== 0 || !props.navigateRegion || props.isActionDisabled?.(actions.goToPage, id)) return
+  const target = event.currentTarget as HTMLElement, rect = target.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const r = props.viewportRegions?.get(id)
+  const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height
+  const inside = !!r && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
+  stopPan()
+  pan = { id, pointer: event.pointerId, target, dx: inside ? x - r.x : (r?.width ?? 0) / 2,
+    dy: inside ? y - r.y : (r?.height ?? 0) / 2, width: r?.width ?? 0, height: r?.height ?? 0,
+    owner: props.pdf, revision: props.revision, user: props.userId }
+  event.preventDefault()
+  target.setPointerCapture(event.pointerId)
+  if (!inside || id !== props.currentId) moveRegion(event)
+}
+onBeforeUnmount(stopPan)
 
 // The Univer PDF demo uses its own 210px thumbnail rows and an independent scroll area.
 const ROW_HEIGHT = 210
@@ -188,8 +224,12 @@ onBeforeUnmount(() => observer?.disconnect())
               @keydown="pageKey($event, item.index)"
               :aria-label="item.caption.title" :title="item.caption.title" :aria-current="item.page.id === currentId ? 'page' : undefined" @click="emit('select', item.page.id)">
               <span class="pdf-thumbnail-paper" aria-hidden="true">
+                <span class="pdf-region-control" :style="{ width: item.width + 'px', height: item.height + 'px' }"
+                  @pointerdown="startRegion($event, item.page.id)" @pointermove="moveRegion" @pointerup="stopPan" @pointercancel="stopPan"
+                  @lostpointercapture="stopPan" @click.stop="!navigateRegion && emit('select', item.page.id)" @dragstart.stop.prevent>
                 <PdfPageCanvas :pdf="pdf" :page="item.page" :revision="revision" :width="item.width" :height="item.height" :queue="queue"
                   :interaction-owner="rasterOwner" :include-annotations="includeAnnotations" :viewport-region="viewportRegions?.get(item.page.id)" thumbnail />
+                </span>
               </span>
               <span class="pdf-thumbnail-number">{{ item.caption.text }}</span>
             </Button>
@@ -211,6 +251,7 @@ onBeforeUnmount(() => observer?.disconnect())
 .pdf-drop-after::after { inset-block-end: 0; }
 .pdf-thumbnail { min-width: 0; width: 100%; height: 194px; padding: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; }
 .pdf-thumbnail-current { background: v-bind('token.colorPrimaryBg'); color: v-bind('token.colorPrimaryText'); }
+.pdf-region-control { display: block; touch-action: none; cursor: crosshair; }
 .pdf-thumbnail-paper { width: 100%; height: 158px; display: grid; place-items: center; min-width: 0; }
 .pdf-thumbnail-paper :deep(.pdf-page-canvas) { max-width: 100%; box-shadow: v-bind('token.boxShadowTertiary'); }
 .pdf-thumbnail-number { overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; border-radius: v-bind('`${token.borderRadiusSM}px`'); padding: 0 6px; font-size: 12px; line-height: 16px; }

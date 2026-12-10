@@ -80,6 +80,27 @@ test('shortcut panel shows grouped plugin bindings and removes them on release w
   await expect(panel.getByRole('heading', { name: '扩展导航' })).toHaveCount(0)
 })
 
+test('PDF shortcut leases gate the keyboard but not the buttons, and the drawer reflects its open state', async ({ page }) => {
+  const workbench = await openPdf(page), viewport = workbench.locator('.pdf-viewport')
+  const toggle = workbench.getByRole('button', { name: '快捷键', exact: true })
+  const panel = page.getByRole('dialog', { name: '快捷键面板', exact: true })
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const lease = officeAPI.getShortcut().disableShortcut()
+    Object.assign(window, { releasePdfKeys: () => lease.dispose() })
+  })
+  await viewport.press('ControlOrMeta+Backslash')
+  await expect(panel).toBeHidden()
+  await toggle.click()
+  await expect(panel).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await page.evaluate(() => (window as Window & { releasePdfKeys(): void }).releasePdfKeys())
+  await viewport.press('ControlOrMeta+Backslash')
+  await expect(panel).toBeHidden()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await viewport.press('ControlOrMeta+Shift+p')
+  await expect(page.getByRole('dialog', { name: '搜索功能', exact: true })).toBeVisible()
+})
+
 test('PDF status page input does not navigate on a clean blur or dispatch a pending edit twice', async ({ page }) => {
   const workbench = await openPdf(page)
   await evaluateWorkbench(page, ({ officeAPI, studio }) => {
@@ -399,6 +420,45 @@ test('PDF thumbnail edge scrolling retains the native source and applies one dis
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(page => page.id))).toEqual(before.ids)
 })
 
+test('vetoing page navigation keeps the reading page after inserting, without vetoing the edit', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const result = await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!, unitId = pdf.getId(), revision = pdf.getRevision()
+    let attempts = 0
+    const guard = officeAPI.addEvent(officeAPI.Event.BeforeCommandExecute, event => {
+      if (event.id === 'pdf.ui.go-to-page' && event.unitId === unitId) { attempts++; event.cancel = true }
+    })
+    try {
+      const changed = studio.executeCommandSync('pdf.ui.insert-after', { unitId })
+      return [changed, attempts, pdf.getRevision() - revision]
+    } finally { guard.dispose() }
+  })
+  expect(result).toEqual([true, 1, 1])
+  const viewport = workbench.locator('.pdf-viewport')
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 1 页，共 2 页')
+  await workbench.getByRole('button', { name: '组织页面', exact: true }).click()
+  const organizer = page.getByRole('dialog', { name: '组织页面' })
+  await organizer.getByRole('button', { name: '插入空白页', exact: true }).click()
+  await expect(organizer).toBeVisible()
+  await expect(viewport).toHaveAttribute('aria-label', 'PDF 第 2 页，共 3 页')
+})
+
+test('a lock on one insert child does not block its sibling menu entries', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    studio.acquireCommandLock(['pdf.ui.insert-after', 'pdf.ui.insert-rectangle'], { id: 'partial', message: '部分插入操作被锁定' },
+      { unitId: officeAPI.getActivePdf()!.getId() })
+  })
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '页面', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: '在后面插入空白页' })).toBeDisabled()
+  await page.getByRole('menuitem', { name: '在前面插入空白页' }).click()
+  await expect.poll(() => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPageCount())).toBe(2)
+  await workbench.getByRole('button', { name: '形状', exact: true }).click()
+  await expect(page.getByRole('menuitem', { name: '矩形', exact: true })).toBeDisabled()
+  await expect(page.getByRole('menuitem', { name: '椭圆', exact: true })).toBeEnabled()
+})
+
 test('organizer retains a virtualized drag source and accepts only its original transfer', async ({ page }) => {
   const workbench = await openPdf(page)
   const before = await evaluateWorkbench(page, ({ officeAPI }) => {
@@ -603,6 +663,8 @@ test('switching from an inline draft to another PDF tool commits once and respec
   await expect(input).toBeFocused()
   await input.fill('After')
   await input.dispatchEvent('compositionstart')
+  await expect(workbench.getByRole('button', { name: '格式刷', exact: true })).toBeDisabled()
+  await expect(workbench.getByRole('button', { name: '清除格式', exact: true })).toBeDisabled()
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
     const unitId = officeAPI.getActivePdf()!.getId()
     return [
@@ -661,6 +723,17 @@ test('continuous PDF format painter applies to two objects, keeps native history
     .filter(object => ids.includes(object.id)).map(object => ({ bold: object.bold, fontSize: object.fontSize })), ids)
   await expect.poll(formats).toEqual(Array.from({ length: 3 }, () => ({ bold: true, fontSize: 29 })))
   const viewport = workbench.locator('.pdf-viewport')
+  // Cancel is a view command: keyboard and Facade must both honor a plugin veto.
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const guard = officeAPI.addEvent(officeAPI.Event.BeforeCommandExecute, event => {
+      if (event.id === 'pdf.ui.cancel-format-painter') event.cancel = true
+    })
+    Object.assign(window, { releasePdfCancelVeto: () => guard.dispose() })
+  })
+  await viewport.press('Escape')
+  await expect(painter).toHaveAttribute('aria-pressed', 'true')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.cancelFormatPainter())).toBe(false)
+  await page.evaluate(() => (window as Window & { releasePdfCancelVeto(): void }).releasePdfCancelVeto())
   await viewport.press('Escape')
   await expect(painter).toHaveAttribute('aria-pressed', 'false')
   await viewport.press('ControlOrMeta+z')

@@ -85,6 +85,8 @@ export interface DocumentRibbonContext {
   state: DocumentToolbarState
   canUndo: boolean
   canRedo: boolean
+  undoDisabledReason?: string
+  redoDisabledReason?: string
   outline: boolean
   focus: boolean
   fullscreen: boolean
@@ -215,7 +217,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const fontSizeDisabled = textFormattingDisabled || context.fontSizeDisabled
   const insertTextToolDisabled = Boolean(context.editingDisabled || context.selectionHasCode || context.structuredBlock?.type === 'code')
   const breaksDisabled = insertTextToolDisabled || !!context.editingHeaderFooter || !!context.editingAuxiliaryContent
-  const flowBreakDisabled = breaksDisabled || !!state.table || !!context.flowBreakTargetDisabled
+  const flowBreakDisabled = breaksDisabled || state.hasSelection || !!state.table || !!context.flowBreakTargetDisabled
   const tableInsertDisabled = !!(context.editingDisabled || context.tableInsertionDisabled || state.hasSelection)
   const tocInsertDisabled = context.tableOfContents?.insertDisabled ?? true
   const controlsDisabled = !!context.editingDisabled || !!context.controlInsertionDisabled || !context.contentControlsAvailable || context.tableControlInsertion?.repeatingAvailable === false
@@ -286,8 +288,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const tabs: RibbonTab[] = [
     { id: 'home', title: '开始', order: 0, groups: [
       { id: 'doc-history', title: '历史与剪贴板', order: 0, items: [
-        action('doc-undo', '撤销', context.direction === 'rtl' ? Redo2 : Undo2, 'core.command.undo', undefined, { disabled: !context.canUndo, disabledReason: '没有可撤销的文档更改', shortcut: 'Ctrl+Z', gridLayout: { row: 1, column: 1, iconSize: 18 } }),
-        action('doc-redo', '重做', context.direction === 'rtl' ? Undo2 : Redo2, 'core.command.redo', undefined, { disabled: !context.canRedo, disabledReason: '没有可重做的文档更改', shortcut: 'Ctrl+Y', gridLayout: { row: 2, column: 1, iconSize: 18 } }),
+        action('doc-undo', '撤销', context.direction === 'rtl' ? Redo2 : Undo2, 'core.command.undo', undefined, { disabled: !context.canUndo, disabledReason: context.undoDisabledReason ?? '没有可撤销的文档更改', shortcut: 'Ctrl+Z', gridLayout: { row: 1, column: 1, iconSize: 18 } }),
+        action('doc-redo', '重做', context.direction === 'rtl' ? Undo2 : Redo2, 'core.command.redo', undefined, { disabled: !context.canRedo, disabledReason: context.redoDisabledReason ?? '没有可重做的文档更改', shortcut: 'Ctrl+Y', gridLayout: { row: 2, column: 1, iconSize: 18 } }),
         action('doc-format-painter', tocLabel('items.sheet.operation.format-painter', '格式刷'), Brush, 'ui.operation.activate-format-painter', undefined, { subId: 'ui.operation.continuous-format-painter', activated: !!context.painterActive, disabled: !context.painterActive && context.painterUnavailable, gridLayout: { row: 1, column: 2, showLabel: false } }),
         action('doc-clear-format', '清除格式', RemoveFormatting, 'ui.command.clear-formatting', undefined, { disabled: context.clearFormatting ? !context.clearFormatting.available : context.painterUnavailable, disabledReason: context.clearFormatting?.reason, gridLayout: { row: 2, column: 2, showLabel: false } }),
         { ...action('doc-paste', '粘贴', ClipboardPaste, 'doc.command.paste-special', undefined, { order: 4, shortcut: 'Ctrl+V', hidden: context.editingShapeText, disabled: context.clipboard ? !context.clipboard.paste : context.editingDisabled, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }), type: 'menu', children:

@@ -53,7 +53,7 @@ export function usePdfClipboard(host: PdfClipboardHost) {
         if (!payload || !owner.current()) throw new DOMException('PDF clipboard selection changed.', 'AbortError')
         return payload
       })
-      await writePdfObjectClipboard(clipboard, data, pdfClipboardObjectText(selected))
+      await writePdfObjectClipboard(clipboard, data, pdfClipboardObjectText(selected), owner.current)
       if (cut && owner.current() && owner.pdf.removeContentObject(owner.page.id, owner.selectionId) && owner.ownsSelection()) host.removed()
     } catch (reason) { if (owner.current()) host.report(reason) }
     finally { owner.finish() }

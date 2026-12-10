@@ -58,7 +58,10 @@ function holdFormulaLayout() {
   if (!changed) throw new Error('The staged formula was not inserted')
 }
 const shortcuts = FOffice.newAPI(studio).getShortcut(), shortcutLeases = []
+const searchOperationLocks = []
 window.documentContentSearchFixture = {
+  lockSearch: (id, unitId = api.value.id) => searchOperationLocks.push(studio.acquireCommandLock([id], { id: 'plugin', message: 'Blocked' }, { unitId })),
+  releaseSearchLock: () => { searchOperationLocks.pop()?.dispose() },
   disableShortcuts: () => { shortcutLeases.push(shortcuts.disableShortcut()) },
   releaseShortcuts: () => { shortcutLeases.pop()?.dispose() },
   enableShortcuts: enabled => shortcuts.setEnabled(enabled),
@@ -116,6 +119,24 @@ async function allStories() {
   await page.locator('.ant-select-dropdown').getByText('整个文档', { exact: true }).click()
 }
 
+test('permission panel preserves the member exception list and does not resave a missing paragraph target', async () => {
+  await page.setViewportSize({ width: 3000, height: 900 })
+  const rules = [
+    { id: 'policy', scope: 'document', action: 'copy', effect: 'deny', userIds: [], exceptUserIds: ['member'] },
+    { id: 'orphan', scope: 'paragraph', targetId: 'removed-paragraph', action: 'edit', effect: 'deny', userIds: [] },
+  ]
+  await page.evaluate(value => window.documentContentSearchFixture.permissions(value), rules)
+  await page.locator('[data-ribbon-item="doc-permissions"] button:visible').first().click()
+  const panel = page.locator('.permission-panel'), save = panel.locator('.permission-actions button').first()
+  await panel.locator('textarea').fill('guest')
+  await save.click()
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.snapshot().permissionRules))
+    .toEqual([{ ...rules[0], userIds: ['guest'] }, rules[1]])
+  await panel.locator('.permission-list button').filter({ hasText: 'removed-paragraph' }).click()
+  await expect(save).toBeDisabled()
+  await expect(panel.locator('.permission-actions button').last()).toBeEnabled()
+})
+
 test('Docs find re-focuses the query without closing or discarding replacement input', async () => {
   await page.setViewportSize({ width: 3000, height: 900 })
   const find = page.locator('[data-ribbon-item="doc-find"] button:visible').first()
@@ -145,6 +166,28 @@ test('Escape returns focus to the selected story without moving the hit or recor
   await replacement().press('Escape'); await expect(query()).toHaveCount(0)
   await expect(page.getByRole('textbox', { name: '编辑页眉', exact: true })).toBeFocused()
   assert.deepEqual(await page.evaluate(() => ({ location: window.documentContentSearchFixture.input().location, history: window.documentContentSearchFixture.history() })), before)
+})
+
+test('find and reveal replace honor independent document operation locks without disabling an existing search', async () => {
+  await page.setViewportSize({ width: 3000, height: 900 })
+  const canvas = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  const find = page.locator('[data-ribbon-item="doc-find"] button:visible').first()
+  await page.evaluate(() => window.documentContentSearchFixture.lockSearch('ui.operation.open-find-dialog', 'other-document'))
+  await expect(find).toBeEnabled()
+  await page.evaluate(() => window.documentContentSearchFixture.lockSearch('ui.operation.open-find-dialog'))
+  await expect(find).toBeDisabled()
+  await canvas.press('Control+f'); await expect(query()).toHaveCount(0)
+  await canvas.press('Control+h'); await expect(replacement()).toBeVisible()
+  await query().press('Escape')
+  await page.evaluate(() => { const f = window.documentContentSearchFixture; f.releaseSearchLock(); f.lockSearch('ui.operation.open-replace-dialog') })
+  await find.click(); await query().fill('alpha')
+  await expect(count()).toHaveText('0 / 1')
+  const reveal = page.locator('.find-replace-toolbar').getByRole('button', { name: /^替\s*换$/u })
+  await expect(reveal).toBeDisabled()
+  await query().press('Control+h'); await expect(replacement()).toHaveCount(0)
+  await query().press('Enter'); await expect(count()).toHaveText('1 / 1')
+  await page.evaluate(() => window.documentContentSearchFixture.releaseSearchLock())
+  await reveal.click(); await expect(replacement()).toBeVisible()
 })
 
 test('public shortcut leases and global switch govern Docs find keys but not panel buttons', async () => {

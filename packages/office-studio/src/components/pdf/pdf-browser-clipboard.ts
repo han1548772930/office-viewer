@@ -42,14 +42,18 @@ export function pdfObjectFromClipboardHtml(html: string): PdfObjectClipboardData
   return normalizePdfObjectClipboard({ object: decoded.object, image })
 }
 
-export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promise<PdfObjectClipboardData>, plain: string): Promise<void> {
-  const rich = data.then(pdfClipboardHtml).then(html => new Blob([html], { type: 'text/html' }))
-  // ClipboardItem can request its body asynchronously while write retains user activation.
-  void rich.catch(() => {})
-  await clipboard.write([new ClipboardItem({
-    'text/html': rich,
-    ...(plain ? { 'text/plain': data.then(() => new Blob([plain], { type: 'text/plain' })) } : {}),
-  })])
+export async function writePdfObjectClipboard(clipboard: Clipboard, data: Promise<PdfObjectClipboardData>, plain: string, current: () => boolean): Promise<void> {
+  // The browser may reject write immediately or request representations later.
+  // Do not release either representation before asynchronous image encoding and
+  // the final ownership/permission check have completed.
+  const ready = data.then(pdfClipboardHtml).then(html => {
+    if (!current()) throw new DOMException('PDF clipboard selection changed.', 'AbortError')
+    return html
+  })
+  const bodies: Record<string, Promise<Blob>> = { 'text/html': ready.then(html => new Blob([html], { type: 'text/html' })) }
+  if (plain) bodies['text/plain'] = ready.then(() => new Blob([plain], { type: 'text/plain' }))
+  for (const body of Object.values(bodies)) void body.catch(() => {})
+  await clipboard.write([new ClipboardItem(bodies)])
 }
 
 export function pdfClipboardEventContent(data: DataTransfer): PdfBrowserClipboardContent {

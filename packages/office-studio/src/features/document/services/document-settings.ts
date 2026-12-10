@@ -199,6 +199,20 @@ export function validateDocumentSectionSetupPatch(patch: DocumentSectionSetupPat
   }
 }
 
+// The panel displays effective (including inherited) settings. Send only authored
+// differences; projecting the whole form back would freeze unrelated page defaults.
+export function documentSectionSettingsDelta(previous: DocumentSectionSetup, next: DocumentSectionSetup): DocumentSectionSetupPatch {
+  const patch: DocumentSectionSetupPatch = Object.fromEntries(Object.entries(next).filter(([name, value]) =>
+    value !== undefined && JSON.stringify(value) !== JSON.stringify(previous[name as keyof DocumentSectionSetup])))
+  if (previous.columnProperties && !next.columnProperties) {
+    // The model's explicit-to-equal command is a count with no columnProperties.
+    patch.columnCount = next.columnCount ?? previous.columnProperties.length
+  } else if (next.columnProperties && (patch.columnCount !== undefined || patch.columnGap !== undefined || patch.columnProperties)) {
+    patch.columnProperties = cloneModel(next.columnProperties)
+  }
+  return patch
+}
+
 export function applyDocumentSectionSetupPatch(model: DocumentModel, sectionId: string, patch: DocumentSectionSetupPatch): void {
   validateDocumentSectionSetupPatch(patch)
   if (!documentSectionIds(model).includes(sectionId)) throw new RangeError(`Unknown document section: ${sectionId}`)

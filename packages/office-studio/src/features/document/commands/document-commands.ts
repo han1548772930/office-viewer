@@ -193,10 +193,10 @@ function findBlockById(blocks: readonly DocumentBlock[], id: string): DocumentBl
 }
 
 function adjacentChecklistId(model: DocumentModel, target: TextTarget | undefined): string | undefined {
-  if (!target || target.row != null) return undefined
-  const index = model.blocks.findIndex((block) => block.id === target.blockId)
+  if (!target) return undefined
+  const siblings = blockContainer(model, target), index = siblings.indexOf(blockAtPoint(model, target)!)
   if (index < 0) return undefined
-  for (const block of [model.blocks[index - 1], model.blocks[index + 1]]) {
+  for (const block of [siblings[index - 1], siblings[index + 1]]) {
     if (block?.type === 'checklist' && block.checklist?.listId) return block.checklist.listId
   }
   return undefined
@@ -871,9 +871,9 @@ function executeDocumentCommandMutation(
         }
         list = adjacent?.list ?? (adjacent && blockNumberingDefinition(adjacent) ? undefined : { id: documentId('list'), preset: explicit ?? (type === 'bullet' ? 'BULLET_LIST' : 'ORDER_LIST') })
       }
-      const selectedChecklist = targets.map((target) => blockAtPoint(model, target)).find((block) => block?.type === 'checklist')
+      // Univer switchParagraphBullet adopts a neighbor only for a single selected paragraph.
       const checklistListId = type === 'checklist' && !toggleOff
-        ? selectedChecklist?.checklist?.listId ?? adjacentChecklistId(model, targets[0]) ?? documentId('checklist')
+        ? (targets.length === 1 ? adjacentChecklistId(model, targets[0]) : undefined) ?? documentId('checklist')
         : undefined
       selection = replaceImportedNumberingMarkers(model, targets, selection, context)
       targets.forEach((target) => {
@@ -902,7 +902,7 @@ function executeDocumentCommandMutation(
         if (type === 'checklist') {
           block.type = 'checklist'
           block.level = listDepth
-          block.checklist = { listId: checklistListId ?? block.checklist?.listId ?? documentId('checklist'), checked: block.checklist?.checked === true }
+          block.checklist = { listId: checklistListId!, checked: false }
           return
         }
         block.type = headingLevel > 0 ? 'heading' : type
