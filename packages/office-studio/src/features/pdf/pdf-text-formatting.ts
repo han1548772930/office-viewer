@@ -1,12 +1,16 @@
 import type { PdfContentObject, PdfContentAlignment } from './pdf-content-object-model.ts'
 import type { PdfBlockTextStyle, PdfParagraphBlock, PdfParagraphStyle, PdfStructuredContent } from './pdf-structured-content.ts'
 import { pdfTextRecordStyleAt, setPdfTextRecordStyle, validatePdfTextRecordSelection } from './pdf-structured-records.ts'
+import { pdfStructuredRgb } from './pdf-structured-content.ts'
 
 export interface PdfTextFormatting {
   readonly fontName?: string
   readonly fontSize?: number
   readonly bold?: boolean
   readonly italic?: boolean
+  readonly underline?: boolean
+  readonly strikeout?: boolean
+  readonly textColor?: string
   readonly alignment?: PdfContentAlignment
 }
 
@@ -20,15 +24,22 @@ export interface PdfTextFormattingSelection {
 /** Mixed properties stay unset; an explicit false overrides inherited bold/italic. */
 export function readPdfTextFormatting(object: PdfContentObject, selection: PdfTextFormattingSelection = {}): PdfTextFormatting {
   const body = selection.body ?? object.body
-  const base = { fontName: object.fontName, fontSize: object.fontSize, bold: object.bold, italic: object.italic, alignment: object.alignment }
+  const hex = (value: Parameters<typeof pdfStructuredRgb>[0]) => '#' + pdfStructuredRgb(value).map(channel => Math.round(channel * 255).toString(16).padStart(2, '0')).join('')
+  const base = { fontName: object.fontName, fontSize: object.fontSize, bold: object.bold, italic: object.italic,
+    underline: object.underline ?? false, strikeout: object.strikeout ?? false, textColor: hex(object.textColor), alignment: object.alignment }
   if (!body) return base
   let result: PdfTextFormatting | undefined
-  const add = (style: PdfBlockTextStyle | undefined, alignment: PdfContentAlignment | undefined) => {
+  const add = (style: PdfBlockTextStyle | undefined, alignment: PdfContentAlignment | undefined, color = style?.fill) => {
     const next = { fontName: style?.fontFamily ?? base.fontName, fontSize: style?.fontSize ?? base.fontSize,
-      bold: style?.bold ?? base.bold, italic: style?.italic ?? base.italic, alignment: alignment ?? base.alignment }
+      bold: style?.bold ?? base.bold, italic: style?.italic ?? base.italic,
+      underline: style?.underline ?? base.underline, strikeout: style?.strikeout ?? base.strikeout,
+      textColor: color === undefined ? base.textColor : hex(color), alignment: alignment ?? base.alignment }
     result = result ? { fontName: result.fontName === next.fontName ? result.fontName : undefined,
       fontSize: result.fontSize === next.fontSize ? result.fontSize : undefined,
       bold: result.bold === next.bold ? result.bold : undefined, italic: result.italic === next.italic ? result.italic : undefined,
+      underline: result.underline === next.underline ? result.underline : undefined,
+      strikeout: result.strikeout === next.strikeout ? result.strikeout : undefined,
+      textColor: result.textColor === next.textColor ? result.textColor : undefined,
       alignment: result.alignment === next.alignment ? result.alignment : undefined } : next
   }
   if (body.kind === 'table') {
@@ -41,7 +52,7 @@ export function readPdfTextFormatting(object: PdfContentObject, selection: PdfTe
     body.cells.forEach((cell, index) => {
       if (selection.recordId ? cell.id === selection.recordId : !hidden.has(index)) {
         const { fill: _background, ...style } = cell.style ?? {}
-        add(style, style.horizontalAlignment)
+        add(style, style.horizontalAlignment, style.fontColor)
       }
     })
   } else {

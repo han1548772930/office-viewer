@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, useId, watch } from 'vue'
 import { Alert, Button, ConfigProvider, Spin, Tooltip, theme } from 'antdv-next'
+import { ArrowLeftRight, ArrowUpDown } from 'lucide-vue-next'
 import { AlignCenter, Bold, Italic, ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpToLine, BookmarkPlus, Brush, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, ClipboardPaste, Copy, Crop, Download, Eraser, Eye, FileMinus, FileOutput, Files, FileText, FileUp, Highlighter, ImagePlus, ImageUp, Info, Keyboard, Link2, List, ListChecks, ListTree, LockKeyhole, Maximize2, MessageSquare, Minus, Palette, PanelLeft, Pencil, Plus, Printer, Redo2, RemoveFormatting, ReplaceAll, RotateCcw, RotateCw, Save, ScanText, Scissors, Search, ShieldOff, Signature, Square, SquareCheck, SquarePen, Stamp, StickyNote, Strikethrough, Table2, Trash2, Type, Underline, Undo2, Waves } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
@@ -12,11 +13,13 @@ import { stepPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
-import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT } from '../../features/pdf/pdf-view-input.ts'
+import { pdfWheelPercent, pdfWheelPage, PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS } from '../../features/pdf/pdf-view-input.ts'
 import { PDF_PAGE_PADDING, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
-import { defaultPdfStructuredContent, newPdfTable, PDF_LIST_PRESETS, type PdfListPreset, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import { defaultPdfStructuredContent, newPdfTable, PDF_LIST_PRESETS, PDF_TABLE_THEMES, type PdfListPreset, pdfStructuredKind, pdfStructuredRgb, pdfTableSize, type PdfStructuredContent, type PdfTableCellStyle, type PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
+import { pdfImageTransformPatch } from '../../features/pdf/pdf-image-transform.ts'
+import { formatPdfTableCell } from '../../features/pdf/pdf-table-formatting.ts'
 import { navigatePdfTableCell, pdfTableRangeAtCell, type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { pdfFormSubmissionMessage, type PdfFormAction } from '../../features/pdf/pdf-form-submission.ts'
 import type { PdfPageNumberChange, PdfPageNumberTarget } from '../../features/pdf/pdf-page-numbering.ts'
@@ -68,6 +71,7 @@ import PdfSanitizeDialog from './PdfSanitizeDialog.vue'
 import PdfSignatureDialog from './PdfSignatureDialog.vue'
 import PdfStatusBar from './PdfStatusBar.vue'
 import PdfTablePicker from './PdfTablePicker.vue'
+import PdfRibbonColorPicker from './PdfRibbonColorPicker.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 import { annotationHex, isPdfMarker } from './pdf-annotation-tools.ts'
 import { bindPdfRibbonPlacementDrag } from './pdf-ribbon-text-drag.ts'
@@ -399,7 +403,9 @@ const selectedTextFormatting = computed(() => {
   const value = readPdfTextFormatting(object, selection)
   const pending = editing?.object.id === object.id ? inlineText.insertionStyle.value : undefined
   return pending ? { ...value, fontName: pending.fontFamily ?? object.fontName, fontSize: pending.fontSize ?? object.fontSize,
-    bold: pending.bold ?? object.bold, italic: pending.italic ?? object.italic } : value
+    bold: pending.bold ?? object.bold, italic: pending.italic ?? object.italic,
+    underline: pending.underline ?? object.underline ?? false, strikeout: pending.strikeout ?? object.strikeout ?? false,
+    textColor: annotationHex(pending.fill ? pdfStructuredRgb(pending.fill) : object.textColor) } : value
 })
 const annotationScope = ref<'current' | 'all'>('all')
 let annotationSelectionEpoch = 0
@@ -622,6 +628,26 @@ const inlineTableCell = computed(() => {
   const index = body.cells.findIndex(cell => cell.id === editing.recordId)
   return index >= 0 ? { row: Math.floor(index / body.columnCount), column: index % body.columnCount } : undefined
 })
+const tableFormatting = computed(() => {
+  const object = selectedObject.value
+  const editing = inlineDraft.value?.object.id === object?.id ? inlineDraft.value : undefined
+  const body = editing?.body ?? object?.body
+  if (body?.kind !== 'table') return undefined
+  const record = editing?.recordId ?? selectedTextRecordId()
+  const cell = record ? body.cells.find(cell => cell.id === record) : undefined
+  return { body, cell }
+})
+const ribbonColorOwner = computed(() => ({ owner: canvasInteractionOwner.value, page: currentId.value, revision: revision.value,
+  object: selectedObject.value?.id, record: inlineDraft.value?.recordId ?? selectedTextRecordId(), selection: inlineText.selection.value }))
+watch(() => [selectedObject.value?.id, selectedObject.value?.kind, inlineDraft.value?.object.id] as const,
+  ([id, kind, text], previous) => {
+    // pdfs-ui 1.6.3 px._updateContext: text editing takes precedence over table
+    // selection; otherwise image/table context activates only for a new object.
+    if (text && (text !== previous?.[2] || id !== previous?.[0])) tab.value = 'text'
+    else if (id && id !== previous?.[0] && kind === 'image') tab.value = 'image'
+    else if (id && id !== previous?.[0] && kind === 'table') tab.value = 'table'
+    else if (tab.value === 'text' && !text || tab.value === 'image' && kind !== 'image' || tab.value === 'table' && kind !== 'table') tab.value = 'home'
+  })
 const activeCanvasTools = computed(() => ({
   highlights: findRectangles.value, links: pageLinks.value, pageNumber: linkedPageNumber, followDisabled: linkFollowDisabled,
   drawingRegion: redactionDrawing.value ? 'redact' as const : drawingLink.value ? 'link' as const : designDrawing.value ? 'form' as const : undefined,
@@ -1822,6 +1848,17 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       case actions.objectForward: return content.layer('forward')
       case actions.objectBackward: return content.layer('backward')
       case actions.removeObject: return content.remove()
+      case actions.rotateImageLeft:
+      case actions.rotateImageRight:
+      case actions.flipImageHorizontal:
+      case actions.flipImageVertical: {
+        const object = selectedObject.value
+        if (!object || imageBusy.value) return false
+        const transform = command === actions.rotateImageLeft ? 'rotate-left' : command === actions.rotateImageRight ? 'rotate-right'
+          : command === actions.flipImageHorizontal ? 'flip-horizontal' : 'flip-vertical'
+        const patch = pdfImageTransformPatch(object, transform)
+        return !!patch && content.patch(object.id, patch, revision.value, true)
+      }
     }
   }
   const annotationKind = annotationTools[command]
@@ -2047,9 +2084,22 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.textSize: return typeof params.value === 'number' && patchSelectedText(command, { fontSize: params.value })
     case actions.textBold: return patchSelectedText(command, { bold: !selectedTextFormatting.value?.bold })
     case actions.textItalic: return patchSelectedText(command, { italic: !selectedTextFormatting.value?.italic })
+    case actions.textUnderline: return patchSelectedText(command, { underline: !selectedTextFormatting.value?.underline })
+    case actions.textStrikeout: return patchSelectedText(command, { strikeout: !selectedTextFormatting.value?.strikeout })
+    case actions.textColor:
+      return typeof params.value === 'string' && patchSelectedText(command, { textColor: pdfStructuredRgb(params.value) })
     case actions.textAlign:
       return (params.value === 'left' || params.value === 'center' || params.value === 'right' || params.value === 'justify')
         && patchSelectedText(command, { alignment: params.value })
+    case actions.tableVerticalAlign:
+      return (params.value === 'top' || params.value === 'middle' || params.value === 'bottom') && patchSelectedTable(command, { verticalAlign: params.value })
+    case actions.tableCellFill:
+      return typeof params.value === 'string' && patchSelectedTable(command, { fill: annotationHex(pdfStructuredRgb(params.value)) })
+    case actions.tableTheme: {
+      const body = inlineDraft.value?.body ?? selectedObject.value?.body
+      return body?.kind === 'table' && typeof params.value === 'string' && PDF_TABLE_THEMES.some(theme => theme === params.value)
+        && patchSelectedTable(command, undefined, { ...body.theme, styleId: params.value as NonNullable<PdfTableTheme['styleId']> })
+    }
   }
   if (pageInsertionActions.has(command)) {
     const owner = canvasInteractionOwner.value, page = currentId.value, targetId = selectedObject.value?.id
@@ -2150,11 +2200,13 @@ const fieldInsertionTools: Readonly<Partial<Record<PdfWorkbenchAction, Parameter
 const activeFormattingActions = new Set<PdfWorkbenchAction>([
   actions.clearFormatting, actions.formatPainter, actions.formatPainterContinuous, actions.cancelFormatPainter,
   actions.textFont, actions.textSize, actions.textBold, actions.textItalic, actions.textAlign,
+  actions.textUnderline, actions.textStrikeout, actions.textColor, actions.tableTheme, actions.tableVerticalAlign, actions.tableCellFill,
   actions.splitTextRecord, actions.navigateTextRecord, actions.deleteTextRecordBoundary, actions.navigateTableCell,
 ])
 
 const objectSelectionActions = new Set<PdfWorkbenchAction>([
   actions.nudgeObject, actions.objectFront, actions.objectBack, actions.objectForward, actions.objectBackward, actions.removeObject,
+  actions.rotateImageLeft, actions.rotateImageRight, actions.flipImageHorizontal, actions.flipImageVertical,
 ])
 
 const annotationTools: Readonly<Partial<Record<PdfWorkbenchAction, PdfAnnotationKind>>> = {
@@ -2225,13 +2277,14 @@ function selectedTextRecordId(): string | undefined {
   return body.cells[range.top * body.columnCount + range.left]?.id
 }
 
-function patchSelectedText(command: PdfWorkbenchAction, patch: Pick<Partial<PdfContentObjectInput>, 'fontName' | 'fontSize' | 'bold' | 'italic' | 'alignment'>): boolean {
+function patchSelectedText(command: PdfWorkbenchAction, patch: Pick<Partial<PdfContentObjectInput>, 'fontName' | 'fontSize' | 'bold' | 'italic' | 'underline' | 'strikeout' | 'textColor' | 'alignment'>): boolean {
   const object = selectedObject.value
   if (!canEditContent.value || !object || object.kind !== 'text' && !pdfStructuredKind(object.kind)
     || inlineText.busy.value || inlineDraft.value?.composing || actionLocked(PDF_COMMANDS.updateContentObject)) return false
   const style = { ...(patch.fontName !== undefined ? { fontFamily: patch.fontName } : {}),
     ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}), ...(patch.bold !== undefined ? { bold: patch.bold } : {}),
-    ...(patch.italic !== undefined ? { italic: patch.italic } : {}) }
+    ...(patch.italic !== undefined ? { italic: patch.italic } : {}), ...(patch.underline !== undefined ? { underline: patch.underline } : {}),
+    ...(patch.strikeout !== undefined ? { strikeout: patch.strikeout } : {}), ...(patch.textColor !== undefined ? { fill: patch.textColor } : {}) }
   const paragraph = patch.alignment !== undefined ? { align: patch.alignment } : undefined
   if (inlineDraft.value?.body && inlineDraft.value.object.id === object.id) {
     return paragraph ? inlineText.formatParagraph(paragraph) : inlineText.formatText(style)
@@ -2243,6 +2296,22 @@ function patchSelectedText(command: PdfWorkbenchAction, patch: Pick<Partial<PdfC
   const current = selectedObject.value
   return content.patch(current.id, current.body ? { ...(recordId === undefined ? patch : {}),
     body: formatPdfStructuredText(current.body, style, paragraph, recordId) } : patch, revision.value, true)
+}
+
+function patchSelectedTable(command: PdfWorkbenchAction, style?: PdfTableCellStyle, theme?: PdfTableTheme): boolean {
+  const object = selectedObject.value, owner = canvasInteractionOwner.value, page = currentId.value
+  const editing = inlineDraft.value, record = editing?.object.id === object?.id ? editing?.recordId : selectedTextRecordId()
+  const current = () => !!object && selectedObject.value?.id === object.id && object.body?.kind === 'table'
+    && owner === canvasInteractionOwner.value && currentId.value === page && canEditContent.value && !modalOpen.value
+    && !inlineText.busy.value && !inlineDraft.value?.composing && !actionLocked(command)
+  if (!current()) return false
+  if (editing?.body?.kind === 'table' && editing.object.id === object!.id) return inlineText.formatTable(style, theme)
+  if (!prepareCurrentInput() || !current()) return false
+  const body = selectedObject.value!.body
+  if (body?.kind !== 'table') return false
+  if (style && !record) return false
+  const next = style ? formatPdfTableCell(body, record!, style) : { ...body, theme }
+  return content.patch(object!.id, { body: next }, revision.value, true)
 }
 
 function navigateTableCell(direction: 'forward' | 'backward'): boolean {
@@ -2350,6 +2419,10 @@ const actionDependencies: Readonly<Partial<Record<PdfWorkbenchAction, string>>> 
   [actions.insertImage]: PDF_COMMANDS.addImage, [actions.replaceImage]: PDF_COMMANDS.replaceImage,
   [actions.textFont]: PDF_COMMANDS.updateContentObject, [actions.textSize]: PDF_COMMANDS.updateContentObject,
   [actions.textBold]: PDF_COMMANDS.updateContentObject, [actions.textItalic]: PDF_COMMANDS.updateContentObject, [actions.textAlign]: PDF_COMMANDS.updateContentObject,
+  [actions.textUnderline]: PDF_COMMANDS.updateContentObject, [actions.textStrikeout]: PDF_COMMANDS.updateContentObject, [actions.textColor]: PDF_COMMANDS.updateContentObject,
+  [actions.tableTheme]: PDF_COMMANDS.updateContentObject, [actions.tableVerticalAlign]: PDF_COMMANDS.updateContentObject, [actions.tableCellFill]: PDF_COMMANDS.updateContentObject,
+  [actions.rotateImageLeft]: PDF_COMMANDS.updateContentObject, [actions.rotateImageRight]: PDF_COMMANDS.updateContentObject,
+  [actions.flipImageHorizontal]: PDF_COMMANDS.updateContentObject, [actions.flipImageVertical]: PDF_COMMANDS.updateContentObject,
   [actions.navigateTableCell]: PDF_COMMANDS.updateContentObject,
   [actions.nudgeObject]: PDF_COMMANDS.updateContentObject,
   [actions.objectFront]: PDF_COMMANDS.moveContentObject, [actions.objectBack]: PDF_COMMANDS.moveContentObject,
@@ -2377,6 +2450,11 @@ function numberItem(id: PdfWorkbenchAction, title: string, value: number | undef
     disabled: disabled || actionLocked(id), edit: { kind: 'number', min, max }, valueParams: value => ({ unitId: unitId.value, value }) }
 }
 
+function colorItem(id: PdfWorkbenchAction, title: string, value: string | undefined, disabled: boolean): RibbonItem {
+  return { ...item(id, title, Palette, disabled, true), type: 'menu', swatch: value, popupComponent: PdfRibbonColorPicker,
+    popupCommandId: id, popupProps: { label: title, value, owner: ribbonColorOwner.value, getOwner: () => ribbonColorOwner.value } }
+}
+
 function textFormatting(): RibbonGroup[] {
   const value = selectedTextFormatting.value
   const catalog = extensions.value?.fonts().families.map(font => typeof font === 'string' ? font : font.value) ?? []
@@ -2391,6 +2469,9 @@ function textFormatting(): RibbonGroup[] {
       placed(numberItem(actions.textSize, '字号', value?.fontSize, 1, 288, disabled, [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 28, 36, 48, 72]), 1, 2),
       placed({ ...item(actions.textBold, '粗体', Bold, disabled), activated: value?.bold }, 2, 1),
       placed({ ...item(actions.textItalic, '斜体', Italic, disabled), activated: value?.italic }, 2, 2),
+      placed({ ...item(actions.textUnderline, '下划线', Underline, disabled), activated: value?.underline }, 2, 3),
+      placed({ ...item(actions.textStrikeout, '删除线', Strikethrough, disabled), activated: value?.strikeout }, 2, 4),
+      placed(colorItem(actions.textColor, '文字颜色', value?.textColor, disabled), 1, 3),
     ] },
     { id: 'pdf-text-paragraph', title: '段落', items: [
       { ...item(actions.textAlign, '水平对齐', AlignCenter, disabled, true), type: 'menu',
@@ -2421,8 +2502,8 @@ function stampItem(disabled: boolean): RibbonItem {
   }
 }
 
-// Main groups and grid positions follow Univer's Chinese PDF demo.
-// https://univer.ai/zh-CN/demo/pdf
+// Fixed pdfs-ui 1.6.3 Jm/Lm/px plus shared OSS ribbon schemas. ESM is static
+// reference only; dynamic text schema expansions retain explicit audit gaps.
 const tabs = computed<RibbonTab[]>(() => {
   const index = selectedIndex.value
   const editing = canEditContent.value && index >= 0
@@ -2512,7 +2593,6 @@ const tabs = computed<RibbonTab[]>(() => {
         placed(item(actions.pageSize, '页面尺寸', Maximize2, !frameEnabled.value), 2, 2),
         placed(item(actions.remove, '删除页面', Trash2, !organizing || pages.value.length <= 1), 1, 3),
       ] },
-      ...(editing && selectedTextFormatting.value ? textFormatting() : []),
       { id: 'pdf-ocr', hidden: !ocrEnabled.value, items: [item(actions.recognizeText, '识别文字', ScanText, recognizing.value, true)] },
     ] },
     { id: 'insert', title: '插入', order: 2, groups: [
@@ -2597,12 +2677,43 @@ const tabs = computed<RibbonTab[]>(() => {
         item(actions.objectBack, '置于底层', ArrowDownToLine, !editing || selectedObjectIndex.value <= 0, true),
         item(actions.removeObject, '删除对象', Trash2, !editing, true)] },
     ] },
+    { id: 'text', title: '文字', order: 4.1, hidden: !inlineDraft.value || !selectedTextFormatting.value, contextual: true, groups: [
+      ...textFormatting(),
+      { id: 'pdf-text-properties', title: '属性', items: [placed({ ...item(actions.objectProperties, '对象属性', Info, !editing, true), activated: contentPanelOpen.value }, 1, 1, 2)] },
+    ] },
+    { id: 'table', title: '表格', order: 4.2, hidden: selectedObject.value?.body?.kind !== 'table', contextual: true, groups: [
+      { id: 'pdf-table-style', title: '表格样式', items: [placed({ ...item(actions.tableTheme, '表格主题', Palette, !editing || !!inlineDraft.value?.composing, true),
+        type: 'menu', children: PDF_TABLE_THEMES.map((value, index) => ({ ...item(actions.tableTheme, ['无强调', '浅色', '中等', '深色'][index]!, Palette, !editing),
+          id: `${actions.tableTheme}.${value}`, activated: tableFormatting.value?.body.theme?.styleId === value,
+          params: { unitId: unitId.value, value } })) }, 1, 1, 2)] },
+      { id: 'pdf-table-cell', title: '单元格', items: [
+        placed({ ...item(actions.tableVerticalAlign, '垂直对齐', AlignCenter, !editing || !tableFormatting.value?.cell || !!inlineDraft.value?.composing, true),
+          type: 'menu', children: ([['top', '顶部对齐'], ['middle', '垂直居中'], ['bottom', '底部对齐']] as const).map(([value, title]) => ({
+            ...item(actions.tableVerticalAlign, title, AlignCenter, !editing || !tableFormatting.value?.cell), id: `${actions.tableVerticalAlign}.${value}`,
+            activated: (tableFormatting.value?.cell?.style?.verticalAlign ?? 'top') === value, params: { unitId: unitId.value, value } })) }, 1, 1),
+        placed(colorItem(actions.tableCellFill, '单元格背景', (() => {
+          const fill = tableFormatting.value?.cell?.style?.fill
+          return fill ? annotationHex(pdfStructuredRgb(typeof fill === 'object' && 'color' in fill ? fill.color : fill)) : undefined
+        })(), !editing || !tableFormatting.value?.cell || !!inlineDraft.value?.composing), 2, 1),
+      ] },
+      { id: 'pdf-table-properties', title: '属性', items: [placed({ ...item(actions.objectProperties, '对象属性', Info, !editing, true), activated: contentPanelOpen.value }, 1, 1, 2)] },
+    ] },
+    { id: 'image', title: '图片', order: 4.3, hidden: selectedObject.value?.kind !== 'image', contextual: true, groups: [
+      { id: 'pdf-image-source', title: '图片', items: [placed(item(actions.replaceImage, '替换图片', ImageUp, !editing || imageBusy.value, true), 1, 1, 2)] },
+      { id: 'pdf-image-transform', title: '变换', items: [
+        placed(item(actions.rotateImageLeft, '图片向左旋转', RotateCcw, !editing || imageBusy.value, true), 1, 1),
+        placed(item(actions.rotateImageRight, '图片向右旋转', RotateCw, !editing || imageBusy.value, true), 2, 1),
+        placed(item(actions.flipImageHorizontal, '水平翻转图片', ArrowLeftRight, !editing || imageBusy.value, true), 1, 2),
+        placed(item(actions.flipImageVertical, '垂直翻转图片', ArrowUpDown, !editing || imageBusy.value, true), 2, 2),
+      ] },
+      { id: 'pdf-image-properties', title: '属性', items: [placed({ ...item(actions.objectProperties, '对象属性', Info, !editing, true), activated: contentPanelOpen.value }, 1, 1, 2)] },
+    ] },
     { id: 'view', title: '视图', order: 4, groups: [
       { id: 'pdf-view-zoom', title: '缩放', items: [
         placed({ ...item(actions.setZoom, '缩放', Maximize2, !canView.value, true), id: 'pdf-view-zoom-menu', type: 'menu',
           children: [
             ...fitItems,
-            ...[50, 75, 100, 125, 150, 200, 300, 400].map(value => ({ ...item(actions.setZoom, `${value}%`, Maximize2),
+            ...PDF_ZOOM_PRESETS.map(value => ({ ...item(actions.setZoom, `${value}%`, Maximize2),
               id: `${actions.setZoom}.${value}`, activated: zoom.value === value, params: { unitId: unitId.value, zoom: value } })),
           ] }, 1, 1, 2),
         placed({ ...item(actions.fullscreen, fullscreen.value ? '退出全屏' : '全屏', Maximize2,

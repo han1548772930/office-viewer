@@ -180,6 +180,7 @@ mod tests {
             wrap: false,
             direction: PdfContentDirection::Ltr,
             flip_x: false,
+            flip_y: false,
             basis_rotation: Some(90),
             image: None,
         }]);

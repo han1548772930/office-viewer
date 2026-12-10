@@ -85,6 +85,10 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   insertLine: 'pdf.ui.insert-line',
   insertImage: 'pdf.ui.insert-image',
   replaceImage: 'pdf.ui.replace-image',
+  rotateImageLeft: 'pdf.ui.rotate-image-left',
+  rotateImageRight: 'pdf.ui.rotate-image-right',
+  flipImageHorizontal: 'pdf.ui.flip-image-horizontal',
+  flipImageVertical: 'pdf.ui.flip-image-vertical',
   objectProperties: 'pdf.ui.object-properties',
   nudgeObject: 'pdf.ui.nudge-object',
   objectFront: 'pdf.ui.object-front',
@@ -158,12 +162,19 @@ export const PDF_WORKBENCH_ACTIONS = Object.freeze({
   textSize: 'pdf.ui.text-size',
   textBold: 'pdf.ui.text-bold',
   textItalic: 'pdf.ui.text-italic',
+  textUnderline: 'pdf.ui.text-underline',
+  textStrikeout: 'pdf.ui.text-strikeout',
+  textColor: 'pdf.ui.text-color',
   textAlign: 'pdf.ui.text-align',
+  tableTheme: 'pdf.ui.table-theme',
+  tableVerticalAlign: 'pdf.ui.table-vertical-align',
+  tableCellFill: 'pdf.ui.table-cell-fill',
 } as const)
 
 export type PdfWorkbenchAction = typeof PDF_WORKBENCH_ACTIONS[keyof typeof PDF_WORKBENCH_ACTIONS]
 
 export type PdfObjectNudgeDirection = 'left' | 'right' | 'up' | 'down'
+export type PdfImageTransform = 'rotate-left' | 'rotate-right' | 'flip-horizontal' | 'flip-vertical'
 
 export interface PdfWorkbenchActionParams {
   /** Keyboard object move in displayed PDF page points (default 1; Shift uses 10). */

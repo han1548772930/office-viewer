@@ -111,6 +111,9 @@ export function documentStructuredParagraphMenuItems(context: { paragraphId: str
 export function documentStructureCommandFromMenu(id: string, value: unknown): DocumentStructureCommand | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const params = value as Record<string, unknown>, blockId = typeof params.blockId === 'string' && params.blockId.trim() ? params.blockId : undefined
+  if (id === 'doc.command.toggle-structured-block' && (params.blockType === 'quote' || params.blockType === 'callout' || params.blockType === 'code')) {
+    return { id, blockType: params.blockType }
+  }
   if (id === 'doc.command.convert-structured-block' && blockId && ['quote', 'callout', 'code'].includes(String(params.blockType))) {
     return { id, blockId, blockType: params.blockType as 'quote' | 'callout' | 'code' }
   }

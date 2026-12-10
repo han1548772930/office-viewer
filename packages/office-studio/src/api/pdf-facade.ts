@@ -51,7 +51,7 @@ import type { PdfChartData } from '../features/pdf/pdf-chart.ts'
 import type { PdfStructuredContent } from '../features/pdf/pdf-structured-content.ts'
 import { outputNativePdfPrint, pdfPrintPages } from '../features/pdf/pdf-print.ts'
 import type { PdfPrintOptions } from '../features/pdf/pdf-print.ts'
-import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS, type PdfObjectNudgeDirection } from '../features/pdf/pdf-workbench-actions.ts'
+import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS, type PdfImageTransform, type PdfObjectNudgeDirection } from '../features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts } from '../features/pdf/pdf-workbench-hosts.ts'
 import { OfficeCommandDisabledError } from '../platform/commands/command-availability.ts'
 import { createWasmTaskControl } from '../platform/wasm/task-protocol.ts'
@@ -402,6 +402,13 @@ export class FPdf {
   nudgeSelectedObject(direction: PdfObjectNudgeDirection, step: 1 | 10 = 1): boolean {
     this.owner.assert(this.unit, 'edit')
     return this.owner.commands.executeCommandSync(PDF_WORKBENCH_ACTIONS.nudgeObject, { unitId: this.unit.id, direction, step })
+  }
+  /** Transform the selected image through the same cancellable command as its Ribbon. */
+  transformSelectedImage(transform: PdfImageTransform): boolean {
+    this.owner.assert(this.unit, 'edit')
+    const action = { 'rotate-left': PDF_WORKBENCH_ACTIONS.rotateImageLeft, 'rotate-right': PDF_WORKBENCH_ACTIONS.rotateImageRight,
+      'flip-horizontal': PDF_WORKBENCH_ACTIONS.flipImageHorizontal, 'flip-vertical': PDF_WORKBENCH_ACTIONS.flipImageVertical }[transform]
+    return !!action && this.owner.commands.executeCommandSync(action, { unitId: this.unit.id })
   }
   /** Cancel the active workbench formatting gesture without changing PDF content. */
   cancelFormatPainter(): boolean {

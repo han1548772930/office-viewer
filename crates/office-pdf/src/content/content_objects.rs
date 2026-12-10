@@ -166,6 +166,9 @@ pub struct PdfContentObjectSpec {
     pub direction: PdfContentDirection,
     #[serde(default)]
     pub flip_x: bool,
+    /// Reflect image content in its local vertical axis, independently of page rotation.
+    #[serde(default)]
+    pub flip_y: bool,
     #[serde(default)]
     pub basis_rotation: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -583,6 +586,7 @@ fn read_spec(document: &Document, owner: &Dictionary) -> Result<PdfContentObject
         wrap: boolean(b"Wrap")?,
         direction: PdfContentDirection::parse(name(b"Direction")?).ok_or_else(invalid)?,
         flip_x: boolean(b"FlipX")?,
+        flip_y: owner.has(b"FlipY") && boolean(b"FlipY")?,
         basis_rotation: Some(rotation),
         image,
         divider_style: PdfDividerStrokeStyle::read(document, owner)?,
@@ -700,7 +704,7 @@ fn write_spec(
         "Text" => lopdf::text_string(&spec.text), "FontName" => lopdf::text_string(&spec.font_name), "FontSize" => spec.font_size,
         "Bold" => spec.bold, "Italic" => spec.italic, "Underline" => spec.underline, "Strikeout" => spec.strikeout,
         "TextColor" => numbers(spec.text_color), "Alignment" => spec.alignment.name(),
-        "Wrap" => spec.wrap, "Direction" => spec.direction.name(), "FlipX" => spec.flip_x, "BasisRotation" => basis_rotation,
+        "Wrap" => spec.wrap, "Direction" => spec.direction.name(), "FlipX" => spec.flip_x, "FlipY" => spec.flip_y, "BasisRotation" => basis_rotation,
         "Form" => object,
     };
     if let Some(fill) = spec.fill {
@@ -883,8 +887,21 @@ impl ObjectPlacement {
             _ => [x, -y],
         };
         let (sin, cos) = spec.angle.rem_euclid(360.0).to_radians().sin_cos();
-        let [a, b] = vector(cos, sin);
-        let [c, d] = vector(sin, -cos);
+        let [mut a, mut b] = vector(cos, sin);
+        let [mut c, mut d] = vector(sin, -cos);
+        // Image crop and clipping remain in the same local space. Reflect the
+        // native Form placement about its center without rewriting image bytes.
+        // Line flip_x retains its existing endpoint meaning in paint_shape.
+        if spec.kind == PdfContentObjectKind::Image {
+            if spec.flip_x {
+                a = -a;
+                b = -b;
+            }
+            if spec.flip_y {
+                c = -c;
+                d = -d;
+            }
+        }
         let e = center[0] - a * width / 2.0 - c * height / 2.0;
         let f = center[1] - b * width / 2.0 - d * height / 2.0;
         let matrix = [a, b, c, d, e, f];
@@ -2184,6 +2201,7 @@ mod tests {
             wrap: true,
             direction: PdfContentDirection::Ltr,
             flip_x: false,
+            flip_y: false,
             basis_rotation: None,
             image: None,
             divider_style: None,

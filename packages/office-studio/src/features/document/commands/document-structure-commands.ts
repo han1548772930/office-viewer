@@ -42,6 +42,7 @@ export interface DocumentColumnGroupCreateOptions {
 }
 
 export type DocumentStructureCommand =
+  | { id: 'doc.command.toggle-structured-block'; blockType: Extract<DocumentDecoratedBlockType, 'quote' | 'callout' | 'code'>; callout?: Partial<DocumentCalloutConfig>; code?: Partial<DocumentCodeConfig>; fontFamily?: string; quote?: Partial<DocumentQuoteStyle>; textColor?: string | null }
   | { id: 'doc.command.wrap-structured-block'; blockType: DocumentDecoratedBlockType; blockId?: string; blockIds?: string[]; callout?: Partial<DocumentCalloutConfig>; code?: Partial<DocumentCodeConfig>; fontFamily?: string; quote?: Partial<DocumentQuoteStyle>; textColor?: string | null }
   | { id: 'doc.command.insert-structured-block'; blockType: DocumentDecoratedBlockType; blockId?: string; afterBlockId?: string; at?: DocumentPoint; source?: string; callout?: Partial<DocumentCalloutConfig>; code?: Partial<DocumentCodeConfig>; fontFamily?: string; quote?: Partial<DocumentQuoteStyle>; textColor?: string | null }
   | { id: 'doc.command.unwrap-structured-block'; blockId: string }
@@ -63,7 +64,7 @@ export type DocumentStructureCommand =
   | { id: 'doc.command.set-column-text'; blockId: string; columnId: string; text: string }
   | { id: 'doc.command.insert-column-paragraph'; blockId: string; columnId: string; index: number; text?: string; paragraphId?: string }
 
-const ids = new Set<DocumentStructureCommand['id']>(['doc.command.wrap-structured-block', 'doc.command.insert-structured-block',
+const ids = new Set<DocumentStructureCommand['id']>(['doc.command.toggle-structured-block', 'doc.command.wrap-structured-block', 'doc.command.insert-structured-block',
   'doc.command.unwrap-structured-block', 'doc.command.convert-structured-block', 'doc.command.remove-structured-block', 'doc.command.exit-structured-block', 'doc.command.update-callout', 'doc.command.update-quote-style', 'doc.command.update-code-settings', 'doc.command.set-code-font-family', 'doc.command.update-code-block', 'doc.command.indent-code-block',
   'doc.command.insert-column-group', 'doc.command.wrap-column-group', 'doc.command.update-column-group', 'doc.command.add-column',
   'doc.command.remove-column', 'doc.command.move-column', 'doc.command.set-column-text', 'doc.command.insert-column-paragraph'])
@@ -257,6 +258,14 @@ function selectionAfterRemoval(model: DocumentModel, beforeTargets: ReturnType<t
 /** One candidate covers content, controls, fields, permissions and the resulting input point. */
 export function executeDocumentStructureCommand(model: DocumentModel, selection: DocumentSelection, command: DocumentStructureCommand,
   context: DocumentPermissionContext): DocumentSelection {
+  if (command.id === 'doc.command.toggle-structured-block') {
+    const active = documentStructuredBlockAtSelection(model, selection, command.blockType)
+    if (active) return executeDocumentStructureCommand(model, selection, { id: 'doc.command.unwrap-structured-block', blockId: active.id }, context)
+    return executeDocumentStructureCommand(model, selection, { id: 'doc.command.wrap-structured-block', blockType: command.blockType,
+      ...(command.callout ? { callout: command.callout } : {}), ...(command.code ? { code: command.code } : {}),
+      ...(command.fontFamily ? { fontFamily: command.fontFamily } : {}), ...(command.quote ? { quote: command.quote } : {}),
+      ...(command.textColor === undefined ? {} : { textColor: command.textColor }) }, context)
+  }
   if (command.id === 'doc.command.update-code-block') return updateDocumentStructuredCodeBlock(model, selection, command, context).selection
   if (command.id === 'doc.command.indent-code-block') return indentCodeBlockWithSelection(model, command.blockId, selection, command.direction, context)
   const candidate = cloneModel(model), currentSelection = cloneModel(selection)

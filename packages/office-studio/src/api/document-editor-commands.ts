@@ -174,6 +174,7 @@ export const DOCUMENT_EDITOR_COMMAND_LABELS: Record<Exclude<DocumentCommand['id'
   'doc.command.table-set-style': '设置表格样式',
   'doc.command.table-set-range-text': '编辑表格选区内容',
   'doc.command.wrap-structured-block': '包裹高级块',
+  'doc.command.toggle-structured-block': '切换高级块',
   'doc.command.insert-structured-block': '插入高级块',
   'doc.command.unwrap-structured-block': '移除高级块容器',
   'doc.command.convert-structured-block': '转换高级块类型',

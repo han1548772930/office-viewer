@@ -1,4 +1,4 @@
-// Univer @univerjs-pro/pdfs-ui 1.5.2: Ml / Nl / Kl / Jl. Percent at the UI boundary.
+// Univer @univerjs-pro/pdfs-ui 1.6.3: Cf / Ef / Wf / zd (static ESM Evidence).
 export const PDF_ZOOM_PRESETS = [50, 80, 100, 130, 150, 200, 250] as const
 export const PDF_MIN_VIEW_PERCENT = 35
 

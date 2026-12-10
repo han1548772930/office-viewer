@@ -1,4 +1,5 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
+import { registerOfficeHistoryCommands } from './office-history-commands.ts'
 import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
 import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands, sheetCellNoteRange } from './sheet-cell-note-commands'
 import { disposeSheetCellThreadEditor, registerSheetCellThreadCommands } from './sheet-cell-thread-commands'
@@ -3868,6 +3869,7 @@ export class OfficeStudio {
   }
 
   private registerBuiltinCommands(): void {
+    this.stopModelSync.push(registerOfficeHistoryCommands(this).dispose)
     this.stopModelSync.push(registerOfficeExportCommands(this).dispose)
     this.stopModelSync.push(registerOfficeSignatureCommands(this).dispose)
     this.stopModelSync.push(registerOfficeChatCommands(this).dispose)

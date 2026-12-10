@@ -25,6 +25,8 @@ export function pdfObjectMenuItems(object: PdfContentObject, context: {
     item('forward', '上移一层', actions.objectForward, editable && index < count - 1),
     item('backward', '下移一层', actions.objectBackward, editable && index > 0),
     item('remove-object', '删除对象', actions.removeObject, editable),
-    ...(object.kind === 'image' ? [item('replace-image', '替换图片', actions.replaceImage, editable && !context.imageBusy)] : []),
+    ...(object.kind === 'image' ? [item('replace-image', '替换图片', actions.replaceImage, editable && !context.imageBusy),
+      item('flip-image-horizontal', '水平翻转图片', actions.flipImageHorizontal, editable && !context.imageBusy),
+      item('flip-image-vertical', '垂直翻转图片', actions.flipImageVertical, editable && !context.imageBusy)] : []),
   ]
 }

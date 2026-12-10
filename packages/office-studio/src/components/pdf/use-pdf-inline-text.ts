@@ -1,7 +1,8 @@
 ﻿import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import type { OfficeStudio } from '../../api/office-studio.ts'
 import { PDF_COMMANDS, type FPdf, type PdfContentObject } from '../../api/pdf-facade.ts'
-import type { PdfBlockTextStyle, PdfParagraphStyle, PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
+import type { PdfBlockTextStyle, PdfParagraphStyle, PdfStructuredContent, PdfTableCellStyle, PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
+import { formatPdfTableCell } from '../../features/pdf/pdf-table-formatting.ts'
 import { nextPdfRecordId, normalizePdfStructuredContent, normalizePdfTextRuns, pdfStructuredRgb } from '../../features/pdf/pdf-structured-content.ts'
 import type { PdfContentRecordLayout } from '../../features/pdf/pdf-native-client.ts'
 import { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, pdfListItemLevelRange, pdfTextRecordStyleAt,
@@ -228,6 +229,16 @@ export function usePdfInlineText(host: {
       return true
     } catch (reason) { host.report(reason); return false }
   }
+  function formatTable(style?: PdfTableCellStyle, theme?: PdfTableTheme): boolean {
+    const editing = draft.value, body = editing?.body, id = editing?.recordId
+    if (!editing || body?.kind !== 'table' || !id || !current() || editing.composing || busy.value) return false
+    try {
+      const next = style ? formatPdfTableCell(body, id, style) : normalizePdfStructuredContent({ ...body, theme })
+      draft.value = { ...editing, body: next }
+      scheduleReflow()
+      return true
+    } catch (reason) { host.report(reason); return false }
+  }
   function composition(composing: boolean): void {
     if (!draft.value || draft.value.composing === composing) return
     if (composing) abort()
@@ -353,5 +364,5 @@ export function usePdfInlineText(host: {
   const bounds = computed(() => recordLayout.value?.bounds)
   const textBounds = computed(() => recordLayout.value?.textBounds)
   return { draft, busy, locked, appearance, bounds, textBounds, layout: recordLayout, layoutCurrent, selection, insertionStyle,
-    start, commit, cancel, change, select, formatText, formatParagraph, clearCellFormatting, composition, split, navigate, deleteBoundary }
+    start, commit, cancel, change, select, formatText, formatParagraph, formatTable, clearCellFormatting, composition, split, navigate, deleteBoundary }
 }

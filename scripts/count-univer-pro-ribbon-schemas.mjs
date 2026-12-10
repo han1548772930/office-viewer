@@ -62,7 +62,7 @@ function readModule(directory) {
   const indexPath = path.join(directory, 'lib/es/index.js')
   if (!fs.existsSync(indexPath)) return undefined
   const source = ts.createSourceFile(indexPath, fs.readFileSync(indexPath, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
-  const context = { source, directory, bindings: new Map(), imports: new Map(), exports: new Map() }
+  const context = { source, directory, bindings: new Map(), imports: new Map(), exports: new Map(), expressions: new Map(), scope: new Map() }
   moduleCache.set(directory, context)
   for (const statement of source.statements) {
     if (ts.isVariableStatement(statement)) {
@@ -89,7 +89,9 @@ function reference(node, context) {
 }
 
 function unknown(node, context) {
-  return { expression: node.getText(context.source), reference: reference(node, context) }
+  const expression = node.getText(context.source)
+  context.expressions.set(expression, node)
+  return { expression, reference: reference(node, context) }
 }
 
 function isUnknown(value) {
@@ -144,8 +146,13 @@ function valueOf(node, context, depth = 0) {
     return typeof operand === 'number' ? -operand : unknown(node, context)
   }
   if (ts.isIdentifier(node)) {
+    if (context.scope.has(node.text)) return context.scope.get(node.text)
     const resolved = lookup(node, context)
     if (resolved.node !== node) return valueOf(resolved.node, resolved.context, depth + 1)
+  }
+  if (ts.isConditionalExpression(node)) {
+    const condition = valueOf(node.condition, context, depth + 1)
+    if (typeof condition === 'boolean') return valueOf(condition ? node.whenTrue : node.whenFalse, context, depth + 1)
   }
   if (ts.isPropertyAccessExpression(node)) {
     const object = valueOf(node.expression, context, depth + 1)
@@ -172,11 +179,23 @@ function valueOf(node, context, depth = 0) {
     }
     return object
   }
-  if (ts.isCallExpression(node) && node.arguments.length === 0) {
+  if (ts.isCallExpression(node)) {
     const callable = lookup(node.expression, context)
     if (ts.isFunctionLike(callable.node)) {
       const returns = ownReturns(callable.node)
-      if (returns.length === 1) return valueOf(returns[0], callable.context, depth + 1)
+      // Resolve literal parameterized schemas, never execute bundle functions.
+      // Callables with local computation or multiple returns remain explicit.
+      const body = callable.node.body
+      const direct = body && (!ts.isBlock(body) || body.statements.every(statement => ts.isReturnStatement(statement)))
+      if (direct && returns.length === 1) {
+        const scope = new Map(callable.context.scope)
+        for (const [index, parameter] of callable.node.parameters.entries()) {
+          if (!ts.isIdentifier(parameter.name)) return unknown(node, context)
+          scope.set(parameter.name.text, node.arguments[index] ? valueOf(node.arguments[index], context, depth + 1)
+            : parameter.initializer ? valueOf(parameter.initializer, callable.context, depth + 1) : undefined)
+        }
+        return valueOf(returns[0], { ...callable.context, scope }, depth + 1)
+      }
     }
   }
   return unknown(node, context)
@@ -190,7 +209,15 @@ function location(node, context) {
 
 function factoryEvidence(expression, context, seen = new Set()) {
   if (!isUnknown(expression)) return { unresolved: expression }
-  const callable = context.bindings.get(expression.expression)
+  let callable = context.bindings.get(expression.expression) ?? context.expressions.get(expression.expression)
+  if (callable && ts.isCallExpression(callable) && callable.arguments.length === 1) {
+    const wrapper = lookup(callable.expression, context)
+    const returned = ts.isFunctionLike(wrapper.node) && ownReturns(wrapper.node)
+    if (returned?.length === 1 && ts.isArrowFunction(returned[0])) {
+      return { wrapper: { reference: reference(callable.expression, context), source: location(wrapper.node, wrapper.context),
+        expression: wrapper.node.getText(wrapper.context.source) }, ...factoryEvidence(unknown(callable.arguments[0], context), context, seen) }
+    }
+  }
   if (!callable || !ts.isFunctionLike(callable) || seen.has(callable)) return { unresolved: expression }
   seen.add(callable)
   const variants = []
@@ -213,7 +240,7 @@ function factoryEvidence(expression, context, seen = new Set()) {
 }
 
 const ribbonGroup = /^Ribbon(?:Start|Insert|View|Formulas|Data|Others)Group\./
-const menuFields = new Set(['order', 'gridLayout', 'menuItemFactory', 'title', 'contextual', 'replace', 'quickLayout', 'hidden$', 'disabled$'])
+const menuFields = new Set(['order', 'gridLayout', 'menuItemFactory', 'customizeMenuItem', 'title', 'contextual', 'replace', 'quickLayout', 'hidden$', 'disabled$'])
 
 function inspectRegistration(node, context) {
   const schema = valueOf(node.arguments[0], context)

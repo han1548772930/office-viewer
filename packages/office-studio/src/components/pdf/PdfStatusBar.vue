@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import WorkbenchZoomInput from '../WorkbenchZoomInput.vue'
+import WorkbenchZoomSlider from '../WorkbenchZoomSlider.vue'
 import { PDF_MIN_VIEW_PERCENT, PDF_ZOOM_PRESETS, pdfInputPageIndex } from '../../features/pdf/pdf-view-input.ts'
-import { handleZoomSliderKey } from '../../platform/dom/zoom-slider-key.ts'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { Button, Form, FormItem, InputNumber, Select, Slider, Tooltip, theme } from 'antdv-next'
+import { Button, Form, FormItem, InputNumber, Select, Tooltip, theme } from 'antdv-next'
 import { Minus, PanelLeft, Plus } from 'lucide-vue-next'
 
 const props = defineProps<{ owner: unknown; getZoomOwner: () => unknown; labelChoices?: { label: string; value: string }[]; pageId?: string; index: number; count: number; percentage: number; zoomDisabled?: boolean; zoomInDisabled?: boolean; zoomOutDisabled?: boolean
@@ -54,9 +54,6 @@ function commit(event?: KeyboardEvent): void {
   })
 }
 
-function onZoomKey(event: KeyboardEvent): void {
-  handleZoomSliderKey(event, props.percentage, props.zoomDisabled, value => emit('zoom', Math.max(PDF_MIN_VIEW_PERCENT, value)))
-}
 </script>
 
 <template>
@@ -69,14 +66,10 @@ function onZoomKey(event: KeyboardEvent): void {
         :virtual="labelChoices.length > 80" show-search option-filter-prop="label" :disabled="navigationDisabled"
         @update:value="id => { if (!navigationDisabled && typeof id === 'string' && labelChoices?.some(choice => choice.value === id)) emit('navigateLabel', id) }" /></FormItem>
     </Form>
-    <div class="pdf-status-zoom" @keydown.capture="onZoomKey">
+    <div class="pdf-status-zoom">
       <Button type="text" size="small" title="缩小" aria-label="缩小" :disabled="zoomDisabled || zoomOutDisabled || percentage <= PDF_MIN_VIEW_PERCENT" @click="emit('zoomStep', -10)"><template #icon><Minus :size="15" /></template></Button>
-      <Tooltip title="重置缩放">
-        <Button type="text" size="small" aria-label="重置缩放" :disabled="zoomDisabled" @click="emit('zoom', 100)">{{ percentage }}%</Button>
-      </Tooltip>
-      <Form layout="inline"><FormItem><Slider class="pdf-zoom-slider" :min="PDF_MIN_VIEW_PERCENT" :max="400" :step="1" :value="percentage" :disabled="zoomDisabled"
-        aria-label-for-handle="PDF 缩放" :tooltip="{ formatter: (value?: number) => `${value}%` }"
-        @change="value => { if (typeof value === 'number') emit('zoom', value) }" /></FormItem></Form>
+      <Form layout="inline"><FormItem><WorkbenchZoomSlider class="pdf-zoom-slider" :get-owner="getZoomOwner" :min="PDF_MIN_VIEW_PERCENT" :value="percentage" :disabled="zoomDisabled"
+        label="PDF 缩放" @change="value => emit('zoom', value)" /></FormItem></Form>
       <Button type="text" size="small" title="放大" aria-label="放大" :disabled="zoomDisabled || zoomInDisabled || percentage >= 400" @click="emit('zoomStep', 10)"><template #icon><Plus :size="15" /></template></Button>
       <WorkbenchZoomInput :get-owner="getZoomOwner" :value="percentage" :presets="PDF_ZOOM_PRESETS" :disabled="zoomDisabled" label="PDF 缩放百分比" @change="value => emit('zoom', Math.max(PDF_MIN_VIEW_PERCENT, value))" />
       <Tooltip v-if="sidebarVisible" :title="sidebarOpen ? '隐藏页面导航' : '打开页面导航'">

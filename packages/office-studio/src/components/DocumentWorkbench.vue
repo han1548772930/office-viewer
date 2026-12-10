@@ -4537,9 +4537,9 @@ function onRibbonExecute(id: string, params?: unknown) {
     }
     case 'doc.operation.open-notes': notesError.value = ''; setNotesPanelOpen(true); break
     case 'doc.operation.open-permissions': if (!permissionPanelDisabled.value) permissionPanelOpen.value = true; break
-    case 'doc.operation.insert-code-block': openCodeBlockPanel(); break
-    case 'doc.operation.insert-quote': execute({ id: 'doc.command.wrap-structured-block', blockType: 'quote' }); break
-    case 'doc.operation.insert-callout': openStructurePanel('callout'); break
+    case 'doc.operation.insert-code-block': execute({ id: 'doc.command.toggle-structured-block', blockType: 'code' }); break
+    case 'doc.operation.insert-quote': execute({ id: 'doc.command.toggle-structured-block', blockType: 'quote' }); break
+    case 'doc.operation.insert-callout': execute({ id: 'doc.command.toggle-structured-block', blockType: 'callout' }); break
     case 'doc.operation.insert-column-group': {
       const count = params && typeof params === 'object' && 'columnCount' in params ? params.columnCount : undefined
       if (typeof count === 'number' && Number.isInteger(count) && count >= 2 && count <= 5) execute({ id: 'doc.command.wrap-column-group', columnCount: count })

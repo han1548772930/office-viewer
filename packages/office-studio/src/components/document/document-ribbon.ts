@@ -261,10 +261,10 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     const column = ['bold', 'italic', 'underline', 'strike'].indexOf(key) + 1
     return action(id, title, icon, 'doc.command.format-text', { patch: { [key]: state.marks[key] !== true } }, { order: column - 1, disabled: textFormattingDisabled, activated: state.marks[key] === true,
       shortcut: ({ bold: 'Ctrl+B', italic: 'Ctrl+I', underline: 'Ctrl+U', strike: 'Ctrl+Shift+X' })[key],
-      tooltip: state.mixedMarks.includes(key) ? `${title}（混合格式）` : title, gridLayout: { row: 2, column, width: 44, minWidth: 28 } })
+      tooltip: state.mixedMarks.includes(key) ? `${title}（混合格式）` : title, gridLayout: { row: 2, column, width: 32, minWidth: 28 } })
   }
   const verticalFormat = (id: string, title: string, icon: Component, value: 'subscript' | 'superscript'): RibbonItem => action(id, title, icon, 'doc.command.format-text', { patch: { verticalAlign: state.marks.verticalAlign === value ? 'baseline' : value } }, { order: value === 'subscript' ? 4 : 5, disabled: textFormattingDisabled, activated: state.marks.verticalAlign === value,
-    shortcut: value === 'subscript' ? 'Ctrl+,' : 'Ctrl+.', tooltip: state.mixedMarks.includes('verticalAlign') ? `${title}（混合格式）` : title, gridLayout: { row: 2, column: value === 'subscript' ? 6 : 5, width: 44, minWidth: 28 } })
+    shortcut: value === 'subscript' ? 'Ctrl+,' : 'Ctrl+.', tooltip: state.mixedMarks.includes('verticalAlign') ? `${title}（混合格式）` : title, gridLayout: { row: 2, column: value === 'subscript' ? 6 : 5, width: 32, minWidth: 28 } })
   const alignments = [{ value: 'left', title: '左对齐', icon: AlignLeft, shortcut: 'Ctrl+Shift+L' }, { value: 'center', title: '居中', icon: AlignCenter, shortcut: 'Ctrl+Shift+E' }, { value: 'right', title: '右对齐', icon: AlignRight, shortcut: 'Ctrl+Shift+R' }, { value: 'justify', title: '两端对齐', icon: AlignJustify, shortcut: 'Ctrl+Shift+J' }]
   const palette = (id: string, title: string, key: 'color' | 'highlight', icon: Component): RibbonItem => {
     const defaultColor = key === 'color' ? context.defaultTextColor ?? DOCUMENT_DEFAULT_TEXT_COLOR : context.defaultHighlightColor ?? '#315bc2'
@@ -278,7 +278,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         title: tocLabel(`items.${id}`, title), field: key, icon, defaultColor, lastColor,
         selectedColor: state.marks[key], mixed: state.mixedMarks.includes(key),
       },
-      gridLayout: { row: 2, column: key === 'color' ? 8 : 7, width: 52 },
+      gridLayout: { row: 2, column: key === 'color' ? 8 : 7, width: 40, minWidth: 38 },
       children: [
         ...DOCUMENT_STANDARD_COLORS.map((color) => action(`${id}-preset-${color.slice(1)}`, color.toUpperCase(), icon, 'doc.command.format-text', { patch: { [key]: color } }, { activated: selectedPreset === color, tooltip: color.toUpperCase(), swatch: color })),
         action(`${id}-reset`, tocLabel('document.color.reset', '重置颜色'), RemoveFormatting, 'doc.command.format-text', { patch: { [key]: defaultColor } }),
@@ -297,7 +297,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           DOCUMENT_PASTE_OPTIONS.map(({ value, label }) => action(`doc-paste-mode-${value}`, tocLabel(`doc.context.paste-special.${value}`, label), undefined, 'doc.command.paste-special', { value })) },
       ] },
       { id: 'doc-format', title: '字体与样式', order: 1, items: [
-        { id: 'doc-block-style', type: 'select', title: '段落样式', order: 5.5, disabled: context.editingDisabled || context.namedStyleDisabled, disabledReason: context.namedStyleDisabledReason, width: 120, value: state.namedStyle?.startsWith('heading') ? `H${state.namedStyle.slice(-1)}` : state.namedStyle ?? state.blockStyle ?? null, placeholder: '段落样式', gridLayout: { row: 1, column: 1, columnSpan: 2, width: 96, minWidth: 72 }, options: [
+        { id: 'doc-block-style', type: 'select', title: '段落样式', order: 5.5, disabled: context.editingDisabled || context.namedStyleDisabled, disabledReason: context.namedStyleDisabledReason, width: 120, value: state.namedStyle?.startsWith('heading') ? `H${state.namedStyle.slice(-1)}` : state.namedStyle ?? state.blockStyle ?? null, placeholder: '段落样式', gridLayout: { row: 1, column: 1, columnSpan: 2, width: 80, minWidth: 72 }, options: [
           ...([
             ['normal', 'normal', 'Normal'], ['title', 'title', 'Title'], ['subtitle', 'subtitle', 'Subtitle'],
             ['H1', 'heading1', 'Heading 1'], ['H2', 'heading2', 'Heading 2'], ['H3', 'heading3', 'Heading 3'],
@@ -307,8 +307,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
             return { label, value, preview: { fontSize: `${style.fontSize}px`, fontWeight: style.bold ? 700 : 400, color: style.color ? 'var(--ant-color-text-secondary, currentColor)' : undefined }, commandId: 'doc.command.set-paragraph-named-style', params: { namedStyle } }
           }),
         ] },
-        { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 200, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
-        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: DOCUMENT_MAX_FONT_SIZE }, title: '字号', order: 6, disabled: textFormattingDisabled, width: 60, value: namedSize ?? fontSize, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 112, minWidth: 108 },
+        { id: 'doc-font-family', type: 'select', edit: { kind: 'font' }, title: '字体', order: 7, disabled: textFormattingDisabled, width: 112, value: state.marks.fontFamily ?? null, placeholder: '混合字体', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 3, columnSpan: 4, width: 140, minWidth: 124 }, options: ribbonFontOptions(state.marks.fontFamily, context.fontList), valueParams: (value) => ({ patch: { fontFamily: value } }) },
+        { id: 'doc-font-size', type: 'select', edit: { kind: 'number', min: 1, max: DOCUMENT_MAX_FONT_SIZE }, title: '字号', order: 6, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, width: 60, value: namedSize ?? fontSize, placeholder: '混合', commandId: 'doc.command.format-text', gridLayout: { row: 1, column: 7, columnSpan: 2, width: 84, minWidth: 80 },
           options: fontSizes, valueParams: value => ({ patch: { fontSize: Math.floor((Number(value) + 0.4) * 2) / 2 }, fontSizeNotation: 'numeric' }) },
         action('doc-font-size-increase', '增大字号', Expand, 'doc.command.change-font-size', { direction: 1 },
           { order: 8.1, disabled: fontSizeDisabled, disabledReason: context.fontSizeDisabledReason, shortcut: 'Ctrl+]', gridLayout: { row: 1, column: 9, width: 32, minWidth: 28 } }),
@@ -333,6 +333,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       ] },
       { id: 'doc-others', title: '其他', order: 3, items: [
         action('doc-permissions', '文档权限', ShieldCheck, 'doc.operation.open-permissions', undefined, { order: 0, disabled: context.permissionPanelDisabled, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
+        action('doc-print', '打印文档', Printer, 'doc.command.print', undefined, { order: 0.1, disabled: context.printDisabled, showLabel: true, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }),
         shortcutPanelRibbonItem(tocLabel('shortcut-panel.title', '快捷键面板'), context.shortcutPanelOpen),
         featureSearchRibbonItem(tocLabel('feature-search.title', '搜索功能')),
         action('doc-find', '查找', Search, 'ui.operation.open-find-dialog', undefined, { order: 3, disabled: context.findDisabled, shortcut: 'Ctrl+F', gridLayout: { row: 1, column: 3 } }),
@@ -375,7 +376,6 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         action('doc-cut', '剪切', Scissors, 'doc.command.cut', undefined, { disabled: context.clipboard ? !context.clipboard.cut : !state.hasSelection || context.editingDisabled, shortcut: 'Ctrl+X', gridLayout: { row: 2, column: 1 } }),
         action('doc-outline', '文档大纲', ListTree, 'doc.operation.toggle-outline', undefined, { activated: context.outline, disabled: context.outlineDisabled, showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
         action('doc-focus', '专注模式', Expand, 'doc.operation.toggle-focus', undefined, { activated: context.focus, showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
-        action('doc-print', '打印文档', Printer, 'doc.command.print', undefined, { disabled: context.printDisabled, showLabel: true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true } }),
       ] },
     ] },
     { id: 'insert', title: '插入', order: 1, groups: [
@@ -402,12 +402,16 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { ...action('doc-emoji', '表情', Smile, 'doc.operation.open-characters', 'emoji', { order: 5, disabled: insertTextToolDisabled, gridLayout: { row: 1, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'emoji', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       { ...action('doc-symbol', '符号', Omega, 'doc.operation.open-characters', 'symbol', { order: 6, disabled: insertTextToolDisabled, gridLayout: { row: 2, column: 3 } }), type: 'menu', popupComponent: DocumentCharacterPicker, popupProps: { mode: 'symbol', preferences: context.characterPreferences }, popupCommandId: 'doc.command.insert-special-character' },
       action('doc-image', '图片', ImagePlus, 'doc.command.insert-float-image', undefined, { order: 0, disabled: context.editingDisabled || context.imageInsertionDisabled, gridLayout: { row: 1, column: 4 } }),
-      action('doc-bookmarks', '书签', Bookmark, 'doc.operation.open-bookmarks', undefined, { order: 0.1, disabled: context.bookmarks?.disabled,
-        disabledReason: context.bookmarks?.reason, gridLayout: { row: 2, column: 6, showLabel: true } }),
+      action('doc-insert-chart', '图表', Grid2X2, 'doc.operation.open-chart-editor', undefined, { order: 2.5,
+        disabled: context.editingDisabled || context.chartInsertionDisabled, gridLayout: { row: 2, column: 4 } }),
       action('doc-link', '链接', Link, 'doc.operation.show-hyper-link-edit-popup', undefined, { order: 1,
         disabled: context.hyperlink ? !context.hyperlink.available : context.editingDisabled || !state.hasSelection,
         disabledReason: context.hyperlink?.reason, shortcut: 'Ctrl+K', gridLayout: { row: 1, column: 5 } }),
       action('doc-divider', '分隔线', SeparatorHorizontal, 'doc.command.horizontal-line', undefined, { order: 4, disabled: insertTextToolDisabled || !!state.hasTableRange, gridLayout: { row: 2, column: 5 } }),
+      action('doc-insert-quote', '引用块', Quote, 'doc.operation.insert-quote', undefined, { order: 6, disabled: wrapDisabled,
+        disabledReason: context.structureInsertion?.wrap.reason, gridLayout: { row: 1, column: 6 } }),
+      action('doc-insert-callout', '标注块', MessageSquareText, 'doc.operation.insert-callout', undefined, { order: 5,
+        disabled: calloutDisabled, gridLayout: { row: 2, column: 6 } }),
       action('doc-code-block', '代码块', CodeXml, 'doc.operation.insert-code-block', undefined, { order: 7, disabled: context.editingDisabled || context.codeInsertionDisabled, gridLayout: { row: 1, column: 7 } }),
       action('doc-latex', 'LaTeX 公式', Sigma, 'doc.operation.open-latex', undefined, { order: 8, disabled: context.editingDisabled || context.latexInsertion?.available === false, disabledReason: context.latexInsertion?.reason, gridLayout: { row: 2, column: 7 } }),
       ] },
@@ -444,10 +448,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       ] },
       ] },
       { id: 'doc-insert-structured-blocks', title: '高级块', order: 2, items: [
-        action('doc-insert-quote', '引用块', Quote, 'doc.operation.insert-quote', undefined, { order: 0, disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason, gridLayout: { row: 1, column: 1, showLabel: true } }),
-        action('doc-insert-callout', '标注块', MessageSquareText, 'doc.operation.insert-callout', undefined, { order: 1, disabled: calloutDisabled, gridLayout: { row: 2, column: 1, showLabel: true } }),
         { ...action('doc-insert-column-group', '多栏组', Columns3, 'doc.operation.insert-column-group', undefined, { order: 2, disabled: columnsDisabled,
-          gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }), type: 'split', children: [
+          gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'split', children: [
           ...[2, 3, 4, 5].map(columnCount => action(`doc-insert-column-group-${columnCount}`, `${columnCount} 栏`, undefined, 'doc.operation.insert-column-group', { columnCount }, { disabled: wrapDisabled, disabledReason: context.structureInsertion?.wrap.reason })),
           action('doc-insert-column-group-custom', '设置比例和间距', undefined, 'doc.operation.insert-column-group', undefined, { disabled: columnsDisabled }),
         ] },
@@ -456,8 +458,8 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
         action('doc-comment-toggle', '评论', MessageSquarePlus, 'docs.operation.toggle-comment-panel', undefined, { order: 0, disabled: context.commentPanelDisabled, activated: context.commentsPanelOpen, gridLayout: { row: 1, column: 1, showLabel: true } }),
         action('doc-comment-add', '添加评论', MessageSquarePlus, 'docs.operation.start-add-comment', undefined, { order: 0.1, disabled: !context.canCreateComment, disabledReason: '选择文本后可添加评论', gridLayout: { row: 2, column: 1, showLabel: true } }),
         documentShapeObjectRibbonItem(),
-        action('doc-insert-chart', '图表', Grid2X2, 'doc.operation.open-chart-editor', undefined, { order: 2,
-          disabled: context.editingDisabled || context.chartInsertionDisabled, gridLayout: { row: 1, column: 3, showLabel: true } }),
+        action('doc-bookmarks', '书签', Bookmark, 'doc.operation.open-bookmarks', undefined, { order: 2, disabled: context.bookmarks?.disabled,
+          disabledReason: context.bookmarks?.reason, gridLayout: { row: 1, column: 3, showLabel: true } }),
         action('doc-author-watermark', '作者水印', FileText, 'doc.operation.edit-document-watermarks', undefined, { order: 3, disabled: context.watermarkDisabled,
           showLabel: true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true } }),
       ] },

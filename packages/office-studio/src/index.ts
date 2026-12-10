@@ -59,7 +59,7 @@ export type { PdfStructuredContent, PdfParagraphContent, PdfParagraphBlock, PdfP
   PdfBlockTextStyle, PdfTextRun, PdfBlockAlignment, PdfTableCellStroke, PdfStructuredKind, PdfTextFill, PdfListContent, PdfListItem, PdfListItemInput, PdfListKind, PdfListPreset,
   PdfTableContent, PdfTableCell, PdfTableCellStyle, PdfTableCellTextStyle, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions } from './features/pdf/pdf-structured-content.ts'
 export type { PdfContentObjectInsertion, PdfDividerStrokeStyle } from './features/pdf/pdf-content-object-model.ts'
-export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfObjectNudgeDirection, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
+export { PDF_WORKBENCH_ACTIONS, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfObjectNudgeDirection, type PdfImageTransform, type PdfPageLayout, type PdfZoom } from './features/pdf/pdf-workbench-actions.ts'
 export type { PdfDestination } from './features/pdf/pdf-destination.ts'
 export { default as PdfWorkbench } from './components/pdf/PdfWorkbench.vue'
 export type { PdfCapability, PdfCreateOptions, PdfOpenOptions, PdfExportOptions, PdfLinkQuad, PdfLinkTarget, PdfPageLink, PdfPermissionProvider, PdfRectangle, PdfRenderOptions, PdfSearchOptions, PdfSnapshot, PdfUnitOptions } from './api/pdf-facade.ts'

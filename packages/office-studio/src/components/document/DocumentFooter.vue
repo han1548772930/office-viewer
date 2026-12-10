@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import WorkbenchZoomInput from '../WorkbenchZoomInput.vue'
-import { handleZoomSliderKey } from '../../platform/dom/zoom-slider-key.ts'
+import WorkbenchZoomSlider from '../WorkbenchZoomSlider.vue'
 import { ChartNoAxesColumn, ChevronLeft, ChevronRight, Maximize, Minus, Plus } from 'lucide-vue-next'
-import { Button, Popover, Progress, Slider, Spin, Tooltip, theme } from 'antdv-next'
+import { Button, Popover, Progress, Spin, Tooltip, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DocumentPhysicalStatistics, DocumentTextStatistics } from '../../features/document/services/document-statistics'
 import type { DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
@@ -68,9 +68,6 @@ const statisticsRows = computed(() => {
     { label: '亚洲字符和韩文词', value: statistics?.asianCharactersAndKoreanWords },
   ]
 })
-function onZoomKey(event: KeyboardEvent): void {
-  handleZoomSliderKey(event, props.zoom, props.zoomDisabled, value => emit('zoom', value))
-}
 </script>
 
 <template>
@@ -101,13 +98,13 @@ function onZoomKey(event: KeyboardEvent): void {
       <span role="status" aria-live="polite">{{ layoutStatusLabel }}</span>
       <span v-if="layoutProgress" aria-hidden="true">{{ format(layoutProgress.completed) }} / {{ format(layoutProgress.total) }}</span>
     </div>
-    <div class="status-right" @keydown.capture="onZoomKey">
+    <div class="status-right">
       <Tooltip v-if="focusMode" title="退出专注模式"><Button type="text" aria-label="退出专注模式" @click="emit('exit-focus')"><Maximize :size="15" /></Button></Tooltip>
       <Tooltip v-if="showPages" title="上一页"><Button type="text" aria-label="上一页" :disabled="!pageCount || activePage <= 0" @click="emit('navigate', -1)"><ChevronLeft :size="15" /></Button></Tooltip>
       <Tooltip v-if="showPages" title="下一页"><Button type="text" aria-label="下一页" :disabled="!pageCount || activePage >= pageCount - 1" @click="emit('navigate', 1)"><ChevronRight :size="15" /></Button></Tooltip>
       <span v-if="showPages" class="status-divider" aria-hidden="true"></span>
       <Tooltip title="缩小"><Button type="text" aria-label="缩小" :disabled="zoomDisabled || zoom <= 10" @click="emit('zoom', Math.max(10, zoom - 10))"><Minus :size="14" /></Button></Tooltip>
-      <Slider class="status-zoom" :min="10" :max="400" :step="1" :value="zoom" :disabled="zoomDisabled" :tooltip="{ formatter: (value?: number) => `${value}%` }" aria-label="缩放比例" aria-label-for-handle="缩放比例" @change="value => { if (typeof value === 'number') emit('zoom', value) }" />
+      <WorkbenchZoomSlider class="status-zoom" :get-owner="getZoomOwner" :value="zoom" :disabled="zoomDisabled" label="缩放比例" @change="value => emit('zoom', value)" />
       <Tooltip title="放大"><Button type="text" aria-label="放大" :disabled="zoomDisabled || zoom >= 400" @click="emit('zoom', Math.min(400, zoom + 10))"><Plus :size="14" /></Button></Tooltip>
       <WorkbenchZoomInput :get-owner="getZoomOwner" :value="zoom" :presets="DOCUMENT_ZOOM_SHORTCUTS" :disabled="zoomDisabled"
         label="文档缩放" @change="value => emit('zoom', value)" />
