@@ -1432,3 +1432,27 @@ test('paragraph spacing add/remove entries update their labels and share product
 // Automatic/contextual header spacing, the following paragraph, restored focus,
 // undo/redo and reopening are covered by tests/browser/document-workbench.spec.ts:
 // "header paragraph settings retain the other paragraph and replay their own history".
+
+
+test.each(['header', 'footer'])('Insert disables new text comments in a rich %s, without disabling the comment panel', async area => {
+  await page.evaluate(() => {
+    window.documentStoryFixture.richStories()
+    window.documentStoryFixture.externalBodySelection(2, 6)
+  })
+  const insert = page.getByRole('tab', { name: /^插\s*入$/ })
+  await insert.click()
+  await expect((await homeItem('doc-comment-add')).getByRole('button')).toBeEnabled()
+  await page.getByRole('tab', { name: /^开\s*始$/ }).click()
+  await (await homeItem('doc-header-footer')).getByRole('button').click()
+  if (area === 'footer') await page.getByRole('button', { name: '转到页脚', exact: true }).click()
+  await bodyBridge().focus()
+  await bodyBridge().press('Control+A')
+  await expect.poll(async () => (await inputState()).location.host?.story).toBe(area)
+  await expect.poll(async () => { const { anchor, focus } = (await inputState()).location.selection; return anchor.offset !== focus.offset }).toBe(true)
+  await insert.click()
+  await expect((await homeItem('doc-comment-add')).getByRole('button')).toBeDisabled()
+  await (await homeItem('doc-comment-toggle')).getByRole('button').click()
+  const dock = page.locator('.document-comments-dock')
+  await expect(dock).toBeVisible()
+  await expect.poll(() => dock.evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(320)
+})

@@ -252,6 +252,10 @@ test('the View tab groups display and visibility controls and binds zoom to the 
   assert.deepEqual(view.groups.map(group => group.title), ['显示', '可见性', '窗口'])
   assert.deepEqual(view.groups[0].items.map(item => item.title), ['冻结窗格', '背景图', '缩放', '水印', '十字高亮'])
   assert.deepEqual(view.groups[1].items.map(item => item.title), ['网格线', '全屏'])
+  const frozen = view.groups[0].items[0]
+  assert.equal(frozen.type, 'menu')
+  assert.equal(ribbonInvocation(frozen), undefined)
+  assert.equal(ribbonInvocation(frozen.children[0]).commandId, 'sheet.command.freeze-selection')
   const crosshair = view.groups[0].items.find(item => item.id === 'sheet.operation.toggle-crosshair-highlight')
   assert.deepEqual(ribbonInvocation(crosshair), { commandId: 'sheet.operation.toggle-crosshair-highlight', params: undefined })
   const zoom = view.groups[0].items.find(item => item.id === 'sheet.operation.set-zoom')

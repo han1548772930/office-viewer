@@ -135,6 +135,14 @@ window.documentToolbarFixture = {
     next.blocks[1].style = { ...next.blocks[1].style, align: 'center', lineHeight: 1, indentFirstLine: 80, spaceBefore: 36, spaceAfter: 0 }
     model.value = next
   },
+  wordWrapFixture: () => {
+    const next = copy(model.value)
+    next.blocks = [createParagraph('First paragraph'), createParagraph('Second paragraph')]
+    next.blocks[0].style.wordWrap = true
+    delete next.blocks[1].style.wordWrap
+    next.blocks[0].style.indentFirstLine = 18
+    model.value = next
+  },
   tablePageFixture: (kind) => {
     const next = copy(model.value)
     next.page = { width: 900, height: 600, marginTop: 60, marginBottom: 60, marginLeft: 60, marginRight: 40 }
@@ -156,7 +164,7 @@ window.documentToolbarFixture = {
     const layout = workbench.value.$refs.canvasRef.getLayout()
     const offset = sceneOffset(layout, { width: scroll.clientWidth, height: scroll.clientHeight, scrollLeft: scroll.scrollLeft, scrollTop: scroll.scrollTop, zoom: 100 })
     const line = layout.lines.find(line => line.target.blockId === model.value.blocks[index].id)
-    return { x: bounds.left + offset.x + line.x + 3, y: bounds.top + offset.y + line.y + line.height / 2 }
+    return { height: line.height, x: bounds.left + offset.x + line.x + 3, y: bounds.top + offset.y + line.y + line.height / 2 }
   },
   heading: () => { const next = copy(model.value); next.blocks[0].type = 'heading'; next.blocks[0].level = 1; model.value = next },
   checklistPosition: (blockId) => {
@@ -482,6 +490,60 @@ for (const backwards of [false, true]) test('paragraph controls and the Ant sett
   assert.deepEqual(await page.evaluate(() => window.documentToolbarFixture.snapshot()), after)
 })
 
+test('a mixed word-wrap selection enables wrapping on the first click and restores the unset value on undo', async () => {
+  await page.evaluate(() => window.documentToolbarFixture.wordWrapFixture())
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
+  const bridge = page.getByLabel('文档文字输入', { exact: true })
+  await bridge.focus(); await bridge.press('Control+Home'); await bridge.press('Control+Shift+End')
+  const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
+  const point = await page.evaluate(() => window.documentToolbarFixture.paragraphPoint(0))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  const wrap = panel.getByRole('checkbox', { name: '允许西文在单词中间换行' })
+  await expect(wrap).toHaveAttribute('aria-checked', 'mixed')
+  assert.equal(await wrap.evaluate(el => el.checked), false)
+  await wrap.click()
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks.map(b => b.style.wordWrap))).toEqual([true, true])
+  await panel.getByRole('button', { name: '关闭段落设置' }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
+})
+
+test('clearing paragraph indentation sets zero, without changing the next paragraph', async () => {
+  await page.evaluate(() => window.documentToolbarFixture.wordWrapFixture())
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
+  const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
+  const point = await page.evaluate(() => window.documentToolbarFixture.paragraphPoint(0))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  const indent = panel.getByRole('spinbutton', { name: '首行缩进 (px)', exact: true })
+  await indent.fill(''); await indent.press('Tab')
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().blocks[0].style.indentFirstLine)).toBe(0)
+  assert.deepEqual((await page.evaluate(() => window.documentToolbarFixture.snapshot())).blocks[1], before.blocks[1])
+})
+
+test('paragraph settings uses the Canvas line height when switching to exact spacing in one undoable change', async () => {
+  await page.evaluate(() => window.documentToolbarFixture.paragraphFixture())
+  await page.waitForFunction(() => window.documentToolbarFixture.ready())
+  const before = await page.evaluate(() => window.documentToolbarFixture.snapshot())
+  const point = await page.evaluate(() => window.documentToolbarFixture.paragraphPoint(0))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.locator('.document-context-menu').getByRole('menuitem', { name: '段落设置', exact: true }).click()
+  const panel = page.locator('[data-document-paragraph-settings]')
+  await panel.getByRole('combobox', { name: '行距规则' }).click()
+  await page.locator('.ant-select-dropdown:visible').getByText('固定值', { exact: true }).click()
+  const expected = Math.round(point.height * 10000) / 10000
+  await expect.poll(() => page.evaluate(() => {
+    const style = window.documentToolbarFixture.snapshot().blocks[0].style
+    return [style.spacingRule, style.lineHeight]
+  })).toEqual(['exact', expected])
+  await panel.getByRole('button', { name: '关闭段落设置' }).click()
+  await page.getByRole('button', { name: /^撤\s*销$/ }).click()
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot())).toEqual(before)
+})
+
 test('the named-style picker follows the starting paragraph of a mixed backwards selection and retains one undoable change', async () => {
   await page.evaluate(() => window.documentToolbarFixture.namedStyleFixture())
   const bridge = page.getByLabel('文档文字输入', { exact: true })
@@ -634,15 +696,17 @@ test('view tab page settings edits real geometry and margins in one undoable doc
   await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '页面设置', exact: true })
-  await dialog.getByRole('spinbutton', { name: '上边距', exact: true }).fill('48')
+  await dialog.getByRole('spinbutton', { name: '上边距', exact: true }).fill('48.37')
+  await dialog.getByRole('spinbutton', { name: '右边距', exact: true }).fill('')
   await dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true }).fill('900')
   await dialog.getByRole('button', { name: /应\s*用/ }).click()
   await expect(dialog).toBeHidden()
-  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.marginTop)).toBe(48)
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.marginTop)).toBe(48.37)
+  await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.marginRight)).toBe(0)
   await expect.poll(() => page.evaluate(() => window.documentToolbarFixture.snapshot().page.width)).toBe(900)
   await page.getByRole('button', { name: '页面设置', exact: true }).click()
   await expect(dialog.getByRole('spinbutton', { name: '纸张宽度', exact: true })).toHaveAttribute('aria-valuenow', '900')
-  await expect(dialog.getByRole('spinbutton', { name: '上边距', exact: true })).toHaveAttribute('aria-valuenow', '48')
+  await expect(dialog.getByRole('spinbutton', { name: '上边距', exact: true })).toHaveAttribute('aria-valuenow', '48.37')
   await dialog.getByRole('button', { name: /取\s*消/ }).click()
   await page.getByRole('tab', { name: /^开\s*始$/ }).click()
   await page.getByRole('button', { name: /^撤\s*销$/ }).click()

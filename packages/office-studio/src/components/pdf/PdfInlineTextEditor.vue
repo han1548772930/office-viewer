@@ -12,7 +12,7 @@ import { hitPdfInlineCanvas, movePdfInlineCanvasCaret, pdfInlineCanvasCaret, pdf
   pdfInlineCanvasScene, pdfInlineLocalPoint, pdfInlineWord, type PdfInlineCaret } from './pdf-inline-canvas.ts'
 
 const props = defineProps<{ object: PdfContentObject; value: string; scale: number; pageRotation: number
-  width: number; height: number; bounds?: readonly number[]; textBounds?: readonly number[]; layout?: PdfContentRecordLayout; layoutCurrent?: boolean
+  width: number; height: number; transparentBacking?: boolean; bounds?: readonly number[]; textBounds?: readonly number[]; layout?: PdfContentRecordLayout; layoutCurrent?: boolean
   busy?: boolean; locked?: boolean; focusVersion?: number; caret?: number; recordId?: string; editorOwner?: string; isShortcutEnabled?: () => boolean }>()
 const emit = defineEmits<{ change: [value: string, inputType?: string]; commit: [focus: boolean]; cancel: []; composition: [active: boolean]
   selection: [start: number, end: number]
@@ -46,7 +46,7 @@ const placement = computed<CSSProperties>(() => {
   return { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px`,
     transform: `rotate(${box.angle}deg)`,
     '--pdf-inline-size': `${Math.max(.1, scale * object.fontSize)}px`,
-    '--pdf-inline-color': annotationHex(object.textColor), '--pdf-inline-fill': object.fill ? annotationHex(object.fill) : '#fff' }
+    '--pdf-inline-color': annotationHex(object.textColor), '--pdf-inline-fill': props.transparentBacking ? 'transparent' : object.fill ? annotationHex(object.fill) : '#fff' }
 })
 const appearance = computed<CSSProperties>(() => {
   const { object } = props
@@ -64,7 +64,7 @@ const appearance = computed<CSSProperties>(() => {
   return { fontFamily: object.fontName, fontWeight: object.bold ? '700' : '400', fontStyle: object.italic ? 'italic' : 'normal',
     ...nativeArea,
     lineHeight: `${(block?.style?.lineHeight ?? object.fontSize * 1.2) * props.scale}px`,
-    padding: textBounds ? '0' : props.recordId ? cell ? `${padding.top * props.scale}px ${padding.right * props.scale}px ${padding.bottom * props.scale}px ${padding.left * props.scale}px` : '0' : undefined,
+    padding: textBounds ? '0' : props.recordId ? cell ? `${padding.top * props.scale}px ${padding.right * props.scale}px ${padding.bottom * props.scale}px ${padding.left * props.scale}px` : '0' : `${Math.min(.18 * object.fontSize * props.scale, frame.value.width / 4, frame.value.height / 4)}px`,
     textIndent: `${(block?.style?.firstLineIndent ?? 0) * props.scale}px`,
     textDecoration: [object.underline ? 'underline' : '', object.strikeout ? 'line-through' : ''].filter(Boolean).join(' ') || 'none',
     textAlign: object.alignment, writingMode: object.direction === 'vertical' ? 'vertical-rl' as const : 'horizontal-tb' as const }

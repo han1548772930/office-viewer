@@ -10,11 +10,16 @@ export type PdfObjectTool = 'select-object' | PdfContentObjectInput['kind']
 
 const clamp = (value: number, minimum = 0, maximum = 1) => Math.max(minimum, Math.min(maximum, value))
 
-/** Click placement is a workbench convenience. Size in PDF points, not CSS pixels:
- * the public Univer Text and Lists example uses a 280 × 48 point frame. */
-export function pdfClickTextBounds(at: PdfPagePoint, pageWidth: number, pageHeight: number): PdfObjectBounds {
-  const w = Math.min(1, 280 / pageWidth), h = Math.min(1, 48 / pageHeight)
-  const left = clamp(at.x, 0, 1 - w), top = clamp(at.y, 0, 1 - h)
+/** Materialized PDF 1.5.2 placement: preset dimensions in points, drag minima
+ * in CSS pixels converted to points (16 x 20 px at 96 dpi). */
+export function pdfTextPlacementBounds(at: PdfPagePoint, pageWidth: number, pageHeight: number, end?: PdfPagePoint, vertical = false): PdfObjectBounds | undefined {
+  if (pageWidth < 12 || pageHeight < 15) return
+  const presetWidth = Math.min(132, Math.max(1, pageWidth - 72))
+  const presetHeight = Math.min(33, Math.max(1, pageHeight - 72))
+  const w = clamp(end ? Math.abs(end.x - at.x) : (vertical ? presetHeight : presetWidth) / pageWidth, 12 / pageWidth, 1)
+  const h = clamp(end ? Math.abs(end.y - at.y) : (vertical ? presetWidth : presetHeight) / pageHeight, 15 / pageHeight, 1)
+  const left = clamp(Math.min(at.x, end?.x ?? at.x), 0, 1 - w)
+  const top = clamp(Math.min(at.y, end?.y ?? at.y), 0, 1 - h)
   return [left, top, left + w, top + h]
 }
 
@@ -190,6 +195,21 @@ export function hitContentObject(objects: readonly PdfContentObject[], point: Pd
     }
     return object
   }
+}
+
+/** Pending text placement in the shipped PDF UI (N_): transparent
+ * interior, dashed perimeter and an I-beam sized in document space. */
+export function pdfTextPreviewCommands(bounds: PdfObjectBounds, width: number, height: number, cssScale: number, pointScale: number, color: string, vertical = false): DrawCommand[] {
+  const x = bounds[0] * width, y = bounds[1] * height
+  const w = (bounds[2] - bounds[0]) * width, h = (bounds[3] - bounds[1]) * height
+  const pad = Math.min(6 * pointScale, w / 8, h / 8), cap = Math.min(2.25 * pointScale, pad / 2)
+  const cx = x + pad, start = y + pad, end = start + Math.min(12 * pointScale, h - 2 * pad)
+  const line = (x1: number, y1: number, x2: number, y2: number): DrawCommand => ({ kind: 'line', x1, y1, x2, y2, color, width: cssScale })
+  return [{ kind: 'rect', x, y, width: w, height: h, fill: 'transparent', stroke: color, strokeWidth: cssScale, dash: [5 * cssScale, 3 * cssScale] },
+    ...(vertical ? (() => {
+      const right = x + w - pad, left = right - Math.min(12 * pointScale, w - 2 * pad)
+      return [line(left, start, right, start), line(left, start - cap, left, start + cap), line(right, start - cap, right, start + cap)]
+    })() : [line(cx, start, cx, end), line(cx - cap, start, cx + cap, start), line(cx - cap, end, cx + cap, end)])]
 }
 
 export function objectDraftCommands(bounds: PdfObjectBounds, kind: PdfContentObject['kind'], flipX: boolean, width: number, height: number, color: string, fill: string): DrawCommand[] {

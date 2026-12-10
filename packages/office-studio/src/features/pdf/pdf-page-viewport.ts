@@ -9,6 +9,35 @@ export interface PdfPageSize extends ViewportSize { percentage: number }
 export interface PositionedPdfPage extends PdfPageSize { id: string; top: number; index: number }
 export interface PdfVisiblePageRegion { x: number; y: number; width: number; height: number }
 
+/** pdfs-ui 1.5.2 jv / D_ / O_ / T_. Sizes are displayed CSS pixels;
+ * zoom is a percentage in the workbench (a ratio in the reference). */
+export interface PdfThumbnailZoomGeometry {
+  page: ViewportSize
+  viewport: ViewportSize
+  start: number
+}
+
+export function pdfThumbnailFitPercent(pageAt100: ViewportSize, viewport: ViewportSize) {
+  return Math.min(400, Math.max(35, 100 * Math.min(Math.max(0, viewport.width - 48) / Math.max(1, pageAt100.width),
+    Math.max(0, viewport.height - 48) / Math.max(1, pageAt100.height))))
+}
+
+export function pdfThumbnailZoomDrag(geometry: PdfThumbnailZoomGeometry, region: PdfVisiblePageRegion,
+  selection: ViewportSize, dx: number, dy: number) {
+  const { page, viewport, start } = geometry
+  const x = (selection.width + dx) / Math.max(1, selection.width)
+  const y = (selection.height + dy) / Math.max(1, selection.height)
+  const ratio = Math.max(.05, Math.abs(x - 1) >= Math.abs(y - 1) ? x : y)
+  const basis = Math.max(35, start)
+  const min = pdfThumbnailFitPercent({ width: page.width * 100 / basis, height: page.height * 100 / basis }, viewport)
+  const zoom = Math.min(400, Math.max(min, start / ratio))
+  const scale = zoom / start
+  const width = Math.min(1, viewport.width / Math.max(1, page.width * scale))
+  const height = Math.min(1, viewport.height / Math.max(1, page.height * scale))
+  return { zoom, region: { x: Math.min(Math.max(0, region.x), 1 - width),
+    y: Math.min(Math.max(0, region.y), 1 - height), width, height } }
+}
+
 /** Page fractions use the already rotated display frame, as do the thumbnails.
  * Neighbors mounted for prefetch must not acquire a visible-region outline. */
 export function pdfVisiblePageRegions(frames: readonly PositionedPdfPage[], viewport: ViewportSize & { left: number; top: number },

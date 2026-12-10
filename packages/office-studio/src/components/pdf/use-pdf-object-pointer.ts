@@ -1,7 +1,7 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfContentObject, PdfContentObjectInput } from '../../api/pdf-facade.ts'
 import type { PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
-import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfClickTextBounds, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, movedObjectBounds, objectControlAt, objectDrawBounds, pdfTextPlacementBounds, pdfResizeCursor, rotatedObjectAngle, tableCellAtPoint, type PdfObjectBounds, type PdfObjectControl, type PdfObjectControls, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import { bindPdfPointerLifetime, capturePdfPointer, releasePdfPointer, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 
@@ -20,6 +20,7 @@ export function usePdfObjectPointer(options: {
   rotation: () => number
   width: () => number
   height: () => number
+  verticalText?: () => boolean
   pageSize?: () => { width: number; height: number }
   select: (id: string, openPanel: boolean, cell?: PdfTableCellPosition) => boolean | void
   create: (input: PdfContentObjectInput, revision: number) => void
@@ -29,7 +30,7 @@ export function usePdfObjectPointer(options: {
     element: HTMLElement; pointerId: number; revision: number; origin: PdfPagePoint; point: PdfPagePoint
     tool: PdfObjectTool; width: number; height: number; pageWidth: number; pageHeight: number
     rotation: number; owner: unknown; pageId: string; transformable: boolean
-    object?: PdfContentObject; handle?: PdfObjectControl; frame?: number
+    dragged?: boolean; object?: PdfContentObject; handle?: PdfObjectControl; frame?: number
     lifetime: PdfPointerLifetime
   }
   const preview = shallowRef<PdfObjectPreview>()
@@ -84,6 +85,7 @@ export function usePdfObjectPointer(options: {
     if (![event.clientX, event.clientY, rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
       || rect.width <= 0 || rect.height <= 0) return false
     owner.point = { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height }
+    if (Math.hypot((owner.point.x - owner.origin.x) * owner.width, (owner.point.y - owner.origin.y) * owner.height) >= 4) owner.dragged = true
     return Number.isFinite(owner.point.x) && Number.isFinite(owner.point.y)
   }
 
@@ -97,7 +99,9 @@ export function usePdfObjectPointer(options: {
         { keepRatio: true, minimumWidth: 20 / owner.pageWidth, minimumHeight: 20 / owner.pageHeight }), angle, flipX, moving: true }
     }
     if (owner.tool === 'select-object') return undefined
-    const bounds = objectDrawBounds(owner.origin, owner.point, owner.width, owner.height, owner.tool === 'line')
+    const bounds = owner.tool === 'text'
+      ? pdfTextPlacementBounds(owner.origin, owner.pageWidth, owner.pageHeight, owner.dragged ? owner.point : undefined, options.verticalText?.())
+      : objectDrawBounds(owner.origin, owner.point, owner.width, owner.height, owner.tool === 'line')
     if (bounds) return { kind: owner.tool, bounds, angle: 0, flipX: owner.tool === 'line' && dx * dy < 0, moving: false }
   }
 
@@ -136,15 +140,12 @@ export function usePdfObjectPointer(options: {
         : undefined
       options.select(owner.object.id, false, cell)
     } else if (final) options.create({ kind: final.kind, bounds: final.bounds, flipX: final.flipX }, owner.revision)
-    else if (owner.tool === 'text' && Math.hypot((owner.point.x - owner.origin.x) * owner.width, (owner.point.y - owner.origin.y) * owner.height) < 3) {
-      options.create({ kind: 'text', bounds: pdfClickTextBounds(owner.origin, owner.pageWidth, owner.pageHeight) }, owner.revision)
-    }
     return true
   }
 
   function lost(event: PointerEvent): void { if (gesture?.pointerId === event.pointerId) cancel() }
   watch([options.owner, options.pageId, options.revision, options.rotation, options.width, options.height, options.tool,
-    () => options.pageSize?.().width, () => options.pageSize?.().height], () => cancel(), { flush: 'sync' })
+    () => options.verticalText?.(), () => options.pageSize?.().width, () => options.pageSize?.().height], () => cancel(), { flush: 'sync' })
   watch(() => options.selected()?.id, id => { if (gesture?.object && gesture.object.id !== id) cancel() }, { flush: 'sync' })
   watch(options.transformLocked, locked => { if (locked) cancel() }, { flush: 'sync' })
   onScopeDispose(cancel)

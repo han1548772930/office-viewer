@@ -637,7 +637,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
     {
       id: 'view', title: '视图', order: 40, groups: [
         { id: 'display', title: '显示', order: 0, items: [
-          { ...button('sheet.command.freeze-selection', '冻结窗格', { icon: Pin, showLabel: true, activated: state.frozen, disabled: state.canEditView === false, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'split', children: [
+          { ...button('sheet.command.freeze-selection', '冻结窗格', { icon: Pin, showLabel: true, disabled: state.canEditView === false, gridLayout: { row: 1, column: 1, rowSpan: 2, showLabel: true } }), type: 'menu', children: [
             button('sheet.menu.freeze.selection', '冻结到当前单元格', { commandId: 'sheet.command.freeze-selection', icon: Pin }),
             button('sheet.command.set-row-frozen', '冻结至当前行', { icon: Rows3 }),
             button('sheet.command.set-col-frozen', '冻结至当前列', { icon: Columns3 }),

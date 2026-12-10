@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pdfPageIndexAt, pdfPageSize, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
+import { pdfPageIndexAt, pdfPageSize, pdfThumbnailFitPercent, pdfThumbnailZoomDrag, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../src/features/pdf/pdf-page-viewport.ts'
 import { PDF_WORKBENCH_ACTIONS } from '../src/features/pdf/pdf-workbench-actions.ts'
 import { PdfWorkbenchHosts, type PdfWorkbenchHost } from '../src/features/pdf/pdf-workbench-hosts.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
@@ -45,6 +45,17 @@ describe('PDF page viewport', () => {
     const after = positionPdfPages(pages, { width: 440, height: 500 }, 150).frames
     const top = before[1]!.top + 16
     expect(restorePdfScroll(before, after, top, 500, 500)).toBe(after[1]!.top + 96)
+  })
+
+  it('sizes the thumbnail viewport by the dominant relative axis and clamps its original top left', () => {
+    const geometry = { page: { width: 900, height: 1200 }, viewport: { width: 450, height: 600 }, start: 200 }
+    const marker = { x: .49, y: .35, width: .5, height: .5 }, pixels = { width: 60, height: 80 }
+    const expand = pdfThumbnailZoomDrag(geometry, marker, pixels, 10, 40)
+    expect(expand.zoom).toBeCloseTo(200 / 1.5)
+    expect(expand.region).toEqual({ width: .75, height: .75, x: .25, y: .25 })
+    expect(pdfThumbnailZoomDrag(geometry, marker, pixels, -40, 5).zoom).toBe(400)
+    expect(pdfThumbnailZoomDrag(geometry, marker, pixels, 600, 0).zoom).toBeCloseTo(402 / 450 * 100)
+    expect(pdfThumbnailFitPercent({ width: 4000, height: 2000 }, geometry.viewport)).toBe(35)
   })
 
   it('clips thumbnail reading rectangles to both viewport axes and excludes prefetched neighbors', () => {

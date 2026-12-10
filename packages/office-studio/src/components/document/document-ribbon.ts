@@ -88,6 +88,7 @@ export interface DocumentRibbonContext {
   undoDisabledReason?: string
   redoDisabledReason?: string
   outline: boolean
+  outlineDisabled?: boolean
   focus: boolean
   fullscreen: boolean
   printDisabled?: boolean
@@ -372,7 +373,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
       { id: 'doc-home-extensions', title: '其他工具', order: 5, items: [
         action('doc-copy', '复制', Copy, 'doc.command.copy', undefined, { disabled: context.clipboard ? !context.clipboard.copy : !state.hasSelection, shortcut: 'Ctrl+C', gridLayout: { row: 1, column: 1 } }),
         action('doc-cut', '剪切', Scissors, 'doc.command.cut', undefined, { disabled: context.clipboard ? !context.clipboard.cut : !state.hasSelection || context.editingDisabled, shortcut: 'Ctrl+X', gridLayout: { row: 2, column: 1 } }),
-        action('doc-outline', '文档大纲', ListTree, 'doc.operation.toggle-outline', undefined, { activated: context.outline, showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
+        action('doc-outline', '文档大纲', ListTree, 'doc.operation.toggle-outline', undefined, { activated: context.outline, disabled: context.outlineDisabled, showLabel: true, gridLayout: { row: 1, column: 2, rowSpan: 2, showLabel: true } }),
         action('doc-focus', '专注模式', Expand, 'doc.operation.toggle-focus', undefined, { activated: context.focus, showLabel: true, gridLayout: { row: 1, column: 3, rowSpan: 2, showLabel: true } }),
         action('doc-print', '打印文档', Printer, 'doc.command.print', undefined, { disabled: context.printDisabled, showLabel: true, gridLayout: { row: 1, column: 4, rowSpan: 2, showLabel: true } }),
       ] },

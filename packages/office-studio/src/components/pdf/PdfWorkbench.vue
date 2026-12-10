@@ -13,7 +13,7 @@ import { pdfPageCaption } from '../../features/pdf/pdf-page-labels.ts'
 import type { PdfLinkTarget } from '../../features/pdf/pdf-link-model.ts'
 import { pdfDestinationView, pdfFitSurplus, type PdfDestination } from '../../features/pdf/pdf-destination.ts'
 import { viewWheelZoomRatio } from '../../domain/view-zoom.ts'
-import { PDF_PAGE_PADDING, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
+import { PDF_PAGE_PADDING, pdfThumbnailFitPercent, pdfPageIndexAt, pdfPageSize, pdfReadingPosition, pdfVisiblePageRegions, positionPdfPages, restorePdfScroll, restorePdfScrollLeft, visiblePdfPages } from '../../features/pdf/pdf-page-viewport.ts'
 import { canFormatPdfObject, pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting, type PdfObjectFormatting } from '../../features/pdf/pdf-object-formatting.ts'
 import { defaultPdfStructuredContent, newPdfTable, pdfStructuredKind, pdfTableSize, type PdfStructuredContent } from '../../features/pdf/pdf-structured-content.ts'
 import { formatPdfStructuredText, readPdfTextFormatting } from '../../features/pdf/pdf-text-formatting.ts'
@@ -58,6 +58,7 @@ import PdfPageOutline from './PdfPageOutline.vue'
 import { pdfRangeScrollDelta, usePdfPanelReveal } from './use-pdf-panel-reveal.ts'
 import PdfPageOrganizer from './PdfPageOrganizer.vue'
 import PdfOutlineEditDialog from './PdfOutlineEditDialog.vue'
+import type { PdfThumbnailZoomSession } from './use-pdf-thumbnail-resize.ts'
 import PdfPageThumbnails from './PdfPageThumbnails.vue'
 import PdfPrintDialog from './PdfPrintDialog.vue'
 import PdfProtectionDialog from './PdfProtectionDialog.vue'
@@ -69,7 +70,8 @@ import PdfStatusBar from './PdfStatusBar.vue'
 import PdfTablePicker from './PdfTablePicker.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
 import { annotationHex, isPdfMarker } from './pdf-annotation-tools.ts'
-import { movedObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { bindPdfRibbonTextDrag } from './pdf-ribbon-text-drag.ts'
+import { movedObjectBounds, pdfTextPlacementBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfAppendPlacement } from './pdf-page-file-plan.ts'
 import { isPdfWorkbenchAction, PDF_WORKBENCH_ACTIONS as actions, type PdfPageLayout, type PdfWorkbenchAction, type PdfWorkbenchActionParams, type PdfZoom } from '../../features/pdf/pdf-workbench-actions.ts'
 import type { PdfWorkbenchHost } from '../../features/pdf/pdf-workbench-hosts.ts'
@@ -189,6 +191,7 @@ const layout = ref<PdfPageLayout>('continuous')
 const editingMode = ref(true)
 const readingTool = ref<'select' | 'hand'>('select')
 const annotationMode = ref<PdfAnnotationKind | null>(null)
+const textWritingMode = ref<'vertical-rl' | 'horizontal-tb'>('horizontal-tb')
 const objectMode = ref<PdfObjectTool | null>(null)
 const fillMode = ref(false)
 const formDesignActive = ref(false)
@@ -433,7 +436,7 @@ const clipboard = usePdfClipboard({
   canCut: () => clipboardVisible() && canCutObject(), canPaste: () => clipboardVisible() && canPasteIntoPage(),
   removed: () => { content.select('', false) }, select: id => { text.clear(); content.select(id, false) }, report,
 })
-type PdfHostInput = { kind: 'copy'; event: ClipboardEvent } | { kind: 'paste'; content: PdfBrowserClipboardContent } | { kind: 'follow-page-edit' }
+type PdfHostInput = { kind: 'copy'; event: ClipboardEvent } | { kind: 'paste'; content: PdfBrowserClipboardContent } | { kind: 'follow-page-edit' | 'pan-thumbnail' }
 const hostInputs = new WeakMap<Readonly<PdfWorkbenchActionParams>, PdfHostInput>()
 watch(canCopy, value => { if (!value && isPdfMarker(annotationMode.value)) annotation.stop() })
 const canvasInteractionOwner = computed(() => ({ pdf: props.pdf, studio: props.studio, userId: props.studio.currentUserId }))
@@ -629,7 +632,7 @@ const activeCanvasTools = computed(() => ({
   designingFields: formDesignActive.value, filling: fillMode.value || formDesignActive.value && !designDrawing.value, formFields: fillMode.value || formDesignActive.value ? pageFormFields.value : undefined,
   activeFieldId: fillMode.value ? activeField.value?.id : designSelection.value?.id, fieldFrames: designFrames.value,
   transformLocked: !canEditContent.value || actionLocked(PDF_COMMANDS.updateContentObject),
-  objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
+  verticalText: textWritingMode.value === 'vertical-rl', objectTool: imageBusy.value ? undefined : objectMode.value, paintingFormat: !!formatPainter.value,
   objects: contentObjects.value, selectedObject: inlineDraft.value?.body
     ? { ...inlineDraft.value.object, body: inlineDraft.value.body } : selectedObject.value,
   selectedCell: inlineTableCell.value ?? content.selectedCell.value,
@@ -746,14 +749,43 @@ function navigate(index: number): boolean {
   return !!page && pick(page.id)
 }
 
-function navigateThumbnailRegion(id: string, x: number, y: number): boolean {
+const thumbnailZoomPreview = shallowRef<symbol>()
+function beginThumbnailZoom(pageId: string): PdfThumbnailZoomSession | undefined {
+  const owner = canvasInteractionOwner.value, before = revision.value, view = viewport.value, mode = layout.value
+  let expected = zoom.value
+  const current = () => canvasInteractionOwner.value === owner && currentId.value === pageId && commandHost.current()
+    && revision.value === before && props.pdf.getRevision() === before && viewport.value === view && layout.value === mode
+    && zoom.value === expected && canView.value && !modalOpen.value && !actionLocked(actions.setZoom)
+  if (!view || !current()) return
+  const page = pageSize.value, gesture = Symbol()
+  return { preview(active) {
+    if (active) thumbnailZoomPreview.value = gesture
+    else if (thumbnailZoomPreview.value === gesture) thumbnailZoomPreview.value = undefined
+  }, page: { width: page.width, height: page.height }, viewport: { width: view.clientWidth, height: view.clientHeight },
+    start: typeof expected === 'number' ? expected : page.percentage, current,
+    apply(percentage) {
+      if (!current() || !execute(actions.setZoom, { pageId, zoom: percentage })) return false
+      expected = percentage
+      return current()
+    } }
+}
+
+function selectThumbnailPage(id: string): boolean {
+  const page = pages.value.find(candidate => candidate.id === id)
+  if (!page) return false
+  if (!viewport.value || actionLocked(actions.setZoom)) return execute(actions.goToPage, { pageId: id })
+  const sideways = page.rotation % 180 !== 0
+  const fit = pdfThumbnailFitPercent({ width: (sideways ? page.height : page.width) / .75, height: (sideways ? page.width : page.height) / .75 }, viewportSize.value)
+  return navigateThumbnailRegion(id, 0, 0, fit / 100)
+}
+function navigateThumbnailRegion(id: string, x: number, y: number, scale: number | null = null): boolean {
   const page = pages.value.find(candidate => candidate.id === id)
   if (!page) return false
   const [left, top] = page.rotation === 90 ? [y, x] : page.rotation === 180 ? [1 - x, y] : page.rotation === 270 ? [1 - y, 1 - x] : [x, 1 - y]
-  return execute(actions.goToPage, { pageId: id, destination: { kind: 'xyz', left, top, zoom: null } })
+  return execute(actions.goToPage, { pageId: id, destination: { kind: 'xyz', left, top, zoom: scale } }, scale === null ? { kind: 'pan-thumbnail' } : undefined)
 }
 
-function navigateDestination(targetPage: PdfPage, destination: PdfDestination): boolean {
+function navigateDestination(targetPage: PdfPage, destination: PdfDestination, inset = PDF_PAGE_PADDING): boolean {
   const originalPdf = props.pdf, originalStudio = props.studio, originalUser = originalStudio.currentUserId
   const sourcePage = currentId.value, sourceRequest = scrollRequest.value, sourceLayout = layout.value
   if (!prepareCurrentInput()) return false
@@ -784,9 +816,9 @@ function navigateDestination(targetPage: PdfPage, destination: PdfDestination): 
     if (!target) return
     const bounds = element.getBoundingClientRect(), scale = target.width / (page.rotation % 180 ? page.height : page.width)
     const surplus = pdfFitSurplus(destination, page.rotation, target, { width: element.clientWidth, height: element.clientHeight }, PDF_PAGE_PADDING)
-    const left = element.scrollLeft + target.left - bounds.left - PDF_PAGE_PADDING
+    const left = element.scrollLeft + target.left - bounds.left - inset
       + (view.x === null ? preservedX * scale : Math.max(0, Math.min(1, view.x)) * target.width)
-    const top = element.scrollTop + target.top - bounds.top - PDF_PAGE_PADDING
+    const top = element.scrollTop + target.top - bounds.top - inset
       + (view.y === null ? preservedY * scale : Math.max(0, Math.min(1, view.y)) * target.height)
     setScrollTop(Math.max(0, top - surplus.y), Math.max(0, left - surplus.x))
   })
@@ -1146,11 +1178,14 @@ function startStructuredTool(body: PdfStructuredContent): boolean {
   return content.activate(body.kind)
 }
 
-function createContentObject(input: PdfContentObjectInput, sourceRevision: number, startTyping = true): void {
+function createContentObject(input: PdfContentObjectInput, sourceRevision: number, startTyping = true): boolean {
   const body = stagedStructuredContent
-  if (pdfStructuredKind(input.kind) && body?.kind !== input.kind) return
-  const id = content.create(pdfStructuredKind(input.kind) ? { ...input, body } : input, sourceRevision)
+  if (pdfStructuredKind(input.kind) && body?.kind !== input.kind) return false
+  if (input.kind === 'text' && actionLocked(actions.insertTextBox)) return false
+  const data = input.kind === 'text' && textWritingMode.value === 'vertical-rl' ? { ...input, direction: 'vertical' as const } : input
+  const id = content.create(pdfStructuredKind(input.kind) ? { ...input, body } : data, sourceRevision)
   if (startTyping && input.kind === 'text' && id) requestObjectEditor(id)
+  return !!id
 }
 
 function captureOutputHost() {
@@ -1363,7 +1398,7 @@ function applyPageNumbers(change: PdfPageNumberChange): void {
   } catch (reason) { pageNumberError.value = reason instanceof Error ? reason.message : '无法设置 PDF 页码。' }
 }
 
-function onThumbnailAction(action: string, pageId: string): void { execute(action, { pageId }) }
+function onThumbnailAction(action: string, pageId: string, pageIds?: readonly string[]): void { execute(action, { pageId, pageIds }) }
 
 function onBookmarkAction(command: PdfWorkbenchAction, action: 'add' | 'child' | 'edit' | 'move' | 'delete', value?: string | number): boolean {
   if (value !== undefined && typeof value !== 'string') return false
@@ -1410,6 +1445,36 @@ function setReadingTool(tool: 'select' | 'hand'): boolean {
   return true
 }
 
+let placementPoint: { x: number; y: number } | undefined
+const palettePoint = shallowRef<{ x: number; y: number }>()
+watch(root, (host, _, cleanup) => {
+  if (!host) return
+  cleanup(bindPdfRibbonTextDrag(host, {
+    action: actions.insertTextBox, owner: ribbonEditorOwner, paper: activePaper,
+    target() {
+      const owner = canvasInteractionOwner.value, pageId = currentId.value
+      const owns = () => owner === canvasInteractionOwner.value && pageId === currentId.value
+      return { owns, current: () => owns() && commandHost.current() && !modalOpen.value && canEditContent.value && !actionLocked(actions.insertTextBox),
+        begin: () => execute(actions.insertTextBox, { pageId, value: textWritingMode.value }) }
+    },
+    active: () => objectMode.value === 'text', revision: () => revision.value,
+    hover: point => { palettePoint.value = point }, cancel: content.stop,
+    place: placeTextAt,
+  }))
+})
+function placeTextAt(point: { x: number; y: number }, sourceRevision: number): boolean {
+  const page = selected.value
+  if (!page) return false
+  const turned = page.rotation % 180 !== 0
+  const bounds = pdfTextPlacementBounds(point, turned ? page.height : page.width, turned ? page.width : page.height,
+    undefined, textWritingMode.value === 'vertical-rl')
+  if (!bounds) return false
+  return createContentObject({ kind: 'text', bounds }, sourceRevision)
+}
+function onPlacementHover(page: string, point?: { x: number; y: number }): void {
+  if (page === currentId.value && objectMode.value === 'text') placementPoint = point
+}
+watch([canvasInteractionOwner, currentId, revision, objectMode, zoom], () => { placementPoint = undefined }, { flush: 'sync' })
 function visiblePageCenter(): PdfPoint | undefined {
   const view = viewport.value
   const paper = activePaper()
@@ -1867,7 +1932,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       if (params.destination !== undefined) {
         const page = params.pageId !== undefined ? pages.value.find(page => page.id === params.pageId)
           : pages.value[params.index ?? (typeof params.value === 'number' ? params.value - 1 : -1)]
-        accepted = !!page && navigateDestination(page, params.destination)
+        accepted = !!page && navigateDestination(page, params.destination, hostInputs.get(params)?.kind === 'pan-thumbnail' ? 0 : PDF_PAGE_PADDING)
       } else if (params.pageId !== undefined) accepted = pick(params.pageId, true, !params.preserveScroll)
       else if (params.index !== undefined) accepted = navigate(params.index)
       else accepted = typeof params.value === 'number' && navigate(params.value - 1)
@@ -1912,6 +1977,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       && (command !== actions.replaceImage || selectedObject.value?.kind === 'image' && selectedObject.value.id === targetId)
       && (command !== actions.replaceImage && command !== actions.insertImage || !imageBusy.value && !imageRequest.value)
     if (!permitted()) return false
+    if (command === actions.insertTextBox && params.value !== undefined && params.value !== 'horizontal-tb' && params.value !== 'vertical-rl') return false
     if (command === actions.insertTable) pdfTableSize(params.rows ?? 2, params.columns ?? 2)
     if (command === actions.insertContentList && params.value !== undefined && params.value !== 'ordered' && params.value !== 'unordered') return false
     if (!prepareCurrentInput() || !permitted()) return false
@@ -1931,7 +1997,11 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
         redactions.stopDrawing(); formDesign.stop(); content.stop(); annotation.stop()
         formatPainter.value = undefined
         return beginLink()
-      case actions.insertTextBox: return content.activate('text')
+      case actions.insertTextBox: {
+        if (objectMode.value !== 'text' && !content.activate('text')) return false
+        textWritingMode.value = params.value === 'vertical-rl' ? 'vertical-rl' : 'horizontal-tb'
+        return true
+      }
       case actions.insertRectangle: return content.activate('rectangle')
       case actions.insertEllipse: return content.activate('ellipse')
       case actions.insertLine: return content.activate('line')
@@ -2281,7 +2351,11 @@ const tabs = computed<RibbonTab[]>(() => {
   const afterPage = item(actions.insertAfter, '在后面插入空白页', Plus, !organizing || pages.value.length >= 4000, true)
   const appendPage = item(actions.appendAfter, '从 PDF 插入页面', FileUp, !nativeAppendEnabled.value, true)
   const pageItems = [beforePage, afterPage, appendPage, item(actions.pageNumbers, '页码', FileText, !editing, true)]
-  const textBox = { ...item(actions.insertTextBox, '插入文本框', Type, !editing, true), activated: objectMode.value === 'text', tooltip: '单击页面开始输入，或拖动指定文本框大小' }
+  const textBox: RibbonItem = { ...item(actions.insertTextBox, '插入文本框', Type, !editing, true), type: 'split', activated: objectMode.value === 'text', tooltip: '单击页面开始输入，或拖动指定文本框大小',
+    children: (['horizontal-tb', 'vertical-rl'] as const).map(value => ({
+      ...item(actions.insertTextBox, value === 'horizontal-tb' ? '横排文本框' : '竖排文本框', Type, !editing),
+      id: 'pdf-text-box-' + value, params: { unitId: unitId.value, value }, activated: objectMode.value === 'text' && value === textWritingMode.value,
+    })) }
   const image = { ...item(actions.insertImage, '插入图片', ImagePlus, !editing || imageBusy.value, true), activated: objectMode.value === 'image' }
   const shapeItems = [
     { ...item(actions.insertRectangle, '矩形', Square, !editing, true), activated: objectMode.value === 'rectangle' },
@@ -2514,6 +2588,12 @@ function onKeydown(event: KeyboardEvent): void {
         event.preventDefault(); execute(actions.nudgeObject, { direction, step: event.shiftKey ? 10 : 1 }); return
       }
     } else if (objectMode.value !== 'select-object' && key === 'enter' && !imageBusy.value) {
+      if (objectMode.value === 'text') {
+        event.preventDefault()
+        const center = visiblePageCenter()
+        if (placementPoint || center) placeTextAt(placementPoint ?? { x: center![0], y: center![1] }, revision.value)
+        return
+      }
       event.preventDefault(); createContentObject({ kind: objectMode.value, bounds: [.25, .25, .65, .45] }, revision.value); return
     }
   }
@@ -2650,7 +2730,7 @@ defineExpose({ save, saveCopy, focus })
           <PdfPageThumbnails :page-labels="sourceInformation?.pageLabels" :user-id="studio.currentUserId" v-if="sidebar === 'thumbnails'" :pdf="pdf" :pages="pages" :current-id="currentId" :revision="revision"
             :viewport-regions="visiblePageRegions"
             :queue="queue" :editable="canOrganizePages" :exportable="nativeExportEnabled" :frame-editable="frameEnabled" :include-annotations="showAnnotations"
-            :navigate-region="navigateThumbnailRegion" :navigate-page="id => execute(actions.goToPage, { pageId: id })"
+            :begin-zoom="beginThumbnailZoom" :navigate-region="navigateThumbnailRegion" :navigate-page="selectThumbnailPage"
             :is-action-disabled="actionLocked" @close="execute(actions.thumbnails)" @insert="execute(actions.insertAfter)"
             @select="id => execute(actions.goToPage, { pageId: id })" @execute="onThumbnailAction" @move="onMove" />
           <PdfPageOutline v-show="sidebar === 'outline'" :visible="sidebar === 'outline'" :key="unitId" :entries="outline" :current-id="currentId" :selected-id="selectedBookmark" :editable="outlineEditable" :busy="outlineBusy"
@@ -2671,7 +2751,8 @@ defineExpose({ save, saveCopy, focus })
             :data-pdf-current-page="frame.id === currentId" :style="continuous && { insetBlockStart: `${frame.top}px` }">
             <PdfPageCanvas v-if="pages[frame.index]" :pdf="pdf" :page="pages[frame.index]!" :revision="revision"
               :width="frame.width" :height="frame.height" :queue="queue" :include-annotations="showAnnotations" :background-page="frame.id !== currentId"
-              :activate-page="activateCanvasPage"
+              :palette-point="frame.id === currentId ? palettePoint : undefined" :zoom-preview="!!thumbnailZoomPreview" :activate-page="activateCanvasPage" v-slot="{ textBackdropId }"
+              :editing-text-box-id="frame.id === currentId && inlineDraft?.object.kind === 'text' && !inlineDraft.object.wordArt && inlineDraft.object.text && !inlineText.locked.value ? inlineDraft.object.id : undefined"
               :interaction-owner="canvasInteractionOwner" :viewport-region="visiblePageRegions.get(frame.id)"
               :interaction-current="canvasInteractionCurrent"
               :pick-object="selectCanvasObject" :pick-annotation="selectCanvasAnnotation"
@@ -2685,11 +2766,11 @@ defineExpose({ save, saveCopy, focus })
               @edit-annotation="item => execute(actions.editAnnotation, { pageId: frame.id, value: item.id })"
               @remove-annotation="item => execute(actions.removeAnnotation, { pageId: frame.id, value: item.id })"
               @pick-field="value => execute(actions.pickFormField, { pageId: frame.id, value })" @release-field="leaveFormWidget"
-              @select-object="selectCanvasObject" @edit-object="requestObjectEditor" @create-object="createContentObject"
+              @select-object="selectCanvasObject" @edit-object="requestObjectEditor" @create-object="createContentObject" @placement-hover="onPlacementHover"
               @object-action="objectMenu"
               @context-command="execute">
               <PdfInlineTextEditor v-if="frame.id === currentId && inlineDraft && selected"
-                :key="inlineDraft.object.id" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
+                :key="inlineDraft.object.id" :transparent-backing="inlineDraft.object.kind === 'text' && !inlineDraft.object.wordArt && (!inlineDraft.object.text || textBackdropId === inlineDraft.object.id)" :object="inlineText.appearance.value ?? inlineDraft.object" :value="inlineDraft.value"
                 :width="frame.width" :height="frame.height" :bounds="inlineText.bounds.value" :text-bounds="inlineText.textBounds.value" :busy="inlineText.busy.value" :locked="inlineText.locked.value"
                 :layout="inlineText.layout.value" :layout-current="inlineText.layoutCurrent.value"
                 :editor-owner="ribbonEditorOwner" @selection="inlineText.select"

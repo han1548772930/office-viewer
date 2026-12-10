@@ -8,6 +8,7 @@ import { OfficeTranslatorKey } from '../../i18n/office-i18n'
 
 const props = withDefaults(defineProps<{
   model: DocumentModel
+  items?: readonly DocumentOutlineItem[]
   activeId?: string
   mode?: 'side-bar' | 'float'
   open?: boolean
@@ -38,9 +39,8 @@ const internalOpen = ref(props.mode === 'side-bar')
 let active = true
 let listenerDocument: Document | undefined
 const focusedId = ref<string>()
-const items = computed(() => buildDocumentOutline(props.model))
+const items = computed(() => props.items ?? buildDocumentOutline(props.model))
 const expanded = computed(() => props.open ?? internalOpen.value)
-const headingCount = computed(() => items.value.filter((item) => !item.isTitle).length)
 const panelWidth = computed(() => Math.min(256, Math.max(32, Number.isFinite(props.maxWidth) ? props.maxWidth : 256)))
 const panelStyle = computed(() => ({
   width: `${expanded.value ? panelWidth.value : 40}px`,
@@ -128,6 +128,7 @@ watch(() => props.mode, (mode) => { if (props.open === undefined) internalOpen.v
 watch([() => props.activeId, expanded, items], () => { void nextTick(revealActive) }, { flush: 'post' })
 watch(items, (value) => { if (!value.some((item) => item.id === focusedId.value)) focusedId.value = undefined })
 watch(() => props.model.id, () => { focusedId.value = undefined; if (props.open === undefined) internalOpen.value = props.mode === 'side-bar' })
+watch(root, () => { if (active) bindOutsidePointer() }, { flush: 'post' })
 onMounted(bindOutsidePointer)
 onActivated(bindOutsidePointer)
 onDeactivated(() => { active = false; unbindOutsidePointer() })
@@ -137,7 +138,7 @@ defineExpose({ revealActive })
 </script>
 
 <template>
-  <aside ref="root" class="document-outline" :class="[`document-outline--${mode}`, { 'is-open': expanded }]" :style="panelStyle" @keydown="onKeydown">
+  <aside v-if="items.length" ref="root" class="document-outline" :class="[`document-outline--${mode}`, { 'is-open': expanded }]" :style="panelStyle" @keydown="onKeydown">
     <div class="document-outline__header">
       <Tooltip :title="`${translate(expanded ? 'document.heading.collapse' : 'document.heading.expand', expanded ? '收起' : '展开')} ${title}`" :trigger="['hover', 'focus']">
         <Button
@@ -176,7 +177,6 @@ defineExpose({ revealActive })
           </Tooltip>
         </li>
       </ol>
-      <p v-if="!headingCount" class="document-outline__empty">文档中暂无标题。为段落应用标题样式后，将在这里显示。</p>
     </nav>
   </aside>
 </template>
@@ -197,7 +197,6 @@ defineExpose({ revealActive })
 .document-outline__item.is-active.ant-btn { color: var(--outline-primary); background: var(--outline-active); }
 .document-outline__item.ant-btn:disabled { color: var(--outline-disabled); background: transparent; }
 .document-outline__item.ant-btn:focus-visible, .document-outline__toggle.ant-btn:focus-visible { outline: 2px solid var(--outline-primary); outline-offset: -2px; }
-.document-outline__empty { margin: 4px 8px 12px; color: var(--outline-text); font-size: 12px; line-height: 1.8; }
 .document-outline--float { position: absolute; inset-inline-start: 16px; top: 16px; z-index: 30; max-height: calc(100% - 32px); padding: 4px; border: 0; border-radius: 6px; background: transparent; }
 .document-outline--float.is-open { background: var(--outline-background); box-shadow: var(--outline-shadow); }
 @media print { .document-outline { display: none !important; } }

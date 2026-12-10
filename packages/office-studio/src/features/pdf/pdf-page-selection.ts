@@ -1,5 +1,15 @@
 import type { PdfPage } from './pdf-page-plan.ts'
 
+/** pdfs-ui Mv / y_: selection and reading page are independent; Shift wins
+ * over toggle and keeps the anchor, even after selecting a backwards range. */
+export function pdfThumbnailSelection(pages: readonly PdfPage[], previous: ReadonlySet<string>, anchor: string,
+  id: string, toggle = false, range = false) {
+  const ids = pages.map(page => page.id), a = ids.indexOf(anchor), b = ids.indexOf(id)
+  if (range && a >= 0 && b >= 0) return { ids: new Set(ids.slice(Math.min(a, b), Math.max(a, b) + 1)), anchor }
+  if (!toggle) return { ids: new Set([id]), anchor: id }
+  return { ids: new Set(ids.filter(pageId => pageId === id ? !previous.has(id) : previous.has(pageId))), anchor: id }
+}
+
 /** Move a selected group past its nearest unselected neighbor, retaining document order. */
 export function stepPdfPageSelection(pages: readonly PdfPage[], pageIds: readonly string[], direction: -1 | 1): readonly string[] | undefined {
   const selected = new Set(pageIds)

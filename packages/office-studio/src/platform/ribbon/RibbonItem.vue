@@ -156,7 +156,7 @@ onBeforeUnmount(() => { open.value = false })
               <component :is="item.popupComponent" v-bind="item.popupProps" :disabled="item.disabled || measurement" :open="open" @insert="(value: unknown, options?: { keepOpen?: boolean }) => forward(item.popupCommandId ?? item.commandId ?? '', value, options)" @execute="forward" />
             </div>
             <div v-else :id="popupId" ref="panel" class="ribbon-command-menu-host" :data-ribbon-editor-owner="editorFocusScope?.ownerId" :dir="direction" :style="themeStyle" @keydown.esc.capture.stop.prevent="closeMenu">
-              <Menu ref="menuRef" class="ribbon-command-menu office-command-menu" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
+              <Menu ref="menuRef" :aria-label="item.title" class="ribbon-command-menu office-command-menu" :items="menuModel.items" :selected-keys="menuModel.selectedKeys" :trigger-sub-menu-action="'click'" @click="executeMenuItem" />
             </div>
           </template>
         </Popover>

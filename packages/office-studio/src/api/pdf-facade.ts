@@ -42,7 +42,7 @@ import { pdfClearFormattingPatch, pdfFormattingPatch, pdfObjectFormatting } from
 import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../features/pdf/pdf-content-replacement.ts'
 import { rebasePdfHistorySnapshots } from '../features/collaboration/pdf-history-rebase.ts'
 import { changePdfPageNumbers, type PdfPageNumberChange } from '../features/pdf/pdf-page-numbering.ts'
-import { getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable,
+import { getPdfTextBoxes, insertPdfTextBox, type FPdfTextBox, type PdfTextBoxInsertOptions, getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable,
   type FPdfList, type FPdfParagraph, type FPdfTable, type PdfListInsertOptions, type PdfParagraphInsertOptions, type PdfTableInsertOptions } from './pdf-structured-content.ts'
 import { getPdfWordArts, insertPdfWordArt, type FPdfWordArt, type PdfWordArtInsertOptions } from './pdf-word-art.ts'
 import { getPdfCharts, insertPdfChart, type FPdfChart } from './pdf-chart.ts'
@@ -144,6 +144,8 @@ export interface PdfRenderOptions extends NativePdfTaskOptions {
   includeAnnotations?: boolean
   /** Render one temporary object transform through the native writer without content/history changes. */
   contentObjectPreview?: PdfContentObjectTransformPreview
+  /** Render the original page without one editable text box’s glyphs for a transparent input bridge. */
+  editingTextBoxId?: string
 }
 export interface PdfSearchOptions extends NativePdfTaskOptions { matchCase?: boolean; wholeWord?: boolean }
 export interface PdfReplaceOptions extends PdfSearchOptions {
@@ -2147,14 +2149,15 @@ export class PdfUnits {
 
   async renderPage(unit: PdfUnit, pageId: string, options: PdfRenderOptions): Promise<PdfRenderedPage> {
     this.assert(unit, 'view')
-    const preview = options.contentObjectPreview
+    const preview = options.contentObjectPreview, editing = options.editingTextBoxId
+    if (preview !== undefined && editing !== undefined) throw new TypeError('Conflicting PDF edit previews.')
     const verifyPreview = () => {
       this.assert(unit, 'edit')
       if (this.commands.getCommandDisabledReasons(PDF_COMMANDS.updateContentObject, unit.id).length) {
         throw new Error('PDF content object updates are locked.')
       }
     }
-    if (preview !== undefined) verifyPreview()
+    if (preview !== undefined || editing !== undefined) verifyPreview()
     const page = unit.pages.find(candidate => candidate.id === pageId)
     if (!page) throw new RangeError('PDF page not found.')
     const dpi = options.dpi ?? 96
@@ -2162,8 +2165,17 @@ export class PdfUnits {
     const includeAnnotations = options.includeAnnotations ?? true
     if (typeof includeAnnotations !== 'boolean') throw new TypeError('Invalid PDF annotation display setting.')
     const revision = unit.revision, userId = this.commands.currentUserId
-    const renderPage = preview === undefined ? page : { ...page,
-      contentObjects: previewContentObjectTransform(page, storedContentObjects(page, this.nativeContentObjects(unit, page)), preview) }
+    let renderPage = page
+    if (preview !== undefined || editing !== undefined) {
+      const objects = storedContentObjects(page, this.nativeContentObjects(unit, page))
+      if (preview !== undefined) renderPage = { ...page, contentObjects: previewContentObjectTransform(page, objects, preview) }
+      else {
+        const box = objects.find(object => object.id === editing && object.kind === 'text' && !object.wordArt)
+        if (!box) throw new RangeError('PDF editing text box not found.')
+        // Keep bounds, stacking, fill and stroke. The temporary page is never published or exported.
+        renderPage = { ...page, contentObjects: objects.map(object => object === box ? { ...box, text: '' } : object) }
+      }
+    }
     const controller = new AbortController()
     unit.tasks.add(controller)
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
@@ -2181,7 +2193,7 @@ export class PdfUnits {
           input: { page: plan, dpi, includeAnnotations }, images: contentImageAssets([renderPage], unit.imageAssets) }, { ...options, signal })
       signal.throwIfAborted()
       this.assert(unit, 'view')
-      if (preview !== undefined) verifyPreview()
+      if (preview !== undefined || editing !== undefined) verifyPreview()
       if (unit.revision !== revision || this.commands.currentUserId !== userId) throw cancelPdfTask()
       return image
     } finally { unit.tasks.delete(controller) }
@@ -2996,6 +3008,8 @@ export class FPdfPage {
   addContentObject(input: PdfContentObjectInput, insertion?: PdfContentObjectInsertion): string | null { return this.pdf.addContentObject(this.id, input, insertion) }
   getDividers(): readonly FPdfDivider[] { return getPdfDividers(this) }
   insertDivider(options?: PdfDividerInsertOptions): FPdfDivider { return insertPdfDivider(this, options) }
+  insertTextBox(options: PdfTextBoxInsertOptions): FPdfTextBox { return insertPdfTextBox(this, options) }
+  getTextBoxes(): readonly FPdfTextBox[] { return getPdfTextBoxes(this) }
   getParagraphs(): readonly FPdfParagraph[] { return getPdfParagraphs(this) }
   insertParagraph(options: PdfParagraphInsertOptions): FPdfParagraph { return insertPdfParagraph(this, options) }
   getLists(): readonly FPdfList[] { return getPdfLists(this) }

@@ -240,6 +240,36 @@ test('Canvas input in the second column retains logical positions through edit, 
   assert.deepEqual(await page.evaluate(async () => window.documentSectionFixture.history()), { undo: 0, redo: 0, dirty: false })
 })
 
+test('clearing a section width does not block the next margin edit or author the inherited width', async () => {
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInBlock('body'))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '分节设置', exact: true }).click()
+  const panel = page.locator('[data-document-section-settings]')
+  const field = label => panel.locator('.ant-form-item').filter({ has: page.locator('label').filter({ hasText: label }) }).getByRole('spinbutton')
+  const before = await page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup)
+  const history = await page.evaluate(() => window.documentSectionFixture.history())
+  const width = field(/^宽度/), margin = field(/^上边距/)
+  await width.fill('')
+  await width.press('Tab')
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  assert.deepEqual(await page.evaluate(() => window.documentSectionFixture.history()), history)
+  await margin.fill('0')
+  await margin.press('Tab')
+  await expect.poll(() => page.evaluate(() => window.documentSectionFixture.snapshot().sectionSetup)).toEqual({ ...before, marginTop: 0 })
+  assert.equal((await page.evaluate(() => window.documentSectionFixture.history())).undo, history.undo + 1)
+})
+
+test('section start menu follows the fixed section break order without changing the current break on open', async () => {
+  const point = await page.evaluate(() => window.documentSectionFixture.pointInBlock('after'))
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  await page.getByRole('menuitem', { name: '分节设置', exact: true }).click()
+  const row = page.locator('[data-document-section-settings] .ant-form-item').filter({ hasText: '节起始位置' })
+  await row.getByRole('combobox').click()
+  const labels = page.locator('.ant-select-dropdown:visible .ant-select-item-option-content')
+  await expect(labels).toHaveText(['未指定', '连续', '下一栏', '下一页', '偶数页', '奇数页'])
+  assert.equal((await page.evaluate(() => window.documentSectionFixture.history())).undo, 0)
+})
+
 test.each(['classic', 'grid'])('Ant section column controls update actual unequal Canvas widths, focus, history and public reopening in %s', async variant => {
   await page.evaluate(value => window.documentSectionFixture.appearance(value === 'grid', value), variant)
   const point = await page.evaluate(async () => window.documentSectionFixture.pointInBlock('body'))

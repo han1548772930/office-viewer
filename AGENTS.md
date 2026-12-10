@@ -14,6 +14,8 @@
 
 Sheets、Docs 和 PDF 的工作台与内容布局、全部功能行为、Canvas 内部样式与交互、功能导出和可定制化，统一对照固定版本的 Univer 源码。源码未公开的 PDF 和 Pro 能力结合 Univer 公开文档、API 和演示核对。ONLYOFFICE 源码仅用于 Worker 中 Rust/WASM 内核的底层数据实现，包括文件解析、原生写出、数据表示和纯计算。保留已有完整功能与公开契约。PDF 默认进入可编辑文档，布局模式与 Sheets、Docs 一致，原生打开、编辑、保存重开、转换、打印和协作沿用完整交付标准。Vue 统一使用 `antdv-next`。 [参考边界](docs/PROJECT_CONSTRAINTS.md#reference-sources)
 
+Sheets（Excel）、Docs 和 PDF 共用证据规则：固定源码未公开的能力，用 REA 静态核对同版本公开发行包，产物、哈希、证据编号和查证范围放在 `.codex-artifacts`，结合公开 API、文档与演示。不得用别的产品或不同版本的样例代替行为依据；找不到依据的参数与交互保留待核实，不自行设定为默认行为。发行包只作参考，不安装商业 SDK，不把打包代码复制进产品。
+
 已确认纳入的 ONLYOFFICE 补充功能同样遵守上述约束。布局、功能行为、Canvas 样式与交互、功能导出和可定制化沿用 Univer 对应能力的模式。Univer 无直接对应项时，参照最接近的 Univer 功能设计，并在唯一功能清单记录依据、差异和验收状态。
 
 现有功能同样按 Univer 核对，发现布局、功能行为或画布差异时直接修复实际链路。以界面、公开 API、命令和扩展机制均可实际使用作为交付条件。功能对照、实现进度和验收状态统一记在唯一功能清单。 [对外可定制约定](docs/PROJECT_CONSTRAINTS.md#office-extension-contract)

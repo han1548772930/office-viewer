@@ -33,6 +33,16 @@ for (const [name, state, controls, deniedActions] of [
   assert.deepEqual(actions.map(action => capabilities.headerFooterActionDisabled(state, action)), deniedActions)
 })
 
+test('the first section rejects a whole link request before any accompanying geometry can change', () => {
+  const first = { disabled: false, sectionDisabled: false, canLinkToPrevious: false }
+  for (const linked of [true, false]) {
+    const action = { action: 'set-options', patch: { linkToPrevious: linked, marginHeader: 42 } }
+    assert.equal(capabilities.headerFooterActionDisabled(first, action), true)
+    assert.equal(capabilities.headerFooterActionDisabled({ ...first, canLinkToPrevious: true }, action), false)
+  }
+  assert.equal(capabilities.headerFooterActionDisabled(first, { action: 'set-options', patch: { marginHeader: 42 } }), false)
+})
+
 test('a popup request requires its captured scope and rejects a newer editable target', () => {
   const opened = { requestScope: 7 }, newer = { requestScope: 8 }
   assert.equal(capabilities.headerFooterRequestScopeMatches(opened, { requestScope: 7 }), true)

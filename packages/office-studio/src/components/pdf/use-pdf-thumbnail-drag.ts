@@ -1,11 +1,12 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import type { PdfPage } from '../../features/pdf/pdf-page-plan.ts'
+import { dropPdfPageSelection } from '../../features/pdf/pdf-page-selection.ts'
 import { pdfThumbnailDropAt, pdfThumbnailEdgeDelta, pdfThumbnailFinalIndex, type PdfThumbnailDrop } from '../../features/pdf/pdf-thumbnail-drag.ts'
 import { bindPdfPointerLifetime, type PdfPointerLifetime } from './pdf-pointer-lifetime.ts'
 
 const DRAG_TYPE = 'application/x-office-studio-pdf-page'
 
-export interface PdfThumbnailDragContext { owner: unknown; revision: number; pages: readonly PdfPage[]; enabled: boolean }
+export interface PdfThumbnailDragContext { selection?: ReadonlySet<string>; owner: unknown; revision: number; pages: readonly PdfPage[]; enabled: boolean }
 
 export function usePdfThumbnailDrag(options: {
   context: () => PdfThumbnailDragContext
@@ -14,6 +15,7 @@ export function usePdfThumbnailDrag(options: {
   rowHeight: number
   canMove: (id: string) => boolean
   scrolled: () => void
+  moveGroup?: (order: readonly string[]) => void
   move: (id: string, finalIndex: number) => void
 }) {
   const dragId = shallowRef(''), drop = shallowRef<PdfThumbnailDrop>()
@@ -27,7 +29,7 @@ export function usePdfThumbnailDrag(options: {
     const next = options.context()
     try {
       return drag === owner && next.enabled && next.owner === owner.context.owner && next.revision === owner.context.revision
-        && next.pages === owner.context.pages && options.element() === owner.element && owner.lifetime.current()
+        && next.selection === owner.context.selection && next.pages === owner.context.pages && options.element() === owner.element && owner.lifetime.current()
         && options.valid(owner.context) && options.canMove(dragId.value) && next.pages[owner.source]?.id === dragId.value
     } catch { return false }
   }
@@ -79,7 +81,9 @@ export function usePdfThumbnailDrag(options: {
   }
 
   function marker(owner: Drag, offset: number): PdfThumbnailDrop | undefined {
-    return pdfThumbnailDropAt(owner.context.pages.length, options.rowHeight, owner.element.scrollTop, offset)
+    const hit = pdfThumbnailDropAt(owner.context.pages.length, options.rowHeight, owner.element.scrollTop, offset)
+    const target = hit && owner.context.pages[hit.index]
+    return target && owner.context.selection?.has(target.id) ? undefined : hit
   }
 
   function schedule(owner: Drag): void {
@@ -138,6 +142,12 @@ export function usePdfThumbnailDrag(options: {
     cancel()
     if (!accepted || !target) return
     event.preventDefault()
+    const ids = owner.context.selection
+    if (ids && ids.size > 1) {
+      const order = dropPdfPageSelection(owner.context.pages, ids, owner.context.pages[target.index]!.id, target.after)
+      if (order) options.moveGroup?.(order)
+      return
+    }
     const index = pdfThumbnailFinalIndex(owner.source, target)
     if (index !== owner.source) options.move(id, index)
   }

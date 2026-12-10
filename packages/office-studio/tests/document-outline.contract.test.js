@@ -34,6 +34,21 @@ test('builds an immutable outline from current stable paragraph IDs, preserving 
   assert.deepEqual(source, before)
 })
 
+test('outline omits denied heading and title text, including headings inside a restricted table', () => {
+  const table = createTable(1, 1)
+  table.rows[0].cells[0].blocks = [block('cell-heading', 'Hidden cell')]
+  const owner = block('table', '', 'table'); owner.metadata.table = table
+  const title = block('title', 'Hidden title', 'paragraph'); title.metadata.namedStyleType = 'title'
+  const source = model([title, owner, block('visible', 'Visible')], 'Document')
+  source.id = 'outline-doc'
+  const permission = { documentId: source.id, userId: 'reader' }
+  source.permissionRules = ['table', 'title'].map(id => ({ id, scope: 'paragraph', targetId: id, action: 'view', effect: 'deny', userIds: ['reader'] }))
+  assert.deepEqual(buildDocumentOutline(source, { permission }).map(i => i.text), ['Document', 'Visible'])
+  assert.deepEqual(buildDocumentOutline(source, { permission: { ...permission, userId: 'owner' } }).map(i => i.text), ['Hidden title', 'Hidden cell', 'Visible'])
+  source.permissionRules.push({ id: 'all', scope: 'document', action: 'view', effect: 'deny', userIds: [] })
+  assert.deepEqual(buildDocumentOutline(source, { permission }), [])
+})
+
 test('rebuild follows edits, removal and reordering instead of stale source styles', () => {
   const formerHeading = block('normal', '已改正文', 'paragraph')
   formerHeading.metadata = { source: { details: { style: { headingLevel: 1, namedStyleType: 'TITLE' } } } }

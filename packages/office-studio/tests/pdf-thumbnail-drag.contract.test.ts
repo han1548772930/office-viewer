@@ -18,14 +18,14 @@ function fixture() {
   const context = shallowRef<PdfThumbnailDragContext>({ owner: {}, revision: 7, enabled: true,
     pages: Array.from({ length: 12 }, (_, index) => ({ id: String(index), width: 400, height: 500, rotation: 0, sourceIndex: index })) })
   const allowed = shallowRef(true), current = shallowRef(true)
-  const moved = vi.fn(), scrolled = vi.fn(), scope = effectScope()
+  const moved = vi.fn(), group = vi.fn(), scrolled = vi.fn(), scope = effectScope()
   const drag = scope.run(() => usePdfThumbnailDrag({ context: () => context.value, valid: () => current.value,
-    element: () => element, rowHeight: 210, canMove: () => allowed.value, scrolled, move: moved }))!
+    element: () => element, rowHeight: 210, canMove: () => allowed.value, scrolled, moveGroup: group, move: moved }))!
   const data = new Map<string, string>()
   const transfer = { effectAllowed: '', dropEffect: '', setData: (type: string, id: string) => data.set(type, id), getData: (type: string) => data.get(type) ?? '' }
   const event = (offset: number) => ({ clientX: 100, clientY: 20 + offset, dataTransfer: transfer, preventDefault: vi.fn() }) as unknown as DragEvent
   const flush = (time = 0) => { const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(time) }
-  return { native, element, context, allowed, current, moved, scrolled, scope, drag, event, frames, flush }
+  return { native, element, context, allowed, current, moved, group, scrolled, scope, drag, event, frames, flush }
 }
 
 afterEach(() => vi.restoreAllMocks())
@@ -68,6 +68,22 @@ describe('PDF virtual thumbnail drag ownership', () => {
       expect(h.frames.size).toBe(0)
       h.drag.finish(h.event(415))
       expect(h.moved).toHaveBeenCalledOnce()
+    } finally { h.scope.stop() }
+  })
+
+  it('drops disjoint pages in document order, ignores the selection itself and rejects a changed selection', () => {
+    const h = fixture()
+    try {
+      h.context.value = { ...h.context.value, selection: new Set(['2', '0']) }
+      h.drag.start(h.event(80), '0'); h.drag.over(h.event(90))
+      expect(h.drag.drop.value).toBeUndefined()
+      h.element.scrollTop = 630; h.drag.finish(h.event(160))
+      expect(h.group).toHaveBeenCalledExactlyOnceWith(['1', '3', '0', '2', '4', '5', '6', '7', '8', '9', '10', '11'])
+      h.drag.start(h.event(80), '0')
+      h.context.value = { ...h.context.value, selection: new Set(['0']) }
+      h.drag.finish(h.event(160))
+      expect(h.group).toHaveBeenCalledOnce()
+      expect(h.moved).not.toHaveBeenCalled()
     } finally { h.scope.stop() }
   })
 

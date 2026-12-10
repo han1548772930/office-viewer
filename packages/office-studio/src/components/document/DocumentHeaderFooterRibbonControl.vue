@@ -128,7 +128,7 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
   <div class="header-footer-ribbon-control" :class="{ 'is-classic': classic }" :data-control-kind="kind" :style="[themeStyle, controlStyle]">
     <div v-if="kind === 'insertion'" class="header-footer-ribbon-control__fields">
       <Popover v-model:open="pageOpen" placement="bottomLeft" trigger="click">
-        <Button type="text" size="small" :styles="{ root: { border: 0 } }" aria-label="页码" :aria-expanded="pageOpen" :disabled="pageControlDisabled" @mousedown.prevent><span class="header-footer-ribbon-control__caption"><Hash :size="14" /><span>{{ fieldLabel('pageNumber', '页码') }}</span><ChevronDown :size="12" /></span></Button>
+        <Button type="text" size="small" :styles="{ root: { border: 0 } }" :aria-expanded="pageOpen" :disabled="pageControlDisabled" @mousedown.prevent><span class="header-footer-ribbon-control__caption"><Hash :size="14" /><span>{{ fieldLabel('pageNumber', '页码') }}</span><ChevronDown :size="12" /></span></Button>
         <template #content><Menu class="office-command-menu" :selectable="false" :items="pageItems" @click="({ key }) => runPageAction(key)" /></template>
       </Popover>
       <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="insertionDisabled" @mousedown.prevent @click="dateOpen = true"><span class="header-footer-ribbon-control__caption"><CalendarClock :size="14" /><span>{{ fieldLabel('dateTime', '日期和时间') }}</span></span></Button>
@@ -144,8 +144,8 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
 
     <template v-else-if="kind === 'navigation'">
       <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'header' || state.navigationDisabled || state.headerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'header' })">{{ fieldLabel('goToHeader', '转到页眉') }}</Button>
-      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'footer' || state.navigationDisabled || state.footerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'footer' })">{{ fieldLabel('goToFooter', '转到页脚') }}</Button>
       <Checkbox :checked="state.linkedToPrevious" :disabled="state.disabled || !state.canLinkToPrevious" @change="setOptions({ linkToPrevious: checkboxValue($event) })">{{ t('doc.header-footer.link-previous', '链接到前一节') }}</Checkbox>
+      <Button type="text" size="small" :styles="{ root: { border: 0 } }" :disabled="area === 'footer' || state.navigationDisabled || state.footerDisabled" @mousedown.prevent @click="run({ action: 'navigate', area: 'footer' })">{{ fieldLabel('goToFooter', '转到页脚') }}</Button>
     </template>
 
     <template v-else-if="kind === 'options'">
@@ -166,7 +166,7 @@ function checkboxValue(value: boolean | { target?: { checked?: boolean } }): boo
 
 <style scoped>
 .header-footer-ribbon-control { display: grid; width: max-content; min-width: 0; align-items: center; gap: var(--header-footer-row-gap) 8px; color: var(--ribbon-text); font-size: 12px; line-height: 16px; white-space: nowrap; }
-.header-footer-ribbon-control[data-control-kind="navigation"] { grid-template-rows: repeat(2, var(--header-footer-control-height)); grid-auto-flow: column; }
+.header-footer-ribbon-control[data-control-kind="navigation"] { grid-template-rows: repeat(2, var(--header-footer-control-height)); grid-template-columns: auto auto; }
 .header-footer-ribbon-control.is-classic, .is-classic .header-footer-ribbon-control__fields, .is-classic .header-footer-ribbon-control__form { display: flex; align-items: center; gap: 8px; }
 .header-footer-ribbon-control.is-classic { font-size: 14px; line-height: 20px; }
 .header-footer-ribbon-control__fields, .header-footer-ribbon-control__form { display: grid; grid-template-rows: repeat(2, var(--header-footer-control-height)); gap: var(--header-footer-row-gap); padding: 0; margin: 0; }

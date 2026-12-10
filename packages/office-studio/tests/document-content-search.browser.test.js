@@ -60,6 +60,15 @@ function holdFormulaLayout() {
 const shortcuts = FOffice.newAPI(studio).getShortcut(), shortcutLeases = []
 const searchOperationLocks = []
 window.documentContentSearchFixture = {
+  setSidebar: visible => api.value.workbenchUiHost().extensions.setUIVisible('left-sidebar', visible),
+  toggleOutline: () => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-outline'),
+  openOutline: () => {
+    api.value.mutate('Outline draft heading', 'doc.command.fixture-outline-heading', candidate => {
+      Object.assign(candidate.blocks.find(block => block.id === 'body'), { type: 'heading', level: 1 })
+    })
+    model.value = api.value.getModel()
+    document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-outline')
+  },
   lockSearch: (id, unitId = api.value.id) => searchOperationLocks.push(studio.acquireCommandLock([id], { id: 'plugin', message: 'Blocked' }, { unitId })),
   releaseSearchLock: () => { searchOperationLocks.pop()?.dispose() },
   disableShortcuts: () => { shortcutLeases.push(shortcuts.disableShortcut()) },
@@ -118,6 +127,38 @@ async function allStories() {
   await page.locator('.find-replace-toolbar .ant-select').click()
   await page.locator('.ant-select-dropdown').getByText('整个文档', { exact: true }).click()
 }
+
+test('revoking paragraph view removes the heading from the open outline as well as navigation', async () => {
+  await page.setViewportSize({ width: 2600, height: 900 })
+  await page.evaluate(() => window.documentContentSearchFixture.openOutline())
+  const outline = page.locator('.document-outline'), heading = outline.locator('[data-outline-item="body"]')
+  await expect(heading).toBeVisible()
+  const text = await heading.innerText()
+  assert.ok(text.trim())
+  await page.evaluate(() => window.documentContentSearchFixture.permissions([
+    { id: 'hide-body', scope: 'paragraph', targetId: 'body', action: 'view', effect: 'deny', userIds: [] },
+  ]))
+  await expect(heading).toHaveCount(0); await expect(outline).not.toContainText(text.trim())
+  await page.evaluate(() => window.documentContentSearchFixture.permissions([]))
+  await expect(heading).toBeVisible()
+})
+
+test('a hidden sidebar or unit command lock cannot silently toggle the outline preference', async () => {
+  await page.setViewportSize({ width: 2600, height: 900 })
+  await page.evaluate(() => window.documentContentSearchFixture.openOutline())
+  const outline = page.locator('.document-outline')
+  await expect(outline).toBeVisible()
+  await page.locator('[data-testid="workbench-ribbon"] [data-tab-id="view"]').click()
+  const toggle = page.locator('[data-ribbon-item="doc-outline"] button:visible').first()
+  await page.evaluate(() => window.documentContentSearchFixture.setSidebar(false))
+  await expect(outline).toHaveCount(0); await expect(toggle).toBeDisabled()
+  await page.evaluate(() => { const f = window.documentContentSearchFixture; f.toggleOutline(); f.setSidebar(true) })
+  await expect(outline).toBeVisible()
+  await page.evaluate(() => { const f = window.documentContentSearchFixture; f.lockSearch('doc.operation.toggle-outline'); f.toggleOutline() })
+  await expect(toggle).toBeDisabled(); await expect(outline).toBeVisible()
+  await page.evaluate(() => window.documentContentSearchFixture.releaseSearchLock())
+  await toggle.click(); await expect(outline).toHaveCount(0)
+})
 
 test('permission panel preserves the member exception list and does not resave a missing paragraph target', async () => {
   await page.setViewportSize({ width: 3000, height: 900 })

@@ -76,16 +76,16 @@ function apply() {
       <fieldset v-if="props.mode === 'traditional'">
         <legend>{{ t('doc.page-settings.margins', '页边距') }}</legend>
         <FormItem name="marginTop" :label="t('doc.page-settings.margin-top', '上')">
-          <InputNumber v-model:value="draft.marginTop" :aria-label="t('doc.page-settings.margin-top-aria', '上边距')" :min="0" :max="draft.height / 2" :precision="1" />
+          <InputNumber :value="draft.marginTop" @update:value="draft.marginTop = Number($event ?? 0)" :aria-label="t('doc.page-settings.margin-top-aria', '上边距')" :min="0" :max="draft.height / 2" :precision="2" />
         </FormItem>
         <FormItem name="marginBottom" :label="t('doc.page-settings.margin-bottom', '下')">
-          <InputNumber v-model:value="draft.marginBottom" :aria-label="t('doc.page-settings.margin-bottom-aria', '下边距')" :min="0" :max="draft.height / 2" :precision="1" />
+          <InputNumber :value="draft.marginBottom" @update:value="draft.marginBottom = Number($event ?? 0)" :aria-label="t('doc.page-settings.margin-bottom-aria', '下边距')" :min="0" :max="draft.height / 2" :precision="2" />
         </FormItem>
         <FormItem name="marginLeft" :label="t('doc.page-settings.margin-left', '左')">
-          <InputNumber v-model:value="draft.marginLeft" :aria-label="t('doc.page-settings.margin-left-aria', '左边距')" :min="0" :max="draft.width / 2" :precision="1" />
+          <InputNumber :value="draft.marginLeft" @update:value="draft.marginLeft = Number($event ?? 0)" :aria-label="t('doc.page-settings.margin-left-aria', '左边距')" :min="0" :max="draft.width / 2" :precision="2" />
         </FormItem>
         <FormItem name="marginRight" :label="t('doc.page-settings.margin-right', '右')">
-          <InputNumber v-model:value="draft.marginRight" :aria-label="t('doc.page-settings.margin-right-aria', '右边距')" :min="0" :max="draft.width / 2" :precision="1" />
+          <InputNumber :value="draft.marginRight" @update:value="draft.marginRight = Number($event ?? 0)" :aria-label="t('doc.page-settings.margin-right-aria', '右边距')" :min="0" :max="draft.width / 2" :precision="2" />
         </FormItem>
       </fieldset>
       <Alert v-if="error" :title="error" type="error" role="alert" show-icon />

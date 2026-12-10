@@ -12,5 +12,28 @@ const reviewed: Partial<Record<string, Record<string, string>>> = {
   'zh-HK': { 'items.doc-bullet': '項目符號清單', 'header-footer.fields': '頁碼欄位', 'header-footer.insert-page-header': '在頁首插入目前頁碼', 'header-footer.insert-page-footer': '在頁尾插入目前頁碼', 'header-footer.insert-total-pages': '在頁尾插入總頁數' }, 'zh-TW': { 'items.doc-bullet': '項目符號清單', 'header-footer.fields': '頁碼欄位', 'header-footer.insert-page-header': '在頁首插入目前頁碼', 'header-footer.insert-page-footer': '在頁尾插入目前頁碼', 'header-footer.insert-total-pages': '在頁尾插入總頁數' },
 }
 
+// Outline titles from Univer docs-ui/src/locale @ 6a0969cc (Apache-2.0).
+const outlineTitles: Record<string, string> = {
+  'ar-SA': 'مخطط المستند',
+  'ca-ES': 'Esquema del document',
+  'de-DE': 'Dokumentgliederung',
+  'en-US': 'Outline',
+  'es-ES': 'Esquema del documento',
+  'fa-IR': 'طرح کلی سند',
+  'fr-FR': 'Plan du document',
+  'id-ID': 'Kerangka dokumen',
+  'it-IT': 'Struttura del documento',
+  'ja-JP': 'ドキュメントのアウトライン',
+  'ko-KR': '문서 개요',
+  'pl-PL': 'Konspekt dokumentu',
+  'pt-BR': 'Estrutura do documento',
+  'ru-RU': 'Структура документа',
+  'sk-SK': 'Osnova dokumentu',
+  'vi-VN': 'Dàn ý tài liệu',
+  'zh-CN': '文档大纲',
+  'zh-HK': '文件大綱',
+  'zh-TW': '文件大綱',
+}
+
 export const reviewedDocsTranslations = Object.fromEntries(Object.entries(headerFooterRibbonMessages)
-  .map(([locale, messages]) => [locale, { ...reviewed[locale], ...messages }]))
+  .map(([locale, messages]) => [locale, { ...reviewed[locale], ...messages, 'docs-ui.outline.title': outlineTitles[locale]! }]))

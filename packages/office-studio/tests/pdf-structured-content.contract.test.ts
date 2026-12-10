@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { FPdfPage } from '../src/api/pdf-facade.ts'
-import { getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable } from '../src/api/pdf-structured-content.ts'
+import { getPdfTextBoxes, insertPdfTextBox, getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable } from '../src/api/pdf-structured-content.ts'
 import { tableCellAtPoint, tableCellFrameCommands } from '../src/components/pdf/pdf-content-interaction.ts'
 import { normalizeContentObject, rotateContentBounds, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../src/features/pdf/pdf-content-replacement.ts'
@@ -41,6 +41,20 @@ function fixture() {
 }
 
 describe('authorable PDF paragraphs, lists, and tables', () => {
+  test('point-positioned text boxes edit the same object and retain untouched style and history', () => {
+    const { page, lock, updates } = fixture()
+    const box = insertPdfTextBox(page, { id: 'label', text: '季度 A', left: 36, top: 24, width: 120, height: 48, fill: '#36f' })
+    expect(box.getData().bounds).toEqual([36 / 600, 24 / 400, 156 / 600, 72 / 400])
+    expect(getPdfTextBoxes(page).map(item => item.getId())).toEqual(['label'])
+    box.setText('季度 B').setTextStyle({ bold: true }).setText('季度 B')
+    expect(updates()).toBe(2)
+    expect(box.getData()).toMatchObject({ text: '季度 B', bold: true, textColor: [.2, .4, 1] })
+    expect(() => box.setTextStyle({ italic: true }, { start: 1, end: 2 })).toThrow(/Partial/)
+    lock()
+    expect(() => box.setText('denied')).toThrow(/not accepted/)
+    expect(box.getText()).toBe('季度 B')
+  })
+
   test('paragraph edits use stable records and the owning page command', () => {
     const { page, lock, updates } = fixture()
     const paragraph = insertPdfParagraph(page, { id: 'story', text: 'Heading', left: 54, top: 40, width: 200 })

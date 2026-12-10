@@ -340,8 +340,6 @@ const workbenchWidth = ref(1440)
 const visibleBlockId = ref<string>()
 const outlineNavigationTarget = ref<string>()
 const outlineMode = computed(() => documentOutlinePlacement({ availableWidth: workbenchWidth.value, pageWidth: model.value.page.width, zoom: zoom.value }))
-const outlineItems = computed(() => buildDocumentOutline(model.value))
-const activeOutlineId = computed(() => activeOutlineIdForBlock(outlineItems.value, model.value, visibleBlockId.value ?? selection.value.focus.cellBlockId ?? selection.value.focus.blockId))
 const outlineParagraphBounds = computed(() => layoutSource.value === model.value ? documentOutlineParagraphBounds(model.value, layout.value.lines) : [])
 const searchStore = useDocumentSearchStore(documentPreferencePinia)
 const searchPreferences = computed(() => searchStore.read(model.value.id ?? 'standalone'))
@@ -579,7 +577,7 @@ watch([notesPanelOpen, noteSettings], () => { noteUiVersion++ }, { flush: 'sync'
 const permissionPanelOpen = ref(false)
 const commentsPanelOpen = ref(false)
 const commentFocusRequest = ref(0)
-const documentDockWidth = ref(384), settingsDockWidth = ref(300)
+const documentDockWidth = ref(320), settingsDockWidth = ref(300)
 const documentDockOpen = computed(() => paragraphSettingsPanelOpen.value || sectionSettingsPanelOpen.value || commentsPanelOpen.value)
 const activeCommentId = ref('')
 const commentDraftSelection = shallowRef<DocumentSelection>()
@@ -605,6 +603,8 @@ const permissionContext = computed(() => ({
   readOnly: props.studio?.isReadOnly === true,
 }))
 const permissionTargets = computed(() => documentPermissionTargetOptions(model.value, createRibbonTranslator(officeLocale.value, 'doc')))
+const outlineItems = computed(() => buildDocumentOutline(model.value, { permission: permissionContext.value }))
+const activeOutlineId = computed(() => activeOutlineIdForBlock(outlineItems.value, model.value, visibleBlockId.value ?? selection.value.focus.cellBlockId ?? selection.value.focus.blockId))
 const canViewDocument = computed(() => resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
 watch([canViewDocument, () => permissionContext.value.userId], ([allowed, user], [, previousUser]) => {
   if (!allowed || user !== previousUser) {
@@ -701,6 +701,8 @@ const watermarkEditorDisabled = computed(() => !inputStateActive.value || docume
 const printEditor = useDocumentPrintEditor({ model: () => model.value, api: () => liveDocumentApi.value, permission: () => permissionContext.value,
   composing: () => !inputStateActive.value || documentInputComposing.value, user: () => watermarkUser.value, instance: () => effectiveWatermark.value,
   pageIndex: () => activePageIndex.value, pageCount: () => pages.value.length, focus: () => scheduleInputFocus(() => canvasRef.value?.focus()), chartThemes: () => chartThemes.value })
+const outlineToggleDisabled = computed(() => !inputStateActive.value || !canViewDocument.value || !chrome.value.leftSidebar
+  || documentCommandLocked('doc.operation.toggle-outline'))
 const printDisabled = computed(() => !printEditor.canOpen())
 const permissionPanelDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
@@ -744,7 +746,7 @@ function commentRangeVisible(range: DocumentSelection) {
 const canSubmitComment = computed(() => inputStateActive.value && !documentInputComposing.value && canComment.value
   && !!commentDraftSelection.value && sameDocumentBlockHost(commentDraftHost.value, editingHost.value) && commentRangeVisible(commentDraftSelection.value))
 const canCreateComment = computed(() => {
-  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || editingHost.value?.kind === 'story' && storyLinkedToPrevious.value || !canComment.value || selectionCollapsed(selection.value)
+  if (!inputStateActive.value || documentInputComposing.value || legacyStoryActive.value || editingHost.value?.kind === 'story' || !canComment.value || selectionCollapsed(selection.value)
     || !commentRangeVisible(selection.value)) return false
   try { return documentCommentAnchorsForSelection(editingModel.value, selection.value).length > 0 }
   catch (error) { if (error instanceof RangeError || error instanceof TypeError) return false; throw error }
@@ -1284,7 +1286,7 @@ const ribbonTabs = computed(() => {
     state: toolbarState.value,
     canUndo: !undoDisabledReason.value, undoDisabledReason: undoDisabledReason.value,
     canRedo: !redoDisabledReason.value, redoDisabledReason: redoDisabledReason.value,
-    outline: showOutline.value,
+    outline: showOutline.value && chrome.value.leftSidebar && canViewDocument.value, outlineDisabled: outlineToggleDisabled.value,
     focus: isFocusMode.value,
     fullscreen: isFullscreen.value,
     paper: paperSize.value,
@@ -2818,8 +2820,10 @@ function onViewportChange(location: DocumentViewportLocation) {
   visibleBlockId.value = outlineItems.value.find(item => item.id === outlineId)?.blockId ?? location.firstVisibleParagraphId ?? location.firstVisibleBlockId
 }
 function navigateOutline(item: DocumentOutlineItem) {
-  if (!inputStateActive.value || documentInputComposing.value || !outlineItems.value.some(current => current.id === item.id)) return
-  if (item.blockId) jumpToHeading(item.blockId)
+  if (!inputStateActive.value || documentInputComposing.value) return
+  const current = outlineItems.value.find(entry => entry.id === item.id)
+  if (!current) return
+  if (current.blockId) jumpToHeading(current.blockId)
   else if (resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed) setActivePage(0)
 }
 function captureDocumentContextTarget(story = currentStoryRange.value): DocumentContextTarget {
@@ -4279,7 +4283,8 @@ function handleStoryAction(raw: unknown, feedback?: { accepted: boolean }) {
   }
   if (!targetCurrent()) return
   if (action.action === 'navigate') { requestHeaderFooterOperation(DOCUMENT_HEADER_FOOTER_COMMANDS.open, { editArea: action.area === 'header' ? 'HEADER' : 'FOOTER' }); return }
-  if (headerFooterActionDisabled({ disabled: !canEditStory.value, sectionDisabled: !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'), contentDisabled: storyLinkedToPrevious.value,
+  if (headerFooterActionDisabled({ disabled: !canEditStory.value, canLinkToPrevious: headerFooterSectionId.value !== 'first',
+    sectionDisabled: !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'), contentDisabled: storyLinkedToPrevious.value,
     refreshDisabled: storyComposing.value || !canRefreshFields.value }, action)) return
   if (action.action === 'refresh-fields') {
     const range = canvasRef.value?.storyRange() ?? currentStorySelection.value
@@ -4347,7 +4352,8 @@ function handleBlockStoryAction(action: NonNullable<ReturnType<typeof parseHeade
     requestHeaderFooterOperation(DOCUMENT_HEADER_FOOTER_COMMANDS.open, { editArea: action.area === 'header' ? 'HEADER' : 'FOOTER' })
     return
   }
-  if (headerFooterActionDisabled({ disabled: !canEditStory.value, sectionDisabled: !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'), contentDisabled: storyLinkedToPrevious.value,
+  if (headerFooterActionDisabled({ disabled: !canEditStory.value, canLinkToPrevious: headerFooterSectionId.value !== 'first',
+    sectionDisabled: !canEditHeaderFooterSection.value || documentCommandLocked('doc.command.set-section-setup'), contentDisabled: storyLinkedToPrevious.value,
     refreshDisabled: documentInputComposing.value || !canRefreshFields.value }, action)) return
   const sectionId = headerFooterSectionId.value
   if (action.action === 'refresh-fields') {
@@ -4689,7 +4695,7 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.command.toggle-selected-sdt-temporary':
       if ((selectedContentControl.value?.type === 'text' || selectedContentControl.value?.type === 'richText') && liveDocumentApi.value) liveDocumentApi.value.getContentControl(selectedContentControl.value.id)?.update({ temporary: !selectedContentControl.value.temporary })
       break
-    case 'doc.operation.toggle-outline': showOutline.value = !showOutline.value; break
+    case 'doc.operation.toggle-outline': if (!outlineToggleDisabled.value) showOutline.value = !showOutline.value; break
     case 'doc.operation.toggle-focus': isFocusMode.value = !isFocusMode.value; void nextTick(() => canvasRef.value?.focus()); break
     case 'doc.operation.toggle-fullscreen': void toggleFullscreen(); break
     case 'doc.operation.set-zoom':
@@ -4786,7 +4792,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
     <main v-show="menuExtensions?.isUIVisible('content') !== false" class="editor-workspace">
       <WorkbenchUIPart part="custom-left" :unit-id="model.id" />
       <WorkbenchUIPart part="left-sidebar" :unit-id="model.id" />
-      <DocumentOutline v-if="chrome.leftSidebar && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
+      <DocumentOutline :items="outlineItems" v-if="chrome.leftSidebar && canViewDocument && showOutline && !isFocusMode && !blockHostInspection && editingHost?.kind !== 'note'" :model="model" :active-id="activeOutlineId" :mode="outlineMode" :max-width="256" :disabled="!inputStateActive || documentInputComposing" @navigate="navigateOutline" />
       <Splitter class="document-editor-splitter" :styles="documentSplitterStyles" :destroy-on-hidden="false" @resize="resizeDocumentDock">
         <SplitterPanel class="document-canvas-panel" :min="160" :resizable="documentDockOpen">
           <DocumentCanvasViewport ref="canvasRef" :studio="studio" :chart-themes="chartThemes" :model="model" :heading-visibility="editingHost ? undefined : headingVisibility" :remote-presence="remotePresence" :host="editingHost" :inspection-host="blockHostInspection?.host" :selection="selection" :zoom="zoom" wheel-zoom-enabled @wheel-zoom="onCanvasWheelZoom" :search-matches="searchMatches" :spelling-matches="spellingMatches"

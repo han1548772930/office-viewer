@@ -1,6 +1,7 @@
 import type { DocumentModel } from '../../../domain/model.ts'
 import { textTargets, type TextTarget } from '../model/document-model'
 import { documentBlockChildContainers } from '../model/document-structural-blocks'
+import { permissionTargetsForBlock, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import type { LayoutLine } from '../layout/document-layout-types'
 
 export interface DocumentOutlineItem {
@@ -19,6 +20,7 @@ export interface DocumentOutlineItem {
 
 export interface DocumentOutlineOptions {
   includeDocumentTitle?: boolean
+  permission?: DocumentPermissionContext
 }
 
 export interface DocumentOutlineBlockBound {
@@ -83,6 +85,10 @@ export function documentOutlineEnabled(model: DocumentModel, configured?: boolea
  * precedence over the view-only document name; Subtitle remains excluded.
  */
 export function buildDocumentOutline(model: DocumentModel, options: DocumentOutlineOptions = {}): DocumentOutlineItem[] {
+  const { permission } = options
+  const rules = model.permissionRules ?? []
+  if (permission && !resolveDocumentPermission(rules, permission, 'view').allowed) return []
+  const scoped = permission && rules.some(rule => rule.action === 'view' && rule.scope !== 'document')
   const items: DocumentOutlineItem[] = []
   const ids = new Set<string>()
   const blocks = new Map<string, { block: DocumentModel['blocks'][number]; blockIndex: number }>()
@@ -101,6 +107,7 @@ export function buildDocumentOutline(model: DocumentModel, options: DocumentOutl
     const { block, blockIndex } = entry
     const isTitle = block.type === 'paragraph' && block.metadata.namedStyleType === 'title'
     if ((block.type !== 'heading' && !isTitle) || !block.id || ids.has(block.id)) continue
+    if (scoped && !resolveDocumentPermission(rules, permission, 'view', permissionTargetsForBlock(model, block.id)).allowed) continue
     const text = block.runs.map((run) => run.text).join('').replace(/[\r\n\t]/g, ' ').trim()
     if (!text) continue
     const level = isTitle ? 1 : Number.isFinite(block.level) ? Math.min(6, Math.max(1, Math.floor(block.level))) : 1

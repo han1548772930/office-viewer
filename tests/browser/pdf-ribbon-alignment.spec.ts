@@ -260,6 +260,26 @@ test('PDF focused canvas sends Ctrl and Meta wheel zoom to the view command only
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
 })
 
+test('sidebar Ctrl selection deletes just the pressed pages with one undo', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const ids = await evaluateWorkbench(page, ({ officeAPI }) => {
+    const pdf = officeAPI.getActivePdf()!
+    for (let i = 1; i < 4; i++) pdf.insertPage(i)
+    return pdf.getPages().map(p => p.id)
+  })
+  const rows = workbench.locator('.pdf-thumbnail')
+  await rows.nth(0).locator('.pdf-thumbnail-number').click()
+  await rows.nth(2).locator('.pdf-thumbnail-number').click({ modifiers: ['Control'] })
+  await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'false')
+  await expect(rows.nth(2)).toHaveAttribute('aria-current', 'page')
+  await rows.nth(2).press('Delete')
+  const order = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getPages().map(p => p.id))
+  await expect.poll(order).toEqual([ids[1], ids[3]])
+  await workbench.locator('.pdf-viewport').press('ControlOrMeta+z')
+  await expect.poll(order).toEqual(ids)
+})
+
 test('PDF thumbnail drop uses the released row instead of the previous hover row', async ({ page }) => {
   const workbench = await openPdf(page)
   const ids = await evaluateWorkbench(page, ({ officeAPI }) => {
@@ -336,6 +356,42 @@ test('PDF single-page zoom keeps the vertical and horizontal reading point witho
   })
   await expect.poll(async () => { const after = await reading(); return Math.max(Math.abs(after.x - before.x), Math.abs(after.y - before.y)) }).toBeLessThan(.005)
   expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+test('resizing the active thumbnail viewport changes the live zoom, not the document revision', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 250 }))
+  const rail = workbench.getByRole('complementary', { name: '页面缩略图' })
+  const marker = rail.locator('[data-pdf-thumbnail-viewport-selection]')
+  const grip = rail.locator('[data-pdf-thumbnail-viewport-resize-handle]')
+  const before = (await marker.boundingBox())!, dot = (await grip.boundingBox())!
+  const zoom = workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
+  await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(dot.x + dot.width / 2 - before.width / 2, dot.y + dot.height / 2, { steps: 6 })
+  await expect(zoom).toHaveValue('400%')
+  await page.mouse.up()
+  await expect(zoom).toHaveValue('400%')
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+test('dragging inside the thumbnail viewport preserves the grab offset without page padding drift', async ({ page }) => {
+  const workbench = await openPdf(page)
+  await evaluateWorkbench(page, ({ studio, officeAPI }) => {
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 300 })
+  })
+  const viewport = workbench.locator('.pdf-viewport')
+  await viewport.evaluate(el => { el.scrollLeft = 300; el.scrollTop = 400 })
+  const thumb = workbench.locator('.pdf-region-control').first()
+  const raster = thumb.locator('[data-pdf-viewport-region]')
+  const region = async () => JSON.parse((await raster.getAttribute('data-pdf-viewport-region'))!)
+  await expect.poll(async () => (await region()).y).toBeGreaterThan(.05)
+  const r = await region(), box = (await thumb.boundingBox())!
+  const x = box.x + (r.x + r.width / 2) * box.width, y = box.y + (r.y + r.height / 2) * box.height
+  await page.mouse.move(x, y); await page.mouse.down()
+  await page.mouse.move(x + box.width * .04, y + box.height * .06, { steps: 6 }); await page.mouse.up()
+  await expect.poll(async () => Math.abs((await region()).y - r.y - .06)).toBeLessThan(.005)
+  await expect.poll(async () => Math.abs((await region()).x - r.x - .04)).toBeLessThan(.005)
 })
 
 test('PDF thumbnail arrow and end navigation use cancellable page commands and retain keyboard focus', async ({ page }) => {

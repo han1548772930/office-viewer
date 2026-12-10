@@ -4,7 +4,7 @@ import { objectFrameCommands, type PdfObjectControls } from './pdf-object-contro
 import type { PdfObjectBounds } from './pdf-content-interaction.ts'
 import type { PdfVisiblePageRegion } from '../../features/pdf/pdf-page-viewport.ts'
 
-const props = defineProps<{ controls: PdfObjectControls; bounds: PdfObjectBounds; angle: number; color: string; paper: string; handles: boolean; region?: PdfVisiblePageRegion }>()
+const props = defineProps<{ controls: PdfObjectControls; dpr: number; bounds: PdfObjectBounds; angle: number; color: string; paper: string; handles: boolean; region?: PdfVisiblePageRegion }>()
 const canvas = ref<HTMLCanvasElement>()
 const frame = computed(() => {
   const { width, height } = props.controls
@@ -17,9 +17,9 @@ const frame = computed(() => {
   const h = Math.max(1, Math.ceil(Math.min((region.y + region.height) * height, Math.max(...points.map(p => p.y)) + 2)) - top)
   return { cmds, left, top, w, h }
 })
-watch([canvas, frame], ([el, f]) => {
+watch([canvas, frame, () => props.dpr], ([el, f, dpr]) => {
   if (!el) return
-  const scale = Math.min(el.ownerDocument.defaultView?.devicePixelRatio || 1, 4096 / Math.max(f.w, f.h), Math.sqrt(4000000 / f.w / f.h))
+  const scale = Math.min(dpr, 4096 / Math.max(f.w, f.h), Math.sqrt(4000000 / f.w / f.h))
   el.width = Math.max(1, Math.ceil(f.w * scale)); el.height = Math.max(1, Math.ceil(f.h * scale))
   const ctx = el.getContext('2d')
   if (!ctx) return

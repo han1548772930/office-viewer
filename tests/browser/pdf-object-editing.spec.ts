@@ -115,6 +115,56 @@ test('object property conflicts keep the local input until an explicit reload wi
   expect((await objects(page)).find(object => object.id === id)?.text).toBe('Changed through API')
 })
 
+test('dragging the ribbon text box places once at release; dropping off page cancels', async ({ page }) => {
+  const { workbench, canvas } = await open(page)
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  const button = workbench.getByRole('button', { name: '插入文本框', exact: true })
+  const r = (await button.boundingBox())!, paper = (await canvas.boundingBox())!
+  const down = async () => { await button.hover(); await page.mouse.down() }
+  await down()
+  await page.mouse.move(r.x + r.width + 8, r.y + r.height / 2)
+  await page.mouse.up()
+  expect(await objects(page)).toHaveLength(0)
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await down()
+  await page.mouse.move(paper.x + paper.width * .2, paper.y + paper.height * .25, { steps: 8 })
+  await page.mouse.up()
+  await expect(canvas.getByRole('textbox', { name: '编辑页内文字' })).toBeFocused()
+  const boxes = await objects(page)
+  expect(boxes).toHaveLength(1)
+  expect(boxes[0]!.bounds[0]).toBeCloseTo(.2, 2)
+  expect(boxes[0]!.bounds[1]).toBeCloseTo(.25, 2)
+})
+
+test('Enter places the pending horizontal text box at the last hovered page point', async ({ page }) => {
+  const { workbench, canvas, viewport } = await open(page)
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '插入文本框', exact: true }).click()
+  await viewport.focus()
+  const frame = (await canvas.boundingBox())!
+  await page.mouse.move(frame.x + frame.width * .15, frame.y + frame.height * .3)
+  await page.keyboard.press('Enter')
+  await expect(canvas.getByRole('textbox', { name: '编辑页内文字' })).toBeFocused()
+  const [box] = await objects(page)
+  expect(box!.bounds[0]).toBeCloseTo(.15, 2)
+  expect(box!.bounds[1]).toBeCloseTo(.3, 2)
+})
+
+test('switching an armed text tool to vertical places one vertical box and begins inline input', async ({ page }) => {
+  const { canvas } = await open(page)
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const unitId = officeAPI.getActivePdf()!.getId()
+    return ['horizontal-tb', 'unsupported', 'vertical-rl'].map(value =>
+      studio.executeCommandSync('pdf.ui.insert-text-box', { unitId, value }))
+  })).toEqual([true, false, true])
+  await canvas.click({ position: { x: 40, y: 60 } })
+  const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveCSS('writing-mode', 'vertical-rl')
+  await editor.fill('竖排'); await editor.press('ControlOrMeta+Enter')
+  await expect.poll(async () => (await objects(page)).map(o => [o.direction, o.text])).toEqual([['vertical', '竖排']])
+})
+
 test('single click places one editable text box and immediately gives it keyboard focus', async ({ page }) => {
   const { workbench, canvas } = await open(page)
   await workbench.getByRole('tab', { name: '插入', exact: true }).click()
@@ -123,8 +173,18 @@ test('single click places one editable text box and immediately gives it keyboar
   await canvas.click({ position: { x: .2 * size.width, y: .25 * size.height } })
   const editor = canvas.getByRole('textbox', { name: '编辑页内文字' })
   await expect(editor).toBeFocused()
+  await expect(editor).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await editor.fill('页内输入 ABC')
   await editor.press('ControlOrMeta+Enter')
+  await expect.poll(async () => (await objects(page)).map(o => o.text)).toEqual(['页内输入 ABC'])
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!, [box] = pdf.getPageByIndex(0)!.getTextBoxes()
+    studio.executeCommandSync('pdf.ui.edit-text-box', { unitId: pdf.getId(), value: box!.getId() })
+  })
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await editor.fill('未提交')
+  await editor.press('Escape')
   await expect.poll(async () => (await objects(page)).map(o => o.text)).toEqual(['页内输入 ABC'])
 })
 
@@ -234,6 +294,35 @@ test('clipboard uses selected PDF objects, and cut and paste retain author conte
   await expect.poll(async () => (await objects(page)).length).toBe(0)
   await viewport.press('ControlOrMeta+z')
   await expect.poll(async () => (await objects(page))[0]?.id).toBe(id)
+})
+
+test('changing screen density repaints the selected text grips without resizing the CSS page', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Screen emulation requires Chromium')
+  const { canvas } = await open(page)
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    const pdf = officeAPI.getActivePdf()!
+    pdf.getPageByIndex(0)!.addContentObject({ kind: 'text', text: 'DPR', bounds: [.2, .2, .4, .3] })
+    studio.executeCommandSync('pdf.ui.select-object', { unitId: pdf.getId() })
+  })
+  await expect(canvas).toHaveAttribute('aria-busy', 'false')
+  const paper = (await canvas.boundingBox())!
+  await canvas.click({ position: { x: paper.width * .3, y: paper.height * .25 } })
+  const grips = canvas.locator('canvas.pdf-transform-controls')
+  const metrics = () => grips.evaluate((el: HTMLCanvasElement) => [el.width, el.getBoundingClientRect().width])
+  const [, cssWidth] = await metrics()
+  const dpr = await page.evaluate(() => {
+    const old = window.devicePixelRatio, next = old === 2 ? 1.25 : 2
+    return next
+  })
+  const session = await page.context().newCDPSession(page)
+  const size = page.viewportSize()!
+  try {
+    await session.send('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: dpr, mobile: false })
+    await expect.poll(metrics).toEqual([Math.ceil(cssWidth! * dpr), cssWidth])
+  } finally {
+    await session.send('Emulation.clearDeviceMetricsOverride')
+    await session.detach()
+  }
 })
 
 test('eight-way grips and native rotation preview commit once and survive undo, redo and native reopen', async ({ page }) => {

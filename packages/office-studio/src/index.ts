@@ -43,7 +43,7 @@ export { DEFAULT_PDF_PAGE_NUMBER_SETTINGS, isPdfPageNumberObject, type PdfPageNu
 export type { PdfServerOptions, PdfServerOpenOptions, PdfConfirmedExportOptions } from './api/pdf-server-facade.ts'
 export { OfficeServerPdfTransport, type ConfirmedOfficePdf, type OfficePdfRevisionOptions } from './features/collaboration/pdf-server-document.ts'
 export { FPdfDivider, type PdfDividerInsertOptions, type PdfDividerStroke, type PdfDividerTransform } from './api/pdf-divider.ts'
-export { FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
+export { FPdfTextBox, type PdfTextBoxInsertOptions, FPdfParagraph, FPdfList, FPdfTable, FPdfTableCell, type PdfPageElementPlacement,
   type PdfParagraphInsertOptions, type PdfListInsertOptions, type PdfTableInsertOptions } from './api/pdf-structured-content.ts'
 export { FPdfWordArt, type PdfWordArtInsertOptions } from './api/pdf-word-art.ts'
 export { FPdfChart } from './api/pdf-chart.ts'

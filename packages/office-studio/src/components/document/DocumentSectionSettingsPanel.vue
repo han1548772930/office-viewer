@@ -22,7 +22,7 @@ const orientations = computed(() => (['portrait', 'landscape'] as const).map(val
 const separators = computed(() => (['none', 'line'] as const).map(value => ({ value, label: t(`doc.section-settings.separator.${value}`, value) })))
 const sectionStarts = computed(() => ([
   ['unspecified', 'unspecified'],
-  ['nextPage', 'next-page'], ['continuous', 'continuous'], ['nextColumn', 'next-column'], ['evenPage', 'even-page'], ['oddPage', 'odd-page'],
+  ['continuous', 'continuous'], ['nextColumn', 'next-column'], ['nextPage', 'next-page'], ['evenPage', 'even-page'], ['oddPage', 'odd-page'],
 ] as const).map(([value, label]) => ({ value, label: t(`doc.section-settings.start.${label}`, label) })))
 const sectionStartValue = computed({
   get: () => draft.value.sectionStart ?? 'unspecified',
@@ -48,6 +48,11 @@ const equalColumns = computed({
     } catch (reason) { error.value = reason instanceof Error ? reason.message : '分栏设置无效。' }
   },
 })
+type SectionNumberField = 'columnGap' | 'width' | 'height' | 'marginTop' | 'marginBottom' | 'marginLeft' | 'marginRight' | 'pageNumberStart'
+function setSectionNumber(key: SectionNumberField, value: unknown) {
+  // An empty input is not a request to clear an inherited or explicit setting.
+  if (typeof value === 'number' && Number.isFinite(value)) draft.value[key] = value
+}
 function setColumnCount(value: number | string | null) {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 45) return
   if (draft.value.columnProperties) {
@@ -101,7 +106,7 @@ watch(draft, value => {
         </template>
       </template>
       <FormItem v-else name="columnGap" :label="`${t('doc.section-settings.column-gap', 'Column gap')} (px)`">
-        <InputNumber v-model:value="draft.columnGap" :min="0" :max="1000000" :step="1" :precision="1" :disabled="draft.columnCount === 1" />
+        <InputNumber :value="draft.columnGap" @update:value="value => setSectionNumber('columnGap', value)" :min="0" :max="1000000" :step="1" :precision="1" :disabled="draft.columnCount === 1" />
       </FormItem>
       <FormItem name="columnSeparator" :label="t('doc.section-settings.separator', 'Separator')">
         <Select v-model:value="draft.columnSeparator" :options="separators" />
@@ -111,28 +116,28 @@ watch(draft, value => {
       </FormItem>
       <div class="settings-heading">{{ t('doc.section-settings.page', 'Page size and margins') }}</div>
       <FormItem name="width" :label="`${t('doc.section-settings.width', 'Width')} (px)`">
-        <InputNumber v-model:value="draft.width" :min="1" :step="1" :precision="1" />
+        <InputNumber :value="draft.width" @update:value="value => setSectionNumber('width', value)" :min="1" :step="1" :precision="1" />
       </FormItem>
       <FormItem name="height" :label="`${t('doc.section-settings.height', 'Height')} (px)`">
-        <InputNumber v-model:value="draft.height" :min="1" :step="1" :precision="1" />
+        <InputNumber :value="draft.height" @update:value="value => setSectionNumber('height', value)" :min="1" :step="1" :precision="1" />
       </FormItem>
       <FormItem name="orientation" :label="t('doc.section-settings.orientation', 'Orientation')">
         <Select v-model:value="orientationValue" :options="orientations" />
       </FormItem>
       <FormItem name="marginTop" :label="`${t('doc.section-settings.margin-top', 'Top margin')} (px)`">
-        <InputNumber v-model:value="draft.marginTop" :min="0" :step="1" :precision="1" />
+        <InputNumber :value="draft.marginTop" @update:value="value => setSectionNumber('marginTop', value)" :min="0" :step="1" :precision="1" />
       </FormItem>
       <FormItem name="marginBottom" :label="`${t('doc.section-settings.margin-bottom', 'Bottom margin')} (px)`">
-        <InputNumber v-model:value="draft.marginBottom" :min="0" :step="1" :precision="1" />
+        <InputNumber :value="draft.marginBottom" @update:value="value => setSectionNumber('marginBottom', value)" :min="0" :step="1" :precision="1" />
       </FormItem>
       <FormItem name="marginLeft" :label="`${t('doc.section-settings.margin-left', 'Left margin')} (px)`">
-        <InputNumber v-model:value="draft.marginLeft" :min="0" :step="1" :precision="1" />
+        <InputNumber :value="draft.marginLeft" @update:value="value => setSectionNumber('marginLeft', value)" :min="0" :step="1" :precision="1" />
       </FormItem>
       <FormItem name="marginRight" :label="`${t('doc.section-settings.margin-right', 'Right margin')} (px)`">
-        <InputNumber v-model:value="draft.marginRight" :min="0" :step="1" :precision="1" />
+        <InputNumber :value="draft.marginRight" @update:value="value => setSectionNumber('marginRight', value)" :min="0" :step="1" :precision="1" />
       </FormItem>
       <FormItem name="pageNumberStart" :label="t('doc.section-settings.page-number-start', 'Page number starts at')">
-        <InputNumber v-model:value="draft.pageNumberStart" :min="1" :step="1" :precision="0" />
+        <InputNumber :value="draft.pageNumberStart" @update:value="value => setSectionNumber('pageNumberStart', value)" :min="1" :step="1" :precision="0" />
       </FormItem>
       <Alert v-if="error" class="settings-error" type="error" :title="error" show-icon role="alert" />
     </Form>
@@ -142,9 +147,9 @@ watch(draft, value => {
 <style scoped>
 .section-settings-card { height: 100%; min-height: 0; display: flex; flex-direction: column; }
 .section-settings-card :deep(.ant-card-body) { min-height: 0; overflow: auto; }
-.section-settings { display: grid; gap: 10px; padding-inline-end: 2px; }
+.section-settings { display: grid; gap: 12px; }
 .section-settings :deep(.ant-form-item) { margin-bottom: 0; }
-.section-settings :deep(.ant-form-item-row) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 130px); align-items: center; gap: 8px; }
+.section-settings :deep(.ant-form-item-row) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, 160px); min-height: 32px; align-items: center; gap: 12px; }
 .section-settings :deep(.ant-form-item-label) { text-align: start; }
 .section-settings :deep(.ant-input-number), .section-settings :deep(.ant-select) { width: 100%; }
 .settings-heading { padding-top: 8px; font-size: 13px; font-weight: 500; }

@@ -1,9 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { dropPdfPageSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
+import { dropPdfPageSelection, pdfThumbnailSelection, stepPdfPageSelection } from '../src/features/pdf/pdf-page-selection.ts'
 import type { PdfPage } from '../src/features/pdf/pdf-page-plan.ts'
 
 describe('PDF organizer selected-page movement', () => {
   const pages: PdfPage[] = ['a', 'b', 'c', 'd', 'e'].map((id, sourceIndex) => ({ id, sourceIndex, width: 200, height: 300, rotation: 0 }))
+  it('extends backwards from the last toggle and does not union a Ctrl+Shift range', () => {
+    const first = pdfThumbnailSelection(pages, new Set(), '', 'e')
+    const next = pdfThumbnailSelection(pages, first.ids, first.anchor, 'd', true)
+    expect([...next.ids]).toEqual(['d', 'e'])
+    const back = pdfThumbnailSelection(pages, next.ids, next.anchor, 'b', true, true)
+    expect([...back.ids]).toEqual(['b', 'c', 'd'])
+    expect(back.anchor).toBe('d')
+    expect([...pdfThumbnailSelection(pages, back.ids, back.anchor, 'b', true).ids]).toEqual(['c', 'd'])
+  })
   it('moves contiguous and disjoint selections as one group in document order', () => {
     expect(stepPdfPageSelection(pages, ['b', 'c'], -1)).toEqual(['b', 'c', 'a', 'd', 'e'])
     expect(stepPdfPageSelection(pages, ['b', 'c'], 1)).toEqual(['a', 'd', 'b', 'c', 'e'])

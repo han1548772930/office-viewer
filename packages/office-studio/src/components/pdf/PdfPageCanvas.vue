@@ -14,7 +14,7 @@ import { ribbonInvocation, visibleRibbonItems, type RibbonItem } from '../../pla
 import PdfTransformControls from './PdfTransformControls.vue'
 import PdfPageLinkFocus from './PdfPageLinkFocus.vue'
 import { annotationHex, hitPdfAnnotation, type PdfAnnotationStyle } from './pdf-annotation-tools.ts'
-import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
+import { hitContentObject, objectControlAt, objectControlLayout, pdfResizeCursor, pdfTextPlacementBounds, pdfTextPreviewCommands, objectDraftCommands, tableCellFrameCommands, type PdfObjectBounds, type PdfObjectTool } from './pdf-content-interaction.ts'
 import type { PdfRasterQueue } from './pdf-raster-queue.ts'
 import type { PdfPagePoint } from './pdf-text-selection.ts'
 import type { PdfFindRectangle } from './use-pdf-find.ts'
@@ -35,6 +35,8 @@ const props = defineProps<{
   queue: PdfRasterQueue
   thumbnail?: boolean
   viewportRegion?: PdfRectangle
+  zoomPreview?: boolean
+  palettePoint?: PdfPagePoint
   backgroundPage?: boolean
   activatePage?: (pageId: string) => Promise<boolean>
   includeAnnotations?: boolean
@@ -67,10 +69,12 @@ const props = defineProps<{
   formFields?: readonly PdfFormField[]
   activeFieldId?: string
   fieldFrames?: readonly PdfRectangle[]
+  verticalText?: boolean
   objectTool?: PdfObjectTool | null
   transformLocked?: boolean
   paintingFormat?: boolean
   objects?: readonly PdfContentObject[]
+  editingTextBoxId?: string
   selectedObject?: PdfContentObject
   interactionOwner?: unknown
   interactionCurrent?: (owner: unknown, revision: number, pageId: string) => boolean
@@ -99,6 +103,7 @@ const emit = defineEmits<{
   releaseField: []
   selectObject: [id: string, openPanel: boolean, cell?: PdfTableCellPosition]
   editObject: [id: string, point?: PdfPagePoint]
+  placementHover: [pageId: string, point?: PdfPagePoint]
   createObject: [input: PdfContentObjectInput, revision: number]
   transformObject: [id: string, bounds: PdfObjectBounds, revision: number, angle: number, owner: unknown]
   objectAction: [id: string, action: string]
@@ -132,6 +137,7 @@ const objectCursor = computed(() => {
   const object = hitContentObject(props.objects ?? [], point, props.width, props.height, props.page.rotation)
   return object ? (props.paintingFormat ? 'copy' : props.transformLocked ? 'pointer' : 'move') : 'default'
 })
+const textPlacementHover = computed(() => props.objectTool === 'text' && !props.backgroundPage && !props.thumbnail && painted.value ? props.palettePoint ?? hoverPoint.value : undefined)
 function clearHover(): void { hoverPoint.value = undefined; hoverLink.value = undefined }
 const pageMenu = shallowRef<{ current: () => boolean; point: PdfPagePoint; link?: PdfPageLink; copy?: boolean; annotation?: PdfAnnotation; object?: PdfContentObject }>()
 const menuPosition = computed(() => {
@@ -176,6 +182,7 @@ const objectPointer = usePdfObjectPointer({
   controls: () => objectControls.value, owner: () => props.interactionOwner ?? props.pdf, pageId: () => props.page.id,
   valid: currentInteraction,
   revision: () => props.revision, rotation: () => props.page.rotation, width: () => props.width, height: () => props.height,
+  verticalText: () => !!props.verticalText,
   pageSize: () => props.page.rotation % 180 === 0 ? { width: props.page.width, height: props.page.height }
     : { width: props.page.height, height: props.page.width },
   select: (id, openPanel, cell) => props.pickObject ? props.pickObject(id, openPanel, cell) : emit('selectObject', id, openPanel, cell),
@@ -451,8 +458,24 @@ watch([() => props.width, () => props.height], () => objectPointer.cancel())
 
 // The wrapper keeps zoom and layout in CSS pixels. Limit the backing store and
 // PDF raster independently so a large page at high zoom cannot allocate both at full size.
-const geometry = computed(() => {
-  const targetDpr = props.thumbnail ? 1 : Math.min(2, globalThis.devicePixelRatio || 1)
+const displayDpr = ref(1)
+watch([host, () => !!props.thumbnail], ([element, thumbnail], _, cleanup) => {
+  const win = element?.ownerDocument.defaultView
+  if (!win || thumbnail) return
+  // Univer engine.ts _matchMediaHandler: CSS dimensions need not change when
+  // the window moves to another monitor. Re-arm for the new resolution.
+  let query: MediaQueryList | undefined
+  const update = () => {
+    query?.removeEventListener('change', update)
+    displayDpr.value = win.devicePixelRatio || 1
+    query = win.matchMedia?.(`(resolution: ${displayDpr.value}dppx)`)
+    query?.addEventListener('change', update)
+  }
+  update()
+  cleanup(() => query?.removeEventListener('change', update))
+})
+const nativeGeometry = computed(() => {
+  const targetDpr = props.thumbnail ? 1 : Math.min(2, displayDpr.value)
   const maxPixels = props.thumbnail ? 24_000 : 3_000_000
   const maxSide = props.thumbnail ? 180 : 3072
   const scale = Math.min(targetDpr, maxSide / Math.max(props.width, props.height), Math.sqrt(maxPixels / props.width / props.height))
@@ -462,6 +485,11 @@ const geometry = computed(() => {
   const dpi = Math.max(1, Math.min(216, Math.floor(width * 72 / pageSide)))
   return { width, height, dpi }
 })
+// Keep the previous backing store during the thumbnail zoom gesture. CSS
+// projects it at the live size; release requests native pixels for the final DPI.
+const heldGeometry = shallowRef<typeof nativeGeometry.value>()
+watch(() => props.zoomPreview, active => { heldGeometry.value = active ? nativeGeometry.value : undefined }, { flush: 'sync', immediate: true })
+const geometry = computed(() => heldGeometry.value ?? nativeGeometry.value)
 const canvasStyle = computed(() => ({
   width: `${geometry.value.width}px`,
   height: `${geometry.value.height}px`,
@@ -469,7 +497,7 @@ const canvasStyle = computed(() => ({
 }))
 
 const raster = usePdfPageRaster({
-  pdf: () => props.pdf, page: () => props.page, owner: () => props.interactionOwner ?? props.pdf,
+  editingTextBoxId: () => props.editingTextBoxId, pdf: () => props.pdf, page: () => props.page, owner: () => props.interactionOwner ?? props.pdf,
   revision: () => props.revision, dpi: () => geometry.value.dpi,
   includeAnnotations: () => props.includeAnnotations ?? true, queue: () => props.queue,
   background: () => !!(props.thumbnail || props.backgroundPage), enabled: () => !!surface.value,
@@ -503,6 +531,7 @@ function transformObject(id: string, bounds: PdfObjectBounds, revision: number, 
   }
 }
 
+watch(textPlacementHover, point => emit('placementHover', props.page.id, point))
 watch(painted, ready => { if (!ready) { clearHover(); cancelPointer() } }, { flush: 'sync' })
 
 function paint(current: RenderSurface): void {
@@ -521,10 +550,10 @@ function paint(current: RenderSurface): void {
   if (props.thumbnail && props.viewportRegion) {
     const { x, y, width: w, height: h } = props.viewportRegion
     // The inset keeps the outline visible even when the entire page is in view.
-    const stroke = Math.min(1.5, w * width, h * height)
+    const stroke = Math.min(2 * width / props.width, w * width, h * height)
     commands.push({ kind: 'rect', x: x * width + stroke / 2, y: y * height + stroke / 2,
       width: Math.max(0, w * width - stroke), height: Math.max(0, h * height - stroke),
-      fill: interactionTint(token.value.colorPrimary, .08), stroke: token.value.colorPrimary, strokeWidth: stroke })
+      fill: interactionTint(token.value.colorPrimary, .20), stroke: token.value.colorPrimary, strokeWidth: stroke })
   }
   const fill = interactionTint(token.value.colorWarning, 0.38)
   for (const rectangle of props.highlights ?? []) {
@@ -576,7 +605,13 @@ function paint(current: RenderSurface): void {
       fill: interactionTint(token.value.colorPrimary, .10), stroke: token.value.colorPrimary, strokeWidth: 1 })
   }
   const objectPreview = objectPointer.preview.value
-  if (objectPreview && !objectPreview.moving) {
+  const pageWidth = props.page.rotation % 180 === 0 ? props.page.width : props.page.height
+  const pageHeight = props.page.rotation % 180 === 0 ? props.page.height : props.page.width
+  const textBounds = props.objectTool !== 'text' ? undefined : objectPreview?.bounds ?? (textPlacementHover.value &&
+    pdfTextPlacementBounds(textPlacementHover.value, pageWidth, pageHeight, undefined, props.verticalText))
+  if (textBounds) {
+    commands.push(...pdfTextPreviewCommands(textBounds, width, height, width / props.width, width / pageWidth, token.value.colorPrimary, props.verticalText))
+  } else if (objectPreview && !objectPreview.moving) {
     commands.push(...objectDraftCommands(objectPreview.bounds, objectPreview.kind, objectPreview.flipX, width, height,
       token.value.colorPrimary, interactionTint(token.value.colorPrimary, .14)))
   } else if (props.selectedObject && props.objectTool === 'select-object') {
@@ -593,7 +628,7 @@ watch([() => geometry.value.width, () => geometry.value.height, () => props.high
   draggedRegion, () => props.selectionRegion, () => props.textSelection, () => token.value.colorPrimary, () => token.value.colorError, inkPreview,
   () => props.redactionMarks, () => props.selectedRedaction, stampPreview,
   () => props.annotationStyle, () => props.selectedAnnotation, () => props.filling, () => props.formFields, () => props.activeFieldId, () => props.fieldFrames,
-  raster.frame, objectPointer.preview, objectRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
+  raster.frame, () => props.verticalText, textPlacementHover, objectPointer.preview, objectRaster.frame, () => props.transformLocked, () => props.selectedObject, () => props.selectedCell, () => props.objectTool], () => {
   if (surface.value) paint(surface.value)
 }, { flush: 'post' })
 
@@ -641,8 +676,8 @@ onBeforeUnmount(() => {
       :menu="{ items: menuItems, onClick: ({ key }) => runPageMenu(key) }" @open-change="open => { if (!open) pageMenu = undefined }">
       <span class="pdf-page-menu-anchor" :style="menuPosition" tabindex="-1" />
     </Dropdown>
-    <slot />
-    <PdfTransformControls v-if="painted && objectControls && (!objectPointer.preview.value || objectPointer.preview.value.moving)" :controls="objectControls"
+    <slot :text-backdrop-id="raster.frame.value?.editingTextBoxId" />
+    <PdfTransformControls v-if="painted && objectControls && (!objectPointer.preview.value || objectPointer.preview.value.moving)" :controls="objectControls" :dpr="displayDpr"
       :region="viewportRegion" :bounds="objectPointer.preview.value?.bounds ?? selectedObject!.bounds" :angle="objectPointer.preview.value?.angle ?? selectedObject!.angle"
       :color="token.colorPrimary" :paper="token.colorBgContainer" :handles="!transformLocked && !paintingFormat" />
   </div>

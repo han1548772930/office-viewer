@@ -60,20 +60,12 @@ function insert(page: StructuredPage, options: PdfPageElementPlacement, body: Pd
   return inserted
 }
 
-abstract class FPdfStructuredElement<Body extends PdfStructuredContent> {
-  protected abstract readonly kind: Body['kind']
+abstract class FPdfEditableElement<Data extends PdfContentObject> {
   protected readonly page: StructuredPage
   private readonly id: string
   constructor(page: StructuredPage, id: string) { this.page = page; this.id = id }
   getId(): string { return this.id }
-  getType(): Body['kind'] { return this.kind }
-
-  getData(): Readonly<PdfContentObject & { body: Body }> {
-    const element = this.page.getContentObjects().find(object => object.id === this.id && object.kind === this.kind && object.body?.kind === this.kind)
-    if (!element) throw new Error('PDF content element no longer exists.')
-    const normalized = normalizeContentObject(element)
-    return Object.freeze({ ...normalized, id: element.id, basisRotation: element.basisRotation, body: normalized.body as Body })
-  }
+  abstract getData(): Readonly<Data>
 
   getTransform(): Readonly<{ left: number; top: number; width: number; height: number; rotation: number }> {
     const { bounds: [left, top, right, bottom], angle } = this.getData()
@@ -117,6 +109,64 @@ abstract class FPdfStructuredElement<Body extends PdfStructuredContent> {
     if (target !== index && !this.page.moveContentObject(this.id, target)) throw new Error('PDF content reorder was not accepted.')
     return this
   }
+}
+
+abstract class FPdfStructuredElement<Body extends PdfStructuredContent> extends FPdfEditableElement<PdfContentObject & { body: Body }> {
+  protected abstract readonly kind: Body['kind']
+  getType(): Body['kind'] { return this.kind }
+
+  getData(): Readonly<PdfContentObject & { body: Body }> {
+    const element = this.page.getContentObjects().find(object => object.id === this.getId() && object.kind === this.kind && object.body?.kind === this.kind)
+    if (!element) throw new Error('PDF content element no longer exists.')
+    const normalized = normalizeContentObject(element)
+    return Object.freeze({ ...normalized, id: element.id, basisRotation: element.basisRotation, body: normalized.body as Body })
+  }
+
+}
+
+export interface PdfTextBoxInsertOptions extends PdfPageElementPlacement, PdfBlockTextStyle {
+  readonly text: string
+}
+
+function textBoxStyle(style: PdfBlockTextStyle): Partial<PdfContentObjectInput> {
+  return {
+    ...(style.fontFamily === undefined ? {} : { fontName: style.fontFamily }),
+    ...(style.fontSize === undefined ? {} : { fontSize: style.fontSize }),
+    ...(style.fill === undefined ? {} : { textColor: pdfStructuredRgb(style.fill) }),
+    ...Object.fromEntries((['bold', 'italic', 'underline', 'strikeout'] as const)
+      .filter(key => style[key] !== undefined).map(key => [key, style[key]])),
+  }
+}
+
+/** Facade over the same simple text object created by the PDF Canvas. */
+export class FPdfTextBox extends FPdfEditableElement<PdfContentObject> {
+  getType(): 'text' { return 'text' }
+  getData(): Readonly<PdfContentObject> {
+    const box = this.page.getContentObjects().find(object => object.id === this.getId() && object.kind === 'text' && !object.wordArt)
+    if (!box) throw new Error('PDF text box no longer exists.')
+    return Object.freeze({ ...normalizeContentObject(box), id: box.id, basisRotation: box.basisRotation })
+  }
+  getText(): string { return this.getData().text }
+  setText(text: string): this { return this.change({ text }) }
+  setTextStyle(style: PdfBlockTextStyle, range?: { start: number; end: number }): this {
+    const before = this.getData()
+    if (range && (range.start !== 0 || range.end !== before.text.length)) {
+      throw new RangeError('Partial text-box styling requires a run-backed appearance.')
+    }
+    return this.change(textBoxStyle(style), before)
+  }
+}
+
+export function insertPdfTextBox(page: StructuredPage, options: PdfTextBoxInsertOptions): FPdfTextBox {
+  if (typeof options.text !== 'string') throw new TypeError('PDF text box requires text.')
+  const id = page.addContentObject({ kind: 'text', text: options.text, bounds: projectedPdfElementBounds(page, options, 48),
+    angle: options.rotation, ...textBoxStyle(options) }, { id: options.id, index: options.index })
+  if (!id) throw new Error('PDF text-box insertion was not accepted.')
+  return new FPdfTextBox(page, id)
+}
+
+export function getPdfTextBoxes(page: StructuredPage): readonly FPdfTextBox[] {
+  return page.getContentObjects().filter(object => object.kind === 'text' && !object.wordArt).map(object => new FPdfTextBox(page, object.id))
 }
 
 /** Story-backed editable PDF paragraph frame. */

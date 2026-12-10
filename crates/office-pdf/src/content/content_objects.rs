@@ -1086,6 +1086,45 @@ impl FontPlan {
     }
 }
 
+/// Encoding text successfully does not mean a matching font is available
+/// to paint it in a Worker. Reuse only a self-contained source resource for
+/// a new appearance. Original page contents and their fonts remain untouched.
+fn has_font_program(document: &Document, font: &Dictionary) -> bool {
+    let subtype = font
+        .get_deref(b"Subtype", document)
+        .and_then(Object::as_name)
+        .ok();
+    if subtype == Some(b"Type3") {
+        return dictionary(document, font, b"CharProcs").is_some_and(|procs| !procs.is_empty());
+    }
+    let face = if subtype == Some(b"Type0") {
+        let Some(descendant) = font
+            .get_deref(b"DescendantFonts", document)
+            .ok()
+            .and_then(|v| v.as_array().ok())
+            .and_then(|v| v.first())
+            .and_then(|first| document.dereference(first).ok())
+            .and_then(|(_, value)| value.as_dict().ok())
+        else {
+            return false;
+        };
+        descendant
+    } else {
+        font
+    };
+    dictionary(document, face, b"FontDescriptor").is_some_and(|descriptor| {
+        [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+            .into_iter()
+            .any(|key| {
+                descriptor
+                    .get_deref(key, document)
+                    .ok()
+                    .and_then(|v| v.as_stream().ok())
+                    .is_some_and(|stream| !stream.content.is_empty())
+            })
+    })
+}
+
 pub(super) fn choose_font(
     document: &Document,
     page: ObjectId,
@@ -1120,7 +1159,8 @@ pub(super) fn choose_font(
             let lower = name.to_ascii_lowercase();
             let bold = lower.contains("bold") || lower.contains("heavy") || lower.contains("black");
             let italic = lower.contains("italic") || lower.contains("oblique");
-            if (bold && !spec.bold) || (italic && !spec.italic) {
+            if (bold && !spec.bold) || (italic && !spec.italic) || !has_font_program(document, font)
+            {
                 continue;
             }
             if let Ok(encoding) = font.get_font_encoding_with_limit(document, 1024 * 1024)
@@ -2612,6 +2652,77 @@ mod tests {
         assert!(
             operation("S").operands.is_empty(),
             "the path uses native stroke semantics"
+        );
+    }
+
+    #[test]
+    fn newly_authored_round_glyph_is_not_a_solid_rectangle_after_saving() {
+        let mut box_text = spec("letter", PdfContentObjectKind::Text);
+        box_text.text = "O".into();
+        box_text.bold = false;
+        box_text.font_name = "Helvetica".into();
+        box_text.font_size = 48.0;
+        box_text.fill = None;
+        box_text.stroke = None;
+        box_text.bounds = [0.05, 0.05, 0.95, 0.95];
+        let mut page = PdfPageSpec::new(None, 160.0, 160.0, 0);
+        page.content_objects = Some(vec![box_text]);
+        let bytes = page_tree::write_pdf(None, &[page], WORKING_BYTES, OUTPUT_BYTES).unwrap();
+        let raster = crate::render_pdf_page(
+            Some(bytes),
+            &PdfPageSpec::new(Some(0), 160.0, 160.0, 0),
+            72,
+            false,
+            WORKING_BYTES,
+            OUTPUT_BYTES,
+        )
+        .unwrap();
+        let stride = raster.width as usize;
+        // A ring must contain at least one scanline with two dark strokes
+        // separated by light interior pixels. Neither a missing glyph nor the
+        // rasterizer's solid rectangle fallback satisfies this assertion.
+        let has_counter = raster.pixels.chunks_exact(stride * 4).any(|row| {
+            let ink = row
+                .chunks_exact(4)
+                .map(|px| px[3] > 160 && px[0] < 100 && px[1] < 100 && px[2] < 100)
+                .collect::<Vec<_>>();
+            let Some(left) = ink.iter().position(|&v| v) else {
+                return false;
+            };
+            let right = ink.iter().rposition(|&v| v).unwrap_or(left);
+            right - left > 12 && ink[left..right].windows(6).any(|w| w.iter().all(|&v| !v))
+        });
+        assert!(has_counter, "saved O must retain its hollow glyph");
+    }
+
+    #[test]
+    fn name_and_encoding_alone_are_not_a_renderable_source_font() {
+        let mut source = fixture();
+        let unembedded = dictionary! { "Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica", "Encoding"=>"WinAnsiEncoding" };
+        let page = source.pages[0];
+        let resources = source.document.get_page_resources(page).unwrap().1;
+        let resource = *resources.first().expect("fixture has indirect resources");
+        source
+            .document
+            .get_dictionary_mut(resource)
+            .unwrap()
+            .set("Font", dictionary! { "F1"=>unembedded });
+        let mut budget = OUTPUT_BYTES;
+        let plan = super::choose_font(
+            &source.document,
+            page,
+            super::FontStyle {
+                name: "Helvetica",
+                bold: false,
+                italic: false,
+            },
+            &["Hello".into()],
+            &mut budget,
+        )
+        .unwrap();
+        assert!(
+            plan.multiplex,
+            "embed a subset instead of copying the font name"
         );
     }
 

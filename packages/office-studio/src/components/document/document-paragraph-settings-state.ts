@@ -1,6 +1,6 @@
 import type { DocumentParagraphStyle } from '../../domain/model'
 import { DOCUMENT_PARAGRAPH_STYLE_FIELDS } from '../../features/document/services/document-settings'
-import { DOCUMENT_LINE_SPACING_DEFAULT, DOCUMENT_LINE_SPACING_INPUT_MAXIMUM, DOCUMENT_LINE_SPACING_MINIMUM } from '../../features/document/model/document-paragraph-spacing'
+import { DOCUMENT_LINE_SPACING_INPUT_MAXIMUM, DOCUMENT_LINE_SPACING_MINIMUM } from '../../features/document/model/document-paragraph-spacing'
 
 export const DOCUMENT_PARAGRAPH_SETTING_FIELDS = DOCUMENT_PARAGRAPH_STYLE_FIELDS
 
@@ -26,17 +26,20 @@ export function isDocumentParagraphSpacingRule(value: unknown): value is Documen
   return value === 'auto' || value === 'atLeast' || value === 'exact'
 }
 
-/** ONLYOFFICE's rule selector starts a new rule at 1x or 5 mm. */
+/** Univer docs-ui line-spacing.ts: convert from the measured line rather than resetting the rule. */
 export function changeDocumentParagraphSpacingRule(
   value: number, currentRule: DocumentParagraphSpacingRule, nextRule: DocumentParagraphSpacingRule,
-  metrics?: DocumentParagraphLineMetrics, fontSize = 11,
+  metrics?: DocumentParagraphLineMetrics, _fontSize = 11,
 ): number {
-  const currentValue = Number.isFinite(value) && value > 0 ? value : currentRule === 'auto' ? 1.5 : 1
-  if (currentRule === nextRule) return currentValue
-  // Retain the public call shape; changing the rule does not preserve the
-  // previous rendered height in the reference controller.
-  void metrics; void fontSize
-  return nextRule === 'auto' ? 1 : DOCUMENT_LINE_SPACING_DEFAULT
+  if (currentRule === nextRule) return value
+  const rendered = metrics?.renderedLineHeight, glyph = metrics?.glyphLineHeight
+  if (nextRule === 'auto') {
+    if (!rendered || !glyph || !Number.isFinite(rendered) || !Number.isFinite(glyph) || rendered <= 0 || glyph <= 0) return 1.5
+    return Math.round(Math.min(5, Math.max(1, rendered / glyph)) * 100) / 100
+  }
+  // Without a measured line, Univer uses DEFAULT_STYLES.fs (11), not the selected run's font.
+  const height = rendered && Number.isFinite(rendered) && rendered > 0 ? rendered : 11 * value
+  return Math.round(height * 10000) / 10000
 }
 
 export function documentParagraphLineSpacingInput(rule: DocumentParagraphSpacingRule) {

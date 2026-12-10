@@ -149,3 +149,16 @@ test('the real Ant controls follow ConfigProvider themes and disabled navigation
   await first.focus(); await first.press('Enter')
   assert.deepEqual((await page.evaluate(() => window.outlineFixture.snapshot())).navigations, ['heading-1'])
 })
+
+test('an empty outline has no landmark; adding an authored title restores the localized navigation', async () => {
+  await page.goto(baseURL + '?labels=en-US')
+  const nav = page.getByRole('navigation', { name: 'Outline', exact: true })
+  await expect(nav).toBeVisible()
+  await page.evaluate(() => window.outlineFixture.clear())
+  await expect(page.locator('[data-outline-toggle]')).toHaveCount(0)
+  await expect(nav).toHaveCount(0)
+  await page.evaluate(() => window.outlineFixture.title())
+  await expect(nav.getByRole('button')).toHaveCount(1)
+  await nav.getByRole('button').click()
+  assert.deepEqual((await page.evaluate(() => window.outlineFixture.snapshot())).navigations, ['real-title'])
+})

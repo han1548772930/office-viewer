@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject } from 'vue'
-import { Button, Form, FormItem, Input, InputNumber, Modal, Switch, TextArea, theme } from 'antdv-next'
+import { Button, Checkbox, Form, FormItem, Input, InputNumber, Modal, TextArea, theme } from 'antdv-next'
 import type { DocumentModel, DocumentSectionSetup } from '../../domain/model'
 import { DOCUMENT_STORY_KEYS, type DocumentStoryKey } from '../../features/document/model/document-story'
 import { documentSectionIds, resolveSectionHeaderFooter, sectionStoryLinkedToPrevious, type SectionHeaderFooterPatch } from '../../features/document/services/section-header-footer'
@@ -13,6 +13,8 @@ const { token } = theme.useToken()
 const panelStyle = computed(() => ({ '--header-footer-secondary-text': token.value.colorTextSecondary }))
 const section = computed(() => resolveSectionHeaderFooter(props.model, props.sectionId))
 const sections = computed(() => documentSectionIds(props.model))
+
+const canLinkToPrevious = computed(() => sections.value.indexOf(props.sectionId) > 0)
 
 const storyLabels: Record<DocumentStoryKey, { key: string; label: string }> = {
   header: { key: 'header', label: '页眉' }, footer: { key: 'footer', label: '页脚' },
@@ -33,7 +35,7 @@ function updateOption(key: 'differentFirstPage' | 'differentOddEven', value: unk
   if (!props.readOnly && typeof value === 'boolean') emit('apply', { [key]: value })
 }
 function setLinked(story: DocumentStoryKey, value: unknown) {
-  if (canEdit(story) && sections.value.indexOf(props.sectionId) > 0 && typeof value === 'boolean') emit('apply', { storyLinkToPrevious: { [story]: value } })
+  if (canEdit(story) && canLinkToPrevious.value && typeof value === 'boolean') emit('apply', { storyLinkToPrevious: { [story]: value } })
 }
 function setDistance(key: 'marginHeader' | 'marginFooter', value: unknown) {
   const distance = value ?? 0
@@ -53,14 +55,13 @@ function clearUnlinkedStories() {
   <Modal :closable="{ afterClose: () => emit('closed') }" :open="open" :title="t('doc.header-footer.title', '页眉和页脚')" :ok-text="t('common.apply', '应用')" :cancel-text="t('common.close', '关闭')" :width="560" @ok="emit('update:open', false)" @cancel="emit('update:open', false)">
     <Form layout="horizontal" label-align="start" :colon="false" class="header-footer-panel" :style="panelStyle">
       <FormItem class="header-footer-panel__row" :label="t('doc.header-footer.current-section', '当前节')"><Input :value="`${sections.indexOf(sectionId) + 1}`" readonly /></FormItem>
-      <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-first', '首页不同')"><Switch :checked="section.differentFirstPage" :disabled="readOnly" @change="updateOption('differentFirstPage', $event)" /></FormItem>
-      <FormItem class="header-footer-panel__toggle" :label="t('doc.header-footer.different-odd-even', '奇偶页不同')"><Switch :checked="section.differentOddEven" :disabled="readOnly" @change="updateOption('differentOddEven', $event)" /></FormItem>
+      <FormItem class="header-footer-panel__toggle"><Checkbox :checked="section.differentFirstPage" :disabled="readOnly" @update:checked="updateOption('differentFirstPage', $event)">{{ t('doc.header-footer.different-first', '首页不同') }}</Checkbox></FormItem>
+      <FormItem class="header-footer-panel__toggle"><Checkbox :checked="section.differentOddEven" :disabled="readOnly" @update:checked="updateOption('differentOddEven', $event)">{{ t('doc.header-footer.different-odd-even', '奇偶页不同') }}</Checkbox></FormItem>
       <FormItem v-for="story in visibleStories" :key="story" :label="storyLabel(story)">
         <div class="header-footer-panel__story">
           <TextArea :value="section[story]" :disabled="!canEdit(story) || linked(story)" :auto-size="{ minRows: 1, maxRows: 4 }" @update:value="updateStory(story, $event)" />
           <div class="header-footer-panel__actions">
-            <Switch :checked="linked(story)" :disabled="!canEdit(story) || sections.indexOf(sectionId) === 0" :aria-label="`${storyLabel(story)}：链接到前一节`" @change="setLinked(story, $event)" />
-            <span>{{ t('doc.header-footer.link-previous', '链接到前一节') }}</span>
+            <Checkbox v-if="canLinkToPrevious" :checked="linked(story)" :disabled="!canEdit(story)" :aria-label="`${storyLabel(story)}：${t('doc.header-footer.link-previous', '链接到前一节')}`" @update:checked="setLinked(story, $event)">{{ t('doc.header-footer.link-previous', '链接到前一节') }}</Checkbox>
             <Button size="small" :disabled="!canEdit(story) || linked(story)" @click="emit('insert-page-field', story, 'PAGE')">{{ t('doc.header-footer.page-number', '当前页码') }}</Button>
             <Button size="small" :disabled="!canEdit(story) || linked(story)" @click="emit('insert-page-field', story, 'NUMPAGES')">{{ t('doc.header-footer.total-pages', '总页数') }}</Button>
           </div>
@@ -84,7 +85,7 @@ function clearUnlinkedStories() {
   gap: 12px;
 }
 .header-footer-panel :deep(.ant-form-item-label), .header-footer-panel :deep(.ant-form-item-control) { min-width: 0; padding: 0; }
-.header-footer-panel :deep(.header-footer-panel__toggle .ant-form-item-control-input-content) { display: flex; justify-content: flex-start; }
+.header-footer-panel :deep(.header-footer-panel__toggle .ant-form-item-control) { grid-column: 1 / -1; }
 .header-footer-panel__story { display: grid; gap: 8px; min-width: 0; }
 .header-footer-panel__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .header-footer-panel__field-list { font-size: 12px; color: var(--header-footer-secondary-text); }

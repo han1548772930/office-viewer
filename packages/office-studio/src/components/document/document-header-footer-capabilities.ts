@@ -4,6 +4,7 @@ export interface HeaderFooterEditCapabilities {
   disabled: boolean
   contentDisabled?: boolean
   sectionDisabled?: boolean
+  canLinkToPrevious?: boolean
   refreshDisabled?: boolean
   navigationDisabled?: boolean
   headerDisabled?: boolean
@@ -26,6 +27,7 @@ export function headerFooterActionDisabled(state: HeaderFooterEditCapabilities, 
   if (action.action === 'refresh-fields') return state.refreshDisabled ?? (state.disabled || state.contentDisabled === true)
   if (action.action !== 'set-options') return state.disabled || state.contentDisabled === true
   const patch = action.patch
+  if (patch.linkToPrevious !== undefined && state.canLinkToPrevious === false) return true
   const position = patch.marginHeader !== undefined || patch.marginFooter !== undefined
   const options = patch.linkToPrevious !== undefined || patch.differentFirstPage !== undefined || patch.differentOddEven !== undefined
   return position && (state.sectionDisabled ?? state.disabled) || options && state.disabled

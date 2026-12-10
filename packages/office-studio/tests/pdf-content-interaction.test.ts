@@ -1,3 +1,4 @@
+import { pdfTextPlacementBounds } from '../src/components/pdf/pdf-content-interaction.ts'
 import { describe, expect, test } from 'vitest'
 import { normalizeContentObject, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { hitContentObject, movedObjectBounds, objectControlAt, objectControlLayout, objectCorners, objectFrameCommands, pdfResizeCursor, objectDrawBounds, objectHandleAt, rotatedObjectAngle } from '../src/components/pdf/pdf-content-interaction.ts'
@@ -173,4 +174,16 @@ test('a locked object keeps its outline without advertising resize handles', () 
   const frame = objectFrameCommands([.1, .2, .8, .9], 45, 600, 400, '#246', '#fff', 1, false)
   expect(frame).toHaveLength(4)
   expect(frame.every(command => command.kind === 'line')).toBe(true)
+})
+
+test('发行包文本框按 PDF 点落位，反向窄拖绘不缩成零宽或回退为默认框', () => {
+  expect(pdfTextPlacementBounds({ x: 0, y: 0 }, 600, 800)).toEqual([0, 0, 132 / 600, 33 / 800])
+  expect(pdfTextPlacementBounds({ x: .5, y: .5 }, 600, 800, { x: .4, y: .5 })).toEqual([.4, .5, .5, .5 + 15 / 800])
+  expect(pdfTextPlacementBounds({ x: 0, y: 0 }, 11, 800)).toBeUndefined()
+})
+
+test('vertical click swaps the clipped horizontal preset but dragging preserves supplied extents', () => {
+  const origin = { x: 0, y: 0 }
+  expect(pdfTextPlacementBounds(origin, 600, 800, undefined, true)).toEqual([0, 0, 33 / 600, 132 / 800])
+  expect(pdfTextPlacementBounds(origin, 600, 800, { x: .3, y: .2 }, true)).toEqual([0, 0, .3, .2])
 })

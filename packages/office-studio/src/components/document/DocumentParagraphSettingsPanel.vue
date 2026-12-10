@@ -25,8 +25,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:open': [open: boolean]; apply: [patch: Partial<DocumentParagraphStyle>] }>()
 const t = inject(OfficeTranslatorKey, (_key: string, fallback: string) => fallback)
 const { token } = theme.useToken()
-const draft = ref(documentParagraphSettingsStyle(props.style))
-const mixedFields = ref<readonly DocumentParagraphSettingField[]>(props.mixed ?? [])
+const draft = computed(() => documentParagraphSettingsStyle(props.style))
+
 const error = ref('')
 const composing = ref(false)
 const spacingMenuOpen = ref(false)
@@ -64,13 +64,11 @@ const spacingRules = computed(() => (['auto', 'atLeast', 'exact'] as const).map(
 const lineSpacingRange = computed(() => documentParagraphLineSpacingInput(draft.value.spacingRule))
 const lineSpacingLabel = computed(() => t('doc.paragraph-settings.line-spacing', 'Line spacing') + (isMixed('spacingRule') ? '' : draft.value.spacingRule === 'auto' ? ' (×)' : ' (px)'))
 
-function isMixed(field: DocumentParagraphSettingField) { return mixedFields.value.includes(field) }
+function isMixed(field: DocumentParagraphSettingField) { return props.mixed?.includes(field) ?? false }
 function numericValue(field: DocumentParagraphNumericField) { return isMixed(field) ? null : draft.value[field] }
 function numberLabel(item: { key: string; label: string }) { return t('doc.paragraph-settings.' + item.key, item.label) + ' (px)' }
 
 watch([() => props.open, () => props.style, () => props.mixed, () => props.selectionKey, () => props.readOnly], () => {
-  draft.value = documentParagraphSettingsStyle(props.style)
-  mixedFields.value = props.mixed ?? []
   error.value = ''
   compositionPatch = undefined
   composing.value = false
@@ -89,8 +87,7 @@ function applyPatch(patch: Partial<DocumentParagraphStyle>) {
     }
     error.value = ''
     if (!Object.keys(changed).length) return
-    Object.assign(draft.value, changed)
-    mixedFields.value = mixedFields.value.filter(field => !Object.hasOwn(changed, field))
+    // Keep the controls bound to committed selection state when the host vetoes the command.
     emit('apply', changed)
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : t('doc.paragraph-settings.invalid', 'Invalid paragraph settings')
@@ -98,7 +95,10 @@ function applyPatch(patch: Partial<DocumentParagraphStyle>) {
 }
 
 function setNumber(field: DocumentParagraphNumericField, value: unknown) {
-  if (value === null || value === undefined || value === '') return
+  if (value === null || value === undefined || value === '') {
+    if (field !== 'lineHeight') applyPatch({ [field]: 0 })
+    return
+  }
   const number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
   applyPatch({ [field]: number })
 }
@@ -170,8 +170,8 @@ function onPanelKeydown(event: KeyboardEvent) {
           <InputNumber :value="numericValue('lineHeight')" :disabled="readOnly || isMixed('spacingRule')" :aria-label="lineSpacingLabel" :placeholder="isMixed('lineHeight') ? mixedLabel : undefined" v-bind="lineSpacingRange" @change="value => setNumber('lineHeight', value)" />
         </FormItem>
       </fieldset>
-      <FormItem name="wordWrap" class="paragraph-wrap-item">
-        <Checkbox :checked="draft.wordWrap" :indeterminate="isMixed('wordWrap')" :aria-checked="isMixed('wordWrap') ? 'mixed' : draft.wordWrap" @update:checked="checked => applyPatch({ wordWrap: checked })">{{ t('doc.paragraph-settings.word-wrap', 'Allow Latin text to wrap inside words') }}</Checkbox>
+      <FormItem name="wordWrap" class="paragraph-wrap-item" @mousedown.prevent>
+        <Checkbox :checked="!isMixed('wordWrap') && draft.wordWrap" :indeterminate="isMixed('wordWrap')" :aria-checked="isMixed('wordWrap') ? 'mixed' : draft.wordWrap" @update:checked="checked => applyPatch({ wordWrap: checked })">{{ t('doc.paragraph-settings.word-wrap', 'Allow Latin text to wrap inside words') }}</Checkbox>
       </FormItem>
       <fieldset>
         <legend>{{ t('doc.paragraph-settings.pagination', 'Pagination') }}</legend>

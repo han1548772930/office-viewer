@@ -40,11 +40,12 @@ const tabs = computed(() => {
 })
 window.headerFooterFixture = { variant, dark, locked, longTitle, requestScope }
 window.headerFooterInvocations = []
-const showPanel = new URLSearchParams(location.search).has('panel'), panelModel = createBlankDocument()
+const query = new URLSearchParams(location.search), showPanel = query.has('panel'), panelModel = createBlankDocument()
+if (showPanel) panelModel.blocks.push({ type: 'sectionBreak', id: 'next', runs: [] })
 const app = createApp({ render: () => h(ConfigProvider, {
   theme: { algorithm: dark.value ? theme.darkAlgorithm : theme.defaultAlgorithm, token: { colorPrimary: '#315bc2' } },
 }, { default: () => showPanel ? h(DocumentHeaderFooterPanel, {
-  open: true, model: panelModel, sectionId: 'first', setup: margins.value, positionLocked: locked.value,
+  open: true, model: panelModel, sectionId: query.get('section') ?? 'first', onApply: patch => window.headerFooterInvocations.push(patch), setup: margins.value, positionLocked: locked.value,
   onPosition: patch => { window.headerFooterInvocations.push(patch); margins.value = { ...margins.value, ...patch } },
 }) : h(WorkbenchRibbon, {
   tabs: tabs.value, variant: variant.value, modelValue: 'header-footer',
@@ -127,6 +128,18 @@ for (const variant of ['classic', 'grid']) test(`${variant} header/footer contro
       assert.ok(child.height <= 24.5, child.label)
     }
   }
+  const navigation = page.locator('[data-control-kind="navigation"]:visible')
+  const link = navigation.getByRole('checkbox')
+  const goFooter = navigation.getByRole('button', { name: '转到页脚', exact: true })
+  await link.focus()
+  await page.keyboard.press('Tab')
+  await expect(goFooter).toBeFocused()
+  if (variant === 'grid') {
+    const headerBox = await navigation.getByRole('button', { name: '转到页眉', exact: true }).boundingBox()
+    const linkBox = await link.boundingBox(), footerBox = await goFooter.boundingBox()
+    assert.ok(linkBox.x > headerBox.x && linkBox.y < footerBox.y)
+    assert.ok(Math.abs(footerBox.x - headerBox.x) < 1 && footerBox.y > headerBox.y)
+  }
   const position = controls.filter({ has: page.locator('.header-footer-ribbon-control__form') })
   const rows = await position.locator('.ant-form-item-row').evaluateAll(elements => elements.map(element => {
     const row = element.getBoundingClientRect()
@@ -197,7 +210,22 @@ test('clearing a header distance emits zero; a geometry lock disables only the t
   await expect.poll(() => page.evaluate(() => window.headerFooterInvocations)).toEqual([{ marginHeader: 0 }])
   await page.evaluate(() => { window.headerFooterFixture.locked.value = true })
   await expect(distances.first()).toBeDisabled(); await expect(distances.last()).toBeDisabled()
-  await expect(panel.getByRole('switch').first()).toBeEnabled()
+  await expect(panel.getByRole('checkbox', { name: '首页不同', exact: true })).toBeEnabled()
+})
+
+test('section options use checkboxes; only a later section offers a story-specific link', async () => {
+  await page.goto(baseURL + '?panel')
+  const panel = page.locator('.header-footer-panel:visible')
+  await expect(panel.getByRole('checkbox', { name: /链接到前一节/ })).toHaveCount(0)
+  await panel.getByRole('checkbox', { name: '首页不同', exact: true }).click()
+  await panel.getByRole('checkbox', { name: '奇偶页不同', exact: true }).click()
+  assert.deepEqual(await page.evaluate(() => window.headerFooterInvocations), [{ differentFirstPage: true }, { differentOddEven: true }])
+
+  await page.goto(baseURL + '?panel&section=next')
+  const header = panel.getByRole('checkbox', { name: '页眉：链接到前一节', exact: true })
+  await expect(header).toBeChecked()
+  await header.click()
+  assert.deepEqual(await page.evaluate(() => window.headerFooterInvocations), [{ storyLinkToPrevious: { header: false } }])
 })
 
 test('the compact title and chevron share a centered caption and hover stays inside the trigger', async () => {
