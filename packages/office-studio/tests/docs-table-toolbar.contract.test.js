@@ -64,8 +64,11 @@ test('table context follows logical selection and exposes executable structural 
   const tableTab = tabs.find(candidate => candidate.id === 'table')
   assert.equal(tableTab.contextual, true)
   assert.deepEqual(tableTab.groups.map(group => [group.id, group.items.length]), [['doc-table-style', 5], ['doc-table-layout', 6], ['doc-table-data', 2], ['doc-table-options', 4]])
-  const items = ribbon.documentTableContextMenuItems()
-  assert.equal(items.length, 7)
+  // Univer docs-ui menu/schema.ts MAIN_AREA LAYOUT: table insert / delete submenus.
+  const menus = ribbon.documentTableContextMenuItems()
+  assert.deepEqual(menus.map(menu => [menu.id, menu.type, menu.children.length]), [['doc.menu.table-insert', 'menu', 4], ['doc.menu.table-delete', 'menu', 3]])
+  const items = menus.flatMap(menu => menu.children)
+  assert.deepEqual(items.map(item => item.id), ['doc-context-row-before', 'doc-context-row-after', 'doc-context-column-before', 'doc-context-column-after', 'doc-context-delete-rows', 'doc-context-delete-columns', 'doc-context-delete-table'])
   for (const item of items) assert.ok(ribbon.documentCommandFromRibbon(item.commandId, item.params), item.title)
   assert.equal(ribbon.documentCommandFromRibbon('doc.command.table-insert-row', { position: 'inside' }), undefined)
   const plain = toolbar.documentToolbarState(model, models.collapsedSelection({ blockId: 'before', offset: 0 }))
@@ -420,7 +423,9 @@ test('document Insert places code and math in Media, content controls below TOC,
   assert.deepEqual(placements.get('doc-latex'), { row: 2, column: 7, rowSpan: 1 })
   const control = cell.items.find(item => item.id === 'doc-controls')
   assert.deepEqual(control.gridLayout, { row: 2, column: 1, showLabel: true })
-  assert.deepEqual(ribbonSchema.ribbonInvocation(control), { commandId: 'doc.operation.insert-content-control', params: 'richText' })
+  assert.equal(control.type, 'menu')
+  assert.equal(ribbonSchema.ribbonInvocation(control), undefined)
+  assert.deepEqual(ribbonSchema.ribbonInvocation(control.children[0]), { commandId: 'doc.operation.insert-content-control', params: 'richText' })
   assert.deepEqual(extensionPlacements.get('doc-comment-toggle'), { row: 1, column: 1, rowSpan: 1 })
   assert.deepEqual(extensionPlacements.get('doc-comment-add'), { row: 2, column: 1, rowSpan: 1 })
 })
@@ -685,7 +690,7 @@ test('the ribbon exposes clipboard modes, real character pickers, and only suppo
   assert.deepEqual(paste.children.map(item => [item.commandId, item.params]), ['source', 'destination', 'text'].map(value => ['doc.command.paste-special', { value }]))
   assert.equal(items.find((item) => item.id === 'doc-symbol').params, 'symbol')
   assert.equal(items.find((item) => item.id === 'doc-emoji').params, 'emoji')
-  assert.deepEqual(items.find((item) => item.id === 'doc-controls').children.map((item) => item.params), ['richText', 'text', 'picture', 'signature', 'checkbox', 'comboBox', 'dropDownList', 'date', 'repeatingSection', 'group', 'docPartObj'])
+  assert.deepEqual(items.find((item) => item.id === 'doc-controls').children.map((item) => item.params), ['richText', 'text', 'picture', 'checkbox', 'comboBox', 'dropDownList', 'date', 'repeatingSection', 'group', 'docPartObj', 'signature'])
 })
 
 test('font and background colors use separate stateful swatch menus with independent reset commands', () => {

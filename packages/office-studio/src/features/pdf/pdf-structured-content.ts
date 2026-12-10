@@ -1,4 +1,5 @@
 import type { PdfAnnotationColor } from './pdf-annotation-model.ts'
+import { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS, PDF_TABLE_THEME_REGIONS, type PdfTableThemeSnapshot } from './pdf-table-theme.ts'
 
 export type PdfStructuredKind = 'paragraph' | 'table' | 'list'
 export type PdfBlockAlignment = 'left' | 'center' | 'right' | 'justify'
@@ -103,8 +104,14 @@ export interface PdfTableThemeOptions {
   readonly bandCol?: boolean
 }
 export const PDF_TABLE_THEMES = ['plain', 'light', 'medium', 'dark'] as const
-export type PdfTableThemeId = typeof PDF_TABLE_THEMES[number]
-export interface PdfTableTheme { readonly styleId?: PdfTableThemeId; readonly options?: PdfTableThemeOptions }
+/** Open style identity; the four original palette IDs remain supported for existing files. */
+export type PdfTableThemeId = string
+export interface PdfTableTheme {
+  readonly styleId?: PdfTableThemeId
+  readonly options?: PdfTableThemeOptions
+  /** Detached author theme retained by the native file, independent of UI or plugin lifetime. */
+  readonly snapshot?: PdfTableThemeSnapshot
+}
 export interface PdfTableRange { readonly top: number; readonly left: number; readonly bottom: number; readonly right: number }
 export interface PdfTableContent {
   readonly kind: 'table'
@@ -114,6 +121,7 @@ export interface PdfTableContent {
   readonly rowSizes: readonly number[]
   readonly columnSizes: readonly number[]
   readonly merges: readonly PdfTableRange[]
+  readonly defaultCellStyle?: PdfTableCellStyle
   readonly theme?: PdfTableTheme
 }
 
@@ -223,6 +231,34 @@ function normalizeCellStyle(style: PdfTableCellStyle): PdfTableCellStyle {
     padding: padding && Object.freeze({ ...padding }), borders: borders && Object.freeze(edges) })
 }
 
+/** Validates custom region styles before they enter history, Worker, or a file snapshot. */
+export function normalizePdfTableTheme(theme: PdfTableTheme): PdfTableTheme {
+  if (!theme || typeof theme !== 'object' || Array.isArray(theme)) throw new TypeError('Invalid PDF table theme.')
+  const { styleId, options, snapshot } = theme
+  if (styleId !== undefined && (!label(styleId, 256) || !styleId.trim())
+    || options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options)
+      || Object.entries(options).some(([key, value]) => !['firstRow', 'firstCol', 'lastRow', 'lastCol', 'bandRow', 'bandCol'].includes(key) || typeof value !== 'boolean'))) {
+    throw new TypeError('Invalid PDF table theme.')
+  }
+  let normalizedSnapshot: PdfTableThemeSnapshot | undefined
+  if (snapshot !== undefined) {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || !label(snapshot.id, 256) || !snapshot.id.trim()
+      || !label(snapshot.name, 1024) || styleId !== undefined && styleId !== snapshot.id
+      || Object.keys(snapshot).some(key => key !== 'id' && key !== 'name' && !PDF_TABLE_THEME_REGIONS.some(region => region === key))) {
+      throw new TypeError('Invalid PDF table theme snapshot.')
+    }
+    const regions = Object.fromEntries(PDF_TABLE_THEME_REGIONS.flatMap(region => {
+      const style = snapshot[region]
+      if (style === undefined) return []
+      if (!style || typeof style !== 'object' || Array.isArray(style)) throw new TypeError('Invalid PDF table theme region.')
+      return [[region, normalizeCellStyle(style)]]
+    }))
+    normalizedSnapshot = Object.freeze({ id: snapshot.id, name: snapshot.name, ...regions })
+  }
+  return Object.freeze({ styleId, options: options && Object.freeze({ ...options }),
+    ...(normalizedSnapshot ? { snapshot: normalizedSnapshot } : {}) })
+}
+
 export function pdfTableSize(rowCount: number, columnCount: number): number {
   if (![rowCount, columnCount].every(value => Number.isSafeInteger(value) && value > 0) || rowCount * columnCount > MAX_PDF_TABLE_CELLS) {
     throw new RangeError('PDF table requires positive dimensions and at most 10000 cells.')
@@ -254,14 +290,10 @@ function normalizeTable(body: PdfTableContent, ids: Set<string>): PdfTableConten
     }
     return Object.freeze({ top, left, bottom, right })
   })
-  const { styleId, options } = body.theme ?? {}
-  if (styleId !== undefined && !PDF_TABLE_THEMES.includes(styleId)
-    || options !== undefined && Object.entries(options).some(([key, value]) => !['firstRow', 'firstCol', 'lastRow', 'lastCol', 'bandRow', 'bandCol'].includes(key) || typeof value !== 'boolean')) {
-    throw new TypeError('Invalid PDF table theme.')
-  }
   return Object.freeze({ kind: 'table', rowCount, columnCount, cells: Object.freeze(cells), rowSizes: Object.freeze([...rowSizes]),
     columnSizes: Object.freeze([...columnSizes]), merges: Object.freeze(merges),
-    theme: body.theme && Object.freeze({ styleId, options: options && Object.freeze({ ...options }) }) })
+    ...(body.defaultCellStyle === undefined ? {} : { defaultCellStyle: normalizeCellStyle(body.defaultCellStyle) }),
+    theme: body.theme === undefined ? undefined : normalizePdfTableTheme(body.theme) })
 }
 
 export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfStructuredContent {
@@ -295,16 +327,17 @@ export function normalizePdfStructuredContent(body: PdfStructuredContent): PdfSt
 
 export function pdfStructuredBytes(body: PdfStructuredContent): number { return UTF8.encode(JSON.stringify(body)).length }
 
-/** Explicit creation defaults from Univer Docs getEmptyTableCell; legacy omitted padding remains three points. */
+/** Univer PDF 1.6.3 insertion uses 4.5 PDF points; legacy omitted padding remains three points. */
 export function newPdfTableCellStyle(style?: PdfTableCellStyle): PdfTableCellStyle {
-  return { ...style, padding: style?.padding ?? { top: 5, right: 10, bottom: 5, left: 10 } }
+  return { ...style, padding: style?.padding ?? { top: 4.5, right: 4.5, bottom: 4.5, left: 4.5 } }
 }
 
 export function newPdfTable(rowCount: number, columnCount: number, texts: readonly string[] = [], style?: PdfTableCellStyle): PdfTableContent {
   const count = pdfTableSize(rowCount, columnCount)
   if (!Array.isArray(texts) || texts.length > count) throw new RangeError('Invalid PDF table cell text count.')
   return { kind: 'table', rowCount, columnCount, cells: Array.from({ length: count }, (_, i) => ({ id: `cell-${i + 1}`, text: texts[i] ?? '', style: newPdfTableCellStyle(style) })),
-    rowSizes: Array.from({ length: rowCount }, () => 1), columnSizes: Array.from({ length: columnCount }, () => 1), merges: [] }
+    rowSizes: Array.from({ length: rowCount }, () => 1), columnSizes: Array.from({ length: columnCount }, () => 1), merges: [],
+    theme: { styleId: DEFAULT_PDF_TABLE_STYLE_ID, options: { ...DEFAULT_PDF_TABLE_STYLE_OPTIONS } } }
 }
 
 export function defaultPdfStructuredContent(kind: PdfStructuredKind): PdfStructuredContent {

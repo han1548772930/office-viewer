@@ -71,6 +71,8 @@ import PdfSanitizeDialog from './PdfSanitizeDialog.vue'
 import PdfSignatureDialog from './PdfSignatureDialog.vue'
 import PdfStatusBar from './PdfStatusBar.vue'
 import PdfTablePicker from './PdfTablePicker.vue'
+import PdfTableThemeGallery from './PdfTableThemeGallery.vue'
+import { isPdfTableThemePreset } from '../../features/pdf/pdf-table-theme.ts'
 import PdfRibbonColorPicker from './PdfRibbonColorPicker.vue'
 import PdfInkOptions from './PdfInkOptions.vue'
 import { createPdfRasterQueue } from './pdf-raster-queue.ts'
@@ -2110,8 +2112,11 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
       return typeof params.value === 'string' && patchSelectedTable(command, { fill: annotationHex(pdfStructuredRgb(params.value)) })
     case actions.tableTheme: {
       const body = inlineDraft.value?.body ?? selectedObject.value?.body
-      return body?.kind === 'table' && typeof params.value === 'string' && PDF_TABLE_THEMES.some(theme => theme === params.value)
-        && patchSelectedTable(command, undefined, { ...body.theme, styleId: params.value as NonNullable<PdfTableTheme['styleId']> })
+      if (body?.kind !== 'table' || params.objectId !== undefined && params.objectId !== selectedObject.value?.id) return false
+      if (params.tableTheme) return patchSelectedTable(command, undefined, params.tableTheme)
+      if (typeof params.value !== 'string' || !isPdfTableThemePreset(params.value) && !PDF_TABLE_THEMES.some(theme => theme === params.value)) return false
+      const { snapshot: _snapshot, ...theme } = body.theme ?? {}
+      return patchSelectedTable(command, undefined, { ...theme, styleId: params.value })
     }
   }
   if (pageInsertionActions.has(command)) {
@@ -2700,9 +2705,8 @@ const tabs = computed<RibbonTab[]>(() => {
     ] },
     { id: 'table', title: '表格', order: 4.2, hidden: selectedObject.value?.body?.kind !== 'table', contextual: true, groups: [
       { id: 'pdf-table-style', title: '表格样式', items: [placed({ ...item(actions.tableTheme, '表格主题', Palette, !editing || !!inlineDraft.value?.composing, true),
-        type: 'menu', children: PDF_TABLE_THEMES.map((value, index) => ({ ...item(actions.tableTheme, ['无强调', '浅色', '中等', '深色'][index]!, Palette, !editing),
-          id: `${actions.tableTheme}.${value}`, activated: tableFormatting.value?.body.theme?.styleId === value,
-          params: { unitId: unitId.value, value } })) }, 1, 1, 2)] },
+        type: 'menu', popupComponent: PdfTableThemeGallery,
+        popupProps: { table: tableFormatting.value?.body, pageId: currentId.value, objectId: selectedObject.value?.id } }, 1, 1, 2)] },
       { id: 'pdf-table-cell', title: '单元格', items: [
         placed({ ...item(actions.tableVerticalAlign, '垂直对齐', AlignCenter, !editing || !tableFormatting.value?.cell || !!inlineDraft.value?.composing, true),
           type: 'menu', children: ([['top', '顶部对齐'], ['middle', '垂直居中'], ['bottom', '底部对齐']] as const).map(([value, title]) => ({

@@ -422,7 +422,8 @@ export function insertPdfList(page: StructuredPage, options: PdfListInsertOption
 export function insertPdfTable(page: StructuredPage, options: PdfTableInsertOptions): FPdfTable {
   const { rowCount, columnCount, cellTexts, defaultCellStyle, styleId, options: themeOptions } = options
   const table = newPdfTable(rowCount, columnCount, cellTexts, defaultCellStyle)
-  return new FPdfTable(page, insert(page, options, { ...table, theme: styleId || themeOptions ? { styleId, options: themeOptions } : undefined }, 108))
+  return new FPdfTable(page, insert(page, options, { ...table, theme: styleId || themeOptions || options.snapshot
+    ? { styleId, options: themeOptions, ...(options.snapshot ? { snapshot: options.snapshot } : {}) } : table.theme }, 108))
 }
 export function getPdfParagraphs(page: StructuredPage): readonly FPdfParagraph[] {
   return page.getContentObjects().filter(object => object.kind === 'paragraph').map(object => new FPdfParagraph(page, object.id))

@@ -1,0 +1,156 @@
+import type { DocumentModel } from '../domain/model.ts'
+import type { Disposable } from './events.ts'
+import type { OfficeStudio } from './office-studio.ts'
+import { cloneModel } from '../domain/serialization.ts'
+import { findDocumentBlock, tableForBlock, type DocumentSelection, type DocumentTableColumnTypeConfig } from '../features/document/model/document-model.ts'
+import { sameDocumentBlockHost, type DocumentAuxiliaryBlockHost } from '../features/document/model/document-block-host.ts'
+import { cloneDocumentInputSession, sameDocumentInputLocation, type DocumentInputSession } from '../features/document/model/document-input-session.ts'
+import { documentModelForBlockHost } from '../features/document/services/document-block-host.ts'
+import { documentTableSelection } from '../features/document/commands/table-commands.ts'
+import { assertDocumentTableRange, documentTableGrid, documentTableWholeRange, expandDocumentTableRange,
+  type DocumentTableCellRange } from '../features/document/model/document-table-grid.ts'
+import { createDocumentTableViewSelection } from '../features/document/model/document-table-selection.ts'
+import { assertDocumentPermission, permissionTargetsForBlock } from '../features/document/permissions/document-permissions.ts'
+import { assertDocumentTableRequestData } from './document-table-command-host.ts'
+import { workbookCommandParamsSignature } from './workbook-command-guards.ts'
+
+/** The floating-toolbar operation is Univer 1.6.3 docs-table-ui; the earlier local ID remains an alias. */
+export const DOCUMENT_TABLE_UI_COMMANDS = Object.freeze({
+  properties: 'doc.operation.open-table-properties',
+  floatingToolbar: 'docs-table-ui.operation.toggle-floating-toolbar',
+  legacyFloatingToolbar: 'doc.operation.toggle-table-floating-toolbar',
+})
+export type DocumentTableUiCommandId = typeof DOCUMENT_TABLE_UI_COMMANDS[keyof typeof DOCUMENT_TABLE_UI_COMMANDS]
+export type DocumentTableUiPropertiesKind = 'table' | 'row' | 'column' | 'cell' | 'header' | 'type' | 'move' | 'background' | 'border'
+export interface DocumentTableUiInput {
+  unitId?: string
+  tableId?: string
+  range?: DocumentTableCellRange
+  kind?: DocumentTableUiPropertiesKind
+  type?: DocumentTableColumnTypeConfig['type']
+  host?: DocumentAuxiliaryBlockHost
+  expectedRevision?: number
+  expectedHistoryGeneration?: number
+  inputGeneration?: number
+  expectedUserId?: string
+}
+export interface DocumentTableUiRequest {
+  kind: 'properties' | 'toggle-toolbar'
+  unitId: string
+  source: DocumentModel
+  revision: number
+  historyGeneration: number
+  userId: string
+  host?: DocumentAuxiliaryBlockHost
+  selection?: DocumentSelection
+  inputSession?: DocumentInputSession
+  tableId?: string
+  range?: DocumentTableCellRange
+  propertiesKind?: DocumentTableUiPropertiesKind
+  columnType?: DocumentTableColumnTypeConfig['type']
+  assertCurrent(): void
+}
+type DocumentTableEditor = (request: DocumentTableUiRequest) => boolean
+const editors = new WeakMap<OfficeStudio, Map<string, DocumentTableEditor>>()
+export function bindDocumentTableEditor(api: OfficeStudio, unitId: string, open: DocumentTableEditor): Disposable {
+  const units = editors.get(api) ?? new Map<string, DocumentTableEditor>()
+  editors.set(api, units); units.set(unitId, open)
+  return { dispose() {
+    if (units.get(unitId) === open) units.delete(unitId)
+    if (!units.size && editors.get(api) === units) editors.delete(api)
+  } }
+}
+export function clearDocumentTableEditors(api: OfficeStudio, unitId?: string): void {
+  if (unitId === undefined) editors.delete(api)
+  else {
+    const units = editors.get(api); units?.delete(unitId)
+    if (!units?.size) editors.delete(api)
+  }
+}
+export function isDocumentTableUiCommand(id: string): id is DocumentTableUiCommandId {
+  return Object.values(DOCUMENT_TABLE_UI_COMMANDS).some(command => command === id)
+}
+function tableUiInput(raw: unknown): DocumentTableUiInput {
+  assertDocumentTableRequestData(raw ?? {})
+  if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new TypeError('表格界面命令参数必须是普通对象。')
+  const input = cloneModel(raw ?? {}) as DocumentTableUiInput
+  for (const key of ['unitId', 'tableId', 'expectedUserId'] as const) {
+    if (input[key] !== undefined && (typeof input[key] !== 'string' || !input[key]!.trim())) throw new TypeError(`表格界面 ${key} 参数无效。`)
+  }
+  for (const key of ['expectedRevision', 'expectedHistoryGeneration', 'inputGeneration'] as const) {
+    if (input[key] !== undefined && (!Number.isSafeInteger(input[key]) || input[key]! < 0)) throw new TypeError(`表格界面 ${key} 参数无效。`)
+  }
+  if (input.kind !== undefined && !['table', 'row', 'column', 'cell', 'header', 'type', 'move', 'background', 'border'].includes(input.kind)) {
+    throw new TypeError('表格属性类型无效。')
+  }
+  if (input.type !== undefined && !['text', 'number', 'date', 'checkbox', 'dropdown'].includes(input.type)) throw new TypeError('表格列类型无效。')
+  return input
+}
+function captureTableUiTarget(api: OfficeStudio, id: string, raw: unknown) {
+  if (!isDocumentTableUiCommand(id)) return undefined
+  const input = tableUiInput(raw), unitId = input.unitId ?? api.activeDocumentId, source = unitId && api.getDocumentModel(unitId)
+  if (!source) return undefined
+  const revision = api.getDocumentRevision(unitId), history = api.editor.history.units[unitId], historyGeneration = api.editor.history.captureSavepoint(unitId).generation
+  const state = api.getDocumentInputState(unitId), session = state && cloneDocumentInputSession(state), userId = api.currentUserId
+  const host = Object.hasOwn(input, 'host') ? input.host : session?.location.kind === 'body' ? session.location.host : undefined
+  const scoped = host ? documentModelForBlockHost(source, host) : source
+  const owner = editors.get(api)?.get(unitId), signature = workbookCommandParamsSignature(raw), activeId = api.activeDocumentId, activeKind = api.editor.state.activeKind
+  if (input.expectedRevision !== undefined && input.expectedRevision !== revision
+    || input.expectedHistoryGeneration !== undefined && input.expectedHistoryGeneration !== historyGeneration
+    || input.expectedUserId !== undefined && input.expectedUserId !== userId
+    || input.inputGeneration !== undefined && (!session?.valid || session.generation !== input.inputGeneration || session.modelRevision !== revision
+      || session.location.kind !== 'body' || !sameDocumentBlockHost(session.location.host, host))) {
+    throw new RangeError('表格界面命令的文档、用户、历史或输入位置已改变。')
+  }
+  return { unitId, input, source, scoped, revision, historyGeneration, session, userId, host, owner, assertCurrent() {
+    tableUiInput(raw)
+    const latest = api.getDocumentInputState(unitId)
+    if (api.isDisposed || api.getDocumentModel(unitId) !== source || api.getDocumentRevision(unitId) !== revision
+      || api.currentUserId !== userId || api.editor.history.units[unitId] !== history
+      || api.editor.history.captureSavepoint(unitId).generation !== historyGeneration || editors.get(api)?.get(unitId) !== owner
+      || api.activeDocumentId !== activeId || api.editor.state.activeKind !== activeKind || workbookCommandParamsSignature(raw) !== signature
+      || (!session ? !!latest : !latest || session.valid !== latest.valid || session.generation !== latest.generation
+        || session.modelRevision !== latest.modelRevision || !sameDocumentInputLocation(session.location, latest.location))) {
+      throw new RangeError('表格界面命令的文档、参数、用户、历史、选区或界面宿主已改变。')
+    }
+  } }
+}
+export function captureDocumentTableUiCommandTarget(api: OfficeStudio, id: string, raw: unknown):
+  { unitId: string; assertCurrent(): void } | undefined {
+  return captureTableUiTarget(api, id, raw)
+}
+/** UI opens retain the same table, selection and history owner; edits use the existing table commands. */
+export function registerDocumentTableUiCommands(api: OfficeStudio): Disposable {
+  const owners = Object.values(DOCUMENT_TABLE_UI_COMMANDS).map(id => api.registerCommand<unknown, boolean>(id, raw => {
+    const target = captureTableUiTarget(api, id, raw)
+    if (!target?.owner || api.activeDocumentId !== target.unitId || api.editor.state.activeKind !== 'document') return false
+    target.assertCurrent()
+    const { source, scoped, unitId, input, session, host } = target, permission = { documentId: unitId, userId: target.userId }
+    assertDocumentPermission(source.permissionRules ?? [], permission, 'view')
+    const selection = session?.valid && session.modelRevision === target.revision && session.location.kind === 'body'
+      && sameDocumentBlockHost(session.location.host, host) ? session.location.selection : undefined
+    const request: DocumentTableUiRequest = { kind: id === DOCUMENT_TABLE_UI_COMMANDS.properties ? 'properties' : 'toggle-toolbar',
+      unitId, source, revision: target.revision, historyGeneration: target.historyGeneration, userId: target.userId,
+      host: host && cloneModel(host), selection: selection && cloneModel(selection), inputSession: session && cloneDocumentInputSession(session),
+      assertCurrent: target.assertCurrent }
+    if (id === DOCUMENT_TABLE_UI_COMMANDS.properties) {
+      const selected = selection && documentTableSelection(scoped, selection), tableId = input.tableId ?? selected?.blockId
+      const block = tableId && findDocumentBlock(scoped, tableId), table = block && tableForBlock(block)
+      if (!tableId || !table) return false
+      const grid = documentTableGrid(table), range = input.range ?? (selected?.blockId === tableId ? {
+        startRow: selected.startRow, endRow: selected.endRow, startColumn: selected.startColumn, endColumn: selected.endColumn,
+      } : documentTableWholeRange(grid))
+      assertDocumentTableRange(grid, range)
+      request.tableId = tableId; request.range = expandDocumentTableRange(grid, range); request.propertiesKind = input.kind ?? 'table'
+      request.columnType = input.type
+      request.selection ??= createDocumentTableViewSelection(scoped, tableId, request.range, 'range')
+      assertDocumentPermission(source.permissionRules ?? [], permission, 'view', permissionTargetsForBlock(scoped, tableId))
+    } else {
+      const alias = id === DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar ? DOCUMENT_TABLE_UI_COMMANDS.legacyFloatingToolbar : DOCUMENT_TABLE_UI_COMMANDS.floatingToolbar
+      if (api.getCommandDisabledReasons(alias, unitId).length) return false
+    }
+    target.assertCurrent()
+    return target.owner(request)
+  }))
+  return { dispose() { for (const owner of owners) owner.dispose() } }
+}

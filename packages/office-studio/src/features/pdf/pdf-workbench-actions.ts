@@ -184,6 +184,9 @@ export interface PdfWorkbenchActionParams {
   step?: 1 | 10
   unitId: string
   pageId?: string
+  /** Stable selected object captured by a contextual popup. */
+  objectId?: string
+  tableTheme?: import('./pdf-structured-content.ts').PdfTableTheme
   /** Selected pages for batch operations; final complete order for reorderPages. */
   pageIds?: readonly string[]
   /** Select on the active canvas without jumping. Omit for panel navigation. */

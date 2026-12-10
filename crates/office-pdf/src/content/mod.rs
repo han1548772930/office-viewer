@@ -10,6 +10,7 @@ pub(crate) mod ocr;
 pub(crate) mod search;
 pub(crate) mod structured_content;
 pub(crate) mod structured_layout;
+mod table_theme;
 pub(crate) mod text_edit;
 pub(crate) mod text_layer;
 pub(crate) mod word_art;

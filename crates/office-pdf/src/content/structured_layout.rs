@@ -15,6 +15,7 @@ use crate::content::structured_content::{
     PdfTableCell, PdfTableCellPadding, PdfTableCellStroke, PdfTableRange, PdfTableTheme,
     PdfTableThemeId, PdfTableVerticalAlign,
 };
+use crate::content::table_theme::{self, CellStyle};
 use crate::document::page_tree::PdfError;
 use crate::forms::form;
 
@@ -660,8 +661,8 @@ impl<'spec> Layout<'spec> {
                     let x = frame.x
                         + indent
                         + match alignment {
-                            PdfContentAlignment::Center => available / 2.0,
-                            PdfContentAlignment::Right => available,
+                            PdfContentAlignment::Center => available.max(0.0) / 2.0,
+                            PdfContentAlignment::Right => available.max(0.0),
                             _ => 0.0,
                         };
                     let top = frame.y + frame.height - progression;
@@ -912,6 +913,8 @@ impl<'spec> Layout<'spec> {
             let indent = if index == 0 { first_indent } else { 0.0 };
             let width = frame.width - indent;
             let measured = form::approximate_width(&line.logical) * style.size;
+            // Text boxes never reach this path (they always use rich_block, which clamps
+            // overflow for textAnchor). Paragraphs/lists keep the rich path's unclamped offset.
             let x = frame.x
                 + indent
                 + match align {
@@ -1197,18 +1200,16 @@ impl<'spec> Layout<'spec> {
         rect: Rect,
         fill: [f64; 3],
         ink: [f64; 3],
+        local: CellStyle<'spec>,
     ) -> Result<(), PdfError> {
-        let local = cell.style.as_ref();
         let mut style = self.font(None);
-        if let Some(local) = local {
-            style.font.name = local.font_family.as_deref().unwrap_or(style.font.name);
-            style.font.bold = local.bold.unwrap_or(style.font.bold);
-            style.font.italic = local.italic.unwrap_or(style.font.italic);
-            style.size = local.font_size.map_or(style.size, |size| size / self.unit);
-            style.underline = local.underline.unwrap_or(style.underline);
-            style.strikeout = local.strikeout.unwrap_or(style.strikeout);
-        }
-        style.color = local.and_then(|style| style.font_color).unwrap_or(ink);
+        style.font.name = local.font_family.unwrap_or(style.font.name);
+        style.font.bold = local.bold.unwrap_or(style.font.bold);
+        style.font.italic = local.italic.unwrap_or(style.font.italic);
+        style.size = local.font_size.map_or(style.size, |size| size / self.unit);
+        style.underline = local.underline.unwrap_or(style.underline);
+        style.strikeout = local.strikeout.unwrap_or(style.strikeout);
+        style.color = local.font_color.unwrap_or(ink);
         let mut record = RecordLayout {
             id: cell.id.clone(),
             bounds: rect,
@@ -1218,8 +1219,7 @@ impl<'spec> Layout<'spec> {
             text_carets: None,
             fill: Some(fill),
         };
-        let padding = local
-            .and_then(|style| style.padding)
+        let padding = local.padding
             .unwrap_or(PdfTableCellPadding {
                 top: 3.0,
                 right: 3.0,
@@ -1236,12 +1236,9 @@ impl<'spec> Layout<'spec> {
             self.records.push(record);
             return Ok(());
         }
-        let alignment = local
-            .and_then(|style| style.horizontal_alignment)
+        let alignment = local.horizontal_alignment
             .unwrap_or(self.spec.alignment);
-        let vertical_align = local
-            .and_then(|style| style.vertical_align)
-            .unwrap_or_default();
+        let vertical_align = local.vertical_align.unwrap_or_default();
         let line_height = style.size * 1.2;
         if self.spec.direction == PdfContentDirection::Vertical {
             let frame = VerticalFrame {
@@ -1394,7 +1391,7 @@ fn table_palette(
         || options.last_col && col + 1 == cols;
     let stripe = options.band_row && row % 2 == 1 || options.band_col && col % 2 == 1;
     match (
-        theme.and_then(|theme| theme.style_id).unwrap_or_default(),
+        theme.and_then(|theme| theme.style_id.as_ref()).unwrap_or(&PdfTableThemeId::Plain),
         edge,
         stripe,
     ) {
@@ -1434,8 +1431,8 @@ enum Edge {
     Left,
 }
 
-fn edge_style(cell: &PdfTableCell, edge: Edge) -> Option<PdfTableCellStroke> {
-    let borders = cell.style.as_ref()?.borders?;
+fn edge_style(cell: &CellStyle<'_>, edge: Edge) -> Option<PdfTableCellStroke> {
+    let borders = cell.borders?;
     match edge {
         Edge::Top => borders.top,
         Edge::Right => borders.right,
@@ -1448,9 +1445,10 @@ fn cell_boundary(
     output: &mut String,
     [x1, y1, x2, y2]: [f64; 4],
     unit: f64,
-    cells: &[PdfTableCell],
+    cells: &[CellStyle<'_>],
     first: Option<(usize, Edge)>,
     second: Option<(usize, Edge)>,
+    themed: bool,
 ) {
     if first.is_some() && first.map(|(index, _)| index) == second.map(|(index, _)| index) {
         return;
@@ -1468,7 +1466,7 @@ fn cell_boundary(
         (Some(stroke), None) | (None, Some(stroke)) => stroke,
         (None, None) => PdfTableCellStroke {
             color: [0.69, 0.73, 0.80],
-            width: 0.6,
+            width: if themed { 0.0 } else { 0.6 },
         },
     };
     if stroke.width == 0.0 {
@@ -1485,11 +1483,12 @@ fn cell_boundary(
 
 fn table_boundaries(
     output: &mut String,
-    cells: &[PdfTableCell],
+    cells: &[CellStyle<'_>],
     anchors: &[usize],
     rows: &[f64],
     columns: &[f64],
     unit: f64,
+    themed: bool,
 ) {
     let row_count = rows.len() - 1;
     let column_count = columns.len() - 1;
@@ -1500,7 +1499,7 @@ fn table_boundaries(
                 .map(|previous| (anchors[previous * column_count + column], Edge::Bottom));
             let below =
                 (row < row_count).then(|| (anchors[row * column_count + column], Edge::Top));
-            cell_boundary(output, [x[0], y, x[1], y], unit, cells, above, below);
+            cell_boundary(output, [x[0], y, x[1], y], unit, cells, above, below, themed);
         }
     }
     for (column, &x) in columns.iter().enumerate() {
@@ -1510,7 +1509,7 @@ fn table_boundaries(
                 .map(|previous| (anchors[row * column_count + previous], Edge::Right));
             let right =
                 (column < column_count).then(|| (anchors[row * column_count + column], Edge::Left));
-            cell_boundary(output, [x, y[0], x, y[1]], unit, cells, left, right);
+            cell_boundary(output, [x, y[0], x, y[1]], unit, cells, left, right, themed);
         }
     }
 }
@@ -1539,6 +1538,7 @@ fn table<'spec>(
         column_sizes,
         cells,
         merges,
+        default_cell_style,
         theme,
     } = body
     else {
@@ -1563,6 +1563,16 @@ fn table<'spec>(
     let mut graphics = String::new();
     let mut texts = Vec::new();
     let mut anchors = Vec::with_capacity(cells.len());
+    let custom = theme.as_ref().and_then(|theme| theme.snapshot.as_ref());
+    let builtin = if custom.is_none() {
+        theme.as_ref().and_then(|theme| theme.style_id.as_ref()).and_then(|id| table_theme::preset(id.as_str()))
+    } else { None };
+    let themed = custom.is_some() || builtin.is_some();
+    let options = theme.as_ref().and_then(|theme| theme.options).unwrap_or_default();
+    let cell_styles: Vec<_> = cells.iter().enumerate().map(|(index, cell)| table_theme::resolve(
+        builtin.as_ref(), custom, options, [index / column_count, index % column_count], [*row_count, *column_count],
+        default_cell_style.as_ref(), cell.style.as_ref(),
+    )).collect();
     for (index, cell) in cells.iter().enumerate() {
         let row = index / column_count;
         let column = index % column_count;
@@ -1592,18 +1602,14 @@ fn table<'spec>(
             [*row_count, *column_count],
             layout.spec.text_color,
         );
-        let fill = cell
-            .style
-            .as_ref()
-            .and_then(|style| style.fill)
-            .unwrap_or(fill);
+        let fill = cell_styles[index].fill.unwrap_or(fill);
         cell_background(&mut graphics, rect, fill);
-        texts.push((cell, rect, fill, ink));
+        texts.push((cell, rect, fill, ink, cell_styles[index]));
     }
-    table_boundaries(&mut graphics, cells, &anchors, &rows, &cols, layout.unit);
+    table_boundaries(&mut graphics, &cell_styles, &anchors, &rows, &cols, layout.unit, themed);
     layout.commands.push(Command::Graphics(graphics));
-    for (cell, rect, fill, ink) in texts {
-        layout.cell_text(cell, rect, fill, ink)?;
+    for (cell, rect, fill, ink, style) in texts {
+        layout.cell_text(cell, rect, fill, ink, style)?;
     }
     Ok(())
 }

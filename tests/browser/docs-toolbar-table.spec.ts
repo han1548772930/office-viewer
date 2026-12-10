@@ -41,6 +41,27 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('region', { name: '文档画布编辑区', exact: true })).toBeVisible()
 })
 
+// Drafts for the final unified validation: 1.6.3 SDT insert is a menu with explicit type selection.
+for (const variant of ['classic', 'grid'] as const) test(`${variant} content-control menu opens without inserting and its selected type has one undo entry`, async ({ page }) => {
+  await page.setViewportSize({ width: 1800, height: 1000 })
+  await evaluateWorkbench(page, ({ officeAPI }, variant) => officeAPI.setRibbonType(variant), variant)
+  await bridge(page).focus()
+  const before = await state(page)
+  const historyBefore = await evaluateWorkbench(page, ({ studio }) => studio.editor.history.units[studio.activeDocumentId]?.undo.length ?? 0)
+  await ribbon(page).getByRole('tab', { name: '插入', exact: true }).click()
+  await ribbon(page).locator('[data-ribbon-item="doc-controls"]:visible').getByRole('button').click()
+  await expect(page.getByRole('menuitem', { name: '复选框控件', exact: true })).toBeVisible()
+  expect(await state(page)).toEqual(before)
+  expect(await evaluateWorkbench(page, ({ studio }) => studio.editor.history.units[studio.activeDocumentId]?.undo.length ?? 0)).toBe(historyBefore)
+  await page.getByRole('menuitem', { name: '复选框控件', exact: true }).click()
+  await expect.poll(async () => (await state(page)).model.contentControls?.filter(control => control.type === 'checkbox').length ?? 0)
+    .toBe((before.model.contentControls?.filter(control => control.type === 'checkbox').length ?? 0) + 1)
+  const inserted = await state(page)
+  expect(await evaluateWorkbench(page, ({ studio }) => studio.editor.history.units[studio.activeDocumentId]?.undo.length ?? 0)).toBe(historyBefore + 1)
+  await history(page, '撤销'); expect((await state(page)).model).toEqual(before.model)
+  await history(page, '重做'); expect((await state(page)).model).toEqual(inserted.model)
+})
+
 for (const variant of ['classic', 'grid'] as const) test(`${variant} table picker previews sizes without changing the inputs and records one insert`, async ({ page }) => {
   await evaluateWorkbench(page, ({ officeAPI }, variant) => officeAPI.setRibbonType(variant), variant)
   const before = await evaluateWorkbench(page, ({ studio }) => studio.editor.history.units[studio.activeDocumentId]?.undo.length ?? 0)

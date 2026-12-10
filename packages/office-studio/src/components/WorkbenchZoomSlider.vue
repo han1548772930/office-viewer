@@ -55,13 +55,17 @@ function begin(event: PointerEvent): void {
   const abortPointer = (event: PointerEvent) => { if (event.pointerId === gesture?.pointerId) cancel() }
   const hidden = () => { if (document.hidden) cancel() }
   const escape = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) cancel() }
+  // Univer Slider.tsx onPointerOut: leaving the window (relatedTarget === null) commits like pointerup.
+  const out = (event: PointerEvent) => { if (event.pointerId === gesture?.pointerId && event.relatedTarget === null) finish() }
   window.addEventListener('pointerup', up)
+  window.addEventListener('pointerout', out)
   window.addEventListener('pointercancel', abortPointer)
   window.addEventListener('blur', cancel)
   window.addEventListener('keydown', escape, true)
   document.addEventListener('visibilitychange', hidden)
   gesture = { owner: props.getOwner(), pointerId: event.pointerId, last: props.value, dispose: () => {
     window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointerout', out)
     window.removeEventListener('pointercancel', abortPointer)
     window.removeEventListener('blur', cancel)
     window.removeEventListener('keydown', escape, true)

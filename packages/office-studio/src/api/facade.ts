@@ -282,6 +282,9 @@ import { FDocumentImage, insertDocumentImage, getDocumentImage, getDocumentImage
 import { insertDocumentShape, getDocumentShape, getDocumentShapes,
   type DocumentShapePublicCreateInput, type FDocumentShape, type FDocumentConnectorShape } from './document-shapes'
 import { bindDocumentShapeEditor, type DocumentShapeUiRequest } from './document-shape-editors'
+import { bindDocumentContentControlEditor, type DocumentContentControlUiRequest } from './document-content-control-ribbon-commands.ts'
+import { bindDocumentTableEditor, type DocumentTableUiRequest } from './document-table-ui-commands.ts'
+import { DEFAULT_PDF_TABLE_THEME_PRESETS, type PdfTableThemePreset } from '../features/pdf/pdf-table-theme.ts'
 import { DOCUMENT_IMAGE_ALIGN_TYPES, type DocumentImageAlign, type DocumentImageBatchTransform } from '../features/document/images/document-image-batch'
 import type { DocumentImageGeometryReadOptions } from './document-image-layout'
 import type { DocumentImageArrange } from '../features/document/images/document-image-model'
@@ -590,6 +593,10 @@ export class FOffice {
     return input && 'version' in input ? pdfUnitsFor(this.studio).restore(input, options) : pdfUnitsFor(this.studio).create(input)
   }
   openPdf(file: File, options?: PdfOpenOptions): Promise<FPdf> { return pdfUnitsFor(this.studio).open(file, options) }
+  /** Returns detached Univer 1.6.3 preset identities in gallery order. */
+  getPdfTableThemePresets(): readonly Readonly<PdfTableThemePreset>[] {
+    return Object.freeze(DEFAULT_PDF_TABLE_THEME_PRESETS.map(preset => Object.freeze({ ...preset })))
+  }
   restorePdf(snapshot: PdfSnapshot, options?: PdfOpenOptions): Promise<FPdf> { return pdfUnitsFor(this.studio).restore(snapshot, options) }
   importPdfToSnapshotAsync(source: File | string, options?: PdfOpenOptions): Promise<PdfSnapshot> {
     return pdfUnitsFor(this.studio).importSnapshot(source, options)
@@ -4279,6 +4286,14 @@ export class FDocument {
   }
   bindImageEditor(editor: DocumentImageEditor): DocumentImageEditorHandle { return registerDocumentImageEditor(this.api, this.id, editor) }
   bindShapeEditor(open: (request: DocumentShapeUiRequest) => boolean): Disposable { return bindDocumentShapeEditor(this.api, this.id, open) }
+  /** Binds the selected content control's properties and picture editor to this document. */
+  bindContentControlEditor(open: (request: DocumentContentControlUiRequest) => boolean): Disposable {
+    return bindDocumentContentControlEditor(this.api, this.id, open)
+  }
+  /** Binds table properties and floating toolbar operations to this document's UI owner. */
+  bindTableEditor(open: (request: DocumentTableUiRequest) => boolean): Disposable {
+    return bindDocumentTableEditor(this.api, this.id, open)
+  }
   /** Local UI owner for story navigation and the fixed desktop context ribbon. */
   bindHeaderFooterEditor(editor: DocumentHeaderFooterEditor): DocumentHeaderFooterEditorHandle {
     return registerDocumentHeaderFooterEditor(this.api, this.id, editor)

@@ -238,6 +238,21 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
     if (type === 'richText' || type === 'text' || type === 'docPartObj') return !text.inline && !text.block
     return !text.inline
   }
+  // Univer 1.6.3 docs-sdt-ui InsertSdtMenuFactory is SUBITEMS: choose a type before inserting.
+  const contentControlItems = [
+    { type: 'richText', title: '富文本控件', icon: FilePenLine },
+    { type: 'text', title: '纯文本控件', icon: Type },
+    { type: 'picture', title: '图片控件', icon: ImagePlus },
+    { type: 'checkbox', title: '复选框控件', icon: SquareCheckBig },
+    { type: 'comboBox', title: '组合框控件', icon: ListPlus },
+    { type: 'dropDownList', title: '下拉列表控件', icon: ListCollapse },
+    { type: 'date', title: '日期控件', icon: CalendarDays },
+    { type: 'repeatingSection', title: '重复节控件', icon: Copy },
+    { type: 'group', title: '分组控件', icon: Layers2 },
+    { type: 'docPartObj', title: '文档部件控件', icon: FileCog },
+    { type: 'signature', title: '签名字段', icon: FilePenLine },
+  ].map((item, order) => action(`doc-controls-${item.type}`, item.title, item.icon, 'doc.operation.insert-content-control', item.type,
+    { order, disabled: controlTypeDisabled(item.type) }))
   const wrapDisabled = !!context.editingDisabled || context.structureInsertion?.wrap.available === false
   const columnsDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenColumns === false
   const calloutDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenCallout === false
@@ -442,22 +457,9 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
           action('doc-insert-table-of-contents-custom', tocLabel('document.toc.custom', 'Custom table of contents'), FileCog, 'doc.operation.insert-table-of-contents', { mode: 'custom' }, { disabled: tocInsertDisabled }),
         ],
       },
-      { ...action('doc-controls', '内容控件', SquareCheckBig, 'doc.operation.insert-content-control', context.tableControlInsertion ? 'repeatingSection' : 'richText', { order: 7.1, showLabel: true, disabled: controlTypeDisabled(context.tableControlInsertion ? 'repeatingSection' : 'richText'), disabledReason: !context.contentControlsAvailable ? '内容控件需要连接文档命令服务' : undefined, gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'split', children: [
-        ...[
-          { type: 'richText', title: '富文本控件', icon: FilePenLine },
-          { type: 'text', title: '纯文本控件', icon: Type },
-          { type: 'picture', title: '图片控件', icon: ImagePlus },
-          { type: 'signature', title: '签名字段', icon: FilePenLine },
-          { type: 'checkbox', title: '复选框控件', icon: SquareCheckBig },
-          { type: 'comboBox', title: '组合框控件', icon: ListPlus },
-          { type: 'dropDownList', title: '下拉列表控件', icon: ListCollapse },
-          { type: 'date', title: '日期控件', icon: CalendarDays },
-          { type: 'repeatingSection', title: '重复节控件', icon: Copy },
-          { type: 'group', title: '分组控件', icon: Layers2 },
-          { type: 'docPartObj', title: '文档部件控件', icon: FileCog },
-        ].map((item) => action(`doc-controls-${item.type}`, item.title, item.icon, 'doc.operation.insert-content-control', item.type,
-          { disabled: controlTypeDisabled(item.type) })),
-      ] },
+      { ...action('doc-controls', '内容控件', SquareCheckBig, undefined, undefined, { order: 7.1, showLabel: true,
+        disabled: contentControlItems.every(item => item.disabled), disabledReason: !context.contentControlsAvailable ? '内容控件需要连接文档命令服务' : undefined,
+        gridLayout: { row: 2, column: 1, showLabel: true } }), type: 'menu', children: contentControlItems },
       ] },
       { id: 'doc-insert-structured-blocks', title: '高级块', order: 2, items: [
         { ...action('doc-insert-column-group', '多栏组', Columns3, 'doc.operation.insert-column-group', undefined, { order: 2, disabled: columnsDisabled,
@@ -692,14 +694,20 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
 
 export function documentTableContextMenuItems(translate?: OfficeTranslator): RibbonItem[] {
   const label = (key: string, fallback: string) => translate?.(key, fallback) ?? fallback
+  // Univer docs-ui menu/schema.ts MAIN_AREA LAYOUT: TABLE_INSERT_MENU_ID (order 1)
+  // then TABLE_DELETE_MENU_ID (order 2), each a SUBITEMS menu with ordered children.
   return [
-    { id: 'doc-context-row-before', type: 'button', title: label('items.doc-table-row-before', '在上方插入行'), commandId: 'doc.command.table-insert-row', params: { position: 'before' } },
-    { id: 'doc-context-row-after', type: 'button', title: label('items.doc-table-row-after', '在下方插入行'), commandId: 'doc.command.table-insert-row', params: { position: 'after' } },
-    { id: 'doc-context-column-before', type: 'button', title: label('items.doc-table-column-before', '在左侧插入列'), commandId: 'doc.command.table-insert-column', params: { position: 'before' } },
-    { id: 'doc-context-column-after', type: 'button', title: label('items.doc-table-column-after', '在右侧插入列'), commandId: 'doc.command.table-insert-column', params: { position: 'after' } },
-    { id: 'doc-context-delete-rows', type: 'button', title: label('items.doc-table-delete-rows', 'Delete Rows'), commandId: 'doc.command.table-delete-rows' },
-    { id: 'doc-context-delete-columns', type: 'button', title: label('items.doc-table-delete-columns', 'Delete Columns'), commandId: 'doc.command.table-delete-columns' },
-    { id: 'doc-context-delete-table', type: 'button', title: label('items.doc-table-delete', 'Delete Table'), commandId: 'doc.command.table-delete' },
+    { id: 'doc.menu.table-insert', type: 'menu', title: label('doc.context.table-insert', '插入'), order: 1, children: [
+      { id: 'doc-context-row-before', type: 'button', title: label('items.doc-table-row-before', '在上方插入行'), commandId: 'doc.command.table-insert-row', params: { position: 'before' }, order: 1 },
+      { id: 'doc-context-row-after', type: 'button', title: label('items.doc-table-row-after', '在下方插入行'), commandId: 'doc.command.table-insert-row', params: { position: 'after' }, order: 2 },
+      { id: 'doc-context-column-before', type: 'button', title: label('items.doc-table-column-before', '在左侧插入列'), commandId: 'doc.command.table-insert-column', params: { position: 'before' }, order: 3 },
+      { id: 'doc-context-column-after', type: 'button', title: label('items.doc-table-column-after', '在右侧插入列'), commandId: 'doc.command.table-insert-column', params: { position: 'after' }, order: 4 },
+    ] },
+    { id: 'doc.menu.table-delete', type: 'menu', title: label('doc.context.table-delete', '删除'), order: 2, children: [
+      { id: 'doc-context-delete-rows', type: 'button', title: label('items.doc-table-delete-rows', '删除行'), commandId: 'doc.command.table-delete-rows', order: 1 },
+      { id: 'doc-context-delete-columns', type: 'button', title: label('items.doc-table-delete-columns', '删除列'), commandId: 'doc.command.table-delete-columns', order: 2 },
+      { id: 'doc-context-delete-table', type: 'button', title: label('items.doc-table-delete', '删除表格'), commandId: 'doc.command.table-delete', order: 3 },
+    ] },
   ]
 }
 

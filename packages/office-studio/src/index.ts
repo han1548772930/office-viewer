@@ -51,6 +51,10 @@ export type { PdfChartData, PdfChartSeries, PdfChartKind } from './features/pdf/
 export { PDF_WORD_ART_PRESETS, type PdfWordArtPreset, type PdfWordArtStyle, type PdfWordArtGradient,
   type PdfWordArtOutline, type PdfWordArtShadow, type PdfWordArtGlow } from './features/pdf/pdf-word-art.ts'
 export { MAX_PDF_TEXT_RECORD_BYTES, PDF_LIST_PRESETS, PDF_TABLE_THEMES, newPdfTableCellStyle } from './features/pdf/pdf-structured-content.ts'
+export { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS, DEFAULT_PDF_TABLE_THEME_PALETTE, DEFAULT_PDF_TABLE_THEME_PRESETS,
+  PDF_TABLE_THEME_GROUPS, PDF_TABLE_THEME_REGIONS, buildDefaultPdfTableThemes, mergePdfTableCellStyle, resolvePdfTableCellStyle } from './features/pdf/pdf-table-theme.ts'
+export type { PdfTableThemePreset, PdfTableThemePresetGroup, PdfTableThemeSnapshot, PdfTableThemeColorRamp, PdfTableThemePalette,
+  PdfTableThemeRegion } from './features/pdf/pdf-table-theme.ts'
 export { deletePdfListItemBoundary, deletePdfTextRecordBoundary, enterPdfListItem, setPdfListItemParagraph,
   pdfTextRecordRuns, pdfTextRecordStyleAt, replacePdfTextRecordRange, replacePdfTextRecordRanges,
   updatePdfTextRecord, setPdfTextRecordStyle, setPdfTextRecordRangeStyle } from './features/pdf/pdf-structured-records.ts'
@@ -256,6 +260,13 @@ export { FDocumentShape, FDocumentConnectorShape } from './api/document-shapes'
 export type { DocumentShapePublicCreateInput } from './api/document-shapes'
 export { DOCUMENT_SHAPE_UI_COMMANDS } from './api/document-shape-editors'
 export type { DocumentShapeUiRequest } from './api/document-shape-editors'
+export { DOCUMENT_CONTENT_CONTROL_UI_COMMANDS, bindDocumentContentControlEditor, isDocumentContentControlUiCommand,
+  documentContentControlUiRelatedCommand } from './api/document-content-control-ribbon-commands.ts'
+export type { DocumentContentControlUiRequest, DocumentContentControlUiCommandId } from './api/document-content-control-ribbon-commands.ts'
+export { DOCUMENT_TABLE_UI_COMMANDS, bindDocumentTableEditor } from './api/document-table-ui-commands.ts'
+export type { DocumentTableUiRequest } from './api/document-table-ui-commands.ts'
+export { SET_WORKSHEET_ACTIVATE_COMMAND, SHEET_ACTIVATION_COMMAND_IDS } from './api/sheet-activation-commands.ts'
+export type { WorksheetActivateCommandInput } from './api/sheet-activation-commands.ts'
 export type { DocumentImageInsertOptions, DocumentImageData, DocumentImageTextRange } from './api/document-images'
 export { DOCUMENT_IMAGE_PUBLIC_COMMANDS } from './api/document-image-commands'
 export type { DocumentImageCommandBase, DocumentImageOperationRequest, DocumentImagePublicInsertRequest, DocumentImageTransformItem,

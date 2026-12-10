@@ -346,3 +346,53 @@ test('function range selection rejects a changed owner revision and cannot inser
   await selector.getByRole('button', { name: '取消区域选择', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '插入函数', exact: true }).getByRole('button', { name: '插入到公式栏', exact: true })).toBeDisabled()
 })
+
+for (const command of ['sheet.command.set-worksheet-activate', 'sheet.operation.set-worksheet-active', 'sheet.operation.set-active-sheet']) {
+  test(`the ${command} lock disables footer tabs, keyboard activation and all-sheet menu entries`, async ({ page }) => {
+    const ownerName = await addReferencePeer(page), before = await capture(page), footer = page.getByTestId('sheet-footer')
+    await page.evaluate(async commandId => {
+      const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+      const { studio } = await import(path) as Runtime
+      const lock = studio.acquireCommandLock([commandId], { id: 'footer-activation', message: 'activation locked' }, { unitId: studio.activeWorkbookId })
+      Object.assign(window, { unlockFooterActivation: () => lock.dispose() })
+    }, command)
+    const owner = footer.getByRole('tab', { name: ownerName, exact: true }), peer = footer.getByRole('tab', { name: "Peer's data", exact: true })
+    await expect(owner).toBeDisabled(); await expect(peer).toBeDisabled()
+    await owner.dispatchEvent('keydown', { key: 'ArrowRight' })
+    expect(await capture(page)).toEqual(before)
+    await footer.getByRole('button', { name: '所有工作表', exact: true }).click()
+    const item = page.getByRole('menuitem', { name: "Peer's data", exact: true })
+    await expect(item).toHaveAttribute('aria-disabled', 'true')
+    expect(await capture(page)).toEqual(before)
+    await page.evaluate(() => (window as Window & { unlockFooterActivation(): void }).unlockFooterActivation())
+    await expect(peer).toBeEnabled(); await expect(item).toBeEnabled()
+    await item.click()
+    await expect(peer).toHaveAttribute('aria-selected', 'true')
+    const expected = structuredClone(before)
+    expected.model.activeSheetId = expected.model.sheets.find(sheet => sheet.name === "Peer's data")!.id
+    expect(await capture(page)).toEqual(expected)
+  })
+}
+
+test('canceling footer activation keeps the protection panel closed until that tab can activate', async ({ page }) => {
+  await addReferencePeer(page)
+  const before = await capture(page), peer = page.getByTestId('sheet-footer').getByRole('tab', { name: "Peer's data", exact: true })
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const hook = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'sheet.operation.set-active-sheet') event.cancel = true })
+    Object.assign(window, { releaseFooterActivationCancellation: () => hook.dispose() })
+  })
+  await peer.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '保护工作表', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '保护工作表', exact: true })).toHaveCount(0)
+  expect(await capture(page)).toEqual(before)
+  await page.evaluate(() => (window as Window & { releaseFooterActivationCancellation(): void }).releaseFooterActivationCancellation())
+  await peer.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '保护工作表', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: '保护工作表', exact: true })).toBeVisible()
+  await expect(peer).toHaveAttribute('aria-selected', 'true')
+  const expected = structuredClone(before)
+  expected.model.activeSheetId = expected.model.sheets.find(sheet => sheet.name === "Peer's data")!.id
+  expect(await capture(page)).toEqual(expected)
+})

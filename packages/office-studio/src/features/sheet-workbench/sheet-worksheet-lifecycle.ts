@@ -163,6 +163,7 @@ export function planWorksheetLifecycle(original: WorkbookModel, command: Workshe
       if (typeof input.name !== 'string') throw new TypeError('工作表名称无效。')
       return planWorksheetRename(original, id, input.name, userId)
     case WORKSHEET_LIFECYCLE_COMMANDS.hidden:
+      if (input.hidden !== undefined && input.hidden !== 1 && input.hidden !== 2) return result(cloneModel(original), id, false)
       if (input.hidden === undefined && worksheetHiddenState(targetSheet(original, id, userId)) !== 0) return result(cloneModel(original), id, false)
       return planWorksheetHiddenState(original, id, input.hidden ?? 1, userId)
     case WORKSHEET_LIFECYCLE_COMMANDS.show: return planWorksheetHiddenState(original, id, 0, userId)

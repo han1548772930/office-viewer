@@ -2,11 +2,14 @@
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { Button, Checkbox, Collapse, ColorPicker, FormItem, Input, InputNumber, Select } from 'antdv-next'
 import { MAX_PDF_TABLE_CELLS, PDF_TABLE_THEMES, pdfStructuredRgb,
-  type PdfBlockAlignment, type PdfTableCellStyle, type PdfTableContent, type PdfTableThemeId, type PdfTextFill } from '../../features/pdf/pdf-structured-content.ts'
+  type PdfBlockAlignment, type PdfTableCellStyle, type PdfTableContent, type PdfTextFill } from '../../features/pdf/pdf-structured-content.ts'
 import { updatePdfRecord } from '../../features/pdf/pdf-structured-records.ts'
 import { changePdfTableAxis, mergePdfTableCells, navigatePdfTableCell, pdfTableAxisSize, pdfTableRangeAtCell, setPdfTableAxisSize, splitPdfTableCell,
   type PdfTableCellPosition } from '../../features/pdf/pdf-table-structure.ts'
 import { annotationHex } from './pdf-annotation-tools.ts'
+import PdfTableThemeGallery from './PdfTableThemeGallery.vue'
+import { DEFAULT_PDF_TABLE_STYLE_ID, DEFAULT_PDF_TABLE_STYLE_OPTIONS } from '../../features/pdf/pdf-table-theme.ts'
+import type { PdfTableTheme } from '../../features/pdf/pdf-structured-content.ts'
 
 type Axis = 'row' | 'column'
 type Edge = 'top' | 'right' | 'bottom' | 'left'
@@ -66,10 +69,6 @@ const hasMergeRange = computed(() => tail.value.row !== anchor.value.top || tail
 const rowExtent = computed(() => props.height === null ? null : pdfTableAxisSize(props.body.rowSizes, anchor.value.top, props.height))
 const columnExtent = computed(() => props.width === null ? null : pdfTableAxisSize(props.body.columnSizes, anchor.value.left, props.width))
 const themes = PDF_TABLE_THEMES.map((value, index) => ({ value, label: ['无强调', '浅色', '中等', '深色'][index] }))
-const regions = [
-  { key: 'firstRow', label: '首行' }, { key: 'firstCol', label: '首列' }, { key: 'lastRow', label: '末行' },
-  { key: 'lastCol', label: '末列' }, { key: 'bandRow', label: '交替行' }, { key: 'bandCol', label: '交替列' },
-] as const
 const horizontal = [{ value: 'left', label: '居左' }, { value: 'center', label: '居中' }, { value: 'right', label: '居右' }, { value: 'justify', label: '两端对齐' }]
 const vertical = [{ value: 'top', label: '顶部' }, { value: 'middle', label: '居中' }, { value: 'bottom', label: '底部' }]
 const edges = [{ value: 'top', label: '上' }, { value: 'right', label: '右' }, { value: 'bottom', label: '下' }, { value: 'left', label: '左' }] as const
@@ -176,19 +175,19 @@ function split(): void {
 }
 
 function setTheme(value: unknown): void {
-  if (props.editable && !props.composing && typeof value === 'string' && PDF_TABLE_THEMES.includes(value as PdfTableThemeId)) {
-    emit('update', { ...props.body, theme: { ...props.body.theme, styleId: value as PdfTableThemeId } })
+  if (props.editable && !props.composing && typeof value === 'string' && PDF_TABLE_THEMES.some(theme => theme === value)) {
+    const { snapshot: _snapshot, ...theme } = props.body.theme ?? {}
+    emit('update', { ...props.body, theme: { ...theme, styleId: value } })
   }
 }
 
-function setThemeRegion(region: typeof regions[number]['key'], value: boolean): void {
-  if (props.editable && !props.composing) emit('update', {
-    ...props.body, theme: { ...props.body.theme, options: { ...props.body.theme?.options, [region]: value } },
-  })
+function setGalleryTheme(request: { tableTheme: PdfTableTheme }): void {
+  if (props.editable && !props.composing) emit('update', { ...props.body, theme: request.tableTheme })
 }
 
 function clearTheme(): void {
-  if (props.editable && !props.composing && props.body.theme) emit('update', { ...props.body, theme: undefined })
+  if (props.editable && !props.composing) emit('update', { ...props.body,
+    theme: { styleId: DEFAULT_PDF_TABLE_STYLE_ID, options: { ...DEFAULT_PDF_TABLE_STYLE_OPTIONS } } })
 }
 
 function setPadding(side: Edge, value: unknown): void {
@@ -247,14 +246,14 @@ function setBorder(change: { color?: string; width?: number }): void {
         </div>
       </template>
       <template v-else-if="item.key === 'theme'">
-        <FormItem label="表格主题" :html-for="fieldsId + '-theme'">
-          <Select :id="fieldsId + '-theme'" :value="body.theme?.styleId ?? 'plain'" :options="themes" :virtual="false" size="small"
+        <PdfTableThemeGallery :table="body" :disabled="composing || !editable" @insert="setGalleryTheme" />
+        <FormItem label="兼容主题" :html-for="fieldsId + '-theme'">
+          <Select :id="fieldsId + '-theme'" :value="themes.some(entry => entry.value === body.theme?.styleId) ? body.theme?.styleId : undefined"
+            :options="themes" :virtual="false" size="small" placeholder="保留旧文件的主题"
             :disabled="composing || !editable" @update:value="setTheme" />
         </FormItem>
         <div class="pdf-cell-editor-actions">
-          <Checkbox v-for="region in regions" :key="region.key" :checked="body.theme?.options?.[region.key] ?? false"
-            :disabled="composing || !editable" @update:checked="value => setThemeRegion(region.key, value)">{{ region.label }}</Checkbox>
-          <Button size="small" type="text" :disabled="composing || !editable || !body.theme" @click="clearTheme">恢复默认主题</Button>
+          <Button size="small" type="text" :disabled="composing || !editable" @click="clearTheme">恢复默认主题</Button>
         </div>
       </template>
       <template v-else>

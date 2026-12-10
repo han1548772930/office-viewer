@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import { OfficeStudio } from '../src/api/office-studio.ts'
 import { FOffice } from '../src/api/facade.ts'
 import { createBlankWorkbook, createCell } from '../src/domain/model.ts'
 import { SHEET_ACTIVATION_OPERATION, SET_WORKSHEET_ACTIVE_OPERATION, SHEET_ACTIVATION_OPERATION_IDS,
-  parseSheetActivationInput } from '../src/api/sheet-activation-commands.ts'
+  SET_WORKSHEET_ACTIVATE_COMMAND, SHEET_ACTIVATION_COMMAND_IDS, parseSheetActivationInput } from '../src/api/sheet-activation-commands.ts'
 
 const copy = value => JSON.parse(JSON.stringify(value))
 function workbook(id = 'activation-book') {
@@ -32,6 +32,10 @@ function content(studio, unitId) {
   const snapshot = state(studio, unitId), { activeSheetId: _activeSheetId, ...model } = snapshot.model
   return { ...snapshot, model }
 }
+function activationClock(t) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  t.onTestFinished(() => vi.useRealTimers())
+}
 
 test('activation requires explicit source identifiers and validates compatibility aliases and expectations', () => {
   assert.deepEqual(parseSheetActivationInput({ unitId: 'book', subUnitId: 'sheet' }), { unitId: 'book', subUnitId: 'sheet' })
@@ -52,7 +56,109 @@ test('activation does not invoke parameter accessors or accept inherited source 
   Object.defineProperty(raw, 'subUnitId', { get() { calls++; return 'sheet' } })
   assert.equal(parseSheetActivationInput(raw), undefined); assert.equal(calls, 0)
   assert.equal(parseSheetActivationInput(Object.create({ unitId: 'book', subUnitId: 'sheet' })), undefined)
+  for (const prototype of [null, { unrelated: true }]) {
+    const owned = Object.assign(Object.create(prototype), { unitId: 'book', subUnitId: 'sheet' })
+    assert.deepEqual(parseSheetActivationInput(owned), { unitId: 'book', subUnitId: 'sheet' })
+  }
 })
+
+test('the fixed activation command yields four milliseconds then publishes its nested view operation', async t => {
+  const { studio, unitId, input } = runtime(t), before = content(studio, unitId)
+  activationClock(t)
+  const generic = [], selections = [], changes = []
+  studio.events.addEvent('BeforeCommandExecute', event => generic.push(['before', event.id, event.unitId, event.kind]))
+  studio.events.addEvent('CommandExecuted', event => generic.push(['after', event.id, event.unitId, event.kind]))
+  studio.events.addEvent('SelectionsChanged', event => selections.push(event.sheetId))
+  studio.events.addEvent('ContentChanged', event => changes.push(event))
+  const pending = studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, input())
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.advanceTimersByTimeAsync(3)
+  assert.equal(studio.getWorkbookModel(unitId).activeSheetId, 'one')
+  assert.deepEqual(generic, [['before', SET_WORKSHEET_ACTIVATE_COMMAND, unitId, 'workbook']])
+  assert.deepEqual(content(studio, unitId), before)
+  await vi.advanceTimersByTimeAsync(1)
+  assert.equal(await pending, true)
+  assert.equal(studio.getWorkbookModel(unitId).activeSheetId, 'two')
+  assert.deepEqual(generic, [
+    ['before', SET_WORKSHEET_ACTIVATE_COMMAND, unitId, 'workbook'],
+    ['before', SET_WORKSHEET_ACTIVE_OPERATION, unitId, 'workbook'],
+    ['after', SET_WORKSHEET_ACTIVE_OPERATION, unitId, 'workbook'],
+    ['after', SET_WORKSHEET_ACTIVATE_COMMAND, unitId, 'workbook'],
+  ])
+  assert.deepEqual(selections, ['two']); assert.deepEqual(changes, [])
+  assert.deepEqual(content(studio, unitId), before)
+})
+
+test('the public activation command resolves omitted identifiers while preserving explicit background focus', async t => {
+  const { studio, unitId, input } = runtime(t), before = content(studio, unitId)
+  assert.throws(() => studio.executeCommandSync(SET_WORKSHEET_ACTIVATE_COMMAND, input()), /异步执行/)
+  assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND), true)
+  assert.equal(studio.getWorkbookModel(unitId).activeSheetId, 'one')
+  assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, { subUnitId: 'two' }), true)
+  assert.equal(studio.getWorkbookModel(unitId).activeSheetId, 'two')
+  assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, {}), true)
+  assert.deepEqual(content(studio, unitId), before)
+  studio.createWorkbook(workbook('background-book'), false)
+  const background = content(studio, 'background-book')
+  assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, { unitId: 'background-book', sheetId: 'three' }), true)
+  assert.equal(studio.getWorkbookModel('background-book').activeSheetId, 'three')
+  assert.equal(studio.activeWorkbookId, unitId); assert.equal(studio.editor.state.activeKind, 'workbook')
+  assert.deepEqual(content(studio, 'background-book'), background)
+  assert.deepEqual(content(studio, unitId), before)
+  const accepted = state(studio, unitId)
+  for (const raw of [null, [], input('missing'), input('hidden'), input('two', { unitId: 'missing' }),
+    input('two', { sheetId: 'three' }), { subUnitId: null, sheetId: 'three' }]) {
+    assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, raw), false)
+    assert.deepEqual(state(studio, unitId), accepted)
+  }
+})
+
+for (const canceled of [SET_WORKSHEET_ACTIVATE_COMMAND, SET_WORKSHEET_ACTIVE_OPERATION]) {
+  test(`the public activation command honors cancellation of ${canceled}`, async t => {
+    const { studio, unitId, input } = runtime(t), before = state(studio, unitId), events = []
+    studio.events.addEvent('BeforeCommandExecute', event => {
+      events.push(['before', event.id]); if (event.id === canceled) event.cancel = true
+    })
+    studio.events.addEvent('CommandExecuted', event => events.push(['after', event.id]))
+    assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, input()), false)
+    assert.deepEqual(state(studio, unitId), before)
+    assert.deepEqual(events, canceled === SET_WORKSHEET_ACTIVATE_COMMAND ? [['before', canceled]] : [
+      ['before', SET_WORKSHEET_ACTIVATE_COMMAND], ['before', SET_WORKSHEET_ACTIVE_OPERATION], ['after', SET_WORKSHEET_ACTIVATE_COMMAND],
+    ])
+  })
+}
+
+for (const change of ['params', 'user', 'history', 'content', 'navigation', 'lock', 'permission', 'dispose']) {
+  test(`the delayed activation rejects a ${change} change without overwriting newer state`, async t => {
+    const { studio, unitId, input } = runtime(t), before = state(studio, unitId), raw = input(), events = []
+    activationClock(t)
+    studio.events.addEvent('CommandExecuted', event => events.push(event.id))
+    const pending = studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, raw)
+    await vi.advanceTimersByTimeAsync(0)
+    if (change === 'params') raw.subUnitId = 'three'
+    if (change === 'user') Object.defineProperty(studio, 'currentUserId', { configurable: true, value: 'other' })
+    if (change === 'history') studio.editor.history.clear(unitId)
+    if (change === 'content') studio.executeCommandSync('sheet.command.set-workbook-name', { unitId, name: 'Newer name' })
+    if (change === 'navigation') { studio.activateDocument(studio.activeDocumentId); studio.activateWorkbook(unitId) }
+    if (change === 'lock') {
+      const lease = studio.acquireCommandLock([SHEET_ACTIVATION_OPERATION], { id: 'delayed-lock', message: 'activation locked' }, { unitId })
+      t.onTestFinished(() => lease.dispose())
+    }
+    if (change === 'permission') studio.assertCanViewWorksheet = () => { throw new Error('查看权限已撤销。') }
+    if (change === 'dispose') studio.dispose()
+    const rejected = assert.rejects(pending, change === 'lock' ? /locked|禁用/ : change === 'permission' ? /查看权限/ : /已更改/)
+    await vi.advanceTimersByTimeAsync(4)
+    await rejected
+    assert.equal(events.includes(SET_WORKSHEET_ACTIVE_OPERATION), false)
+    assert.equal(events.includes(SET_WORKSHEET_ACTIVATE_COMMAND), false)
+    if (change === 'dispose') { assert.equal(studio.isDisposed, true); return }
+    const after = state(studio, unitId)
+    assert.equal(after.model.activeSheetId, 'one')
+    assert.equal(after.revision, before.revision + (change === 'content' ? 1 : 0))
+    if (change === 'content') { assert.equal(after.model.name, 'Newer name'); assert.equal(after.undo, before.undo + 1) }
+    else if (change !== 'history') assert.deepEqual(after, before)
+  })
+}
 
 for (const id of SHEET_ACTIVATION_OPERATION_IDS) test(`${id} publishes one view operation without changing content, history or dirty state`, t => {
   const { studio, unitId, input } = runtime(t), before = content(studio, unitId)
@@ -123,17 +229,21 @@ test('stale revision, history, user and workbench expectations reject an otherwi
   assert.deepEqual(state(studio, unitId), before)
 })
 
-test('both operation IDs honor either alias lock and unrelated unit locks stay isolated', t => {
+test('all activation IDs honor any alias lock and unrelated unit locks stay isolated', async t => {
   const { studio, unitId, input } = runtime(t), before = state(studio, unitId)
-  for (const locked of SHEET_ACTIVATION_OPERATION_IDS) {
+  for (const locked of SHEET_ACTIVATION_COMMAND_IDS) {
     const lease = studio.acquireCommandLock([locked], { id: 'activation-lock', message: 'activation locked' }, { unitId })
     try {
       for (const command of SHEET_ACTIVATION_OPERATION_IDS) assert.throws(() => studio.executeCommandSync(command, input()), /locked|禁用/)
+      await assert.rejects(studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, input()), /locked|禁用/)
       assert.deepEqual(state(studio, unitId), before)
     } finally { lease.dispose() }
   }
-  const lease = studio.acquireCommandLock(SHEET_ACTIVATION_OPERATION_IDS, { id: 'other-lock', message: 'other unit' }, { unitId: 'other' })
-  try { assert.equal(studio.executeCommandSync(SHEET_ACTIVATION_OPERATION, input()), true) }
+  const lease = studio.acquireCommandLock(SHEET_ACTIVATION_COMMAND_IDS, { id: 'other-lock', message: 'other unit' }, { unitId: 'other' })
+  try {
+    assert.equal(studio.executeCommandSync(SHEET_ACTIVATION_OPERATION, input()), true)
+    assert.equal(await studio.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, input('three')), true)
+  }
   finally { lease.dispose() }
 })
 
@@ -248,7 +358,7 @@ test('a read-only scoped workbook can change its view without receiving content 
   assert.deepEqual(content(studio, unitId), before)
 })
 
-test('workbook windows keep independent active sheets, selections and operation locks', t => {
+test('workbook windows keep independent active sheets, selections and activation locks', async t => {
   const { studio, unitId, book } = runtime(t), before = content(studio, unitId)
   const first = studio.createWorkbenchContext(unitId, { workbookWindow: { activeSheetId: 'one' } })
   const second = studio.createWorkbenchContext(unitId, { workbookWindow: { activeSheetId: 'one' } })
@@ -259,10 +369,12 @@ test('workbook windows keep independent active sheets, selections and operation 
   assert.equal(book.getActiveSheet().getSheetId(), 'one'); assert.deepEqual(content(studio, unitId), before)
   first.setSelections(unitId, 'two', [{ startRow: 6, endRow: 6, startColumn: 2, endColumn: 2 }])
   assert.equal(first.editor.state.selectedRange.startRow, 6); assert.equal(studio.editor.state.selectedRange.startRow, 0)
-  const lease = first.acquireCommandLock(SHEET_ACTIVATION_OPERATION_IDS, { id: 'window-lock', message: 'window locked' }, { unitId })
+  const lease = first.acquireCommandLock(SHEET_ACTIVATION_COMMAND_IDS, { id: 'window-lock', message: 'window locked' }, { unitId })
   try {
     assert.throws(() => firstBook.setActiveSheet('three'), /locked/)
-    assert.equal(secondBook.setActiveSheet('two').getSheetId(), 'two')
+    await assert.rejects(first.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, { unitId, subUnitId: 'three' }), /locked/)
+    assert.equal(await second.executeCommand(SET_WORKSHEET_ACTIVATE_COMMAND, { unitId, subUnitId: 'two' }), true)
+    assert.equal(secondBook.getActiveSheet().getSheetId(), 'two')
     assert.equal(book.getActiveSheet().getSheetId(), 'one'); assert.deepEqual(content(studio, unitId), before)
   } finally { lease.dispose() }
 })

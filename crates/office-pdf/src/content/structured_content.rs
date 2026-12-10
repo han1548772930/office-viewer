@@ -232,8 +232,8 @@ pub struct PdfTableCell {
     pub style: Option<PdfTableCellStyle>,
 }
 
-/// Built-in table appearance color palette.
-#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+/// Table style identity, retaining the four legacy palette names.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum PdfTableThemeId {
@@ -242,6 +242,22 @@ pub enum PdfTableThemeId {
     Light,
     Medium,
     Dark,
+    /// Univer presets and author-defined themes retain their exact durable identity.
+    #[serde(untagged)]
+    Named(String),
+}
+
+impl PdfTableThemeId {
+    /// Returns the unchanged serialized style identity.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Plain => "plain",
+            Self::Light => "light",
+            Self::Medium => "medium",
+            Self::Dark => "dark",
+            Self::Named(id) => id,
+        }
+    }
 }
 
 /// Table regions optionally styled by the selected palette.
@@ -266,6 +282,32 @@ pub struct PdfTableTheme {
     pub style_id: Option<PdfTableThemeId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<PdfTableThemeOptions>,
+    /// Authored region styles survive plugin disposal, native save, and reopen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<PdfTableThemeSnapshot>,
+}
+
+/// Detached conditional table theme; all lengths and strokes use PDF points.
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PdfTableThemeSnapshot {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whole_table: Option<PdfTableCellStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band_row: Option<PdfTableCellStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band_col: Option<PdfTableCellStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_col: Option<PdfTableCellStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_col: Option<PdfTableCellStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_row: Option<PdfTableCellStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_row: Option<PdfTableCellStyle>,
 }
 
 /// Authored element content kept independent from its derived PDF appearance.
@@ -294,6 +336,8 @@ pub enum PdfStructuredContent {
         column_sizes: Vec<f64>,
         cells: Vec<PdfTableCell>,
         merges: Vec<PdfTableRange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        default_cell_style: Option<PdfTableCellStyle>,
         #[serde(skip_serializing_if = "Option::is_none")]
         theme: Option<PdfTableTheme>,
     },
@@ -426,6 +470,30 @@ fn cell_style(style: &PdfTableCellStyle) -> Result<(), PdfError> {
     Ok(())
 }
 
+fn table_theme(theme: &PdfTableTheme, remaining: &mut usize) -> Result<(), PdfError> {
+    if theme.style_id.as_ref().is_some_and(|id| {
+        id.as_str().trim().is_empty() || id.as_str().len() > 256
+    }) {
+        return Err(PdfError::Invalid("Invalid PDF table theme identity"));
+    }
+    let Some(snapshot) = &theme.snapshot else { return Ok(()); };
+    if snapshot.id.trim().is_empty() || snapshot.id.len() > 256 || snapshot.name.len() > 1024
+        || theme.style_id.as_ref().is_some_and(|id| id.as_str() != snapshot.id)
+    {
+        return Err(PdfError::Invalid("Invalid PDF table theme snapshot"));
+    }
+    *remaining = remaining.checked_sub(snapshot.id.len() + snapshot.name.len()).ok_or(PdfError::Limit)?;
+    let regions = [&snapshot.whole_table, &snapshot.band_row, &snapshot.band_col,
+        &snapshot.first_col, &snapshot.last_col, &snapshot.first_row, &snapshot.last_row];
+    for style in regions.into_iter().flatten() {
+        cell_style(style)?;
+        if let Some(family) = &style.font_family {
+            *remaining = remaining.checked_sub(family.len()).ok_or(PdfError::Limit)?;
+        }
+    }
+    Ok(())
+}
+
 impl PdfStructuredContent {
     pub(super) fn validate(&self, remaining: &mut usize) -> Result<(), PdfError> {
         let mut ids = BTreeSet::new();
@@ -478,7 +546,8 @@ impl PdfStructuredContent {
                 column_sizes,
                 cells,
                 merges,
-                ..
+                default_cell_style,
+                theme,
             } => {
                 let Some(count) = row_count
                     .checked_mul(*column_count)
@@ -521,6 +590,8 @@ impl PdfStructuredContent {
                         cell_style(style)?;
                     }
                 }
+                if let Some(style) = default_cell_style { cell_style(style)?; }
+                if let Some(theme) = theme { table_theme(theme, remaining)?; }
                 return Ok(());
             }
         };

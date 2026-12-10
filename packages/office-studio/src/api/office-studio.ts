@@ -1,7 +1,8 @@
 import { prepareDocumentRevisionActor, registerDocumentRevisionCommands } from './document-revision-commands.ts'
 import { captureOfficeHistoryCommandTarget, registerOfficeHistoryCommands } from './office-history-commands.ts'
 import { captureSheetActivationTarget, registerSheetActivationCommands } from './sheet-activation-commands.ts'
-import { captureDocumentContentControlRibbonCommandTarget, registerDocumentContentControlRibbonCommands } from './document-content-control-ribbon-commands.ts'
+import { captureDocumentContentControlRibbonCommandTarget, clearDocumentContentControlEditors, registerDocumentContentControlRibbonCommands } from './document-content-control-ribbon-commands.ts'
+import { captureDocumentTableUiCommandTarget, clearDocumentTableEditors, registerDocumentTableUiCommands } from './document-table-ui-commands.ts'
 import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
 import { disposeDocumentSpelling, registerDocumentSpellingCommands } from './document-spelling-commands'
 import { disposeSheetCellNoteEditor, registerSheetCellNoteCommands, sheetCellNoteRange } from './sheet-cell-note-commands'
@@ -3177,6 +3178,8 @@ export class OfficeStudio {
     }
     if (this.documents.has(id)) {
       clearDocumentShapeEditors(this, id)
+      clearDocumentContentControlEditors(this, id)
+      clearDocumentTableEditors(this, id)
       this.releaseDocumentWatermarkEditors(id)
       this.releaseDocumentPrintEditors(id)
       disposeDocumentImageEditors(this, id)
@@ -3213,7 +3216,7 @@ export class OfficeStudio {
     disposeStudioParserClients(this); disposeStudioWriterClients(this); disposeStudioComputeClients(this); disposeStudioSignatureClients(this); disposeOfficeSignatureTasks(this)
     this.editor.parser.cancel()
     disposeSheetFilterPanelEditors(this); disposeSheetFunctionEditors(this)
-    clearSheetShapeEditors(this); clearDocumentShapeEditors(this)
+    clearSheetShapeEditors(this); clearDocumentShapeEditors(this); clearDocumentContentControlEditors(this); clearDocumentTableEditors(this)
     disposeDocumentImageEditors(this); disposeDocumentHeaderFooterEditors(this); disposeDocumentHyperlinkEditors(this)
     cancelDocumentTocPagination(this); disposeDocumentTocLayouts(this); disposeDocumentTocDialogEditors(this)
     disposeDocumentLatexTemplateEditors(this); disposeDocumentLatexPopupEditors(this)
@@ -3236,6 +3239,7 @@ export class OfficeStudio {
     const release = (cleanup: () => void) => { try { cleanup() } catch (error) { this.reportObserverError('LifeCycleChanged', error) } }
     for (const cleanup of [disposePdfUnitsFor, disposeStudioParserClients, disposeStudioWriterClients, disposeStudioComputeClients, disposeStudioSignatureClients, disposeOfficeSignatureTasks, disposeOfficePlugins, disposeWorkbenchMenuRegistry, disposeSheetFilterPanelEditors, disposeSheetCellNoteEditor,
       disposeSheetCellThreadEditor, disposeSheetFunctionEditors, clearSheetWatermarkEditors, clearSheetShapeEditors, clearDocumentShapeEditors,
+      clearDocumentContentControlEditors, clearDocumentTableEditors,
       disposeDocumentImageEditors, disposeDocumentHeaderFooterEditors, disposeDocumentHyperlinkEditors,
       cancelDocumentTocPagination, disposeDocumentTocLayouts, disposeDocumentTocDialogEditors, disposeDocumentSpelling]) release(() => cleanup(this))
     this.releaseDocumentWatermarkEditors()
@@ -4812,6 +4816,7 @@ export class OfficeStudio {
     this.registerCommand<{ unitId: string; startOffset: number; endOffset: number; text?: string; expectedRevision?: number }, boolean>('doc.command.replace-range', ({ unitId, startOffset, endOffset, text = '', expectedRevision }) => this.commitIndexedDocumentInput(unitId, startOffset, endOffset, text, expectedRevision))
     registerDocumentContentControlCommands(this)
     this.stopModelSync.push(registerDocumentContentControlRibbonCommands(this).dispose)
+    this.stopModelSync.push(registerDocumentTableUiCommands(this).dispose)
     registerDocumentCustomXmlCommands(this)
     registerDocumentLatexCommands(this)
     registerDocumentImageCommands(this)
@@ -5036,6 +5041,8 @@ export class OfficeStudio {
   /** A Before listener may reopen the same ID with revision zero. Capture the
    * model owner and history generation before dispatching view/page operations. */
   private captureDocumentTransientCommandTarget(commandId: string, params: unknown): { unitId: string; assertCurrent(): void } | undefined {
+    const tableUiTarget = captureDocumentTableUiCommandTarget(this, commandId, params)
+    if (tableUiTarget) return tableUiTarget
     const contentControlRibbonTarget = captureDocumentContentControlRibbonCommandTarget(this, commandId, params)
     if (contentControlRibbonTarget) return contentControlRibbonTarget
     if (commandId === INVOKE_WORKBENCH_MENU) return workbenchMenuRegistryFor(this).captureInvocation(params)

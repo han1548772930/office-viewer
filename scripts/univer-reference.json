@@ -3,7 +3,7 @@
   "tag": "v1.6.3",
   "commit": "fbd23961232b6704a14c4ff91ab567f20d89023e",
   "repository": "https://github.com/dream-num/univer.git",
-  "referenceDirectory": "../univer-reference",
+  "referenceDirectory": "../univer",
   "cacheDirectory": ".codex-artifacts/univer-1.6.3",
   "productFamilies": ["sheets", "docs", "pdfs"],
   "excludedProductFamilies": ["bases", "boards", "slides"],

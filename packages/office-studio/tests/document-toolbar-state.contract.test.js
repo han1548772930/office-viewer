@@ -389,7 +389,8 @@ test('insert media and adjacent menus expose the selection capabilities of their
   assert.equal(restricted.find(item => item.id === 'doc-latex').disabledReason, 'selection')
   assert.ok(restricted.find(item => item.id === 'doc-insert-table-of-contents').children.every(child => child.disabled))
   const controls = restricted.find(item => item.id === 'doc-controls')
-  assert.equal(controls.params, 'repeatingSection')
+  assert.equal(controls.type, 'menu')
+  assert.equal(controls.commandId, undefined)
   assert.deepEqual(controls.children.filter(child => !child.disabled).map(child => child.params), ['repeatingSection'])
   for (const patch of [{ tableControlInsertion: { repeatingAvailable: false } }, { editingDisabled: true }, { contentControlsAvailable: false }]) {
     const denied = items(patch).find(item => item.id === 'doc-controls')
@@ -397,7 +398,7 @@ test('insert media and adjacent menus expose the selection capabilities of their
   }
   for (const [textControlInsertion, blocked] of [
     [{ inline: true, block: false }, ['repeatingSection', 'group']],
-    [{ inline: false, block: true }, ['picture', 'signature', 'checkbox', 'comboBox', 'dropDownList', 'date']],
+    [{ inline: false, block: true }, ['picture', 'checkbox', 'comboBox', 'dropDownList', 'date', 'signature']],
   ]) {
     const menu = items({ textControlInsertion }).find(item => item.id === 'doc-controls')
     assert.equal(menu.disabled, false)
@@ -408,7 +409,8 @@ test('insert media and adjacent menus expose the selection capabilities of their
     assert.ok(menu.disabled && menu.children.every(child => child.disabled))
   }
   const ordinary = items({}).find(item => item.id === 'doc-controls')
-  assert.equal(ordinary.params, 'richText')
+  assert.equal(ordinary.type, 'menu')
+  assert.equal(ordinary.commandId, undefined)
   assert.ok(ordinary.children.every(child => !child.disabled))
 })
 

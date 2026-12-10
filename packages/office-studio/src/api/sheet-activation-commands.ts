@@ -5,6 +5,9 @@ import type { Disposable } from './events.ts'
 export const SHEET_ACTIVATION_OPERATION = 'sheet.operation.set-active-sheet'
 export const SET_WORKSHEET_ACTIVE_OPERATION = 'sheet.operation.set-worksheet-active'
 export const SHEET_ACTIVATION_OPERATION_IDS = [SHEET_ACTIVATION_OPERATION, SET_WORKSHEET_ACTIVE_OPERATION] as const
+/** Fixed Univer command: yield to the focused tab before its view operation. */
+export const SET_WORKSHEET_ACTIVATE_COMMAND = 'sheet.command.set-worksheet-activate'
+export const SHEET_ACTIVATION_COMMAND_IDS = [SET_WORKSHEET_ACTIVATE_COMMAND, ...SHEET_ACTIVATION_OPERATION_IDS] as const
 
 export interface SheetActivationCommandInput {
   unitId: string
@@ -19,6 +22,12 @@ export interface SheetActivationCommandInput {
   host?: 'workbench'
 }
 
+/** The public command can resolve omitted identifiers from the current workbook. */
+export interface WorksheetActivateCommandInput extends Omit<SheetActivationCommandInput, 'unitId' | 'subUnitId'> {
+  unitId?: string
+  subUnitId?: string
+}
+
 const keys = ['unitId', 'subUnitId', 'sheetId', 'activateUnit', 'expectedRevision', 'expectedHistoryGeneration',
   'expectedNavigationGeneration', 'expectedUserId', 'host'] as const
 function fields(raw: unknown): unknown[] | undefined {
@@ -30,6 +39,17 @@ function fields(raw: unknown): unknown[] | undefined {
     result.push(descriptor?.value)
   }
   return result
+}
+
+function resolveWorksheetActivateInput(studio: OfficeStudio, raw: unknown): SheetActivationCommandInput | undefined {
+  const values = fields(raw === undefined ? {} : raw)
+  if (!values) return undefined
+  const supplied = Object.fromEntries(keys.map((key, index) => [key, values[index]]))
+  const unitId = supplied.unitId === undefined ? studio.activeWorkbookId : supplied.unitId
+  const model = typeof unitId === 'string' ? studio.getWorkbookModel(unitId) : undefined
+  const subUnitId = supplied.subUnitId === undefined && supplied.sheetId === undefined
+    ? model?.activeSheetId : supplied.subUnitId
+  return parseSheetActivationInput({ ...supplied, unitId, subUnitId })
 }
 
 /** Required source identifiers have no implicit active-unit fallback. */
@@ -57,8 +77,9 @@ export function parseSheetActivationInput(raw: unknown): SheetActivationCommandI
 
 /** Called before generic command callbacks and again on the view candidate. */
 export function captureSheetActivationTarget(studio: OfficeStudio, commandId: string, raw: unknown) {
-  if (!(SHEET_ACTIVATION_OPERATION_IDS as readonly string[]).includes(commandId)) return undefined
-  const input = parseSheetActivationInput(raw), before = fields(raw)
+  if (!(SHEET_ACTIVATION_COMMAND_IDS as readonly string[]).includes(commandId)) return undefined
+  const input = commandId === SET_WORKSHEET_ACTIVATE_COMMAND ? resolveWorksheetActivateInput(studio, raw) : parseSheetActivationInput(raw)
+  const before = fields(raw)
   const unitId = input?.unitId, model = unitId ? studio.getWorkbookModel(unitId) : undefined
   const target = model?.sheets.find(sheet => sheet.id === input?.subUnitId)
   const userId = studio.currentUserId, revision = model && unitId ? studio.getWorkbookRevision(unitId) : undefined
@@ -84,7 +105,7 @@ export function captureSheetActivationTarget(studio: OfficeStudio, commandId: st
     identity()
     if (!input || !model || !target) return
     studio.assertCanViewWorksheet(input.unitId, input.subUnitId)
-    if (SHEET_ACTIVATION_OPERATION_IDS.some(id => studio.getCommandDisabledReasons(id, input.unitId).length)) {
+    if (SHEET_ACTIVATION_COMMAND_IDS.some(id => studio.getCommandDisabledReasons(id, input.unitId).length)) {
       throw new Error('工作表激活命令已被禁用。')
     }
     identity()
@@ -98,5 +119,16 @@ export function registerSheetActivationCommands(studio: OfficeStudio): Disposabl
     captured.assertCurrent()
     return studio.applySheetActivationOperation(input.unitId, input.subUnitId, captured.assertCurrent, input.activateUnit === true)
   }))
+  registrations.push(studio.registerCommand<WorksheetActivateCommandInput | undefined, boolean>(SET_WORKSHEET_ACTIVATE_COMMAND, async raw => {
+    const captured = captureSheetActivationTarget(studio, SET_WORKSHEET_ACTIVATE_COMMAND, raw), input = captured?.input
+    if (!captured || !input || !studio.getWorkbookModel(input.unitId)?.sheets.some(sheet => sheet.id === input.subUnitId)) return false
+    captured.assertCurrent()
+    // Univer 1.6.3 set-worksheet-activate.command.ts yields four milliseconds.
+    // Keep the captured source across that task boundary rather than resolving
+    // a replacement active workbook or tab when the timer completes.
+    await new Promise<void>(resolve => setTimeout(resolve, 4))
+    captured.assertCurrent()
+    return studio.executeCommandSync<SheetActivationCommandInput, boolean>(SET_WORKSHEET_ACTIVE_OPERATION, { ...input })
+  }, { asynchronous: true }))
   return { dispose: () => { for (const registration of registrations) registration.dispose() } }
 }

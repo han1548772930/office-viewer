@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { FPdfPage } from '../src/api/pdf-facade.ts'
-import { getPdfTextBoxes, insertPdfTextBox, getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable } from '../src/api/pdf-structured-content.ts'
+import { PdfTextAnchor, getPdfTextBoxes, insertPdfTextBox, getPdfLists, getPdfParagraphs, getPdfTables, insertPdfList, insertPdfParagraph, insertPdfTable } from '../src/api/pdf-structured-content.ts'
 import { tableCellAtPoint, tableCellFrameCommands } from '../src/components/pdf/pdf-content-interaction.ts'
 import { normalizeContentObject, rotateContentBounds, type PdfContentObject } from '../src/features/pdf/pdf-content-object-model.ts'
 import { applyPdfObjectReplacements, pdfObjectReplacementTargets } from '../src/features/pdf/pdf-content-replacement.ts'
@@ -53,6 +53,21 @@ describe('authorable PDF paragraphs, lists, and tables', () => {
     lock()
     expect(() => box.setText('denied')).toThrow(/not accepted/)
     expect(box.getText()).toBe('季度 B')
+  })
+
+  test('text anchor is the 1.6.3 horizontal fallback stored as object alignment', () => {
+    const { page, updates } = fixture()
+    const box = insertPdfTextBox(page, { id: 'anchored', text: 'A', left: 10, top: 10, width: 80, textAnchor: PdfTextAnchor.MIDDLE })
+    expect(box.getData().alignment).toBe('center')
+    expect(box.getTextAnchor()).toBe(PdfTextAnchor.MIDDLE)
+    box.setTextAnchor(PdfTextAnchor.END)
+    expect(box.getData().alignment).toBe('right')
+    expect(box.getTextAnchor()).toBe(PdfTextAnchor.END)
+    box.setTextAnchor(PdfTextAnchor.START)
+    expect(box.getData().alignment).toBe('left')
+    expect(updates()).toBe(2)
+    expect(() => box.setTextAnchor('top' as PdfTextAnchor)).toThrow(/Invalid PDF text anchor/)
+    expect(box.getTextAnchor()).toBe(PdfTextAnchor.START)
   })
 
   test('paragraph edits use stable records and the owning page command', () => {

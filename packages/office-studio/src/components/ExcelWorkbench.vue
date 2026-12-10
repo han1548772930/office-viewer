@@ -122,7 +122,7 @@ import type { FreehandTool } from '../features/drawing-groups/freehand-stroke.ts
 import type { useSheetFreehandCanvas } from './spreadsheet/use-sheet-freehand-canvas.ts'
 import { canConfigurePanelSlicer, readSlicerPanelSourceFields } from '../features/slicer/slicer-panel-state'
 import { OFFICE_HISTORY_COMMANDS } from '../features/history/office-history-ui.ts'
-import { SHEET_ACTIVATION_OPERATION, SHEET_ACTIVATION_OPERATION_IDS } from '../api/sheet-activation-commands.ts'
+import { SHEET_ACTIVATION_OPERATION, SHEET_ACTIVATION_COMMAND_IDS } from '../api/sheet-activation-commands.ts'
 import { sameSheetTabOwner } from '../features/sheet-workbench/sheet-tab-navigation.ts'
 import { resolveSheetSlicerInsertSource, sameSheetSlicerInsertSource, type SheetSlicerInsertSource } from '../features/sheet-workbench/sheet-slicer-insert-context.ts'
 import { slicerPanelOwnerCurrent, type SlicerPanelOwner } from '../features/slicer/slicer-panel-owner'
@@ -751,6 +751,11 @@ const sheetZoomBlocked = computed(() => {
   const studio = props.studio, unitId = workbook.value.id
   return !!editingKey.value || !activeSheet.value || !workbenchActive.value || !!studio && (studio.isDisposed ||
     [SHEET_ZOOM_COMMANDS.set, SHEET_ZOOM_COMMANDS.operation].some(id => studio.getCommandDisabledReasons(id, unitId).length > 0))
+})
+const sheetActivationBlocked = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id
+  return !workbenchActive.value || !!studio && (studio.isDisposed ||
+    SHEET_ACTIVATION_COMMAND_IDS.some(id => studio.getCommandDisabledReasons(id, unitId).length > 0))
 })
 const toolbarZoomBlocked = computed(() => sheetZoomBlocked.value ||
   !!props.studio?.getCommandDisabledReasons(SHEET_ZOOM_COMMANDS.fromToolbar, workbook.value.id).length)
@@ -4202,7 +4207,7 @@ function activateSheet(id: string): boolean {
   }
   if (studio) {
     if (studio.isDisposed || !unitId || studio.activeWorkbookId !== unitId || studio.editor.state.activeKind !== 'workbook'
-      || SHEET_ACTIVATION_OPERATION_IDS.some(command => studio.getCommandDisabledReasons(command, unitId).length)) return false
+      || SHEET_ACTIVATION_COMMAND_IDS.some(command => studio.getCommandDisabledReasons(command, unitId).length)) return false
     const owner = getSheetZoomOwner()
     try { studio.assertCanViewWorksheet(unitId, id) }
     catch (error) { emit('notify', { type: 'warning', message: error instanceof Error ? error.message : '工作表不可查看。' }); return false }
@@ -4261,6 +4266,7 @@ function switchDisplayedSheet(id: string): boolean {
 }
 
 function runWorksheetLifecycle(command: WorksheetLifecycleCommandId, input: WorksheetLifecycleCommandInput): boolean {
+  if (!workbenchActive.value || props.studio?.isDisposed) return false
   if (command !== WORKSHEET_LIFECYCLE_COMMANDS.tabColor && !workbookStructureEditable.value || !finishEdit()) return false
   const studio = props.studio, unitId = workbook.value.id, hostSheetId = activeSheetId.value
   try {
@@ -4331,7 +4337,7 @@ function copySheet(id: string) {
 
 function openWorksheetProtection(id: string) {
   if (!workbook.value.sheets.some(sheet => sheet.id === id)) return
-  activateSheet(id)
+  if (!activateSheet(id)) return
   worksheetProtectionSheetId.value = id
 }
 
@@ -5912,7 +5918,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <WorkbenchUIPart part="custom-footer" :unit-id="workbook.id" />
     <SheetFooter v-if="chrome.footer" :structure-editable="workbookStructureEditable" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
       :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
-      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="sheetZoomBlocked" :get-zoom-owner="getSheetZoomOwner"
+      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :activation-blocked="sheetActivationBlocked" :zoom-blocked="sheetZoomBlocked" :get-zoom-owner="getSheetZoomOwner"
       @view-command="executeRibbon" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"

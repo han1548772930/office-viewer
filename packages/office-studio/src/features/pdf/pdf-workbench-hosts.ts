@@ -1,6 +1,7 @@
 import type { Disposable } from '../../api/events.ts'
 import type { PdfWorkbenchAction, PdfWorkbenchActionParams } from './pdf-workbench-actions.ts'
 import { normalizePdfDestination } from './pdf-destination.ts'
+import { normalizePdfTableTheme } from './pdf-structured-content.ts'
 
 export interface PdfWorkbenchHost {
   current(): boolean
@@ -14,8 +15,9 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
   if (!value || typeof value !== 'object' || !('unitId' in value) || typeof value.unitId !== 'string' || !value.unitId) {
     throw new TypeError('Invalid PDF workbench unit.')
   }
-  const { unitId, pageId, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
+  const { unitId, pageId, objectId, tableTheme, pageIds, index, stampName, zoom, layout, value: setting, at, rows, columns, selectionStart, selectionEnd, destination, direction, step, openPanel, preserveScroll } = value as PdfWorkbenchActionParams
   if (pageId !== undefined && (typeof pageId !== 'string' || !pageId)
+    || objectId !== undefined && (typeof objectId !== 'string' || !objectId.trim() || objectId.length > 256)
     || pageIds !== undefined && (!Array.isArray(pageIds) || !pageIds.length || pageIds.length > 4000
       || pageIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(pageIds).size !== pageIds.length)
     || index !== undefined && !Number.isSafeInteger(index)
@@ -36,6 +38,8 @@ function actionParams(value: unknown): Readonly<PdfWorkbenchActionParams> {
     throw new TypeError('Invalid PDF workbench parameters.')
   }
   return Object.freeze({ unitId, pageId, index, stampName, zoom, layout, value: setting, at: at && Object.freeze([at[0], at[1]] as const), rows, columns, selectionStart, selectionEnd,
+    ...(objectId === undefined ? {} : { objectId }),
+    ...(tableTheme === undefined ? {} : { tableTheme: normalizePdfTableTheme(tableTheme) }),
     ...(preserveScroll === undefined ? {} : { preserveScroll }),
     ...(openPanel === undefined ? {} : { openPanel }),
     ...(direction === undefined ? {} : { direction }), ...(step === undefined ? {} : { step }),

@@ -340,7 +340,7 @@ export function createSheetRibbon(state: SheetRibbonState, translate?: OfficeTra
             clipboardButton('sheet.menu.paste-values', '仅粘贴值', { commandId: 'sheet.command.paste-values' }),
             clipboardButton('sheet.menu.paste-formats', '仅粘贴格式', { commandId: 'sheet.command.paste-formats' }),
             clipboardButton('sheet.menu.paste-column-widths', '仅粘贴列宽', { commandId: 'sheet.command.paste-column-widths' }),
-            clipboardButton('sheet.menu.paste-except-borders', '保留目标边框粘贴', { commandId: 'sheet.command.paste-except-borders' }),
+            clipboardButton('sheet.menu.paste-except-borders', '仅粘贴边框以外内容', { commandId: 'sheet.command.paste-except-borders' }),
             clipboardButton('sheet.menu.paste-formulas', '仅粘贴公式', { commandId: 'sheet.command.paste-formulas' }),
             clipboardButton('sheet.menu.paste-comments', '仅粘贴批注和评论', { commandId: 'sheet.command.paste-comments' }),
             clipboardButton('sheet.menu.paste-link', '粘贴链接', { commandId: 'sheet.command.paste-link' }),

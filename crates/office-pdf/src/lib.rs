@@ -32,7 +32,7 @@ pub use content::search::{
 pub use content::structured_content::{
     PdfBlockTextStyle, PdfListKind, PdfListPreset, PdfParagraphBlock, PdfParagraphStyle,
     PdfStructuredContent, PdfTableCell, PdfTableCellBorders, PdfTableCellPadding,
-    PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions,
+    PdfTableCellStroke, PdfTableRange, PdfTableTheme, PdfTableThemeId, PdfTableThemeOptions, PdfTableThemeSnapshot,
     PdfTableVerticalAlign, PdfTextRun,
 };
 pub use content::structured_layout::{

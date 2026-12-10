@@ -193,6 +193,17 @@ test('hidden and veryHidden states retain one visible sheet and restore an acces
   assert.equal(planWorksheetLifecycle(source, WORKSHEET_LIFECYCLE_COMMANDS.hidden, { subUnitId: 'data' }, 'owner').changed, false)
 })
 
+test('the hidden command rejects the visible state while the show command restores and activates the sheet', () => {
+  const source = planWorksheetHiddenState(fixture(), 'data', 2, 'owner').workbook, before = structuredClone(source)
+  const rejected = planWorksheetLifecycle(source, WORKSHEET_LIFECYCLE_COMMANDS.hidden, { subUnitId: 'data', hidden: 0 }, 'owner')
+  assert.equal(rejected.changed, false)
+  assert.deepEqual(rejected.workbook, before); assert.deepEqual(source, before)
+  const shown = planWorksheetLifecycle(source, WORKSHEET_LIFECYCLE_COMMANDS.show, { subUnitId: 'data' }, 'owner')
+  assert.equal(shown.changed, true)
+  assert.equal(worksheetHiddenState(shown.workbook.sheets[0]), 0)
+  assert.equal(shown.workbook.activeSheetId, 'data'); assert.deepEqual(source, before)
+})
+
 test('worksheet permissions and remote protected ranges reject lifecycle edits before publishing a candidate', () => {
   const source = fixture()
   source.sheets[0].rowCount = 1_048_576; source.sheets[0].columnCount = 16_384
