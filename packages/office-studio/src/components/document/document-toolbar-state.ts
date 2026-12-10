@@ -19,6 +19,8 @@ const markKeys = ['bold', 'italic', 'underline', 'strike', 'verticalAlign', 'fon
 
 export interface DocumentToolbarState {
   marks: RunPatch
+  /** Font-size menu value, separate from uniform marks used by editing commands. */
+  displayFontSize?: number
   mixedMarks: readonly (keyof RunPatch)[]
   paragraph: Partial<DocumentParagraphStyle>
   /** Alignment selector follows the paragraph at the ordered range start. */
@@ -88,7 +90,7 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
     if (mark.eastAsiaFontFamily && caretUsesEastAsianFont(model, selection)) mark.fontFamily = mark.eastAsiaFontFamily
     marks.push(mark)
   }
-  const { marks: uniform, mixedMarks } = documentToolbarMarks(marks)
+  const { marks: uniform, mixedMarks, displayFontSize } = documentToolbarMarks(marks)
   const paragraph: Partial<DocumentParagraphStyle> = {}
   const mixedParagraph: DocumentParagraphSettingField[] = []
   for (const key of DOCUMENT_PARAGRAPH_SETTING_FIELDS) {
@@ -102,11 +104,11 @@ export function documentToolbarState(model: DocumentModel, selection: DocumentSe
   }
   const firstPreset = presets[0], listPresetMixed = presets.some(preset => preset !== firstPreset)
   const listPreset = listPresetMixed || firstPreset === 'CHECK_LIST' || firstPreset === 'CHECK_LIST_CHECKED' ? undefined : firstPreset
-  return { marks: uniform, mixedMarks, paragraph, mixedParagraph, startAlignment: paragraphs[0]?.align, paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, blockStyle: styles.every((style) => style === styles[0]) ? styles[0] : undefined,
+  return { marks: uniform, mixedMarks, displayFontSize, paragraph, mixedParagraph, startAlignment: paragraphs[0]?.align, paragraphSpacing: { before: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'before'), after: documentParagraphHasSpacing(paragraphs[0] ?? {}, 'after') }, blockStyle: styles.every((style) => style === styles[0]) ? styles[0] : undefined,
     namedStyle: namedStyles[0], listPreset, listPresetMixed, hasSelection: !collapsed, hasTableRange: !!selection.tableSelection, table: documentTableSelection(model, selection) }
 }
 
-function documentToolbarMarks(styles: readonly RunPatch[]): Pick<DocumentToolbarState, 'marks' | 'mixedMarks'> {
+function documentToolbarMarks(styles: readonly RunPatch[]): Pick<DocumentToolbarState, 'marks' | 'mixedMarks' | 'displayFontSize'> {
   const marks: RunPatch = {}, mixedMarks: (keyof RunPatch)[] = []
   for (const key of markKeys) {
     const value = styles[0]?.[key]
@@ -116,7 +118,13 @@ function documentToolbarMarks(styles: readonly RunPatch[]): Pick<DocumentToolbar
     if (uniform) Object.assign(marks, { [key]: value })
     else mixedMarks.push(key)
   }
-  return { marks, mixedMarks }
+  // Univer getStyleInTextRange reports the maximum selected size to the menu.
+  // Do not put it in marks: a mixed range has no single size to apply elsewhere.
+  let displayFontSize: number | undefined
+  for (const { fontSize } of styles) {
+    if (typeof fontSize === 'number' && Number.isFinite(fontSize) && fontSize > 0 && (displayFontSize === undefined || fontSize > displayFontSize)) displayFontSize = fontSize
+  }
+  return { marks, mixedMarks, displayFontSize }
 }
 
 /** Shared character controls use the active header/footer input range and its field caches. */

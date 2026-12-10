@@ -40,10 +40,17 @@ window.sheetFontFixture = {
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
   apiFont: (field, value, address = 'A1') => { const target = api.getActiveWorkbook().getActiveSheet().getRange(address); if (field === 'family') target.setFontFamily(value); else target.setFontSize(value) },
+  primaryInRange: row => studio.setSelections(initial.id, sheet.id,
+    [{ startRow: 0, startColumn: 0, endRow: 2, endColumn: 0 }], { primary: { row, column: 0 }, activeRangeIndex: 0 }),
   fullWorksheet: () => { const next = copy(studio.editor.workbook.model); next.sheets[0].rowCount = 1048576; next.sheets[0].columnCount = 16384; studio.editor.workbook.replace(next); studio.editor.history.clear(studio.activeWorkbookId) },
   newWorkbook: () => { api.createWorkbook({ ...copy(initial), id: 'sheet-font-properties-second' }) },
   activate: id => { studio.activateWorkbook(id) },
   reopen: snapshot => { api.createWorkbook({ ...JSON.parse(snapshot), id: 'sheet-font-properties-reopened' }) },
+  nativeFormatLock: restricted => {
+    const next = copy(studio.editor.workbook.model)
+    next.sheets[0].nativeProtection = { version: 1, flags: { sheet: true, formatCells: restricted } }
+    studio.editor.workbook.replace(next)
+  },
   denyEdit: () => {
     const next = copy(studio.editor.workbook.model)
     next.sheets[0].rangeProtectionRules = [{ id: 'locked-font', permissionId: 'locked-font-permission', ownerUserId: 'owner', allowedUserIds: [], editState: 'onlyMe', viewState: 'othersCanView', description: '', ranges: [{ startRow: 0, endRow: 2, startCol: 0, endCol: 0 }] }]
@@ -143,15 +150,30 @@ test('Escape, blur and incomplete selector drafts leave model and history unchan
   assert.deepEqual(await snapshot(), before); assert.deepEqual(await history(), { undo: 0, redo: 0 }); assert.deepEqual(await commands(), [])
 })
 
-test('mixed-selection steppers use the active cell instead of a mixed selector fallback', async () => {
+test('mixed-selection size display and steppers use the same primary cell', async () => {
   await selectRange('A1:A3')
-  await expect(await fontInput('size')).toHaveValue('')
+  await expect(await fontInput('size')).toHaveValue('9')
   await (await homeItem('sheet.command.increase-font-size')).getByRole('button').click()
   await expect.poll(fonts).toEqual([['Courier New', 10], ['Courier New', 10], ['Courier New', 10]])
   await (await homeItem('sheet.command.decrease-font-size')).getByRole('button').click()
   await expect.poll(fonts).toEqual([['Courier New', 9], ['Courier New', 9], ['Courier New', 9]])
   assert.deepEqual(await history(), { undo: 2, redo: 0 })
   assert.deepEqual((await commands()).map(event => event.id), ['sheet.command.increase-font-size', 'sheet.command.decrease-font-size'])
+})
+
+test('changing the primary within the same range refreshes family and fractional size without an edit', async () => {
+  await page.evaluate(() => {
+    window.sheetFontFixture.apiFont('family', 'Arial', 'A2')
+    window.sheetFontFixture.apiFont('size', 17.5, 'A2')
+  })
+  await selectRange('A1:A3')
+  await expect(await fontInput('family')).toHaveValue('Courier New')
+  await expect(await fontInput('size')).toHaveValue('9')
+  const before = await history()
+  await page.evaluate(() => window.sheetFontFixture.primaryInRange(1))
+  await expect(await fontInput('family')).toHaveValue('Arial')
+  await expect(await fontInput('size')).toHaveValue('17.5')
+  assert.deepEqual(await history(), before)
 })
 
 test('font-size keyboard shortcuts use the active cell and share command history and snapshot reopen', async () => {
@@ -172,6 +194,21 @@ test('font-size keyboard shortcuts use the active cell and share command history
   await page.evaluate(value => window.sheetFontFixture.reopen(value), saved)
   await expect.poll(fonts).toEqual([['Courier New', 9], ['Courier New', 9], ['Courier New', 9]])
   assert.deepEqual(content(await snapshot()), before)
+})
+
+test('grid history matches virtual Z/Y and leaves unrelated modified chords untouched', async () => {
+  await selectRange('A1')
+  await submitFont('size', '15')
+  const key = params => grid().dispatchEvent('keydown', { key: 'Unidentified', ctrlKey: true, bubbles: true, cancelable: true, ...params })
+  await key({ keyCode: 90, key: 'z', altKey: true })
+  await key({ keyCode: 90, key: 'z', metaKey: true })
+  assert.deepEqual(await history(), { undo: 1, redo: 0 })
+  await key({ keyCode: 90 })
+  await expect.poll(history).toEqual({ undo: 0, redo: 1 })
+  await key({ keyCode: 89, key: 'Y', shiftKey: true })
+  assert.deepEqual(await history(), { undo: 0, redo: 1 })
+  await key({ keyCode: 89 })
+  await expect.poll(history).toEqual({ undo: 1, redo: 0 })
 })
 
 test('font-size shortcuts preserve native text selection and publish one rich-text transaction on Enter', async () => {
@@ -254,6 +291,19 @@ test('canceled property commands preserve model and controls become disabled whe
   await button.evaluate(element => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
   assert.deepEqual(await fonts(), [['Courier New', 9], ['Courier New', 19], ['Courier New', 30]])
   assert.deepEqual(await commands(), []); assert.deepEqual(await history(), { undo: 0, redo: 0 })
+})
+
+test('XLSX formatCells gates the grid shortcut and Ribbon even without a collaboration restriction', async () => {
+  await selectRange('A1')
+  await page.evaluate(() => window.sheetFontFixture.nativeFormatLock(true))
+  await expect(await fontInput('size')).toBeDisabled()
+  await grid().press('Control+Shift+.')
+  assert.equal((await fonts())[0][1], 9)
+  assert.deepEqual(await history(), { undo: 0, redo: 0 })
+  await page.evaluate(() => window.sheetFontFixture.nativeFormatLock(false))
+  await expect(await fontInput('size')).toBeEnabled()
+  await grid().press('Control+Shift+.')
+  await expect.poll(async () => (await fonts())[0][1]).toBe(10)
 })
 
 test('workbook switches retain independent font values and histories', async () => {

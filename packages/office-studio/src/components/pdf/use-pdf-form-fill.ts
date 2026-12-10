@@ -16,6 +16,7 @@ export function usePdfFormFill(options: {
   visible: () => boolean
   /** The host commits current input inside its cancellable page command, before switching pages. */
   navigate: (pageId: string) => boolean
+  hasSubmitAction?: (pageId?: string) => boolean
   navigationLocked?: () => boolean
   focus: () => void
   captureFocus?: () => () => void
@@ -43,6 +44,7 @@ export function usePdfFormFill(options: {
   const pageFields = computed(() => fields.value.filter(field => field.pageId === options.pageId.value))
   const navigationFields = computed(() => pdfFormTabOrder(fields.value))
   const editableFields = computed(() => navigationFields.value.filter(field => !field.readOnly))
+  const hasTargets = computed(() => editableFields.value.length > 0 || !!options.hasSubmitAction?.())
   const selected = computed(() => fields.value.find(field => field.id === selectedId.value))
 
   function capture(widgetId: string): FormOwner {
@@ -196,15 +198,16 @@ export function usePdfFormFill(options: {
 
   function toggle(): boolean {
     if (active.value) return stop(true)
-    if (disposed || !options.enabled.value || !options.visible() || !options.permitted() || !options.pdf().can('view')) return false
+    if (!hasTargets.value || disposed || !options.enabled.value || !options.visible() || !options.permitted() || !options.pdf().can('view')) return false
     const context = capture(selectedId.value), pageId = options.pageId.value
     options.stopOtherTools()
     if (disposed || context.pdf !== options.pdf() || context.studio !== options.studio() || context.studio.isDisposed
       || context.userId !== context.studio.currentUserId || context.revision !== options.revision.value
       || context.pdf.getRevision() !== context.revision || pageId !== options.pageId.value || active.value
-      || !options.enabled.value || !options.visible() || !options.permitted() || !context.pdf.can('view')) return false
+      || !hasTargets.value || !options.enabled.value || !options.visible() || !options.permitted() || !context.pdf.can('view')) return false
     active.value = true
-    const first = editableFields.value.find(field => field.pageId === options.pageId.value) ?? editableFields.value[0]
+    const first = editableFields.value.find(field => field.pageId === pageId)
+      ?? (options.hasSubmitAction?.(pageId) ? undefined : editableFields.value[0])
     if (first) {
       if (load(first, true)) return true
       if (context.pdf === options.pdf() && context.studio === options.studio() && context.userId === context.studio.currentUserId) stop(false, false)
@@ -215,7 +218,7 @@ export function usePdfFormFill(options: {
   }
 
   function reset(clear: boolean): boolean {
-    if (publishing || !canFill() || composing.value) return false
+    if (publishing || !canFill() || composing.value || !editableFields.value.length) return false
     const epoch = focusEpoch, originalDraft = draft.value
     const context = capture(selectedId.value), command = clear ? PDF_COMMANDS.clearFormFields : PDF_COMMANDS.resetFormFields
     if (context.studio.getCommandDisabledReasons(command, context.pdf.getId()).length) return false
@@ -271,6 +274,6 @@ export function usePdfFormFill(options: {
   watch(composing, value => { if (!value) refresh() })
   onScopeDispose(() => { disposed = true; discard() })
 
-  return { active, fields, navigationFields, pageFields, editableFields, selected, draft, focusRequest, properties, error, composing,
+  return { active, fields, hasTargets, navigationFields, pageFields, editableFields, selected, draft, focusRequest, properties, error, composing,
     toggle, select, pickOnCanvas, reachable, canNavigate, navigate, stop, reset, commit, change, cancelDraft, releaseField }
 }

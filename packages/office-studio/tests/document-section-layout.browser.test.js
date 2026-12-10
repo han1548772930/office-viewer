@@ -495,7 +495,7 @@ test('mounted TOC Canvas tab halves preserve one UTF-16 offset and numeric typin
   const bridge = page.getByLabel('文档文字输入', { exact: true })
   for (const zoom of [100, 150]) {
     await page.evaluate(value => window.documentSectionFixture.zoom(value), zoom)
-    await expect(page.locator('.zoom-value')).toContainText(zoom + '%')
+    await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue(zoom + '%')
     assertNativeTocStops(await renderedNativeToc())
     const left = await page.evaluate(async () => window.documentSectionFixture.canvasTabPoint('toc-one', 0.25))
     await page.mouse.click(left.x, left.y)

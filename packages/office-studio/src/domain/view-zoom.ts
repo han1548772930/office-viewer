@@ -19,3 +19,13 @@ export function viewWheelZoomRatio(current: number, event: Pick<WheelEvent, 'del
   const step = Math.max(-maxStep, Math.min(maxStep, -pixels * 0.008))
   return normalizeViewZoomRatio(Math.round((ratio + step) * 100) / 100)
 }
+
+/** Fixed Univer ZoomInput accepts a finite number with an optional trailing %. */
+export function parseViewZoomPercent(raw: string): number | undefined {
+  const text = raw.trim().replace(/%$/, '').trim(), value = Number(text)
+  if (!text || !Number.isFinite(value)) return undefined
+  return Math.round(Math.min(400, Math.max(10, value)))
+}
+
+export const DOCUMENT_VIEW_ZOOM_PRESETS = [50, 80, 100, 130, 150, 170, 200, 400] as const
+export const SHEET_VIEW_ZOOM_PRESETS = [50, 75, 100, 125, 150, 175, 200, 400] as const

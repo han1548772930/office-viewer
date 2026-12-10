@@ -146,6 +146,52 @@ test('PDF commands share cancellable events and unit locks across toolbar, menu,
   await expect(goNext).toBeHidden()
 })
 
+test('PDF zoom buttons preserve odd percentages and the slider uses bounded keyboard steps', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const status = workbench.getByRole('contentinfo', { name: 'PDF 状态栏' })
+  const slider = status.getByRole('slider', { name: 'PDF 缩放' })
+  await evaluateWorkbench(page, ({ officeAPI, studio }) => {
+    studio.executeCommandSync('pdf.ui.set-zoom', { unitId: officeAPI.getActivePdf()!.getId(), zoom: 114 })
+  })
+  await status.getByRole('button', { name: '放大', exact: true }).click()
+  await expect(slider).toHaveAttribute('aria-valuenow', '124')
+  await status.getByRole('button', { name: '缩小', exact: true }).click()
+  for (const [key, percentage] of [['ArrowLeft', '104'], ['PageUp', '204'], ['ArrowUp', '214'],
+    ['End', '400'], ['PageDown', '300'], ['Home', '10'], ['PageDown', '10']] as const) {
+    await slider.press(key)
+    await expect(slider).toHaveAttribute('aria-valuenow', percentage)
+  }
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(0)
+})
+
+test('PDF percent entry commits once, restores rejected values and shares its command with presets', async ({ page }) => {
+  const workbench = await openPdf(page)
+  const input = workbench.getByRole('textbox', { name: 'PDF 缩放百分比', exact: true })
+  await input.fill(' 124.8% ')
+  await input.press('Enter')
+  await expect(input).toHaveValue('125%')
+  await input.fill('125%px')
+  await input.press('Tab')
+  await expect(input).toHaveValue('125%')
+  const preset = workbench.getByRole('button', { name: 'PDF 缩放百分比预设' })
+  await preset.click()
+  await page.getByRole('menuitem', { name: '170%', exact: true }).click()
+  await expect(input).toHaveValue('170%')
+  const calls = await evaluateWorkbench(page, ({ studio }) => {
+    const seen: string[] = []
+    studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'pdf.ui.set-zoom') { seen.push(event.id); event.cancel = true }
+    })
+    Object.assign(window, { readZoomCalls: () => seen.length })
+    return seen.length
+  })
+  expect(calls).toBe(0)
+  await input.fill('200%')
+  await input.press('Enter')
+  await expect(input).toHaveValue('170%')
+  expect(await page.evaluate(() => (window as Window & { readZoomCalls(): number }).readZoomCalls())).toBe(1)
+})
+
 test('PDF zoom aliases and footer respect shared locks and cancellable zoom events', async ({ page }) => {
   const workbench = await openPdf(page)
   const status = workbench.getByRole('contentinfo', { name: 'PDF 状态栏' })

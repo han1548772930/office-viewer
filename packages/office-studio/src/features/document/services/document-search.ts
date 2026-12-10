@@ -124,7 +124,10 @@ export function applyDocumentSearchMatchesInScope(
     if (!paragraph) throw new RangeError('查找替换的源段落不存在。')
     originTextEdits.push({ startOffset: paragraph.absoluteStart + match.start, endOffset: paragraph.absoluteStart + match.end,
       text: replacement.replace(/\r\n?/g, '\n') })
-    if (permissionContext) assertDocumentPermission(scoped.permissionRules ?? [], permissionContext, 'edit', permissionTargetsForSelection(scoped, range))
+    if (permissionContext) {
+      const targets = permissionTargetsForSelection(scoped, range)
+      for (const action of ['view', 'edit'] as const) assertDocumentPermission(scoped.permissionRules ?? [], permissionContext, action, targets)
+    }
     selection = editCodeBlockText(scoped, range, { text: replacement }, { activeControlId: activeContentControlId }) ?? executeDocumentCommand(scoped, range, {
       id: 'doc.command.insert-text',
       text: replacement,

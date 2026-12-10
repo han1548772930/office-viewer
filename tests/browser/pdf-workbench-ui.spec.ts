@@ -440,6 +440,12 @@ test('PDF precise navigation re-resolves its target after committing a live stru
   const input = paper.getByRole('textbox', { name: '编辑页内文字', exact: true })
   await expect(input).toBeFocused()
   await input.fill('Draft committed by navigation')
+  for (const key of ['f', 'h', 'F3']) {
+    expect(await input.evaluate((element, key) => element.dispatchEvent(new KeyboardEvent('keydown',
+      { key, ctrlKey: key !== 'F3', bubbles: true, cancelable: true })), key)).toBe(true)
+    await expect(input).toBeFocused()
+  }
+  expect(await evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActivePdf()!.getRevision())).toBe(target.revision)
   expect(await evaluateWorkbench(page, ({ officeAPI, studio }, target) => {
     const pdf = officeAPI.getActivePdf()!
     const moved = studio.executeCommandSync('pdf.ui.go-to-page', { unitId: pdf.getId(), pageId: target.pageId,
@@ -579,6 +585,47 @@ for (const title of ['Chapters', 'First chapter']) test(`PDF selecting ${title} 
   expect(await state()).toEqual({ text: 'Accepted from bookmark selection', revision: identity.revision + 1 })
   await viewport.press('ControlOrMeta+z')
   expect((await state()).text).toBe('Before')
+})
+
+test('PDF find shortcuts require the bound modifiers and an enabled shortcut service', async ({ page }) => {
+  await openSource(page)
+  const workbench = page.locator('.pdf-workbench')
+  await workbench.locator('.pdf-viewport').press('ControlOrMeta+f')
+  const find = workbench.getByRole('search', { name: 'PDF 查找' })
+  const query = find.getByRole('textbox', { name: '在 PDF 中查找' })
+  await find.getByRole('checkbox', { name: '区分大小写' }).check()
+  await query.fill('Alpha')
+  const first = find.getByText('1 / 2', { exact: true }), last = find.getByText('2 / 2', { exact: true })
+  await expect(first).toBeVisible()
+  await find.getByRole('button', { name: '查找和替换', exact: true }).click()
+  await expect(query).toBeFocused()
+  const replacement = find.getByRole('textbox', { name: '替换为' })
+  await replacement.focus()
+  for (const key of ['f', 'h']) {
+    expect(await replacement.evaluate((element, key) => element.dispatchEvent(new KeyboardEvent('keydown',
+      { key, ctrlKey: true, bubbles: true, cancelable: true })), key)).toBe(true)
+    await expect(replacement).toBeFocused()
+  }
+  for (const key of ['Control+Enter', 'Alt+Enter', 'Meta+Enter', 'Shift+Escape']) {
+    await query.press(key)
+    await expect(first).toBeVisible()
+  }
+  await evaluateWorkbench(page, ({ officeAPI }) => {
+    const lease = officeAPI.getShortcut().disableShortcut()
+    Object.assign(window, { releaseFindShortcuts: () => lease.dispose() })
+  })
+  await query.press('Enter')
+  await query.press('Escape')
+  await expect(first).toBeVisible()
+  await find.getByRole('button', { name: '下一个结果', exact: true }).click()
+  await expect(last).toBeVisible()
+  await page.evaluate(() => (window as Window & { releaseFindShortcuts(): void }).releaseFindShortcuts())
+  await query.press('Shift+Enter')
+  await expect(first).toBeVisible()
+  await query.press('Enter')
+  await expect(last).toBeVisible()
+  await query.press('Escape')
+  await expect(find).toBeHidden()
 })
 
 test('PDF find keeps the accepted hit on cancelled navigation and shares locks, F3 and IME guards', async ({ page }) => {
@@ -1554,6 +1601,12 @@ test('PDF replace uses the active find settings, current page scope and one nati
     const unitId = officeAPI.getActivePdf()!.getId()
     return ['pdf.ui.replace-page', 'pdf.ui.replace-document'].map(id => studio.executeCommandSync(id, { unitId }))
   })).toEqual([false, false])
+  await query.fill('no-such-PDF-hit')
+  await expect(toolbar.getByText('无结果', { exact: true })).toBeVisible()
+  await expect(toolbar.getByRole('button', { name: '替换本页全部' })).toBeDisabled()
+  await expect(toolbar.getByRole('button', { name: '替换全文档' })).toBeDisabled()
+  expect(await evaluateWorkbench(page, ({ officeAPI, studio }) => studio.executeCommandSync('pdf.ui.replace-document',
+    { unitId: officeAPI.getActivePdf()!.getId() }))).toBe(false)
   await query.fill('Alpha')
   await expect(toolbar.getByText('1 / 2', { exact: true })).toBeVisible()
   await toolbar.getByRole('textbox', { name: '替换为' }).fill('Omega')

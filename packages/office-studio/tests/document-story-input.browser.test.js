@@ -1005,12 +1005,13 @@ test('completed body IME retires synchronous and delayed native echoes without s
   assert.deepEqual(saved.metadata.documentRevisions, after.metadata.documentRevisions)
 })
 
-test('the field-only Ribbon shows mixed values and changes only the requested family and size across cached runs', async () => {
+test('the field-only Ribbon shows the maximum visible font size without rewriting mixed cached runs', async () => {
   await page.evaluate(() => window.documentStoryFixture.mixedField())
   await openHeader(); await nativeSelection(3, 4)
   const before = await snapshot(), fieldBefore = before.sectionHeaderFooters.first.pageFields[0]
   await expect(await characterControl('doc-font-family')).toHaveValue('')
-  await expect(await characterControl('doc-font-size')).toHaveValue('')
+  await expect(await characterControl('doc-font-size')).toHaveValue('小二') // 18pt; the empty cache entity is 28pt
+  assert.deepEqual(await snapshot(), before)
   await setCharacterControl('doc-font-family', 'Tahoma')
   await setCharacterControl('doc-font-size', 20)
   const after = await snapshot(), field = after.sectionHeaderFooters.first.pageFields[0], cache = field.metadata.officeStoryFieldCache.runs

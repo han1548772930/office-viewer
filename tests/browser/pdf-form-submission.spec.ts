@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { evaluateWorkbench } from './helpers/workbench-runtime'
 
-function submissionFixture(flags = 12): Buffer {
+function submissionFixture(flags = 12, readOnly = false): Buffer {
   const art = 'BT /F1 12 Tf 30 260 Td (Native AcroForm submission) Tj ET'
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R /URI << /Base (https://forms.example.test/) >> >>',
@@ -10,7 +10,7 @@ function submissionFixture(flags = 12): Buffer {
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 320] /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R] /Resources << /Font << /F1 9 0 R >> >> >>',
     '<< /Fields [6 0 R 7 0 R 8 0 R] /DA (/F1 12 Tf 0 g) /DR << /Font << /F1 9 0 R >> >> >>',
     `<< /Length ${art.length} >>\nstream\n${art}\nendstream`,
-    '<< /Subtype /Widget /FT /Tx /P 3 0 R /T (Name) /Ff 2 /Rect [30 195 205 220] /V () >>',
+    `<< /Subtype /Widget /FT /Tx /P 3 0 R /T (Name) /Ff ${readOnly ? 3 : 2} /Rect [30 195 205 220] /V (${readOnly ? 'Preset' : ''}) >>`,
     '<< /Subtype /Widget /FT /Tx /P 3 0 R /T (Private) /F 2 /Ff 4 /Rect [30 155 205 180] /V (keep local) >>',
     '<< /Subtype /Widget /FT /Btn /P 3 0 R /T (Send) /Ff 65536 /Rect [30 100 120 130] /MK << /CA (Send application) >> /A 10 0 R >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
@@ -77,6 +77,33 @@ test('a native PDF button submits current required fields after explicit activat
     method: 'GET', format: 'urlEncoded', diagnostic: null }])
   expect(reopened.fields).toContainEqual(expect.objectContaining({ name: 'Name', required: true, value: { kind: 'text', text: 'Alice & Bob' } }))
   expect(requests).toHaveLength(1)
+})
+
+test('a prefilled read-only form can enter fill mode and activate its native submit button', async ({ page }) => {
+  const requests: string[] = []
+  await page.route('https://forms.example.test/receive**', async route => {
+    requests.push(route.request().url())
+    await route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.goto('/')
+  await page.locator('.file-picker-host input[type=file]').setInputFiles({ name: 'Preset.pdf', mimeType: 'application/pdf', buffer: submissionFixture(12, true) })
+  const workbench = page.locator('.pdf-workbench'), viewport = workbench.locator('.pdf-viewport')
+  await workbench.getByRole('tab', { name: '插入', exact: true }).click()
+  await workbench.getByRole('button', { name: '表单工具', exact: true }).click()
+  await workbench.getByRole('button', { name: '开始填写', exact: true }).click()
+  await expect(workbench.getByRole('button', { name: '清空表单', exact: true })).toBeDisabled()
+  await expect(workbench.getByRole('button', { name: '下一个字段', exact: true })).toBeDisabled()
+  expect(requests).toHaveLength(0)
+  const submit = viewport.getByRole('button', { name: '向 forms.example.test 提交表单' })
+  await viewport.focus()
+  await viewport.press('Tab')
+  await expect(submit).toBeFocused()
+  await submit.press('Enter')
+  await expect(workbench.getByText('表单已提交', { exact: true })).toBeVisible()
+  expect(requests).toHaveLength(1)
+  expect(new URL(requests[0]!).searchParams.get('Name')).toBe('Preset')
+  await workbench.getByRole('button', { name: '结束填写', exact: true }).click()
+  await expect(viewport.locator('.pdf-form-submit-widget')).toHaveCount(0)
 })
 
 test('whole-PDF SubmitForm posts the native edited file once and respects export denial', async ({ page }) => {

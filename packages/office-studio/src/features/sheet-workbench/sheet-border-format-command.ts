@@ -1,3 +1,4 @@
+import { assertNativeSheetOperation } from '../sheet-protection/sheet-native-capabilities.ts'
 import { createCell, type CellRange, type SpreadsheetSheet } from '../../domain/model.ts'
 import { parseCellKey, setSheetViewCellStyleProperties, sheetViewCellAt, type ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { canEditProtectedRanges, canEditWorksheetProtection } from '../sheet-protection/range-protection.ts'
@@ -80,6 +81,7 @@ export function sheetBorderFormatInputRanges(input?: SheetBorderFormatCommandInp
 }
 
 function assertEditable(sheet: SpreadsheetSheet | ExcelSheetView, ranges: readonly CellRange[], userId: string): void {
+  assertNativeSheetOperation(sheet, 'formatCells')
   assertSheetBorderRanges(ranges)
   if (!canEditWorksheetProtection(sheet, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('边框选区或相邻边段受保护，不能修改边框。')
 }

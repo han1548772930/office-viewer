@@ -141,6 +141,7 @@ import { type SheetBorderOptions } from '../features/sheet-workbench/sheet-toolb
 import { classifySheetNumberFormat } from '../features/sheet-workbench/sheet-number-format'
 import { applySheetViewNumberFormatCommand, numberFormatActionForCommand, SHEET_NUMBER_FORMAT_COMMANDS, type SheetNumberFormatCommandInput } from '../features/sheet-workbench/sheet-number-format-command.ts'
 import { applySheetViewFontFormatCommand, fontFormatActionForCommand, sheetFontFormatCommandForShortcut, SHEET_FONT_FORMAT_COMMAND_IDS, type SheetFontFormatCommandInput } from '../features/sheet-workbench/sheet-font-format-command.ts'
+import { sheetHistoryDirection } from '../features/sheet-workbench/sheet-history-shortcut.ts'
 import { sheetStyleSelectionProbes } from '../features/sheet-workbench/sheet-style-selection.ts'
 import { applySheetViewBorderFormatCommand, borderFormatActionForCommand, createSheetBorderFormatState, SHEET_BORDER_FORMAT_COMMAND_IDS, SHEET_BORDER_FORMAT_COMMANDS, sheetBorderFormatCommandInput, sheetBorderFormatOptions, type SheetBorderFormatCommandInput, type SheetBorderFormatState } from '../features/sheet-workbench/sheet-border-format-command.ts'
 import { rememberSheetColor, sheetBorderColor, sheetOpaqueColorHex, type SheetColorField, type SheetColorMemory } from '../features/sheet-workbench/sheet-colors.ts'
@@ -734,12 +735,25 @@ watch([() => props.studio, () => workbook.value.id], ([studio, unitId], _previou
   const guard = studio.registerWorksheetZoomGuard(unitId, () => props.studio === studio && workbook.value.id === unitId && workbenchActive.value && Boolean(editingKey.value))
   onCleanup(() => guard.dispose())
 }, { immediate: true })
+const sheetZoomOwner = computed(() => [props.studio, workbook.value.id, activeSheetId.value, userId.value])
+const sheetZoomBlocked = computed(() => {
+  const studio = props.studio, unitId = workbook.value.id
+  return !!editingKey.value || !activeSheet.value || !workbenchActive.value || !!studio && (studio.isDisposed ||
+    [SHEET_ZOOM_COMMANDS.set, SHEET_ZOOM_COMMANDS.operation].some(id => studio.getCommandDisabledReasons(id, unitId).length > 0))
+})
+const toolbarZoomBlocked = computed(() => sheetZoomBlocked.value ||
+  !!props.studio?.getCommandDisabledReasons(SHEET_ZOOM_COMMANDS.fromToolbar, workbook.value.id).length)
 function setActiveSheetZoom(percent: number, fromToolbar = false): boolean {
   const studio = props.studio, unitId = workbook.value.id, sheet = activeSheet.value
-  if (!Number.isFinite(percent) || !sheet || editingKey.value || !workbenchActive.value) return false
+  if (!Number.isFinite(percent) || !sheet || (fromToolbar ? toolbarZoomBlocked.value : sheetZoomBlocked.value)) return false
   if (studio && !studio.isDisposed && unitId && studio.getWorkbookModel(unitId)) {
-    return fromToolbar ? studio.executeCommandSync(SHEET_ZOOM_COMMANDS.fromToolbar, { unitId, subUnitId: sheet.id, value: percent })
-      : studio.executeCommandSync(SHEET_ZOOM_COMMANDS.set, { unitId, subUnitId: sheet.id, zoomRatio: percent / 100 })
+    try {
+      return fromToolbar ? studio.executeCommandSync(SHEET_ZOOM_COMMANDS.fromToolbar, { unitId, subUnitId: sheet.id, value: percent })
+        : studio.executeCommandSync(SHEET_ZOOM_COMMANDS.set, { unitId, subUnitId: sheet.id, zoomRatio: percent / 100 })
+    } catch (error) {
+      emit('notify', { type: 'error', message: error instanceof Error ? error.message : '工作表缩放未应用。' })
+      return false
+    }
   }
   const ratio = normalizeSheetZoomRatio(percent / 100)
   sheet.zoom = ratio
@@ -747,11 +761,21 @@ function setActiveSheetZoom(percent: number, fromToolbar = false): boolean {
   standaloneZoom.value = sheetZoomPercent(ratio)
   return true
 }
-function applyChartPageFit({ zoomRatio }: { zoomRatio: number }): void {
+function applyChartPageFit({ zoomRatio, accepted }: { zoomRatio: number; accepted(): void }): void {
   const sheet = activeSheet.value, studio = props.studio, unitId = workbook.value.id
   if (!activeChartPage.value || !sheet || !workbenchActive.value || editingKey.value || !Number.isFinite(zoomRatio) || zoomRatio <= 0) return
-  if (studio && unitId && studio.getWorkbookModel(unitId)) studio.setWorksheetZoomRatio(unitId, sheet.id, zoomRatio, true)
-  else { sheet.zoom = zoomRatio; sheet.zoomToFit = true; standaloneZoom.value = sheetZoomPercent(zoomRatio) }
+  if (studio && unitId && studio.getWorkbookModel(unitId)) {
+    if (sheetZoomBlocked.value) return
+    try {
+      if (!studio.executeCommandSync(SHEET_ZOOM_COMMANDS.set, { unitId, subUnitId: sheet.id, zoomRatio, zoomToFit: true })
+        || props.studio !== studio || workbook.value.id !== unitId || activeSheet.value?.id !== sheet.id
+        || studio.getWorksheetZoomRatio(unitId, sheet.id) !== zoomRatio || !studio.getWorksheetZoomToFit(unitId, sheet.id)) return
+    } catch (error) {
+      emit('notify', { type: 'error', message: error instanceof Error ? error.message : '图表页缩放未应用。' })
+      return
+    }
+  } else { sheet.zoom = zoomRatio; sheet.zoomToFit = true; standaloneZoom.value = sheetZoomPercent(zoomRatio) }
+  accepted()
 }
 const formulaReferencePick = computed(() => {
   const request = functionReferenceRequest.value, target = functionPanelTarget.value, displayed = activeSheet.value
@@ -972,7 +996,7 @@ const slicerCanvasData = useSlicerCanvasData({ studio: () => props.studio, stand
 const slicerControls = computed(() => slicerCanvasData.controls.value.map(control => ({ ...control, styleOwner: toRaw(workbook.value) })))
 const translate = computed(() => createOfficeTranslator(officeLocale.value))
 function t(key: string, fallback: string) { return translate.value(`sheet.${key}`, fallback) }
-const activeCell = computed(() => {
+const activeCell = computed<ExcelCell>(() => {
   const sheet = activeSheet.value
   const position = sheet ? parseCellKey(sheetCellContentKey(sheet, selectedKey.value)) : undefined
   return sheet && position ? sheetViewCellAt(sheet, position.row, position.col) : { value: '' }
@@ -1077,18 +1101,22 @@ const selectionFormat = computed(() => {
     if (!values.length) values.push(fallback)
     return values.every(value => value === values[0]) ? values[0] : undefined
   }
+  const primaryMark = (field: 'bold' | 'italic' | 'underline' | 'strike') => inlineFontEditable.value
+    ? commonFont(field, false) : sheetCellFontValues(activeCell.value, field).every(value => value === true)
   const numberFormatPattern = sheetCellNumberPattern(activeCell.value)
   const numberFormatKind = classifySheetNumberFormat(numberFormatPattern)
   const borderColors = probes.cells.map(cell => sheetBorderColor(cell.border))
   if (!borderColors.length) borderColors.push(null)
   const borderColor = probes.complete && borderColors.every(color => color === borderColors[0]) ? borderColors[0] : undefined
   return {
-    fontFamily: commonFont('family', 'Aptos') ?? null,
-    fontSize: commonFont('size', 11) ?? null,
+    // Univer reads the composed style at the primary cell outside the text editor.
+    // Only a live inline selection should expose a mixed font family or size.
+    fontFamily: inlineFontEditable.value ? commonFont('family', 'Aptos') ?? null : activeCell.value.fontFamily ?? 'Aptos',
+    fontSize: inlineFontEditable.value ? commonFont('size', 11) ?? null : activeCell.value.fontSize ?? 11,
     fontScript: commonFont('script', 'baseline') ?? null,
     numberFormat: numberFormatKind === 'custom' ? null : numberFormatKind,
     numberFormatPattern,
-    bold: commonFont('bold', false), italic: commonFont('italic', false), underline: commonFont('underline', false), strike: commonFont('strike', false),
+    bold: primaryMark('bold'), italic: primaryMark('italic'), underline: primaryMark('underline'), strike: primaryMark('strike'),
     ...getSheetViewLayoutFormatState(activeSheet.value, selectedModelRanges(), parseCellKey(selectedKey.value)!),
     color: commonFont('color', null), background: common('background', null),
     borderColor,
@@ -1683,6 +1711,9 @@ watch(() => props.studio, (studio, _previous, onCleanup) => {
 const officeFonts = inject(OfficeFontListKey, undefined)
 const canFormatSelection = computed(() => !!activeSheet.value && !activeSheet.value.chartSheet && !!selectedRanges.value.length
   && canEditWorksheetProtection(activeSheet.value, userId.value) && canEditProtectedRanges(activeSheet.value, selectedModelRanges(), userId.value))
+// Native XLSX protects formatting independently from entering values or formulas.
+const canStyleSelection = computed(() => canFormatSelection.value
+  && !nativeSheetRestriction(activeSheet.value?.nativeProtection ?? undefined, 'formatCells'))
 const canInsertFormula = computed(() => workbenchActive.value && canFormatSelection.value
   && !activeSheet.value?.chartSheet && !editComposing.value && selectedDrawingRefs.value.length === 0)
 const canQuickFormatSelection = computed(() => workbenchActive.value && canFormatSelection.value
@@ -2345,7 +2376,7 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   clipboardCapabilities: clipboardCapabilities.value,
   direction: officeDirection.value,
   region: officeRegion.value,
-  fontList: menuExtensions.value?.fonts(officeFonts?.value) ?? officeFonts?.value, fontEditable: canFormatSelection.value && !editComposing.value,
+  fontList: menuExtensions.value?.fonts(officeFonts?.value) ?? officeFonts?.value, fontEditable: canStyleSelection.value && !editComposing.value,
   clearFormatEditable: canQuickFormatSelection.value && !nativeSheetRestriction(activeSheet.value?.nativeProtection ?? undefined, 'formatCells'),
   clearContentEditable: canQuickFormatSelection.value,
   mergeEditable: canQuickFormatSelection.value,
@@ -2397,7 +2428,7 @@ const ribbonTabs = computed<ReturnType<typeof createSheetRibbon>>(previous => se
   filterEnabled: activeDataTable.value ? activeDataTable.value.showAutoFilter !== false : Boolean(activeSheet.value?.autoFilter),
   filterHasCriteria: Object.keys((activeDataTable.value ? activeDataTable.value.autoFilter : activeSheet.value?.autoFilter)?.columns ?? {}).length > 0,
   filterCanToggle: canUseDataRange.value,
-  frozen: isFrozen.value, zoom: zoom.value, zoomBlocked: Boolean(editingKey.value), fullscreen: isFullscreen.value,
+  frozen: isFrozen.value, zoom: zoom.value, zoomBlocked: toolbarZoomBlocked.value, fullscreen: isFullscreen.value,
   crosshairEnabled: crosshair.value.enabled, crosshairToken: crosshair.value.token, crosshairPalette: crosshairPalette.value,
   calculationMode: workbook.value.calculationMode ?? 'automatic',
   wrapStrategy: selectionFormat.value.wrapStrategy ?? null,
@@ -3631,6 +3662,12 @@ function handleGridKeydown(event: KeyboardEvent) {
     }
     return
   }
+  const historyDirection = sheetHistoryDirection(event)
+  if (historyDirection) {
+    event.preventDefault()
+    if (historyDirection < 0) undo(); else redo()
+    return
+  }
   if (handleClipboardKeydown(event)) return
   if (handleFillKeydown(event)) return
   if (isSheetQuickSumShortcut(event, typeof navigator !== 'undefined' && /Mac|iPhone|iPad/u.test(navigator.platform))) {
@@ -3670,12 +3707,6 @@ function handleGridKeydown(event: KeyboardEvent) {
   } else if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
     void executeRibbon(SHEET_CLEAR_COMMANDS.content)
-  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
-    event.preventDefault()
-    if (event.shiftKey) redo(); else undo()
-  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
-    event.preventDefault()
-    redo()
   } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
     event.preventDefault()
     beginEdit(selectedKey.value, event.key)
@@ -3742,9 +3773,8 @@ function runCellDraftHistory(direction: -1 | 1, includeText = false): boolean {
 }
 
 function handleInlineFormatHistoryKey(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || !editingKey.value || (!event.ctrlKey && !event.metaKey)) return false
-  const key = event.key.toLowerCase()
-  const direction = key === 'z' ? event.shiftKey ? 1 : -1 : key === 'y' && !event.shiftKey ? 1 : undefined
+  if (!editingKey.value || editComposing.value) return false
+  const direction = sheetHistoryDirection(event)
   if (!direction || !runCellDraftHistory(direction, true)) return false
   event.preventDefault(); event.stopPropagation(); return true
 }
@@ -3761,7 +3791,7 @@ function runInlineFontFormatCommand(commandId: string, params?: unknown): boolea
       emit('notify', { type: 'warning', message: '当前草稿包含局部文字格式，请保持文本类型后继续；草稿已保留。' })
       return true
     }
-    if (editComposing.value || !canFormatSelection.value || !workbenchActive.value) return true
+    if (editComposing.value || !canStyleSelection.value || !workbenchActive.value) return true
     const unitId = workbook.value.id, studio = props.studio, [column, row] = splitKey(session.key)
     const input: SheetCellInlineFontFormatInput = { unitId: unitId ?? 'standalone-input', sheetId: session.sheetId,
       row: row - 1, column, input: recorder.value, session, editTrace: trace, inlineFormats: draft.formats(trace),
@@ -3840,7 +3870,7 @@ async function runLargeFormatCommand(commandId: string, input: SheetFontFormatCo
 
 async function runFontFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
-  if (!sheet || !canFormatSelection.value) return false
+  if (!sheet || !canStyleSelection.value) return false
   const action = fontFormatActionForCommand(commandId, params)
   if (!action) return false
   const ranges = selectedModelRanges()
@@ -3848,7 +3878,7 @@ async function runFontFormatCommand(commandId: string, params?: unknown): Promis
   const primary = { row: row - 1, col: column }
   const value = params && typeof params === 'object' ? 'value' in params ? params.value : undefined : params
   const input: SheetFontFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
-    ...(action.kind === 'size-step' ? { primary } : {}), ...(value !== undefined ? { value } : {}) }
+    ...(action.kind === 'size-step' || action.kind === 'mark' && action.value === undefined ? { primary } : {}), ...(value !== undefined ? { value } : {}) }
   if (ranges.reduce((cells, range) => cells + sheetRangeArea(range), 0) > SHEET_RANGE_WORKER_THRESHOLD) {
     const memoryId = colorMemoryId.value
     const accepted = await runLargeFormatCommand(commandId, input, { operation: 'font', sheetId: sheet.id, ranges, action, primary })
@@ -3873,7 +3903,7 @@ async function runFontFormatCommand(commandId: string, params?: unknown): Promis
 
 async function runLayoutFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
-  if (!sheet || !canFormatSelection.value) return false
+  if (!sheet || !canStyleSelection.value) return false
   const action = layoutFormatActionForCommand(commandId, params)
   if (!action) return false
   const ranges = selectedModelRanges()
@@ -3900,7 +3930,7 @@ async function runLayoutFormatCommand(commandId: string, params?: unknown): Prom
 }
 async function runNumberFormatCommand(commandId: string, params?: unknown, ranges = selectedModelRanges()): Promise<boolean> {
   const sheet = activeSheet.value
-  if (!sheet || !canFormatSelection.value) return false
+  if (!sheet || !canStyleSelection.value) return false
   const action = numberFormatActionForCommand(commandId, params, officeRegion.value)
   if (!action) return false
   const input: SheetNumberFormatCommandInput = { unitId: workbook.value.id, sheetId: sheet.id, ranges,
@@ -3921,7 +3951,7 @@ async function runNumberFormatCommand(commandId: string, params?: unknown, range
   return true
 }
 function openNumberFormatPanel(): void {
-  if (!canFormatSelection.value) return
+  if (!canStyleSelection.value) return
   numberFormatPreview.value = undefined
   validationPanelOpen.value = false
   customNumberFormatOpen.value = true
@@ -3931,7 +3961,7 @@ function closeNumberFormatPanel(): void {
   customNumberFormatOpen.value = false
 }
 function previewNumberFormat(pattern: string | undefined): void {
-  numberFormatPreview.value = customNumberFormatOpen.value && canFormatSelection.value && pattern !== undefined
+  numberFormatPreview.value = customNumberFormatOpen.value && canStyleSelection.value && pattern !== undefined
     ? { pattern, ranges: selectedRanges.value.map(range => ({ ...range })) } : undefined
 }
 async function applyCustomNumberFormat(pattern: string, complete: (applied: boolean) => void): Promise<void> {
@@ -3947,7 +3977,7 @@ function resizeSheetSidebar(sizes: number[]): void {
 }
 async function runBorderFormatCommand(commandId: string, params?: unknown): Promise<boolean> {
   const sheet = activeSheet.value
-  if (!sheet || !canFormatSelection.value) return false
+  if (!sheet || !canStyleSelection.value) return false
   const ranges = selectedModelRanges()
   const input: SheetBorderFormatCommandInput = { ...sheetBorderFormatCommandInput(params), ranges,
     ...(commandId === SHEET_BORDER_FORMAT_COMMANDS.color || commandId === SHEET_BORDER_FORMAT_COMMANDS.style ? { activate: true } : {}) }
@@ -5155,6 +5185,9 @@ async function executeRibbon(commandId: string, params?: unknown) {
     await runClipboardCommand(commandId, params); return
   }
   if (SHEET_FILL_COMMAND_IDS.some(id => id === commandId)) { await runFillCommand(commandId, params); return }
+  if (!canStyleSelection.value && (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId)
+    || SHEET_BORDER_FORMAT_COMMAND_IDS.includes(commandId) || SHEET_LAYOUT_FORMAT_COMMAND_IDS.includes(commandId)
+    || [...Object.values(SHEET_NUMBER_FORMAT_COMMANDS), 'sheet.operation.open-custom-number-format', 'sheet.operation.open.numfmt.panel'].includes(commandId))) return
   if (SHEET_FONT_FORMAT_COMMAND_IDS.includes(commandId) && runInlineFontFormatCommand(commandId, params)) return
   if (commandId === 'sheet.command.set-range-subscript' || commandId === 'sheet.command.set-range-superscript') return
   if (commandId === 'sheet.operation.insert-hyperlink') { openHyperlinkDialog(); return }
@@ -5446,7 +5479,7 @@ watch([() => workbook.value.id, activeSheetId], () => { validationPanelOpen.valu
 watch([() => workbook.value.id, activeSheetId], closeNumberFormatPanel, { flush: 'sync' })
 watch(numberFormatSelectionKey, () => { numberFormatPreview.value = undefined }, { flush: 'sync' })
 watch(editingKey, key => { if (key) closeNumberFormatPanel() }, { flush: 'sync' })
-watch(canFormatSelection, editable => { if (!editable) closeNumberFormatPanel() }, { flush: 'sync' })
+watch(canStyleSelection, editable => { if (!editable) closeNumberFormatPanel() }, { flush: 'sync' })
 watch(customNumberFormatOpen, async numberFormatOpen => {
   if (!numberFormatOpen) numberFormatPreview.value = undefined
   if (numberFormatOpen) return
@@ -5618,7 +5651,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
       :watermark-user="watermarkUser"
       :workbook-revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : standaloneInputGeneration"
       :workbook-history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : standaloneInputGeneration + 1"
-      :can-format="canFormatSelection" :format-painter="formatPainterCanvas" :search-match-at="searchMatchAt" :number-format-preview="numberFormatPreview" :conditional-format-preview="conditionalFormattingPreview"
+      :can-format="canStyleSelection" :format-painter="formatPainterCanvas" :search-match-at="searchMatchAt" :number-format-preview="numberFormatPreview" :conditional-format-preview="conditionalFormattingPreview"
       :copy-range="clipboardCopyRange" :paste-options="clipboardPasteOptions" :fill-options="sheetFillOptions" :clipboard-capabilities="clipboardCapabilities"
       :paste-options-capabilities="clipboardPasteOptionsCapabilities"
       :validation-options="validationOptions" :validation-cell-entry="validationCellEntry" :validation-cell-popup="validationCellPopup" :validation-dropdown-ui="validationDropdownUi"
@@ -5659,7 +5692,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
         <WorkbenchUIPart part="custom-right" :unit-id="workbook.id" />
       </SplitterPanel>
       <SplitterPanel class="sheet-context-panel" :size="sheetSidebarOpen ? sheetSidebarWidth : 0" :min="sheetSidebarOpen ? 280 : 0" :max="800" :resizable="sheetSidebarOpen">
-        <CustomNumberFormatPanel v-if="customNumberFormatOpen" v-model:open="customNumberFormatOpen" :disabled="!canFormatSelection" :date1904="activeDate1904" :current-pattern="numberFormatSource.pattern" :sample-value="numberFormatSource.sample" :selection-key="numberFormatSelectionKey" @preview="previewNumberFormat" @apply="applyCustomNumberFormat" @preference-error="(message) => emit('notify', { type: 'warning', message })" />
+        <CustomNumberFormatPanel v-if="customNumberFormatOpen" v-model:open="customNumberFormatOpen" :disabled="!canStyleSelection" :date1904="activeDate1904" :current-pattern="numberFormatSource.pattern" :sample-value="numberFormatSource.sample" :selection-key="numberFormatSelectionKey" @preview="previewNumberFormat" @apply="applyCustomNumberFormat" @preference-error="(message) => emit('notify', { type: 'warning', message })" />
         <SheetDataValidationPanel v-else-if="validationPanelOpen && dataValidationPanelContext" :key="dataValidationPanelContext.key" :open="validationPanelOpen" :context="dataValidationPanelContext" :source-range="dataValidationPanelContext.defaultRange" :canvas-ranges="selectedModelRanges()" @add="applyQuickDataValidation('add-default')" />
       </SplitterPanel>
     </Splitter>
@@ -5751,7 +5784,7 @@ const { request: removeDuplicatesRequest, editable: removeDuplicatesEditable,
     <WorkbenchUIPart part="custom-footer" :unit-id="workbook.id" />
     <SheetFooter v-if="chrome.footer" :structure-editable="workbookStructureEditable" :sheets="availableSheets" :sheet-order="workbook.sheets.map(sheet => sheet.id)" :workbook-id="workbook.id" :revision="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.getWorkbookRevision(workbook.id) : undefined" :history-generation="studio && !studio.isDisposed && workbook.id && studio.getWorkbookModel(workbook.id) ? studio.editor.history.captureSavepoint(workbook.id).generation : undefined" :active-sheet-id="activeSheetId" :embedded-tab="!!embeddedTab" :zoom="zoom" :statistics="selectedStatistics" :number-format="activeCell.rawNumberFormat ?? activeCell.numberFormat"
       :gridlines="{ visible: activeSheet?.showGridlines !== false, disabled: !activeSheet || !canEditWorksheetProtection(activeSheet, userId) }"
-      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="!!editingKey"
+      :crosshair="crosshair" :crosshair-palette="crosshairPalette" :editor-owner="ribbonEditorOwner" :zoom-blocked="sheetZoomBlocked" :get-zoom-owner="() => sheetZoomOwner"
       @view-command="executeRibbon" @activate="activateSheet" @add="addSheet" @rename="renameSheet" @copy="copySheet" @tab-color="setSheetTabColor" @move="moveSheet" @protect-sheet="openWorksheetProtection" @unprotect-sheet="removeWorksheetProtection" @delete="deleteSheet" @hide="hideSheet" @show="showSheet" @update:zoom="setActiveSheetZoom" />
     <PivotTablePanel v-if="pivotPanelOpen && activeSheet" v-model:open="pivotPanelOpen" :studio="studio" :workbook-id="workbook.id" :sheet-id="activeSheet.id" :source-range="pivotSource" :active="workbenchActive" :standalone="studio ? undefined : standalonePivotContext" />
     <PivotChartPanel v-if="pivotChartContext" :key="pivotChartContext.key" :open="pivotChartPanelOpen" :studio="pivotChartContext.studio" :workbook-id="pivotChartContext.unitId" :sheet-id="pivotChartContext.sheetId"

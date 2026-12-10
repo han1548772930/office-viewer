@@ -40,6 +40,21 @@ describe('native PDF form model', () => {
     expect(() => nativePdfFormDesign({ fields: [{ ...spec, defaultValue: { kind: 'text', text: '𠮷A' } }] }, pages)).toThrow()
   })
 
+  it('copies design geometry and options and rejects combinations the native writer cannot preserve', () => {
+    const bounds: [number, number, number, number] = [.1, .2, .5, .8]
+    const options = [{ label: 'One', value: '1' }]
+    const spec = { id: 'pick', name: 'Pick', kind: 'dropdown' as const, options, widgets: [{ pageId: 'first', bounds }] }
+    const dto = nativePdfFormDesign({ fields: [spec] }, pages)
+    bounds[0] = .3; options[0]!.value = '2'
+    expect(dto.fields[0]!.options?.[0]?.value).toBe('1')
+    expect(dto.fields[0]!.widgets[0]!.bounds[0]).toBe(.1)
+    for (const invalid of [{ ...spec, id: '甲'.repeat(86) }, { ...spec, name: 'A.B' }, { ...spec, multiline: true },
+      { ...spec, multiSelect: true }, { ...spec, options: [...options, ...options] }, { ...spec, label: 'a\tb' },
+      { ...spec, defaultValue: { kind: 'choice' as const, values: ['missing'] } }]) {
+      expect(() => nativePdfFormDesign({ fields: [invalid] }, pages)).toThrow()
+    }
+  })
+
   it('requires an editable retained widget rather than the first widget in paint order', () => {
     const value = { kind: 'text', text: 'edited' } as const
     const widgets = [{ ...text, readOnly: true }, second]
@@ -54,6 +69,12 @@ describe('native PDF form model', () => {
     const radio: NativePdfFormField = { ...text, kind: 'radio', value: { kind: 'button', name: 'A' },
       defaultValue: null, onValue: 'A', noToggleToOff: true }
     expect(() => validatePdfFieldValue([radio], { kind: 'button', name: null })).toThrow()
+    const off = { kind: 'button', name: null } as const
+    const unselected = { ...radio, value: off }
+    expect(validatePdfFieldValue([unselected], off)).toEqual(off)
+    // An unsaved local selection changes the transition even when native /V is Off.
+    expect(() => validatePdfFieldValue([unselected], off, false, radio.value)).toThrow()
+    expect(validatePdfFieldValue([radio], off, false, off)).toEqual(off)
     expect(validatePdfFieldValue([radio], { kind: 'button', name: null }, true)).toEqual({ kind: 'button', name: null })
   })
 

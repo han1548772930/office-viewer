@@ -190,6 +190,24 @@ test('toolbar paste retains HTML runs and uses the same command as the native pa
   expect((await state(page)).model.blocks.flatMap((block) => block.runs).some((run) => run.text === 'Native' && run.italic)).toBe(true)
 })
 
+test('Home paste without Clipboard API offers native paste without first changing the document', async ({ page }) => {
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }))
+  const before = await state(page)
+  const generation = () => evaluateWorkbench(page, ({ officeAPI }) => officeAPI.getActiveDocument()!.getHistoryGeneration())
+  const initialGeneration = await generation()
+  await pasteMode(page, '保留源格式')
+  await expect(page.getByText(/无法读取剪贴板。请按 (Ctrl|⌘)\+V 粘贴/).first()).toBeVisible()
+  await expect(bridge(page)).toBeFocused()
+  expect(await state(page)).toEqual(before)
+  expect(await generation()).toBe(initialGeneration)
+  await bridge(page).evaluate(element => {
+    const transfer = new DataTransfer()
+    transfer.setData('text/plain', 'Native fallback')
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }))
+  })
+  await expect.poll(async () => (await state(page)).text).toContain('Native fallback')
+})
+
 test('plain-text paste ignores source HTML marks and preserves destination formatting', async ({ page }) => {
   await page.evaluate(async () => {
     await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob(['Plain'], { type: 'text/plain' }), 'text/html': new Blob(['<p><strong>Plain</strong></p>'], { type: 'text/html' }) })])

@@ -1,3 +1,4 @@
+import { assertNativeSheetOperation } from '../sheet-protection/sheet-native-capabilities.ts'
 import { createCell, defaultCellStyle, type CellRange, type SheetFontScript, type SpreadsheetCell, type SpreadsheetSheet } from '../../domain/model.ts'
 import { cellKey, parseCellKey, sheetViewCellStylePatch, toExcelCellView, type ExcelSheetView } from '../../services/excelViewAdapter.ts'
 import { cloneModel } from '../../domain/serialization.ts'
@@ -182,6 +183,7 @@ export function assertSheetFontFormatRanges(ranges: readonly CellRange[]): void 
 }
 
 function assertEditable(sheet: SpreadsheetSheet | ExcelSheetView, ranges: readonly CellRange[], userId: string): void {
+  assertNativeSheetOperation(sheet, 'formatCells')
   assertSheetFontFormatRanges(ranges)
   if (!canEditWorksheetProtection(sheet, userId) || !canEditProtectedRanges(sheet, [...ranges], userId)) throw new Error('当前选区受保护，不能修改单元格格式。')
 }
@@ -206,10 +208,10 @@ function fontProperty(action: FontPropertyAction, primarySize: number, allScript
   return { size: action.kind === 'size' ? normalizeSheetFontSize(action.value) ?? fontDefaults.size : nextSheetFontFormatSize(primarySize, action.direction) }
 }
 function fontPrimary(ranges: readonly CellRange[], supplied?: SheetFontPrimaryPosition): SheetFontPrimaryPosition {
-  if (supplied !== undefined && (supplied === null || typeof supplied !== 'object')) throw new TypeError('字号步进主单元格必须包含行列坐标。')
+  if (supplied !== undefined && (supplied === null || typeof supplied !== 'object')) throw new TypeError('字体格式主单元格必须包含行列坐标。')
   const last = ranges.at(-1)!, primary = supplied ?? { row: last.startRow, col: last.startCol }
   assertSheetFontFormatRanges([{ startRow: primary.row, endRow: primary.row, startCol: primary.col, endCol: primary.col }])
-  if (!inScope(ranges, primary.row, primary.col)) throw new RangeError('字号步进主单元格必须位于选区内。')
+  if (!inScope(ranges, primary.row, primary.col)) throw new RangeError('字体格式主单元格必须位于选区内。')
   return primary
 }
 /** Model and standalone view paths share mixed-selection, filtered-row and sparse reset semantics. */
@@ -223,6 +225,7 @@ export function* iterateSheetFontFormatCommand(sheet: SpreadsheetSheet, ranges: 
   const work = reset ? Object.keys(sheet.cells).length
     : ranges.reduce((count, range) => count + (range.endRow - range.startRow + 1) * (range.endCol - range.startCol + 1), 0)
   assertSheetRangeWork(work, 100_000, '字体范围超出当前同步预算，请使用异步字体命令。')
+  const toggleOrigin = action.kind === 'mark' && action.value === undefined ? fontPrimary(ranges, primary) : undefined
   const filtered = new Set(filteredRows)
   let processed = 0
   if (action.kind === 'family' || action.kind === 'size' || action.kind === 'size-step' || action.kind === 'script' || action.kind === 'script-toggle') {
@@ -292,14 +295,14 @@ export function* iterateSheetFontFormatCommand(sheet: SpreadsheetSheet, ranges: 
     }
     return changed
   }
-  let allMarked = true
-  if (action.kind === 'mark' && action.value === undefined) for (const target of sheetFormatRangePositions(ranges, filtered)) {
-    if (++processed % 1024 === 0) yield processed
-    if (target.duplicate || !allMarked) continue
-    const { row, col } = target, cell = sheet.cells[`${row}:${col}`]
-    allMarked = sheetCellFontValues(toExcelCellView(cell ?? { ...createCell(row, col), style: sheetInheritedCellStyle(sheet, row, col, styleContext) }), action.field).every(value => value === true)
+  // SetBold/Italic/Underline/Stroke read only the primary cell (including its
+  // effective rich runs), then apply the same decision to every eligible cell.
+  let value = action.value
+  if (action.kind === 'mark' && toggleOrigin) {
+    const { row, col } = toggleOrigin, cell = sheet.cells[`${row}:${col}`] ?? createCell(row, col)
+    const probe = { ...cell, style: resolveSheetCellStyle(sheet, row, col, sheet.cells[`${row}:${col}`], styleContext) }
+    value = !sheetCellFontValues(toExcelCellView(probe), action.field).every(mark => mark === true)
   }
-  const value = action.kind === 'mark' ? action.value ?? !allMarked : action.value
   const resetColor = action.kind === 'color' && action.value === null
   const targets = resetColor ? Object.values(sheet.cells) : sheetFormatRangePositions(ranges, filtered)
   let changed = false

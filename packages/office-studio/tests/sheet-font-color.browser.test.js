@@ -43,6 +43,8 @@ window.sheetColorFixture = {
   commands: () => copy(commands), notifications: () => copy(notifications),
   themeColors: () => { const token = theme.getDesignToken(studio.workbenchTheme.config.value); return { color: token.colorText, background: token.colorPrimary } },
   cancellations: () => copy(cancellations), styleAt: (row, col) => copy(sheetViewCellAt(view.value.sheets[0], row, col)),
+  selectPrimary: row => studio.setSelections(initial.id, sheet.id,
+    [{ startRow: 0, startColumn: 0, endRow: 2, endColumn: 0 }], { primary: { row, column: 0 }, activeRangeIndex: 0 }),
   cancelColors: value => { canceled.value = value },
   appearance: (isDark, language = 'zh-CN') => { dark.value = isDark; studio.toggleDarkMode(isDark); studio.regionalSettings.setLocale(language) },
   variant: value => { variant.value = value },
@@ -245,6 +247,20 @@ test('mixed font marks, toolbar buttons and desktop shortcuts share the register
   }
   assert.deepEqual(content(await snapshot()), before)
   assert.deepEqual(await history(), { undo: 5, redo: 0 })
+})
+
+test('selecting a bold primary in a mixed range updates feedback and Ctrl+B clears the range', async () => {
+  await selectRange('A1:A3')
+  const bold = (await homeItem('sheet.command.toggle-bold')).getByRole('button')
+  await expect(bold).toHaveAttribute('aria-pressed', 'false')
+  await page.evaluate(() => window.sheetColorFixture.selectPrimary(2))
+  await expect(bold).toHaveAttribute('aria-pressed', 'true')
+  await grid().press('Control+b')
+  await expect.poll(async () => {
+    const model = await snapshot()
+    return [0, 1, 2].map(row => model.sheets[0].cells[row + ':0'].style.font.bold)
+  }).toEqual([false, false, false])
+  assert.deepEqual(await history(), { undo: 1, redo: 0 })
 })
 
 test('custom color edits remain draft until confirmation and cancel restores the initial value and focus', async () => {

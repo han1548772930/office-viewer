@@ -1872,7 +1872,7 @@ export class PdfUnits {
 
   private changeFormValues(unit: PdfUnit, changes: ReadonlyMap<string, PdfFormValueSpec>): boolean {
     this.assert(unit, 'fill')
-    const pages = unit.pages, revision = unit.revision
+    const pages = unit.pages, revision = unit.revision, user = this.commands.currentUserId
     const retained = new Set(pages.map(page => page.sourceIndex))
     const fields = nativeFormFieldsById(unit.fields, retained)
     const current = pdfFormOverrides(pages)
@@ -1883,14 +1883,14 @@ export class PdfUnits {
       const widgets = fields.get(id)
       if (!widgets?.length) throw new RangeError('PDF form field not found.')
       if (allowed && !allowed(id)) throw new Error('当前用户无权填写此 PDF 字段。')
-      const value = validatePdfFieldValue(widgets, spec.value, spec.reset)
       const previous = current.get(id)?.value ?? widgets[0]!.value
+      const value = validatePdfFieldValue(widgets, spec.value, spec.reset, previous)
       if (!samePdfFormValue(previous, value)) accepted.set(id, Object.freeze({ fieldId: id, value, ...(spec.reset ? { reset: true } : {}) }))
     }
     if (!accepted.size) return false
     const next = applyPdfFormOverrides(pages, unit.fields, accepted)
     this.assert(unit, 'fill')
-    if (unit.revision !== revision || unit.pages !== pages) throw cancelPdfTask()
+    if (unit.revision !== revision || unit.pages !== pages || this.commands.currentUserId !== user) throw cancelPdfTask()
     this.commitPages(unit, next, 'fill')
     return true
   }

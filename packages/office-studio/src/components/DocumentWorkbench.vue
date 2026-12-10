@@ -350,7 +350,8 @@ function searchPreference<K extends keyof DocumentSearchPreferences>(key: K) {
 const showFind = searchPreference('open'), searchText = searchPreference('query'), replaceText = searchPreference('replacement')
 const searchCaseSensitive = searchPreference('caseSensitive'), searchWholeWord = searchPreference('wholeWord'), searchInSelection = searchPreference('inSelection'), searchScope = searchPreference('scope')
 const searchPanelRef = ref<InstanceType<typeof DocumentFindReplacePanel>>()
-const searchInputComposing = ref(false)
+const searchInputComposing = ref(false), replaceRevealed = ref(false)
+watch([() => model.value.id, liveDocumentApi], () => { replaceRevealed.value = false }, { flush: 'sync' })
 const searchFeedback = shallowRef<Pick<DocumentSearchReplaceResult, 'success' | 'failure'>>()
 const searchActionError = ref('')
 const searchBusy = ref(false), searchProgress = ref<number>(), searchStatus = ref('')
@@ -607,6 +608,8 @@ const canViewDocument = computed(() => resolveDocumentPermission(model.value.per
 watch([canViewDocument, () => permissionContext.value.userId], ([allowed, user], [, previousUser]) => {
   if (!allowed || user !== previousUser) {
     showFind.value = false; searchFeedback.value = undefined; searchActionError.value = ''
+    searchInSelection.value = false
+    if (user !== previousUser) searchStore.release(model.value.id ?? 'standalone')
     commentsPanelOpen.value = false
     activeCommentId.value = ''
     clearCommentDraft()
@@ -703,7 +706,10 @@ const permissionPanelDisabled = computed(() => !inputStateActive.value || docume
 watch(permissionPanelDisabled, disabled => { if (disabled) permissionPanelOpen.value = false })
 const pageSettingsDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
   || !documentPageSetupCommandState(model.value, permissionContext.value).allowed)
+const zoomOwner = computed(() => [liveDocumentApi.value, props.studio, model.value.id, permissionContext.value.userId])
 const zoomDisabled = computed(() => !inputStateActive.value || documentInputComposing.value
+  || !!(liveDocumentApi.value?.getCommandDisabledReasons('doc.operation.set-zoom-ratio')
+    ?? props.studio?.getCommandDisabledReasons('doc.operation.set-zoom-ratio', model.value.id))?.length
   || !resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value, 'view').allowed)
 const noteInsertState = computed(() => documentNoteInsertState(model.value, selection.value, {
   permission: permissionContext.value, host: editingHost.value,
@@ -2956,20 +2962,41 @@ function dismissTableContextMenu(event?: Event) {
   if (event?.target instanceof HTMLElement && event.target.closest('.document-context-menu')) return
   documentContextMenu.value = undefined
 }
-function openSearchPanel(field: 'query' | 'replacement') {
-  if (searchDisabled.value || searchInputComposing.value) return
-  showFind.value = true
-  void nextTick(() => {
-    if (showFind.value && !searchDisabled.value && !searchInputComposing.value) searchPanelRef.value?.focus(field)
+function searchShortcutsEnabled() { return menuExtensions.value?.shortcuts.isEnabled() !== false }
+function scheduleSearchFocus(open: boolean) {
+  const root = workbenchRef.value, doc = root?.ownerDocument, previous = doc?.activeElement
+  if (!root || !doc) return
+  const owner = previous?.closest('.document-workbench,.excel-workbench,.pdf-workbench')
+  if (owner && owner !== root) return
+  if (!open && previous && previous !== doc.body && !root.contains(previous)) return
+  scheduleInputFocus(() => {
+    if (root !== workbenchRef.value || !root.isConnected || showFind.value !== open || searchDisabled.value || searchInputComposing.value) return
+    // Removal of the old button/field can release focus to body. A newly focused control owns it instead.
+    if (doc.activeElement !== previous && !(doc.activeElement === doc.body && !previous?.isConnected)) return
+    if (open) searchPanelRef.value?.focus()
+    else canvasRef.value?.focus()
   })
+}
+function openSearchPanel(replace = false) {
+  if (searchDisabled.value || searchInputComposing.value) return
+  replaceRevealed.value = replace || (showFind.value && replaceRevealed.value)
+  showFind.value = true
+  scheduleSearchFocus(true)
 }
 function onWorkbenchKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
   if (officeEmbedHasInnerBoundary(workbenchRef.value, event.target)) return
   const key = event.key.toLowerCase()
+  const inSearchPanel = event.target instanceof Element && !!event.target.closest('.find-replace-toolbar')
+  // Panel Escape never falls through to note exit, context menus or format painter.
+  if (inSearchPanel && key === 'escape') return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['f', 'h', 's', 'p'].includes(key)) {
     if (!inputStateActive.value || documentInputComposing.value || searchInputComposing.value) return
-    if ((key === 'f' || key === 'h') && searchDisabled.value) return
+    if (key === 'f' || key === 'h') {
+      const mac = /Mac|iPhone|iPad/u.test(workbenchRef.value?.ownerDocument.defaultView?.navigator.platform ?? '')
+      if (searchDisabled.value || !searchShortcutsEnabled() || event.repeat || (event.ctrlKey === event.metaKey)
+        || event.metaKey && !(mac && key === 'f') || inSearchPanel && (key === 'f' || replaceRevealed.value)) return
+    }
     event.preventDefault(); event.stopPropagation()
     if (key === 'f' || key === 'h') {
       onRibbonExecute(key === 'h' ? 'ui.operation.open-replace-dialog' : 'ui.operation.open-find-dialog')
@@ -3484,7 +3511,7 @@ function activateSearchSelection(range: DocumentSelection, host?: DocumentAuxili
   activeContentControlId.value = undefined; documentContextMenu.value = undefined
   const state = api?.getInputState(), epoch = inputStateEpoch
   void nextTick(() => {
-    if (api !== liveDocumentApi.value || !inputStateActive.value || searchInputComposing.value || documentInputComposing.value || epoch !== inputStateEpoch
+    if (api !== liveDocumentApi.value || !canViewDocument.value || !inputStateActive.value || searchInputComposing.value || documentInputComposing.value || epoch !== inputStateEpoch
       || !sameDocumentBlockHost(host, editingHost.value) || JSON.stringify(selection.value) !== JSON.stringify(range)) return
     const latest = api?.getInputState()
     if (api && (!state?.valid || !latest?.valid || state.generation !== latest.generation || state.modelRevision !== api.getModelRevision())) return
@@ -3539,9 +3566,7 @@ function replaceSearchMatches(matches: readonly DocumentContentSearchMatch[], fo
       searchFeedback.value = { success: result.success, failure: result.failure }
       if (result.changed && result.selection) activateSearchSelection(result.selection, result.host, false, false)
     }
-    if (focusQuery) scheduleInputFocus(() => {
-      if (showFind.value && !searchDisabled.value && !searchInputComposing.value) searchPanelRef.value?.focus('query')
-    })
+    if (focusQuery) scheduleSearchFocus(true)
   } catch (error) {
     searchActionError.value = error instanceof Error ? error.message : String(error)
   }
@@ -3550,7 +3575,7 @@ function closeFind() {
   if (searchInputComposing.value) return
   if (!showFind.value) return
   showFind.value = false
-  scheduleInputFocus(() => { if (!showFind.value && !searchDisabled.value) canvasRef.value?.focus() })
+  scheduleSearchFocus(false)
 }
 const clipboardPermissions = computed(() => documentInputComposing.value || legacyStoryActive.value || imageOverlayActive.value
   ? { copy: false, cut: false }
@@ -3559,15 +3584,16 @@ const clipboardPermissions = computed(() => documentInputComposing.value || lega
   : selectedShapeId.value ? documentShapeClipboardPermissions(editingModel.value,selectedShapeId.value,permissionContext.value)
   : documentClipboardPermissions(editingModel.value, selection.value, permissionContext.value, selectedImageIds.value,
     !(editingHost.value?.kind === 'story' && storyLinkedToPrevious.value)))
+const canCutSelection = computed(() => nativeDocumentProtectionAllows(model.value, 'edit') && clipboardPermissions.value.cut)
 const canPasteSelection = computed(() => !documentInputComposing.value && !imageOverlayActive.value && canEditContextSelection.value
   && resolveDocumentPermission(model.value.permissionRules ?? [], permissionContext.value,
     'view', permissionTargetsForSelection(editingModel.value, selection.value)).allowed)
-const canStartPaste = computed(() => inputStateActive.value && !shapeEditor.textOpen.value && (legacyStoryActive.value
+const canStartPaste = computed(() => inputStateActive.value && nativeDocumentProtectionAllows(model.value, 'edit') && !shapeEditor.textOpen.value && (legacyStoryActive.value
   ? !documentInputComposing.value && !imageOverlayActive.value && canEditStory.value && !storyLinkedToPrevious.value : canPasteSelection.value))
 const clipboardRibbonState = computed(() => {
   const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard
-  const writable = !!clipboard?.write || !!clipboard?.writeText, readable = !!clipboard?.read || !!clipboard?.readText
-  return { copy: writable && clipboardPermissions.value.copy, cut: writable && clipboardPermissions.value.cut, paste: readable && canStartPaste.value }
+  const writable = !!clipboard?.write || !!clipboard?.writeText
+  return { copy: writable && clipboardPermissions.value.copy, cut: writable && canCutSelection.value, paste: canStartPaste.value }
 })
 
 function captureClipboardTarget() {
@@ -3585,7 +3611,7 @@ function captureClipboardTarget() {
 
 async function copySelection(cut = false, transfer?: DataTransfer) {
   if (!inputStateActive.value || legacyStoryActive.value || documentInputComposing.value || imageOverlayActive.value) return
-  if (!clipboardPermissions.value[cut ? 'cut' : 'copy']) {
+  if (!(cut ? canCutSelection.value : clipboardPermissions.value.copy)) {
     notify(cut ? '此选区不允许剪切。' : '此选区不允许复制。')
     return
   }
@@ -3603,7 +3629,7 @@ async function copySelection(cut = false, transfer?: DataTransfer) {
     const captured = studio ? captureDocumentClipboardEmbeds(studio, editingModel.value, rawData) : undefined
     const data = captured?.data ?? rawData
     const assertCurrent = () => {
-      if (!current() || props.studio !== studio || !clipboardPermissions.value[cut ? 'cut' : 'copy']) throw new Error('复制期间文档、选区或权限已更改。')
+      if (!current() || props.studio !== studio || !(cut ? canCutSelection.value : clipboardPermissions.value.copy)) throw new Error('复制期间文档、选区或权限已更改。')
       captured?.assertCurrent()
       if (liveDocumentApi.value) liveDocumentApi.value.assertCanCopyContent()
       else if (model.value.id) studio?.assertCanCopyContent(model.value.id)
@@ -3737,10 +3763,20 @@ async function pasteSelection(mode: DocumentPasteMode = 'source') {
   if (!canStartPaste.value) return
   try {
     const current = captureClipboardTarget()
-    const data = await readDocumentClipboard(navigator.clipboard).catch(() => {
-      if (current()) scheduleInputFocus(() => canvasRef.value?.focus())
-      throw new Error('无法读取剪贴板，请在文档中使用 Ctrl+V 或 Ctrl+Shift+V 粘贴。')
-    })
+    let data: DocumentClipboardData
+    try {
+      data = await readDocumentClipboard(navigator.clipboard)
+    } catch {
+      // The menu is permission-gated, not Clipboard API-gated: native paste may still work.
+      if (!current() || !canStartPaste.value) return
+      const nav = workbenchRef.value?.ownerDocument.defaultView?.navigator
+      const mobile = /Android|iPhone|iPad|iPod/i.test(nav?.userAgent ?? '') || (nav?.platform === 'MacIntel' && nav.maxTouchPoints > 1)
+      const shortcut = /Mac/i.test(nav?.platform ?? '') ? '⌘+V' : 'Ctrl+V'
+      notify(mobile ? t('doc.paste.use-system', '请使用设备的粘贴操作，再通过“粘贴选项”切换格式。')
+        : t('doc.paste.use-keyboard', '无法读取剪贴板。请按 {0} 粘贴，再通过“粘贴选项”切换格式。').replace('{0}', shortcut))
+      scheduleInputFocus(() => { if (current() && canStartPaste.value) canvasRef.value?.focus() })
+      return
+    }
     if (!current()) { if (inputStateActive.value) notify('文档或选区已变化，请重新粘贴。'); return }
     await publishClipboardData(data, mode, current)
   } catch (error) { if (inputStateActive.value) notify(error instanceof Error ? error.message : String(error)) }
@@ -3792,8 +3828,8 @@ function setZoom(value: number): boolean {
   }
   return true
 }
-function onCanvasWheelZoom(direction: -1 | 1) {
-  const next = nextDocumentWheelZoom(zoom.value, direction)
+function onCanvasWheelZoom(event: WheelEvent) {
+  const next = nextDocumentWheelZoom(zoom.value, event)
   if (next !== zoom.value) setZoom(next)
 }
 function printDocument() {
@@ -4578,10 +4614,10 @@ function onRibbonExecute(id: string, params?: unknown) {
     case 'doc.operation.toggle-find':
       if (searchInputComposing.value) break
       if (showFind.value) { closeFind(); break }
-      openSearchPanel('query')
+      openSearchPanel(true)
       break
-    case 'ui.operation.open-find-dialog': openSearchPanel('query'); break
-    case 'ui.operation.open-replace-dialog': openSearchPanel('replacement'); break
+    case 'ui.operation.open-find-dialog': openSearchPanel(); break
+    case 'ui.operation.open-replace-dialog': openSearchPanel(true); break
     case 'doc.operation.open-page-settings':
       setPageSettingsOpen(true)
       break
@@ -4632,7 +4668,8 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       @context-command="(key, commandId, params) => selectDocumentContextMenuItem({ key, commandId, params }, featureSearchTarget)"
       @shortcut-panel="value => { shortcutPanelOpen = value }" @execute="onRibbonExecute">
       <template #tab-extra>
-        <DocumentFindReplacePanel v-if="showFind && canViewDocument" ref="searchPanelRef" v-model:query="searchText" v-model:replacement="replaceText"
+        <DocumentFindReplacePanel v-if="showFind && canViewDocument" ref="searchPanelRef" :replace-revealed="replaceRevealed" :is-shortcut-enabled="searchShortcutsEnabled"
+          @reveal-replace="onRibbonExecute('ui.operation.open-replace-dialog')" v-model:query="searchText" v-model:replacement="replaceText"
           v-model:case-sensitive="searchCaseSensitive" v-model:whole-word="searchWholeWord" v-model:in-selection="searchInSelection" v-model:scope="searchScope"
           :matches="searchMatches" :selected-index="currentSearchMatchIndex()" :disabled="searchDisabled" :selection-available="!selectionCollapsed(selection)"
           :can-replace-current="canReplaceCurrentSearch" :can-replace-all="canReplaceAllSearch" :error="searchActionError || searchResult.error" :result="searchFeedback" :label="findLabel"
@@ -4710,7 +4747,7 @@ const { request: printRequest, busy: printBusy, error: printError, progress: pri
       :anchor="documentEmbedding" @close="closeDocumentEmbedding" />
     <WorkbenchUIPart part="footer" :unit-id="model.id" />
     <WorkbenchUIPart part="custom-footer" :unit-id="model.id" />
-    <DocumentFooter v-if="chrome.footer" :active-page="activePageIndex" :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
+    <DocumentFooter v-if="chrome.footer" :get-zoom-owner="() => zoomOwner" :active-page="activePageIndex" :page-count="footerLayoutPublication?.complete ? pages.length : undefined"
       :show-pages="pageMode === 'traditional'" :viewing-selection="!!footerSelection" :locale="footerLocale" :layout-pending="footerLayoutPublication?.pending"
       :layout-progress="footerLayoutPublication?.progress"
       :document-statistics="footerDocumentStatistics" :selection-statistics="footerSelectionStatistics" :physical-statistics="footerPhysicalStatistics"

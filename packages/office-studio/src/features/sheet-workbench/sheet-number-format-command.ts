@@ -1,3 +1,4 @@
+import { assertNativeSheetOperation } from '../sheet-protection/sheet-native-capabilities.ts'
 import type { CellRange, CellScalar, SpreadsheetSheet } from '../../domain/model.ts'
 import { createCell } from '../../domain/model.ts'
 import type { ExcelSheetView } from '../../services/excelViewAdapter.ts';
@@ -117,6 +118,7 @@ export function createSheetNumberFormatPlan(targets: readonly FormatTarget[], ac
 }
 
 function assertEditable(sheet: SpreadsheetSheet | ExcelSheetView, ranges: CellRange[], userId: string): void {
+  assertNativeSheetOperation(sheet, 'formatCells')
   if (!canEditWorksheetProtection(sheet, userId) || !canEditProtectedRanges(sheet, ranges, userId)) throw new Error('当前选区受保护，不能修改数字格式。')
 }
 

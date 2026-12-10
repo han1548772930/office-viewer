@@ -232,7 +232,7 @@ export function createDocumentRibbon(context: DocumentRibbonContext, translate?:
   const columnsDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenColumns === false
   const calloutDisabled = !!context.editingDisabled || context.structureInsertion?.canOpenCallout === false
   const fontSizes = documentRibbonFontOptions(context.locale)
-  const fontSize = state.marks.fontSize ?? null
+  const fontSize = state.displayFontSize ?? state.marks.fontSize ?? null
   const namedSize = context.fontSizeNotation !== 'numeric' && fontSizes === chineseDocumentFontOptions
     ? chineseFontSizes.find(([, points]) => points === fontSize)?.[0] : undefined
   const tocLabel = (key: string, fallback: string) => translate?.(key, fallback) ?? fallback

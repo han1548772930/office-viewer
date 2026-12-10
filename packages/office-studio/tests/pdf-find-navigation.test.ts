@@ -19,7 +19,7 @@ test('PDF find commits the hit index only after accepted navigation and rejects 
   const scope = effectScope(), revision = ref(0), currentId = ref('one'), canView = ref(true)
   let accept = false, reenter = false
   const calls: string[] = []
-  const pdf = { can: () => true, getPages: () => [{ id: 'one' }, { id: 'two' }],
+  const pdf = { can: () => true, getRevision: () => revision.value, getPages: () => [{ id: 'one' }, { id: 'two' }],
     search: async () => ({ truncated: false, matches: ['one', 'two', 'two'].map(pageId => ({ pageId, text: 'hit', rectangles: [] })) }),
   } as unknown as FPdf
   const find = scope.run(() => usePdfFind(() => pdf, revision, canView, () => 'author', currentId,
@@ -52,14 +52,16 @@ test('PDF find commits the hit index only after accepted navigation and rejects 
 
 
 test.each(['page', 'document'] as const)('switching page before queued %s replacement only cancels a page-scoped edit', async scopeName => {
+  vi.useFakeTimers()
   const scope = effectScope(), pageId = ref('first')
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const replaceText = vi.fn(async () => 3)
-  const pdf = { can: () => true, getRevision: () => 2, replaceText } as unknown as FPdf
-  let task: Promise<unknown> | undefined
+  const pdf = { can: () => true, getRevision: () => 2, getPages: () => [{ id: 'first' }, { id: 'second' }],
+    search: async () => ({ truncated: false, matches: [{ pageId: 'first', text: 'before', rectangles: [] }] }), replaceText } as unknown as FPdf
+  let task: Promise<unknown> | undefined, hold = false
   const find = scope.run(() => usePdfFind(() => pdf, ref(2), ref(true), () => 'author', pageId, {
-    run: operation => { const pending = gate.then(operation); task = pending; return pending },
+    run: operation => { if (!hold) return operation(); const pending = gate.then(operation); task = pending; return pending },
   }, () => true, ref(true)))!
   try {
     find.open.value = true
@@ -67,6 +69,12 @@ test.each(['page', 'document'] as const)('switching page before queued %s replac
     expect(find.replace(scopeName)).toBe(false)
     find.query.value = 'before'
     find.replacement.value = 'after'
+    expect(find.replace(scopeName)).toBe(false)
+    await vi.advanceTimersByTimeAsync(200)
+    pageId.value = 'second'
+    expect(find.hasDocumentHits.value).toBe(true)
+    expect(find.replace('page')).toBe(false)
+    pageId.value = 'first'; hold = true
     expect(find.replace(scopeName)).toBe(true)
     expect(find.replace(scopeName)).toBe(false)
     pageId.value = 'second'
@@ -80,5 +88,35 @@ test.each(['page', 'document'] as const)('switching page before queued %s replac
       expect(find.replaced.value).toBeUndefined()
       expect(find.replaceError.value).toBe('')
     }
-  } finally { release(); scope.stop() }
+  } finally { release(); scope.stop(); vi.useRealTimers() }
+})
+
+
+test('PDF find rejects a stale native revision before queued search or result navigation', async () => {
+  vi.useFakeTimers()
+  const scope = effectScope(), revision = ref(0), currentId = ref('one')
+  let nativeRevision = 0, release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const search = vi.fn(async () => ({ truncated: false, matches: [{ pageId: 'one', text: 'hit', rectangles: [] }] }))
+  const pdf = { can: () => true, getRevision: () => nativeRevision, getPages: () => [{ id: 'one' }], search } as unknown as FPdf
+  const navigate = vi.fn(() => true)
+  const find = scope.run(() => usePdfFind(() => pdf, revision, ref(true), () => 'author', currentId,
+    { run: operation => gate.then(operation) }, navigate, ref(true)))!
+  try {
+    find.open.value = true; find.query.value = 'hit'
+    await vi.advanceTimersByTimeAsync(200)
+    expect(find.busy.value).toBe(true)
+    nativeRevision++
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(search).not.toHaveBeenCalled()
+    expect(find.outcome.value).toBeUndefined()
+    revision.value = nativeRevision
+    await vi.advanceTimersByTimeAsync(200)
+    expect(find.index.value).toBe(0)
+    expect(navigate).toHaveBeenCalledTimes(1)
+    nativeRevision++
+    expect(find.step(1)).toBe(false)
+    expect(navigate).toHaveBeenCalledTimes(1)
+  } finally { release(); scope.stop(); vi.useRealTimers() }
 })

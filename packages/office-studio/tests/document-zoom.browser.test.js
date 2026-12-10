@@ -56,6 +56,7 @@ window.documentZoomFixture = {
   setZoom: ratio => api.value.setZoomRatio(ratio),
   setDark: value => { dark.value = value; studio.toggleDarkMode(value) },
   notices: () => [...notices],
+  lockZoom: () => { cancel = studio.acquireCommandLock(['doc.operation.set-zoom-ratio'], { id: 'zoom-entry', message: 'Zoom locked' }, { unitId: api.value.id }) },
   denyZoom: () => { cancel = studio.events.addEvent('BeforeCommandExecute', event => { if (event.id === 'doc.operation.set-zoom-ratio') event.cancel = true }) },
   permitZoom: () => { cancel?.dispose(); cancel = undefined },
   denyEdit: () => { api.value.setPermissionRules([{ id: 'zoom-edit-lock', scope: 'document', action: 'edit', effect: 'deny', userIds: ['reader'] }]) },
@@ -97,24 +98,51 @@ for (const flavor of [1, 2]) for (const variant of ['classic', 'grid']) test('re
   await expect(control).toContainText('80%')
   const before = await page.evaluate(() => window.documentZoomFixture.history())
   await control.click(); await page.locator('.ant-select-dropdown:visible').getByText('130%', { exact: true }).last().click()
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('130%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('130%')
   assert.equal((await page.evaluate(() => window.documentZoomFixture.snapshot())).settings.zoomRatio, 1.3)
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), before)
   await page.getByRole('button', { name: /^放\s*大$/ }).click()
   assert.equal((await page.evaluate(() => window.documentZoomFixture.snapshot())).settings.zoomRatio, 1.4)
   await page.evaluate(() => window.documentZoomFixture.saveReopen())
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('140%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('140%')
   assert.equal((await page.evaluate(() => window.documentZoomFixture.snapshot())).settings.kept, 'setting')
   assert.deepEqual(errors, [])
 })
 
+test('footer slider applies bounded keyboard steps without adding content history', async () => {
+  await page.evaluate(() => window.documentZoomFixture.setZoom(0.96))
+  const history = await page.evaluate(() => window.documentZoomFixture.history())
+  const slider = page.locator('.document-statusbar').getByRole('slider', { name: '缩放比例' })
+  for (const [key, value] of [['ArrowUp', '106'], ['PageUp', '206'], ['End', '400'], ['PageDown', '300'], ['Home', '10']]) {
+    await slider.press(key)
+    await expect(slider).toHaveAttribute('aria-valuenow', value)
+  }
+  assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), history)
+})
+
+test('a lock or unit switch discards an unfinished percent entry', async () => {
+  const input = page.getByRole('textbox', { name: '文档缩放', exact: true })
+  await input.fill('114%')
+  await page.evaluate(() => window.documentZoomFixture.lockZoom())
+  await expect(input).toBeDisabled()
+  await expect(input).toHaveValue('80%')
+  await page.evaluate(() => window.documentZoomFixture.permitZoom())
+  await input.fill('175%')
+  await page.evaluate(() => window.documentZoomFixture.switchUnit('zoom-b'))
+  await expect(input).toHaveValue('200%')
+  await input.press('Tab')
+  assert.equal(await page.evaluate(() => window.documentZoomFixture.zoom()), 2)
+  await page.evaluate(() => window.documentZoomFixture.switchUnit('zoom-a'))
+  assert.equal(await page.evaluate(() => window.documentZoomFixture.zoom()), 0.8)
+})
+
 test('unit switching restores each document zoom and API events update both real controls', async () => {
   await page.evaluate(() => window.documentZoomFixture.setZoom(1.7))
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('170%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('170%')
   await page.evaluate(() => window.documentZoomFixture.switchUnit('zoom-b'))
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('200%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('200%')
   await page.evaluate(() => window.documentZoomFixture.switchUnit('zoom-a'))
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('170%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('170%')
   await page.getByRole('tab', { name: /^视\s*图$/ }).click()
   await expect(page.locator('[data-ribbon-item="doc-zoom"]:visible')).toContainText('170%')
   assert.deepEqual(errors, [])
@@ -122,8 +150,8 @@ test('unit switching restores each document zoom and API events update both real
 
 test('Canvas consumes each Control wheel zoom step while retaining selection, focus and content history', async () => {
   await page.evaluate(() => window.documentZoomFixture.setZoom(3))
-  const zoomValue = page.locator('.document-statusbar .zoom-value')
-  await expect(zoomValue).toContainText('300%')
+  const zoomValue = page.getByRole('textbox', { name: '文档缩放', exact: true })
+  await expect(zoomValue).toHaveValue('300%')
   const bridge = page.locator('.document-input-bridge textarea, textarea.document-input-bridge')
   await bridge.press('Control+A')
   const selection = await page.evaluate(() => window.documentZoomFixture.selection())
@@ -131,24 +159,20 @@ test('Canvas consumes each Control wheel zoom step while retaining selection, fo
   assert.notEqual(selection.selection.anchor.offset, selection.selection.focus.offset)
   const history = await page.evaluate(() => window.documentZoomFixture.history())
   const steps = await page.locator('.document-scroll').evaluate(element => {
-    const start = performance.now()
     return [
-      { elapsed: 0, ctrlKey: true, deltaY: -80 },
-      { elapsed: 20, ctrlKey: false, deltaY: -1 },
-      { elapsed: 140, ctrlKey: false, deltaY: 80 },
-      { elapsed: 160, ctrlKey: true, deltaY: 80 },
-      { elapsed: 280, ctrlKey: true, deltaY: 80 },
-      { elapsed: 300, ctrlKey: true, altKey: true, deltaY: 80 },
-      { elapsed: 420, metaKey: true, deltaY: 80 },
-    ].map(({ elapsed, ...init }) => {
+      { ctrlKey: true, deltaY: -80 },
+      { deltaY: -1 },
+      { metaKey: true, deltaX: 4, deltaY: 1 },
+      { ctrlKey: true, deltaY: 1, deltaMode: 1 },
+      { ctrlKey: true, altKey: true, deltaY: 1, deltaMode: 2 },
+    ].map(init => {
       const event = new WheelEvent('wheel', { ...init, bubbles: true, cancelable: true })
-      Object.defineProperty(event, 'timeStamp', { value: start + elapsed })
       const consumed = !element.dispatchEvent(event)
       return [consumed, window.documentZoomFixture.zoom()]
     })
   })
-  assert.deepEqual(steps, [[true, 3.2], [true, 3.4], [false, 3.4], [true, 3.4], [true, 3.2], [true, 3.2], [true, 3.2]])
-  await expect(zoomValue).toContainText('320%')
+  assert.deepEqual(steps, [[true, 3.14], [false, 3.14], [true, 3.11], [true, 2.98], [true, 2.84]])
+  await expect(zoomValue).toHaveValue('284%')
   await expect(bridge).toBeFocused()
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.selection()), selection)
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), history)
@@ -176,7 +200,7 @@ test('Control wheel over the Ant input bridge reaches document zoom without chan
     ctrlKey: true, deltaY: -80, bubbles: true, cancelable: true,
   })))
   assert.equal(consumed, true)
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('110%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('114%')
   await expect(bridge).toBeFocused()
   assert.deepEqual(await page.evaluate(() => ({ selection: window.documentZoomFixture.selection(), history: window.documentZoomFixture.history() })), before)
   assert.deepEqual(errors, [])
@@ -234,7 +258,7 @@ test('canceled zoom retains real source ratio and read-only zoom stays available
   await page.evaluate(() => { window.documentZoomFixture.permitZoom(); window.documentZoomFixture.denyEdit() })
   const lockedHistory = await page.evaluate(() => window.documentZoomFixture.history())
   await page.getByRole('button', { name: /^放\s*大$/ }).click()
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('90%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('90%')
   assert.deepEqual(await page.evaluate(() => window.documentZoomFixture.history()), lockedHistory)
   assert.deepEqual(errors, [])
 })

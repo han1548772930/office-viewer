@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { Alert, Button, Checkbox, Form, FormItem, Input, Pagination, Select, Tag, Tooltip, theme } from 'antdv-next'
 import { ChevronLeft, ChevronRight, Search, X } from 'lucide-vue-next'
 import type { DocumentContentSearchMatch, DocumentSearchScope } from '../../features/document/services/document-content-search'
@@ -7,6 +7,7 @@ import type { DocumentSearchReplaceResult } from '../../api/document-search-comm
 
 const props = defineProps<{
   query: string; replacement: string; caseSensitive: boolean; wholeWord: boolean; inSelection: boolean; scope: DocumentSearchScope
+  replaceRevealed: boolean; isShortcutEnabled: () => boolean
   matches: readonly DocumentContentSearchMatch[]; selectedIndex: number; disabled?: boolean; selectionAvailable: boolean
   canReplaceCurrent: boolean; canReplaceAll: boolean; error?: string; result?: Pick<DocumentSearchReplaceResult, 'success' | 'failure'>
   busy?: boolean; progress?: number; status?: string; label: (key: string, fallback: string) => string
@@ -14,11 +15,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:query': [value: string]; 'update:replacement': [value: string]; 'update:caseSensitive': [value: boolean]
   'update:wholeWord': [value: boolean]; 'update:inSelection': [value: boolean]; 'update:scope': [value: DocumentSearchScope]
-  next: []; previous: []; replace: []; replaceAll: []; select: [match: DocumentContentSearchMatch]; close: []; cancel: []; composing: [value: boolean]
+  revealReplace: []; next: []; previous: []; replace: []; replaceAll: []; select: [match: DocumentContentSearchMatch]; close: []; cancel: []; composing: [value: boolean]
 }>()
 const { token } = theme.useToken()
 const findInput = ref<{ focus: (options?: { preventScroll?: boolean }) => void }>()
-const replacementInput = ref<{ focus: (options?: { preventScroll?: boolean }) => void }>()
 const form = computed(() => ({ query: props.query, replacement: props.replacement, scope: props.scope,
   caseSensitive: props.caseSensitive, wholeWord: props.wholeWord, inSelection: props.inSelection }))
 const composingFields = new Set<string>()
@@ -36,16 +36,19 @@ function setComposing(field: string, value: boolean) {
   if (value) composingFields.add(field); else composingFields.delete(field)
   composing.value = composingFields.size > 0; emit('composing', composing.value)
 }
-function enter(event: KeyboardEvent, replace = false) {
-  if (props.disabled || props.busy || composing.value || event.isComposing || event.keyCode === 229) return
+function acceptsShortcut(event: KeyboardEvent) {
+  return !event.defaultPrevented && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
+    && !composing.value && !event.isComposing && event.keyCode !== 229 && props.isShortcutEnabled()
+}
+function navigateFromQuery(event: KeyboardEvent) {
+  if (!acceptsShortcut(event) || props.disabled || props.busy) return
   event.preventDefault()
-  if (replace) { if (props.canReplaceCurrent) emit('replace') }
-  else if (event.shiftKey) emit('previous')
+  if (event.shiftKey) emit('previous')
   else emit('next')
 }
 function escape(event: KeyboardEvent) {
-  if (composing.value || event.isComposing || event.keyCode === 229) return
-  event.preventDefault(); emit('close')
+  if (!acceptsShortcut(event) || event.shiftKey || props.disabled) return
+  event.preventDefault(); event.stopPropagation(); emit('close')
 }
 function location(match: DocumentContentSearchMatch): string {
   const host = match.host
@@ -54,9 +57,7 @@ function location(match: DocumentContentSearchMatch): string {
   if (host.kind === 'note') return `${host.noteKind === 'footnote' ? '脚注' : '尾注'} · ${host.noteId}`
   return `${host.noteKind === 'footnote' ? '脚注' : '尾注'} · ${{ separator: '分隔符', continuationSeparator: '续页分隔符', continuationNotice: '续页提示' }[host.decoration]}`
 }
-function focus(field: 'query' | 'replacement' = 'query') {
-  void nextTick(() => (field === 'replacement' ? replacementInput.value : findInput.value)?.focus({ preventScroll: true }))
-}
+function focus() { findInput.value?.focus({ preventScroll: true }) }
 onUnmounted(() => { composingFields.clear(); emit('composing', false) })
 defineExpose({ focus })
 </script>
@@ -68,7 +69,7 @@ defineExpose({ focus })
       <FormItem name="query" :label="label('find-placeholder', 'Find')" :colon="false" class="search-text-field">
         <Input ref="findInput" :value="query" data-document-search-input variant="borderless" :disabled="disabled" :maxlength="32768"
           :placeholder="label('find-placeholder', 'Find')" :aria-label="label('find-placeholder', 'Find')"
-          @update:value="emit('update:query', $event)" @press-enter="enter($event)" @compositionstart="setComposing('query', true)" @compositionend="setComposing('query', false)" />
+          @update:value="emit('update:query', $event)" @press-enter="navigateFromQuery" @compositionstart="setComposing('query', true)" @compositionend="setComposing('query', false)" />
       </FormItem>
       <span class="match-count" aria-live="polite">{{ `${selectedIndex >= 0 ? selectedIndex + 1 : 0} / ${matches.length}` }}</span>
       <Tooltip :title="label('previous', 'Previous match')"><Button type="text" size="small" :disabled="disabled || busy || composing || !matches.length" :aria-label="label('previous', 'Previous match')" @mousedown.prevent @click="emit('previous')"><ChevronLeft :size="14" /></Button></Tooltip>
@@ -78,12 +79,13 @@ defineExpose({ focus })
       </FormItem>
       <Button size="small" :disabled="!matches.length || composing" @click="resultsOpen = !resultsOpen">{{ label('results', '结果列表') }}</Button>
       <Button v-if="busy" size="small" @click="emit('cancel')">{{ label('cancel', '取消查找') }}{{ progress === undefined ? '' : ` ${Math.round(progress * 100)}%` }}</Button>
+      <Button v-if="!replaceRevealed" size="small" :disabled="disabled || composing" @click="emit('revealReplace')">{{ label('replace', 'Replace') }}</Button>
       <Tooltip :title="label('close', 'Close find')"><Button type="text" size="small" :disabled="composing" :aria-label="label('close', 'Close find')" @click="emit('close')"><X :size="14" /></Button></Tooltip>
     </div>
-    <div class="replace-row">
+    <div v-if="replaceRevealed" class="replace-row">
       <FormItem name="replacement" :label="label('replace-placeholder', 'Replace with')" :colon="false" class="search-text-field">
-        <Input ref="replacementInput" :value="replacement" data-document-replace-input variant="borderless" :disabled="disabled" :placeholder="label('replace-placeholder', 'Replace with')" :aria-label="label('replace-placeholder', 'Replace with')"
-          @update:value="emit('update:replacement', $event)" @press-enter="enter($event, true)" @compositionstart="setComposing('replacement', true)" @compositionend="setComposing('replacement', false)" />
+        <Input :value="replacement" data-document-replace-input variant="borderless" :disabled="disabled" :placeholder="label('replace-placeholder', 'Replace with')" :aria-label="label('replace-placeholder', 'Replace with')"
+          @update:value="emit('update:replacement', $event)" @compositionstart="setComposing('replacement', true)" @compositionend="setComposing('replacement', false)" />
       </FormItem>
       <Button size="small" :disabled="disabled || busy || composing || !canReplaceCurrent" @click="emit('replace')">{{ label('replace', 'Replace') }}</Button>
       <Button size="small" :disabled="disabled || busy || composing || !canReplaceAll" @click="emit('replaceAll')">{{ label('replace-all', 'Replace all') }}</Button>

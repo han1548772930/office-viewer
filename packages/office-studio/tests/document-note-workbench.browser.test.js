@@ -65,8 +65,8 @@ async function chooseScope(dialog, label) {
   await item.getByRole('combobox').click(); await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).last().click(); return item
 }
 async function setZoom(value) {
-  await page.locator('.document-statusbar .zoom-value').click(); await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content').filter({ hasText: value + '%' }).click()
-  await expect(page.locator('.zoom-value')).toHaveText(value + '%')
+  await page.getByRole('button', { name: '文档缩放预设', exact: true }).click(); await page.getByRole('menuitem', { name: value + '%', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue(value + '%')
 }
 async function scroll() { return page.locator('.document-scroll').evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop })) }
 async function settleFrames() { await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))) }
@@ -144,7 +144,7 @@ test('opening an orphan picture story paints its real image without model/histor
   assert.deepEqual((await input()).location, bodyInput.location)
   try { assert.deepEqual(await scroll(), offset) }
   catch (error) { throw new Error(error.message + '\n' + JSON.stringify({ ...trace, returned: await page.evaluate(() => window.noteWorkbenchFixture.viewportState()) })) }
-  await expect(page.locator('.zoom-value')).toHaveText('150%'); assert.deepEqual(await history(), stack)
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('150%'); assert.deepEqual(await history(), stack)
 })
 
 test('separator-only and public dormant picture definitions open separate hosts and retain source IDs without ordinary notes', async () => {

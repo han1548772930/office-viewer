@@ -88,6 +88,65 @@ test('all scope includes nested table text, notes and active/dormant separators 
   assert.deepEqual(value, original)
 })
 
+test('denied paragraphs never reach the search Worker, and a denied unit starts no compute task', async () => {
+  const value = fixture(), inputs = []
+  value.permissionRules = [{ id: 'private', scope: 'paragraph', targetId: 'body', action: 'view', effect: 'deny', userIds: [] }]
+  const options = { scope: 'body', permissionContext: permission, execution: 'worker', computeService: {
+    async run(scopes) { inputs.push(scopes); return { ranges: new Uint32Array(0) } },
+  } }
+  await search.findDocumentContentMatchesAsync(value, 'alpha', options)
+  assert.equal(inputs.length, 1)
+  assert.ok(inputs[0].some(scope => scope.target.cellBlockId === 'cell'))
+  assert.ok(inputs[0].every(scope => scope.target.blockId !== 'body'))
+  value.permissionRules = [{ id: 'hidden', scope: 'document', action: 'view', effect: 'deny', userIds: [] }]
+  assert.deepEqual(await search.findDocumentContentMatchesAsync(value, 'alpha', options), [])
+  assert.equal(inputs.length, 1)
+})
+
+test.each(['readOnly', 'comments', 'forms'])('native %s protection retains readable hits but prevents every replacement', mode => {
+  const value = fixture(), stale = findAll(value)
+  value.metadata = { ...value.metadata, documentReviewProtection: { edit: mode, enforcement: '1' } }
+  const before = copy(value), visible = findAll(value)
+  assert.equal(visible.length, stale.length)
+  assert.ok(visible.every(hit => !hit.replaceable && hit.reason))
+  const result = search.prepareDocumentContentSearchReplacement(value, stale, 'new', permission)
+  assert.deepEqual([result.changed, result.success, result.failure], [false, 0, stale.length])
+  assert.deepEqual(result.model, before); assert.deepEqual(value, before)
+})
+
+test('selection-only search keeps previews inside the selected text and never recovers a missing endpoint to body start', () => {
+  const value = fixture()
+  value.blocks[0].runs[0].text = 'private alpha private'
+  for (const selected of [selection('body', 8, 13), selection('body', 13, 8)]) {
+    const [hit] = search.findDocumentContentMatches(value, 'alpha', { selection: selected })
+    assert.equal(hit.preview, 'alpha')
+    assert.equal(navigation.documentSearchMatchIndex([hit], selected), 0)
+  }
+  const range = { anchor: point('gone', 0), focus: point('body', 13) }
+  assert.deepEqual(search.findDocumentContentMatches(value, 'alpha', { selection: range }), [])
+})
+
+test('an authorized match cannot expose a nearby view-denied inline object through its preview', () => {
+  const value = fixture(), block = value.blocks[0], image = model.createRun('\uFFFC')
+  image.metadata = { imageAtom: { version: 1, imageId: 'private-image', image: { src: '', alt: '', width: 20, height: 20 } } }
+  block.runs = [model.createRun('before alpha '), image, model.createRun(' after')]
+  value.permissionRules = [{ id: 'hide-inline', scope: 'entity', targetId: 'private-image', action: 'view', effect: 'deny', userIds: [] }]
+  const options = { scope: 'body', permissionContext: permission }
+  const hit = search.findDocumentContentMatches(value, 'alpha', options).find(hit => hit.target.blockId === 'body')
+  assert.equal(hit.preview, 'alpha')
+  assert.deepEqual(search.findDocumentContentMatches(value, '\uFFFC', options), [])
+})
+
+test('next and previous start outside the logical range in both drag directions', () => {
+  const value = fixture()
+  value.blocks = [paragraph('body', 'A A A A')]
+  const matches = search.findDocumentContentMatches(value, 'A')
+  for (const selected of [selection('body', 2, 5), selection('body', 5, 2)]) {
+    assert.equal(navigation.adjacentDocumentSearchMatch(value, matches, selected, undefined, 1).start, 6)
+    assert.equal(navigation.adjacentDocumentSearchMatch(value, matches, selected, undefined, -1).start, 0)
+  }
+})
+
 test('legacy text-only header and note are queried through the normal scope migration without publishing it', () => {
   const value = fixture(); delete value.sectionHeaderFooters.first.storyContent
   delete value.footnotes.foot.content

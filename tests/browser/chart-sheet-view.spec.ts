@@ -63,6 +63,26 @@ test('page fitting and resize change only viewport state, with centered hit geom
   expect((await inspect(page)).chart).toEqual(author.chart)
 })
 
+test('resize fitting respects a veto on the underlying worksheet zoom operation', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 }); await create(page, true)
+  const before = await inspect(page)
+  await page.evaluate(async () => {
+    const { studio } = await import(/* @vite-ignore */ ['/src', 'runtime.ts'].join('/')) as Runtime
+    let refused = 0
+    const listener = studio.events.addEvent('BeforeCommandExecute', event => {
+      if (event.id === 'sheet.operation.set-zoom-ratio') { event.cancel = true; refused++ }
+    })
+    Object.assign(window, { rejectedFit: () => refused, allowFit: () => listener.dispose() })
+  })
+  await page.setViewportSize({ width: 900, height: 650 })
+  await expect.poll(() => page.evaluate(() => (window as Window & { rejectedFit(): number }).rejectedFit())).toBeGreaterThan(0)
+  const rejected = await inspect(page)
+  expect([rejected.zoom, rejected.fit, rejected.undo]).toEqual([before.zoom, true, before.undo])
+  await page.evaluate(() => (window as Window & { allowFit(): void }).allowFit())
+  await page.setViewportSize({ width: 1000, height: 720 })
+  await expect.poll(async () => (await inspect(page)).zoom).not.toBe(before.zoom)
+})
+
 test('the Ant move dialog converts an existing chart in one history entry and undo restores its host', async ({ page }) => {
   await create(page, false)
   const before = await inspect(page)

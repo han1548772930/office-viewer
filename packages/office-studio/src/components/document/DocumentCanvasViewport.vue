@@ -167,7 +167,7 @@ const emit = defineEmits<{
   'layout-state': [publication: DocumentTocLayoutPublication]
   'active-page': [page: number]
   'viewport-change': [location: DocumentViewportLocation]
-  'wheel-zoom': [direction: -1 | 1]
+  'wheel-zoom': [event: WheelEvent]
   undo: []
   redo: []
   save: []
@@ -482,8 +482,6 @@ let compositionControlId: string | undefined
 let blockedBodyInput: HTMLTextAreaElement | null | undefined
 let disposed = false
 let active = true
-let lastWheelTime = Number.NEGATIVE_INFINITY
-let wheelStartsWithControl = false
 let nextPasteMode: DocumentPasteMode = 'source'
 let leaveEditorOnTab = false
 let viewportRestoreVersion = 0
@@ -1073,7 +1071,6 @@ watch(readOnly, readonly => { if (readonly) cancelInput(false); requestDraw() },
 watch(codeScrollOffsets, requestDraw)
 watch(() => props.model.id, () => {
   drawingControlOwner.clear()
-  lastWheelTime = Number.NEGATIVE_INFINITY
   codeScrollOffsets.value = {}
   clearContentControlHover()
 })
@@ -1146,7 +1143,6 @@ onDeactivated(() => {
   chartContentHover.clear()
   clearHyperlinkHover()
   active = false
-  lastWheelTime = Number.NEGATIVE_INFINITY
   clearContentControlHover()
   layoutController?.abort(); layoutController = undefined; clearLayoutProgress()
   cancelDrawingGesture();cancelShapeGesture()
@@ -1462,16 +1458,12 @@ function onScroll() {
 }
 
 function onWheel(event: WheelEvent) {
-  if (!active || !props.wheelZoomEnabled || event.defaultPrevented) return
-  // ONLYOFFICE DocumentHolder identifies a new gesture after 100 ms of wheel inactivity.
-  if (event.timeStamp - lastWheelTime >= 100) wheelStartsWithControl = event.ctrlKey
-  lastWheelTime = event.timeStamp
-  const zoom = wheelStartsWithControl && !event.altKey
-  if (!zoom && !event.ctrlKey && !event.metaKey) return
+  const root = viewportRootRef.value
+  if (!active || !props.wheelZoomEnabled || event.defaultPrevented || !(event.ctrlKey || event.metaKey)
+    || !root?.contains(root.ownerDocument.activeElement)) return
   event.preventDefault()
-  if (!zoom) return
   event.stopPropagation()
-  if (event.deltaY) emit('wheel-zoom', event.deltaY < 0 ? 1 : -1)
+  emit('wheel-zoom', event)
 }
 
 function syncViewport(reason: NonNullable<DocumentViewportLocation['reason']>) {

@@ -4129,6 +4129,7 @@ export class FDocument {
   getPermissionAdminUserId(): string { return this.api.permissionAdminUserId }
   getName(): string { return this.model().name }
   setName(name: string): this { this.api.executeCommandSync('doc.command.set-name', { unitId: this.id, name }); return this }
+  getCommandDisabledReasons(commandId: string) { return this.api.getCommandDisabledReasons(commandId, this.id) }
   getZoomRatio(): number { return this.api.getDocumentZoomRatio(this.id) }
   getCharacterPreferences(): DocumentCharacterPreferencesStore {
     this.model()

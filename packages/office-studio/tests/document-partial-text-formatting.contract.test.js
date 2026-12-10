@@ -47,6 +47,20 @@ function storyModel(id = 'partial-story') {
   return model
 }
 
+test('font-size display follows selected characters in either direction without turning mixed marks into a patch', () => {
+  const model = bodyModel(), block = model.blocks[0]
+  block.runs[0].fontSize = 13; block.runs[1].fontSize = 40; block.runs[2].fontSize = 19
+  const before = copy(model)
+  for (const selected of [range(block.id, 1, 3), range(block.id, 3, 1)]) {
+    const state = documentToolbarState(model, selected)
+    assert.equal(state.displayFontSize, 19)
+    assert.equal(state.marks.fontSize, undefined)
+    assert.ok(state.mixedMarks.includes('fontSize'))
+  }
+  assert.equal(documentToolbarState(model, range(block.id, 0, 2)).displayFontSize, 13)
+  assert.deepEqual(model, before)
+})
+
 test('half-open family changes preserve the other marks, links, source records, empty notes and untouched identities', () => {
   const model = bodyModel(), before = copy(model), block = model.blocks[0]
   executeDocumentCommand(model, range(block.id, 1, 3), { id: 'doc.command.format-text', patch: { fontFamily: 'Tahoma' } }, context(model))

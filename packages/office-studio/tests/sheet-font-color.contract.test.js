@@ -7,6 +7,8 @@ import { applyExcelWorkbookView, toExcelWorkbookView } from '../src/services/exc
 import { SHEET_COLOR_PRESETS, SHEET_STANDARD_COLORS, rememberSheetColor, sheetBorderColor, sheetColorDraftValue, sheetColorHex, sheetOpaqueColorHex } from '../src/features/sheet-workbench/sheet-colors.ts'
 import { applySheetFontFormatCommand, applySheetViewFontFormatCommand, assertSheetFontFormatRanges, fontFormatActionForCommand, sheetFontFormatCommandForShortcut, sheetFontFormatInputRanges } from '../src/features/sheet-workbench/sheet-font-format-command.ts'
 import { initializeWorkbookCellStyles } from '../src/features/sheet-workbench/sheet-style-inheritance.ts'
+import { applySheetBorderFormatCommand, applySheetViewBorderFormatCommand, createSheetBorderFormatState } from '../src/features/sheet-workbench/sheet-border-format-command.ts'
+import { applySheetNumberFormatCommand, applySheetViewNumberFormatCommand } from '../src/features/sheet-workbench/sheet-number-format-command.ts'
 import { sheetToolbarColorLocales } from '../src/i18n/sheets/locales/toolbar-colors.ts'
 import { supportedOfficeLocales } from '../src/i18n/regional-settings.ts'
 
@@ -152,6 +154,33 @@ test('mixed-selection toggles set all targets and overlapping ranges never toggl
   assert.deepEqual([0, 1, 2].map(row => sheet.cells[row + ':0'].style.font.bold), [false, false, false])
   assert.deepEqual(content(sheet), before)
   assert.equal(sheet.cells['4:4'].style.font.bold, false)
+})
+
+test('native formatCells is independent from unlocked cell contents and rejects without materializing cells', () => {
+  const workbook = sample(), sheet = workbook.sheets[0], ranges = [range(0, 3)]
+  sheet.nativeProtection = { version: 1, flags: { sheet: true } }
+  setSheetCellStyleProperties(sheet.cells['0:0'], { protection: { locked: false } })
+  const view = toExcelWorkbookView(workbook).sheets[0], before = JSON.stringify([sheet, view])
+  const action = { kind: 'mark', field: 'italic' }
+  assert.throws(() => applySheetFontFormatCommand(sheet, ranges, action), /formatCells/)
+  assert.throws(() => applySheetViewFontFormatCommand(view, ranges, action), /formatCells/)
+  const border = { apply: true, state: createSheetBorderFormatState() }
+  assert.throws(() => applySheetBorderFormatCommand(sheet, ranges, border), /formatCells/)
+  assert.throws(() => applySheetViewBorderFormatCommand(view, ranges, border), /formatCells/)
+  assert.throws(() => applySheetNumberFormatCommand(sheet, ranges, { kind: 'percent' }), /formatCells/)
+  assert.throws(() => applySheetViewNumberFormatCommand(view, ranges, { kind: 'percent' }), /formatCells/)
+  assert.equal(JSON.stringify([sheet, view]), before)
+  sheet.nativeProtection.flags.formatCells = false
+  assert.equal(applySheetFontFormatCommand(sheet, ranges, action), true)
+})
+
+test('mixed marks follow the supplied primary in both model and standalone view', () => {
+  const workbook = sample(), sheet = workbook.sheets[0], view = toExcelWorkbookView(workbook).sheets[0]
+  const ranges = [range(0, 2)], action = { kind: 'mark', field: 'bold' }, primary = { row: 2, col: 0 }
+  assert.equal(applySheetFontFormatCommand(sheet, ranges, action, 'local-user', [], primary), true)
+  assert.equal(applySheetViewFontFormatCommand(view, ranges, action, 'local-user', primary), true)
+  assert.deepEqual([0, 1, 2].map(r => sheet.cells[r + ':0'].style.font.bold), [false, false, false])
+  assert.deepEqual(['A1', 'A2', 'A3'].map(k => view.cells[k].bold), [false, false, false])
 })
 
 test('format commands skip filter-hidden rows and retain access to manually hidden rows', () => {

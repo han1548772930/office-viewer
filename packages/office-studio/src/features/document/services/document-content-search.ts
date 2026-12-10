@@ -6,7 +6,7 @@ import { runText, runsForTarget, targetKey, type DocumentSelection } from '../mo
 import { documentTextFieldParagraphs, documentTextFieldRangeIntersects, documentTextFieldRanges } from '../model/document-text-fields'
 import { assertDocumentPermission, permissionTargetsForBlock, permissionTargetsForChangedBlocks, permissionTargetsForSelection, resolveDocumentPermission, type DocumentPermissionContext } from '../permissions/document-permissions'
 import { applyDocumentBlockHostModel, documentModelForBlockHost, documentTextBlockHosts, resolveDocumentBlockHost } from './document-block-host'
-import { applyDocumentSearchMatchesInScope, createDocumentTextSearcher, documentSearchTextScopes, pointForMatch, type DocumentSearchMatch, type DocumentSearchOptions } from './document-search'
+import { applyDocumentSearchMatchesInScope, createDocumentTextSearcher, documentSearchTextScopes, pointForMatch, type DocumentSearchTextScope, type DocumentSearchMatch, type DocumentSearchOptions } from './document-search'
 import { assertDocumentTextSelectionEditable } from './document-text-formatting'
 import { synchronizeDocumentContentControlsAfterEdit } from './content-control-editing'
 import { synchronizeDocumentContentControlBindings, type DocumentContentControlBindingOriginTextEdit } from './content-control-bindings'
@@ -88,6 +88,7 @@ function contentSearchRequest(model: DocumentModel, query: string, options: Docu
 
 function contentSearchScopes(model: DocumentModel, hosts: Array<DocumentAuxiliaryBlockHost | undefined>, options: DocumentContentSearchOptions) {
   const rules = model.permissionRules ?? [], actor = options.permissionContext
+  const checkPreview = !!actor && rules.some(rule => rule.action === 'view' && rule.scope === 'entity')
   const scopedViewRules = rules.some(rule => rule.scope !== 'document' && rule.action === 'view')
   if (actor && !scopedViewRules && !resolveDocumentPermission(rules, actor, 'view').allowed) return []
   return hosts.map(host => {
@@ -96,17 +97,24 @@ function contentSearchScopes(model: DocumentModel, hosts: Array<DocumentAuxiliar
     // Do not give a Worker the text of a paragraph the actor cannot view. Keep the per-hit entity check as well.
     const visible = actor && scopedViewRules ? scopes.filter(({ target }) => resolveDocumentPermission(rules, actor, 'view',
       permissionTargetsForBlock(scoped, target.cellBlockId ?? target.blockId)).allowed) : scopes
-    return { host, model: scoped, scopes: visible,
+    return { host, model: scoped, scopes: visible, checkPreview,
       replacementState: replacementStateForHost(scoped, options.permissionContext, host ? resolveDocumentBlockHost(model, host).linked : false) }
   })
 }
 
-function contentMatch(scope: ReturnType<typeof contentSearchScopes>[number], match: DocumentSearchMatch, text: string,
+function contentMatch(scope: ReturnType<typeof contentSearchScopes>[number], match: DocumentSearchMatch, target: DocumentSearchTextScope,
   options: DocumentContentSearchOptions): DocumentContentSearchMatch | undefined {
   if (options.permissionContext && !resolveDocumentPermission(scope.model.permissionRules ?? [], options.permissionContext, 'view',
     permissionTargetsForSelection(scope.model, pointForMatch(match))).allowed) return undefined
+  const { text, from, to } = target
+  const snippet = { ...match, start: Math.max(from, match.start - 36), end: Math.min(to, match.end + 64) }
+  const matchedText = text.slice(match.start, match.end)
+  // Neighbouring text is not part of the authorized match. Do not reveal an entity through the preview.
+  const canPreview = !scope.checkPreview || !options.permissionContext
+    || resolveDocumentPermission(scope.model.permissionRules ?? [], options.permissionContext, 'view',
+      permissionTargetsForSelection(scope.model, pointForMatch(snippet))).allowed
   return { ...match, ...(scope.host ? { host: cloneModel(scope.host) } : {}), key: documentContentSearchMatchKey(match, scope.host),
-    matchedText: text.slice(match.start, match.end), preview: text.slice(Math.max(0, match.start - 36), Math.min(text.length, match.end + 64)),
+    matchedText, preview: canPreview ? text.slice(snippet.start, snippet.end) : matchedText,
     ...scope.replacementState(match) }
 }
 
@@ -116,7 +124,7 @@ export function findDocumentContentMatches(model: DocumentModel, query: string, 
   const result: DocumentContentSearchMatch[] = []
   for (const scope of contentSearchScopes(model, request.hosts, options)) for (const target of scope.scopes) {
     for (const range of request.search(target.text, target.from, target.to)) {
-      const match = contentMatch(scope, { target: target.target, ...range }, target.text, options)
+      const match = contentMatch(scope, { target: target.target, ...range }, target, options)
       if (!match) continue
       if (result.length === request.maxResults) throw new RangeError('查找结果超过本次预算，请缩小范围或增加结果预算。')
       result.push(match)
@@ -172,7 +180,7 @@ export async function findDocumentContentMatchesAsync(model: DocumentModel, quer
     assertCurrent(); turnStart = Date.now()
     for (let index = 0; index < task.ranges.length; index += 3) {
       const [targetIndex, start, end] = task.ranges.subarray(index, index + 3), entry = targets[targetIndex]!
-      const match = contentMatch(entry.scope, { target: entry.target.target, start, end }, entry.target.text, options)
+      const match = contentMatch(entry.scope, { target: entry.target.target, start, end }, entry.target, options)
       if (match) {
         if (result.length === request.maxResults) throw new RangeError('查找结果超过本次预算，请缩小范围或增加结果预算。')
         result.push(match)
@@ -187,7 +195,7 @@ export async function findDocumentContentMatchesAsync(model: DocumentModel, quer
   for (const scope of scopes) for (const target of scope.scopes) {
     assertCurrent()
     for (const range of request.search(target.text, target.from, target.to)) {
-      const match = contentMatch(scope, { target: target.target, ...range }, target.text, options)
+      const match = contentMatch(scope, { target: target.target, ...range }, target, options)
       if (match) {
         if (result.length === request.maxResults) throw new RangeError('查找结果超过本次预算，请缩小范围或增加结果预算。')
         result.push(match)

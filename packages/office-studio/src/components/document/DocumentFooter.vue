@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import WorkbenchZoomInput from '../WorkbenchZoomInput.vue'
+import { handleZoomSliderKey } from '../../platform/dom/zoom-slider-key.ts'
 import { ChartNoAxesColumn, ChevronLeft, ChevronRight, Maximize, Minus, Plus } from 'lucide-vue-next'
-import { Button, Popover, Progress, Select, Slider, Spin, Tooltip, theme } from 'antdv-next'
+import { Button, Popover, Progress, Slider, Spin, Tooltip, theme } from 'antdv-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { DocumentPhysicalStatistics, DocumentTextStatistics } from '../../features/document/services/document-statistics'
 import type { DocumentPreparationProgress } from '../../features/document/layout/document-text-preparation'
-import { documentZoomOptions } from '../../features/document/services/document-zoom'
+import { DOCUMENT_ZOOM_SHORTCUTS } from '../../features/document/services/document-zoom'
 
 const props = defineProps<{
   activePage: number
@@ -18,13 +20,13 @@ const props = defineProps<{
   statisticsPending: boolean
   layoutPending?: 'fonts' | 'layout'
   layoutProgress?: DocumentPreparationProgress
+  getZoomOwner: () => unknown
   zoom: number
   zoomDisabled?: boolean
   modified: boolean
   focusMode: boolean
 }>()
 const emit = defineEmits<{ navigate: [direction: -1 | 1]; zoom: [value: number]; 'exit-focus': []; 'statistics-open': [open: boolean] }>()
-const zoomOptions = computed(() => documentZoomOptions(props.zoom))
 const { token } = theme.useToken()
 const footerStyle = computed(() => ({ '--document-footer-border': token.value.colorBorderSecondary,
   '--document-footer-text': token.value.colorTextSecondary, '--document-footer-background': token.value.colorBgContainer,
@@ -66,6 +68,9 @@ const statisticsRows = computed(() => {
     { label: '亚洲字符和韩文词', value: statistics?.asianCharactersAndKoreanWords },
   ]
 })
+function onZoomKey(event: KeyboardEvent): void {
+  handleZoomSliderKey(event, props.zoom, props.zoomDisabled, value => emit('zoom', value))
+}
 </script>
 
 <template>
@@ -96,15 +101,16 @@ const statisticsRows = computed(() => {
       <span role="status" aria-live="polite">{{ layoutStatusLabel }}</span>
       <span v-if="layoutProgress" aria-hidden="true">{{ format(layoutProgress.completed) }} / {{ format(layoutProgress.total) }}</span>
     </div>
-    <div class="status-right">
+    <div class="status-right" @keydown.capture="onZoomKey">
       <Tooltip v-if="focusMode" title="退出专注模式"><Button type="text" aria-label="退出专注模式" @click="emit('exit-focus')"><Maximize :size="15" /></Button></Tooltip>
       <Tooltip v-if="showPages" title="上一页"><Button type="text" aria-label="上一页" :disabled="!pageCount || activePage <= 0" @click="emit('navigate', -1)"><ChevronLeft :size="15" /></Button></Tooltip>
       <Tooltip v-if="showPages" title="下一页"><Button type="text" aria-label="下一页" :disabled="!pageCount || activePage >= pageCount - 1" @click="emit('navigate', 1)"><ChevronRight :size="15" /></Button></Tooltip>
       <span v-if="showPages" class="status-divider" aria-hidden="true"></span>
-      <Tooltip title="缩小"><Button type="text" aria-label="缩小" :disabled="zoomDisabled || zoom <= 10" @click="emit('zoom', zoom - 10)"><Minus :size="14" /></Button></Tooltip>
-      <Slider class="status-zoom" :min="10" :max="400" :step="1" :value="zoom" :disabled="zoomDisabled" :tooltip="{ formatter: (value?: number) => `${value}%` }" aria-label="缩放比例" @change="value => { if (typeof value === 'number') emit('zoom', value) }" />
-      <Tooltip title="放大"><Button type="text" aria-label="放大" :disabled="zoomDisabled || zoom >= 400" @click="emit('zoom', zoom + 10)"><Plus :size="14" /></Button></Tooltip>
-      <Select class="zoom-value" :value="zoom" :options="zoomOptions" :disabled="zoomDisabled" size="small" aria-label="文档缩放" @change="emit('zoom', Number($event))" />
+      <Tooltip title="缩小"><Button type="text" aria-label="缩小" :disabled="zoomDisabled || zoom <= 10" @click="emit('zoom', Math.max(10, zoom - 10))"><Minus :size="14" /></Button></Tooltip>
+      <Slider class="status-zoom" :min="10" :max="400" :step="1" :value="zoom" :disabled="zoomDisabled" :tooltip="{ formatter: (value?: number) => `${value}%` }" aria-label="缩放比例" aria-label-for-handle="缩放比例" @change="value => { if (typeof value === 'number') emit('zoom', value) }" />
+      <Tooltip title="放大"><Button type="text" aria-label="放大" :disabled="zoomDisabled || zoom >= 400" @click="emit('zoom', Math.min(400, zoom + 10))"><Plus :size="14" /></Button></Tooltip>
+      <WorkbenchZoomInput :get-owner="getZoomOwner" :value="zoom" :presets="DOCUMENT_ZOOM_SHORTCUTS" :disabled="zoomDisabled"
+        label="文档缩放" @change="value => emit('zoom', value)" />
     </div>
   </footer>
 </template>
@@ -127,7 +133,6 @@ const statisticsRows = computed(() => {
 .status-right :deep(.ant-btn) { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--document-footer-text); }
 .status-right :deep(.ant-btn:disabled) { color: var(--document-footer-disabled); }
 .status-right :deep(.status-zoom) { width: 90px; margin: 0 5px; }
-.zoom-value { width: 76px; }
 .save-status { margin-left: 4px; color: var(--document-footer-text); }
 .save-status.modified { color: var(--document-footer-warning); }
 @media (max-width: 900px) { .save-status { display: none; } }

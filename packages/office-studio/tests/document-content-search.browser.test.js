@@ -16,7 +16,7 @@ import { ConfigProvider, theme } from 'antdv-next'
 import DocumentWorkbench from '/packages/office-studio/src/components/DocumentWorkbench.vue'
 import DocumentCanvasViewport from '/packages/office-studio/src/components/document/DocumentCanvasViewport.vue'
 import { OfficeStudio } from '/packages/office-studio/src/api/office-studio'
-import { FDocument } from '/packages/office-studio/src/api/facade'
+import { FDocument, FOffice } from '/packages/office-studio/src/api/facade'
 import { createBlankDocument } from '/packages/office-studio/src/domain/model'
 import { createParagraph, createRun, normalizeDocument, runText } from '/packages/office-studio/src/features/document/model/document-model'
 import { EMPTY_SECTION_HEADER_FOOTER } from '/packages/office-studio/src/features/document/services/section-header-footer'
@@ -29,7 +29,7 @@ const initial = normalizeDocument({ ...createBlankDocument(), id: 'search-browse
 initial.sectionHeaderFooters = { first: { ...EMPTY_SECTION_HEADER_FOOTER, header: 'alpha header', storyContent: { header: content('header', 'alpha header') } } }
 initial.blocks[1].runs[0].metadata = { note: { type: 'footnote', noteId: 'foot' } }
 initial.footnotes = { foot: { id: 'foot', text: 'alpha note', referenceBlockId: 'reference', referenceRunId: initial.blocks[1].runs[0].id, content: content('note', 'alpha note') } }
-const studio = new OfficeStudio({ document: initial, currentUserId: 'local-user' }); studio.activateDocument(initial.id)
+const studio = new OfficeStudio({ document: initial, currentUserId: 'local-user', permissionAdminUserId: 'local-user' }); studio.activateDocument(initial.id)
 const api = shallowRef(new FDocument(studio, initial.id)), model = shallowRef(api.value.getModel()), dark = ref(false), visible = ref(true), preview = ref(false)
 const previewModel = copy(initial), previewSelection = ref({ anchor: { blockId: 'body', offset: 0 }, focus: { blockId: 'body', offset: 0 } }), previewCommands = []
 const stop = watch(() => studio.editor.document.model, value => { model.value = value }, { flush: 'sync' })
@@ -57,13 +57,19 @@ function holdFormulaLayout() {
   })
   if (!changed) throw new Error('The staged formula was not inserted')
 }
+const shortcuts = FOffice.newAPI(studio).getShortcut(), shortcutLeases = []
 window.documentContentSearchFixture = {
+  disableShortcuts: () => { shortcutLeases.push(shortcuts.disableShortcut()) },
+  releaseShortcuts: () => { shortcutLeases.pop()?.dispose() },
+  enableShortcuts: enabled => shortcuts.setEnabled(enabled),
+  permissions: rules => { api.value.setPermissionRules(rules); model.value = api.value.getModel() },
   toggle: () => document.querySelector('[data-testid="workbench-ribbon"]').__vueParentComponent.emit('execute', 'doc.operation.toggle-find'),
   history: () => { const unit = studio.editor.history.units[api.value.id]; return { undo: unit.undo.length, redo: unit.redo.length } },
   text: () => documentContentSearchHosts(model.value).map(host => (host ? documentModelForBlockHost(model.value, host) : model.value).blocks.map(block => runText(block.runs)).join('\\n')).filter(Boolean),
   snapshot: () => copy(model.value), input: () => copy(api.value.getInputState()), undo: () => api.value.undo(), redo: () => api.value.redo(),
   dark: value => { dark.value = value; studio.toggleDarkMode(value) }, show: value => { visible.value = value },
   reopenOther: () => { const next = copy(initial); next.id = 'other-search'; next.blocks[0].runs[0].text = 'omega'; studio.createDocument(next); studio.activateDocument(next.id); api.value = new FDocument(studio, next.id); model.value = api.value.getModel() },
+  selectHeader: () => api.value.setInputSelection({ anchor: { blockId: 'header', offset: 0 }, focus: { blockId: 'header', offset: 5 } }, undefined, { kind: 'story', sectionId: 'first', story: 'header' }),
   select: (start, end = start) => api.value.setInputSelection({ anchor: { blockId: 'body', offset: start }, focus: { blockId: 'body', offset: end } }),
   preview: value => { preview.value = value }, previewSnapshot: () => copy(previewModel), previewCommands: () => copy(previewCommands),
   holdFormulaLayout, formulaLayoutHeld: () => !!releaseMath, releaseFormulaLayout: () => { releaseMath?.(); releaseMath = undefined },
@@ -116,13 +122,131 @@ test('Docs find re-focuses the query without closing or discarding replacement i
   await find.click()
   await expect(query()).toBeFocused()
   await query().fill('alpha')
+  await expect(replacement()).toHaveCount(0)
   await query().press('Control+h')
-  await expect(replacement()).toBeFocused()
+  await expect(replacement()).toBeVisible()
+  await expect(query()).toBeFocused()
   await replacement().fill('beta')
+  await replacement().press('Control+h'); await expect(replacement()).toBeFocused()
+  await replacement().press('Control+f'); await expect(replacement()).toBeFocused()
   await find.click()
   await expect(query()).toBeFocused()
   await expect(query()).toHaveValue('alpha')
   await expect(replacement()).toHaveValue('beta')
+})
+
+test('Escape returns focus to the selected story without moving the hit or recording an edit', async () => {
+  await open(); await query().fill('alpha'); await allStories(); await expect(count()).toHaveText('0 / 3')
+  await query().press('Enter'); await expect(count()).toHaveText('1 / 3')
+  await query().press('Enter'); await expect(count()).toHaveText('2 / 3')
+  const before = await page.evaluate(() => ({ location: window.documentContentSearchFixture.input().location, history: window.documentContentSearchFixture.history() }))
+  assert.equal(before.location.host.story, 'header')
+  await replacement().press('Shift+Escape'); await expect(replacement()).toBeFocused()
+  await replacement().press('Escape'); await expect(query()).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: '编辑页眉', exact: true })).toBeFocused()
+  assert.deepEqual(await page.evaluate(() => ({ location: window.documentContentSearchFixture.input().location, history: window.documentContentSearchFixture.history() })), before)
+})
+
+test('public shortcut leases and global switch govern Docs find keys but not panel buttons', async () => {
+  const canvas = page.getByRole('textbox', { name: '文档文字输入', exact: true })
+  await page.evaluate(() => { const f = window.documentContentSearchFixture; f.disableShortcuts(); f.disableShortcuts() })
+  await canvas.press('Control+f'); await expect(query()).toHaveCount(0)
+  await page.evaluate(() => window.documentContentSearchFixture.releaseShortcuts())
+  await canvas.press('Control+h'); await expect(query()).toHaveCount(0)
+  await page.setViewportSize({ width: 3000, height: 900 })
+  await page.locator('[data-ribbon-item="doc-find"] button:visible').first().click()
+  await query().fill('alpha'); await expect(count()).toHaveText('0 / 1')
+  await query().press('Control+h'); await expect(replacement()).toHaveCount(0)
+  await page.locator('.find-replace-toolbar').getByRole('button', { name: /^替\s*换$/u }).click()
+  await expect(replacement()).toBeVisible(); await expect(query()).toBeFocused()
+  await query().press('Enter'); await expect(count()).toHaveText('0 / 1')
+  await page.getByRole('button', { name: '下一个匹配项', exact: true }).click()
+  await expect(count()).toHaveText('1 / 1')
+  await page.evaluate(() => { const f = window.documentContentSearchFixture; f.enableShortcuts(false); f.releaseShortcuts(); f.select(8) })
+  await expect(count()).toHaveText('0 / 1')
+  await query().press('Escape'); await expect(count()).toHaveText('0 / 1')
+  await query().press('Shift+Enter'); await expect(count()).toHaveText('0 / 1')
+  await page.evaluate(() => window.documentContentSearchFixture.enableShortcuts(true))
+  await query().press('Enter'); await expect(count()).toHaveText('1 / 1')
+  await query().press('Escape'); await expect(query()).toHaveCount(0)
+  await canvas.press('Control+h'); await expect(replacement()).toBeVisible(); await expect(query()).toBeFocused()
+})
+
+test('a pending close does not take focus back from a newly focused outside input', async () => {
+  await open()
+  await page.evaluate(() => {
+    const outside = document.createElement('input'); outside.id = 'outside-focus'; document.body.append(outside)
+    window.documentContentSearchFixture.toggle()
+    outside.focus()
+  })
+  await expect(query()).toHaveCount(0); await expect(page.locator('#outside-focus')).toBeFocused()
+})
+
+test('only the query handles Enter navigation; replacement input never commits an edit on Enter', async () => {
+  await open(); await query().fill('alpha'); await allStories()
+  await expect(count()).toHaveText('0 / 3')
+  await query().press('Enter')
+  await expect(count()).toHaveText('1 / 3')
+  for (const key of ['Control+Enter', 'Meta+Enter', 'Alt+Enter', 'Control+Shift+Enter']) {
+    await query().press(key)
+    await expect(count()).toHaveText('1 / 3')
+  }
+  await query().press('Shift+Enter')
+  await expect(count()).toHaveText('3 / 3')
+  const snapshot = () => page.evaluate(() => ({
+    text: window.documentContentSearchFixture.text(), history: window.documentContentSearchFixture.history(),
+  }))
+  await replacement().fill('beta')
+  const replaceButton = page.getByRole('button', { name: /^(替\s*换|Replace)$/ })
+  await expect(replaceButton).toBeEnabled()
+  const before = await snapshot()
+  for (const key of ['Enter', 'Shift+Enter', 'Control+Enter']) {
+    await replacement().press(key)
+    await expect(replacement()).toBeFocused()
+    await expect(count()).toHaveText('3 / 3')
+    assert.deepEqual(await snapshot(), before)
+  }
+  await replaceButton.click()
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.history().undo)).toBe(before.history.undo + 1)
+})
+
+test('search navigation keeps keyboard focus in the query, including an exact reversed selection', async () => {
+  await open(); await query().fill('alpha')
+  await expect(count()).toHaveText('0 / 1')
+  await query().press('Enter')
+  await expect(count()).toHaveText('1 / 1')
+  await expect(query()).toBeFocused()
+  await page.evaluate(() => window.documentContentSearchFixture.select(5, 0))
+  await expect(count()).toHaveText('1 / 1')
+  await expect(page.getByRole('button', { name: /^(替\s*换|Replace)$/ })).toBeEnabled()
+  await expect(query()).toBeFocused()
+})
+
+test('moving Canvas input to the header does not widen or move a captured body selection', async () => {
+  await open()
+  await page.evaluate(() => window.documentContentSearchFixture.select(5, 0))
+  const scoped = page.getByRole('checkbox', { name: '仅在选区中查找', exact: true })
+  await scoped.check()
+  await query().fill('alpha')
+  await expect(count()).toHaveText('1 / 1')
+  await page.evaluate(() => window.documentContentSearchFixture.selectHeader())
+  await expect(scoped).toBeChecked()
+  await expect(count()).toHaveText('0 / 1')
+  await query().press('Enter')
+  await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.input().location.selection.focus.blockId)).toBe('body')
+  await expect(query()).toBeFocused()
+})
+
+test('edit denial leaves hits navigable; view revocation closes the panel and blocks reopening', async () => {
+  await open(); await query().fill('alpha')
+  await page.evaluate(() => window.documentContentSearchFixture.permissions([{ id: 'edit', action: 'edit', scope: 'document', effect: 'deny', userIds: [] }]))
+  await expect(count()).toHaveText('0 / 1')
+  await query().press('Enter'); await expect(count()).toHaveText('1 / 1')
+  await expect(page.getByRole('button', { name: /全部替换|Replace all/ })).toBeDisabled()
+  await page.evaluate(() => window.documentContentSearchFixture.permissions([{ id: 'view', action: 'view', scope: 'document', effect: 'deny', userIds: [] }]))
+  await expect(query()).toHaveCount(0)
+  await page.evaluate(() => window.documentContentSearchFixture.toggle())
+  await expect(query()).toHaveCount(0)
 })
 
 test('the footer shows actual formula worker counts only after the layout delay', async () => {
@@ -163,6 +287,7 @@ test('real Ant find controls navigate body/header/note results and replace all i
   await replacement().fill('beta'); await page.getByRole('button', { name: /Replace all|全部替换/ }).click()
   await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.history().undo)).toBe(before.history + 1)
   await expect.poll(() => page.evaluate(() => window.documentContentSearchFixture.text().filter(value => value.includes('beta')).length)).toBe(3)
+  await expect(query()).toBeFocused()
   await page.evaluate(() => window.documentContentSearchFixture.undo())
   assert.deepEqual(await page.evaluate(() => window.documentContentSearchFixture.text()), before.text)
   await page.evaluate(() => window.documentContentSearchFixture.redo())

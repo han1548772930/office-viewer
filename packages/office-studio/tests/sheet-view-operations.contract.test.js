@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'vitest'
 import { createServer } from 'vite'
+import { parseViewZoomPercent } from '../src/domain/view-zoom.ts'
 import { SHEET_ZOOM_COMMANDS, sheetWheelZoomRatio } from '../src/domain/sheet-zoom.ts'
 import { SHEET_CROSSHAIR_OPERATIONS } from '../src/features/sheet-crosshair/crosshair-highlight.ts'
 import { scanFormulaReferenceAreas } from '../src/features/formula/formula-reference-areas.ts'
@@ -73,6 +74,53 @@ test('worksheet zoom targets inactive tabs, respects the editor guard, and round
   assert.equal(internal.getSheetBySheetId(peerId).getZoom(), 0.75)
   assert.equal(sheet.zoom(9).getZoom(), 4)
   assert.equal(peer.zoom(0.01).getZoom(), 0.1)
+})
+
+test('toolbar zoom dispatches to the addressed operation and respects nested veto and edit guards', t => {
+  const { api, studio } = createOffice(t)
+  const book = api.getActiveWorkbook(), sheet = book.getActiveSheet(), unitId = book.getId(), subUnitId = sheet.getSheetId()
+  const seen = []
+  let veto = true, blockOnOperation = false, editing = false
+  const guard = studio.registerWorksheetZoomGuard(unitId, () => editing)
+  const observer = studio.events.addEvent('BeforeCommandExecute', event => {
+    if (!Object.values(SHEET_ZOOM_COMMANDS).includes(event.id)) return
+    seen.push(event.id)
+    if (event.id === SHEET_ZOOM_COMMANDS.operation) {
+      if (veto) event.cancel = true
+      if (blockOnOperation) editing = true
+    }
+  })
+  try {
+    const set = value => api.executeCommandSync(SHEET_ZOOM_COMMANDS.fromToolbar, { unitId, subUnitId, value })
+    assert.equal(set(117), false)
+    assert.deepEqual(seen, [SHEET_ZOOM_COMMANDS.fromToolbar, SHEET_ZOOM_COMMANDS.set, SHEET_ZOOM_COMMANDS.operation])
+    assert.equal(sheet.getZoom(), 1)
+    veto = false; blockOnOperation = true
+    assert.equal(set(117), false)
+    assert.equal(sheet.getZoom(), 1)
+    blockOnOperation = false; editing = false
+    assert.equal(set(0), true)
+    assert.equal(sheet.getZoom(), 0.1)
+  } finally { observer.dispose(); guard.dispose() }
+})
+
+test('implicit toolbar zoom cannot follow a sheet switch made by a command observer', t => {
+  const { api, studio } = createOffice(t)
+  const book = api.getActiveWorkbook(), first = book.getActiveSheet(), second = book.insertSheet('Second')
+  book.setActiveSheet(first)
+  const observer = studio.events.addEvent('BeforeCommandExecute', event => {
+    if (event.id === SHEET_ZOOM_COMMANDS.fromToolbar) book.setActiveSheet(second)
+  })
+  try {
+    assert.throws(() => api.executeCommandSync(SHEET_ZOOM_COMMANDS.fromToolbar, { value: 165 }), /目标工作表/)
+    assert.equal(first.getZoom(), 1)
+    assert.equal(second.getZoom(), 1)
+  } finally { observer.dispose() }
+})
+
+test('zoom input parses a single optional percent sign, clamps and rejects invalid drafts', () => {
+  for (const [text, value] of [[' 112.6 % ', 113], ['0', 10], ['401%', 400], [' 50 ', 50]]) assert.equal(parseViewZoomPercent(text), value)
+  for (const text of ['', ' % ', '20%%', '20px', 'Infinity', 'NaN']) assert.equal(parseViewZoomPercent(text), undefined)
 })
 
 test('wheel zoom handles trackpad and wheel deltas, soft steps and bounds', () => {

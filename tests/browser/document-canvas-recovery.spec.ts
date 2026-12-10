@@ -57,7 +57,7 @@ for (const backend of ['canvas2d', 'webgpu'] as const) test(`${backend}: retaine
   expect(await canvas.evaluate(element => ({ width: element.width, height: element.height }))).toEqual(size)
   expect(await page.evaluate(() => window.documentCanvasFixture.selection())).toEqual(before.selection)
   await page.evaluate(() => window.documentCanvasFixture.zoom(1.5))
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('150%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('150%')
   // Zoom preserves the reading anchor, so reveal the first paragraph before
   // exercising pointer hit testing; its old point may now be above the viewport.
   await page.evaluate(() => window.documentCanvasFixture.select('body', 0))
@@ -80,7 +80,7 @@ for (const backend of ['canvas2d', 'webgpu'] as const) test(`${backend}: retaine
   await page.evaluate(() => window.documentCanvasFixture.reopen())
   await page.waitForFunction(() => window.documentCanvasFixture.ready())
   expect(await page.evaluate(() => window.documentCanvasFixture.text())).toBe('CaΩnvas recovery')
-  await expect(page.locator('.document-statusbar .zoom-value')).toContainText('150%')
+  await expect(page.getByRole('textbox', { name: '文档缩放', exact: true })).toHaveValue('150%')
   expect(errors).toEqual([])
 })
 

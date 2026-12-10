@@ -27,6 +27,20 @@ test('finds all non-overlapping matches with case and Unicode whole-word options
   assert.equal(findDocumentMatches(model, 'a.*a').length, 0)
 })
 
+test('captured direct replacements recheck visibility and native protection without touching any paragraph', () => {
+  const model = createModel(), actor = { documentId: model.id, userId: 'editor' }
+  const captured = findDocumentMatches(model, 'alpha', { wholeWord: true })
+  model.permissionRules = [{ id: 'private', scope: 'paragraph', targetId: 'paragraph', action: 'view', effect: 'deny', userIds: [] }]
+  let before = structuredClone(model)
+  assert.throws(() => replaceDocumentMatches(model, captured, 'X', actor))
+  assert.deepEqual(model, before)
+  model.permissionRules = []
+  model.metadata = { documentReviewProtection: { edit: 'forms', enforcement: '1' } }
+  before = structuredClone(model)
+  assert.throws(() => replaceDocumentMatches(model, captured, 'X', actor), /表单/)
+  assert.deepEqual(model, before)
+})
+
 test('replaces all matches from the end while preserving surrounding text and table cell targets', () => {
   const model = createModel()
   const matches = findDocumentMatches(model, 'alpha', { wholeWord: true })

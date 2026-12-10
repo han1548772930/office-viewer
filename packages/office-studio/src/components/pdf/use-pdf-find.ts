@@ -40,6 +40,10 @@ export function usePdfFind(
   const replaced = ref<number>()
   const replaceError = ref('')
   const match = computed(() => outcome.value?.matches[index.value])
+  const hasDocumentHits = computed(() => !!outcome.value?.matches.length)
+  // In a truncated preview, absence from the result list does not prove a page has no matches.
+  const hasPageHits = computed(() => !!currentId.value && hasDocumentHits.value && (outcome.value!.truncated
+    || outcome.value!.matches.some(hit => hit.pageId === currentId.value)))
   const rectangles = computed(() => {
     const selected = match.value
     return selected && selected.pageId === currentId.value ? selected.rectangles : undefined
@@ -64,8 +68,8 @@ export function usePdfFind(
     const epoch = ++choiceEpoch, result = outcome.value, next = result?.matches[position]
     if (!next || !canView.value || !document().can('view')) return false
     const pdf = document(), fromRevision = revision.value, user = currentUser()
-    if (!navigate(next.pageId) || epoch !== choiceEpoch || currentId.value !== next.pageId || outcome.value !== result || pdf !== document() || fromRevision !== revision.value
-      || user !== currentUser() || !canView.value || !pdf.can('view')) return false
+    if (pdf.getRevision() !== fromRevision || !navigate(next.pageId) || epoch !== choiceEpoch || currentId.value !== next.pageId || outcome.value !== result || pdf !== document() || fromRevision !== revision.value
+      || user !== currentUser() || !canView.value || !pdf.can('view') || pdf.getRevision() !== fromRevision) return false
     index.value = position
     selectionRequest.value++
     return true
@@ -74,17 +78,17 @@ export function usePdfFind(
   async function run(direction: 1 | -1 = 1): Promise<void> {
     clear()
     const pdf = document(), fromRevision = revision.value, userId = currentUser(), text = query.value
-    if (!open.value || !canView.value || !text.trim() || !pdf.can('view') || replacing.value) return
+    if (!open.value || !canView.value || !text.trim() || !pdf.can('view') || replacing.value || pdf.getRevision() !== fromRevision) return
     const request = new AbortController()
     const { signal } = request
     const options = { matchCase: matchCase.value, wholeWord: wholeWord.value, signal }
     pending = request
     busy.value = true
     const owns = () => pending === request && !signal.aborted && open.value && canView.value && pdf === document()
-      && revision.value === fromRevision && currentUser() === userId && pdf.can('view')
+      && revision.value === fromRevision && currentUser() === userId && pdf.can('view') && pdf.getRevision() === fromRevision
     try {
-      const result = await queue.run(() => pdf.search(text, options), signal, false)
-      if (!owns()) return
+      const result = await queue.run(async () => owns() ? pdf.search(text, options) : undefined, signal, false)
+      if (!result || !owns()) return
       outcome.value = result
       choose(firstPdfFindHit(result.matches, pdf.getPages(), currentId.value, direction))
     } catch (reason) {
@@ -97,7 +101,9 @@ export function usePdfFind(
   }
 
   function step(direction: 1 | -1): boolean {
-    if (busy.value || replacing.value || !open.value || !canView.value || !query.value.trim()) return false
+    const pdf = document()
+    if (busy.value || replacing.value || !open.value || !canView.value || !query.value.trim()
+      || !pdf.can('view') || pdf.getRevision() !== revision.value) return false
     const total = outcome.value?.matches.length ?? 0
     if (total) return choose(index.value < 0 ? firstPdfFindHit(outcome.value!.matches, document().getPages(), currentId.value, direction)
       : (index.value + direction + total) % total)
@@ -126,8 +132,8 @@ export function usePdfFind(
   function replace(scope: 'page' | 'document'): boolean {
     const pdf = document(), userId = currentUser(), pageId = currentId.value, fromRevision = revision.value
     const text = query.value, nextText = replacement.value
-    if (!open.value || !replaceOpen.value || !text.trim() || replacing.value || !canEdit.value || !canView.value
-      || !pdf.can('edit') || !pdf.can('view') || (scope === 'page' && !pageId) || pdf.getRevision() !== fromRevision) return false
+    if (!open.value || !replaceOpen.value || !text.trim() || busy.value || replacing.value || !canEdit.value || !canView.value
+      || !(scope === 'page' ? hasPageHits.value : hasDocumentHits.value) || !pdf.can('edit') || !pdf.can('view') || pdf.getRevision() !== fromRevision) return false
     clear()
     replaced.value = undefined
     replaceError.value = ''
@@ -203,5 +209,5 @@ export function usePdfFind(
 
   onScopeDispose(() => { stopReplacement(); clear() })
   return { open, query, matchCase, wholeWord, outcome, index, selectionRequest, busy, error, rectangles, step,
-    replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement }
+    replaceOpen, replacement, replacing, replaced, replaceError, hasPageHits, hasDocumentHits, replace, cancelReplacement }
 }

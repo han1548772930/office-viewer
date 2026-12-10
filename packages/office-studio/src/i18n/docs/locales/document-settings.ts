@@ -1,6 +1,8 @@
 import type { OfficeLocale } from '../../office-i18n.ts'
 
 const en = {
+  'doc.paste.use-keyboard': 'Clipboard access is unavailable. Press {0} to paste, then change the format with Paste options.',
+  'doc.paste.use-system': 'Clipboard access is unavailable. Use your device or keyboard’s paste action, then change the format with Paste options.',
   'doc.list.change-level': 'Change list level',
   'doc.page-settings.paper-size.custom': 'Custom',
   'page-settings.modern-width': 'Content width', 'page-settings.modern-width-narrow': 'Narrow', 'page-settings.modern-width-medium': 'Medium', 'page-settings.modern-width-wide': 'Wide',
@@ -40,6 +42,8 @@ const en = {
 }
 
 const zh = {
+  'doc.paste.use-keyboard': '无法读取剪贴板。请按 {0} 粘贴，再通过“粘贴选项”切换格式。',
+  'doc.paste.use-system': '无法访问剪贴板。请使用设备或键盘提供的粘贴操作，再通过“粘贴选项”切换格式。',
   'doc.list.change-level': '更改列表级别',
   'doc.page-settings.paper-size.custom': '自定义',
   'page-settings.modern-width': '内容宽度', 'page-settings.modern-width-narrow': '窄', 'page-settings.modern-width-medium': '适中', 'page-settings.modern-width-wide': '宽',

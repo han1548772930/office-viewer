@@ -98,48 +98,68 @@ export function validPdfFieldId(value: unknown): value is string {
   return validText(value, 1024) && value.length > 0
 }
 
+const hasControl = (value: string) => /[\u0000-\u001f\u007f-\u009f]/u.test(value)
+function designName(value: unknown, limit: number): value is string {
+  return validText(value, limit) && value.trim().length > 0 && !hasControl(value)
+}
+
 export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly PdfPage[]): NativePdfFormDesign {
   if (!change || typeof change !== 'object' || Array.isArray(change)) throw new TypeError('Invalid PDF form design.')
   const fields = change.fields ?? [], remove = change.removeFieldIds ?? []
   if (!Array.isArray(fields) || !Array.isArray(remove) || fields.length + remove.length > 1024
-    || !remove.every(id => validPdfFieldId(id) && id.length <= 256) || new Set(remove).size !== remove.length) {
+    || !Array.from(remove).every(id => designName(id, 256)) || new Set(remove).size !== remove.length) {
     throw new TypeError('Invalid PDF form design fields.')
   }
   const pageMap = new Map(pages.map((page, index) => [page.id, { index, rotation: page.rotation }]))
-  const ids = new Set<string>()
+  const ids = new Set<string>(), names = new Set<string>()
   let widgets = 0, bytes = 0
-  const result = (fields as readonly PdfFormDesignField[]).map(field => {
-    if (!field || !validPdfFieldId(field.id) || field.id.length > 256 || ids.has(field.id) || !validPdfFieldId(field.name)
+  function charge(text: string): void {
+    bytes += encoder.encode(text).length
+    if (bytes > 2 * 1024 * 1024) throw new RangeError('PDF form field text budget exceeded.')
+  }
+  const result = Array.from(fields as readonly PdfFormDesignField[], field => {
+    if (!field || !designName(field.id, 256) || ids.has(field.id) || !designName(field.name, 1024)
+      || field.name.includes('.') || names.has(field.name)
       || !['text', 'checkbox', 'radio', 'dropdown', 'list'].includes(field.kind)
       || !Array.isArray(field.widgets) || !field.widgets.length || field.widgets.length > 1024) throw new TypeError('Invalid PDF form field design.')
-    ids.add(field.id)
+    ids.add(field.id); names.add(field.name)
     widgets += field.widgets.length
     const label = field.label ?? field.name
     const options = field.options ?? []
-    if (!validText(label, 1024) || !Array.isArray(options) || options.length > 1024 || widgets > 4096) {
+    if (!validText(label, 1024) || hasControl(label) || !Array.isArray(options) || options.length > 1024 || widgets > 4096) {
       throw new TypeError('Invalid PDF form field options.')
     }
-    bytes += encoder.encode(field.id).length + encoder.encode(field.name).length + encoder.encode(label).length
-    for (const option of options) {
-      if (!option || !validText(option.value, MAX_VALUE_BYTES) || !validText(option.label, MAX_VALUE_BYTES)) {
+    charge(field.id); charge(field.name); charge(label)
+    const choiceValues = new Set<string>(), onValues = new Set<string>()
+    const choices = Array.from(options, option => {
+      if (!option || !validText(option.value, MAX_VALUE_BYTES) || hasControl(option.value)
+        || !validText(option.label, MAX_VALUE_BYTES) || hasControl(option.label) || choiceValues.has(option.value)) {
         throw new TypeError('Invalid PDF form field choice.')
       }
-      bytes += encoder.encode(option.value).length + encoder.encode(option.label).length
-    }
+      choiceValues.add(option.value)
+      charge(option.value); charge(option.label)
+      return { value: option.value, label: option.label }
+    })
     const defaultValue = field.defaultValue === undefined ? undefined : normalizePdfFormValue(field.defaultValue)
-    if (defaultValue) bytes += encoder.encode(JSON.stringify(defaultValue)).length
-    if (bytes > 2 * 1024 * 1024) throw new RangeError('PDF form field text budget exceeded.')
-    const placements = (field.widgets as readonly PdfFormDesignWidget[]).map(widget => {
+    if (defaultValue?.kind === 'text') charge(defaultValue.text)
+    else if (defaultValue?.kind === 'button' && defaultValue.name !== null) charge(defaultValue.name)
+    else if (defaultValue?.kind === 'choice') defaultValue.values.forEach(charge)
+    const placements = Array.from(field.widgets as readonly PdfFormDesignWidget[], widget => {
       const page = pageMap.get(widget?.pageId)
       const bounds = widget?.bounds
       if (!page || !Array.isArray(bounds) || bounds.length !== 4
-        || !bounds.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+        || !Array.from(bounds).every(value => Number.isFinite(value) && value >= 0 && value <= 1)
         || bounds[0] >= bounds[2] || bounds[1] >= bounds[3] || widget.onValue !== undefined && !validPdfFieldId(widget.onValue)) {
         throw new TypeError('Invalid PDF form field widget placement.')
       }
-      if (widget.onValue !== undefined) bytes += encoder.encode(widget.onValue).length
-      if (bytes > 2 * 1024 * 1024) throw new RangeError('PDF form field text budget exceeded.')
-      return { pageIndex: page.index, bounds, basisRotation: page.rotation,
+      if (field.kind === 'checkbox' || field.kind === 'radio') {
+        const state = widget.onValue ?? (field.kind === 'checkbox' ? 'Yes' : undefined)
+        if (!designName(state, 1024) || state === 'Off' || (field.kind === 'radio' ? onValues.has(state) : onValues.size > 0 && !onValues.has(state))) {
+          throw new TypeError('Invalid authored PDF button export state.')
+        }
+        onValues.add(state); charge(state)
+      } else if (widget.onValue !== undefined) throw new TypeError('Only PDF buttons have export states.')
+      return { pageIndex: page.index, bounds: [bounds[0], bounds[1], bounds[2], bounds[3]] as const, basisRotation: page.rotation,
         ...(widget.onValue === undefined ? {} : { onValue: widget.onValue }) }
     })
     const { id, name, kind, required = false, noExport = false, readOnly = false, multiline = false, comb, maxLength,
@@ -151,6 +171,15 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     if (maxLength !== undefined && (kind !== 'text' || !Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > MAX_VALUE_BYTES)) {
       throw new TypeError('Invalid PDF text field character limit.')
     }
+    if (multiline && kind !== 'text' || editable && kind !== 'dropdown' || multiSelect && kind !== 'list'
+      || noToggleToOff && kind !== 'radio' || choices.length && kind !== 'dropdown' && kind !== 'list') {
+      throw new TypeError('Invalid properties for this PDF field type.')
+    }
+    if ((kind === 'radio' || kind === 'checkbox') && defaultValue && (defaultValue.kind !== 'button'
+      || defaultValue.name !== null && !onValues.has(defaultValue.name))) throw new TypeError('Invalid PDF button default.')
+    if ((kind === 'list' || kind === 'dropdown') && defaultValue && (defaultValue.kind !== 'choice'
+      || !multiSelect && defaultValue.values.length > 1 || defaultValue.values.some(value => hasControl(value)
+        || !editable && !choiceValues.has(value)))) throw new TypeError('Invalid PDF choice default.')
     if (kind === 'text' && defaultValue) {
       if (defaultValue.kind !== 'text') throw new TypeError('Invalid PDF text field default.')
       validateTextInput(defaultValue.text, multiline, maxLength ?? null)
@@ -158,7 +187,7 @@ export function nativePdfFormDesign(change: PdfFormDesignChange, pages: readonly
     if (comb && (kind !== 'text' || multiline || maxLength === undefined)) {
       throw new TypeError('PDF comb fields require single-line text and a character limit.')
     }
-    return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options,
+    return { id, name, label, kind, required, readOnly, multiline, editable, multiSelect, noToggleToOff, options: choices,
       widgets: placements, ...(comb ? { comb } : {}), ...(noExport ? { noExport } : {}), ...(maxLength === undefined ? {} : { maxLength }),
       ...(defaultValue === undefined ? {} : { defaultValue }) }
   })
@@ -205,7 +234,7 @@ function validateTextInput(text: string, multiline: boolean, max: number | null)
 }
 
 /** Validate against the native field and every visible widget belonging to it. */
-export function validatePdfFieldValue(fields: readonly NativePdfFormField[], value: PdfFormValue, reset = false): PdfFormValue {
+export function validatePdfFieldValue(fields: readonly NativePdfFormField[], value: PdfFormValue, reset = false, currentValue?: PdfFormValue): PdfFormValue {
   const field = fields[0]
   if (!field || !fields.some(widget => !widget.readOnly)) throw new Error('PDF form field is read-only or missing.')
   const normalized = normalizePdfFormValue(value)
@@ -215,12 +244,13 @@ export function validatePdfFieldValue(fields: readonly NativePdfFormField[], val
   } else if (field.kind === 'checkbox' || field.kind === 'radio') {
     if (normalized.kind !== 'button' || normalized.name !== null
       && !fields.some(widget => widget.onValue === normalized.name)) throw new TypeError('Invalid PDF button state.')
-    if (field.kind === 'radio' && field.noToggleToOff && normalized.name === null
+    const previous = currentValue ?? field.value
+    if (field.kind === 'radio' && field.noToggleToOff && normalized.name === null && previous.kind === 'button' && previous.name !== null
       && (!reset || (field.defaultValue?.kind === 'button' && field.defaultValue.name !== null))) {
       throw new TypeError('This PDF radio group requires a selection.')
     }
   } else {
-    if (normalized.kind !== 'choice' || !field.multiSelect && normalized.values.length > 1
+    if (normalized.kind !== 'choice' || normalized.values.some(hasControl) || !field.multiSelect && normalized.values.length > 1
       || !field.editable && normalized.values.some(value => !field.options.some(option => option.value === value))) {
       throw new TypeError('Invalid PDF choice field value.')
     }

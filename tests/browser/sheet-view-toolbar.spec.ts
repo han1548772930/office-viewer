@@ -154,6 +154,32 @@ test('footer palette shares toolbar state and the gridline button owns the same 
   expect((await capture(page)).undo).toBe(before.undo + 1)
 })
 
+test('worksheet slider keys change the view in tens and hundreds without touching content history', async ({ page }) => {
+  const slider = page.getByTestId('sheet-footer').getByRole('slider', { name: '工作表缩放' })
+  const before = await capture(page)
+  for (const [key, value] of [['Home', '10'], ['ArrowRight', '20'], ['PageUp', '120'], ['ArrowLeft', '110'], ['End', '400'], ['PageDown', '300']] as const) {
+    await slider.press(key)
+    await expect(slider).toHaveAttribute('aria-valuenow', value)
+  }
+  const after = await capture(page)
+  expect([after.revision, after.undo, after.redo, after.dirty]).toEqual([before.revision, before.undo, before.redo, before.dirty])
+})
+
+test('a worksheet operation lock disables both zoom entries and releasing it restores footer input', async ({ page }) => {
+  const footer = page.getByTestId('sheet-footer'), zoomIn = footer.getByRole('button', { name: '放大工作表', exact: true })
+  await page.evaluate(async () => {
+    const path = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/src/runtime.ts')?.name ?? '/src/runtime.ts'
+    const { studio } = await import(path) as Runtime
+    const lock = studio.acquireCommandLock(['sheet.operation.set-zoom-ratio'], { id: 'view-zoom', message: 'zoom locked' }, { unitId: studio.activeWorkbookId })
+    Object.assign(window, { unlockViewZoom: () => lock.dispose() })
+  })
+  await expect(zoomIn).toBeDisabled()
+  await expect(footer.getByRole('slider', { name: '工作表缩放' })).toHaveAttribute('aria-disabled', 'true')
+  await expect(page.locator('[data-ribbon-item="sheet.operation.set-zoom"]:visible').getByRole('combobox')).toBeDisabled()
+  await page.evaluate(() => (window as Window & { unlockViewZoom(): void }).unlockViewZoom())
+  await expect(zoomIn).toBeEnabled()
+})
+
 test('zoom scales the current origin and returning to a tab restores its own zoom and scroll without an edit', async ({ page }) => {
   const firstName = await page.evaluate(async () => {
     const path = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname === '/src/runtime.ts').at(-1)?.name ?? '/src/runtime.ts'

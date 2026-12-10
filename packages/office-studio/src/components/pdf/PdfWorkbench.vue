@@ -204,7 +204,7 @@ const findBar = ref<{ focus(): void; isComposing(): boolean }>()
 const canSearch = computed(() => canView.value && !props.studio.getCommandDisabledReasons(PDF_COMMANDS.search, unitId.value).length)
 const { open: findOpen, query: findQuery, wholeWord: findWholeWord, matchCase: findMatchCase, outcome: findOutcome,
   index: findIndex, selectionRequest: findSelectionRequest, busy: findBusy, error: findError, rectangles: findRectangles, step: stepFind,
-  replaceOpen, replacement, replacing, replaced, replaceError, replace, cancelReplacement } = usePdfFind(
+  replaceOpen, replacement, replacing, replaced, replaceError, hasPageHits, hasDocumentHits, replace, cancelReplacement } = usePdfFind(
   () => props.pdf, revision, canSearch, () => props.studio.currentUserId, currentId, queue,
   id => execute(actions.goToPage, { pageId: id, preserveScroll: id === currentId.value && !!continuous.value }), canEditContent,
 )
@@ -237,6 +237,7 @@ const form = usePdfFormFill({
   pdf: () => props.pdf, studio: () => props.studio, revision, pageId: currentId, enabled: canFillForms, active: fillMode,
   permitted: () => props.pdf.can('fill'),
   visible: () => canView.value && (['global', 'unit', 'content'] as const).every(part => extensions.value?.isUIVisible(part) !== false),
+  hasSubmitAction: pageId => formActions.value.some(action => !action.diagnostic && (pageId === undefined || action.pageId === pageId)),
   navigationLocked: () => actionLocked(actions.goToPage),
   navigate: pageId => execute(actions.goToPage, { pageId }), focus, captureFocus: captureWorkbenchFocus, report,
   stopOtherTools: () => { redactions.stopDrawing(); objectMode.value = null; cancelLink(false); annotation.stop(); annotationPanelOpen.value = false; findOpen.value = false; text.clear() },
@@ -824,8 +825,12 @@ function openFind(available: () => boolean = () => true): boolean {
   redactions.stopDrawing()
   content.stop()
   findOpen.value = true
-  void nextTick(captureWorkbenchActionFocus(() => { if (findOpen.value && canSearch.value) findBar.value?.focus() }))
+  focusFindQuery()
   return true
+}
+
+function focusFindQuery(): void {
+  void nextTick(captureWorkbenchActionFocus(() => { if (findOpen.value && canSearch.value) findBar.value?.focus() }))
 }
 
 function openReplace(): boolean {
@@ -857,7 +862,7 @@ function onViewportWheel(event: WheelEvent): void {
   if (next !== current) execute(actions.setZoom, { zoom: next })
 }
 
-function stepZoom(step: number): boolean { return execute(actions.setZoom, { zoom: Math.round((pageSize.value.percentage + step) / 10) * 10 }) }
+function stepZoom(step: number): boolean { return execute(actions.setZoom, { zoom: pageSize.value.percentage + step }) }
 
 function prepareCurrentInput(): boolean {
   const pdf = props.pdf, studio = props.studio, user = studio.currentUserId
@@ -1212,7 +1217,7 @@ function captureWorkbenchActionFocus(restore: () => void): () => void {
     const document = element.ownerDocument, focused = document.activeElement
     if (focused && focused !== active && focused !== document?.body && focused !== viewport.value && focused !== root.value) return
     if (props.pdf === pdf && props.studio === studio && studio.currentUserId === user && !studio.isDisposed
-      && currentId.value === pageId && revision.value === before && pdf.getRevision() === before && scrollRequest.value === request
+      && currentId.value === pageId && revision.value === before && pdf.can('view') && pdf.getRevision() === before && scrollRequest.value === request
       && [annotationPanelOpen.value, contentPanelOpen.value, formProperties.value, redactionPanelOpen.value, findOpen.value].every((value, index) => value === panels[index])
       && !modalOpen.value && commandHost.current()) restore()
   }
@@ -1485,7 +1490,7 @@ function selectRedactionMark(mark: PdfRedactionMark): boolean {
   const restoreFocus = captureWorkbenchFocus()
   const { x, y, width, height } = mark.region
   void redactionReveal.reveal(() => props.pdf === pdf && props.studio === studio && !studio.isDisposed && studio.currentUserId === user
-    && revision.value === before && pdf.getRevision() === before && scrollRequest.value === request
+    && revision.value === before && pdf.can('view') && pdf.getRevision() === before && scrollRequest.value === request
     && selectedRedactionMark.value === mark && currentId.value === mark.pageId && redactEnabled.value
     && !modalOpen.value && commandHost.current(), () => {
     restoreFocus()
@@ -1708,13 +1713,15 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     case actions.replace: return openReplace()
     case actions.findPrevious:
     case actions.findNext:
-      return canSearch.value && !findBar.value?.isComposing() && prepareCurrentInput() && stepFind(command === actions.findNext ? 1 : -1)
+      return canSearch.value && !findBar.value?.isComposing() && stepFind(command === actions.findNext ? 1 : -1)
     case actions.closeFind:
       if (!findOpen.value || findBar.value?.isComposing()) return false
       closeFind(); return true
     case actions.toggleReplace:
       if (!findOpen.value || !canEditContent.value || findBar.value?.isComposing()) return false
-      replaceOpen.value = !replaceOpen.value; return true
+      replaceOpen.value = !replaceOpen.value
+      focusFindQuery()
+      return true
     case actions.cancelReplacement:
       if (!replacing.value) return false
       cancelReplacement(); return true
@@ -1895,6 +1902,7 @@ function workbenchAction(command: PdfWorkbenchAction, params: Readonly<PdfWorkbe
     }
   }
   // Changing tools must publish the live editor draft before its owner is reset.
+  if (command === actions.fillForms && !fillMode.value && (!canFillForms.value || !form.hasTargets.value)) return false
   if (inputCommitActions.has(command)) {
     const owner = canvasInteractionOwner.value, pageId = currentId.value
     if (!prepareCurrentInput() || canvasInteractionOwner.value !== owner || currentId.value !== pageId
@@ -2342,9 +2350,9 @@ const tabs = computed<RibbonTab[]>(() => {
         { ...item(actions.designForm, formDesignActive.value ? '结束设计' : '设计表单', SquarePen, designBusy.value, true), activated: formDesignActive.value },
         { ...item(actions.removeFormField, '删除设计字段', Trash2, !designSelection.value?.designId || designBusy.value, true), hidden: !formDesignActive.value },
       ] },
-      { id: 'pdf-fill', items: [{ ...item(actions.fillForms, fillMode.value ? '结束填写' : '开始填写', SquarePen, !canFillForms.value || !editableFields.value.length, true), activated: fillMode.value }] },
+      { id: 'pdf-fill', items: [{ ...item(actions.fillForms, fillMode.value ? '结束填写' : '开始填写', SquarePen, !fillMode.value && (!canFillForms.value || !form.hasTargets.value), true), activated: fillMode.value }] },
       { id: 'pdf-form-navigation', items: [item(actions.previousField, '上一个字段', ChevronLeft, !form.canNavigate(-1), true), item(actions.nextField, '下一个字段', ChevronRight, !form.canNavigate(1), true)] },
-      { id: 'pdf-form-values', items: [item(actions.clearFields, '清空表单', Eraser, !fillMode.value || fieldComposing.value, true), item(actions.resetFields, '恢复默认值', RotateCcw, !fillMode.value || fieldComposing.value, true)] },
+      { id: 'pdf-form-values', items: [item(actions.clearFields, '清空表单', Eraser, !fillMode.value || !editableFields.value.length || fieldComposing.value, true), item(actions.resetFields, '恢复默认值', RotateCcw, !fillMode.value || !editableFields.value.length || fieldComposing.value, true)] },
       { id: 'pdf-form-submit', hidden: !formActions.value.length, items: [
         { ...item(actions.submitForm, '提交表单', FileOutput, !canFillForms.value || formSubmitting.value || fieldComposing.value, true), type: 'menu',
           children: formActions.value.map(action => ({ ...item(actions.submitForm, action.label, FileOutput, formActionDisabled(action)),
@@ -2455,9 +2463,15 @@ function onKeydown(event: KeyboardEvent): void {
       event.preventDefault(); createContentObject({ kind: objectMode.value, bounds: [.25, .25, .65, .45] }, revision.value, false); return
     }
   }
-  if (fillMode.value && target === viewport.value && !modifier && !event.altKey) {
+  if (fillMode.value && (target === viewport.value || target.closest('.pdf-form-submit-widget')) && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); form.stop(false); return }
-    if (key === 'tab') { event.preventDefault(); execute(event.shiftKey ? actions.previousField : actions.nextField); return }
+    if (key === 'tab' && target === viewport.value) {
+      // With no current input, let the browser reach a native submit button or
+      // leave the viewport instead of trapping focus on an unavailable field.
+      if (!editableFields.value.length || !activeField.value && formActions.value.some(action =>
+        action.pageId === currentId.value && !formActionDisabled(action))) return
+      event.preventDefault(); execute(event.shiftKey ? actions.previousField : actions.nextField); return
+    }
   }
   if (annotationMode.value && !modifier && !event.altKey) {
     if (key === 'escape') { event.preventDefault(); annotation.stop(); return }
@@ -2474,12 +2488,16 @@ function onKeydown(event: KeyboardEvent): void {
     }
   }
   let command: string | undefined
-  if (!modifier && !event.altKey && key === 'f3') command = event.shiftKey ? actions.findPrevious : actions.findNext
+  if (!modifier && !event.altKey && findOpen.value && key === 'f3') command = event.shiftKey ? actions.findPrevious : actions.findNext
   if (modifier && !event.altKey) {
     if (key === 's' && !event.shiftKey) command = actions.save
     if (key === 'p' && !event.shiftKey) command = actions.print
-    if (key === 'f' && !event.shiftKey) command = actions.find
-    if (key === 'h' && !event.shiftKey && canEdit.value) command = actions.replace
+    if ((key === 'f' || key === 'h') && !event.shiftKey && canSearch.value
+      && !target.closest('.pdf-inline-text, .pdf-form-editor') && !findBar.value?.isComposing()) {
+      const inFind = !!target.closest('.pdf-find')
+      if (key === 'f' && !inFind) command = actions.find
+      if (key === 'h' && canEditContent.value && (!inFind || !replaceOpen.value)) command = actions.replace
+    }
     if (!editingText && key === 'z') command = event.shiftKey ? PDF_COMMANDS.redo : PDF_COMMANDS.undo
     if (!editingText && key === 'y' && !event.shiftKey) command = PDF_COMMANDS.redo
     if (target === viewport.value && !event.shiftKey && key === 'home') command = actions.first
@@ -2557,7 +2575,8 @@ defineExpose({ save, saveCopy, focus })
         @execute="execute" @context-command="(_key, command, params) => execute(command, params)" @shortcut-panel="shortcutPanelOpen = $event" />
       <PdfFindBar v-if="canView && findOpen" ref="findBar" v-model:query="findQuery" v-model:match-case="findMatchCase" v-model:whole-word="findWholeWord"
         :index="findIndex" :count="findOutcome?.matches.length ?? 0" :truncated="findOutcome?.truncated" :searched="!!findOutcome"
-        :busy="findBusy" :error="findError" :editable="canEditContent" :replacing="replacing" :replaced="replaced" :replace-error="replaceError" :search-disabled="!canSearch"
+        :has-page-hits="hasPageHits" :has-document-hits="hasDocumentHits" :busy="findBusy" :error="findError" :editable="canEditContent" :replacing="replacing" :replaced="replaced" :replace-error="replaceError" :search-disabled="!canSearch"
+        :is-shortcut-enabled="() => extensions?.shortcuts.isEnabled() !== false"
         :replace-open="replaceOpen" v-model:replacement="replacement" :is-action-disabled="actionLocked"
         @update:replace-open="execute(actions.toggleReplace)"
         @step="direction => execute(direction === 1 ? actions.findNext : actions.findPrevious)"
@@ -2673,7 +2692,7 @@ defineExpose({ save, saveCopy, focus })
       </main>
       <WorkbenchUIPart part="floating" :unit-id="unitId" />
       <WorkbenchUIPart part="footer" :unit-id="unitId" />
-      <PdfStatusBar :label-choices="labelChoices" :page-id="currentId" @navigate-label="pageId => execute(actions.goToPage, { pageId })" :owner="canvasInteractionOwner" v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
+      <PdfStatusBar :label-choices="labelChoices" :page-id="currentId" @navigate-label="pageId => execute(actions.goToPage, { pageId })" :owner="canvasInteractionOwner" :get-zoom-owner="() => canvasInteractionOwner" v-if="canView && extensions?.isUIVisible('footer') !== false" :index="selectedIndex" :count="pages.length"
         :percentage="pageSize.percentage" :navigation-disabled="actionLocked(actions.goToPage)" :zoom-disabled="actionLocked(actions.setZoom)"
         :zoom-in-disabled="actionLocked(actions.zoomIn)" :zoom-out-disabled="actionLocked(actions.zoomOut)"
         :sidebar-disabled="actionLocked(sidebar === 'outline' ? actions.outline : actions.thumbnails)"

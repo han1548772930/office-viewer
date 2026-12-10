@@ -203,7 +203,7 @@ import { synchronizeLinkedPivotChartReports } from '../features/pivot/services/p
 import { registerSheetFillCommands } from './sheet-fill-commands.ts'
 import { registerSheetLifecycleCommands } from './sheet-lifecycle-commands.ts'
 import { registerSheetGridlineCommands } from './sheet-gridline-commands.ts'
-import { registerSheetViewOperations } from './sheet-view-operations.ts'
+import { captureSheetZoomTarget, registerSheetViewOperations } from './sheet-view-operations.ts'
 import { normalizeSheetZoomRatio } from '../domain/sheet-zoom.ts'
 import { primaryChartForSheet, readChartSheet } from '../features/charts/chart-sheet-model.ts'
 import { fitChartSheetChild } from '../features/charts/chart-sheet-presentation.ts'
@@ -5140,6 +5140,8 @@ export class OfficeStudio {
   }
 
   private captureWorkbookCommandTarget(commandId: string, params: unknown): { unitId?: string; assertCurrent(): void } | undefined {
+    const zoomTarget = captureSheetZoomTarget(this, commandId, params)
+    if (zoomTarget) return zoomTarget
     if (commandId === WORKBOOK_WINDOW_COMMANDS.set) {
       const input = workbookWindowsCommandInput(params), unitId = input.unitId, model = this.getWorkbookModel(unitId)
       if (!model) throw new Error(`Workbook not found: ${unitId}`)

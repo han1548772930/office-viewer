@@ -162,7 +162,7 @@ interface ChartCanvasProps {
 const props = defineProps<SparklineCanvasProps & FreehandCanvasProps & OleCanvasProps & ChartCanvasProps & { primaryChart?: ChartModel; oleFiles?: Readonly<Record<string, OfficeOleFile>>; remotePresence?: readonly OfficePresenceMember[]; readOnly?: boolean; shapeToolbarVisible?: boolean; printPages?: readonly SheetPrintPage[]; watermark?: SheetWatermarkModel | null; watermarkUser?: SheetWatermarkUser; filterTables?: readonly SheetTableModel[]; filterHeaderBlocked?: boolean; activeRangeIndex?: number; workbookOwner?: object; workbookId?: string; workbookHistoryGeneration?: number; sheet: SpreadsheetRenderSheet; sparklineSheets?: readonly ExcelSheetView[]; sparklineMetadata?: Record<string, unknown>; drawingScene?: SheetDrawingScene; selectedDrawingRefs?: readonly SheetDrawingRef[]; selectedImageId?: string; selectedImageIds?: readonly string[]; imageInteractionBlocked?: boolean; selectedKey: string; selectedRange: string[]; selectedRanges?: GridRange[]; editingKey: string | null; editValue: string; editSessionId?: string; richTextEditorCell?: ExcelCellView; editSelection?: { start: number; end: number; host?: 'cell' | 'formula' }; inputContext?: () => SheetCellInputBridgeContext; keepEditFocus?: (target: Element | null) => boolean; prepareFill?: () => SheetFillCommitContext | undefined; zoom: number; currentUserId?: string; workbookRevision?: number; canFormat?: boolean; searchMatchAt?: (key: string) => boolean; numberFormatPreview?: SheetNumberFormatPreview; conditionalFormatPreview?: readonly CellRange[]; validationOptions?: readonly string[]; validationCellEntry?: SheetValidationCellEntry; validationCellPopup?: SheetValidationCellPopup; validationDropdownUi?: SheetValidationDropdownUiOptions; validationCurrentYear?: number; validationCheckboxAt?: (row: number, column: number) => SheetCheckboxCellEntry | undefined; validationCheckboxError?: string; validationFeedback?: SheetValidationFeedbackReader; validationTagOptions?: SheetValidationTagOptionsReader; validationInputOwner?: string; overlayCommands?: readonly DrawCommand[]; slicers?: readonly SlicerCanvasControl[]; selectedSlicerId?: string; crosshairHighlight?: { enabled: boolean; color: string }; formulaReferencePick?: SheetFormulaReferenceCanvasState; formatPainter?: SheetFormatPainterCanvasState | null; copyRange?: CellRange; pasteOptions?: SheetClipboardPasteOptionsView; fillOptions?: SheetFillOptionsView; clipboardCapabilities?: SheetClipboardCapabilities; pasteOptionsCapabilities?: SheetClipboardCapabilities }>()
 const forwardEvent = defineEmits<{
   (event: 'viewport-headers', headers: { width: number; height: number }): void
-  (event: 'chart-page-fit', fit: { zoomRatio: number }): void
+  (event: 'chart-page-fit', fit: { zoomRatio: number; accepted(): void }): void
   (event: 'formula-reference', owner: string, range: GridRange): void
   (event: 'freehand-finish', result: NonNullable<ReturnType<ReturnType<typeof useSheetFreehandCanvas>['finish']>>): void
   (event: 'freehand-exit'): void
@@ -3122,8 +3122,13 @@ watch([() => props.primaryChart, () => props.sheet.id, () => props.sheet.zoomToF
     || (props.sheet.zoomToFit ?? props.sheet.chartSheet?.zoomToFit) === false) return
   const zoomRatio = chartSheetFitRatio(props.primaryChart, viewport.value.width, viewport.value.height)
   if (zoomRatio === undefined || Math.abs(zoomRatio - props.zoom / 100) < 1e-8) return
-  if (scroller.value) scroller.value.scrollLeft = scroller.value.scrollTop = 0
-  forwardEvent('chart-page-fit', { zoomRatio })
+  const element = scroller.value, sheetKey = sheetViewKey.value, primary = props.primaryChart
+  const left = element?.scrollLeft, top = element?.scrollTop
+  forwardEvent('chart-page-fit', { zoomRatio, accepted() {
+    if (!active || disposed || !element || scroller.value !== element || sheetViewKey.value !== sheetKey
+      || primary !== props.primaryChart || element.scrollLeft !== left || element.scrollTop !== top) return
+    element.scrollLeft = element.scrollTop = 0
+  } })
 }, { flush: 'post' })
 watch([() => geometry.value.sheetOriginX, () => geometry.value.sheetOriginY], ([x, y]) => {
   forwardEvent('viewport-origin', { x, y })
